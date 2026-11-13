@@ -46,6 +46,14 @@ class TestTranscriptNames:
         assert not CODEX_LAYOUT.is_transcript(f"{CLAUDE_SESSION}.jsonl")
         assert CODEX_LAYOUT.session_id(CODEX_ROLLOUT) == CODEX_SESSION
 
+    def test_codex_takes_a_compressed_rollout(self) -> None:
+        name = f"{CODEX_ROLLOUT}.zst"
+        assert CODEX_LAYOUT.is_transcript(name)
+        assert CODEX_LAYOUT.session_id(name) == CODEX_SESSION
+
+    def test_claude_code_takes_no_compressed_transcript(self) -> None:
+        assert not CLAUDE_CODE_LAYOUT.is_transcript(f"{CLAUDE_SESSION}.jsonl.zst")
+
     @pytest.mark.parametrize("name", ["notes.md", "session.json", "history.jsonl.bak"])
     def test_non_jsonl_is_never_a_transcript(self, name: str) -> None:
         assert not CLAUDE_CODE_LAYOUT.is_transcript(name)
@@ -75,6 +83,8 @@ class TestWatermarkResolution:
         root = "/home/alice/.codex/sessions"
         path = f"{root}/2026/09/11/{CODEX_ROLLOUT}"
         assert CODEX_LAYOUT.session_from_watermark_path(root, path) == (CODEX_SESSION, path)
+        packed = f"{path}.zst"
+        assert CODEX_LAYOUT.session_from_watermark_path(root, packed) == (CODEX_SESSION, packed)
 
     def test_a_path_outside_the_root_resolves_to_nothing(self) -> None:
         assert (

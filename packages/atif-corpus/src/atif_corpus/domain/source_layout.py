@@ -22,9 +22,11 @@ from pathlib import PurePosixPath
 from atif_corpus.domain.agents import AgentSource
 
 #: A Codex rollout filename's fixed prefix, and the number of hyphen-separated
-#: groups its trailing uuid occupies: ``rollout-<ts>-<8>-<4>-<4>-<4>-<12>.jsonl``.
+#: groups its trailing uuid occupies:
+#: ``rollout-<ts>-<8>-<4>-<4>-<4>-<12>.jsonl[.zst]``.
 _ROLLOUT_PREFIX = "rollout-"
 _UUID_GROUPS = 5
+_CODEX_SUFFIXES = (".jsonl", ".jsonl.zst")
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,7 +35,7 @@ class SourceLayout:
 
     ``transcript_depth`` is how many directory levels sit between the source
     root and a transcript file: 1 for Claude Code (``<project>/<session>.jsonl``)
-    and 3 for Codex (``<YYYY>/<MM>/<DD>/rollout-*.jsonl``). The scanner descends
+    and 3 for Codex (``<YYYY>/<MM>/<DD>/rollout-*.jsonl[.zst]``). The scanner descends
     exactly that many levels, listing each one explicitly, which is what keeps a
     directory it could not OPEN distinguishable from an empty one at every level
     rather than only at the first.
@@ -50,11 +52,9 @@ class SourceLayout:
 
     def is_transcript(self, name: str) -> bool:
         """Whether a filename in a transcript directory is one of this agent's."""
-        if not name.endswith(".jsonl"):
-            return False
         if self.agent is AgentSource.CODEX:
-            return name.startswith(_ROLLOUT_PREFIX)
-        return True
+            return name.startswith(_ROLLOUT_PREFIX) and name.endswith(_CODEX_SUFFIXES)
+        return name.endswith(".jsonl")
 
     def session_id(self, name: str) -> str | None:
         """The session id a transcript filename carries, or ``None`` if it carries none.
@@ -66,9 +66,9 @@ class SourceLayout:
         """
         if not self.is_transcript(name):
             return None
-        stem = name.removesuffix(".jsonl")
         if self.agent is not AgentSource.CODEX:
-            return stem or None
+            return name.removesuffix(".jsonl") or None
+        stem = name.removesuffix(".zst").removesuffix(".jsonl")
         parts = stem.split("-")
         if len(parts) < _UUID_GROUPS + 1:
             return None
@@ -114,8 +114,8 @@ CLAUDE_CODE_LAYOUT = SourceLayout(
     has_side_files=True,
 )
 
-#: Codex CLI: `<source_root>/<YYYY>/<MM>/<DD>/rollout-<ts>-<uuid>.jsonl`, one
-#: file per session and no side-files.
+#: Codex CLI: `<source_root>/<YYYY>/<MM>/<DD>/rollout-<ts>-<uuid>.jsonl[.zst]`,
+#: one file per session and no side-files.
 CODEX_LAYOUT = SourceLayout(
     agent=AgentSource.CODEX,
     transcript_depth=3,

@@ -13,11 +13,13 @@ one is a decision to diverge from harbor, recorded in the policy.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
 import pytest
+import zstandard
 from codex_fixtures import (
     CODEX_CLI_VERSION,
     CODEX_MODEL,
@@ -27,6 +29,7 @@ from codex_fixtures import (
     write_codex_rollout,
 )
 
+from atif_converter.application.convert_and_audit import convert_and_audit
 from atif_converter.application.convert_codex import convert_codex_and_audit
 from atif_converter.domain.agents import DEFAULT_AGENT, AgentSource
 from atif_converter.domain.codex_edges import (
@@ -40,10 +43,11 @@ from atif_converter.domain.codex_fidelity import (
     CodexFidelityGap,
     CodexRecordType,
 )
-from atif_converter.domain.errors import EmptySessionError, InvalidSessionInput
+from atif_converter.domain.errors import ConversionError, EmptySessionError, InvalidSessionInput
 from atif_converter.domain.fidelity import FidelityGap, LossReport
 from atif_converter.infrastructure.codex_adapter import codex_session_id
 from atif_converter.infrastructure.harbor_adapter import ConversionResult
+from atif_converter.infrastructure.source_archive import SourceArchiveWriter
 
 Converted = tuple[ConversionResult, LossReport]
 
@@ -467,6 +471,49 @@ class TestSessionIdFromFilename:
     def test_rejects_a_name_that_carries_no_session_uuid(self, name: str) -> None:
         with pytest.raises(InvalidSessionInput):
             codex_session_id(Path(name))
+
+
+class TestCompressedRollout:
+    def test_a_compressed_rollout_converts_as_its_plain_form(
+        self, codex_rollout: Path, tmp_path: Path
+    ) -> None:
+        compressed = tmp_path / "compressed" / f"{codex_rollout.name}.zst"
+        compressed.parent.mkdir()
+        compressed.write_bytes(zstandard.ZstdCompressor().compress(codex_rollout.read_bytes()))
+        plain, _ = convert_codex_and_audit(codex_rollout)
+        packed, _ = convert_codex_and_audit(compressed)
+        assert packed.trajectory == plain.trajectory
+        assert codex_session_id(compressed) == codex_session_id(codex_rollout)
+
+    def test_invalid_zstd_raises_conversion_error(self, tmp_path: Path) -> None:
+        bad = tmp_path / f"{CODEX_ROLLOUT_NAME}.zst"
+        bad.write_bytes(b"not a zstd frame")
+        with pytest.raises(ConversionError):
+            convert_codex_and_audit(bad)
+
+    def test_compressed_rollout_archives_the_compressed_source_bytes(
+        self, codex_rollout: Path, tmp_path: Path
+    ) -> None:
+        compressed = tmp_path / "compressed" / f"{codex_rollout.name}.zst"
+        compressed.parent.mkdir()
+        raw_bytes = zstandard.ZstdCompressor().compress(codex_rollout.read_bytes())
+        compressed.write_bytes(raw_bytes)
+        writer = SourceArchiveWriter(tmp_path / "archive", base=compressed.parent)
+
+        convert_codex_and_audit(compressed, archive=writer)
+
+        (archived,) = writer.files
+        assert archived.relative_path == compressed.name
+        assert archived.size == len(raw_bytes)
+        assert archived.sha256 == hashlib.sha256(raw_bytes).hexdigest()
+
+    def test_claude_code_rejects_compressed_transcript(
+        self, synthetic_session: Path, tmp_path: Path
+    ) -> None:
+        compressed = tmp_path / f"{synthetic_session.name}.zst"
+        compressed.write_bytes(zstandard.ZstdCompressor().compress(synthetic_session.read_bytes()))
+        with pytest.raises(InvalidSessionInput):
+            convert_and_audit(compressed)
 
 
 def test_edges_helper_returns_ready_to_write_lines() -> None:
