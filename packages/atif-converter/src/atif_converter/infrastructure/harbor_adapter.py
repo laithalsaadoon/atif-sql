@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import zstandard
 from loguru import logger
 
 if TYPE_CHECKING:
@@ -55,7 +56,7 @@ class ConversionResult:
         return not self.validation_errors
 
 
-def require_transcript_file(path: Path) -> None:
+def require_transcript_file(path: Path, *, allow_compressed: bool = False) -> None:
     """Refuse anything that is not an existing ``.jsonl`` transcript.
 
     Called at the TOP of each use case, before the fingerprint snapshot: the
@@ -64,11 +65,15 @@ def require_transcript_file(path: Path) -> None:
     ``FileNotFoundError`` — exit 1 from the CLI, indistinguishable from a crash
     — instead of the terminal input verdict the caller can act on.
 
+    When ``allow_compressed`` is set (Codex rollouts), ``.jsonl.zst`` is
+    accepted alongside plain ``.jsonl``.
+
     Raises
     ------
-        InvalidSessionInput: the path is absent, or not a ``.jsonl`` file.
+        InvalidSessionInput: the path is absent, or not a supported transcript file.
     """
-    if path.suffix != ".jsonl" or not path.is_file():
+    suffixes: tuple[str, ...] = (".jsonl", ".jsonl.zst") if allow_compressed else (".jsonl",)
+    if not path.name.endswith(suffixes) or not path.is_file():
         msg = f"not a session JSONL file: {path}"
         raise InvalidSessionInput(msg)
 
@@ -88,24 +93,25 @@ def validate_trajectory(trajectory: dict[str, Any]) -> tuple[str, ...]:
     return () if ok else tuple(str(e) for e in validator.errors)
 
 
-def read_session(session_jsonl: Path) -> LoadedSession:
+def read_session(session_jsonl: Path, *, allow_compressed: bool = False) -> LoadedSession:
     """Read one session's files once, fingerprinted and parsed in the same pass.
 
     The reader half of the seam: :func:`convert_loaded_session` converts what
     this returns, and the use case audits the same records, so the files are
-    read once for everything. A transcript that is not UTF-8 is classified as
-    a ``ConversionError`` here, as it was when the converter did its own read,
-    so a materialize pass records one per-session failure and continues.
+    read once for everything. A transcript that is not UTF-8 (or not valid
+    zstd for a ``.jsonl.zst`` rollout) is classified as a ``ConversionError``
+    here, as it was when the converter did its own read, so a materialize pass
+    records one per-session failure and continues.
 
     Raises
     ------
-        InvalidSessionInput: ``session_jsonl`` is not an existing ``.jsonl`` file.
-        ConversionError: a discovered file is not UTF-8.
+        InvalidSessionInput: ``session_jsonl`` is not an existing transcript file.
+        ConversionError: a discovered file is not UTF-8, or not valid zstd.
     """
-    require_transcript_file(session_jsonl)
+    require_transcript_file(session_jsonl, allow_compressed=allow_compressed)
     try:
         return load_session(session_jsonl)
-    except UnicodeDecodeError as exc:
+    except (UnicodeDecodeError, zstandard.ZstdError) as exc:
         msg = f"conversion failed for {session_jsonl}"
         raise ConversionError(msg) from exc
 

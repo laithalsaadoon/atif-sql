@@ -17,6 +17,7 @@ import stat
 from pathlib import Path
 
 import pytest
+import zstandard
 from corpus_fixtures import LIVE_NS, NOW_NS, STALE_NS, write_session
 
 from atif_corpus.application.materialize import CorpusAgentMismatchError, materialize
@@ -36,12 +37,15 @@ def write_rollout(
     *,
     mtime_ns: int,
     day: tuple[str, str, str] = ("2026", "09", "11"),
+    compressed: bool = False,
 ) -> Path:
     """Create one rollout in Codex's ``<YYYY>/<MM>/<DD>/`` layout with a fixed mtime."""
     day_dir = sessions_root.joinpath(*day)
     day_dir.mkdir(parents=True, exist_ok=True)
-    rollout = day_dir / f"rollout-{day[0]}-{day[1]}-{day[2]}T00-00-00-{session_id}.jsonl"
-    rollout.write_text(json.dumps({"type": "session_meta", "payload": {"id": session_id}}) + "\n")
+    name = f"rollout-{day[0]}-{day[1]}-{day[2]}T00-00-00-{session_id}.jsonl"
+    data = (json.dumps({"type": "session_meta", "payload": {"id": session_id}}) + "\n").encode()
+    rollout = day_dir / (f"{name}.zst" if compressed else name)
+    rollout.write_bytes(zstandard.ZstdCompressor().compress(data) if compressed else data)
     os.utime(rollout, ns=(mtime_ns, mtime_ns))
     return rollout
 
@@ -342,3 +346,18 @@ class TestOneCorpusHoldsOneAgent:
         second = _materialize_codex(codex_source_root, corpus_root)
         assert second.materialized_count == 1
         assert second.removed_session_ids == ()
+
+
+class TestCompressedRollouts:
+    def test_the_plain_form_of_a_rollout_wins_over_its_compressed_copy(
+        self, codex_source_root: Path
+    ) -> None:
+        plain = write_rollout(codex_source_root, SESSION_A, mtime_ns=STALE_NS)
+        write_rollout(codex_source_root, SESSION_A, mtime_ns=STALE_NS, compressed=True)
+        (session,) = scan_source_root(codex_source_root, CODEX_LAYOUT)
+        assert session.source_files == (str(plain),)
+
+    def test_a_compressed_rollout_alone_is_a_session(self, codex_source_root: Path) -> None:
+        path = write_rollout(codex_source_root, SESSION_A, mtime_ns=STALE_NS, compressed=True)
+        (session,) = scan_source_root(codex_source_root, CODEX_LAYOUT)
+        assert session.session_jsonl == str(path)

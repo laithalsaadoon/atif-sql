@@ -164,12 +164,13 @@ def convert_codex_and_audit(
 
     Raises
     ------
-        InvalidSessionInput: ``rollout_jsonl`` is not an existing ``.jsonl`` file.
+        InvalidSessionInput: ``rollout_jsonl`` is not an existing ``.jsonl``
+            or ``.jsonl.zst`` file.
         SourceMutatedDuringConversion: the rollout changed between the
             read and the end of the audit, so the artifacts would not
             describe the rollout as it stands.
     """
-    loaded = read_session(rollout_jsonl)
+    loaded = read_session(rollout_jsonl, allow_compressed=True)
     snapshot = loaded.snapshot
     # Attachments out BEFORE conversion, named by the same record ids the
     # enrichment pass writes into ``source_uuids`` (an edge's uuid depends on
