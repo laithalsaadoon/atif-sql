@@ -12,7 +12,7 @@ and ``--format json`` writes an envelope object in place of the bare array.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -194,6 +194,19 @@ class TestClipCell:
         assert clipped.endswith('vvv"]}')
         assert omitted > 0
         assert len(clipped) <= 80
+
+    def test_a_nested_value_json_cant_write_is_measured_as_its_text(self) -> None:
+        """A MAP keyed by dates reaches Python as a dict no JSON object can hold."""
+        keyed_by_date = {date(2020, 1, 1): "x" * 100}
+        clipped, omitted = clip_cell(keyed_by_date, 60)
+        assert isinstance(clipped, str)
+        assert clipped.startswith("{datetime.date(")
+        assert clipped.endswith("xxx'}")
+        assert omitted > 0
+        assert len(clipped) <= 60
+        short = {date(2020, 1, 1): "x"}
+        assert clip_cell(short, 40) == (short, 0)
+        assert clip_cell(short, 40)[0] is short
 
     def test_other_values_are_measured_as_the_text_json_writes(self) -> None:
         stamp = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
@@ -528,6 +541,21 @@ class TestQueryCaps:
         last = capsys.readouterr().out.splitlines()[-1]
         assert last.endswith(
             "truncated: more_rows=true clipped_cells=0 max_rows=3 max_cell_chars=none"
+        )
+
+    @pytest.mark.parametrize("fmt", [OutputFormat.CSV, OutputFormat.TABLE])
+    def test_a_cell_cap_clips_a_map_keyed_by_dates(
+        self, fmt: OutputFormat, corpus: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _query(
+            "SELECT MAP {DATE '2020-01-01': repeat('x', 100)} AS m",
+            corpus,
+            max_cell_chars=40,
+            fmt=fmt,
+        )
+        last = capsys.readouterr().out.splitlines()[-1]
+        assert last.endswith(
+            "truncated: more_rows=false clipped_cells=1 max_rows=none max_cell_chars=40"
         )
 
     def test_json_envelope_format(self, corpus: Path, capsys: pytest.CaptureFixture[str]) -> None:
