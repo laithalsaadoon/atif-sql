@@ -13,6 +13,12 @@ harbor==0.22.0's Codex conversion over real rollouts from ``~/.codex/sessions``
 written by codex-cli 0.153.4 and 0.154.0. Our converter
 (:mod:`atif_converter.domain.codex_conversion`) is a parity port of that
 conversion, so these losses are ours now, by choice.
+
+Gaps (8) to (10)
+came later, with Codex's multi-agent rollouts. They were read off the
+protocol source of ``openai/codex`` at ``rust-v0.175.0`` and checked against
+harbor 0.28.0's converter, which dispatches on the same six payload types and
+reads none of the three.
 """
 
 from __future__ import annotations
@@ -128,6 +134,28 @@ class CodexFidelityGap(Enum):
     #: indistinguishable in the trajectory; ``edges.jsonl`` keeps the raw
     #: role, so the distinction survives in the corpus but not in the steps.
     DEVELOPER_ROLE_FLATTENED_TO_SYSTEM = "codex_developer_role_flattened_to_system"
+
+    #: (8) ``agent_message`` items are what one Codex agent sent another: an
+    #: ``author`` and a ``recipient`` agent path and a ``content`` list. They
+    #: match no branch of the payload-type dispatch, in this port or in harbor
+    #: 0.28.0, and the body is usually an ``encrypted_content`` part with only
+    #: a plain header beside it, so there is no text to build a step from. The
+    #: enrichment pass counts them in
+    #: ``trajectory.extra["codex_agent_message_count"]``.
+    AGENT_MESSAGES_DROPPED = "codex_agent_messages_dropped"
+
+    #: (9) ``additional_tools`` items carry the tool declarations a session ran
+    #: with, grouped by namespace (the code-mode ``exec`` tool's description
+    #: among them). None reaches the trajectory, so which tools the model was
+    #: offered is not recorded. Counted in
+    #: ``trajectory.extra["codex_additional_tools_count"]``.
+    ADDITIONAL_TOOLS_DROPPED = "codex_additional_tools_dropped"
+
+    #: (10) A top-level ``inter_agent_communication_metadata`` record says
+    #: whether the inter-agent message beside it started a turn
+    #: (``trigger_turn``). It is counted under its own name in
+    #: ``record_counts`` and reaches neither a step nor a session event.
+    INTER_AGENT_METADATA_DROPPED = "codex_inter_agent_metadata_dropped"
 
 
 #: Gaps every harbor 0.22.0 Codex conversion exhibits regardless of rollout

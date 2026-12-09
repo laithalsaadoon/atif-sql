@@ -27,6 +27,32 @@ Cache split
     the honest repair: it tells a reader the step list has a seam without
     inventing a step to mark it.
 
+Tool namespaces
+    Codex names a tool by ``namespace`` plus ``name`` (``functions`` /
+    ``exec``, ``collaboration`` / ``send_message``, an MCP server's namespace
+    and its tool). harbor reads the name alone, so the tool call's
+    ``function_name`` stays the bare name every query already keys on, and the
+    namespace lands on that call's ``extra["namespace"]``, by call id. A call
+    Codex wrote no namespace for gets no key, and two tools that share a name
+    stay distinguishable.
+
+Sub-agent lineage
+    A spawned agent thread writes a rollout of its own, and its
+    ``session_meta`` is the only record naming the thread that spawned it.
+    ``agent.extra`` gains ``parent_thread_id`` (the parent rollout's session
+    id), ``agent_nickname`` and ``agent_path``, read from
+    ``source.subagent.thread_spawn`` (where harbor 0.28.0 reads them) and
+    otherwise from the same keys at the top of ``session_meta``, plus
+    ``multi_agent_version``. The keys keep Codex's own names, as the ones the
+    port already copies do. A rollout that states none gains none.
+
+``AGENT_MESSAGES_DROPPED`` / ``ADDITIONAL_TOOLS_DROPPED``
+    ``trajectory.extra["codex_agent_message_count"]`` and
+    ``trajectory.extra["codex_additional_tools_count"]`` say how many
+    ``agent_message`` and ``additional_tools`` items the rollout carried
+    (each present only when nonzero). Neither becomes a step, for the reason
+    its gap gives, so the count is what tells a reader how much is missing.
+
 ATTRIBUTION STRATEGY: identity first, and position only where the format
 leaves no id
 -----------------------------------------------------------------------------
@@ -93,6 +119,28 @@ _LEFTOVER_MESSAGES = "enrichment_leftover_messages"
 #: ``DEVELOPER_ROLE_FLATTENED_TO_SYSTEM``.
 _ROLE_TO_SOURCE: dict[str, str] = {"user": "user", "assistant": "agent"}
 
+#: ``tool_calls[].extra`` key for the namespace Codex filed the tool under.
+_NAMESPACE = "namespace"
+
+#: Response items that open a tool call and may name its namespace.
+_CALL_ITEM_TYPES: frozenset[str] = frozenset({"function_call", "custom_tool_call"})
+
+#: ``agent.extra`` keys that say which sub-agent a rollout belongs to and which
+#: thread spawned it. Codex writes each one inside
+#: ``session_meta.source.subagent.thread_spawn`` and again at the top of
+#: ``session_meta``.
+_SPAWN_KEYS: tuple[str, ...] = ("parent_thread_id", "agent_nickname", "agent_path")
+
+#: ``agent.extra`` key for the multi-agent runtime the thread ran under, which
+#: ``session_meta`` states at its top level only.
+_MULTI_AGENT_VERSION = "multi_agent_version"
+
+#: ``trajectory.extra`` counts of the response items no step is built from.
+_UNCONVERTED_ITEM_COUNTS: dict[str, str] = {
+    "agent_message": "codex_agent_message_count",
+    "additional_tools": "codex_additional_tools_count",
+}
+
 #: Payload types that CONSUME a pending reasoning record, mirroring harbor's
 #: normalization: each one clears ``pending_reasoning`` after reading it.
 _REASONING_CONSUMERS: frozenset[str] = frozenset(
@@ -149,6 +197,12 @@ class _RolloutIndex:
     reasoning_for: dict[str, str] = field(default_factory=dict)
     #: ``compacted`` records seen.
     compaction_count: int = 0
+    #: call_id -> the namespace its call record names.
+    namespace_for: dict[str, str] = field(default_factory=dict)
+    #: ``trajectory.extra`` count key -> items of that type seen.
+    unconverted_items: dict[str, int] = field(default_factory=dict)
+    #: The first ``session_meta`` record's payload, the one the port reads.
+    session_meta: dict[str, Any] | None = None
 
 
 def _index_rollout(records: list[tuple[dict[str, Any], str]]) -> _RolloutIndex:
@@ -180,6 +234,10 @@ def _index_rollout(records: list[tuple[dict[str, Any], str]]) -> _RolloutIndex:
         if record_type == "compacted":
             index.compaction_count += 1
             continue
+        if record_type == "session_meta":
+            if index.session_meta is None:
+                index.session_meta = payload
+            continue
         if record_type == "event_msg":
             if payload.get("type") == "token_count" and saw_model_output:
                 api_call_number += 1
@@ -192,6 +250,11 @@ def _index_rollout(records: list[tuple[dict[str, Any], str]]) -> _RolloutIndex:
         item_type = payload.get("type")
         if item_type == "reasoning":
             pending_reasoning = record_id
+            continue
+
+        count_key = _UNCONVERTED_ITEM_COUNTS.get(_str(item_type) or "")
+        if count_key is not None:
+            index.unconverted_items[count_key] = index.unconverted_items.get(count_key, 0) + 1
             continue
 
         if _str(item_type) in _REASONING_CONSUMERS and pending_reasoning is not None:
@@ -219,9 +282,12 @@ def _index_rollout(records: list[tuple[dict[str, Any], str]]) -> _RolloutIndex:
         call_id = payload.get("call_id")
         if isinstance(call_id, str) and call_id:
             index.by_call_id.setdefault(call_id, []).append(record_id)
-            if _str(item_type) in {"function_call", "custom_tool_call"}:
+            if _str(item_type) in _CALL_ITEM_TYPES:
                 pending_call_api[call_id] = current_api_call
                 saw_model_output = True
+                namespace = payload.get(_NAMESPACE)
+                if isinstance(namespace, str) and namespace:
+                    index.namespace_for.setdefault(call_id, namespace)
 
     return index
 
@@ -242,6 +308,63 @@ def _step_call_ids(step: dict[str, Any]) -> set[str]:
                 if isinstance(call_id, str) and call_id:
                     ids.add(call_id)
     return ids
+
+
+def _attach_namespaces(step: dict[str, Any], namespace_for: dict[str, str]) -> None:
+    """Write each tool call's namespace into its ``extra``, by call id."""
+    for call in step.get("tool_calls") or []:
+        if not isinstance(call, dict):
+            continue
+        call_id = call.get("tool_call_id")
+        namespace = namespace_for.get(call_id) if isinstance(call_id, str) else None
+        if namespace is None:
+            continue
+        extra = call.get("extra")
+        if not isinstance(extra, dict):
+            extra = {}
+            call["extra"] = extra
+        extra[_NAMESPACE] = namespace
+
+
+def _text(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _agent_lineage(session_meta: dict[str, Any] | None) -> dict[str, str]:
+    """The sub-agent keys a ``session_meta`` payload states, in a fixed order.
+
+    ``source.subagent.thread_spawn`` is read first because that is where harbor
+    0.28.0 reads the same three keys; the top-level copy covers a rollout that
+    carries only it.
+    """
+    if session_meta is None:
+        return {}
+    source = session_meta.get("source")
+    subagent = source.get("subagent") if isinstance(source, dict) else None
+    spawn = subagent.get("thread_spawn") if isinstance(subagent, dict) else None
+    lineage: dict[str, str] = {}
+    for key in _SPAWN_KEYS:
+        value = _text(spawn.get(key)) if isinstance(spawn, dict) else None
+        if value is None:
+            value = _text(session_meta.get(key))
+        if value is not None:
+            lineage[key] = value
+    version = _text(session_meta.get(_MULTI_AGENT_VERSION))
+    if version is not None:
+        lineage[_MULTI_AGENT_VERSION] = version
+    return lineage
+
+
+def _record_agent_lineage(trajectory: dict[str, Any], lineage: dict[str, str]) -> None:
+    """Merge ``lineage`` into ``agent.extra``, after the keys the port copied."""
+    agent = trajectory.get("agent")
+    if not lineage or not isinstance(agent, dict):
+        return
+    extra = agent.get("extra")
+    if not isinstance(extra, dict):
+        extra = {}
+        agent["extra"] = extra
+    extra.update(lineage)
 
 
 def _step_extra(step: dict[str, Any]) -> dict[str, Any]:
@@ -276,7 +399,7 @@ def enrich_codex_trajectory(
     *,
     copy_input: bool = True,
 ) -> dict[str, Any]:
-    """Return ``trajectory`` with Codex source attribution and cache totals.
+    """Return ``trajectory`` with Codex source attribution, namespaces, lineage and totals.
 
     Parameters
     ----------
@@ -319,6 +442,9 @@ def enrich_codex_trajectory(
                 if reasoning_id is not None and reasoning_id not in attributed:
                     attributed.append(reasoning_id)
         _attach(step, attributed)
+        _attach_namespaces(step, index.namespace_for)
+
+    _record_agent_lineage(trajectory, _agent_lineage(index.session_meta))
 
     # Pass 3 — position, over the non-assistant message steps only.
     truncated_at, leftover_messages = _attribute_non_agent_messages(steps, index.non_agent_messages)
@@ -329,6 +455,9 @@ def enrich_codex_trajectory(
     _record_cache_total(trajectory, extra)
     if index.compaction_count:
         extra["codex_compaction_count"] = index.compaction_count
+    for count_key in _UNCONVERTED_ITEM_COUNTS.values():
+        if index.unconverted_items.get(count_key):
+            extra[count_key] = index.unconverted_items[count_key]
     if truncated_at is not None:
         extra[_TRUNCATED_AT] = truncated_at
         logger.warning(

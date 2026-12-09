@@ -29,6 +29,8 @@ block, turn ids and token counts, and counts each as dropped because none
 becomes a step or a row of its own. A record type whose fate depends on the
 kind inside it (``system``, ``attachment``, ``event_msg``) carries the best
 disposition one of its kinds gets, and the section for the kind refines it.
+A Codex ``item_completed`` event follows the same rule one level down: it is
+``captured`` because some of the item types it carries are.
 
 A name ending in ``*`` is a prefix: ``hook_*`` covers every attachment type
 the converter captures by that prefix. Key sections are only compared for a

@@ -33,8 +33,9 @@ ROW SHAPE (:data:`SESSION_EVENT_FIELDS`, key order stable)::
 ``event_type`` is the raw record ``type`` (``system``, ``attachment``,
 ``cost-state``, ``mode``, ``permission-mode``; for Codex ``compacted`` or
 ``event_msg``) and ``subtype`` names the kind inside it (``system.subtype``,
-``attachment.type``, a Codex ``payload.type``; ``None`` where the record type
-is the whole story). ``seq`` is the row's position in the session's record
+``attachment.type``, a Codex ``payload.type``, or for a Codex ``item_completed``
+event the type of the item it carries; ``None`` where the record type is the
+whole story). ``seq`` is the row's position in the session's record
 order (main file first, then side files, as read), because ``cost-state`` and
 ``mode`` records carry no timestamp. ``parent_uuid`` is the record's
 ``parentUuid``: for an attachment it's the record the attachment follows,
@@ -133,8 +134,22 @@ _CLAUDE_ENVELOPE: Final = frozenset(
 CODEX_WHOLE_RECORD_TYPES: Final = frozenset({"compacted"})
 #: ``event_msg`` records kept, by ``payload.type``.
 CODEX_EVENT_MSG_TYPES: Final = frozenset(
-    {"turn_aborted", "error", "stream_error", "context_compacted", "warning"}
+    {
+        "turn_aborted",
+        "error",
+        "stream_error",
+        "context_compacted",
+        "warning",
+        "thread_settings_applied",
+    }
 )
+#: The ``event_msg`` type that carries a finished turn item under ``item``.
+_CODEX_ITEM_COMPLETED: Final = "item_completed"
+#: ``item_completed`` records kept, by ``payload.item.type``: a sub-agent
+#: starting, being messaged, interrupted or finishing, and a compaction with
+#: how long it took. The other item types repeat a response item or are read
+#: by the result-signals pass.
+CODEX_COMPLETED_ITEM_TYPES: Final = frozenset({"SubAgentActivity", "ContextCompaction"})
 
 
 def _bounded_container(value: dict[str, Any] | list[Any], depth: int) -> tuple[Any, bool]:
@@ -298,6 +313,11 @@ def _codex_kind(record: dict[str, Any]) -> tuple[str, str | None] | None:
         kind = payload.get("type")
         if isinstance(kind, str) and kind in CODEX_EVENT_MSG_TYPES:
             return record_type, kind
+        if kind == _CODEX_ITEM_COMPLETED:
+            item = payload.get("item")
+            item_type = item.get("type") if isinstance(item, dict) else None
+            if isinstance(item_type, str) and item_type in CODEX_COMPLETED_ITEM_TYPES:
+                return record_type, item_type
     return None
 
 
@@ -312,7 +332,9 @@ def codex_session_events(records: Iterable[tuple[dict[str, Any], str]]) -> list[
     ``uuid`` is the same id ``edges.jsonl`` gives the record
     (:func:`~atif_converter.domain.codex_edges.record_id`, line-numbered per
     source file), so a row joins ``messages`` on it. A rollout has no parent
-    pointer and no sidechain, so those columns are ``None`` / ``False``.
+    pointer and no sidechain, so those columns are ``None`` / ``False``. An
+    ``item_completed`` row's payload keeps the whole item under ``item``,
+    beside the thread and turn ids and the two millisecond timestamps.
     """
     rows: list[dict[str, Any]] = []
     line_numbers: dict[str, int] = {}
@@ -396,6 +418,7 @@ __all__ = [
     "CLAUDE_ATTACHMENT_TYPES",
     "CLAUDE_SYSTEM_SUBTYPES",
     "CLAUDE_WHOLE_RECORD_TYPES",
+    "CODEX_COMPLETED_ITEM_TYPES",
     "CODEX_EVENT_MSG_TYPES",
     "CODEX_WHOLE_RECORD_TYPES",
     "PAYLOAD_LIST_MAX_ITEMS",
