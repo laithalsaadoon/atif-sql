@@ -22,6 +22,10 @@ from listing_fixtures import (
     SPECS,
     STEERED_EARLY,
     STEERED_LATE,
+    TIE_DAY,
+    TIED,
+    TIED_NEWEST_FIRST,
+    UNDATED,
     run_error,
     run_json,
 )
@@ -344,11 +348,60 @@ class TestPaging:
         assert second["next_cursor"] is None
 
 
+class TestPagingTies:
+    """Sessions the start time can't order: the id is what the cursor steps over."""
+
+    def test_the_fixture_holds_equal_starts_and_undated_sessions(
+        self, tied_corpus: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        lines = {
+            line["session_id"]: line
+            for line in run_json(capsys, sessions, corpus_root=tied_corpus, lake=False)["sessions"]
+        }
+        assert {lines[spec.session_id]["started_at"] for spec in TIED} == {f"{TIE_DAY} 10:00:10"}
+        assert [lines[spec.session_id]["started_at"] for spec in UNDATED] == [None, None]
+
+    @pytest.mark.parametrize("flags", [{"kind": "all"}, {}, {"kind": "one_shot_job"}])
+    def test_a_page_of_one_walks_every_session_once_in_order(
+        self, flags: dict[str, Any], tied_corpus: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        seen: list[str] = []
+        cursor: str | None = None
+        while True:
+            payload = run_json(
+                capsys,
+                sessions,
+                corpus_root=tied_corpus,
+                lake=False,
+                limit=1,
+                cursor=cursor,
+                **flags,
+            )
+            seen.extend(_ids(payload))
+            if payload["next_cursor"] is None:
+                break
+            cursor = str(payload["next_cursor"])
+            assert len(seen) <= len(TIED_NEWEST_FIRST)
+        assert seen == list(TIED_NEWEST_FIRST)
+
+    def test_a_page_that_ends_inside_a_tie_resumes_inside_it(
+        self, tied_corpus: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        first = run_json(capsys, sessions, corpus_root=tied_corpus, lake=False, limit=2)
+        assert _ids(first) == list(TIED_NEWEST_FIRST[:2])
+        rest = run_json(
+            capsys, sessions, corpus_root=tied_corpus, lake=False, cursor=first["next_cursor"]
+        )
+        assert _ids(rest) == list(TIED_NEWEST_FIRST[2:])
+        assert rest["next_cursor"] is None
+
+
 class TestRefusals:
     @pytest.mark.parametrize(
         ("flags", "needle"),
         [
             ({"since": "last tuesday"}, "--since"),
+            ({"since": "999999999d"}, "--since names an instant outside the years 1 to 9999"),
             ({"until": "2026-13-45"}, "--until"),
             ({"kind": "interactive,robot"}, "--kind takes one or more of"),
             ({"since": "2026-03-05", "until": "2026-03-01"}, "is not after --since"),

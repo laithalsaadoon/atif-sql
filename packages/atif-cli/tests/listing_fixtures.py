@@ -87,6 +87,40 @@ STEERED_LATE = Spec(
 #: Oldest first; the listing shows them in the reverse order.
 SPECS: tuple[Spec, ...] = (STEERED_EARLY, JOB_EARLY, AUDIT, JOB_LATE, STEERED_LATE)
 
+#: Sessions for the paging tests: three that start at the same instant, one a
+#: day either side of them, and two whose records carry no timestamp. The ids
+#: are the only thing that orders the three, and the only thing that orders
+#: the two.
+TIE_DAY = "2026-04-02"
+TIED: tuple[Spec, ...] = tuple(
+    Spec(f"b{n}000000-0000-4000-8000-00000000000{n}", TIE_DAY, "/work/api", "claude-test-1", (ask,))
+    for n, ask in ((1, "Sort the imports."), (2, "Run the linter."), (3, "Bump the version."))
+)
+BEFORE_TIE = Spec(
+    "b4000000-0000-4000-8000-000000000004",
+    "2026-04-01",
+    "/work/api",
+    "claude-test-1",
+    ("Draft the release notes.",),
+)
+AFTER_TIE = Spec(
+    "b5000000-0000-4000-8000-000000000005",
+    "2026-04-03",
+    "/work/api",
+    "claude-test-1",
+    ("Tag the release.",),
+)
+UNDATED: tuple[Spec, ...] = tuple(
+    Spec(f"b{n}000000-0000-4000-8000-00000000000{n}", "", "/work/api", "claude-test-1", (ask,))
+    for n, ask in ((6, "Archive the old logs."), (7, "Rotate the keys."))
+)
+
+#: The order the listing shows them in: newest first, equal starts by id
+#: descending, and the undated sessions after every dated one.
+TIED_NEWEST_FIRST: tuple[str, ...] = tuple(
+    spec.session_id for spec in (AFTER_TIE, *reversed(TIED), BEFORE_TIE, *reversed(UNDATED))
+)
+
 STORY_EARLY = (
     "The user asked for a config key to be renamed across the codebase. "
     + "The agent searched for every reader of the key and edited each one in turn. " * 3
@@ -99,7 +133,11 @@ STORY_LATE = (
 
 
 def write_session(source_root: Path, spec: Spec) -> Path:
-    """One convertible transcript: each ask answered by one assistant message."""
+    """One convertible transcript: each ask answered by one assistant message.
+
+    A spec with no ``day`` writes records with no ``timestamp``, so the
+    session has no start time.
+    """
     project_dir = source_root / "-work-proj"
     project_dir.mkdir(parents=True, exist_ok=True)
     main = project_dir / f"{spec.session_id}.jsonl"
@@ -141,6 +179,9 @@ def write_session(source_root: Path, spec: Spec) -> Path:
             }
         )
         parent = f"{sid}-a{turn}"
+    if not spec.day:
+        for event in events:
+            del event["timestamp"]
     main.write_text("\n".join(json.dumps(e) for e in events) + "\n")
     stale_ns = time.time_ns() - _STALE_OFFSET_NS
     os.utime(main, ns=(stale_ns, stale_ns))
@@ -222,6 +263,22 @@ def bare_corpus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return corpus
 
 
+@pytest.fixture(scope="module")
+def tied_corpus(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The paging sessions materialized with no lake, once a module; read-only."""
+    base = tmp_path_factory.mktemp("tied")
+    source = base / "src" / "projects"
+    for spec in (*TIED, BEFORE_TIE, AFTER_TIE, *UNDATED):
+        write_session(source, spec)
+    corpus = base / "corpus-tied"
+    with pytest.MonkeyPatch.context() as patch:
+        for var in ("ATIF_SQL_CORPUS_ROOT", "ATIF_SQL_LANCE_URI", "ATIF_SQL_EMBED_MODEL_ID"):
+            patch.delenv(var, raising=False)
+        with contextlib.redirect_stdout(io.StringIO()):
+            materialize(source_root=source, corpus_root=corpus, fmt="json")  # type: ignore[arg-type]
+    return corpus
+
+
 def run_json(capsys: pytest.CaptureFixture[str], command: Any, *args: Any, **kwargs: Any) -> Any:
     """Run a command with ``--format json`` and return its parsed stdout."""
     capsys.readouterr()
@@ -240,4 +297,4 @@ def run_error(
 
 
 #: What ``conftest.py`` re-exports: the fixtures. Tests import the rest by name.
-__all__ = ["bare_corpus", "built_listing", "listing_corpus"]
+__all__ = ["bare_corpus", "built_listing", "listing_corpus", "tied_corpus"]
