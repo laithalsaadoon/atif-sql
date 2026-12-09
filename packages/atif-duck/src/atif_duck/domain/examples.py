@@ -63,6 +63,8 @@ CATEGORY_VALUES: tuple[str, ...] = cast("tuple[str, ...]", get_args(Category))
 #:
 #: * ``sid`` — a real session id, picked from the corpus itself so the
 #:   example runs verbatim on ANY materialized corpus.
+#: * ``sids``: the five newest session ids as a list, picked from the corpus
+#:   for the same reason. A caller passes a list literal.
 #: * ``query_vec`` — a stored embedding L2-NORMALIZED into a unit-norm probe,
 #:   matching what ``embed_query`` returns, so the example runs on any corpus
 #:   without fabricating a dim-wide literal. The normalization is not
@@ -81,6 +83,10 @@ ARG_EXEMPLARS: dict[str, str] = {
     "sid": "(SELECT session_id FROM sessions LIMIT 1)",
     "from_step": "1",
     "to_step": "30",
+    "sids": (
+        "(SELECT list(session_id) FROM "
+        "(SELECT session_id FROM sessions ORDER BY started_at DESC LIMIT 5))"
+    ),
     "since_days": "30",
     "last_n_days": "30",
     "k": "10",

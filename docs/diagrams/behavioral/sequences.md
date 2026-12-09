@@ -28,7 +28,7 @@ sequenceDiagram
 
 Sources, in dispatch order:
 
-- CLI materialize: `packages/atif-cli/src/atif_cli/app.py:878`; report rendered at `:1042`.
+- CLI materialize: `packages/atif-cli/src/atif_cli/app.py:888`; report rendered at `:1052`.
 - materialize UC: `packages/atif-corpus/src/atif_corpus/application/materialize.py:1501`;
   `read_watermark` at `:425` called from `:1624`, `scan_sources` called at `:1626`, `build_plan` called
   at `:1700`, `_write_session` at `:613` called from `:778`, watermark advanced at `:1780-1783`, report
@@ -86,11 +86,11 @@ Sources, in dispatch order:
   the lake is attached), `register_views` `:1024`, `register_vss` `:1695`, `register_macros` `:1999`,
   then the authorship surface, the `find_text` macro, and the analytics pair.
 - DuckDB in-process: the connection opened by the CLI; the sandbox settings and
-  `lock_configuration` are issued against it at `packages/atif-cli/src/atif_cli/app.py:597-606`.
+  `lock_configuration` are issued against it at `packages/atif-cli/src/atif_cli/app.py:607-616`.
 - corpus artifacts: on the per-session path, session globs read through `read_json` at
   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:754-769`; the analytics parquets bind
-  through `packages/atif-duck/src/atif_duck/infrastructure/analytics.py:159`, with the analytics
-  macros at `:277`.
+  through `packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191`, with the analytics
+  macros at `:316`.
 - Lance store: written by atif-embed and read here, both through DuckDB's lance extension;
   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1756-1775` loads it and ATTACHes the
   store (installing it is `install_lance_extension` at `:1679`, behind `atif-sql embed`); the
@@ -125,8 +125,8 @@ sequenceDiagram
 
 Sources, in dispatch order:
 
-- CLI analyze: `packages/atif-cli/src/atif_cli/app.py:1725`; settings resolved at `:1808-1815`,
-  `run_analyze` called at `:1826`.
+- CLI analyze: `packages/atif-cli/src/atif_cli/app.py:1828`; settings resolved at `:1911-1918`,
+  `run_analyze` called at `:1929`.
 - run_analyze: `packages/atif-analytics/src/atif_analytics/application/analyze.py:45`; the
   `stages` list at `:117-124`, each stage invoked at `:145`.
 - CorpusReader: `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:471`,

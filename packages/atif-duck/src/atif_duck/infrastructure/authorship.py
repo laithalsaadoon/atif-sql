@@ -14,9 +14,13 @@ every corpus, before any analytics pipeline has run (``requires: core``):
 * ``session_outcomes`` — one row per session: ``kind`` (interactive |
   one_shot_job | turn_audit), ``outcome`` (pass | block | reviewer_blocked |
   interrupted | clean_end) and the three counts behind them.
+* ``session_briefs(sids)``: a table macro, one line per listed session, with
+  its kind and the first thing a human typed in it. ``atif-sql sessions``
+  builds its listing from it.
 
-Must run after ``register_views`` (the bodies bind against ``steps`` at
-CREATE time) and before the analytics macros, which read ``human_turns``.
+Must run after ``register_views`` (the bodies bind against ``steps`` and
+``sessions`` at CREATE time) and before the analytics macros, which read
+``human_turns``.
 """
 
 from __future__ import annotations
@@ -39,6 +43,13 @@ if TYPE_CHECKING:
 #: code fence and any whitespace. Turn-audit sessions end on one of these.
 _VERDICT_OK_TRUE_RE = r"""^\s*(```(json)?\s*)?\{\s*"ok"\s*:\s*true"""
 _VERDICT_OK_FALSE_RE = r"""^\s*(```(json)?\s*)?\{\s*"ok"\s*:\s*false"""
+
+#: Longest ``session_briefs.first_ask``, in characters. A longer ask ends on an
+#: ellipsis at this length.
+_FIRST_ASK_CHARS = 160
+
+#: A run of whitespace, collapsed to one space so ``first_ask`` is one line.
+_WHITESPACE_RUN_RE = r"\s+"
 
 
 #: The relation ``session_outcomes`` reads: every step of every session.
@@ -108,7 +119,10 @@ def session_outcomes_select(steps: SqlFragment) -> SqlFragment:
 
 
 def register_authorship(con: duckdb.DuckDBPyConnection) -> None:
-    """Create ``step_author`` then ``user_steps``, ``human_turns``, ``session_outcomes``.
+    """Create ``step_author``, its three views, then ``session_briefs``.
+
+    In order: ``step_author``, ``user_steps``, ``human_turns``,
+    ``session_outcomes``, ``session_briefs``.
 
     Raises
     ------
@@ -162,7 +176,48 @@ def register_authorship(con: duckdb.DuckDBPyConnection) -> None:
         con.execute(
             f"CREATE OR REPLACE VIEW session_outcomes AS {session_outcomes_select(_STEPS_VIEW)};"  # nosec B608 - module constants and domain SqlFragment constants only
         )
-        logger.debug("Registered step_author, user_steps, human_turns, session_outcomes")
+        # One line per session whose id is in ``sids``. Every filter is
+        # ``list_contains`` over the argument rather than a join on the id:
+        # with a list literal (or a bound list) DuckDB folds it to a constant
+        # and pushes it into each scan, so the steps of the listed sessions
+        # are read and no others. A join against the unnested list reads
+        # every user step of the corpus to classify the few it keeps.
+        con.execute(
+            f"""
+            CREATE OR REPLACE MACRO session_briefs(sids) AS TABLE (
+                SELECT s.session_id,
+                       s.corpus,
+                       s.started_at,
+                       o.kind,
+                       s.step_count,
+                       s.total_cost_usd,
+                       s.cwd,
+                       CASE WHEN length(a.ask) > {_FIRST_ASK_CHARS}
+                            THEN left(a.ask, {_FIRST_ASK_CHARS} - 1) || '…'
+                            ELSE a.ask END AS first_ask
+                  FROM sessions s
+                  LEFT JOIN (
+                      SELECT session_id, kind
+                        FROM session_outcomes
+                       WHERE list_contains(sids, session_id)
+                  ) o ON o.session_id = s.session_id
+                  LEFT JOIN (
+                      SELECT session_id,
+                             trim(regexp_replace(
+                                 arg_min(message, step_id), '{_WHITESPACE_RUN_RE}', ' ', 'g'
+                             )) AS ask
+                        FROM human_turns
+                       WHERE list_contains(sids, session_id)
+                       GROUP BY session_id
+                  ) a ON a.session_id = s.session_id
+                 WHERE list_contains(sids, s.session_id)
+                 ORDER BY s.started_at DESC, s.session_id DESC
+            );
+            """  # noqa: S608  # nosec B608 - module constants only
+        )
+        logger.debug(
+            "Registered step_author, user_steps, human_turns, session_outcomes, session_briefs"
+        )
     except Exception:
         logger.exception("Failed to register the authorship surface")
         raise

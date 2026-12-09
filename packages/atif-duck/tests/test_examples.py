@@ -19,7 +19,7 @@ from collections.abc import Iterator
 
 import duckdb
 import pytest
-from duck_fixtures import build_corpus
+from duck_fixtures import PASTED_SHA, SESSION_IDS, build_corpus
 from test_analytics_views import _populate_analytics
 from test_vss import _write_lance
 
@@ -41,6 +41,7 @@ from atif_duck.domain.examples import (
 )
 from atif_duck.infrastructure import (
     analytics as analytics_mod,
+    authorship as authorship_mod,
     find_text as find_text_mod,
     registry as registry_mod,
 )
@@ -125,6 +126,34 @@ def test_view_examples_return_rows(full_con: duckdb.DuckDBPyConnection) -> None:
             continue
         rows = full_con.execute(example.sql).fetchall()
         assert rows, f"{example.name}: view example returned zero rows on the fixture corpus"
+
+
+def test_session_briefs_example_returns_rows(full_con: duckdb.DuckDBPyConnection) -> None:
+    """The exemplar list names real sessions, so the example yields their lines."""
+    example = next(e for e in EXAMPLES if e.name == "session_briefs")
+    cursor = full_con.execute(example.sql)
+    columns = [d[0] for d in cursor.description]
+    rows = [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
+    assert {row["session_id"] for row in rows} == set(SESSION_IDS)
+    assert {row["first_ask"] for row in rows} >= {
+        "Tidy the docs. [image sha256:" + PASTED_SHA + " image/png 90 bytes]"
+    }
+
+
+def test_story_examples_carry_a_step_range(full_con: duckdb.DuckDBPyConnection) -> None:
+    """Each narrate view's example shows ``first_step_id`` and ``last_step_id`` resolved.
+
+    The fixture's stories and windows start on steps the corpus holds, so the
+    first id is never NULL; the range is what a reader opens next.
+    """
+    for name in ("session_narration", "session_stories", "subagent_stories"):
+        example = next(e for e in EXAMPLES if e.name == name)
+        cursor = full_con.execute(example.sql)
+        columns = [d[0] for d in cursor.description]
+        rows = [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
+        assert rows, name
+        assert all(isinstance(row["first_step_id"], int) for row in rows), name
+        assert "last_step_id" in columns, name
 
 
 def test_semantic_search_example_returns_rows(full_con: duckdb.DuckDBPyConnection) -> None:
@@ -232,6 +261,7 @@ def test_table_macro_names_match_ddl() -> None:
     """TABLE_MACRO_NAMES must equal the macros whose DDL says ``AS TABLE``."""
     source = (
         inspect.getsource(registry_mod.register_macros)
+        + inspect.getsource(authorship_mod.register_authorship)
         + inspect.getsource(analytics_mod.register_analytics_macros)
         + inspect.getsource(find_text_mod)
     )

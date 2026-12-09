@@ -258,6 +258,17 @@ Every session is eligible, `one_shot_job` and `turn_audit` sessions included.
   main-chain `window_count` and `step_count` it covers and the `subagent_count` and
   `subagent_window_count` folded into it. All three are views over append-only parquet under
   `analytics/`.
+- Step ranges. Each of the three views ends on `first_step_id` and `last_step_id`, the
+  `steps.step_id` of `first_step_uuid` and `last_step_uuid`, so a row points at steps a reader can
+  open: `SELECT * FROM steps WHERE session_id = ... AND step_id BETWEEN first_step_id AND
+  last_step_id`. Subagent steps sit inline in that range with their own `agent_id`, so a
+  main-chain window's own steps are the ones whose `agent_id` is NULL. The parquet stores the
+  uuids only. The view resolves them against `steps` when
+  it's read, in one scan of `steps` that both columns share. The scan runs even when a query
+  doesn't select either column
+  (`packages/atif-duck/src/atif_duck/infrastructure/analytics.py:140-155`). An id is NULL when no
+  step has that uuid as its first source uuid: the session's rows aren't in the lake yet, or a
+  later converter version grouped its records into steps differently.
 - Resuming. A stream's read position is its last window row. When a session grows after it was
   narrated, the next run continues each stream from the step after its own `last_step_uuid` with
   its next `window_index`, leaves the earlier rows alone, and tells again the stories whose windows
@@ -510,9 +521,76 @@ List every core and analytics view with its columns and every macro signature, e
 
 Flags:
 
-- `--format`: a TTY listing, or a JSON object carrying `views`, `view_requires` (view name to `requires`), `macros` (each with `name`, `params`, and `requires`), and `examples_hint`. `:2723`
+- `--format`: a TTY listing, or a JSON object carrying `views`, `view_requires` (view name to `requires`), `macros` (each with `name`, `params`, and `requires`), `examples_hint`, and `describe_hint`. `:2485`
 
-The answer comes from the static `VIEW_SCHEMA`, `MACRO_SIGNATURES`, `ANALYTICS_VIEW_SCHEMA`, and `ANALYTICS_MACRO_SIGNATURES` dicts with no DuckDB import and no view registration. `requires` is `core` for an object that binds on any corpus, `analytics` for one that binds once `analyze` has written its parquet, and `vss` for one that needs the embedding store. `:2738-2747`
+The answer comes from the static `VIEW_SCHEMA`, `MACRO_SIGNATURES`, `ANALYTICS_VIEW_SCHEMA`, and `ANALYTICS_MACRO_SIGNATURES` dicts with no DuckDB import and no view registration. `requires` is `core` for an object that binds on any corpus, `analytics` for one that binds once `analyze` has written its parquet, and `vss` for one that needs the embedding store. `:2605-2614`
+
+## `sessions`
+
+```
+atif-sql sessions [OPTIONS]
+```
+
+List sessions newest first, one line each, a page at a time: the session id, when it started, its kind, its step count, its estimated cost, the first thing a human typed in it, and the first sentence of its story where the narrate stage has written one. It reads the lake when the lake holds the corpus, as `query` does, and makes no model call.
+`packages/atif-cli/src/atif_cli/sessions.py:311`
+
+Flags:
+
+- `--since`: keep sessions that started at or after this instant, an ISO 8601 date such as `2026-03-01` or a timestamp. A value with no offset is UTC. `:313`
+- `--until`: keep sessions that started before this instant. A bare date includes that whole day. `:314`
+- `--kind`: keep one kind (`interactive`, `one_shot_job`, `turn_audit`), or several separated by commas; `all`, the default, keeps every kind. `:315`
+- `--cwd`: keep sessions whose working directory contains this text, matched literally. `:316`
+- `--limit`: lines per page, `1` to `500`; default `50`. `:317`
+- `--cursor`: continue after the last line of an earlier page. Pass the `next_cursor` that page printed, with the same filters. `:318`
+- `--agent`: `claude-code` (default) or `codex`; selects which corpus is listed. `:319`
+- `--corpus-root`: override the materialized corpus root. `:320`
+- `--all-corpora`: list every corpus the lake holds; each line's `corpus` says which one it came from. It exits `78` without a usable lake and `64` together with `--no-lake`. `:321`
+- `--lake` / `--no-lake`: read the lake when it holds the corpus (default), or read the per-session files. `:322`
+- `--format`: a table on a TTY, a JSON object on a pipe. `:323`
+
+On a pipe the output is one object: `sessions` (each with `session_id`, `corpus`, `started_at`, `kind`, `step_count`, `total_cost_usd`, `cwd`, `first_ask`, `story`, and `ref`), `count`, `limit`, `next_cursor`, and `filters`, which repeats the bounds as they were applied. `next_cursor` is null on the last page. On a TTY the table is followed by `more: repeat with --cursor <cursor>` when another page exists.
+
+What each field holds:
+
+- `kind` is `session_outcomes.kind`. A session with no main-chain step has none.
+- `total_cost_usd` is the estimate `sessions` carries, and null when any step's model has no price.
+- `first_ask` is the first main-chain step a human wrote (`human_turns`), with runs of whitespace collapsed to one space and cut to 160 characters; a cut ask ends on an ellipsis (`packages/atif-duck/src/atif_duck/infrastructure/authorship.py:43`). A session no person typed in, such as a turn audit, has none.
+- `story` is the first sentence of the session's `session_stories` row, at most 240 characters, and null for a session `analyze --narrate` hasn't narrated (`packages/atif-cli/src/atif_cli/sessions.py:188`).
+- `ref` names the whole session as a step range, `atif://<corpus>/<session>#1-<step_count>`. Step ids count from 1 with no gaps.
+
+The command runs two statements. The first selects one page of session ids from `sessions`, filtered and ordered, with one row more than the page so it knows whether another page exists. The second calls the `session_briefs` macro on exactly those ids and joins `session_stories` when that view is bound, so the step text it reads is the page's and no other session's (`:228`). `--kind` is the exception: the kind comes from classifying a session's user steps, so a kind filter classifies every session before the page can be cut, and on a large corpus that takes seconds where the unfiltered listing does not.
+
+Paging is by position, not by offset. The cursor encodes the sort key of the last line shown (start time, then session id, then corpus), so a session materialized between two calls can't shift a page (`:62`). A session with no step timestamp sorts after every dated one.
+
+`session_briefs(sids)` is in the catalog, so `query` can call it with a list of ids from anywhere: `SELECT * FROM session_briefs(['<session id>'])` (`packages/atif-duck/src/atif_duck/infrastructure/authorship.py:155`).
+
+Exit codes: `0` success, an empty page included; `64` a malformed `--since`, `--until`, `--kind`, `--limit`, or `--cursor`, refused before the corpus is opened, or `--all-corpora` together with `--no-lake`; `70` a DuckDB runtime error; `77` `root_refused`; `78` `--all-corpora` without a usable lake.
+
+## `describe`
+
+```
+atif-sql describe [OPTIONS] VIEW
+```
+
+Describe one view from the data: its columns and types as bound, its row count, the span of its first timestamp column, and two sample rows with every cell cut to 200 characters. `schema` answers from the static catalog and never opens the corpus; this is the look at real rows it can't give. It makes no model call.
+`packages/atif-cli/src/atif_cli/describe.py:158`
+
+Flags:
+
+- `VIEW`: required positional-only name of a catalog view. `:159`
+- `--agent`: `claude-code` (default) or `codex`; selects which corpus is read. `:162`
+- `--corpus-root`: override the materialized corpus root. `:163`
+- `--all-corpora`: describe the view over every corpus the lake holds. It exits `78` without a usable lake and `64` together with `--no-lake`. `:164`
+- `--lake` / `--no-lake`: read the lake when it holds the corpus (default), or read the per-session files. `:165`
+- `--format`: a short report on a TTY, a JSON object on a pipe. `:166`
+
+On a pipe the output is one object: `view`, `requires`, `description` (the catalog's), `columns` (each with `column` and `type`), `row_count`, `time_range` (`column`, `min`, `max`, or null for a view with no timestamp column), `samples` (one object per row, keyed by column), `sample_cell_chars`, and `clipped_cells`, the number of sample cells that were cut. `:91`
+
+The samples are the first two rows the scan yields, in no particular order. NULL, true, false, and numbers pass through as they are; a list or struct is shown as compact JSON; any text longer than 200 characters keeps its first 199 and ends on an ellipsis (`:70`). The row count is a `count(*)`, so a view computed from every step, such as `session_outcomes` or the story views, takes as long to describe as to query.
+
+The name is checked against the static catalog before the corpus is opened, and only a catalog view name reaches a statement. A name that isn't a view exits `65` with kind `catalog_error` and a hint listing up to three near names, by spelling first and then by the word typed appearing inside a name, so `stories` finds `session_stories` and `subagent_stories` (`:58`). A macro's name exits `65` with its signature. A catalog view the corpus hasn't bound yet, such as an analytics view before `analyze` has run, exits `65` and says what it requires.
+
+Exit codes: `0` success; `64` `--all-corpora` together with `--no-lake`; `65` `catalog_error`; `70` a DuckDB runtime error; `77` `root_refused`; `78` `--all-corpora` without a usable lake.
 
 ## `lake`
 

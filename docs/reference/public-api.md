@@ -318,6 +318,7 @@ MACRO_SIGNATURES: dict[str, tuple[str, ...]] = {
         "until_ts",
         "only_session",
     ),
+    "session_briefs": ("sids",),
 }
 ```
 

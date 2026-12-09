@@ -65,6 +65,9 @@ _COUNT_WORDS: dict[int, str] = {
     11: "eleven",
     12: "twelve",
     13: "thirteen",
+    14: "fourteen",
+    15: "fifteen",
+    16: "sixteen",
 }
 
 
@@ -247,6 +250,14 @@ class TestExamples:
         schema(fmt=OutputFormat.JSON)
         payload = json.loads(capsys.readouterr().out)
         assert "atif-sql examples" in payload["examples_hint"]
+
+    def test_schema_points_at_describe_in_both_formats(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        schema(fmt=OutputFormat.JSON)
+        assert "atif-sql describe <view>" in json.loads(capsys.readouterr().out)["describe_hint"]
+        schema(fmt=OutputFormat.TABLE)
+        assert "atif-sql describe <view>" in capsys.readouterr().out.splitlines()[-1]
 
 
 def _write_contract_corpus(root: Path) -> Path:

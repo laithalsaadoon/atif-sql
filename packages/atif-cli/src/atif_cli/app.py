@@ -8,9 +8,9 @@ Those five may never import each other, so every cross-package seam (the
 ConverterPort adapter, the clock, version pins, the DuckDB connection) is
 wired here, per docs/CONTRACT.md §CLI.
 
-The fourteen registered commands: nine ``@app.command`` functions, ``read``
-from :mod:`atif_cli.read`, ``find`` from :mod:`atif_cli.find`, and the ``cron``,
-``lake`` and ``corpus`` sub-apps:
+The sixteen registered commands: nine ``@app.command`` functions, four
+commands that live in their own modules (``read``, ``find``, ``sessions``,
+``describe``), and the ``cron``, ``lake`` and ``corpus`` sub-apps:
 
 * ``convert``      one-shot convert+audit for a single session JSONL
 * ``materialize``  sync the materialized corpus (RealConverter behind the port)
@@ -23,6 +23,9 @@ from :mod:`atif_cli.read`, ``find`` from :mod:`atif_cli.find`, and the ``cron``,
 * ``find``         keyword search over messages, tool arguments and tool results
 * ``examples``     derived, test-executed example queries (also ``query --examples``)
 * ``schema``       static catalog dump, no DuckDB bind, <50ms
+* ``sessions``     one line per session, newest first, paged (:mod:`atif_cli.sessions`)
+* ``describe``     one view's columns, row count, time range and two sample rows
+  (:mod:`atif_cli.describe`)
 * ``cron``         sub-app: ``install`` (prints, never writes) and ``status``
 * ``lake``         sub-app: ``rebuild``, ``verify``, ``status``, ``compact`` for
   the DuckLake every corpus is queried through
@@ -73,6 +76,7 @@ import cyclopts
 
 from atif_cli.corpus import corpus_app
 from atif_cli.cron import cron_app
+from atif_cli.describe import describe as describe_command
 from atif_cli.errors import EXIT_CODES, ClassifiedError
 from atif_cli.find import find
 from atif_cli.lake import lake_app
@@ -87,6 +91,7 @@ from atif_cli.output import (
     resolve_format,
 )
 from atif_cli.read import format_ref, format_ts, read
+from atif_cli.sessions import sessions as sessions_command
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
@@ -119,6 +124,9 @@ app.command(corpus_app)
 app.command(read)
 # `find` lives in its own module, lean at import like the groups above.
 app.command(find)
+# `sessions` and `describe` live in their own modules too.
+app.command(sessions_command, name="sessions")
+app.command(describe_command, name="describe")
 
 
 # ---------------------------------------------------------------------------
@@ -1943,6 +1951,7 @@ def registered_connection(
     all_corpora: bool,
     lake: bool,
     fmt: OutputFormat,
+    vss: bool = False,
 ) -> Generator[RegisteredConnection]:
     """Open a sized connection over the corpus for a command that runs its own SQL.
 
@@ -1950,10 +1959,16 @@ def registered_connection(
     SQL needs: the connection is sized to the host and spills into a private
     directory, extension auto-install is off, the lake is attached when it
     holds the corpus (else the per-session artifacts, after ``query``'s
-    one-line warning), and the catalog is registered. The embeddings store is
-    left unbound, so the lance extension is never needed, and the sandbox
-    grants are skipped: the caller's statements are constants with bound
-    parameters. Every failure exits with its classified code: 64 for
+    one-line warning), and the catalog is registered. The sandbox grants are
+    skipped: the caller's statements are constants with bound parameters.
+
+    ``vss`` binds the embeddings surface too. Off by default: a command that
+    never reads ``message_embeddings`` shouldn't load the lance extension or
+    fail on a store another provider wrote.
+
+    Every failure before the connection is handed over exits with its
+    classified code; errors raised by the caller's own statements pass
+    through for the caller to classify. The codes: 64 for
     ``--all-corpora`` with ``--no-lake`` or a malformed resource override, 77
     as root, 78 for ``--all-corpora`` without a usable lake, and the
     registration codes ``query`` uses.
@@ -1990,6 +2005,7 @@ def registered_connection(
     with _private_spill_dir() as spill_dir:
         con = duckdb.connect()
         try:
+            lake_reader = None
             try:
                 _configure_query_resources(con, resources, spill_dir)
                 lake_reader = (
@@ -1999,9 +2015,22 @@ def registered_connection(
                     if lake
                     else None
                 )
-                register(con, settings.corpus_root, skip_vss=True, lake=lake_reader)
+                if vss:
+                    embed_settings = _embed_settings(fmt)
+                    expected_model, expected_dim = embed_settings.expected_embedding_identity()
+                    register(
+                        con,
+                        settings.corpus_root,
+                        lance_uri=embed_settings.resolve_lance_uri(settings.corpus_root),
+                        expected_model=expected_model,
+                        expected_dim=expected_dim,
+                        lake=lake_reader,
+                        lance_uris=_embedding_stores(lake_reader, embed_settings),
+                    )
+                else:
+                    register(con, settings.corpus_root, skip_vss=True, lake=lake_reader)
             except REGISTRATION_ERRORS as exc:
-                err = classify_registration_error(exc)
+                err = _per_session_memory_hint(classify_registration_error(exc), exc, lake_reader)
                 emit_error(err, fmt)
                 raise SystemExit(err.exit_code) from exc
             yield RegisteredConnection(
@@ -2908,7 +2937,9 @@ def schema(
 
     Each object carries ``requires``: ``core`` binds on any corpus,
     ``analytics`` once ``atif-sql analyze`` has written its parquet, ``vss``
-    once ``atif-sql embed`` has built the store.
+    once ``atif-sql embed`` has built the store. The output ends by naming
+    the two commands that go further: ``examples`` for a tested statement per
+    object, ``describe`` for one view's row count and sample rows.
     """
     from atif_duck.domain.catalog import (
         ANALYTICS_MACRO_SIGNATURES,
@@ -2921,6 +2952,9 @@ def schema(
     views = {**VIEW_SCHEMA, **ANALYTICS_VIEW_SCHEMA}
     macros = {**MACRO_SIGNATURES, **ANALYTICS_MACRO_SIGNATURES}
     examples_hint = "tested example queries: atif-sql examples (or: atif-sql query --examples)"
+    describe_hint = (
+        "row count, time range and two sample rows of one view: atif-sql describe <view>"
+    )
     if resolve_format(fmt) is OutputFormat.TABLE:
         for name, cols in views.items():
             print(f"\n{name} ({len(cols)} cols, requires: {object_requires(name)})")
@@ -2931,6 +2965,7 @@ def schema(
             call = f"{macro}({', '.join(params)})"
             print(f"  {call:<44} requires: {object_requires(macro)}")
         print(f"\n{examples_hint}")
+        print(describe_hint)
         return
     emit_json(
         {
@@ -2943,6 +2978,7 @@ def schema(
                 for n, p in macros.items()
             ],
             "examples_hint": examples_hint,
+            "describe_hint": describe_hint,
         },
         fmt,
     )

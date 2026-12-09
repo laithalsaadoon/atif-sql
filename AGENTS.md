@@ -75,7 +75,9 @@ wheel bundles every member; members under `packages/*`):
   view's rows). Each stream is cut into windows
   (`domain.narration.plan_windows`, pure and property-tested) and gets one
   `session_narration` row per window (intent, actions, outcome, the first
-  and last step uuid, the model id and a prompt digest). Subagents go
+  and last step uuid, the model id and a prompt digest; the view adds
+  `first_step_id` and `last_step_id`, resolved against `steps` at read time,
+  as the two story views do). Subagents go
   first, deepest first: each is folded into a `subagent_stories` row with a
   short digest, and the window where its work ends is shown that digest
   (a window that only launched it is told it's still running). The
@@ -144,10 +146,12 @@ wheel bundles every member; members under `packages/*`):
   Layered: `application` > `infrastructure` > `domain`.
 - `packages/atif-cli`: cyclopts CLI composing the rest into commands
   (`convert`, `materialize`, `status`, `query`, `analyze`, `embed`,
-  `search`, `find`, `read`, `examples`, `schema`, `cron`, `lake`, `corpus`).
-  `read` lives in `atif_cli.read`; it opens its connection through
-  `atif_cli.app.catalog_connection`, which sizes it and registers one
-  corpus's views and macros without the embeddings surface or the sandbox.
+  `search`, `find`, `read`, `sessions`, `describe`, `examples`, `schema`,
+  `cron`, `lake`, `corpus`). `read`, `find`, `sessions` and `describe` live
+  in their own modules (`atif_cli.read`, `atif_cli.find`, `atif_cli.sessions`,
+  `atif_cli.describe`) and open the catalog through
+  `atif_cli.app.registered_connection`: the connection `query` prepares,
+  without the sandbox, for a command that runs statements it wrote itself.
 
 Rules of the road:
 
@@ -478,7 +482,11 @@ For an LLM agent driving `atif-sql`, the discovery loop is this:
 
 1. `atif-sql schema`: every view (with columns) and macro signature, core
    and analytics, each with what it `requires`, from the static catalog in
-   <50 ms. Its output ends with an `examples_hint`.
+   <50 ms. Its output ends with an `examples_hint` and a `describe_hint`.
+   `atif-sql describe <view>` opens the corpus for one view: columns as
+   bound, row count, the span of its first timestamp column, and two sample
+   rows with each cell cut to 200 characters. An unknown name exits 65 with
+   the nearest view names.
 2. `atif-sql examples` (alias: `atif-sql query --examples`): runnable
    example queries for every view and macro, DERIVED from the catalog (never
    hardcoded per object) and each one EXECUTED by
@@ -505,7 +513,15 @@ For an LLM agent driving `atif-sql`, the discovery loop is this:
    `turn_audit` sessions left out, and a cap of 20 hits (`--since`, `--kind`
    and `-k` change them). The macro scans, so give it a window when you call
    it from `query`: its scope is its last three arguments, and a `WHERE` on
-   its result is applied after the scan.
+   its result is applied after the scan. To find a session
+   by when it happened, `atif-sql sessions --since <date> --until <date>`
+   lists one line per session, newest first (id, start, kind, steps, cost,
+   the first human ask, the story's first sentence), 50 to a page with a
+   `next_cursor`; `--kind interactive` leaves out one-shot jobs and
+   automated turn audits. A `session_stories`, `subagent_stories`, or
+   `session_narration` row carries `first_step_id` and `last_step_id`, so
+   the steps behind a story are `steps WHERE session_id = ... AND step_id
+   BETWEEN` the two.
 4. `atif-sql read <session>`: read a stretch of one session word for word,
    each step with its tool calls and results (most steps hold no message
    text because the step is a tool call). `<session>` is an id, a unique
