@@ -18,21 +18,34 @@ name missing from `known_shapes.json` is exit 4 and names the variant; an enum t
 stopped parsing, a pin that is not a published release, a changelog without sections and a
 failed fetch are exit 1, never a clean report; and text from upstream notes reaches an issue
 only inside a fenced block, where it can notify nobody.
+
+The same script runs the conformance tool on the pending releases in the workflow (`plan`,
+`conform`, `issues --conform`), and that half is held here too, with running a command
+injected: which releases are picked, that a release which cannot be installed and a tool run
+that is not a result are failures and never findings, that a tool report reaches an issue
+with its drift rows and their fix-here lines inside a fenced block and its not-run rows with
+their reasons, and that the issue's state moves when a tool result changes and holds when
+only the evidence of a fresh recording does. One test builds the report with the tool's own
+report writer, so the reader here cannot drift from what the tool writes.
 """
 
 from __future__ import annotations
 
 import email.message
+import hashlib
 import http.client
 import importlib.util
 import io
 import json
+import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 import urllib.response
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
@@ -40,6 +53,9 @@ from typing import TYPE_CHECKING, Any, Self, override
 
 import pytest
 
+from atif_conformance.model import FixHere, Options, Point, Result, Status
+from atif_conformance.report import Report
+from atif_converter.domain.agents import AgentSource
 from atif_converter.domain.atif import UPSTREAM_VERSION
 
 if TYPE_CHECKING:
@@ -225,9 +241,138 @@ def test_the_workflow_runs_the_offline_tests_for_each_file_the_watch_reads() -> 
         relative = path.relative_to(ROOT).as_posix()
         assert path.exists(), relative
         assert f'- "{relative}' in workflow, f"{relative} is not a pull_request path"
-    # The allowlist sits in the conformance tool's tree, which is a path as a whole.
+    # The allowlist sits in the conformance tool's tree, which is a path as a whole, and
+    # every shipped module is on the chain the tool's offline run exercises.
     assert KNOWN_SHAPES.is_relative_to(ROOT / "conformance")
     assert '- "conformance/**"' in workflow
+    assert '- "packages/*/src/**"' in workflow
+
+
+def _jobs() -> dict[str, str]:
+    """The text of each job of the workflow, by job id."""
+    _, _, jobs = WORKFLOW.read_text("utf-8").partition("\njobs:\n")
+    starts = list(re.finditer(r"^  ([a-z][a-z-]*):\n", jobs, flags=re.MULTILINE))
+    ends = [*(found.start() for found in starts[1:]), len(jobs)]
+    return {
+        found.group(1): jobs[found.start() : end] for found, end in zip(starts, ends, strict=True)
+    }
+
+
+def _code(job: str) -> str:
+    """A job's text without its comment lines."""
+    return "\n".join(line for line in job.splitlines() if not line.lstrip().startswith("#"))
+
+
+def test_a_pull_request_runs_the_offline_tests_and_the_offline_tool_and_nothing_live() -> None:
+    jobs = _jobs()
+    assert set(jobs) == {"offline-tests", "watch", "conform", "issues"}
+    offline = _code(jobs["offline-tests"])
+    assert "if: github.event_name == 'pull_request'" in offline
+    assert re.search(r"^\s+- run: mise run conformance:test$", offline, flags=re.MULTILINE)
+    assert re.search(
+        r"^\s+mise run conformance:offline --markdown-out \S+ > /dev/null \|\| code=\$\?$",
+        offline,
+        flags=re.MULTILINE,
+    )
+    # Drift on the fixtures fails the pull request; 0 and 3 are the codes it lets through.
+    assert re.search(r"\n\s+0\) .*\n\s+3\) .*\n\s+\*\) .*exit 1 ;;", offline)
+    assert "conformance_release_watch.py" not in offline
+    assert "GITHUB_TOKEN" not in offline
+    # Nothing else runs on a pull request: `watch` is skipped, and the other two need it.
+    assert "if: github.event_name != 'pull_request'" in _code(jobs["watch"])
+
+
+def test_the_job_that_runs_an_upstreams_program_cannot_write_and_is_handed_no_token() -> None:
+    jobs = _jobs()
+    conform = _code(jobs["conform"])
+    assert "needs: watch" in conform
+    assert "matrix: ${{ fromJSON(needs.watch.outputs.matrix) }}" in conform
+    assert "fail-fast: false" in conform
+    assert re.findall(r"^\s+([a-z-]+): (?:read|write)\b", conform, flags=re.MULTILINE) == [
+        "contents"
+    ]
+    assert "contents: read" in conform
+    assert "token" not in conform.lower()
+    assert "secrets." not in WORKFLOW.read_text("utf-8")
+    # The upstream key reaches the shell through the environment, never through a template.
+    run_blocks = re.findall(r"run: \|\n((?:\s{10,}.*\n)+)", jobs["conform"])
+    assert run_blocks
+    assert all("${{" not in block for block in run_blocks)
+    assert '--upstream "$UPSTREAM"' in conform
+    # The reports are uploaded before the job's color is decided, and under a name the
+    # `issues` job's pattern finds.
+    assert conform.index("upload-artifact@") < conform.index("exit 1")
+    assert "name: conformance-conform-${{ matrix.upstream }}" in conform
+    issues = _code(jobs["issues"])
+    assert "needs: [watch, conform]" in issues
+    assert "pattern: conformance-conform-*" in issues
+    assert "--conform conformance-conform" in issues
+    # One job can write, and it is not one that fetches an upstream or runs its program.
+    writers = [job for job, text in jobs.items() if re.search(r": write\b", _code(text))]
+    assert writers == ["issues"]
+    assert re.findall(r"conformance_release_watch\.py (\w+)", issues) == ["issues"]
+    assert "mise" not in issues
+
+
+def test_the_conform_job_outlasts_the_longest_the_script_can_take() -> None:
+    limit = re.search(
+        r"^    timeout-minutes: (\d+)$", _code(_jobs()["conform"]), flags=re.MULTILINE
+    )
+    assert limit is not None
+    longest = max(
+        watch.CONFORM_CAP
+        * (
+            (watch.INSTALL_TIMEOUT * (2 if recipe.setup_script else 1) + watch.VERSION_TIMEOUT)
+            * bool(recipe.package)
+            + watch.TOOL_TIMEOUT * len(recipe.tasks)
+        )
+        for recipe in watch.RECIPES.values()
+    )
+    # A quarter of an hour on top for the checkout and the toolchain. A job that is cut off
+    # uploads nothing, and the script's own limits are what leave a manifest behind.
+    assert int(limit.group(1)) * 60 >= longest + 15 * 60
+
+
+def test_every_action_is_pinned_by_commit_and_no_checkout_keeps_its_credentials() -> None:
+    workflow = WORKFLOW.read_text("utf-8")
+    uses = re.findall(r"uses: (\S+)", workflow)
+    assert uses
+    assert all(re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", action) for action in uses), uses
+    checkouts = sum(1 for action in uses if action.startswith("actions/checkout@"))
+    assert checkouts == len(_jobs())
+    kept_out = re.findall(r"^\s+persist-credentials: false$", workflow, flags=re.MULTILINE)
+    assert len(kept_out) == checkouts
+
+
+def test_the_watch_job_hands_on_the_plan_as_job_outputs() -> None:
+    watch_job = _code(_jobs()["watch"])
+    outputs = dict(
+        re.findall(
+            r"^      ([a-z-]+): \$\{\{ steps\.plan\.outputs\.([a-z-]+) \}\}",
+            watch_job,
+            flags=re.MULTILINE,
+        )
+    )
+    assert outputs == {
+        "conform": "conform",
+        "matrix": "matrix",
+        **{f"pending-{pin.key}": f"pending-{pin.key}" for pin in watch.load_pins(PINS)},
+    }
+    assert set(outputs) <= set(
+        watch.plan_outputs(
+            {"upstreams": [{"key": pin.key, "pending": []} for pin in watch.load_pins(PINS)]},
+            watch.CONFORM_CAP,
+        )
+    )
+
+
+def test_each_checklist_names_the_tool_run_that_shows_a_fix_took() -> None:
+    pins = {pin.key: " ".join(pin.checklist) for pin in watch.load_pins(PINS)}
+    assert set(pins) == set(watch.RECIPES)
+    for key, recipe in watch.RECIPES.items():
+        for task in recipe.tasks:
+            assert f"`{task.command()}" in pins[key], (key, task.task)
+    assert "`mise run conformance:atif" in pins["harbor"]
 
 
 @pytest.mark.parametrize(
@@ -1269,6 +1414,961 @@ def test_a_body_cut_off_part_way_is_retried_and_then_a_failed_fetch(
         watch.github_api("secret")("GET", "/repos/o/r/issues", None)
 
 
+# --- the conformance tool on a pending release ---------------------------------------------------
+
+#: A session id in the shape the tool's evidence carries, as a fresh recording names its file.
+_SESSION = "00000000-0000-7000-8000-000000000001"
+_OTHER_SESSION = "00000000-0000-7000-8000-000000000002"
+
+
+def _row(
+    check: str,
+    status: str,
+    *,
+    point: str = "claude-code",
+    version: str | None = "2.1.337",
+    source: str | None = "live",
+    evidence: Sequence[str] = (),
+    fixes: Sequence[tuple[str, str | None, str]] = (),
+) -> dict[str, Any]:
+    return {
+        "point": point,
+        "version": version,
+        "check": check,
+        "status": status,
+        "source": source,
+        "evidence": list(evidence),
+        "fix_here": [
+            {"file": file, "where": where, "change": change} for file, where, change in fixes
+        ],
+    }
+
+
+def _drift_row(session: str = _SESSION, name: str = "holo-frame") -> dict[str, Any]:
+    """A planted drift row: a record type the allowlist does not list, in a fresh recording."""
+    return _row(
+        "record-types",
+        "drift",
+        evidence=[
+            f"`{name}` in 1 record(s), first in live/claude-code/projects/demo/{session}.jsonl"
+        ],
+        fixes=[
+            ("conformance/known_shapes.json", "claude_code.record_types", f"list `{name}`"),
+            ("packages/atif-converter/src/atif_converter/domain/fidelity.py", "RecordType", ""),
+        ],
+    )
+
+
+def _passing_rows(count: int = 8) -> list[dict[str, Any]]:
+    return [_row(f"check-{index}", "pass", evidence=["as expected"]) for index in range(count)]
+
+
+def _tool_report(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """A tool report in the shape `conformance/run.py --json-out` writes, summary and all."""
+    drift = sum(1 for row in rows if row["status"] == "drift")
+    not_run = sum(1 for row in rows if row["status"] == "not-run")
+    return {
+        "schema": 1,
+        "generated_at": "2026-12-09T08:17:00Z",
+        "summary": {
+            "pass": len(rows) - drift - not_run,
+            "drift": drift,
+            "not_run": not_run,
+            "exit_code": 1 if drift else 3 if not_run else 0,
+        },
+        "results": list(rows),
+    }
+
+
+def _write_tool_report(
+    directory: Path, key: str, version: str, task: str, rows: Sequence[dict[str, Any]]
+) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    report = json.dumps(_tool_report(rows))
+    (directory / f"{key}-{version}-{task}.json").write_text(report, "utf-8")
+
+
+def _write_manifest(directory: Path, key: str, statuses: dict[str, str], cap: int = 3) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    manifest = {
+        "schema": 1,
+        "upstream": key,
+        "cap": cap,
+        "releases": [
+            {"version": version, "status": status, "reason": "", "runs": []}
+            for version, status in statuses.items()
+        ],
+    }
+    (directory / f"conform-{key}.json").write_text(json.dumps(manifest), "utf-8")
+
+
+def _pending() -> tuple[dict[str, Any], dict[str, Any]]:
+    """A check with releases pending for all three upstreams: the reports and their JSON.
+
+    Claude Code has four (2.1.337, 2.1.339, 2.1.340, 2.1.341), Codex one (0.175.0) and
+    harbor two (0.25.0, 0.28.0).
+    """
+    pins = [
+        replace(pin, dist_tag="next") if pin.kind == "npm" else pin
+        for pin in _pins(claude_code="2.1.336", codex="0.174.0")
+    ]
+    reports, code = _run(pins)
+    document = watch.report_json(list(reports.values()), code, "2026-12-09T08:17:00Z")
+    return reports, json.loads(json.dumps(document))
+
+
+def _findings(directory: Path, rows: Sequence[dict[str, Any]]) -> Any:
+    """Codex findings read back from disk: its one pending release, tested, with ``rows``."""
+    _write_manifest(directory, "codex", {"0.175.0": "tested"})
+    _write_tool_report(directory, "codex", "0.175.0", "live", rows)
+    return watch.read_findings(directory, "codex", ["0.175.0"])
+
+
+def test_up_to_the_cap_is_tested_oldest_first_and_the_newest_is_never_the_one_left_out() -> None:
+    assert watch.CONFORM_CAP == 3
+    assert watch.select_releases([], 3) == ([], [])
+    assert watch.select_releases(["0.25.0"], 3) == (["0.25.0"], [])
+    assert watch.select_releases(["2.1.10", "2.1.9", "2.1.11"], 3) == (
+        ["2.1.9", "2.1.10", "2.1.11"],
+        [],
+    )
+    pending = ["2.1.341", "2.1.337", "2.1.340", "2.1.339", "2.1.337"]
+    assert watch.select_releases(pending, 3) == (["2.1.337", "2.1.339", "2.1.341"], ["2.1.340"])
+    assert watch.select_releases(pending, 1) == (["2.1.341"], ["2.1.337", "2.1.339", "2.1.340"])
+    with pytest.raises(watch.UpstreamFormatError, match=r"not an X\.Y\.Z version"):
+        watch.select_releases(["2.1.341", "2.1.342-beta.1"], 3)
+
+
+def test_the_plan_lists_the_pending_versions_and_the_upstreams_to_run_the_tool_on() -> None:
+    _, document = _pending()
+    assert watch.plan_outputs(document, 3) == {
+        "pending-claude-code": "2.1.337 2.1.339 2.1.340 2.1.341",
+        "tested-claude-code": "2.1.337 2.1.339 2.1.341",
+        "pending-codex": "0.175.0",
+        "tested-codex": "0.175.0",
+        "pending-harbor": "0.25.0 0.28.0",
+        "tested-harbor": "0.25.0 0.28.0",
+        "matrix": '{"include":[{"upstream":"claude-code"},{"upstream":"codex"},{"upstream":"harbor"}]}',
+        "conform": "true",
+    }
+    # Nothing pending: an empty matrix, and the flag a job condition reads says so.
+    reports, code = _run(_pins(harbor="0.28.0"))
+    current = watch.report_json(list(reports.values()), code, "2026-12-09T08:17:00Z")
+    outputs = watch.plan_outputs(current, 3)
+    assert outputs["matrix"] == '{"include":[]}'
+    assert outputs["conform"] == "false"
+    assert outputs["pending-codex"] == ""
+    # An upstream this script has no run for is listed as pending and is not in the matrix.
+    other = {"upstreams": [{"key": "other", "pending": [{"version": "1.0.0"}]}]}
+    outputs = watch.plan_outputs(other, 3)
+    assert (outputs["pending-other"], outputs["tested-other"]) == ("1.0.0", "")
+    assert outputs["conform"] == "false"
+
+
+def _read_pending(report: dict[str, Any]) -> list[list[str]]:
+    return [
+        watch.pending_versions(key, upstream) for key, upstream in watch.report_upstreams(report)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("upstreams", "message"),
+    [
+        ([{"key": "x\ny=1", "pending": []}], "not a key this script reads"),
+        ([{"key": "codex", "pending": [{"version": "1.0.0\nmatrix=x"}]}], "not an X.Y.Z version"),
+        ([{"key": "codex", "pending": [{"version": "$(id)"}]}], "not an X.Y.Z version"),
+        ([{"key": "codex"}], "has no 'pending'"),
+    ],
+)
+def test_the_plan_puts_nothing_in_a_job_output_but_checked_keys_and_versions(
+    upstreams: list[Any], message: str
+) -> None:
+    with pytest.raises(watch.UpstreamFormatError, match=message):
+        watch.plan_outputs({"upstreams": upstreams}, 3)
+    # The same reading feeds `conform` and `issues`, so it refuses on its own as well.
+    with pytest.raises(watch.UpstreamFormatError, match=message):
+        _read_pending({"upstreams": upstreams})
+
+
+def test_plan_prints_the_outputs_and_appends_them_to_the_job_output_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, document = _pending()
+    report = tmp_path / "report.json"
+    report.write_text(json.dumps(document), "utf-8")
+    output = tmp_path / "github-output"
+    output.write_text("exit-code=3\n", "utf-8")
+    assert watch.main(["plan", "--report", str(report), "--github-output", str(output)]) == 0
+    printed = capsys.readouterr().out
+    assert "pending-codex=0.175.0\n" in printed
+    assert "conform=true\n" in printed
+    assert output.read_text("utf-8") == "exit-code=3\n" + printed
+    assert watch.main(["plan", "--report", str(report), "--cap", "1"]) == 0
+    assert "tested-claude-code=2.1.341\n" in capsys.readouterr().out
+    report.write_text("{}", "utf-8")
+    assert watch.main(["plan", "--report", str(report)]) == watch.EXIT_BROKEN
+    assert "has no 'upstreams'" in capsys.readouterr().err
+
+
+def test_the_reader_takes_what_the_tools_own_report_writer_writes(tmp_path: Path) -> None:
+    results = (
+        Result(
+            Point.CLAUDE_CODE,
+            "2.1.337",
+            "read-sessions",
+            Status.PASS,
+            ("3 file(s) read",),
+            source="live",
+        ),
+        Result(
+            Point.CLAUDE_CODE,
+            "2.1.337",
+            "record-types",
+            Status.DRIFT,
+            ("`holo-frame` in 1 record(s)",),
+            (FixHere("conformance/known_shapes.json", "claude_code.record_types", "list it"),),
+            source="live",
+        ),
+        Result(Point.ENGINE, None, "engine", Status.NOT_RUN, ("the lake did not open",)),
+    )
+    report = Report(
+        options=Options(
+            repo_root=ROOT,
+            workdir=tmp_path,
+            agents=(AgentSource.CLAUDE_CODE,),
+            sources=("live",),
+            legs=("shapes", "convert", "engine"),
+        ),
+        pins={"claude-code": "2.1.336"},
+        session_sets=(),
+        session_versions=(),
+        sources=("live",),
+        legs=("shapes", "convert", "engine"),
+        results=results,
+    )
+    assert report.to_json()["schema"] == watch.TOOL_REPORT_SCHEMA
+    task = watch.RECIPES["claude-code"].tasks[0]
+    path = tmp_path / f"{watch.report_stem('claude-code', '2.1.337', task)}.json"
+    path.write_text(report.to_json_text(), "utf-8")
+    found = watch.read_tool_run(tmp_path, "claude-code", "2.1.337", task)
+    assert (found.exit_code, found.passed, found.drift, found.not_run) == (
+        report.exit_code,
+        1,
+        1,
+        1,
+    )
+    assert [(row.status, row.point, row.version, row.check, row.source) for row in found.rows] == [
+        ("drift", "claude-code", "2.1.337", "record-types", "live"),
+        ("not-run", "engine", "", "engine", ""),
+    ]
+    assert found.rows[0].fixes == (
+        ("conformance/known_shapes.json", "claude_code.record_types", "list it"),
+    )
+    assert found.rows[1].evidence == ("the lake did not open",)
+    # The codes this script calls results are the tool's own three.
+    assert {watch.TOOL_EXIT_PASS, watch.TOOL_EXIT_DRIFT, watch.TOOL_EXIT_NOT_RUN} == {0, 1, 3}
+
+
+def _cut_short(report: dict[str, Any]) -> None:
+    report["results"] = report["results"][:1]
+
+
+def _summary_says_pass(report: dict[str, Any]) -> None:
+    report["summary"] = {"pass": 9, "drift": 0, "not_run": 0, "exit_code": 0}
+
+
+def _another_schema(report: dict[str, Any]) -> None:
+    report["schema"] = 2
+
+
+def _a_status_nobody_defined(report: dict[str, Any]) -> None:
+    report["results"][0]["status"] = "skipped"
+
+
+def _a_count_that_is_true(report: dict[str, Any]) -> None:
+    report["summary"]["drift"] = True
+
+
+@pytest.mark.parametrize(
+    ("damage", "message"),
+    [
+        (_cut_short, "its summary says"),
+        (_summary_says_pass, "its summary says"),
+        (_another_schema, "has schema 2"),
+        (_a_status_nobody_defined, "status is 'skipped'"),
+        (_a_count_that_is_true, "is not a count"),
+    ],
+)
+def test_a_tool_report_that_disagrees_with_itself_is_refused(
+    tmp_path: Path, damage: Callable[[dict[str, Any]], None], message: str
+) -> None:
+    task = watch.RECIPES["codex"].tasks[0]
+    report = _tool_report([*_passing_rows(), _drift_row()])
+    damage(report)
+    (tmp_path / "codex-0.175.0-live.json").write_text(json.dumps(report), "utf-8")
+    with pytest.raises(watch.ConformError, match=message):
+        watch.read_tool_run(tmp_path, "codex", "0.175.0", task)
+    with pytest.raises(watch.ConformError, match="cannot read"):
+        watch.read_tool_run(tmp_path, "codex", "0.176.0", task)
+
+
+class _Runner:
+    """Stands in for running a command: npm, node, an installed CLI, and `mise run`.
+
+    ``tool`` maps a version to what the tool does for it: the rows of the report it writes,
+    or an exit code with no report. ``npm`` maps a version to npm's exit code, and
+    ``reports_version`` to what the installed CLI prints for `--version`.
+    """
+
+    def __init__(
+        self,
+        tool: dict[str, Sequence[dict[str, Any]] | int],
+        *,
+        npm: dict[str, int] | None = None,
+        reports_version: dict[str, str] | None = None,
+        exit_code: dict[str, int] | None = None,
+    ) -> None:
+        self.tool = tool
+        self.npm = npm or {}
+        self.reports_version = reports_version or {}
+        self.exit_code = exit_code or {}
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv: Sequence[str], timeout: float) -> tuple[int, str]:
+        assert timeout > 0
+        call = list(argv)
+        self.calls.append(call)
+        if call[0] == "npm":
+            return self.npm.get(call[-1].rpartition("@")[2], 0), "added 2 packages"
+        if call[0] == "node":
+            return 0, ""
+        if call[-1] == "--version":
+            version = Path(call[0]).parents[2].name.rpartition("-")[2]
+            return 0, self.reports_version.get(version, f"{version} (a CLI)")
+        assert call[:2] == ["mise", "run"]
+        version = call[call.index("--json-out") - 1]
+        outcome = self.tool[version]
+        if isinstance(outcome, int):
+            return outcome, ""
+        report = _tool_report(outcome)
+        Path(call[call.index("--json-out") + 1]).write_text(json.dumps(report), "utf-8")
+        Path(call[call.index("--markdown-out") + 1]).write_text("# Conformance report\n", "utf-8")
+        reported = int(report["summary"]["exit_code"])
+        return self.exit_code.get(version, reported), "# Conformance report\n"
+
+
+def test_each_selected_release_is_installed_and_run_through_the_tool_oldest_first(
+    tmp_path: Path,
+) -> None:
+    out, tools = tmp_path / "out", tmp_path / "tools"
+    out.mkdir()
+    not_run = _row(
+        "sessions", "not-run", version=None, evidence=["claude exited 1 in scenario plain-text"]
+    )
+    runner = _Runner(
+        {
+            "2.1.337": _passing_rows(),
+            "2.1.339": [*_passing_rows(), _drift_row()],
+            "2.1.341": [not_run],
+        }
+    )
+    pending = ["2.1.337", "2.1.339", "2.1.340", "2.1.341"]
+    findings = watch.run_conformance("claude-code", pending, 3, out, tools, runner)
+    assert [(release.version, release.status) for release in findings.releases] == [
+        ("2.1.337", "tested"),
+        ("2.1.339", "tested"),
+        ("2.1.340", "skipped"),
+        ("2.1.341", "tested"),
+    ]
+    assert findings.failed() == []
+    # Drift and a check that did not run are results, not failures of the run.
+    assert [found.exit_code for release in findings.releases for found in release.runs] == [0, 1, 3]
+    prefix = tools / "claude-2.1.337"
+    binary = prefix / "node_modules" / ".bin" / "claude"
+    assert runner.calls[:4] == [
+        [
+            "npm",
+            "install",
+            "--prefix",
+            str(prefix),
+            "--no-audit",
+            "--no-fund",
+            "--ignore-scripts",
+            "--loglevel=error",
+            "@anthropic-ai/claude-code@2.1.337",
+        ],
+        ["node", str(prefix / "node_modules" / "@anthropic-ai" / "claude-code" / "install.cjs")],
+        [str(binary), "--version"],
+        [
+            "mise",
+            "run",
+            "conformance:claude-code",
+            "--source",
+            "live",
+            "--claude-bin",
+            str(binary),
+            "--claude-code-version",
+            "2.1.337",
+            "--json-out",
+            str(out / "claude-code-2.1.337-live.json"),
+            "--markdown-out",
+            str(out / "claude-code-2.1.337-live.md"),
+        ],
+    ]
+    assert [call[-1] for call in runner.calls if call[0] == "npm"] == [
+        f"@anthropic-ai/claude-code@{version}" for version in ("2.1.337", "2.1.339", "2.1.341")
+    ]
+    manifest = json.loads(json.dumps(watch.manifest_json(findings)))
+    assert manifest["upstream"] == "claude-code"
+    assert manifest["cap"] == 3
+    assert [(release["version"], release["status"]) for release in manifest["releases"]] == [
+        ("2.1.337", "tested"),
+        ("2.1.339", "tested"),
+        ("2.1.340", "skipped"),
+        ("2.1.341", "tested"),
+    ]
+    assert manifest["releases"][1]["runs"] == [
+        {
+            "name": "live",
+            "task": "conformance:claude-code",
+            "exit_code": 1,
+            "report": "claude-code-2.1.339-live.json",
+        }
+    ]
+    # What was written reads back as what was found.
+    (out / "conform-claude-code.json").write_text(json.dumps(manifest), "utf-8")
+    assert watch.read_findings(out, "claude-code", pending) == findings
+
+
+def test_codex_is_installed_without_a_setup_script_and_harbor_is_not_installed_at_all(
+    tmp_path: Path,
+) -> None:
+    out, tools = tmp_path / "out", tmp_path / "tools"
+    out.mkdir()
+    runner = _Runner({"0.175.0": _passing_rows()})
+    findings = watch.run_conformance("codex", ["0.175.0"], 3, out, tools, runner)
+    assert [call[0] for call in runner.calls[:2]] == [
+        "npm",
+        str(tools / "codex-0.175.0/node_modules/.bin/codex"),
+    ]
+    assert runner.calls[0][-1] == "@openai/codex@0.175.0"
+    assert runner.calls[2][2:10] == [
+        "conformance:codex",
+        "--source",
+        "live",
+        "--codex-bin",
+        str(tools / "codex-0.175.0/node_modules/.bin/codex"),
+        "--codex-version",
+        "0.175.0",
+        "--json-out",
+    ]
+    assert findings.failed() == []
+
+    runner = _Runner(
+        {
+            "0.25.0": _passing_rows(),
+            "0.28.0": [
+                _row(
+                    "vendored-models",
+                    "drift",
+                    point="atif",
+                    version="0.28.0",
+                    source=None,
+                    fixes=[
+                        (
+                            "packages/atif-converter/src/atif_converter/domain/atif/trajectory.py",
+                            None,
+                            "re-vendor",
+                        )
+                    ],
+                )
+            ],
+        }
+    )
+    findings = watch.run_conformance("harbor", ["0.28.0", "0.25.0"], 3, out, tools, runner)
+    # Two runs per release, the ATIF leg and the engine leg, and nothing installed.
+    assert [call[:5] for call in runner.calls] == [
+        ["mise", "run", "conformance:atif", "--harbor-version", "0.25.0"],
+        ["mise", "run", "conformance:engine", "--harbor-version", "0.25.0"],
+        ["mise", "run", "conformance:atif", "--harbor-version", "0.28.0"],
+        ["mise", "run", "conformance:engine", "--harbor-version", "0.28.0"],
+    ]
+    assert sorted(path.name for path in out.glob("harbor-*.json")) == [
+        "harbor-0.25.0-atif.json",
+        "harbor-0.25.0-engine.json",
+        "harbor-0.28.0-atif.json",
+        "harbor-0.28.0-engine.json",
+    ]
+    assert [[found.task.name for found in release.runs] for release in findings.releases] == [
+        ["atif", "engine"],
+        ["atif", "engine"],
+    ]
+    with pytest.raises(watch.ConformError, match="no conformance run is defined"):
+        watch.run_conformance("other", ["1.0.0"], 3, out, tools, runner)
+
+
+@pytest.mark.parametrize(
+    ("runner", "reason"),
+    [
+        (_Runner({}, npm={"0.175.0": 1}), "npm install of @openai/codex@0.175.0 exited 1"),
+        (
+            _Runner({}, reports_version={"0.175.0": "codex-cli 0.174.0"}),
+            "does not report version 0.175.0",
+        ),
+        # 10.175.0 and 0.175.01 are other versions, however they are printed.
+        (_Runner({}, reports_version={"0.175.0": "codex-cli 10.175.0"}), "does not report version"),
+        (_Runner({"0.175.0": 2}), "exited 2, which is not a result of the tool"),
+        (_Runner({"0.175.0": 124}), "exited 124, which is not a result of the tool"),
+        # A traceback exits 1 as drift does; the report that is not there tells them apart.
+        (_Runner({"0.175.0": 1}), "exited 1 and its report cannot be used"),
+        (
+            _Runner({"0.175.0": [_drift_row()]}, exit_code={"0.175.0": 0}),
+            "exited 0 and its report says 1",
+        ),
+    ],
+    ids=[
+        "npm fails",
+        "another version installed",
+        "a version that only contains the one asked for",
+        "a usage error",
+        "a timeout",
+        "exit 1 with no report",
+        "an exit code the report contradicts",
+    ],
+)
+def test_a_release_that_cannot_be_run_is_a_failure_and_never_a_finding(
+    tmp_path: Path, runner: _Runner, reason: str
+) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    runner.tool.setdefault("0.176.0", _passing_rows())
+    findings = watch.run_conformance(
+        "codex", ["0.175.0", "0.176.0"], 3, out, tmp_path / "t", runner
+    )
+    failed, later = findings.releases
+    assert (failed.version, failed.status) == ("0.175.0", "failed")
+    assert reason in failed.reason
+    assert failed.runs == ()
+    # The next release is still run: one that fails says nothing about the others.
+    assert (later.version, later.status) == ("0.176.0", "tested")
+    assert findings.failed() == ["0.175.0"]
+    summary = watch.render_conformance(findings)
+    assert "| 0.175.0 | could not be run; see the workflow run |" in summary
+    assert f"- 0.175.0: {failed.reason}" in summary
+
+
+def test_a_command_is_run_without_the_token_and_reports_a_timeout_and_a_missing_program(
+    monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "planted-token")
+    monkeypatch.setenv("GH_TOKEN", "planted-token")
+    monkeypatch.setenv("KEPT", "kept")
+    show = "import os; print(os.environ.get('GITHUB_TOKEN'), os.environ.get('GH_TOKEN'), os.environ['KEPT'], os.getcwd())"
+    assert watch.execute([sys.executable, "-c", show], 30) == (0, f"None None kept {ROOT}\n")
+    assert watch.execute([sys.executable, "-c", "import sys; sys.exit(3)"], 30) == (3, "")
+    assert watch.execute([sys.executable, "-c", "import time; time.sleep(30)"], 0.2) == (124, "")
+    assert watch.execute([str(ROOT / "no-such-program")], 30) == (127, "")
+    errors = capfd.readouterr().err
+    assert "did not finish in 0 s" in errors
+    assert "cannot start" in errors
+
+
+def _gone(pid: int) -> bool:
+    """True once process ``pid`` has ended, reaped or not."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    stat = Path(f"/proc/{pid}/stat")
+    return stat.exists() and stat.read_text("utf-8").rpartition(")")[2].split()[0] == "Z"
+
+
+def test_a_command_that_runs_out_of_time_takes_what_it_started_with_it(tmp_path: Path) -> None:
+    # `mise run` starts the tool, which starts a CLI: the child here starts a grandchild
+    # that would sleep on, writes down its pid, and waits.
+    pid_file = tmp_path / "grandchild.pid"
+    child = (
+        "import pathlib, subprocess, sys, time\n"
+        "grandchild = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(grandchild.pid))\n"
+        "time.sleep(60)\n"
+    )
+    started = time.monotonic()
+    assert watch.execute([sys.executable, "-c", child], 3) == (124, "")
+    assert time.monotonic() - started < 30
+    pid = int(pid_file.read_text("utf-8"))
+    deadline = time.monotonic() + 10
+    while not _gone(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert _gone(pid), "the grandchild outlived the command that started it"
+
+
+def test_conform_writes_the_reports_a_manifest_and_a_summary_and_fails_only_on_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, document = _pending()
+    report = tmp_path / "report.json"
+    report.write_text(json.dumps(document), "utf-8")
+    out = tmp_path / "out"
+    argv = ["conform", "--report", str(report), "--out", str(out), "--tools", str(tmp_path / "t")]
+    monkeypatch.setattr(watch, "execute", _Runner({"0.175.0": [*_passing_rows(), _drift_row()]}))
+    # Drift is a result: the reports are written and the command succeeds.
+    assert watch.main([*argv, "--upstream", "codex"]) == 0
+    assert sorted(path.name for path in out.iterdir()) == [
+        "codex-0.175.0-live.json",
+        "codex-0.175.0-live.md",
+        "conform-codex.json",
+        "conform-codex.md",
+    ]
+    summary = capsys.readouterr().out
+    assert summary == (out / "conform-codex.md").read_text("utf-8")
+    assert "| 0.175.0 | `mise run conformance:codex --source live` | drift | 1 | 0 | 8 |" in summary
+    assert (
+        "fix here: conformance/known_shapes.json, claude_code.record_types: list `holo-frame`"
+        in summary
+    )
+
+    monkeypatch.setattr(watch, "execute", _Runner({}, npm={"0.175.0": 1}))
+    assert watch.main([*argv, "--upstream", "codex"]) == watch.EXIT_BROKEN
+    manifest = json.loads((out / "conform-codex.json").read_text("utf-8"))
+    assert manifest["releases"][0]["status"] == "failed"
+    assert "## Could not be run" in capsys.readouterr().out
+
+    assert watch.main([*argv, "--upstream", "other"]) == watch.EXIT_BROKEN
+    assert "has no upstream 'other'" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        watch.main([*argv, "--upstream", "codex", "--cap", "0"])
+
+
+def test_a_tool_report_reaches_an_issue_with_its_drift_row_and_fix_here_inside_a_fence(
+    tmp_path: Path,
+) -> None:
+    reports, _ = _pending()
+    hostile = _row(
+        "keys",
+        "drift",
+        evidence=[
+            "key `x` seen; thanks @example-author, see #65420 and ```",
+            "second line\n### Checklist",
+        ],
+        fixes=[
+            ("conformance/known_shapes.json", "claude_code.keys.@example-author", "list ``` it")
+        ],
+    )
+    findings = _findings(tmp_path, [*_passing_rows(), _drift_row(), hostile])
+    body = watch.issue_body(reports["codex"], findings)
+    # The planted drift row is there with both places to edit, in the order the tool gave.
+    assert "drift: claude-code 2.1.337: record-types (live sessions)" in body
+    assert (
+        f"  - `holo-frame` in 1 record(s), first in live/claude-code/projects/demo/{_SESSION}.jsonl"
+        in body
+    )
+    assert (
+        "  fix here: conformance/known_shapes.json, claude_code.record_types: list `holo-frame`"
+        in body
+    )
+    assert (
+        "  fix here: packages/atif-converter/src/atif_converter/domain/fidelity.py, RecordType"
+        in body
+    )
+    outside = _outside_fences(body)
+    # Outside a fence: this script's words, the run's command and its counts.
+    assert "### What the conformance tool found" in outside
+    assert "| 0.175.0 | `mise run conformance:codex --source live` | drift | 2 | 0 | 8 |" in outside
+    assert "**0.175.0**, `mise run conformance:codex --source live`" in outside
+    # Nothing a tool report holds is outside one: no check name, no evidence, no file to fix.
+    for inside in (
+        "record-types",
+        "holo-frame",
+        "known_shapes.json, claude_code",
+        "fidelity.py",
+        "thanks",
+        "second line",
+    ):
+        assert inside in body
+        assert inside not in outside, inside
+    assert "@" not in outside
+    assert re.search(r"#\d", outside) is None
+    # A line break in a tool string cannot start a heading, and the checklist is still last.
+    assert outside.count("### Checklist") == 1
+    assert body.index("### What the conformance tool found") < body.index(
+        "### Releases since the pin"
+    )
+    assert body.rstrip().endswith(f"- [ ] {reports['codex'].pin.checklist[-1]}")
+    assert watch.marker_state(body, "codex")
+
+
+def test_a_live_leg_that_did_not_run_is_shown_as_not_run_with_its_reason(tmp_path: Path) -> None:
+    reports, _ = _pending()
+    reason = "codex 0.175.0 exited 1 in scenario plain-text; the stand-in saw no request"
+    not_run = _row(
+        "sessions",
+        "not-run",
+        point="codex",
+        version=None,
+        evidence=[reason],
+        fixes=[("conformance/atif_conformance/sources/live_codex.py", None, "")],
+    )
+    body = watch.issue_body(reports["codex"], _findings(tmp_path, [not_run]))
+    assert (
+        "| 0.175.0 | `mise run conformance:codex --source live` | not checked in full | 0 | 1 | 0 |"
+        in body
+    )
+    assert f"not run: codex: sessions (live sessions)\n  - {reason}\n" in body
+    assert "  fix here: conformance/atif_conformance/sources/live_codex.py\n" in body
+    # Never a pass, and never drift: nothing was looked at.
+    assert "the chain holds" not in body
+    assert "| drift |" not in body
+    assert reason not in _outside_fences(body)
+
+
+def test_a_release_past_the_cap_is_named_as_not_run_and_a_clean_run_has_no_block(
+    tmp_path: Path,
+) -> None:
+    reports, _ = _pending()
+    statuses = {"2.1.337": "tested", "2.1.339": "tested", "2.1.340": "skipped", "2.1.341": "tested"}
+    _write_manifest(tmp_path, "claude-code", statuses)
+    for version in ("2.1.337", "2.1.339", "2.1.341"):
+        _write_tool_report(tmp_path, "claude-code", version, "live", _passing_rows())
+    findings = watch.read_findings(tmp_path, "claude-code", list(statuses))
+    body = watch.issue_body(reports["claude-code"], findings)
+    assert "| 2.1.340 | not run: more than 3 releases are pending" in body
+    assert body.count("| the chain holds | 0 | 0 | 8 |") == 3
+    section = body[
+        body.index("### What the conformance tool found") : body.index("### Releases since")
+    ]
+    assert "```" not in section
+    assert "up to 3 a run with the newest always among them" in section
+
+
+def test_the_state_moves_when_a_tool_result_changes_and_holds_when_only_evidence_does(
+    tmp_path: Path,
+) -> None:
+    reports, _ = _pending()
+    codex = reports["codex"]
+
+    def state(name: str, rows: Sequence[dict[str, Any]]) -> str:
+        body = watch.issue_body(codex, _findings(tmp_path / name, rows))
+        found = watch.marker_state(body, "codex")
+        assert found
+        return str(found)
+
+    drift = state("drift", [*_passing_rows(), _drift_row()])
+    # The same finding from another day's recording: another file name, another count of
+    # passing rows, another line of evidence. The issue is left as it is.
+    again = _drift_row(session=_OTHER_SESSION)
+    again["evidence"].append("seen again in a second record")
+    assert again["evidence"] != _drift_row()["evidence"]
+    assert state("again", [*_passing_rows(11), again]) == drift
+    # A result that changed is another state: the drift is gone, a row drifted that had
+    # passed, a check could not run, the tool names another edit, the row ran over another
+    # source, or the release was tested at all.
+    changed = {
+        "fixed": _passing_rows(),
+        "a second drift row": [
+            *_passing_rows(),
+            _drift_row(),
+            _row(
+                "keys", "drift", fixes=[("conformance/known_shapes.json", "claude_code.keys", "")]
+            ),
+        ],
+        "not run": [*_passing_rows(), _row("record-types", "not-run", evidence=["no session"])],
+        "another edit": [*_passing_rows(), _drift_row(name="holo-deck")],
+        "another source": [*_passing_rows(), {**_drift_row(), "source": "fixtures"}],
+    }
+    states = {name: state(name.replace(" ", "-"), rows) for name, rows in changed.items()}
+    assert drift not in states.values()
+    assert len(set(states.values())) == len(states)
+    without_tool = watch.marker_state(watch.issue_body(codex), "codex")
+    assert without_tool not in {drift, *states.values()}
+    # And the upstream half still counts: the same tool result under another release list.
+    later = replace(codex.pending[0], version="0.176.0", tag="rust-v0.176.0")
+    grown = replace(codex, pending=[*codex.pending, later], newest="0.176.0")
+    findings = _findings(tmp_path / "grown", [*_passing_rows(), _drift_row()])
+    assert watch.marker_state(watch.issue_body(grown, findings), "codex") != drift
+
+
+def test_the_state_of_an_issue_without_tool_findings_is_the_digest_of_its_title_and_text() -> None:
+    reports, _ = _pending()
+    for key, report in reports.items():
+        marker, _, text = watch.issue_body(report).partition("\n")
+        digest = hashlib.sha256(f"{watch.issue_title(report)}\n{text}".encode()).hexdigest()[:16]
+        assert marker == f"<!-- conformance-release-watch upstream={key} state={digest} -->"
+
+
+def test_a_flood_of_tool_rows_stays_under_the_limit_and_says_where_the_rest_is(
+    tmp_path: Path,
+) -> None:
+    reports, _ = _pending()
+    long_line = "a record type " + "x" * 600
+    rows = [
+        _row(
+            f"check-{index}",
+            "drift",
+            evidence=[long_line] * 30,
+            fixes=[("conformance/known_shapes.json", "claude_code", long_line)] * 9,
+        )
+        for index in range(300)
+    ]
+    findings = _findings(tmp_path, rows)
+    body = watch.issue_body(reports["codex"], findings)
+    assert len(body) <= watch.ISSUE_BODY_LIMIT
+    section = body[
+        body.index("### What the conformance tool found") : body.index("### Releases since")
+    ]
+    assert len(section) <= watch.TOOL_SECTION_LIMIT + 1
+    assert (
+        "| 0.175.0 | `mise run conformance:codex --source live` | drift | 300 | 0 | 0 |" in section
+    )
+    assert "more row(s) are in the report artifact." in section
+    assert "x" * 500 not in body
+    assert "### Checklist" in body
+    # Fewer rows are cut before any row loses its fix-here lines, which are capped per row.
+    roomy = "\n".join(watch._render_tool(findings, 2, 1)).splitlines()
+    assert sum(1 for line in roomy if line.startswith("  fix here: ")) == 2 * watch.TOOL_FIX_CAP
+    assert "  - 29 more evidence line(s) are in the report" in roomy
+    assert "298 more row(s) are in the report artifact." in roomy
+
+
+def test_a_report_read_back_from_json_renders_the_issue_the_check_rendered() -> None:
+    reports, document = _pending()
+    by_key = dict(watch.report_upstreams(document))
+    assert set(by_key) == set(reports)
+    for key, report in reports.items():
+        rebuilt = watch.upstream_from_json(key, by_key[key])
+        assert rebuilt.pin.checklist == report.pin.checklist
+        assert watch.issue_title(rebuilt) == by_key[key]["issue"]["title"]
+        assert watch.issue_body(rebuilt) == by_key[key]["issue"]["body"] == watch.issue_body(report)
+        assert rebuilt.issue_wanted() == by_key[key]["issue_wanted"] == "open"
+    # An upstream with unknown wire names and an enum that moved comes back whole as well.
+    shapes = json.loads(KNOWN_SHAPES.read_text("utf-8"))
+    del shapes["codex"]["response_item_types"]["agent_message"]
+    routes = _routes()
+    del routes[f"https://raw.githubusercontent.com/openai/codex/rust-v0.175.0/{PAYLOAD_PATH}"]
+    reports, code = _run(_pins(), routes, shapes)
+    document = json.loads(
+        json.dumps(watch.report_json(list(reports.values()), code, "2026-12-09T00:00:00Z"))
+    )
+    codex = dict(watch.report_upstreams(document))["codex"]
+    assert watch.issue_body(watch.upstream_from_json("codex", codex)) == codex["issue"]["body"]
+    with pytest.raises(watch.UpstreamFormatError, match="has no 'checklist'"):
+        watch.upstream_from_json(
+            "codex", {key: value for key, value in codex.items() if key != "checklist"}
+        )
+
+
+def _all_results(directory: Path) -> None:
+    """Conformance results for every pending release of :func:`_pending`."""
+    statuses = {"2.1.337": "tested", "2.1.339": "tested", "2.1.340": "skipped", "2.1.341": "tested"}
+    _write_manifest(directory, "claude-code", statuses)
+    for version in ("2.1.337", "2.1.339", "2.1.341"):
+        _write_tool_report(directory, "claude-code", version, "live", _passing_rows())
+    _write_manifest(directory, "codex", {"0.175.0": "tested"})
+    _write_tool_report(directory, "codex", "0.175.0", "live", [*_passing_rows(), _drift_row()])
+    _write_manifest(directory, "harbor", {"0.25.0": "tested", "0.28.0": "tested"})
+    for version in ("0.25.0", "0.28.0"):
+        for task in ("atif", "engine"):
+            _write_tool_report(directory, "harbor", version, task, _passing_rows(3))
+
+
+def test_the_tool_findings_are_put_into_each_open_issue_and_into_no_other(tmp_path: Path) -> None:
+    reports, document = _pending()
+    _all_results(tmp_path)
+    merged, problems = watch.with_tool_findings(document, tmp_path)
+    assert problems == []
+    by_key = dict(watch.report_upstreams(merged))
+    for key, report in reports.items():
+        issue = by_key[key]["issue"]
+        findings = watch.read_findings(
+            tmp_path, key, [release.version for release in report.pending]
+        )
+        assert issue["title"] == watch.issue_title(report)
+        assert issue["body"] == watch.issue_body(report, findings)
+        assert "### What the conformance tool found" in issue["body"]
+        assert by_key[key]["issue_wanted"] == "open"
+    assert "fix here: conformance/known_shapes.json" in by_key["codex"]["issue"]["body"]
+    assert (
+        "`mise run conformance:engine` | the chain holds | 0 | 0 | 3 |"
+        in by_key["harbor"]["issue"]["body"]
+    )
+    # The report itself is not changed, and the plan made from the merged one writes them.
+    assert "What the conformance tool found" not in json.dumps(document)
+    actions = watch.plan_issue_actions(merged, [])
+    assert [(action.kind, action.upstream) for action in actions] == [
+        ("create", "claude-code"),
+        ("create", "codex"),
+        ("create", "harbor"),
+    ]
+    assert actions[1].body == by_key["codex"]["issue"]["body"]
+
+    # An upstream with nothing pending has no results to wait for and is left as `check`
+    # made it: closed here, and open without a tool section when only its enums differ.
+    current, code = _run(_pins(harbor="0.28.0"))
+    document = json.loads(
+        json.dumps(watch.report_json(list(current.values()), code, "2026-12-09T00:00:00Z"))
+    )
+    merged, problems = watch.with_tool_findings(document, tmp_path / "absent")
+    assert (merged, problems) == (document, [])
+
+
+def _no_manifest(directory: Path) -> None:
+    (directory / "conform-codex.json").unlink()
+
+
+def _a_failed_release(directory: Path) -> None:
+    _write_manifest(directory, "codex", {"0.175.0": "failed"})
+
+
+def _another_release(directory: Path) -> None:
+    _write_manifest(directory, "codex", {"0.176.0": "tested"})
+
+
+def _no_tool_report(directory: Path) -> None:
+    (directory / "codex-0.175.0-live.json").unlink()
+
+
+def _a_manifest_for_another_upstream(directory: Path) -> None:
+    (directory / "conform-codex.json").write_bytes((directory / "conform-harbor.json").read_bytes())
+
+
+def _a_status_from_elsewhere(directory: Path) -> None:
+    _write_manifest(directory, "codex", {"0.175.0": "passed"})
+
+
+@pytest.mark.parametrize(
+    ("damage", "message"),
+    [
+        (_no_manifest, "there is no conformance result for codex"),
+        (_a_failed_release, "the tool could not be run on codex 0.175.0"),
+        (_another_release, "covers 0.176.0, and the report lists 0.175.0 as pending"),
+        (_no_tool_report, "cannot read"),
+        (_a_manifest_for_another_upstream, "has upstream 'harbor'"),
+        (_a_status_from_elsewhere, "lists release 0.175.0 as 'passed'"),
+    ],
+)
+def test_an_upstream_whose_conformance_results_cannot_be_used_keeps_its_issue(
+    tmp_path: Path, damage: Callable[[Path], None], message: str
+) -> None:
+    _, document = _pending()
+    _all_results(tmp_path)
+    damage(tmp_path)
+    merged, problems = watch.with_tool_findings(document, tmp_path)
+    by_key = dict(watch.report_upstreams(merged))
+    assert (by_key["codex"]["issue_wanted"], by_key["codex"]["issue"]) == ("untouched", None)
+    assert len(problems) == 1
+    assert problems[0].startswith("codex: ")
+    assert message in problems[0]
+    assert problems[0].endswith("; its issue is left as it is")
+    # The other two are written as usual, and an open Codex issue is neither rewritten nor
+    # closed.
+    open_issue = _issue(3, "codex", state=_EARLIER_STATE)
+    actions = watch.plan_issue_actions(merged, [open_issue])
+    assert [(action.kind, action.upstream) for action in actions] == [
+        ("create", "claude-code"),
+        ("create", "harbor"),
+    ]
+
+
 # --- the command ----------------------------------------------------------------------------------
 
 
@@ -1348,6 +2448,58 @@ def test_issues_in_a_dry_run_prints_the_plan_and_changes_nothing(
     assert watch.main(argv) == 0
     assert capsys.readouterr().out == "codex: would leave closed #4\nharbor: would update #5\n"
     assert calls == ["GET"]
+
+
+def test_issues_with_conformance_results_writes_them_and_fails_when_some_are_unusable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls: list[tuple[str, str, Any]] = []
+
+    def api(method: str, path: str, payload: Any) -> Any:
+        calls.append((method, path, payload))
+        return [] if method == "GET" else {"number": 50 + len(calls)}
+
+    def github_api(_token: str | None) -> Callable[[str, str, Any], Any]:
+        return api
+
+    monkeypatch.setattr(watch, "github_api", github_api)
+    _, document = _pending()
+    report = tmp_path / "report.json"
+    report.write_text(json.dumps(document), "utf-8")
+    results = tmp_path / "results"
+    _all_results(results)
+    argv = ["issues", "--report", str(report), "--repository", "owner/name"]
+
+    assert watch.main([*argv, "--conform", str(results), "--dry-run", "--show-bodies"]) == 0
+    printed = capsys.readouterr().out
+    assert printed.startswith(
+        "claude-code: would create 'Conformance watch: Claude Code 2.1.341 is newer than the verified 2.1.336'\n"
+        "codex: would create 'Conformance watch: Codex 0.175.0 is newer than the verified 0.174.0'\n"
+        "harbor: would create 'Conformance watch: harbor 0.28.0 is newer than the verified 0.24.0'\n"
+        "\n--- claude-code: Conformance watch: Claude Code 2.1.341 is newer than the verified 2.1.336\n\n"
+        "<!-- conformance-release-watch upstream=claude-code state="
+    )
+    assert printed.count("### What the conformance tool found") == 3
+    assert "fix here: conformance/known_shapes.json, claude_code.record_types" in printed
+    assert [method for method, _, _ in calls] == ["GET"]
+
+    # Without --conform the issues are the ones `check` rendered, as before.
+    assert watch.main([*argv, "--dry-run", "--show-bodies"]) == 0
+    assert "What the conformance tool found" not in capsys.readouterr().out
+
+    # One upstream's results are gone: the other two issues are opened, that one is left
+    # alone, and the command fails so the gap is seen.
+    calls.clear()
+    (results / "conform-harbor.json").unlink()
+    assert watch.main([*argv, "--conform", str(results)]) == watch.EXIT_BROKEN
+    captured = capsys.readouterr()
+    assert captured.out == "claude-code: opened #52\ncodex: opened #53\n"
+    assert "harbor: there is no conformance result for harbor" in captured.err
+    assert [(method, path) for method, path, _ in calls[1:]] == [
+        ("POST", "/repos/owner/name/issues"),
+        ("POST", "/repos/owner/name/issues"),
+    ]
+    assert "### What the conformance tool found" in calls[1][2]["body"]
 
 
 def test_a_missing_command_is_a_usage_error() -> None:
