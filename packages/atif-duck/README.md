@@ -81,7 +81,9 @@ it writes.
   when `register(..., skip_vss=True)`), `step_author(src, msg)`,
   `transcript(sid, from_step, to_step)` (one session's steps in order, each
   with its tool calls and tool results joined; what `atif-sql read` prints),
-  and `session_briefs(sids)` (below).
+  `find_text(terms, match_any, as_regex, surfaces, since_ts, until_ts,
+  only_session)` (keyword search over step messages, tool arguments and tool
+  results; what `atif-sql find` runs), and `session_briefs(sids)` (below).
 
 ## Authorship: who wrote a user step
 

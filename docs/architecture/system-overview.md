@@ -20,7 +20,7 @@ Users get one installable distribution and one console script,
 `atif-sql = "atif_cli.app:main"` (`pyproject.toml:74`), installed with
 `uv tool install atif-sql` (`README.md:29`). The command surface is the commands registered
 with `@app.command` in `packages/atif-cli/src/atif_cli/app.py` plus the `cron`, `lake`, and
-`corpus` sub-apps attached at `:110-115`. Nothing here is a server; DuckDB is embedded
+`corpus` sub-apps attached at `:119-124`. Nothing here is a server; DuckDB is embedded
 (`packages/atif-duck/pyproject.toml:20`), as are the SQLite analytics state file and the Lance
 vector store. The commands `analyze` / `embed` / `search` call Amazon Bedrock and spend money
 per invocation (`embed` and `search` run on this machine instead under
@@ -30,7 +30,7 @@ per invocation (`embed` and `search` run on this machine instead under
 ## How the pieces fit
 
 The directories under `packages/` are internal module boundaries, not separate installs
-(`README.md:103`); they are uv workspace members (`pyproject.toml:110`). `atif-converter` owns the
+(`README.md:107`); they are uv workspace members (`pyproject.toml:110`). `atif-converter` owns the
 conversion itself: its converters ported from Harbor under Apache-2.0 and held to parity with Harbor
 0.24.0
 (`packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py`,
@@ -87,7 +87,7 @@ The direction of those edges is enforced rather than conventional. `[tool.import
 importing each other (`:620`), and a forbidden contract limiting `atif-analytics` to `atif-models`
 alone among the members (`:625`). `atif-cli` is
 the sole composition root, and it imports its siblings lazily inside command bodies
-(`packages/atif-cli/src/atif_cli/app.py:737`, `:1908`, `:2120`) so that `atif-sql schema` pays for
+(`packages/atif-cli/src/atif_cli/app.py:797`, `:2057`, `:2269`) so that `atif-sql schema` pays for
 none of the analytics or vector stack. Failures surface as typed exceptions mapped to stable
 process exit codes at the CLI edge (`packages/atif-cli/src/atif_cli/errors.py:30`).
 

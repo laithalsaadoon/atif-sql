@@ -109,7 +109,7 @@ it carries no layers contract (`pyproject.toml:567`).
   (`packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191`).
 - `packages/atif-duck/src/atif_duck/domain/examples.py`: `build_examples` derives one
   runnable query per catalog object from `ARG_EXEMPLARS` rather than hardcoding strings
-  (`packages/atif-duck/src/atif_duck/domain/examples.py:197`).
+  (`packages/atif-duck/src/atif_duck/domain/examples.py:304`).
 - `packages/atif-duck/src/atif_duck/domain/authorship.py`: the `step_author` rule table:
   prefix matches after stripping leading whitespace, first rule wins, twinned in atif-analytics
   (`packages/atif-duck/src/atif_duck/domain/authorship.py:71`).
@@ -139,12 +139,12 @@ The composition root: it declares five of its six siblings as `==`-pinned depend
 (`packages/atif-cli/pyproject.toml:32-36`) and wires every cross-package seam: the `ConverterPort`
 adapter, the clock, version pins, the DuckDB connection (`packages/atif-cli/src/atif_cli/app.py:7-9`).
 The commands hang off one cyclopts `App`: `@app.command` functions from `convert`
-(`packages/atif-cli/src/atif_cli/app.py:700`) to `schema` (`:2586`), plus the `cron`, `lake`, and
-`corpus` sub-apps registered at `:110-115`, with `main` (`:2667`) exposed as the single console
+(`packages/atif-cli/src/atif_cli/app.py:760`) to `schema` (`:2847`), plus the `cron`, `lake`, and
+`corpus` sub-apps registered at `:119-124`, with `main` (`:2928`) exposed as the single console
 script named `atif-sql` (`pyproject.toml:74`). Heavy imports (duckdb, the ATIF models through
 atif-converter, pydantic through atif-corpus) are deferred into the command bodies that use them so
 `schema`, `--help`, and `--version` stay on a lean import graph that a fresh-interpreter test pins
-(`packages/atif-cli/src/atif_cli/app.py:54-57`). Failures resolve to stable exit codes, 64 for parse,
+(`packages/atif-cli/src/atif_cli/app.py:56-59`). Failures resolve to stable exit codes, 64 for parse,
 65 for catalog, 70 for runtime, split between a pure taxonomy module
 (`packages/atif-cli/src/atif_cli/errors.py:30`) and a driver-dependent classifier
 (`packages/atif-cli/src/atif_cli/duck_errors.py:35`) so the lean path never imports duckdb.
@@ -153,7 +153,16 @@ atif-converter, pydantic through atif-corpus) are deferred into the command bodi
   between them (`packages/atif-cli/src/atif_cli/app.py:3`).
 - `packages/atif-cli/src/atif_cli/find.py`: the `find` command: flag parsing, the default
   window and session-kind rule, the rank and the cap over atif-duck's `find_text` macro
-  (`packages/atif-cli/src/atif_cli/find.py:348`).
+  (`packages/atif-cli/src/atif_cli/find.py:317`).
+- `packages/atif-cli/src/atif_cli/read.py`: the `read` command: the window, the character budget, and the
+  two output shapes over atif-duck's `transcript` macro (`packages/atif-cli/src/atif_cli/read.py:588`).
+  It also owns the step reference every retrieval command prints (`:120`) and the
+  session-id resolver `find --session` shares (`:558`).
+- `packages/atif-cli/src/atif_cli/sessions.py` and `packages/atif-cli/src/atif_cli/describe.py`: the session listing over
+  atif-duck's `session_briefs` macro (`packages/atif-cli/src/atif_cli/sessions.py:277`) and
+  the one-view report (`packages/atif-cli/src/atif_cli/describe.py:143`).
+- `packages/atif-cli/src/atif_cli/scope.py`: the `--since`, `--until`, and `--kind` values `sessions`, `find`,
+  and `search` accept, parsed in one place (`packages/atif-cli/src/atif_cli/scope.py:49`, `:108`).
 - `packages/atif-cli/src/atif_cli/lake.py`: the `lake` sub-app: `rebuild`, `verify`,
   `status` and `compact`, each deferring atif-duck's imports into the command body.
 - `packages/atif-cli/src/atif_cli/corpus.py`: the `corpus` sub-app: `slim` converts an
@@ -166,8 +175,8 @@ atif-converter, pydantic through atif-corpus) are deferred into the command bodi
 - `packages/atif-cli/src/atif_cli/output.py`: `--format auto` resolves to a table on a TTY
   and JSON on a pipe (`packages/atif-cli/src/atif_cli/output.py:115`); `emit_cursor` streams
   `fetchmany` batches so the client holds one batch (`:368`). `OutputCaps` (`:119`) is the
-  opt-in row and cell cap `query` exposes, and `clip_cell` (`:226`) is the middle clip any
-  command that shortens a cell shares.
+  opt-in row and cell cap `query` exposes, and `clip_cell` (`:226`) is the middle clip `read`
+  and `describe` share with it.
 - `packages/atif-cli/src/atif_cli/duck_errors.py`: the duckdb exception classifier, plus a
   widened caught set for the registration path since `EmbeddingProviderMismatch` is not a
   `duckdb.Error` (`packages/atif-cli/src/atif_cli/duck_errors.py:32`).
@@ -175,7 +184,7 @@ atif-converter, pydantic through atif-corpus) are deferred into the command bodi
   atif-converter's two use cases, one per agent, to atif-corpus's port, the one place allowed to
   import both (`packages/atif-cli/src/atif_cli/converter_adapter.py:80`).
 - `packages/atif-cli/src/atif_cli/errors.py`: `EXIT_CODES` and the `ClassifiedError` shape,
-  pure and free of any `atif_*` import (`packages/atif-cli/src/atif_cli/errors.py:30`, `:70`).
+  pure and free of any `atif_*` import (`packages/atif-cli/src/atif_cli/errors.py:30`, `:75`).
 - `packages/atif-cli/src/atif_cli/__main__.py`: `python -m atif_cli` reaching the same `main`
   (`packages/atif-cli/src/atif_cli/__main__.py:5`).
 - `packages/atif-cli/src/atif_cli/__init__.py`: package docstring only

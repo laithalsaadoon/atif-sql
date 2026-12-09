@@ -361,7 +361,35 @@ atif-sql embed --dry-run               # plan; discovery reads the lake's steps 
                                        # store dir), --no-lake reads every trajectory
 atif-sql embed --prune-orphans [--no-dry-run]  # stored rows no lake step names;
                                        # dry run by default, exit 78 without a lake
-atif-sql search 'text' [--all-corpora] [--no-lake]  # kNN joined to the lake's steps
+atif-sql search 'text' [--since W] [--until W] [--kind K] [--all-corpora] [--no-lake]
+                                       # kNN joined to the lake's steps; a hit carries
+                                       # step_id, ts, source, kind and ref
+atif-sql sessions [--since W] [--until W] [--kind K] [--cwd TEXT] [--limit N] [--cursor C]
+                                       # one line per session, newest first, paged;
+                                       # each line carries ref
+atif-sql find 'terms' [--any] [--regex] [-k N] [--since W] [--until W] [--session ID]
+              [--source user|agent] [--in message,arguments,results] [--kind K]
+                                       # keyword scan of messages, tool arguments and
+                                       # tool results, 30 days back by default; a hit
+                                       # carries step_id, ts, kind, snippet and ref
+atif-sql read <session|ref> [--from N] [--to M] [--around N] [--uuid U] [--context K]
+              [--max-steps N] [--max-chars N] [--full] [--format auto|json|text]
+                                       # one session's steps verbatim, each with its
+                                       # tool calls and results; capped (60 steps,
+                                       # 32,000 characters) and says what it cut
+                                       # W: 90m | 12h | 30d | 2w, an ISO date or
+                                       #    timestamp (UTC), or all; --since is
+                                       #    inclusive, --until exclusive
+                                       # K: interactive, one_shot_job, turn_audit,
+                                       #    comma-separated, or all; sessions and
+                                       #    find leave turn_audit out by default
+                                       # ref: atif://<corpus>/<session>#<from>-<to>,
+                                       #    printed by sessions, find, search and
+                                       #    read; read takes it for <session>
+                                       # <session> / ID: an id or a unique prefix;
+                                       #    64 ambiguous_session, 65 session_not_found
+atif-sql describe <view>               # columns, row count, time range and two
+                                       # clipped sample rows; 65 for an unknown name
 atif-sql schema                        # static, <50ms, no duckdb bind
 ```
 
