@@ -250,7 +250,7 @@ proofs are out of scope for the workspace.
      inter_agent_communication_metadata record is counted under its own name
      in loss_report.record_counts and reported as
      codex_inter_agent_metadata_dropped. The harbor port writes none of this.
-   - atif_converter.domain.schema_version.CONVERTER_SCHEMA_VERSION (currently 9) is
+   - atif_converter.domain.schema_version.CONVERTER_SCHEMA_VERSION (currently 14) is
      bumped with any change to the converter's output for the same input.
 3. Census + edges + session events are derived from RAW jsonl (never from the
    trajectory). session_events keeps, as rows and NOT as steps: Claude Code
