@@ -456,6 +456,141 @@ class TestCompactSummary:
             assert "is_compact_summary" not in (step.get("extra") or _NO_EXTRA)
 
 
+def _user(uuid: str, ts: str, content: Any, **fields: Any) -> dict[str, Any]:
+    return {
+        "uuid": uuid,
+        "parentUuid": None,
+        "type": "user",
+        "timestamp": f"2026-08-20T10:00:{ts}Z",
+        "message": {"role": "user", "content": content},
+        **fields,
+    }
+
+
+def machine_user_events() -> list[dict[str, Any]]:
+    """One user record of each kind Claude Code writes, around two agent turns.
+
+    A typed prompt with no ``origin`` (older CLI versions), a typed prompt that
+    says ``human``, a background task's notice, a coordinator's and a peer
+    session's message (the peer record carries the sender and a copy of the
+    text beside its kind), and an ``isMeta`` record with no origin.
+    """
+    return [
+        _user("p1", "00", "fix the flaky test"),
+        _assistant("a1", "p1", "2026-08-20T10:00:01Z", "m1", [{"type": "text", "text": "on it"}]),
+        _user(
+            "n1",
+            "02",
+            "<task-notification>\n<task-id>t1</task-id>\n</task-notification>",
+            origin={"kind": "task-notification", "producer": "bash", "runId": "r-1"},
+        ),
+        _user("n2", "03", "2 background agents were stopped", origin={"kind": "task-notification"}),
+        _user("c1", "04", "please rebase first", origin={"kind": "coordinator"}),
+        _user(
+            "e1",
+            "05",
+            [{"type": "text", "text": "status?"}],
+            origin={"kind": "peer", "from": "s-2", "name": "reviewer", "body": "status?"},
+            isMeta=True,
+        ),
+        _user("m1", "06", "# Skill reference\nSteps follow.", isMeta=True),
+        _user("p2", "07", "thanks, ship it", origin={"kind": "human"}),
+        _assistant("a2", "p2", "2026-08-20T10:00:08Z", "m2", [{"type": "text", "text": "shipped"}]),
+    ]
+
+
+class TestUserOrigin:
+    """What wrote a user record rides the step: ``extra.origin`` and ``extra.is_meta``."""
+
+    @pytest.fixture
+    def steps(self, tmp_path: Path) -> dict[str, dict[str, Any]]:
+        return _steps_by_uuid(_enrich_file(_write_session(tmp_path, machine_user_events())))
+
+    def test_a_task_notification_is_a_user_step_marked_with_its_origin(
+        self, steps: dict[str, dict[str, Any]]
+    ) -> None:
+        step = steps["n1"]
+        assert step["source"] == "user"
+        assert step["message"].startswith("<task-notification>")
+        assert step["extra"]["origin"] == "task-notification"
+        assert "is_meta" not in step["extra"]
+
+    def test_only_the_kind_is_kept(self, steps: dict[str, dict[str, Any]]) -> None:
+        assert {uuid: steps[uuid]["extra"].get("origin") for uuid in ("n2", "c1", "e1", "p2")} == {
+            "n2": "task-notification",
+            "c1": "coordinator",
+            "e1": "peer",
+            "p2": "human",
+        }
+        # The peer record's sender and body copy stay out of the step.
+        assert set(steps["e1"]["extra"]) == {
+            "is_sidechain",
+            "source_uuids",
+            "origin",
+            "is_meta",
+        }
+
+    def test_is_meta_is_set_only_when_the_record_says_so(
+        self, steps: dict[str, dict[str, Any]]
+    ) -> None:
+        assert steps["m1"]["extra"]["is_meta"] is True
+        assert "origin" not in steps["m1"]["extra"]
+        assert steps["e1"]["extra"]["is_meta"] is True
+        for uuid in ("n1", "n2", "c1", "p2"):
+            assert "is_meta" not in steps[uuid]["extra"]
+
+    def test_an_ordinary_user_record_is_unchanged(self, steps: dict[str, dict[str, Any]]) -> None:
+        assert steps["p1"]["extra"] == {"is_sidechain": False, "source_uuids": ["p1"]}
+
+    def test_agent_steps_carry_neither(self, steps: dict[str, dict[str, Any]]) -> None:
+        for uuid in ("a1", "a2"):
+            assert not {"origin", "is_meta"} & set(steps[uuid]["extra"])
+
+    @pytest.mark.parametrize(
+        "origin", [{"kind": ""}, {"kind": 7}, {"producer": "bash"}, [], 3, None, ""]
+    )
+    def test_an_origin_without_a_kind_is_not_carried(self, tmp_path: Path, origin: Any) -> None:
+        session = _write_session(tmp_path, [_user("p1", "00", "go", origin=origin)])
+        assert "origin" not in _steps_by_uuid(_enrich_file(session))["p1"]["extra"]
+
+    def test_a_bare_string_origin_is_its_own_kind(self, tmp_path: Path) -> None:
+        session = _write_session(tmp_path, [_user("p1", "00", "go", origin="coordinator")])
+        assert _steps_by_uuid(_enrich_file(session))["p1"]["extra"]["origin"] == "coordinator"
+
+    def test_an_origin_on_a_tool_result_record_stays_off_the_agent_step(
+        self, tmp_path: Path
+    ) -> None:
+        events = [
+            _user("p1", "00", "list the files"),
+            _assistant(
+                "a1",
+                "p1",
+                "2026-08-20T10:00:01Z",
+                "m1",
+                [{"type": "tool_use", "id": "tu_1", "name": "Bash", "input": {"command": "ls"}}],
+            ),
+            _user(
+                "r1",
+                "02",
+                [{"type": "tool_result", "tool_use_id": "tu_1", "content": "a.txt"}],
+                origin={"kind": "task-notification"},
+                isMeta=True,
+            ),
+        ]
+        step = _steps_by_uuid(_enrich_file(_write_session(tmp_path, events)))["r1"]
+        assert step["source"] == "agent"
+        assert not {"origin", "is_meta"} & set(step["extra"])
+
+    def test_the_marked_trajectory_still_validates(self, tmp_path: Path) -> None:
+        from harbor.utils.trajectory_validator import (  # type: ignore[import-untyped]
+            TrajectoryValidator,
+        )
+
+        enriched = _enrich_file(_write_session(tmp_path, machine_user_events()))
+        validator = TrajectoryValidator()
+        assert validator.validate(json.loads(json.dumps(enriched))), validator.errors
+
+
 class TestCacheCreationTotal:
     def test_surfaced_from_final_metrics_extra(self, enriched: dict[str, Any]) -> None:
         assert enriched["extra"]["cache_creation_total"] == 50

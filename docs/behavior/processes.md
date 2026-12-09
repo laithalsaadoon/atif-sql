@@ -104,7 +104,7 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:690`
    trajectory in place with `source_uuids`, `is_compact_summary`, and
    `cache_creation_total` (the harbor trajectory has no other consumer, so no
    deep copy is taken): `packages/atif-converter/src/atif_converter/domain/edges.py:111`,
-   `packages/atif-converter/src/atif_converter/domain/enrichment.py:198`.
+   `packages/atif-converter/src/atif_converter/domain/enrichment.py:241`.
 5. Build the loss report: one `FidelityGap` member, `PARENT_CHAIN_FLATTENED`,
    is structural for every conversion, and the rest are added from what the
    census found and from what enrichment didn't repair:

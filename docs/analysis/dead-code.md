@@ -112,8 +112,8 @@ entry.
 | `is_interrupt` | `packages/atif-analytics/src/atif_analytics/domain/authorship.py:131` | 2026-09-27 |
 | `codex_edge_ids` | `packages/atif-converter/src/atif_converter/domain/codex_edges.py:175` | 2026-09-11 |
 | `CODEX_CONVERTIBLE_RECORD_TYPES` | `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:62` | 2026-09-11 |
-| `is_claude_session_event` | `packages/atif-converter/src/atif_converter/domain/session_events.py:206` | 2026-09-27 |
-| `is_codex_session_event` | `packages/atif-converter/src/atif_converter/domain/session_events.py:295` | 2026-09-27 |
+| `is_claude_session_event` | `packages/atif-converter/src/atif_converter/domain/session_events.py:215` | 2026-09-27 |
+| `is_codex_session_event` | `packages/atif-converter/src/atif_converter/domain/session_events.py:304` | 2026-09-27 |
 | `convert_codex_session` | `packages/atif-converter/src/atif_converter/infrastructure/codex_adapter.py:67` | 2026-09-11 |
 | `LAKE_TABLE_NAMES` | `packages/atif-duck/src/atif_duck/domain/lake.py:254` | 2026-09-28 |
 
@@ -154,15 +154,15 @@ intra-module use site is named after the table.
 | `codex_edge_from_record` | `packages/atif-converter/src/atif_converter/domain/codex_edges.py:116` | 2026-09-11 |
 | `COMMAND_TOOL_NAME` | `packages/atif-converter/src/atif_converter/domain/codex_nested_calls.py:48` | 2026-10-09 |
 | `VIA_EXEC` | `packages/atif-converter/src/atif_converter/domain/codex_nested_calls.py:51` | 2026-10-09 |
-| `PAYLOAD_LIST_MAX_ITEMS` | `packages/atif-converter/src/atif_converter/domain/session_events.py:81` | 2026-09-27 |
-| `CLAUDE_SYSTEM_SUBTYPES` | `packages/atif-converter/src/atif_converter/domain/session_events.py:89` | 2026-09-27 |
-| `CLAUDE_ATTACHMENT_TYPES` | `packages/atif-converter/src/atif_converter/domain/session_events.py:93` | 2026-09-27 |
-| `CLAUDE_WHOLE_RECORD_TYPES` | `packages/atif-converter/src/atif_converter/domain/session_events.py:96` | 2026-09-27 |
-| `CODEX_WHOLE_RECORD_TYPES` | `packages/atif-converter/src/atif_converter/domain/session_events.py:124` | 2026-09-27 |
-| `CODEX_EVENT_MSG_TYPES` | `packages/atif-converter/src/atif_converter/domain/session_events.py:126` | 2026-09-27 |
-| `REPORTED_COST_SOURCE_KEY` | `packages/atif-converter/src/atif_converter/domain/session_events.py:339` | 2026-09-27 |
-| `REPORTED_UNKNOWN_MODEL_COST_KEY` | `packages/atif-converter/src/atif_converter/domain/session_events.py:340` | 2026-09-27 |
-| `REPORTED_COST_SOURCE_COST_STATE` | `packages/atif-converter/src/atif_converter/domain/session_events.py:342` | 2026-09-27 |
+| `PAYLOAD_LIST_MAX_ITEMS` | `packages/atif-converter/src/atif_converter/domain/session_events.py:82` | 2026-09-27 |
+| `CLAUDE_SYSTEM_SUBTYPES` | `packages/atif-converter/src/atif_converter/domain/session_events.py:92` | 2026-09-27 |
+| `CLAUDE_ATTACHMENT_TYPES` | `packages/atif-converter/src/atif_converter/domain/session_events.py:102` | 2026-09-27 |
+| `CLAUDE_WHOLE_RECORD_TYPES` | `packages/atif-converter/src/atif_converter/domain/session_events.py:105` | 2026-09-27 |
+| `CODEX_WHOLE_RECORD_TYPES` | `packages/atif-converter/src/atif_converter/domain/session_events.py:133` | 2026-09-27 |
+| `CODEX_EVENT_MSG_TYPES` | `packages/atif-converter/src/atif_converter/domain/session_events.py:135` | 2026-09-27 |
+| `REPORTED_COST_SOURCE_KEY` | `packages/atif-converter/src/atif_converter/domain/session_events.py:348` | 2026-09-27 |
+| `REPORTED_UNKNOWN_MODEL_COST_KEY` | `packages/atif-converter/src/atif_converter/domain/session_events.py:349` | 2026-09-27 |
+| `REPORTED_COST_SOURCE_COST_STATE` | `packages/atif-converter/src/atif_converter/domain/session_events.py:351` | 2026-09-27 |
 | `read_codex_rollout` | `packages/atif-converter/src/atif_converter/infrastructure/codex_converter.py:39` | 2026-09-11 |
 | `ARCHIVE_ZSTD_LEVEL` | `packages/atif-converter/src/atif_converter/infrastructure/source_archive.py:49` | 2026-09-27 |
 | `ArchivedSourceFile` | `packages/atif-converter/src/atif_converter/infrastructure/source_archive.py:63` | 2026-09-27 |
@@ -258,13 +258,13 @@ numbers follow it as plain numbers.
   `packages/atif-converter/src/atif_converter/domain/codex_nested_calls.py:105`,
   and `VIA_EXEC` is written into the call's `extra` at `:110`.
 - In `packages/atif-converter/src/atif_converter/domain/session_events.py`,
-  `PAYLOAD_LIST_MAX_ITEMS` caps a payload list at `:142` and again on line 144;
+  `PAYLOAD_LIST_MAX_ITEMS` caps a payload list at `:151` and again on line 144;
   `CLAUDE_SYSTEM_SUBTYPES`, `CLAUDE_ATTACHMENT_TYPES`, and
-  `CLAUDE_WHOLE_RECORD_TYPES` are membership tests at `:184`, `:189`, and
-  `:200`; `CODEX_WHOLE_RECORD_TYPES` and `CODEX_EVENT_MSG_TYPES` are membership
-  tests at `:285` and `:290`; `REPORTED_COST_SOURCE_KEY` and
-  `REPORTED_COST_SOURCE_COST_STATE` make up the dict entry at `:367`, and
-  `REPORTED_UNKNOWN_MODEL_COST_KEY` is the key written at `:371`.
+  `CLAUDE_WHOLE_RECORD_TYPES` are membership tests at `:193`, `:198`, and
+  `:209`; `CODEX_WHOLE_RECORD_TYPES` and `CODEX_EVENT_MSG_TYPES` are membership
+  tests at `:294` and `:299`; `REPORTED_COST_SOURCE_KEY` and
+  `REPORTED_COST_SOURCE_COST_STATE` make up the dict entry at `:376`, and
+  `REPORTED_UNKNOWN_MODEL_COST_KEY` is the key written at `:380`.
 - `read_codex_rollout` is called at
   `packages/atif-converter/src/atif_converter/infrastructure/codex_converter.py:66`.
 - `ARCHIVE_ZSTD_LEVEL` sets the compressor level at

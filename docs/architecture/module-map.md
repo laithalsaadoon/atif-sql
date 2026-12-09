@@ -296,7 +296,7 @@ data classes and validator the converters build on are vendored from harbor 0.24
 known conversion gaps are types rather than prose: `FidelityGap` enumerates them
 (`packages/atif-converter/src/atif_converter/domain/fidelity.py:83`) and a pure enrichment pass repairs
 some of them by re-running harbor's deterministic normalization order over the raw records
-(`packages/atif-converter/src/atif_converter/domain/enrichment.py:198`). Codex has its own set
+(`packages/atif-converter/src/atif_converter/domain/enrichment.py:241`). Codex has its own set
 (`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:81`), all values namespaced
 `codex_*` so one `gaps_observed` array can carry either agent's, and its own enrichment pass, which
 attributes agent steps by a re-derived `api_call_id` rather than by message text because harbor drops
@@ -322,7 +322,7 @@ a dev dependency, for the identity test only.
   `has_pricing_entry` is Codex's table lookup.
 - `packages/atif-converter/src/atif_converter/domain/enrichment.py`: `enrich_trajectory`
   restores source uuids, the compact-summary flag, and the cache-creation total
-  (`packages/atif-converter/src/atif_converter/domain/enrichment.py:198`).
+  (`packages/atif-converter/src/atif_converter/domain/enrichment.py:241`).
 - `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py`: the Claude
   Code conversion seam, which keeps its historical name: `read_session` reads a session once,
   `convert_loaded_session` converts those records, and `validate_trajectory` runs the vendored

@@ -7,10 +7,11 @@ no I/O. The step converter keeps user and assistant records only
 (:attr:`~atif_converter.domain.fidelity.FidelityGap.NON_MESSAGE_RECORDS_DROPPED`),
 which loses records that say what happened AROUND the turns: hooks that ran,
 blocked or were cancelled, context a hook or a queued command injected into
-the model's view, API errors, compaction boundaries, refusal fallbacks,
-Claude Code's own running cost, and mode changes. This module picks those out
-and writes each one as a row. They're deliberately NOT ATIF steps: the steps
-view and everything built on it stay exactly as they were.
+the model's view, API errors, compaction boundaries, refusal fallbacks, how
+long each turn ran, Claude Code's own running cost, and mode changes. This
+module picks those out and writes each one as a row. They're deliberately NOT
+ATIF steps: the steps view and everything built on it stay exactly as they
+were.
 
 ROW SHAPE (:data:`SESSION_EVENT_FIELDS`, key order stable)::
 
@@ -85,9 +86,17 @@ _ELLIPSIS: Final = "…"
 
 # --------------------------------------------------------------------------- Claude Code
 
-#: ``system`` records kept, by ``subtype``.
+#: ``system`` records kept, by ``subtype``. ``turn_duration`` closes a turn
+#: with how long it ran (``durationMs``), how many messages it held and how
+#: many background agents were still running when it ended.
 CLAUDE_SYSTEM_SUBTYPES: Final = frozenset(
-    {"stop_hook_summary", "api_error", "compact_boundary", "model_refusal_fallback"}
+    {
+        "stop_hook_summary",
+        "api_error",
+        "compact_boundary",
+        "model_refusal_fallback",
+        "turn_duration",
+    }
 )
 #: ``attachment`` records kept, by ``attachment.type``, besides every ``hook_*`` type.
 CLAUDE_ATTACHMENT_TYPES: Final = frozenset({"queued_command"})
