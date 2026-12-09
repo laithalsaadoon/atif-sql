@@ -168,11 +168,10 @@ _COLUMN_MSG_STRIPPED = f"ltrim(message, {_STRIP_CHARS_SQL})"
 
 
 def _author_arms() -> SqlFragment:
-    """One ``WHEN starts_with(...) THEN '<author>'`` arm per rule, in order."""
+    """One ``WHEN starts_with(stripped, ...) THEN '<author>'`` arm per rule, in order."""
     return SqlFragment(
         "\n".join(
-            f"    WHEN starts_with({_MACRO_MSG_STRIPPED}, {sql_literal(prefix)}) "
-            f"THEN {sql_literal(author)}"
+            f"        WHEN starts_with(stripped, {sql_literal(prefix)}) THEN {sql_literal(author)}"
             for author, prefix in AUTHOR_PREFIX_RULES
         )
     )
@@ -184,11 +183,20 @@ def _step_author_case() -> SqlFragment:
     ``NULL`` for a step whose source is not ``user``; otherwise ``harness`` for
     an empty message, the first matching rule's author, and ``human`` when
     nothing matches.
+
+    The message is stripped ONCE, into a one-element list, and the rules run
+    over that element as a lambda parameter. Written as one ``CASE`` over
+    ``ltrim(msg, ...)``, every rule a message reaches strips it again, and a
+    human message reaches them all: over a corpus of long messages that was
+    most of the cost of ``session_outcomes``. The stripped text appears once
+    in the expression, so no plan rewrite can put the copies back.
     """
     return SqlFragment(
         "CASE\n    WHEN src IS DISTINCT FROM 'user' THEN NULL\n"
-        f"    WHEN msg IS NULL OR {_MACRO_MSG_STRIPPED} = '' THEN 'harness'\n"
-        f"{_author_arms()}\n    ELSE 'human'\nEND"
+        "    WHEN msg IS NULL THEN 'harness'\n"
+        f"    ELSE list_extract(list_transform([{_MACRO_MSG_STRIPPED}], lambda stripped: CASE\n"
+        "        WHEN stripped = '' THEN 'harness'\n"
+        f"{_author_arms()}\n        ELSE 'human'\n    END), 1)\nEND"
     )
 
 
