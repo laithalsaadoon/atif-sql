@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "upstreams": {
+    "claude-code": {
+      "title": "Claude Code",
+      "kind": "npm",
+      "package": "@anthropic-ai/claude-code",
+      "dist_tag": "latest",
+      "changelog": {
+        "repository": "anthropics/claude-code",
+        "ref": "main",
+        "path": "CHANGELOG.md"
+      },
+      "version": "2.1.337",
+      "verified_on": "2026-12-09",
+      "checklist": [
+        "Review the release.",
+        "Move the pin."
+      ]
+    },
+    "codex": {
+      "title": "Codex",
+      "kind": "github-releases",
+      "repository": "openai/codex",
+      "tag_prefix": "rust-v",
+      "version": "0.175.0",
+      "tag": "rust-v0.175.0",
+      "verified_on": "2026-12-09",
+      "wire_enums": [
+        {
+          "path": "codex-rs/protocol/src/models.rs",
+          "enum": "ResponseItem",
+          "tag": "type",
+          "known_shapes": [
+            "codex",
+            "response_item_types"
+          ]
+        },
+        {
+          "path": "codex-rs/history/src/rollout_payload.rs",
+          "enum": "RolloutItemWire",
+          "tag": "type",
+          "known_shapes": [
+            "codex",
+            "record_types"
+          ]
+        }
+      ],
+      "checklist": [
+        "Review the release.",
+        "Move the pin."
+      ]
+    },
+    "harbor": {
+      "title": "harbor",
+      "kind": "github-releases",
+      "repository": "harbor-framework/harbor",
+      "tag_prefix": "v",
+      "version": "0.24.0",
+      "tag": "v0.24.0",
+      "verified_on": "2026-10-08",
+      "checklist": [
+        "Review the release.",
+        "Move the pin."
+      ]
+    }
+  }
+}

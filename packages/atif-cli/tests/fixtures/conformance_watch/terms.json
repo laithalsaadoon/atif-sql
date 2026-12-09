@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "upstreams": {
+    "claude-code": [
+      "transcript-format",
+      "claude-code"
+    ],
+    "codex": [
+      "transcript-format",
+      "codex"
+    ],
+    "harbor": [
+      "harbor"
+    ]
+  },
+  "terms": {
+    "transcript-format": [
+      "session file",
+      "session id",
+      "transcript",
+      "jsonl",
+      "rollout",
+      "resume",
+      "compaction",
+      "compacted",
+      "subagent",
+      "sub-agent",
+      "sidechain",
+      "attachment",
+      "usage",
+      "cache",
+      "caching",
+      "token count",
+      "reasoning",
+      "thinking",
+      "persist",
+      "tool result",
+      "fork"
+    ],
+    "claude-code": [
+      "stored with every request",
+      "queued message",
+      "hook output"
+    ],
+    "codex": [
+      "dynamic tool",
+      "agent message",
+      "inter-agent",
+      "response item",
+      "session meta",
+      "encrypted",
+      "zstd",
+      "compress"
+    ],
+    "harbor": [
+      "trajectory",
+      "trajectories",
+      "atif",
+      "claude code",
+      "codex",
+      "validator",
+      "cost",
+      "pricing"
+    ]
+  }
+}

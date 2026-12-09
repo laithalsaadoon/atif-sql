@@ -1,0 +1,29 @@
+[
+  {
+    "tag_name": "v0.28.0",
+    "name": "v0.28.0",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-12-04T01:14:34Z",
+    "html_url": "https://github.com/harbor-framework/harbor/releases/tag/v0.28.0",
+    "body": "## What's Changed\n* feat(agents) add copilot-cli as simulated-user target by @example-author in https://github.com/harbor-framework/harbor/pull/4258\n* feat: support NeMo Fabric 0.7 in the native agent by @example-author in https://github.com/harbor-framework/harbor/pull/4455\n* Label Claude Code cost estimates and handle unknown pricing by @example-author in https://github.com/harbor-framework/harbor/pull/4413\n* fix(claude-code): report correct cost accounting by @example-author in https://github.com/harbor-framework/harbor/pull/4345\n* fix(codex): report correct cost accounting by @example-author in https://github.com/harbor-framework/harbor/pull/4347\n"
+  },
+  {
+    "tag_name": "v0.25.0",
+    "name": "v0.25.0",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-10-25T20:27:33Z",
+    "html_url": "https://github.com/harbor-framework/harbor/releases/tag/v0.25.0",
+    "body": "## What's Changed\n* perf(vercel): reduce sandbox API round trips by @example-author in https://github.com/harbor-framework/harbor/pull/3484\n* docs: label the current documentation version as latest by @example-author in https://github.com/harbor-framework/harbor/pull/3519\n* feat(kimi-code): emit ATIF trajectory and token usage by @example-author in https://github.com/harbor-framework/harbor/pull/3492\n* fix(mini-swe-agent): tolerate null text parts in ATIF conversion by @example-author in https://github.com/harbor-framework/harbor/pull/3591\n"
+  },
+  {
+    "tag_name": "v0.24.0",
+    "name": "v0.24.0",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-10-05T05:04:52Z",
+    "html_url": "https://github.com/harbor-framework/harbor/releases/tag/v0.24.0",
+    "body": "## What's Changed\n"
+  }
+]
