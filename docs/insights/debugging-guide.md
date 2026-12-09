@@ -14,7 +14,7 @@ this guide is organized around them:
 3. **The loguru sink.** Exactly one, added in `main()`, stderr, WARNING and up unless
    `ATIF_SQL_LOG_LEVEL` sets another level (`packages/atif-cli/src/atif_cli/app.py:2575-2578`).
 4. **The cron refresh log and its marker files**, for anything that failed
-   unattended (`scripts/atif-sql-refresh.sh:186-188`).
+   unattended (`scripts/atif-sql-refresh.sh:210-212`).
 
 The exit-code contract, read from source and confirmed by running the CLI:
 
@@ -60,7 +60,7 @@ On a pipe the envelope is the last line on stderr, in this shape:
 | `search` exits 2, kind `no_embeddings` | The store is empty or absent, so `register_vss` bound an empty fallback table | `atif-sql query 'SELECT count(*) FROM message_embeddings'`; a count of 0 confirms it | `packages/atif-cli/src/atif_cli/app.py:2274-2302`, `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1783-1814` |
 | `embed`, `search` or `status --vector-probe` exits 78 with `holds a Lance dataset the lance extension can't open` | The store directory holds a dataset the extension can't open, most likely a newest manifest cut short; the extension leaves it out of the catalog rather than failing, and `query` binds it as an empty `message_embeddings` | `ls <store>/embeddings.lance/_versions`: the newest manifest has the smallest name, and one far smaller than the others is the likely cause. Restore the store from a backup, or move it aside and re-embed | `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:320-328`, `packages/atif-cli/src/atif_cli/app.py:2278-2292`, `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1863` |
 | A bare `atif-sql embed` exits 64 | The scope guard, which runs before any Bedrock client is built | Pass `--limit N`, `--all`, or `--dry-run`; this is the accidental-full-backfill guard, not a fault | `packages/atif-cli/src/atif_cli/app.py:2022-2032` |
-| `embed` exits 78 and the cron lane stops trying | A `DomainError` with `terminal = True`; the store or its config needs an operator | Read the terminal marker file the refresh lane drops: three lines, store path, mtime, reason | `packages/atif-embed/src/atif_embed/domain/errors.py:14-26`, `scripts/atif-sql-refresh.sh:489-494` |
+| `embed` exits 78 and the cron lane stops trying | A `DomainError` with `terminal = True`; the store or its config needs an operator | Read the terminal marker file the refresh lane drops: three lines, store path, mtime, reason | `packages/atif-embed/src/atif_embed/domain/errors.py:14-26`, `scripts/atif-sql-refresh.sh:578-583` |
 | A session directory exists under `sessions/` but no view returns its rows | Torn artifact set: the dir has no `meta.json`, so the meta gate excludes it from every reader | Grep the WARNING; `meta.json` is written last and completes the set | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:567-571`, `packages/atif-corpus/src/atif_corpus/application/materialize.py:706-707` |
 | `atif-sql status` and `SELECT count(*) FROM sessions` disagree | `status` counts directories with no meta check; on the per-session path the view applies the meta gate and the session id boundary, and skips a dir with no readable trajectory | Run the count with `--no-lake`: the difference is the number of excluded dirs, and each one logs a WARNING | `packages/atif-cli/src/atif_cli/app.py:1308-1312`, `packages/atif-duck/src/atif_duck/infrastructure/registry.py:748` |
 | `materialize` prints all zeroes and reads as an idle, complete corpus | Every session was unreadable; an unreadable session lands in no other counter | Read the `unreadable` field, not just `materialized` | `packages/atif-cli/src/atif_cli/app.py:780`, `packages/atif-corpus/src/atif_corpus/application/materialize.py:253-261` |
@@ -82,9 +82,9 @@ On a pipe the envelope is the last line on stderr, in this shape:
 | A classify, conflicts, or perceived verdict ignores what a tool returned | The transcript renders each tool result as a size stub, `(N chars omitted)`, so the model never saw the content | Set `ATIF_SQL_SESSION_TEXT_TOOL_RESULT_BODIES=true` to send bodies clipped at 50,000 characters, and expect the input tokens to grow with them | `packages/atif-analytics/src/atif_analytics/domain/transcript.py:389-397`, `packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:98-102` |
 | `analyze` crashes with a raw traceback and exit 1 | The `analyze` command body has no `except`, so nothing maps analytics errors into `EXIT_CODES` | Read the traceback's innermost frame; the exit code carries no information here | `packages/atif-cli/src/atif_cli/app.py:1825-1841` |
 | `atif-sql examples` raises a bare `KeyError` naming `ARG_EXEMPLARS` or `DESCRIPTIONS` | A catalog drift tripwire firing at example-build time, not query time | Add the missing exemplar or description entry named in the message | `packages/atif-duck/src/atif_duck/domain/examples.py:164-171`, `packages/atif-duck/src/atif_duck/domain/examples.py:180-188` |
-| A cron lane logs `analytics not yet installed, skipping` and exits 0 | The resolved CLI predates the `analyze` subcommand; `~/.local/bin/atif-sql` wins over the workspace venv | Check which binary the lane resolved, in the CLI-resolution order the script documents | `scripts/atif-sql-refresh.sh:414-419`, `scripts/atif-sql-refresh.sh:301-308` |
-| The refresh log shows `[structural] lane removed 2026-09-27 ...` once an hour | A crontab line still calls the `structural` lane, which the script accepts and exits 0 on | Delete the hourly `structural` crontab line; `atif-sql cron install` prints a reminder comment for it | `scripts/atif-sql-refresh.sh:199-202`, `packages/atif-cli/src/atif_cli/cron.py:201-202` |
-| The refresh log shows `vector-probe <corpus>: TRIP median_7=...` after a compact run | The median of that corpus's last 7 nightly probe timings is over 2.0 s: `search` ranks every stored vector, and the store has grown past the point an exact scan stays quick | Move `search` onto a vector index for that store; until then each search pays about the logged `scan_s`. `atif-sql status --vector-probe` repeats one timing on demand | `scripts/atif-sql-refresh.sh:357-365`, `scripts/atif-sql-refresh.sh:398`, `packages/atif-cli/src/atif_cli/vector_probe.py:43` |
+| A cron lane logs `analytics not yet installed, skipping` and exits 0 | The resolved CLI predates the `analyze` subcommand; `~/.local/bin/atif-sql` wins over the workspace venv | Check which binary the lane resolved, in the CLI-resolution order the script documents | `scripts/atif-sql-refresh.sh:503-508`, `scripts/atif-sql-refresh.sh:325-332` |
+| The refresh log shows `[structural] lane removed 2026-09-27 ...` once an hour | A crontab line still calls the `structural` lane, which the script accepts and exits 0 on | Delete the hourly `structural` crontab line; `atif-sql cron install` prints a reminder comment for it | `scripts/atif-sql-refresh.sh:223-226`, `packages/atif-cli/src/atif_cli/cron.py:346-347` |
+| The refresh log shows `vector-probe <corpus>: TRIP median_7=...` after a compact run | The median of that corpus's last 7 nightly probe timings is over 2.0 s: `search` ranks every stored vector, and the store has grown past the point an exact scan stays quick | Move `search` onto a vector index for that store; until then each search pays about the logged `scan_s`. `atif-sql status --vector-probe` repeats one timing on demand | `scripts/atif-sql-refresh.sh:445-455`, `scripts/atif-sql-refresh.sh:487`, `packages/atif-cli/src/atif_cli/vector_probe.py:43` |
 
 ## Log and error surfaces
 
@@ -113,10 +113,10 @@ shell-side refresh log.
 | Cost-ceiling events | stderr, WARNING or ERROR at 3 consecutive skips | `cost ceiling hit` | `packages/atif-analytics/src/atif_analytics/application/analyze.py:132-142`, `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:230` |
 | Terminally failed embed batch | stderr ERROR | `failed terminally`, `the next run re-picks these rows` | `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:378-385` |
 | Clipped embedding input | stderr WARNING | `Clipping text at position`, `content past the cap will not match a search` | `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:333-339` |
-| Refresh-script log | a file appended under the script's `.run/` sibling (or `ATIF_SQL_REFRESH_RUN_DIR`), one `date -Is`-stamped line per event; the directory is gitignored, so the path is named in prose only | `refresh complete (mode=`, `skip[`, `TERMINAL:`, `FATAL:` | `scripts/atif-sql-refresh.sh:186-189`, `scripts/atif-sql-refresh.sh:638` |
-| Refresh log, machine-read subset | `atif-sql cron status` stdout | only the completion and skip line shapes are parsed | `packages/atif-cli/src/atif_cli/cron.py:61-62` |
-| Lane lock state | `atif-sql cron status`, from a nonblocking flock probe plus the pidfile | `RUNNING (pid …)` versus `idle` | `packages/atif-cli/src/atif_cli/cron.py:115-130`, `packages/atif-cli/src/atif_cli/cron.py:133-150` |
-| Embed terminal marker | one file per corpus beside the refresh log; three lines: store path, store mtime, reason | the reason string, parsed out of the exit-78 envelope | `scripts/atif-sql-refresh.sh:489-494` |
+| Refresh-script log | a file appended under the script's `.run/` sibling (or `ATIF_SQL_REFRESH_RUN_DIR`), one `date -Is`-stamped line per event; past `ATIF_SQL_REFRESH_LOG_MAX_SIZE` (default `10M`) a lane renames it to `atif-sql-refresh.log.1` and keeps the newest `ATIF_SQL_REFRESH_LOG_KEEP` (default 3) rotated files, so an older event can sit in `.log.1` to `.log.3`; the directory is gitignored, so the path is named in prose only | `refresh complete (mode=`, `skip[`, `TERMINAL:`, `FATAL:` | `scripts/atif-sql-refresh.sh:210-213`, `scripts/atif-sql-refresh.sh:727`, `scripts/atif-sql-refresh.sh:351-399` |
+| Refresh log, machine-read subset | `atif-sql cron status` stdout | only the completion and skip line shapes are parsed, from the rotated files and the live log, oldest first | `packages/atif-cli/src/atif_cli/cron.py:76-77`, `packages/atif-cli/src/atif_cli/cron.py:130-147` |
+| Lane lock state | `atif-sql cron status`, from a nonblocking flock probe plus the pidfile | `RUNNING (pid …)` versus `idle` | `packages/atif-cli/src/atif_cli/cron.py:235-250`, `packages/atif-cli/src/atif_cli/cron.py:253-270` |
+| Embed terminal marker | one file per corpus beside the refresh log; three lines: store path, store mtime, reason | the reason string, parsed out of the exit-78 envelope | `scripts/atif-sql-refresh.sh:578-583` |
 | Analytics durable state | `<corpus_root>/analytics/state.db`, sqlite in WAL mode, no read command | `retry_queue`, `budget_skips`, `session_checkpoint` | `packages/atif-analytics/src/atif_analytics/domain/layout.py:117-119`, `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/checkpointer.py:46-64` |
 | Analyze summary | stdout JSON | `budget_exhausted`, `llm_spent_usd`, `consecutive_skips` | `packages/atif-analytics/src/atif_analytics/application/analyze.py:143`, `packages/atif-analytics/src/atif_analytics/application/analyze.py:166-168` |
 | Per-session loss accounting | `loss_report.json` inside each corpus session dir | `gaps_observed`, `records_dropped`, `records_total` | `packages/atif-converter/src/atif_converter/domain/fidelity.py:142-165` |
@@ -178,16 +178,19 @@ Cheapest first. Steps 1 through 6 are free and read-only; step 10 spends money.
 6. **Run `atif-sql cron status`.** For anything that failed unattended: per
    lane it reports whether the flock is held and by which pid, the last
    completion with its exit code, the last skip, and a log tail. The lock probe
-   acquires and releases nonblocking, so it perturbs no running lane.
-   `packages/atif-cli/src/atif_cli/cron.py:207`,
-   `packages/atif-cli/src/atif_cli/cron.py:228-253`
+   acquires and releases nonblocking, so it perturbs no running lane. It finds
+   the refresh script from your crontab's lane lines, so it needs `--script`
+   only when the lanes aren't in your crontab and the CLI isn't installed from
+   a checkout.
+   `packages/atif-cli/src/atif_cli/cron.py:352`,
+   `packages/atif-cli/src/atif_cli/cron.py:375-408`
 7. **Look for a terminal marker file** beside the refresh log. Its presence is
    why an embed stopped being attempted; it holds the store path, the mtime it
    was keyed on, and the reason. The mtime is the newest one of anything under
    the store directory, so any change inside the store clears it on the next
    tick, an in-place repair of a manifest under `embeddings.lance/_versions`
    included.
-   `scripts/atif-sql-refresh.sh:471-481`
+   `scripts/atif-sql-refresh.sh:560-570`
 8. **Query `state.db` directly** at `<corpus_root>/analytics/state.db`. There
    is no CLI or SQL surface over it. `retry_queue` rows with `attempts >= 5`
    and `completed_at IS NULL` are permanently blocked and need manual
@@ -216,7 +219,7 @@ Cheapest first. Steps 1 through 6 are free and read-only; step 10 spends money.
   flag on the error, exit 78 as its own code, and a marker keyed on the store
   path plus its mtime that suppresses retries until an operator touch changes
   it. `packages/atif-embed/src/atif_embed/domain/errors.py:14-26`,
-  `scripts/atif-sql-refresh.sh:422-429`
+  `scripts/atif-sql-refresh.sh:511-518`
 - **Destroy-and-rebuild on a missing column:** raising a rebuild-demanding
   error for a store that merely predates the `text_hash` stamp rebuilt both
   production corpora at the cost of a full Cohere re-embed. Signal: a full
@@ -232,7 +235,7 @@ Cheapest first. Steps 1 through 6 are free and read-only; step 10 spends money.
   (verified live 2026-08-23). Signal: two config roots,
   one corpus directory, and sessions from both interleaved. Mitigation: every
   tick exports both `CLAUDE_CONFIG_DIR` and `ATIF_SQL_SOURCE_ROOT` per corpus.
-  `scripts/atif-sql-refresh.sh:103-110`, `scripts/atif-sql-refresh.sh:592-593`
+  `scripts/atif-sql-refresh.sh:127-134`, `scripts/atif-sql-refresh.sh:681-682`
 - **Divergence from harbor's conversion:** the converters are parity ports of harbor
   0.24.0's private ones, and harbor keeps changing those files upstream. Signal:
   `test_harbor_oracle.py` reports a golden diff after a harbor bump, or the live
@@ -274,7 +277,7 @@ Cheapest first. Steps 1 through 6 are free and read-only; step 10 spends money.
   reporting a held lock with no corresponding work in the log. Mitigation:
   every `atif-sql` invocation in the script closes fd 9 with `9>&-`, while the
   parent keeps its own.
-  `scripts/atif-sql-refresh.sh:323-327`
+  `scripts/atif-sql-refresh.sh:411-415`
 - **`AWS_PROFILE` reaching a Bedrock call:** an inherited profile name with no
   matching `~/.aws/config` entry makes botocore raise `FileNotFoundError` at
   credential resolution, killing the lane before it reaches Bedrock at all.
@@ -282,7 +285,7 @@ Cheapest first. Steps 1 through 6 are free and read-only; step 10 spends money.
   rather than a Bedrock one. Mitigation: the script unsets `AWS_PROFILE` and
   `AWS_DEFAULT_PROFILE`, and authenticates from a run-time-read bearer token or
   the default credential chain.
-  `scripts/atif-sql-refresh.sh:177-182`, `scripts/atif-sql-refresh.sh:267-279`
+  `scripts/atif-sql-refresh.sh:201-206`, `scripts/atif-sql-refresh.sh:291-303`
 - **The `FidelityGap` members:** these are documented, verified upstream
   losses, not defects: non-message records dropped, the parent chain flattened
   by timestamp sort, subagents inlined rather than embedded, compaction

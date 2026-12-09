@@ -144,7 +144,7 @@ intra-module use site is named after the table.
 | `read_all` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:114` | 2026-08-28 |
 | `MAX_ATTEMPTS_DEFAULT` | `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/retry_queue.py:42` | 2026-08-28 |
 | `StorageLayout` | `packages/atif-cli/src/atif_cli/corpus.py:83` | 2026-09-28 |
-| `LaneStatus` | `packages/atif-cli/src/atif_cli/cron.py:74` | 2026-08-28 |
+| `LaneStatus` | `packages/atif-cli/src/atif_cli/cron.py:89` | 2026-08-28 |
 | `DuckLakeSteps` | `packages/atif-cli/src/atif_cli/embed_lake.py:70` | 2026-09-28 |
 | `TURNS_BATCH_SIZE` | `packages/atif-cli/src/atif_cli/lake_sessions.py:68` | 2026-09-28 |
 | `STEPS_BATCH_SIZE` | `packages/atif-cli/src/atif_cli/lake_sessions.py:72` | 2026-09-28 |
@@ -240,8 +240,8 @@ numbers follow it as plain numbers.
   and again on lines 181, 269, and 275 of that file.
 - `StorageLayout` is the return type of `storage_layout` at
   `packages/atif-cli/src/atif_cli/corpus.py:125` and is constructed at `:143`.
-- `LaneStatus` annotates `packages/atif-cli/src/atif_cli/cron.py:234` and is
-  constructed at `packages/atif-cli/src/atif_cli/cron.py:245`.
+- `LaneStatus` annotates `packages/atif-cli/src/atif_cli/cron.py:389` and is
+  constructed at `packages/atif-cli/src/atif_cli/cron.py:400`.
 - `DuckLakeSteps` is the return type of `lake_steps_port` at
   `packages/atif-cli/src/atif_cli/embed_lake.py:89` and is constructed at `:95`.
 - `TURNS_BATCH_SIZE` and `STEPS_BATCH_SIZE` are default arguments at

@@ -9,23 +9,29 @@ Companion surface for ``scripts/atif-sql-refresh.sh``. Two commands:
   human pastes it after checking ``crontab -l``.
 * ``cron status`` reports, per lane: whether the flock is currently held
   (and by which pid), the last completed run parsed from the refresh log,
-  and the last skip. Plus the log tail.
+  and the last skip. Plus the log tail. It finds the script from the
+  crontab's own lane lines (read with ``crontab -l``, never written), and
+  reads the log together with the files the script rotated it into.
 
 Lean by construction: stdlib + cyclopts only, no atif_* imports beyond
 :mod:`atif_cli.output` — this module loads eagerly with ``atif_cli.app``
 (sub-apps must exist at registration time) and therefore sits on the fast
 path pinned by the lean-import test.
 
-The log/lock parsing is pure (:func:`parse_last_runs`, :func:`lock_state`
-takes injected probe results) so the unit tests never need a live cron.
+The log/lock/crontab parsing is pure (:func:`parse_last_runs`,
+:func:`scripts_in_crontab`; :func:`lock_state` takes injected probe results)
+so the unit tests never need a live cron.
 """
 
 from __future__ import annotations
 
+import itertools
 import re
+import shlex
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, NoReturn
 
 import cyclopts
 
@@ -33,7 +39,7 @@ from atif_cli.errors import EXIT_CODES
 from atif_cli.output import OutputFormat, emit_json, resolve_format
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Iterator
 
 cron_app = cyclopts.App(
     name="cron",
@@ -55,6 +61,15 @@ LANES: tuple[tuple[str, str], ...] = (
 #: line nobody deleted yet stays quiet; ``cron install`` names them so the
 #: human deletes the line.
 REMOVED_LANES: tuple[tuple[str, str], ...] = (("structural", "2026-09-27"),)
+
+#: File name of the refresh script. A crontab line is a lane line when a word
+#: with this base name is followed by a lane name.
+REFRESH_SCRIPT_NAME = "atif-sql-refresh.sh"
+
+#: File name of the lane log under the script's ``.run/``. The script rotates
+#: it to ``<name>.1`` (the newest rotated file) through ``<name>.<keep>``.
+REFRESH_LOG_NAME = "atif-sql-refresh.log"
+_ROTATED_SUFFIX_RE = re.compile(r"[0-9]+")
 
 #: ``date -Is`` prefix on every refresh-log line (fixed-offset ISO-8601).
 _TS = r"(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2})"
@@ -112,6 +127,111 @@ def parse_last_runs(lines: Iterable[str]) -> dict[str, dict[str, LaneRun | str]]
     return out
 
 
+def log_files(run_dir: Path) -> list[Path]:
+    """List the refresh log's files in ``run_dir``, oldest first.
+
+    The rotated files in descending suffix order (the script shifts
+    ``.1`` to ``.2`` on each rotation, so a higher number is older), then the
+    live log. Files that are absent are left out; a missing ``run_dir`` is an
+    empty list.
+    """
+    prefix = REFRESH_LOG_NAME + "."
+    rotated: list[tuple[int, Path]] = []
+    for path in run_dir.glob(prefix + "*"):
+        suffix = path.name.removeprefix(prefix)
+        if _ROTATED_SUFFIX_RE.fullmatch(suffix):
+            rotated.append((int(suffix), path))
+    files = [path for _, path in sorted(rotated, reverse=True)]
+    live = run_dir / REFRESH_LOG_NAME
+    if live.is_file():
+        files.append(live)
+    return files
+
+
+def _log_lines(files: Iterable[Path]) -> Iterator[str]:
+    """Yield every line of ``files`` in order, without its newline.
+
+    Reads one line at a time, so memory stays flat however much log the
+    rotation keeps. Lane output lands in the log verbatim, so undecodable
+    bytes are replaced rather than raised. A file the script rotated away
+    between the listing and the read is skipped.
+    """
+    for path in files:
+        try:
+            handle = path.open(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            continue
+        with handle:
+            for line in handle:
+                yield line.rstrip("\n")
+
+
+def scripts_in_crontab(crontab: str, *, home: Path) -> list[Path]:
+    """Extract the refresh scripts the lane lines of a crontab listing run.
+
+    Pure. A lane line is any uncommented line in which a word whose base
+    name is :data:`REFRESH_SCRIPT_NAME` is followed by a lane from
+    :data:`LANES`, wherever on the line it sits (after the schedule, an
+    environment assignment, or a wrapper such as ``nice``). Returns each
+    distinct path once, in line order. ``~/``, ``$HOME/`` and a relative
+    path resolve under ``home``, the directory cron starts a job in.
+    """
+    lanes = {lane for lane, _ in LANES}
+    found: list[Path] = []
+    for line in crontab.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        try:
+            words = shlex.split(line)
+        except ValueError:
+            # A quote the shell would read differently (an apostrophe in a
+            # trailing comment): unquoted words are still good.
+            words = line.split()
+        for word, following in itertools.pairwise(words):
+            if Path(word).name != REFRESH_SCRIPT_NAME or following not in lanes:
+                continue
+            path = _crontab_path(word, home)
+            if path not in found:
+                found.append(path)
+    return found
+
+
+def _crontab_path(word: str, home: Path) -> Path:
+    """Resolve one crontab word naming a file the way cron's shell would."""
+    for prefix in ("~/", "$HOME/", "${HOME}/"):
+        if word.startswith(prefix):
+            return home / word.removeprefix(prefix)
+    return home / word  # an absolute ``word`` replaces ``home``
+
+
+def _read_crontab() -> str | None:
+    """Return the invoking user's crontab listing, or ``None`` without one.
+
+    Read-only (``crontab -l``). ``None`` covers every way there is nothing
+    to read: no ``crontab`` binary on PATH, a user with no crontab (exit 1),
+    a host that denies the user cron, or a listing that does not come back
+    in ten seconds.
+    """
+    import shutil
+    import subprocess
+
+    crontab = shutil.which("crontab")
+    if crontab is None:
+        return None
+    try:
+        listing = subprocess.run(  # noqa: S603 - argv is the resolved crontab binary plus a literal flag
+            [crontab, "-l"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return listing.stdout if listing.returncode == 0 else None
+
+
 def lock_state(*, probe_acquired: bool, pidfile_text: str | None) -> tuple[bool, int | None]:
     """Classify one lane's lock: ``(held, holder_pid)``.
 
@@ -155,31 +275,56 @@ def _scripts_dir() -> Path | None:
 
     Works for the editable install this workspace runs (site-packages paths
     resolve back into ``packages/atif-cli/src``). Returns ``None`` when the
-    tree isn't reachable — e.g. a future ``uv tool install`` — in which case
-    the commands require the explicit ``--script`` flag.
+    tree isn't reachable, as under ``uv tool install``: ``cron install`` then
+    requires the explicit ``--script`` flag, and ``cron status`` requires it
+    only when the crontab names no script either.
     """
     for parent in Path(__file__).resolve().parents:
-        candidate = parent / "scripts" / "atif-sql-refresh.sh"
+        candidate = parent / "scripts" / REFRESH_SCRIPT_NAME
         if candidate.is_file():
             return candidate.parent
     return None
 
 
-def _resolve_script(script: Path | None) -> Path:
-    """Resolve the refresh-script path from the flag or by discovery."""
+def _resolve_script(script: Path | None, *, armed: bool = False) -> Path:
+    """Resolve the refresh-script path from the flag or by discovery.
+
+    Order: the flag; with ``armed``, the script the user's crontab runs the
+    lanes from (the one whose ``.run/`` the lanes really write); then the
+    checkout this CLI is installed from. Exits ``invalid_input`` when none
+    names a script, or when the crontab runs lanes from more than one.
+    """
     if script is not None:
         return script
+    if armed:
+        crontab = _read_crontab()
+        scripts = scripts_in_crontab(crontab, home=Path.home()) if crontab else []
+        # A line left behind for a deleted checkout names no script to report on.
+        scripts = [path for path in scripts if path.is_file()]
+        if len(scripts) > 1:
+            _exit_invalid_input(
+                "the crontab runs lanes from more than one refresh script "
+                f"({', '.join(str(path) for path in scripts)}); pass --script to pick one"
+            )
+        if scripts:
+            return scripts[0]
     scripts_dir = _scripts_dir()
     if scripts_dir is None:
-        import sys
-
-        print(
-            "error: cannot locate scripts/atif-sql-refresh.sh from this install; "
-            "pass --script explicitly",
-            file=sys.stderr,
+        where = (
+            "from the crontab's lane lines or from this install" if armed else "from this install"
         )
-        raise SystemExit(EXIT_CODES["invalid_input"])
-    return scripts_dir / "atif-sql-refresh.sh"
+        _exit_invalid_input(
+            f"cannot locate scripts/{REFRESH_SCRIPT_NAME} {where}; pass --script explicitly"
+        )
+    return scripts_dir / REFRESH_SCRIPT_NAME
+
+
+def _exit_invalid_input(message: str) -> NoReturn:
+    """Print ``message`` to stderr and exit with the ``invalid_input`` code."""
+    import sys
+
+    print(f"error: {message}", file=sys.stderr)
+    raise SystemExit(EXIT_CODES["invalid_input"])
 
 
 @cron_app.command
@@ -213,23 +358,33 @@ def status(
     """Report each lane's lock holder + last run/skip parsed from the log.
 
     Read-only: the lock probe acquires-and-releases nonblocking, perturbing
-    no running lane.
+    no running lane, and the crontab is only listed.
 
     Parameters
     ----------
     script
         Path to ``atif-sql-refresh.sh`` (its ``.run/`` sibling holds the
-        locks and log); default: discovered from the repo.
+        locks and log); default: the script your crontab runs the lanes
+        from, else the one in the repo this CLI is installed from.
     tail
-        How many trailing log lines to include (0 disables).
+        How many trailing log lines to include (0 disables). The lines
+        continue into the rotated files when the live log is shorter.
     fmt
         ``auto`` = human lines on a TTY, JSON on a pipe.
     """
-    resolved = _resolve_script(script)
+    resolved = _resolve_script(script, armed=True)
     run_dir = resolved.parent / ".run"
-    log_path = run_dir / "atif-sql-refresh.log"
-    log_lines = log_path.read_text().splitlines() if log_path.is_file() else []
-    runs = parse_last_runs(log_lines)
+    log_path = run_dir / REFRESH_LOG_NAME
+    # One pass, oldest file first, feeds both readers: "later lines win"
+    # holds across a rotation, and the tail is whatever came last.
+    tail_lines: deque[str] = deque(maxlen=max(tail, 0))
+
+    def remembering_tail(lines: Iterable[str]) -> Iterator[str]:
+        for line in lines:
+            tail_lines.append(line)
+            yield line
+
+    runs = parse_last_runs(remembering_tail(_log_lines(log_files(run_dir))))
 
     lanes: list[LaneStatus] = []
     for lane, schedule in LANES:
@@ -252,7 +407,6 @@ def status(
             )
         )
 
-    tail_lines = log_lines[-tail:] if tail > 0 else []
     if resolve_format(fmt) is OutputFormat.TABLE:
         for lane_status in lanes:
             lock = (
@@ -291,7 +445,7 @@ def status(
                 }
                 for s in lanes
             ],
-            "tail": tail_lines,
+            "tail": list(tail_lines),
         },
         fmt,
     )
@@ -299,6 +453,8 @@ def status(
 
 __all__ = [
     "LANES",
+    "REFRESH_LOG_NAME",
+    "REFRESH_SCRIPT_NAME",
     "REMOVED_LANES",
     "LaneRun",
     "LaneStatus",
@@ -306,6 +462,8 @@ __all__ = [
     "crontab_block",
     "install",
     "lock_state",
+    "log_files",
     "parse_last_runs",
+    "scripts_in_crontab",
     "status",
 ]
