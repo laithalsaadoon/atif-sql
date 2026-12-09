@@ -18,10 +18,11 @@ decisions are pinned against a fixed ``NOW_NS``, never the wall clock.
 from __future__ import annotations
 
 import json
+import math
 import os
 from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import override
+from typing import Self, SupportsIndex, override
 
 import pytest
 
@@ -38,20 +39,95 @@ STALE_NS = NOW_NS - 3_600 * 1_000_000_000
 LIVE_NS = NOW_NS - 10 * 1_000_000_000
 
 
+class _CountedPath(str):
+    """A watermark path that tells its watermark about every check made on it.
+
+    A reader that copies the watermark keeps these same objects as the copy's
+    keys, so sorting the copy, searching it and testing its paths against a
+    prefix are all counted. Counting reads of the original mapping alone would
+    miss a reader that copies it once and then walks the copy per session.
+    """
+
+    __slots__ = ("_owner",)
+
+    _owner: CountingWatermark
+
+    def __new__(cls, path: str, owner: CountingWatermark) -> Self:
+        counted = super().__new__(cls, path)
+        counted._owner = owner
+        return counted
+
+    @override
+    def startswith(
+        self,
+        prefix: str | tuple[str, ...],
+        start: SupportsIndex | None = None,
+        end: SupportsIndex | None = None,
+        /,
+    ) -> bool:
+        self._owner.path_checks += 1
+        return super().startswith(prefix, start, end)
+
+    @override
+    def __lt__(self, value: str, /) -> bool:
+        self._owner.path_checks += 1
+        return super().__lt__(value)
+
+    @override
+    def __le__(self, value: str, /) -> bool:
+        self._owner.path_checks += 1
+        return super().__le__(value)
+
+    @override
+    def __gt__(self, value: str, /) -> bool:
+        self._owner.path_checks += 1
+        return super().__gt__(value)
+
+    @override
+    def __ge__(self, value: str, /) -> bool:
+        self._owner.path_checks += 1
+        return super().__ge__(value)
+
+    @override
+    def __eq__(self, value: object, /) -> bool:
+        self._owner.path_checks += 1
+        return super().__eq__(value)
+
+    @override
+    def __ne__(self, value: object, /) -> bool:
+        self._owner.path_checks += 1
+        return super().__ne__(value)
+
+    @override
+    def __hash__(self) -> int:
+        return super().__hash__()
+
+
 class CountingWatermark(Mapping[str, int]):
-    """A recorded watermark that counts every entry a reader takes from it.
+    """A recorded watermark that counts the work a reader does with it.
 
     ``entries_read`` goes up by one for each path handed out by iteration and
     for each mtime looked up, so a reader that walks the whole watermark once
     per session shows up as sessions x entries, and one that reads it a fixed
-    number of times shows up as a small multiple of its length. Counting is
-    exact where a wall-clock assertion would need a corpus large enough to take
-    seconds.
+    number of times shows up as a small multiple of its length.
+
+    ``path_checks`` goes up by one for each comparison (equality or ordering)
+    and each ``startswith`` made on a path this watermark handed out, wherever
+    that path is held by then. That follows the paths into a reader's own copy:
+    a sort and one binary search per session cost about log2(entries) checks
+    per item (see :func:`path_check_budget`), and a walk of the copy per
+    session costs sessions x entries again.
+
+    Counting is exact where a wall-clock assertion would need a corpus large
+    enough to take seconds.
     """
 
     def __init__(self, entries: Mapping[str, int]) -> None:
-        self._entries = dict(entries)
         self.entries_read = 0
+        self.path_checks = 0
+        self._entries: dict[str, int] = {
+            _CountedPath(path, self): mtime for path, mtime in entries.items()
+        }
 
     @override
     def __getitem__(self, path: str) -> int:
@@ -67,6 +143,22 @@ class CountingWatermark(Mapping[str, int]):
     @override
     def __len__(self) -> int:
         return len(self._entries)
+
+
+def path_check_budget(entries: int, lookups: int) -> int:
+    """The most path checks sorting ``entries`` paths and searching them ``lookups`` times needs.
+
+    A sort compares each path at most about log2(entries) times and a binary
+    search compares about log2(entries) times per lookup. The 6 on top covers
+    what else is linear: the prefix check on each of a session's own entries,
+    the dictionary probes that compare a found key when a session's recorded
+    entries are diffed against its scanned ones, and the retention check per
+    entry when a pass advances the watermark. A walk of every entry per lookup
+    is ``entries * lookups`` checks or more, and each test that uses this
+    budget asserts it sits well under that product at the test's size.
+    """
+    per_item = math.ceil(math.log2(max(entries, 2))) + 6
+    return (entries + lookups) * per_item
 
 
 def read_artifact_bytes(path: Path) -> bytes:

@@ -4,9 +4,10 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
-from corpus_fixtures import CountingWatermark
+from corpus_fixtures import CountingWatermark, path_check_budget
 from hypothesis import given, strategies as st
 
 from atif_corpus.domain.layout import CorpusLayout
@@ -271,17 +272,79 @@ class TestWatermarkIndex:
         assert index.scope("/src/-proj/s-1.jsonl") == {"/src/-proj/s-1.jsonl": 1}
 
 
+class TestWatermarkIndexLookupCost:
+    """One lookup costs a binary search plus the session's own entries, however
+    many other sessions the watermark records. Counted on the paths themselves
+    (``CountingWatermark.path_checks``), because the index works on its own
+    copy and reads of the original mapping say nothing about a walk of that."""
+
+    sessions = 300
+    side_files = 3
+
+    def _main(self, n: int) -> str:
+        return f"/src/-proj/s-{n:03d}.jsonl"
+
+    def _index(self) -> tuple[CountingWatermark, WatermarkIndex]:
+        recorded: dict[str, int] = {}
+        for n in range(self.sessions):
+            recorded[self._main(n)] = 1
+            for side in range(self.side_files):
+                recorded[f"/src/-proj/s-{n:03d}/subagents/agent-{side}.jsonl"] = 1
+        watermark = CountingWatermark(recorded)
+        return watermark, WatermarkIndex(watermark)
+
+    def _search_steps(self, watermark: CountingWatermark) -> int:
+        # A binary search halves the paths each step; the 4 covers the lookup
+        # of the main transcript and the one path past the session's last
+        # side-file that ends the walk.
+        return math.ceil(math.log2(len(watermark))) + 4
+
+    def test_scope_checks_a_search_plus_the_sessions_own_entries(self) -> None:
+        watermark, index = self._index()
+        # First, middle and last in sorted order, and one the watermark never recorded.
+        for n in (0, self.sessions // 2, self.sessions - 1, self.sessions):
+            before = watermark.path_checks
+            scope = index.scope(self._main(n))
+            checks = watermark.path_checks - before
+
+            assert len(scope) == (0 if n == self.sessions else 1 + self.side_files)
+            assert checks <= self._search_steps(watermark) + len(scope)
+
+    def test_records_checks_a_search_and_nothing_per_entry(self) -> None:
+        watermark, index = self._index()
+        for n in (0, self.sessions // 2, self.sessions - 1, self.sessions):
+            before = watermark.path_checks
+            recorded = index.records(self._main(n))
+            checks = watermark.path_checks - before
+
+            assert recorded is (n != self.sessions)
+            assert checks <= self._search_steps(watermark)
+
+    def test_a_session_recorded_only_by_side_files_is_found_by_the_search(self) -> None:
+        """The main transcript's entry is missing, so the answer has to come
+        from the search, at the same cost."""
+        watermark = CountingWatermark(
+            {f"/src/-proj/s-{n:03d}/subagents/agent-a.jsonl": 1 for n in range(self.sessions)}
+        )
+        index = WatermarkIndex(watermark)
+        before = watermark.path_checks
+
+        assert index.records(self._main(self.sessions // 2))
+        assert watermark.path_checks - before <= self._search_steps(watermark)
+
+
 class TestPlanCostOnUnchangedSessions:
     policy = QuiescencePolicy(quiesce_seconds=300)
 
     def test_each_watermark_entry_is_read_a_fixed_number_of_times(self) -> None:
         """A plan over sessions that did not move reads the watermark a fixed
-        number of times, however many sessions share it. Filtering the whole
-        watermark once per session reads sessions x entries, which on a corpus
-        of tens of thousands of sessions is the whole pass.
+        number of times, however many sessions share it, and does not walk a
+        copy of it per session either. Filtering the whole watermark once per
+        session costs sessions x entries, which on a corpus of tens of
+        thousands of sessions is the whole pass.
 
-        Counted, not timed: the two differ by the session count, so the bound
-        below separates them at a size that plans in milliseconds."""
+        Counted, not timed: the two differ by the session count, so the bounds
+        below separate them at a size that plans in milliseconds."""
         old = NOW - 3600 * NANOS_PER_SECOND
         sessions = [
             _session(f"s-{n:03d}", {f"/src/-proj/s-{n:03d}/subagents/agent-a.jsonl": old})
@@ -296,7 +359,11 @@ class TestPlanCostOnUnchangedSessions:
         assert len(recorded) == 400
         # One pass over the paths and one lookup per entry is 2 x entries; a
         # filter per session is 200 x that.
-        assert watermark.entries_read <= 4 * len(recorded)
+        assert watermark.entries_read <= 2 * len(recorded)
+        # The plan's own copy: one sort and one search per session. A walk of
+        # the copy per session is 200 x 400 prefix checks.
+        assert watermark.path_checks <= path_check_budget(len(recorded), len(sessions))
+        assert path_check_budget(len(recorded), len(sessions)) < len(recorded) * len(sessions) // 4
 
     def test_a_moved_session_is_still_found_among_unchanged_ones(self) -> None:
         old = NOW - 3600 * NANOS_PER_SECOND
