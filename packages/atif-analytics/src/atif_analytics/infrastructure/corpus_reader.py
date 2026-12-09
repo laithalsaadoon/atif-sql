@@ -142,6 +142,8 @@ def parse_trajectory_step(step: dict[str, Any]) -> StepEvent:
         tool_results=results,
         agent_id=extra.get("agent_id"),
         tool_call_ids=[call.get("tool_call_id") for call in raw_calls],
+        origin=extra.get("origin"),
+        is_meta=bool(extra.get("is_meta") or False),
     )
 
 

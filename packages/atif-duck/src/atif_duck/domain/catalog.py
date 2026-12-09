@@ -90,6 +90,8 @@ VIEW_SCHEMA: dict[str, tuple[tuple[str, str], ...]] = {
         ("source_uuids", "JSON"),
         ("agent_id", "VARCHAR"),
         ("images", "JSON"),
+        ("origin", "VARCHAR"),
+        ("is_meta", "BOOLEAN"),
     ),
     "messages": (
         ("uuid", "VARCHAR"),
@@ -217,6 +219,8 @@ VIEW_SCHEMA: dict[str, tuple[tuple[str, str], ...]] = {
         ("source_uuids", "JSON"),
         ("agent_id", "VARCHAR"),
         ("images", "JSON"),
+        ("origin", "VARCHAR"),
+        ("is_meta", "BOOLEAN"),
     ),
     "subagents": (
         ("session_id", "VARCHAR"),
@@ -297,6 +301,8 @@ VIEW_SCHEMA: dict[str, tuple[tuple[str, str], ...]] = {
         ("is_compact_summary", "BOOLEAN"),
         ("author", "VARCHAR"),
         ("message", "VARCHAR"),
+        ("origin", "VARCHAR"),
+        ("is_meta", "BOOLEAN"),
     ),
     "human_turns": (
         ("session_id", "VARCHAR"),
@@ -587,7 +593,11 @@ DESCRIPTIONS: dict[str, str] = {
         "and for sessions without one. corpus names the corpus the session belongs "
         "to; `query --all-corpora` spans every corpus in the lake."
     ),
-    "steps": "One row per ATIF step (turn): flattened message text plus token metrics.",
+    "steps": (
+        "One row per ATIF step (turn): flattened message text plus token metrics. "
+        "origin and is_meta are what Claude Code recorded about a user step's author; "
+        "user_steps.author turns them, with the text, into who wrote the step."
+    ),
     "messages": "Raw-record identity from edges.jsonl: uuid, parent_uuid, type, timestamp.",
     "tool_calls": "One row per tool call: tool_name plus JSON tool_input.",
     "tool_results": (
@@ -627,7 +637,8 @@ DESCRIPTIONS: dict[str, str] = {
         "'attachment', subtype 'hook_success' / 'hook_blocking_error' / ...; "
         "'system' / 'stop_hook_summary'), injected context ('queued_command', "
         "'hook_additional_context'), 'api_error', 'compact_boundary', "
-        "'model_refusal_fallback', 'cost-state', 'mode', 'permission-mode'; for "
+        "'model_refusal_fallback', 'turn_duration' (how long a turn ran, in "
+        "payload.durationMs), 'cost-state', 'mode', 'permission-mode'; for "
         "Codex 'compacted' and event_msg 'turn_aborted' / 'error'. payload is the "
         "record body, cut to 8 KB (payload_bytes = original size, "
         "payload_truncated says whether it was cut). ts is NULL for cost-state and "
@@ -636,7 +647,9 @@ DESCRIPTIONS: dict[str, str] = {
     "message_embeddings": "Step embeddings from the Lance store: uuid, model, dim, vector.",
     "user_steps": (
         "Every user-role step with its author: human, stop_hook, task_notification, "
-        "harness, or audit_prompt. Machine-written text arrives in the user role too."
+        "harness, or audit_prompt. Machine-written text arrives in the user role too. "
+        "The author comes from the text's opening, then from origin and is_meta: what "
+        "Claude Code recorded about who wrote the step (NULL and false when it said nothing)."
     ),
     "human_turns": "Main-chain user steps a human wrote; the rate macros count these.",
     "session_outcomes": (

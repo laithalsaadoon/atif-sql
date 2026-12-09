@@ -22,7 +22,10 @@ from atif_duck.domain.authorship import (
     AUTHOR_PREFIX_RULES,
     AUTHOR_STRIP_CHARS,
     AUTHOR_VALUES,
+    HUMAN_ORIGIN,
     INTERRUPT_PREFIXES,
+    MACHINE_AUTHOR,
+    ORIGIN_AUTHOR_RULES,
 )
 
 INTERACTIVE = "10000000-0000-0000-0000-000000000001"
@@ -31,6 +34,7 @@ AUDIT_BLOCK = "10000000-0000-0000-0000-000000000003"
 ONE_SHOT = "10000000-0000-0000-0000-000000000004"
 INTERRUPTED = "10000000-0000-0000-0000-000000000005"
 NO_USER = "10000000-0000-0000-0000-000000000006"
+MACHINE = "10000000-0000-0000-0000-000000000007"
 
 
 def _step(
@@ -40,6 +44,8 @@ def _step(
     *,
     sidechain: bool = False,
     compact: bool = False,
+    origin: str | None = None,
+    meta: bool = False,
 ) -> dict[str, Any]:
     extra: dict[str, Any] = {
         "is_sidechain": sidechain,
@@ -47,6 +53,12 @@ def _step(
     }
     if compact:
         extra["is_compact_summary"] = True
+    # The converter writes each key only when the record carried it, so a step
+    # without them is also what a corpus converted before the keys existed holds.
+    if origin is not None:
+        extra["origin"] = origin
+    if meta:
+        extra["is_meta"] = True
     step: dict[str, Any] = {
         "step_id": step_id,
         "timestamp": f"2026-09-20T10:{step_id:02d}:00.000Z",
@@ -59,7 +71,7 @@ def _step(
     return step
 
 
-def _write(root: Path, session_id: str, turns: list[tuple[str, str, dict[str, bool]]]) -> None:
+def _write(root: Path, session_id: str, turns: list[tuple[str, str, dict[str, Any]]]) -> None:
     steps = [_step(i + 1, src, msg, **flags) for i, (src, msg, flags) in enumerate(turns)]
     sdir = root / "sessions" / session_id
     sdir.mkdir(parents=True)
@@ -115,7 +127,7 @@ def _write(root: Path, session_id: str, turns: list[tuple[str, str, dict[str, bo
     )
 
 
-_NONE: dict[str, bool] = {}
+_NONE: dict[str, Any] = {}
 
 
 @pytest.fixture(scope="module", params=READ_PATHS)
@@ -181,6 +193,26 @@ def con(
         ],
     )
     _write(root, NO_USER, [("agent", "Nothing asked.", _NONE)])
+    # User steps whose text reads as a person's, told apart only by what the
+    # record said about itself, beside ones whose text already has a rule.
+    _write(
+        root,
+        MACHINE,
+        [
+            ("user", "Tidy the changelog.", {"origin": "human"}),
+            ("agent", "Tidying.", _NONE),
+            ("user", "2 background agents were stopped", {"origin": "task-notification"}),
+            ("user", "please rebase first", {"origin": "coordinator"}),
+            ("user", "status?", {"origin": "peer", "meta": True}),
+            ("user", "# Skill reference", {"meta": True}),
+            ("user", "Stop hook feedback: the claim has no evidence.", {"meta": True}),
+            ("user", "[Request interrupted by user]", {"origin": "human"}),
+            ("user", "thanks, ship it", _NONE),
+            # The converter writes neither key on an agent step; the views
+            # must not read them off one if another writer does.
+            ("agent", "Shipped.", {"origin": "peer", "meta": True}),
+        ],
+    )
     connection = duckdb.connect()
     register_via(connection, root, read_path)
     return connection
@@ -267,6 +299,56 @@ def test_user_steps_authors(con: duckdb.DuckDBPyConnection) -> None:
     ]
 
 
+def test_steps_carry_the_origin_and_meta_flag(con: duckdb.DuckDBPyConnection) -> None:
+    rows = con.execute(
+        "SELECT step_id, origin, is_meta FROM steps WHERE session_id = ? ORDER BY step_id",
+        [MACHINE],
+    ).fetchall()
+    assert rows == [
+        (1, "human", False),
+        (2, None, False),
+        (3, "task-notification", False),
+        (4, "coordinator", False),
+        (5, "peer", True),
+        (6, None, True),
+        (7, None, True),
+        (8, "human", False),
+        (9, None, False),
+        (10, "peer", True),
+    ]
+
+
+def test_a_step_without_the_keys_reads_as_unmarked(con: duckdb.DuckDBPyConnection) -> None:
+    """A corpus converted before the keys existed: NULL origin, is_meta false."""
+    rows = con.execute(
+        "SELECT DISTINCT origin, is_meta FROM steps WHERE session_id <> ?", [MACHINE]
+    ).fetchall()
+    assert rows == [(None, False)]
+
+
+def test_a_machine_origin_relabels_text_that_reads_as_human(
+    con: duckdb.DuckDBPyConnection,
+) -> None:
+    rows = con.execute(
+        "SELECT step_id, origin, is_meta, author FROM user_steps "
+        "WHERE session_id = ? ORDER BY step_id",
+        [MACHINE],
+    ).fetchall()
+    assert rows == [
+        (1, "human", False, "human"),
+        # A task notice whose text opens with no known prefix.
+        (3, "task-notification", False, "task_notification"),
+        (4, "coordinator", False, "harness"),
+        (5, "peer", True, "harness"),
+        (6, None, True, "harness"),
+        # The text rule keeps its own label: a meta record can be a Stop hook's.
+        (7, None, True, "stop_hook"),
+        # A person's origin doesn't make harness text a turn.
+        (8, "human", False, "harness"),
+        (9, None, False, "human"),
+    ]
+
+
 def test_user_steps_uuid_is_the_first_source_uuid(con: duckdb.DuckDBPyConnection) -> None:
     row = con.execute(
         "SELECT uuid FROM user_steps WHERE session_id = ? AND step_id = 1", [INTERACTIVE]
@@ -284,6 +366,8 @@ def test_human_turns_drop_sidechain_and_machine_text(con: duckdb.DuckDBPyConnect
         (ONE_SHOT, 1),
         (INTERRUPTED, 1),
         (INTERRUPTED, 4),
+        (MACHINE, 1),
+        (MACHINE, 9),
     ]
 
 
@@ -302,4 +386,14 @@ def test_session_outcomes(con: duckdb.DuckDBPyConnection) -> None:
         ONE_SHOT: ("one_shot_job", "clean_end", 1, 0, 0),
         INTERRUPTED: ("interactive", "interrupted", 2, 1, 0),
         NO_USER: ("one_shot_job", "clean_end", 0, 0, 0),
+        # Two human turns, not six: the four marked steps don't count.
+        MACHINE: ("interactive", "reviewer_blocked", 2, 1, 1),
     }
+
+
+def test_origin_rules_use_documented_labels() -> None:
+    assert MACHINE_AUTHOR in AUTHOR_VALUES
+    for kind, author in ORIGIN_AUTHOR_RULES:
+        assert kind != HUMAN_ORIGIN
+        assert author in AUTHOR_VALUES
+        assert author != "human"

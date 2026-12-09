@@ -18,11 +18,16 @@ rendered transcript's role labels, and the session-kind gate every pipeline
 applies before it spends anything.
 
 Matching is a prefix test over the message with leading whitespace
-stripped; first rule wins; an empty message is ``harness``. A step flagged
-``is_compact_summary`` is ``harness`` whatever its text; the corpus reader
-applies that when it projects a step (mirroring atif-duck's
-``user_steps.author``), so :func:`step_author` itself sees only source and
-text, like the SQL macro.
+stripped; first rule wins; an empty message is ``harness``.
+:func:`step_author` sees only source and text, like the SQL macro.
+:func:`user_step_author` is the whole decision for a user step, the one
+atif-duck's ``user_steps.author`` makes: a step flagged
+``is_compact_summary`` is ``harness`` whatever its text, and a step whose
+text reads as ``human`` is still machine-written when its record named a
+machine ``origin`` (a background task's notice, a coordinator's or a peer
+session's message) or was ``is_meta``. The text rules go first because they
+name the more specific author: a Stop hook's feedback is a meta record, and
+it stays ``stop_hook``.
 
 Pure domain module: stdlib only.
 """
@@ -105,6 +110,22 @@ AUTHOR_PREFIX_RULES: tuple[tuple[str, str], ...] = (
 #: human turn.
 INTERRUPT_PREFIXES: tuple[str, ...] = ("[Request interrupted", "<turn_aborted>")
 
+#: The ``origin`` Claude Code writes on a user record a person typed.
+HUMAN_ORIGIN: str = "human"
+
+#: ``(origin, author)`` for the machine origins that have a label of their
+#: own. ``origin`` is the ``kind`` of the user record's ``origin`` object, as
+#: Claude Code spells it (the converter's ``step.extra.origin``).
+ORIGIN_AUTHOR_RULES: tuple[tuple[str, str], ...] = (
+    # A background task or agent reporting that it finished or was stopped.
+    ("task-notification", "task_notification"),
+)
+
+#: The author of a user step its record marked machine-written without a
+#: label of its own: any other origin that is not :data:`HUMAN_ORIGIN` (a
+#: coordinator's or a peer session's message), and an ``is_meta`` record.
+MACHINE_AUTHOR: str = "harness"
+
 #: ``session_outcomes.kind`` values (atif-duck's view computes the same).
 SessionKind = Literal["interactive", "one_shot_job", "turn_audit"]
 
@@ -124,6 +145,32 @@ def step_author(source: str, message: str | None) -> str | None:
         if text.startswith(prefix):
             return author
     return "human"
+
+
+def user_step_author(
+    message: str | None,
+    *,
+    is_compact_summary: bool = False,
+    origin: str | None = None,
+    is_meta: bool = False,
+) -> str:
+    """The author label for one USER step, from its text and what its record said.
+
+    Mirrors atif-duck's ``user_steps.author``, rule for rule and in the same
+    order: the compaction flag, any text label but ``human``, a machine
+    ``origin``, the meta flag, then ``human``. ``origin`` and ``is_meta`` are
+    ``None`` and ``False`` for a step whose record said nothing (every Codex
+    step, and a Claude Code step converted before the converter kept them),
+    which leaves the text to decide alone.
+    """
+    if is_compact_summary:
+        return "harness"
+    text_author = step_author("user", message)
+    if text_author is not None and text_author != "human":
+        return text_author
+    if origin is not None and origin != HUMAN_ORIGIN:
+        return dict(ORIGIN_AUTHOR_RULES).get(origin, MACHINE_AUTHOR)
+    return MACHINE_AUTHOR if is_meta else "human"
 
 
 def is_interrupt(message: str | None) -> bool:
@@ -161,10 +208,14 @@ __all__ = [
     "AUTHOR_PREFIX_RULES",
     "AUTHOR_STRIP_CHARS",
     "AUTHOR_VALUES",
+    "HUMAN_ORIGIN",
     "INTERRUPT_PREFIXES",
+    "MACHINE_AUTHOR",
+    "ORIGIN_AUTHOR_RULES",
     "SessionKind",
     "is_interrupt",
     "kind_of",
     "session_kind",
     "step_author",
+    "user_step_author",
 ]

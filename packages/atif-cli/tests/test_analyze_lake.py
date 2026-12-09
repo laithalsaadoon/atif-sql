@@ -71,6 +71,12 @@ _PIPELINES = {
 }
 
 
+#: Text of the two machine-written user records the rich sessions end on.
+#: Neither opens with a prefix the authorship rules know.
+_STOPPED_NOTICE = "2 background agents were stopped"
+_META_TEXT = "# Skill reference"
+
+
 def _record(session_id: str, n: int, kind: str, ts: str, message: dict[str, Any]) -> dict[str, Any]:
     return {
         "type": kind,
@@ -114,7 +120,9 @@ def write_rich_session(source_root: Path, session_id: str, day: int) -> None:
     (friction rule 3), a short imperative (rule 2), a Stop hook message (a
     user-role step no human wrote), a list-content user message, non-ASCII
     arguments and a list-shaped result, and enough human-AI pairs for the
-    perceived gate.
+    perceived gate. It ends on two user records whose text reads as a
+    person's and whose record says otherwise: a background task's notice
+    (``origin``) and a meta record (``isMeta``).
     """
     project = source_root / "-work-proj"
     project.mkdir(parents=True, exist_ok=True)
@@ -209,6 +217,26 @@ def write_rich_session(source_root: Path, session_id: str, day: int) -> None:
                     "<status>completed</status>\n</task-notification>"
                 ),
             },
+        },
+        {
+            **_record(
+                session_id,
+                11,
+                "user",
+                f"{stamp}:11.000Z",
+                {"role": "user", "content": _STOPPED_NOTICE},
+            ),
+            "origin": {"kind": "task-notification", "producer": "agent", "runId": "run-1"},
+        },
+        {
+            **_record(
+                session_id,
+                12,
+                "user",
+                f"{stamp}:12.000Z",
+                {"role": "user", "content": _META_TEXT},
+            ),
+            "isMeta": True,
         },
     ]
     main = project / f"{session_id}.jsonl"
@@ -314,6 +342,17 @@ class TestTheLakeReadsWhatTheFilesHold:
             TaskNotice(ts="2026-08-20T09:00:10.500Z", task_id=f"bg{RICH_A[:6]}", status="completed")
         ]
         assert files.task_notices(PLAIN) == []
+        # What a user record said about its author reaches the step from
+        # either source, and decides who wrote it where the text can't.
+        marked = {
+            s.text: (s.origin, s.is_meta, s.author)
+            for s in lake_source.load_steps([RICH_A])[RICH_A]
+            if s.origin is not None or s.is_meta
+        }
+        assert marked == {
+            _STOPPED_NOTICE: ("task-notification", False, "task_notification"),
+            _META_TEXT: (None, True, "harness"),
+        }
 
     def test_every_transcript_renders_the_same(
         self, built: tuple[Path, Path, Path], lake_source: LakeSessionSource
@@ -460,9 +499,9 @@ class TestALaggingLakeNeverServesAnOldWrite:
         main = source / "-work-proj" / f"{RICH_B}.jsonl"
         extra = _record(
             RICH_B,
-            11,
+            13,
             "user",
-            "2026-08-21T09:00:11.000Z",
+            "2026-08-21T09:00:13.000Z",
             {"role": "user", "content": "one more thing"},
         )
         with main.open("a", encoding="utf-8") as handle:

@@ -94,8 +94,16 @@ what a human typed. It reads only `steps`, so it registers on every corpus
   space, tab, CR and LF; the first rule that matches wins.
 - `user_steps` has one row per user step, sidechains included:
   `session_id`, `step_id`, `ts`, `uuid`, `is_sidechain`,
-  `is_compact_summary`, `author`, `message`. A compaction summary is
-  `harness` whatever its text says.
+  `is_compact_summary`, `author`, `message`, `origin`, `is_meta`. A
+  compaction summary is `harness` whatever its text says. `origin` and
+  `is_meta` are what Claude Code recorded about the step's author (also
+  columns of `steps`): `origin` is `human`, `task-notification`,
+  `coordinator` or `peer`, and `is_meta` marks Claude Code's own bookkeeping
+  records. Both overrule a text that reads as a person's and never one that
+  already matched a rule: a `task-notification` origin is
+  `task_notification`, any other origin but `human` is `harness`, and so is
+  an `is_meta` step. They're NULL and false on a Codex step and on a session
+  converted before converter schema 14, where the text decides alone.
 - `human_turns` is the main-chain rows of `user_steps` with
   `author = 'human'`: `session_id`, `step_id`, `ts`, `uuid`, `message`.
   The analytics rate macros count their denominators from it.

@@ -77,6 +77,32 @@ class TestTheSharedProjection:
         assert user().has_error_result is False
         assert (user().role, user().author, user().uuid) == ("user", "human", None)
 
+    def test_the_record_marks_ride_the_event_and_decide_its_author(self) -> None:
+        def user(*, origin: object = None, is_meta: bool = False) -> StepEvent:
+            return step_event(
+                ts=None,
+                source="user",
+                text="2 background agents were stopped",
+                source_uuids=None,
+                is_sidechain=False,
+                is_compact_summary=False,
+                origin=origin,
+                is_meta=is_meta,
+            )
+
+        notice = user(origin="task-notification")
+        assert (notice.origin, notice.is_meta, notice.author) == (
+            "task-notification",
+            False,
+            "task_notification",
+        )
+        meta = user(is_meta=True)
+        assert (meta.origin, meta.is_meta, meta.author) == (None, True, "harness")
+        # Anything but a string names no origin: the lake hands over NULL, and
+        # a trajectory written by another converter may hold any JSON value.
+        for absent in (None, {"kind": "peer"}, 7):
+            assert (user(origin=absent).origin, user(origin=absent).author) == (None, "human")
+
     def test_a_missing_source_reads_as_unknown(self) -> None:
         event = step_event(
             ts=None,

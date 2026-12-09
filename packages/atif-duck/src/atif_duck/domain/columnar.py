@@ -49,7 +49,9 @@ if TYPE_CHECKING:
 #: ``interrupted`` / ``images``. One bump for both changes: they ship together,
 #: and no corpus was ever stamped with only one of them, so a single version
 #: separates every schema-1 session from every schema-2 one.
-COLUMNAR_SCHEMA_VERSION: int = 2
+#:
+#: 3: ``steps`` gained ``origin`` / ``is_meta``.
+COLUMNAR_SCHEMA_VERSION: int = 3
 
 #: The ``meta.json`` key that records which columnar schema a session's
 #: parquet files were written against. Absent on sessions materialized

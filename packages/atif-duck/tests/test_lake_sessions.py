@@ -39,9 +39,16 @@ def reader(corpus_root: Path, tmp_path: Path) -> Iterator[LakeSessionReader]:
 
 def test_turns_say_which_subagent_a_step_belongs_to(reader: LakeSessionReader) -> None:
     rows = reader.turns([SESSION_IDS[0]])
-    # Column 5 is the sidechain flag and column 8, the last, the agent id.
+    # Column 5 is the sidechain flag and column 8 the agent id.
     by_sidechain = {(bool(row[5]), row[8]) for row in rows}
     assert by_sidechain == {(False, None), (True, "agent-r1")}
+
+
+def test_turns_end_with_what_the_record_said_about_its_author(reader: LakeSessionReader) -> None:
+    """``origin`` then ``is_meta``; this corpus marks no step, so NULL and false."""
+    rows = reader.turns([SESSION_IDS[0]])
+    assert {len(row) for row in rows} == {11}
+    assert {(row[9], row[10]) for row in rows} == {(None, False)}
 
 
 def test_tool_calls_carry_their_call_id(reader: LakeSessionReader) -> None:

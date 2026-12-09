@@ -51,11 +51,12 @@ LAST_EDGE_TS_SQL: SqlFragment = SqlFragment(
 
 #: Every step of a batch of sessions without its tool payloads (params:
 #: corpus, ids): ``(session_id, step_id, ts, source, message, is_sidechain,
-#: is_compact_summary, source_uuids, agent_id)``.
+#: is_compact_summary, source_uuids, agent_id, origin, is_meta)``.
 TURNS_SQL: SqlFragment = SqlFragment(
     "SELECT "  # noqa: S608  # nosec B608 - constants only; corpus and ids are bound
     f"{SESSION_KEY}, step_id, ts, source, message, is_sidechain, is_compact_summary, "
-    f"CAST(source_uuids AS VARCHAR), agent_id FROM {LAKE_ALIAS}.steps WHERE {_SCOPE} {_ORDER}"
+    "CAST(source_uuids AS VARCHAR), agent_id, origin, is_meta "
+    f"FROM {LAKE_ALIAS}.steps WHERE {_SCOPE} {_ORDER}"
 )
 
 #: ``(session_id, step_id)`` of every step with an error result in a batch

@@ -204,6 +204,12 @@ proofs are out of scope for the workspace.
    - step.extra["source_uuids"]: list of raw record uuids contributing to the step
      (join on assistant message.id / tool_use_id; user steps via content match order).
    - step.extra["is_compact_summary"] when the source record had it.
+   - On a Claude Code user step: step.extra["origin"], the kind of the source
+     record's origin object as a string (human / task-notification /
+     coordinator / peer), and step.extra["is_meta"] = true when the record
+     carried `isMeta`. Each key is absent when the record had none. source stays
+     "user"; atif-duck's user_steps.author reads the two keys to tell a
+     machine-written user step from a person's.
    - trajectory.extra["cache_creation_total"] surfaced from final_metrics.extra.
    - Codex enrichment attributes agent steps by a re-derived api_call_id rather
      than by message text, because harbor drops empty text parts and an empty
@@ -233,8 +239,8 @@ proofs are out of scope for the workspace.
 3. Census + edges + session events are derived from RAW jsonl (never from the
    trajectory). session_events keeps, as rows and NOT as steps: Claude Code
    hook attachments (hook_*), queued_command, the system subtypes
-   stop_hook_summary / api_error / compact_boundary / model_refusal_fallback,
-   and cost-state / mode / permission-mode records; Codex compacted records
+   stop_hook_summary / api_error / compact_boundary / model_refusal_fallback /
+   turn_duration, and cost-state / mode / permission-mode records; Codex compacted records
    and event_msg turn_aborted / error / stream_error / context_compacted /
    warning. Payloads are bounded to 8 KB (payload_bytes keeps the original
    size). loss_report.records_captured counts them, and

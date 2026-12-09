@@ -101,7 +101,8 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:690`
    (`convert_loaded_claude_code_session`).
 4. Count the same records into the census and derive the `edges.jsonl` lines
    from them, then enrich the
-   trajectory in place with `source_uuids`, `is_compact_summary`, and
+   trajectory in place with `source_uuids`, `is_compact_summary`, a user
+   record's `origin` and `is_meta`, and
    `cache_creation_total` (the harbor trajectory has no other consumer, so no
    deep copy is taken): `packages/atif-converter/src/atif_converter/domain/edges.py:111`,
    `packages/atif-converter/src/atif_converter/domain/enrichment.py:241`.
@@ -145,7 +146,7 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:1725`
    it, shared by every stage: the steps memo is the expensive part and every
    stage walks the same sessions
    (`packages/atif-analytics/src/atif_analytics/application/analyze.py:74`,
-   `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:469`).
+   `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:471`).
 3. Construct the run-wide `RunBudget` from `llm_max_cost_usd_per_run`, priced
    from the providers' running actual usage rather than estimates:
    `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:107`.
@@ -205,7 +206,7 @@ turns, the main-chain user steps whose author is `human`.
    The rendered transcript carries each tool result as a size stub,
    `[tool_result <id> <ts>] (N chars omitted)`, unless
    `ATIF_SQL_SESSION_TEXT_TOOL_RESULT_BODIES` turns the bodies on:
-   `packages/atif-analytics/src/atif_analytics/domain/transcript.py:375-380`.
+   `packages/atif-analytics/src/atif_analytics/domain/transcript.py:391-396`.
 6. Dispatch each write chunk in budget-checked sub-batches of
    `BUDGET_CHECK_BATCH`, advancing the cursor by what was actually sent so a
    mid-chunk budget stop leaves the remainder unstamped rather than silently

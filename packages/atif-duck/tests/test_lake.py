@@ -26,6 +26,7 @@ from test_columnar import add_columnar
 
 from atif_duck.domain import lake as lake_domain
 from atif_duck.domain.catalog import VIEW_SCHEMA
+from atif_duck.domain.columnar import COLUMNAR_SCHEMA_VERSION
 from atif_duck.domain.lake import (
     LAKE_ALIAS,
     LAKE_SCHEMA_VERSION,
@@ -57,7 +58,7 @@ from atif_duck.infrastructure.registry import register, register_raw
 #: LAKE_SCHEMA_VERSION bumped, then re-pin: a lake recording another digest is
 #: rebuilt by the next materialize, so the digest alone already forces the
 #: rebuild; the version is for a change the definitions do not show.
-PINNED_SCHEMA = (1, "c1daacdbdda78c113e4b8c027604f155722142f9382181756cc66df563321d0b")
+PINNED_SCHEMA = (1, "ba49f66ad3ddc618d7a8aefd21a57e8461efd723acdddfab3dd0c4cba95b0c6d")
 
 
 def _corpus(root: Path) -> LakeCorpus:
@@ -223,7 +224,7 @@ class TestLoad:
         assert {t: r for t, r in col_rows.items() if t != "session_meta"} == {
             t: r for t, r in json_rows.items() if t != "session_meta"
         }
-        assert all(row[-4] == 2 for row in col_rows["session_meta"])
+        assert all(row[-4] == COLUMNAR_SCHEMA_VERSION for row in col_rows["session_meta"])
         assert all(row[-4] is None for row in json_rows["session_meta"])
 
     def test_a_filtered_registration_holds_only_the_named_sessions(self, tmp_path: Path) -> None:
