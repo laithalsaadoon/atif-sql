@@ -29,12 +29,23 @@ value: `atif_converter.domain.pricing` returns the same floats, bit for bit,
 without litellm being installed. It reads `domain/model_prices.json`, a
 filtered copy of litellm's public `model_prices_and_context_window.json` (MIT;
 the notice and source ref are in its `meta` block), and repeats litellm
-1.109.1's arithmetic in the same float operation order. The table holds the
+1.112.0's arithmetic in the same float operation order. The table holds the
 Claude and OpenAI text models our transcripts name under the `anthropic`,
 `openai`, `bedrock` and `bedrock_converse` providers, and keeps litellm's
 `fallback_generalizations` rules, which route an unmapped `claude-<family>-<n>`
 id to Anthropic at zero rates; the converter reports such a model as unpriced
 (`None`), never $0.
+
+A Claude Code step's cache writes are priced by cache lifetime. Claude reports
+the split in `usage.cache_creation` (`ephemeral_5m_input_tokens` and
+`ephemeral_1h_input_tokens`), and a 1-hour write bills at the entry's
+`cache_creation_input_token_cost_above_1hr`, which is 1.6 times the base
+write rate in every entry of the current table that carries one. A model with
+no 1-hour rate, a step with no split, and writes the split doesn't cover bill
+at the base write rate. harbor does the same since 0.28.0; the harbor 0.24.0
+the tests pin bills every write at the base rate, so the parity oracle forgives
+the cost of a step with 1-hour writes, and only when harbor's figure is that
+step priced at the base rate.
 
 Anything else (a `provider/model` string, a fine-tune id, a `tiered_pricing`
 table, a model the table doesn't hold) is unpriced, and so is its step: harbor
@@ -46,9 +57,9 @@ step or session priced from one is labeled `litellm_estimate+local_overrides`.
 ref and retires an override once upstream prices the same key.
 `tests/test_pricing_identity.py` is the proof of the arithmetic, run where the
 dev litellm is installed: for every vendored entry whose data the installed
-litellm shares, crossed with token shapes that reach each branch and every
-service tier, and for the model names found in the frozen benchmark corpora,
-our floats are `==` to litellm's. `tests/test_pricing_policy.py` pins frozen
+litellm shares, crossed with token shapes that reach each branch, every
+service tier and splits of the cache writes by lifetime, and for the model
+names found in the frozen benchmark corpora, our floats are `==` to litellm's. `tests/test_pricing_policy.py` pins frozen
 values that run without litellm.
 
 ## One read, then the snapshot re-check

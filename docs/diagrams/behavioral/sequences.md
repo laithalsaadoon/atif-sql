@@ -38,7 +38,7 @@ Sources, in dispatch order:
 - RealConverter: `packages/atif-cli/src/atif_cli/converter_adapter.py:80`, calling
   `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:220`.
 - converter: our ported Claude Code converter,
-  `packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:981`, reached from the
+  `packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:1009`, reached from the
   seam at `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:128`; the ATIF
   data classes and the validator the seam checks with (`:76`) are harbor's, vendored under
   `atif_converter.domain.atif`.

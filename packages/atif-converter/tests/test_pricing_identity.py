@@ -18,6 +18,11 @@ arithmetic (no cache, cache heavier than the input count, inputs above the
 names plus the ``standard`` tier Claude Code reports. The corpus pairs are the
 distinct ``(model, service_tier)`` values found in the two frozen benchmark
 corpora on 2026-09-12.
+
+A second grid crosses the same keys and tiers with splits of the cache writes
+by cache lifetime (Claude's ``usage.cache_creation``). There litellm is called
+the way harbor 0.28.0 calls it, with a ``Usage`` object whose prompt token
+details carry the split, so a 1-hour write is held to litellm's 1-hour rate.
 """
 
 from __future__ import annotations
@@ -93,6 +98,17 @@ SERVICE_TIERS: list[str | None] = [
     "auto",
 ]
 
+#: The token shapes the split grid runs: cache writes below every threshold, above
+#: 100k and 200k (the thresholds some entry's 1-hour rate has a variant for), above
+#: 272k, and a call with no cache writes, where an over-attributed split still names
+#: 1-hour tokens.
+SPLIT_TOKEN_SHAPES: list[tuple[int, int, int, int]] = [
+    (1234, 567, 8901, 23456),
+    (238085, 12582, 214679, 238085),
+    (300000, 100, 1000, 2000),
+    (1234, 567, 0, 0),
+]
+
 #: The share of vendored entries that must match the installed litellm's data
 #: for the grid to mean anything. Below it the dev litellm and the table's
 #: ``meta.ref`` have drifted apart; regenerate the table or move the dev pin.
@@ -132,6 +148,100 @@ def _fast_cost(
         )
     except UnpriceableModelError:
         return UnpriceableModelError
+
+
+def _litellm_cost_with_usage_object(
+    model: str,
+    shape: tuple[int, int, int, int],
+    service_tier: str | None,
+    split: tuple[int | None, int | None] | None,
+) -> tuple[float, float] | type[Exception]:
+    """litellm's price for a usage block built as harbor 0.28.0 builds a Claude step's.
+
+    ``split`` is the (5-minute, 1-hour) pair of ``usage.cache_creation``; ``None``
+    is a step whose usage carries no split.
+    """
+    from litellm.types.utils import (
+        CacheCreationTokenDetails,
+        PromptTokensDetailsWrapper,
+        Usage,
+    )
+
+    prompt, completion, creation, read = shape
+    details = (
+        None
+        if split is None
+        else CacheCreationTokenDetails(
+            ephemeral_5m_input_tokens=split[0], ephemeral_1h_input_tokens=split[1]
+        )
+    )
+    try:
+        priced = litellm.cost_per_token(
+            model=model,
+            prompt_tokens=prompt,
+            completion_tokens=completion,
+            usage_object=Usage(
+                prompt_tokens=prompt,
+                completion_tokens=completion,
+                total_tokens=prompt + completion,
+                cache_creation_input_tokens=creation,
+                cache_read_input_tokens=read,
+                prompt_tokens_details=PromptTokensDetailsWrapper(
+                    cached_tokens=read,
+                    cache_creation_tokens=creation,
+                    cache_creation_token_details=details,
+                ),
+            ),
+            service_tier=service_tier,
+        )
+    except Exception as exc:  # noqa: BLE001, the oracle failing IS the expected value
+        return type(exc)
+    return cast("tuple[float, float]", priced)
+
+
+def _fast_cost_with_split(
+    model: str,
+    shape: tuple[int, int, int, int],
+    service_tier: str | None,
+    split: tuple[int | None, int | None] | None,
+) -> tuple[float, float] | type[Exception]:
+    prompt, completion, creation, read = shape
+    try:
+        return fast_cost_per_token(
+            model=model,
+            prompt_tokens=prompt,
+            completion_tokens=completion,
+            cache_creation_input_tokens=creation,
+            cache_read_input_tokens=read,
+            service_tier=service_tier,
+            cache_creation_split=(
+                None
+                if split is None
+                else pricing.CacheCreationSplit(
+                    ephemeral_5m_input_tokens=split[0], ephemeral_1h_input_tokens=split[1]
+                )
+            ),
+        )
+    except UnpriceableModelError:
+        return UnpriceableModelError
+
+
+def _split_cases(creation: int) -> list[tuple[str, tuple[int | None, int | None] | None]]:
+    """The (5-minute, 1-hour) splits of one cache-creation count the split grids run.
+
+    The call with no split, then all 5-minute, all 1-hour, a mix, a 1-hour count
+    that covers half (the rest is unattributed), counts that add up to more than
+    the total, and a split that names no count.
+    """
+    return [
+        ("no-split", None),
+        ("all-5m", (creation, 0)),
+        ("all-1h", (0, creation)),
+        ("mixed", (creation - creation // 3, creation // 3)),
+        ("half-1h-rest-unattributed", (None, creation // 2)),
+        ("over-attributed", (creation, creation + 7)),
+        ("no-counts", (None, None)),
+    ]
 
 
 def _identical(ours: tuple[float, float], theirs: tuple[float, float]) -> bool:
@@ -211,6 +321,39 @@ class TestIdentityGrid:
         assert declined == set(), sorted(declined)
         assert compared > 0
         print(f"grid: {compared} comparisons over {len(_shared_keys())} keys")
+
+    def test_every_vendored_key_prices_a_cache_write_split_identically(self) -> None:
+        """For each shared key x shape x tier x split, ours == litellm's on harbor 0.28.0's call.
+
+        The no-split case holds the two ways of calling litellm to one answer: a
+        ``Usage`` object without a split prices as the plain token counts do.
+        """
+        compared = 0
+        one_hour_priced = 0
+        mismatches: list[str] = []
+        for key in _shared_keys():
+            for shape in SPLIT_TOKEN_SHAPES:
+                for tier in SERVICE_TIERS:
+                    unsplit = _fast_cost(key, shape, tier)
+                    for name, split in _split_cases(shape[2]):
+                        ours = _fast_cost_with_split(key, shape, tier, split)
+                        theirs = _litellm_cost_with_usage_object(key, shape, tier, split)
+                        compared += 1
+                        if not (
+                            isinstance(ours, tuple)
+                            and isinstance(theirs, tuple)
+                            and _identical(ours, theirs)
+                        ):
+                            mismatches.append(
+                                f"{key} {shape} {tier} {name}: ours={ours!r} litellm={theirs!r}"
+                            )
+                        elif name == "all-1h" and ours != unsplit:
+                            one_hour_priced += 1
+        assert mismatches == [], "\n".join(mismatches[:40])
+        assert compared > 0
+        # The grid must reach the 1-hour rate, or it only proves the base rate twice.
+        assert one_hour_priced > 0
+        print(f"split grid: {compared} comparisons, {one_hour_priced} at a 1-hour rate")
 
     @pytest.mark.parametrize(("model", "service_tier"), CLAUDE_CORPUS_PAIRS)
     @pytest.mark.parametrize("shape", TOKEN_SHAPES)
@@ -302,8 +445,9 @@ _SYNTHETIC_BASE: dict[str, Any] = {
     "cache_read_input_token_cost": 1e-07,
 }
 
-#: Threshold shapes the vendored table doesn't carry yet, one per rule of litellm
-#: 1.106's threshold scan, so the grid above can't be the only witness to each.
+#: Rate shapes the vendored table doesn't carry yet, one per rule of litellm 1.106's
+#: threshold scan and of its choice of the 1-hour cache-write key, so the grids above
+#: can't be the only witness to each.
 SYNTHETIC_ENTRIES: dict[str, dict[str, Any]] = {
     # A threshold named only by an output and a cache key still applies.
     "output-key-threshold": {
@@ -331,6 +475,30 @@ SYNTHETIC_ENTRIES: dict[str, dict[str, Any]] = {
         "output_cost_per_token_above_200k_tokens_priority": 2e-05,
         "input_cost_per_token_balanced": 1.5e-06,
         "output_cost_per_token_balanced": 7.5e-06,
+    },
+    # A 1-hour write rate with a long-prompt variant of its own, beside a long-prompt
+    # base write rate: above 200k each lifetime reads its own long-prompt key.
+    "one-hour-write-threshold": {
+        **_SYNTHETIC_BASE,
+        "cache_creation_input_token_cost_above_1hr": 2e-06,
+        "input_cost_per_token_above_200k_tokens": 2e-06,
+        "cache_creation_input_token_cost_above_200k_tokens": 2.5e-06,
+        "cache_creation_input_token_cost_above_1hr_above_200k_tokens": 4e-06,
+    },
+    # The 1-hour long-prompt key is the only one naming the threshold, and a priority
+    # request reads the base 1-hour key, since the entry has no priority variant.
+    "one-hour-only-threshold": {
+        **_SYNTHETIC_BASE,
+        "input_cost_per_token_priority": 2e-06,
+        "cache_creation_input_token_cost_priority": 2.5e-06,
+        "cache_creation_input_token_cost_above_1hr": 2e-06,
+        "cache_creation_input_token_cost_above_1hr_above_128k_tokens": 3e-06,
+    },
+    # No 1-hour rate at all: a 1-hour write bills at the write rate the thresholds resolved.
+    "no-one-hour-rate": {
+        **_SYNTHETIC_BASE,
+        "input_cost_per_token_above_200k_tokens": 2e-06,
+        "cache_creation_input_token_cost_above_200k_tokens": 2.5e-06,
     },
 }
 
@@ -374,4 +542,19 @@ class TestSyntheticThresholds:
                 assert isinstance(theirs, tuple), (synthetic_entry, shape, tier, theirs)
                 if not _identical(ours, theirs):
                     mismatches.append(f"{shape} {tier}: ours={ours!r} litellm={theirs!r}")
+        assert mismatches == [], f"{synthetic_entry}:\n" + "\n".join(mismatches)
+
+    def test_every_cache_write_split_prices_identically(self, synthetic_entry: str) -> None:
+        mismatches: list[str] = []
+        for shape in SPLIT_TOKEN_SHAPES:
+            for tier in SERVICE_TIERS:
+                for name, split in _split_cases(shape[2]):
+                    ours = _fast_cost_with_split(SYNTHETIC_KEY, shape, tier, split)
+                    theirs = _litellm_cost_with_usage_object(SYNTHETIC_KEY, shape, tier, split)
+                    assert isinstance(ours, tuple), (synthetic_entry, shape, tier, name, ours)
+                    assert isinstance(theirs, tuple), (synthetic_entry, shape, tier, name, theirs)
+                    if not _identical(ours, theirs):
+                        mismatches.append(
+                            f"{shape} {tier} {name}: ours={ours!r} litellm={theirs!r}"
+                        )
         assert mismatches == [], f"{synthetic_entry}:\n" + "\n".join(mismatches)

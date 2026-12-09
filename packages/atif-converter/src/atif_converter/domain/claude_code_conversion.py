@@ -423,6 +423,27 @@ def _format_tool_result(
     return (result_text or None), metadata
 
 
+def _cache_creation_split(cache_creation: Any) -> pricing.CacheCreationSplit | None:
+    """Claude's split of one call's cache writes by lifetime, or ``None`` when it reports none.
+
+    ``usage.cache_creation`` carries ``ephemeral_5m_input_tokens`` and
+    ``ephemeral_1h_input_tokens``. A 1-hour write costs more than a 5-minute one,
+    and pricing can tell them apart only from this split (harbor #4345). A count
+    that isn't an int is read as absent, so those writes bill at the base rate.
+    """
+    if not isinstance(cache_creation, dict):
+        return None
+
+    def count(key: str) -> int | None:
+        value = cache_creation.get(key)
+        return value if type(value) is int else None
+
+    return pricing.CacheCreationSplit(
+        ephemeral_5m_input_tokens=count("ephemeral_5m_input_tokens"),
+        ephemeral_1h_input_tokens=count("ephemeral_1h_input_tokens"),
+    )
+
+
 def _estimate_step_costs(steps: list[Step]) -> float | None:
     """Price each step, writing ``metrics.cost_usd`` on it, and return the sum.
 
@@ -435,6 +456,12 @@ def _estimate_step_costs(steps: list[Step]) -> float | None:
     :mod:`atif_converter.domain.pricing`, which returns the same floats from a
     vendored copy of litellm's price data. A pricing failure leaves that step
     unpriced, as a litellm error did in harbor.
+
+    One part is ahead of the harbor 0.24.0 this module is ported from: the
+    step's cache writes are priced by cache lifetime from Claude's
+    ``usage.cache_creation`` split, as harbor 0.28.0 prices them (harbor #4345).
+    harbor 0.24.0 bills a 1-hour write at the 5-minute rate, which understates
+    every step that writes to the 1-hour cache.
     """
     total_cost = 0.0
     priced_any_step = False
@@ -472,6 +499,7 @@ def _estimate_step_costs(steps: list[Step]) -> float | None:
                 cache_creation_input_tokens=cache_creation_tokens,
                 cache_read_input_tokens=cache_read_tokens,
                 service_tier=service_tier,
+                cache_creation_split=_cache_creation_split(extra.get("cache_creation")),
             )
         except Exception as exc:  # noqa: BLE001 — harbor swallowed every pricing error into "unpriced"
             logger.debug(

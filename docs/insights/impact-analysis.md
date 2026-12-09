@@ -90,7 +90,7 @@ The catalogs (`VIEW_NAMES`, `MACRO_NAMES`, `ANALYTICS_VIEW_NAMES`,
 
 ## The vendored ATIF models, and the parity oracle behind the ported converters
 
-Defined at: `packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:981` (Claude Code) and `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:924` (Codex)
+Defined at: `packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:1009` (Claude Code) and `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:924` (Codex)
 
 Production code builds on harbor 0.24.0's ATIF data classes (`harbor.models.trajectories`) and
 `harbor.utils.trajectory_validator`, vendored in `packages/atif-converter/src/atif_converter/domain/atif/`; harbor itself is a dev

@@ -296,6 +296,71 @@ def _pricing_divergence_expected(ours: dict[str, Any]) -> bool:
     return False
 
 
+def _cost_without_split(step: dict[str, Any]) -> float | None:
+    """What our pricing charges ``step`` when its cache-write split is withheld.
+
+    The same call ``_estimate_step_costs`` makes, minus ``cache_creation_split``:
+    every cache write at the base write rate, which is how harbor before 0.28.0
+    prices a Claude Code step.
+    """
+    from atif_converter.domain import pricing
+
+    metrics = step.get("metrics") or {}
+    extra = metrics.get("extra") or {}
+    model = step.get("model_name")
+    if not isinstance(model, str):
+        return None
+    creation = extra.get("cache_creation_input_tokens")
+    read = extra.get("cache_read_input_tokens")
+    tier = extra.get("service_tier")
+    priced = pricing.priced_cost_per_token(
+        model=model,
+        prompt_tokens=metrics.get("prompt_tokens") or 0,
+        completion_tokens=metrics.get("completion_tokens") or 0,
+        cache_creation_input_tokens=creation if isinstance(creation, int) else 0,
+        cache_read_input_tokens=read
+        if isinstance(read, int)
+        else metrics.get("cached_tokens") or 0,
+        service_tier=tier if isinstance(tier, str) else None,
+    )
+    return None if priced is None else priced[0] + priced[1]
+
+
+def _cache_lifetime_forgiven(expected: dict[str, Any], ours: dict[str, Any]) -> frozenset[str]:
+    """The cost paths explained by harbor billing a 1-hour cache write at the base rate.
+
+    harbor before 0.28.0 gives litellm one cache-write count, so a write to the
+    1-hour cache bills at the 5-minute rate. The port prices each lifetime at its
+    own rate from the step's ``usage.cache_creation`` split, as harbor 0.28.0
+    does (harbor #4345). A step's ``metrics.cost_usd`` is forgiven only when the
+    step carries a split and harbor's figure is exactly our price for the same
+    step without it, so any other cost difference on that step still fails. The
+    session total is forgiven only when some step was, and harbor's total is the
+    sum of harbor's own step costs, each of which is either ours or forgiven
+    here. Nothing is forgiven once the pinned harbor prices the split itself;
+    delete this rule then.
+    """
+    forgiven: set[str] = set()
+    harbor_steps = expected.get("steps") or []
+    harbor_total = 0.0
+    for index, step in enumerate(ours.get("steps") or []):
+        if index >= len(harbor_steps):
+            return frozenset()
+        metrics = step.get("metrics") or {}
+        harbor_cost = (harbor_steps[index].get("metrics") or {}).get("cost_usd")
+        if isinstance(harbor_cost, float):
+            harbor_total += harbor_cost
+        if not isinstance((metrics.get("extra") or {}).get("cache_creation"), dict):
+            continue
+        if harbor_cost is None or harbor_cost == metrics.get("cost_usd"):
+            continue
+        if harbor_cost == _cost_without_split(step):
+            forgiven.add(f"$.steps[{index}].metrics.cost_usd")
+    if forgiven and (expected.get("final_metrics") or {}).get("total_cost_usd") == harbor_total:
+        forgiven.add("$.final_metrics.total_cost_usd")
+    return frozenset(forgiven)
+
+
 def _set_order_forgiven(expected: dict[str, Any], ours: dict[str, Any]) -> tuple[str, ...]:
     """Path prefixes of the :data:`SET_ORDER_DIVERGENCE_KEYS` lists that differ only in order."""
     harbor_extra = (expected.get("agent") or {}).get("extra") or {}
@@ -358,17 +423,24 @@ def _image_content_forgiven(expected: dict[str, Any], ours: dict[str, Any]) -> f
 def parity_diffs(expected: dict[str, Any], ours: dict[str, Any]) -> list[str]:
     """:func:`diff_paths` minus the documented deliberate divergences.
 
-    Five kinds are forgiven. Every line a :data:`DELIBERATE_DIVERGENCES`
+    Six kinds are forgiven. Every line a :data:`DELIBERATE_DIVERGENCES`
     pattern matches, always; a Codex tool output's content where harbor saved
     an image and ours holds its blob placeholder, only when
     :func:`_image_content_matches` holds; the element lines of a
     :data:`SET_ORDER_DIVERGENCE_KEYS` list, only when both sides hold the same
     values; the :data:`PRICING_DIVERGENCE_PATHS`, only when
     :func:`_pricing_divergence_expected` says the pricing policy explains them;
-    and a step's :data:`STEP_PRICING_DIVERGENCE_PATHS`, only when that step's
-    model is one the policy prices differently.
+    a step's :data:`STEP_PRICING_DIVERGENCE_PATHS`, only when that step's
+    model is one the policy prices differently; and the cost of a step with
+    1-hour cache writes, with the session total it feeds, only when
+    :func:`_cache_lifetime_forgiven` finds harbor's figure is the same step
+    priced at the base write rate.
     """
-    step_forgiven = _step_pricing_forgiven(expected, ours) | _image_content_forgiven(expected, ours)
+    step_forgiven = (
+        _step_pricing_forgiven(expected, ours)
+        | _image_content_forgiven(expected, ours)
+        | _cache_lifetime_forgiven(expected, ours)
+    )
     order_forgiven = _set_order_forgiven(expected, ours)
     diffs = [
         line

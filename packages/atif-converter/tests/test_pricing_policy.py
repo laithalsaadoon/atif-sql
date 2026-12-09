@@ -142,6 +142,53 @@ FROZEN_PRICES: list[tuple[str, tuple[int, int, int, int], str, tuple[float, floa
     ("gpt-5.5", (238085, 12582, 214679, 238085), "priority", (2.98109375, 0.9436499999999999)),
 ]
 
+#: (model, (prompt, completion, cache_creation, cache_read), tier, (5-minute writes,
+#: 1-hour writes), expected), captured from ``litellm.cost_per_token`` 1.112.0 on
+#: 2026-12-09 with the split passed as ``cache_creation_token_details`` on a ``Usage``
+#: object. They hold the per-lifetime cache-write arithmetic still without litellm:
+#: both lifetimes, 1-hour writes above the 100k and 200k thresholds that have a rate
+#: of their own, writes the split leaves unattributed, and a model with no 1-hour rate.
+FROZEN_SPLIT_PRICES: list[
+    tuple[str, tuple[int, int, int, int], str, tuple[int | None, int | None], tuple[float, float]]
+] = [
+    (
+        "claude-fable-5-2",
+        (1234, 567, 8901, 23456),
+        "standard",
+        (901, 8000),
+        (0.1417012, 0.022680000000000002),
+    ),
+    (
+        "claude-fable-5-2",
+        (238085, 12582, 214679, 238085),
+        "standard",
+        (0, 214679),
+        (3.4824809999999995, 0.5032800000000001),
+    ),
+    (
+        "claude-opus-5-5",
+        (1234, 567, 8901, 23456),
+        "standard",
+        (None, 4450),
+        (0.0625462, 0.011340000000000001),
+    ),
+    (
+        "claude-haiku-5-5",
+        (238085, 12582, 214679, 238085),
+        "standard",
+        (0, 214679),
+        (0.22658324999999999, 0.031455000000000004),
+    ),
+    (
+        "claude-sonnet-4-5-20250929-v1:0",
+        (238085, 12582, 214679, 238085),
+        "standard",
+        (14679, 200000),
+        (2.6529434999999997, 0.28309500000000004),
+    ),
+    ("gpt-5.5", (1234, 567, 8901, 23456), "priority", (0, 8901), (0.1405825, 0.04252499999999999)),
+]
+
 UNKNOWN_CLAUDE = "claude-newfamily-7"
 
 #: A model no table prices, given a local override by :func:`overridden_table`.
@@ -191,7 +238,9 @@ def _price(model: str, shape: tuple[int, int, int, int] = (1000, 1000, 0, 0)) ->
     )
 
 
-def _assistant(uuid: str, ts: str, model: str, *, msg_id: str) -> dict[str, Any]:
+def _assistant(
+    uuid: str, ts: str, model: str, *, msg_id: str, usage: dict[str, Any] | None = None
+) -> dict[str, Any]:
     return {
         "type": "assistant",
         "uuid": uuid,
@@ -202,7 +251,7 @@ def _assistant(uuid: str, ts: str, model: str, *, msg_id: str) -> dict[str, Any]
             "role": "assistant",
             "model": model,
             "content": [{"type": "text", "text": "ok"}],
-            "usage": {"input_tokens": 1000, "output_tokens": 1000},
+            "usage": usage or {"input_tokens": 1000, "output_tokens": 1000},
         },
     }
 
@@ -261,6 +310,153 @@ class TestStepCosts:
         )
         assert metrics["cost_usd"] == pytest.approx(0.004 + 0.02)
         assert metrics["extra"]["cost_source"] == pricing.COST_SOURCE_WITH_OVERRIDES
+
+    def test_a_fable_5_2_step_is_priced(self) -> None:
+        """litellm prices claude-fable-5-2 from v1.111.1: $8 / $40 per MTok."""
+        records = [_user("u1", "01"), _assistant("a1", "02", "claude-fable-5-2", msg_id="m1")]
+        (metrics,) = _agent_step_metrics(records)
+        assert not pricing.is_local_override("claude-fable-5-2")
+        # 1,000 input tokens and 1,000 output tokens.
+        assert metrics["cost_usd"] == pytest.approx(0.008 + 0.04)
+        assert metrics["extra"]["cost_source"] == pricing.COST_SOURCE_LITELLM
+        final = _final(records)
+        assert final["total_cost_usd"] == metrics["cost_usd"]
+        assert final["extra"]["cost_source"] == pricing.COST_SOURCE_LITELLM
+
+
+#: A Claude model whose table entry carries both cache-write rates.
+SPLIT_MODEL = "claude-fable-5-2"
+CACHE_WRITES = 1_000_000
+
+
+def _write_rates(model: str) -> tuple[float, float | None]:
+    """The table's (base, 1-hour) cache-write rates for ``model``."""
+    table = pricing.load_table()
+    assert table is not None
+    entry = table.entries[model]
+    base = entry["cache_creation_input_token_cost"]
+    one_hour = entry.get("cache_creation_input_token_cost_above_1hr")
+    assert isinstance(base, float)
+    assert one_hour is None or isinstance(one_hour, float)
+    return base, one_hour
+
+
+def _write_only_step_cost(model: str, cache_creation: object = None) -> float:
+    """``cost_usd`` of a step that is ``CACHE_WRITES`` cache-write tokens and nothing else.
+
+    ``cache_creation`` is the step's ``usage.cache_creation`` block, left out when ``None``.
+    """
+    usage: dict[str, Any] = {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_creation_input_tokens": CACHE_WRITES,
+    }
+    if cache_creation is not None:
+        usage["cache_creation"] = cache_creation
+    (metrics,) = _agent_step_metrics(
+        [_user("u1", "01"), _assistant("a1", "02", model, msg_id="m1", usage=usage)]
+    )
+    cost = metrics["cost_usd"]
+    assert isinstance(cost, float)
+    return cost
+
+
+class TestCacheWriteLifetimes:
+    """A 1-hour cache write bills at the table's 1-hour rate; every other write at the base rate."""
+
+    def test_one_hour_writes_cost_more_by_the_tables_ratio(self) -> None:
+        base, one_hour = _write_rates(SPLIT_MODEL)
+        assert one_hour is not None
+        assert one_hour > base
+        at_5m = _write_only_step_cost(
+            SPLIT_MODEL,
+            {"ephemeral_5m_input_tokens": CACHE_WRITES, "ephemeral_1h_input_tokens": 0},
+        )
+        at_1h = _write_only_step_cost(
+            SPLIT_MODEL,
+            {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": CACHE_WRITES},
+        )
+        assert at_5m == pytest.approx(CACHE_WRITES * base)
+        assert at_1h == pytest.approx(CACHE_WRITES * one_hour)
+        assert at_1h / at_5m == pytest.approx(one_hour / base)
+
+    def test_a_mixed_split_bills_each_lifetime_at_its_rate(self) -> None:
+        base, one_hour = _write_rates(SPLIT_MODEL)
+        assert one_hour is not None
+        cost = _write_only_step_cost(
+            SPLIT_MODEL,
+            {"ephemeral_5m_input_tokens": 250_000, "ephemeral_1h_input_tokens": 750_000},
+        )
+        assert cost == pytest.approx(250_000 * base + 750_000 * one_hour)
+
+    def test_the_session_total_carries_the_one_hour_rate(self) -> None:
+        _, one_hour = _write_rates(SPLIT_MODEL)
+        assert one_hour is not None
+        usage = {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_creation_input_tokens": CACHE_WRITES,
+            "cache_creation": {"ephemeral_1h_input_tokens": CACHE_WRITES},
+        }
+        final = _final(
+            [_user("u1", "01"), _assistant("a1", "02", SPLIT_MODEL, msg_id="m1", usage=usage)]
+        )
+        assert final["total_cost_usd"] == pytest.approx(CACHE_WRITES * one_hour)
+
+    def test_a_step_without_a_split_bills_the_base_rate(self) -> None:
+        base, _ = _write_rates(SPLIT_MODEL)
+        assert _write_only_step_cost(SPLIT_MODEL) == pytest.approx(CACHE_WRITES * base)
+
+    def test_writes_the_split_does_not_cover_bill_at_the_base_rate(self) -> None:
+        base, one_hour = _write_rates(SPLIT_MODEL)
+        assert one_hour is not None
+        cost = _write_only_step_cost(SPLIT_MODEL, {"ephemeral_1h_input_tokens": 400_000})
+        assert cost == pytest.approx(600_000 * base + 400_000 * one_hour)
+
+    def test_a_model_without_a_one_hour_rate_bills_the_base_rate(
+        self, overridden_table: str
+    ) -> None:
+        base, one_hour = _write_rates(overridden_table)
+        assert one_hour is None
+        cost = _write_only_step_cost(
+            overridden_table,
+            {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": CACHE_WRITES},
+        )
+        assert cost == pytest.approx(CACHE_WRITES * base)
+
+    @pytest.mark.parametrize(
+        "cache_creation",
+        [
+            "1h",
+            {"ephemeral_1h_input_tokens": "many"},
+            {"ephemeral_1h_input_tokens": 1.5},
+            {"ephemeral_1h_input_tokens": None},
+            {},
+        ],
+    )
+    def test_a_split_that_names_no_count_bills_the_base_rate(self, cache_creation: object) -> None:
+        base, _ = _write_rates(SPLIT_MODEL)
+        cost = _write_only_step_cost(SPLIT_MODEL, cache_creation)
+        assert cost == pytest.approx(CACHE_WRITES * base)
+
+    def test_the_split_reaches_every_pricing_entry_point(self) -> None:
+        split = pricing.CacheCreationSplit(
+            ephemeral_5m_input_tokens=901, ephemeral_1h_input_tokens=8000
+        )
+        call: dict[str, Any] = {
+            "model": SPLIT_MODEL,
+            "prompt_tokens": 1234,
+            "completion_tokens": 567,
+            "cache_creation_input_tokens": 8901,
+            "cache_read_input_tokens": 23456,
+            "service_tier": "standard",
+        }
+        unsplit = pricing.cost_per_token(**call)
+        priced = pricing.cost_per_token(**call, cache_creation_split=split)
+        assert priced[0] > unsplit[0]
+        assert priced[1] == unsplit[1]
+        assert pricing.fast_cost_per_token(**call, cache_creation_split=split) == priced
+        assert pricing.priced_cost_per_token(**call, cache_creation_split=split) == priced
 
 
 class TestUnpricedIsNone:
@@ -385,6 +581,31 @@ class TestFrozenPrices:
                 cache_creation_input_tokens=creation,
                 cache_read_input_tokens=read,
                 service_tier=tier,
+            )
+            == expected
+        )
+
+    @pytest.mark.parametrize(("model", "shape", "tier", "split", "expected"), FROZEN_SPLIT_PRICES)
+    def test_frozen_value_with_a_cache_write_split(
+        self,
+        model: str,
+        shape: tuple[int, int, int, int],
+        tier: str,
+        split: tuple[int | None, int | None],
+        expected: tuple[float, float],
+    ) -> None:
+        prompt, completion, creation, read = shape
+        assert (
+            pricing.cost_per_token(
+                model=model,
+                prompt_tokens=prompt,
+                completion_tokens=completion,
+                cache_creation_input_tokens=creation,
+                cache_read_input_tokens=read,
+                service_tier=tier,
+                cache_creation_split=pricing.CacheCreationSplit(
+                    ephemeral_5m_input_tokens=split[0], ephemeral_1h_input_tokens=split[1]
+                ),
             )
             == expected
         )
