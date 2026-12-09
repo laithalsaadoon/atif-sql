@@ -7,12 +7,15 @@ probe results and never touch a live cron, crontab, or lock. The command-level
 tests run against a tmp scripts/ tree via ``--script``, or name it in a fake
 crontab; an autouse fixture answers "no crontab" for every test that does not
 supply one, so no test reads the crontab of the account that runs the suite.
+A second one fails any test that reaches the run directory of the checkout the
+suite runs from, where a cron may be running the lanes for real.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -23,6 +26,7 @@ import pytest
 import atif_cli.cron as cron_mod
 from atif_cli.app import app
 from atif_cli.cron import (
+    LANE_ALIASES,
     LANES,
     REMOVED_LANES,
     LaneRun,
@@ -50,6 +54,29 @@ def no_crontab(monkeypatch: pytest.MonkeyPatch) -> None:
 
 #: The real reader, kept for the tests of the reader itself.
 READ_CRONTAB = cron_mod._read_crontab
+
+
+@pytest.fixture(autouse=True)
+def no_live_run_dir(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail a test that probes a lane lock of the checkout the suite runs from.
+
+    That checkout can be the one a crontab runs the lanes from. Probing a
+    lock there takes it for an instant, which can cost a lane its tick, and
+    reading its log would put real lane output into a test failure. The run
+    directory override is cleared too, so no test follows one from the
+    environment of whoever runs the suite.
+    """
+    monkeypatch.delenv(cron_mod.RUN_DIR_ENV, raising=False)
+    live_run_dir = REFRESH_SCRIPT.parent / ".run"
+    probe_lock = cron_mod._probe_lock
+
+    def probe_outside_the_checkout(lock_path: Path) -> bool:
+        assert live_run_dir not in lock_path.parents, (
+            f"a cron test probed {lock_path}, a lock of the checkout the suite runs from"
+        )
+        return probe_lock(lock_path)
+
+    monkeypatch.setattr(cron_mod, "_probe_lock", probe_outside_the_checkout)
 
 
 def fake_crontab(monkeypatch: pytest.MonkeyPatch, text: str | None) -> None:
@@ -332,6 +359,71 @@ class TestScriptsInCrontab:
     def test_empty_crontab(self) -> None:
         assert scripts_in_crontab("", home=self._HOME) == []
 
+    @pytest.mark.parametrize("spelling", sorted(LANE_ALIASES))
+    def test_the_scripts_other_spellings_of_a_lane_are_lane_lines(self, spelling: str) -> None:
+        crontab = f"*/10 * * * * /repo/scripts/atif-sql-refresh.sh {spelling} >> /tmp/l 2>&1\n"
+        assert scripts_in_crontab(crontab, home=self._HOME) == [
+            Path("/repo/scripts/atif-sql-refresh.sh")
+        ]
+
+    def test_every_spelling_the_script_accepts_for_a_lane_is_known(self) -> None:
+        # The script's own `case` is the source: `name|alias) MODE=name ;;`.
+        accepted: dict[str, str] = {}
+        for match in re.finditer(
+            r"^\s*([\w|-]+)\)\s+MODE=(\w+) ;;$", REFRESH_SCRIPT.read_text(), re.MULTILINE
+        ):
+            for spelling in match[1].split("|"):
+                accepted[spelling] = match[2]
+        lanes = {lane for lane, _ in LANES}
+        assert set(accepted.values()) == lanes
+        assert accepted == {**{lane: lane for lane in lanes}, **LANE_ALIASES}
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "/repo/scripts/atif-sql-refresh.sh materialize>>/tmp/l 2>&1",
+            "/repo/scripts/atif-sql-refresh.sh materialize; true",
+            "/repo/scripts/atif-sql-refresh.sh materialize&& echo done",
+            "/repo/scripts/atif-sql-refresh.sh materialize|logger -t atif",
+            "(/repo/scripts/atif-sql-refresh.sh materialize)",
+            "bash -lc '/repo/scripts/atif-sql-refresh.sh materialize'",
+            'sh -c "/repo/scripts/atif-sql-refresh.sh materialize >> /tmp/l 2>&1"',
+            # An apostrophe the shell lexer cannot pair: operators still end the word.
+            "/repo/scripts/atif-sql-refresh.sh materialize>>/tmp/l # don't page",
+        ],
+    )
+    def test_lane_name_ends_where_the_shell_ends_the_word(self, command: str) -> None:
+        assert scripts_in_crontab(f"*/10 * * * * {command}\n", home=self._HOME) == [
+            Path("/repo/scripts/atif-sql-refresh.sh")
+        ]
+
+    def test_a_word_that_only_starts_with_a_lane_name_is_not_a_lane(self) -> None:
+        crontab = "*/10 * * * * /repo/scripts/atif-sql-refresh.sh materialize-all\n"
+        assert scripts_in_crontab(crontab, home=self._HOME) == []
+
+    @pytest.mark.parametrize(
+        ("command", "expected"),
+        [
+            ("cd /repo && scripts/atif-sql-refresh.sh materialize", "/repo/scripts"),
+            ("cd /repo; ./scripts/atif-sql-refresh.sh materialize", "/repo/scripts"),
+            ("cd ~/repo && scripts/atif-sql-refresh.sh materialize", "/home/dev/repo/scripts"),
+            (
+                "cd repo && cd scripts && ./atif-sql-refresh.sh materialize",
+                "/home/dev/repo/scripts",
+            ),
+            ("bash -c 'cd /repo/scripts && ./atif-sql-refresh.sh llm'", "/repo/scripts"),
+            # A bare `cd` goes home, and an absolute path ignores every `cd`.
+            ("cd /tmp && cd && repo/scripts/atif-sql-refresh.sh llm", "/home/dev/repo/scripts"),
+            ("cd /tmp && /repo/scripts/atif-sql-refresh.sh compact", "/repo/scripts"),
+        ],
+    )
+    def test_relative_path_resolves_where_a_cd_on_the_line_leaves_the_shell(
+        self, command: str, expected: str
+    ) -> None:
+        assert scripts_in_crontab(f"*/10 * * * * {command}\n", home=self._HOME) == [
+            Path(expected) / "atif-sql-refresh.sh"
+        ]
+
 
 class TestStatusFindsTheScript:
     """``cron status`` without ``--script``: the crontab's lane lines, then the install."""
@@ -381,21 +473,106 @@ class TestStatusFindsTheScript:
         assert json.loads(capsys.readouterr().out)["log"].startswith(str(scripts_tree.parent))
 
     def test_no_crontab_falls_back_to_the_checkout_around_the_install(
-        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+        self,
+        scripts_tree: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
     ) -> None:
+        # The tmp tree stands in for the checkout the CLI is installed from.
+        monkeypatch.setattr(cron_mod, "_scripts_dir", lambda: scripts_tree.parent)
         fake_crontab(monkeypatch, None)
         status(fmt=OutputFormat.JSON)
         payload = json.loads(capsys.readouterr().out)
-        assert payload["log"] == str(REFRESH_SCRIPT.parent / ".run" / "atif-sql-refresh.log")
+        assert payload["log"] == str(scripts_tree.parent / ".run" / "atif-sql-refresh.log")
 
     def test_crontab_line_for_a_script_that_is_gone_falls_back(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+        self,
+        scripts_tree: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
     ) -> None:
+        monkeypatch.setattr(cron_mod, "_scripts_dir", lambda: scripts_tree.parent)
         gone = tmp_path / "deleted-checkout" / "scripts" / "atif-sql-refresh.sh"
         fake_crontab(monkeypatch, f"*/10 * * * * {gone} materialize\n")
         status(fmt=OutputFormat.JSON)
         payload = json.loads(capsys.readouterr().out)
-        assert payload["log"] == str(REFRESH_SCRIPT.parent / ".run" / "atif-sql-refresh.log")
+        assert payload["log"] == str(scripts_tree.parent / ".run" / "atif-sql-refresh.log")
+
+    def test_one_script_spelled_two_ways_is_one_script(
+        self,
+        scripts_tree: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # One checkout, named with a `..` on one line and through a symlink
+        # on another: one script, one run directory, nothing to choose.
+        monkeypatch.setattr(cron_mod, "_scripts_dir", lambda: None)
+        dotted = scripts_tree.parent / ".." / "scripts" / "atif-sql-refresh.sh"
+        link = tmp_path / "checkout-link"
+        link.symlink_to(scripts_tree.parent.parent, target_is_directory=True)
+        linked = link / "scripts" / "atif-sql-refresh.sh"
+        fake_crontab(
+            monkeypatch,
+            f"*/10 * * * * {scripts_tree} materialize\n"
+            f"20 10 * * * {dotted} llm\n"
+            f"40 3 * * * {linked} compact\n",
+        )
+        status(fmt=OutputFormat.JSON)
+        payload = json.loads(capsys.readouterr().out)
+        # The first spelling names the log.
+        assert payload["log"] == str(scripts_tree.parent / ".run" / "atif-sql-refresh.log")
+
+    def test_one_script_linked_into_two_directories_is_two(
+        self,
+        scripts_tree: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # The script keeps its run directory beside the path it was started
+        # as, so a link to it in another directory logs somewhere else.
+        elsewhere = tmp_path / "elsewhere" / "atif-sql-refresh.sh"
+        elsewhere.parent.mkdir()
+        elsewhere.symlink_to(scripts_tree)
+        fake_crontab(
+            monkeypatch,
+            f"*/10 * * * * {scripts_tree} materialize\n20 10 * * * {elsewhere} llm\n",
+        )
+        with pytest.raises(SystemExit) as excinfo:
+            status(fmt=OutputFormat.JSON)
+        assert excinfo.value.code == EXIT_CODES["invalid_input"]
+        err = capsys.readouterr().err
+        assert str(scripts_tree) in err
+        assert str(elsewhere) in err
+
+    def test_run_dir_variable_in_the_environment_names_the_run_directory(
+        self,
+        scripts_tree: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # The script reads the same variable, so lanes started with it write
+        # their locks and log there and not beside the script.
+        moved = tmp_path / "moved-run"
+        moved.mkdir()
+        _write_log(
+            moved / "atif-sql-refresh.log",
+            "2026-08-24T03:50:00+00:00 refresh complete (mode=compact, exit=0)",
+        )
+        monkeypatch.setenv("ATIF_SQL_REFRESH_RUN_DIR", str(moved))
+        status(script=scripts_tree, fmt=OutputFormat.JSON)
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["log"] == str(moved / "atif-sql-refresh.log")
+        lanes = {lane["lane"]: lane for lane in payload["lanes"]}
+        assert lanes["compact"]["last_complete"] == {
+            "timestamp": "2026-08-24T03:50:00+00:00",
+            "exit": 0,
+        }
+        # Nothing is read from beside the script.
+        assert lanes["materialize"]["last_complete"] is None
 
     def test_no_crontab_and_no_checkout_exits_invalid_input(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -506,6 +683,14 @@ class TestLogFiles:
             "atif-sql-refresh.log.1",
             "atif-sql-refresh.log.bak",
             "atif-sql-refresh.log.1.gz",
+            # Copies someone set aside: the script's rotation leaves the same
+            # names alone, so neither side takes them for a rotated file.
+            "atif-sql-refresh.log.bak.7",
+            "atif-sql-refresh.log.v0.8",
+            "atif-sql-refresh.log.20261209",
+            "atif-sql-refresh.log.2026",
+            "atif-sql-refresh.log.07",
+            "atif-sql-refresh.log.0",
             "atif-sql-refresh.cron.log",
             "atif-sql-refresh-rotate.lock",
         ):
@@ -627,6 +812,12 @@ class TestStatusReadsWhatTheScriptRotates:
         log = run_dir / "atif-sql-refresh.log"
         llm_done = "2026-08-22T11:20:00+00:00 refresh complete (mode=llm, exit=0)"
         _write_log(log, llm_done, *("2026-08-22T11:20:01+00:00 filler" for _ in range(64)))
+        # Copies set aside beside the log, and one file a larger KEEP left.
+        set_aside = [run_dir / f"atif-sql-refresh.log.{name}" for name in ("bak.7", "20261209")]
+        for copy in set_aside:
+            copy.write_text("set aside\n")
+        leftover = run_dir / "atif-sql-refresh.log.7"
+        leftover.write_text("")
 
         cli = tmp_path / "atif-sql"
         cli.write_text("#!/bin/sh\nexit 0\n")
@@ -652,6 +843,14 @@ class TestStatusReadsWhatTheScriptRotates:
         assert result.returncode == 0, result.stderr[:500]
         assert llm_done in (run_dir / "atif-sql-refresh.log.1").read_text()
         assert llm_done not in log.read_text()
+        # Rotation deletes what it would read as a rotated file past KEEP and
+        # nothing else, and the reader lists the same files.
+        assert not leftover.exists()
+        assert [copy.read_text() for copy in set_aside] == ["set aside\n", "set aside\n"]
+        assert [path.name for path in log_files(run_dir)] == [
+            "atif-sql-refresh.log.1",
+            "atif-sql-refresh.log",
+        ]
 
         status(script=script, fmt=OutputFormat.JSON)
         payload = json.loads(capsys.readouterr().out)

@@ -69,7 +69,12 @@
 # (default 10M: a byte count, or one with a K, M or G suffix in powers of
 # 1024; `off` never rotates) it shifts .log.1 to .log.2 and so on, renames the
 # log to .log.1, and keeps the newest ATIF_SQL_REFRESH_LOG_KEEP rotated files
-# (default 3). The rules, each with its reason:
+# (default 3, at most 999). The rules, each with its reason:
+#   * A rotated file is the log's name, a dot, and a number from 1 to 999
+#     with no leading zero. Rotation deletes and shifts only those names, and
+#     `atif-sql cron status` reads only those. A neighbor under any other
+#     name (a copy set aside as .log.bak.7 or .log.20261209) is the
+#     operator's file and is never touched.
 #   * Rotation takes its own lock (atif-sql-refresh-rotate.lock), nonblocking
 #     like the lane locks. Lanes of different modes run side by side, and two
 #     of them shifting the same files would rename one's fresh .log.1 over the
@@ -85,7 +90,12 @@
 #     .log.1 still reports it. The file that falls off the end (past KEEP) is
 #     the only history either loses.
 #   * A malformed size or count refuses the lane (exit 64, FATAL in the log),
-#     the same as a malformed memory budget.
+#     the same as a malformed memory budget. So does a size of 0 or one of
+#     more than nine digits. A limit of nothing would rotate on every tick,
+#     because the rotation notice alone is over it, and KEEP+1 ticks later
+#     the whole history would be gone; `off` is the spelling for no limit.
+#     Nine digits keep the largest size inside 64-bit arithmetic. A limit
+#     smaller than what one tick writes rotates on every tick the same way.
 #
 # COST POSTURE (CONTRACT-V2 §Cost guards): `analyze` defaults dry_run=true;
 # `--no-dry-run` appears exactly ONCE in this file's executable code, in the
@@ -350,12 +360,15 @@ echo $$ > "$PIDFILE"
 # can inherit it.
 LOG_MAX_SIZE="${ATIF_SQL_REFRESH_LOG_MAX_SIZE:-10M}"
 LOG_KEEP="${ATIF_SQL_REFRESH_LOG_KEEP:-3}"
-if ! [[ "$LOG_MAX_SIZE" =~ ^([0-9]+[KMG]?|off)$ ]]; then
-  log "FATAL: ATIF_SQL_REFRESH_LOG_MAX_SIZE='$LOG_MAX_SIZE' is not a size like 10M (or 'off')"
+if ! [[ "$LOG_MAX_SIZE" =~ ^([1-9][0-9]{0,8}[KMG]?|off)$ ]]; then
+  log "FATAL: ATIF_SQL_REFRESH_LOG_MAX_SIZE='$LOG_MAX_SIZE' is not a size like 10M: 1 to 9 digits, the first not 0, then K, M or G if wanted (or 'off' to never rotate)"
   exit 64
 fi
-if ! [[ "$LOG_KEEP" =~ ^[1-9][0-9]*$ ]]; then
-  log "FATAL: ATIF_SQL_REFRESH_LOG_KEEP='$LOG_KEEP' is not a count of 1 or more"
+# What names a rotated file: the suffix after "$LOG." (see header). KEEP is
+# held to the same shape, so every file rotation makes is one it recognizes.
+ROTATED_SUFFIX_RE='^[1-9][0-9]{0,2}$'
+if ! [[ "$LOG_KEEP" =~ $ROTATED_SUFFIX_RE ]]; then
+  log "FATAL: ATIF_SQL_REFRESH_LOG_KEEP='$LOG_KEEP' is not a count from 1 to 999"
   exit 64
 fi
 
@@ -369,24 +382,25 @@ log_over_limit() {
 
 rotate_log() {
   [ "$LOG_MAX_SIZE" != off ] || return 0
-  # `10#` because a size written with a leading zero is still decimal.
   local max_bytes n old
   n="${LOG_MAX_SIZE%[KMG]}"
   case "$LOG_MAX_SIZE" in
-    *K) max_bytes=$((10#$n * 1024)) ;;
-    *M) max_bytes=$((10#$n * 1024 * 1024)) ;;
-    *G) max_bytes=$((10#$n * 1024 * 1024 * 1024)) ;;
-    *)  max_bytes=$((10#$n)) ;;
+    *K) max_bytes=$((n * 1024)) ;;
+    *M) max_bytes=$((n * 1024 * 1024)) ;;
+    *G) max_bytes=$((n * 1024 * 1024 * 1024)) ;;
+    *)  max_bytes=$((n)) ;;
   esac
   log_over_limit "$max_bytes" || return 0
   exec 7>"$RUN_DIR/atif-sql-refresh-rotate.lock"
   if flock -n 7 && log_over_limit "$max_bytes"; then
     # Drop what the shift below would push past KEEP (and anything a larger
     # KEEP left behind), then shift oldest first so no rename lands on a file
-    # that is still wanted.
+    # that is still wanted. The whole suffix after "$LOG." has to be a
+    # rotation number: the text after the last dot would also match a copy
+    # someone set aside as .log.bak.7.
     for old in "$LOG".*; do
-      n="${old##*.}"
-      if [[ "$n" =~ ^[0-9]+$ ]] && [ "$((10#$n))" -ge "$LOG_KEEP" ]; then rm -f "$old"; fi
+      n="${old#"$LOG".}"
+      if [[ "$n" =~ $ROTATED_SUFFIX_RE ]] && [ "$n" -ge "$LOG_KEEP" ]; then rm -f "$old"; fi
     done
     for ((n = LOG_KEEP - 1; n >= 1; n--)); do
       if [ -f "$LOG.$n" ]; then mv -f "$LOG.$n" "$LOG.$((n + 1))"; fi

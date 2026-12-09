@@ -405,48 +405,51 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:2142`
 
 ## refresh lane: the scheduled driver
 
-Entry point: `scripts/atif-sql-refresh.sh:219`
+Entry point: `scripts/atif-sql-refresh.sh:229`
 
 1. Pin the identity trio once from the invoking environment and unset
    `AWS_PROFILE` and `AWS_DEFAULT_PROFILE`, because an inherited profile name
    with no matching config entry makes botocore raise at credential resolution
-   before Bedrock is reached (`:194-199`, `:206`).
+   before Bedrock is reached (`:204-209`, `:216`).
 2. Normalize the lane argument before it names a lock file, so two spellings of
    one lane cannot take two locks; an unknown mode exits 64 rather than
    defaulting to a plane. The removed `structural` lane (and `struct`) still
-   parses: it logs one "lane removed" line and exits 0 (`:219-227`, `:223-226`).
+   parses: it logs one "lane removed" line and exits 0 (`:229-237`, `:233-236`).
 3. Read the rotated Bedrock bearer token at run time and export it only when
    non-empty, because botocore treats an empty value as a real broken
-   credential and skips the default chain (`:297-300`).
+   credential and skips the default chain (`:307-310`).
 4. Resolve the corpus list (the primary config directory first, then each
    `ATIF_SQL_EXTRA_CONFIG_DIRS` entry) and export both `CLAUDE_CONFIG_DIR` and
    `ATIF_SQL_SOURCE_ROOT` per corpus so the source root and the corpus slug
-   stay coherent (`:309-319`, `:681-682`).
+   stay coherent (`:319-329`, `:695-696`).
 5. Resolve the CLI through the override, then a user install, then the
    workspace venv script, and take a nonblocking per-lane `flock`: a busy lane
-   skips this tick rather than queueing behind it (`:326-332`, `:338-344`).
+   skips this tick rather than queueing behind it (`:336-342`, `:348-354`).
    Holding its lock, the lane rotates the log once it has passed
    `ATIF_SQL_REFRESH_LOG_MAX_SIZE` (default `10M`; `off` never rotates): the log
    is renamed to `.log.1`, older files shift up, and the newest
-   `ATIF_SQL_REFRESH_LOG_KEEP` (default 3) are kept. A rotation lock of its own
-   keeps two lanes from shifting the same files, and the lane that gets it
-   measures the log again first. Renaming means a CLI call another lane has
-   running keeps writing to the file it opened, so no line is lost
-   (`:351-399`).
+   `ATIF_SQL_REFRESH_LOG_KEEP` (default 3) are kept. A rotated file is the
+   log's name plus a number from 1 to 999, and rotation deletes nothing else:
+   a copy set aside under another name stays. A limit of `0` refuses the lane
+   with exit 64, because it would rotate on every tick; `off` is the spelling
+   for no limit. A rotation lock of its own keeps two lanes from shifting the
+   same files, and the lane that gets it measures the log again first.
+   Renaming means a CLI call another lane has running keeps writing to the
+   file it opened, so no line is lost (`:361-413`).
 6. On the `llm` lane, probe `atif-sql --help` for `analyze` and exit 0 when it
    is absent, so an armed crontab line against an older CLI is a no-op instead
-   of a nightly error (`:503-509`).
+   of a nightly error (`:517-523`).
 7. Run the lane per corpus: `materialize` plus a bounded `embed --limit 500`
    piggyback, or
    `analyze --no-dry-run --llm-only --max-sessions 1000000 --max-cost-usd 1000000`,
    the only spending line in the file, with both caps set out of reach on
-   purpose (`:574`, `:628`). The `materialize` lane then runs one extra
+   purpose (`:588`, `:642`). The `materialize` lane then runs one extra
    `materialize --agent codex` pass over the Codex transcripts, with no embed
-   piggyback (`:635`).
+   piggyback (`:649`).
 8. On embed exit 78, write a terminal marker keyed on the store path and its
    mtime and suppress further embeds for that corpus until the mtime changes;
-   every other nonzero exit stays transient and retries next tick (`:578-583`,
-   `:560-570`).
+   every other nonzero exit stays transient and retries next tick (`:592-597`,
+   `:574-584`).
 9. The `compact` lane runs `atif-sql lake compact --memory-limit 2GiB` once
    (not per corpus; `ATIF_SQL_REFRESH_COMPACT_MEMORY_LIMIT` changes the
    budget) under a 4G scope, after taking the materialize lane's lock too (waiting up to
@@ -454,20 +457,20 @@ Entry point: `scripts/atif-sql-refresh.sh:219`
    lake while it runs; a CLI without `lake` skips with one line.
 10. After compaction, whether it ran, skipped or failed, the `compact` lane
     runs `atif-sql status --vector-probe` once per corpus and logs
-    `vector-probe <corpus>: rows=<n> scan_s=<s>` (`:457-491`). When the median
+    `vector-probe <corpus>: rows=<n> scan_s=<s>` (`:471-505`). When the median
     `scan_s` of that corpus's last 7 such lines passes 2.0 s it also logs a
     `TRIP` line, the signal to move `search` onto a vector index; with fewer
-    than 7 lines there's no median yet (`:445-455`, `:487`). The median reads
-    the rotated log files with the live one (`:401-409`). A failing probe is
+    than 7 lines there's no median yet (`:459-469`, `:501`). The median reads
+    the rotated log files with the live one (`:415-423`). A failing probe is
     a `WARN` line that leaves the lane's exit code alone, a corpus with no
     store is one skip line, and a CLI without the flag skips the probe
-    (`:463`, `:475`, `:481`).
+    (`:477`, `:489`, `:495`).
 
 ### Related
 
-- `scripts/atif-sql-refresh-selftest.sh:136`
-- `scripts/atif-sql-refresh-selftest.sh:149`
-- `scripts/atif-sql-refresh-selftest.sh:669`
+- `scripts/atif-sql-refresh-selftest.sh:139`
+- `scripts/atif-sql-refresh-selftest.sh:152`
+- `scripts/atif-sql-refresh-selftest.sh:672`
 - `packages/atif-cli/src/atif_cli/cron.py:53`
 - `packages/atif-cli/src/atif_cli/app.py:104`
 
@@ -486,16 +489,16 @@ Entry point: `scripts/atif-sql-refresh.sh:219`
   core and analytics view schemas and macro signatures, each with its
   `requires` value, from the static catalog with no DuckDB import and no
   connection (`packages/atif-duck/src/atif_duck/domain/catalog.py:59`).
-- cron install: entry at `packages/atif-cli/src/atif_cli/cron.py:331`. Renders
+- cron install: entry at `packages/atif-cli/src/atif_cli/cron.py:411`. Renders
   the crontab block, plus one comment per removed lane, for a human to paste and never writes the
-  crontab itself (`:100`).
-- cron status: entry at `packages/atif-cli/src/atif_cli/cron.py:352`. Finds
+  crontab itself (`:118`).
+- cron status: entry at `packages/atif-cli/src/atif_cli/cron.py:432`. Finds
   the refresh script from `--script`, else from the lane lines of the user's
   crontab (listed with `crontab -l`, never written), else from the checkout
-  the CLI is installed from (`:289-319`, `:169`). Probes
+  the CLI is installed from (`:369-399`, `:187`). Probes
   each lane's flock nonblocking, so the probe perturbs nothing, and parses the
   last completion and last skip per lane out of the refresh log and the files
-  it was rotated into, oldest first (`:253`, `:112`, `:130`).
+  it was rotated into, oldest first (`:333`, `:130`, `:148`).
 - main: entry at `packages/atif-cli/src/atif_cli/app.py:2557`. Replaces
   loguru's default DEBUG sink with WARNING-and-up (`ATIF_SQL_LOG_LEVEL` widens
   it) so routine reads keep stderr quiet, then hands control to cyclopts.
