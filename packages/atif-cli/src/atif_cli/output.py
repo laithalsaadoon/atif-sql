@@ -233,15 +233,21 @@ def clip_cell(value: Any, max_chars: int) -> tuple[Any, int]:
     NULL and numbers are never clipped. A string is measured as it is. A
     nested value (list, struct, map) is measured as its JSON text and, when
     that is too long, replaced by the clipped text, so a clipped cell is
-    always a string. Anything else (a timestamp, a blob, a decimal) is
-    measured as ``str(value)``, the text the JSON writer emits for it.
+    always a string. A nested value JSON can't write (a map keyed by dates:
+    a JSON object's keys are strings and numbers) is measured as
+    ``str(value)``, the text CSV and the table print for it. Anything else
+    (a timestamp, a blob, a decimal) is measured as ``str(value)``, the text
+    the JSON writer emits for it.
     """
     if value is None or isinstance(value, (bool, int, float)):
         return value, 0
     if isinstance(value, str):
         text = value
     elif isinstance(value, (list, tuple, dict)):
-        text = json.dumps(value, default=str, ensure_ascii=False)
+        try:
+            text = json.dumps(value, default=str, ensure_ascii=False)
+        except TypeError:
+            text = str(value)
     else:
         text = str(value)
     if len(text) <= max_chars:
