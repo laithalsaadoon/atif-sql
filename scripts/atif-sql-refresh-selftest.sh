@@ -38,12 +38,15 @@
 #       a short history, or another corpus's lines), turns a failing probe
 #       into a WARN line without touching the exit code, runs when compaction
 #       is skipped, and skips with one line against a CLI without the flag;
-#   (k) the lane log rotates past its size limit and not before, keeps the
-#       configured number of rotated files in age order, leaves rotation to
-#       the holder of a busy rotation lock, loses no line of a CLI call that
-#       is writing while another lane rotates, rotates once when two lanes
-#       race (a lane that gets the rotation lock late measures again), and
-#       the vector probe's median reads across the rotated files.
+#   (k) the lane log rotates past its size limit and not before, in every
+#       spelling of the limit (bytes, K, M, G, the default), keeps the
+#       configured number of rotated files in age order and deletes no
+#       neighbor under another name, refuses a limit of 0 or one too large to
+#       compute, frees the rotation lock before any CLI call, leaves rotation
+#       to the holder of a busy rotation lock, loses no line of a CLI call
+#       that is writing while another lane rotates, rotates once when two
+#       lanes race (a lane that gets the rotation lock late measures again),
+#       and the vector probe's median reads across the rotated files.
 #
 # Run by hand after an atif-sql upgrade, or wire into a nightly.
 # Exits the FAILURE COUNT (0 = green).
@@ -839,11 +842,16 @@ fi
 #     rotates: it prints a line, waits for a file, and prints another. The
 #     limit is 4K against seeded logs of about 5K, far more than one tick
 #     writes, so a second rotation in a run can only be the bug under test.
+#     Asked to, every call of the shim also records whether it could take the
+#     rotation lock itself, which it can only when the lane has let go of it.
 # ---------------------------------------------------------------------------
 rot_dir="$shim_root/rotate"
 mkdir -p "$rot_dir"
 cat > "$rot_dir/atif-sql" <<SHIM
 #!/usr/bin/env bash
+if [ -n "\${ROTATE_SHIM_LOCK_PROBE:-}" ]; then
+  if flock -n "\$ATIF_SQL_REFRESH_RUN_DIR/atif-sql-refresh-rotate.lock" true; then echo free; else echo held; fi >> "\$ROTATE_SHIM_LOCK_PROBE"
+fi
 case "\${1:-}" in
   --help) echo "Usage: atif-sql COMMAND"; echo "  materialize  status  query  schema  analyze"; $LONG_HELP ;;
   analyze)
@@ -904,11 +912,30 @@ else
   fail "log rotation: no clean rotation at 4K (exit=$rc, .1 holds $(seeded_lines "$rot_log.1" gen-a) of 120 seeded lines, live holds $(seeded_lines "$rot_log" gen-a))"
 fi
 
+# THE LANE LETS GO OF THE ROTATION LOCK BEFORE ANY CLI CALL. The lock lives on
+# a descriptor, and a CLI call that inherited it would hold rotation off for
+# every lane until that call (an llm run, a descendant that outlives it)
+# ended. Each call of the shim in a tick that rotates tries the lock itself.
+rot_free="$shim_root/rotate-free-run"
+seed_rotation_log "$rot_free" gen-a
+ROTATE_SHIM_LOCK_PROBE="$rot_free/lock-probe.log" ATIF_SQL_REFRESH_LOG_MAX_SIZE=4K \
+  run_rotate_tick "$rot_free" materialize; rc=$?
+if [ "$rc" = 0 ] && [ -e "$rot_free/atif-sql-refresh.log.1" ] \
+   && grep -qx free "$rot_free/lock-probe.log" 2>/dev/null \
+   && ! grep -qx held "$rot_free/lock-probe.log"; then
+  ok "log rotation: the rotation lock is free again before the tick's first CLI call"
+else
+  fail "log rotation: a CLI call of a rotating tick found the rotation lock held, or the tick did not rotate (exit=$rc, probes: $(tr '\n' ' ' < "$rot_free/lock-probe.log" 2>/dev/null))"
+fi
+
 # KEEP=2 over two more rotations: .1 is always the newest generation, .2 the
 # one before, and nothing older survives, including a file a larger KEEP left
-# behind. A neighbor that is not a rotation is not touched.
+# behind. A neighbor that is not a rotation is not touched, whatever its last
+# dot is followed by: a rotated file is the log's name plus one number from 1
+# to 999, and these are copies someone set aside.
 echo stray > "$rot_log.7"
-echo mine > "$rot_log.bak"
+rot_neighbors=(bak bak.7 v0.8 2026.12.09 20261209 before-upgrade.5 07 1.bak)
+for neighbor in "${rot_neighbors[@]}"; do echo mine > "$rot_log.$neighbor"; done
 seed_rotation_log "$rot_run" gen-b
 ATIF_SQL_REFRESH_LOG_MAX_SIZE=4K ATIF_SQL_REFRESH_LOG_KEEP=2 run_rotate_tick "$rot_run" materialize
 keep_first="$(seeded_lines "$rot_log.1" gen-b)/$(seeded_lines "$rot_log.2" gen-a)"
@@ -916,11 +943,60 @@ seed_rotation_log "$rot_run" gen-c
 ATIF_SQL_REFRESH_LOG_MAX_SIZE=4K ATIF_SQL_REFRESH_LOG_KEEP=2 run_rotate_tick "$rot_run" materialize
 keep_second="$(seeded_lines "$rot_log.1" gen-c)/$(seeded_lines "$rot_log.2" gen-b)"
 if [ "$keep_first" = 120/120 ] && [ "$keep_second" = 120/120 ] \
-   && [ ! -e "$rot_log.3" ] && [ ! -e "$rot_log.7" ] && [ -e "$rot_log.bak" ] \
+   && [ ! -e "$rot_log.3" ] && [ ! -e "$rot_log.7" ] \
    && ! grep -q 'seeded gen-a' "$rot_log" "$rot_log.1" "$rot_log.2"; then
   ok "log rotation: KEEP=2 keeps the two newest generations in age order and drops the rest"
 else
   fail "log rotation: KEEP=2 kept the wrong files (.1/.2 after one rotation $keep_first, after two $keep_second; want 120/120 each, no .3, no .7)"
+fi
+neighbors_gone=''
+for neighbor in "${rot_neighbors[@]}"; do
+  [ "$(cat "$rot_log.$neighbor" 2>/dev/null)" = mine ] || neighbors_gone="$neighbors_gone .$neighbor"
+done
+if [ -z "$neighbors_gone" ]; then
+  ok "log rotation: neighbors that are not rotated files survive two rotations untouched"
+else
+  fail "log rotation: rotation deleted or replaced neighbors that are not rotated files:$neighbors_gone"
+fi
+
+# EVERY SPELLING OF THE LIMIT MEASURES IN ITS OWN UNIT. Each case is a log of
+# an exact size (a sparse file, so 1G costs no disk) and one tick: a byte or
+# more past the limit rotates, and a size just under it, far above the next
+# smaller unit, does not. The under sizes leave room for the line or two a
+# tick logs before it measures.
+size_bad=''
+size_case() {
+  # $1 = limit ('' for the default), $2 = log size in bytes, $3 = yes | no (rotates)
+  local dir="$shim_root/rotate-size-run" rotated=no rc
+  rm -rf "$dir"; mkdir -p "$dir"
+  truncate -s "$2" "$dir/atif-sql-refresh.log"
+  if [ -n "$1" ]; then
+    ATIF_SQL_REFRESH_LOG_MAX_SIZE="$1" run_rotate_tick "$dir" materialize; rc=$?
+  else
+    run_rotate_tick "$dir" materialize; rc=$?
+  fi
+  [ -e "$dir/atif-sql-refresh.log.1" ] && rotated=yes
+  if [ "$rc" != 0 ] || [ "$rotated" != "$3" ]; then
+    size_bad="$size_bad [limit=${1:-default} size=$2 rotated=$rotated exit=$rc want=$3]"
+  fi
+  rm -rf "$dir"
+}
+size_case 5000 5001 yes
+size_case 5000 4000 no
+size_case 4K 4097 yes
+size_case 4K 3000 no
+size_case 1M 1048577 yes
+size_case 1M 1024000 no
+size_case 1G 1073741825 yes
+size_case 1G 1048576000 no
+size_case '' 10485761 yes
+size_case '' 10240000 no
+# The largest size the script accepts still computes: it does not wrap.
+size_case 999999999G 5001 no
+if [ -z "$size_bad" ]; then
+  ok "log rotation: a byte count, K, M, G and the default 10M each rotate past their own size and not under it"
+else
+  fail "log rotation: a limit was measured in the wrong unit:$size_bad"
 fi
 
 # `off` never rotates; a malformed size or count refuses the lane.
@@ -943,6 +1019,26 @@ if [ "$rc" = 64 ] && grep -q "FATAL: ATIF_SQL_REFRESH_LOG_KEEP='0'" "$rot_off/at
   ok "log rotation: a malformed count refuses the lane (exit 64, FATAL logged)"
 else
   fail "log rotation: a malformed count was not refused (exit=$rc)"
+fi
+
+# A limit that would rotate on every tick is refused, not obeyed: 0 (the
+# rotation notice alone is over it, so a few ticks would push every earlier
+# line past KEEP), and a size too large for 64-bit arithmetic, which wraps
+# negative and reads as 0. Neither tick may rotate the log it finds.
+rot_zero="$shim_root/rotate-zero-run"
+seed_rotation_log "$rot_zero" gen-a
+zero_bad=''
+for size in 0 0K 8589934592G; do
+  ATIF_SQL_REFRESH_LOG_MAX_SIZE="$size" run_rotate_tick "$rot_zero" materialize; rc=$?
+  if [ "$rc" != 64 ] || [ -e "$rot_zero/atif-sql-refresh.log.1" ] \
+     || ! grep -q "FATAL: ATIF_SQL_REFRESH_LOG_MAX_SIZE='$size'" "$rot_zero/atif-sql-refresh.log"; then
+    zero_bad="$zero_bad [$size exit=$rc]"
+  fi
+done
+if [ -z "$zero_bad" ] && [ "$(seeded_lines "$rot_zero/atif-sql-refresh.log" gen-a)" = 120 ]; then
+  ok "log rotation: a limit of 0 or one past 64-bit arithmetic refuses the lane and rotates nothing"
+else
+  fail "log rotation: a limit that rotates on every tick was accepted:$zero_bad"
 fi
 
 # A busy rotation lock: the lane runs its tick and leaves the files alone.

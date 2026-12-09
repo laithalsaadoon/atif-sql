@@ -25,7 +25,7 @@ so the unit tests never need a live cron.
 
 from __future__ import annotations
 
-import itertools
+import os
 import re
 import shlex
 from collections import deque
@@ -62,14 +62,32 @@ LANES: tuple[tuple[str, str], ...] = (
 #: human deletes the line.
 REMOVED_LANES: tuple[tuple[str, str], ...] = (("structural", "2026-09-27"),)
 
+#: The other spellings of a lane the refresh script accepts as its argument,
+#: each with the lane it runs. A crontab line that uses one arms that lane.
+LANE_ALIASES: dict[str, str] = {
+    "mat": "materialize",
+    "--llm": "llm",
+    "lake-compact": "compact",
+}
+
 #: File name of the refresh script. A crontab line is a lane line when a word
 #: with this base name is followed by a lane name.
 REFRESH_SCRIPT_NAME = "atif-sql-refresh.sh"
 
-#: File name of the lane log under the script's ``.run/``. The script rotates
-#: it to ``<name>.1`` (the newest rotated file) through ``<name>.<keep>``.
+#: The variable the refresh script reads its run directory from, in place of
+#: the ``.run/`` beside it.
+RUN_DIR_ENV = "ATIF_SQL_REFRESH_RUN_DIR"
+
+#: File name of the lane log in the run directory. The script rotates it to
+#: ``<name>.1`` (the newest rotated file) through ``<name>.<keep>``.
 REFRESH_LOG_NAME = "atif-sql-refresh.log"
-_ROTATED_SUFFIX_RE = re.compile(r"[0-9]+")
+#: What follows ``<name>.`` in a rotated file: a number from 1 to 999 with no
+#: leading zero, the same rule the script deletes and shifts by. A copy set
+#: aside as ``<name>.20261209`` or ``<name>.07`` is not one.
+_ROTATED_SUFFIX_RE = re.compile(r"[1-9][0-9]{0,2}")
+
+#: The characters the shell reads as operators between words.
+_SHELL_OPERATOR_CHARS = "();<>|&"
 
 #: ``date -Is`` prefix on every refresh-log line (fixed-offset ISO-8601).
 _TS = r"(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2})"
@@ -171,37 +189,99 @@ def scripts_in_crontab(crontab: str, *, home: Path) -> list[Path]:
 
     Pure. A lane line is any uncommented line in which a word whose base
     name is :data:`REFRESH_SCRIPT_NAME` is followed by a lane from
-    :data:`LANES`, wherever on the line it sits (after the schedule, an
-    environment assignment, or a wrapper such as ``nice``). Returns each
-    distinct path once, in line order. ``~/``, ``$HOME/`` and a relative
-    path resolve under ``home``, the directory cron starts a job in.
+    :data:`LANES` or one of its :data:`LANE_ALIASES`, wherever on the line
+    it sits (after the schedule, an environment assignment, a wrapper such
+    as ``nice``, or inside a command quoted for ``bash -c``). The lane ends
+    where the shell ends the word, so ``materialize>>log`` and
+    ``materialize;`` are lanes too. Returns each distinct path once, in line
+    order. ``~/`` and ``$HOME/`` resolve under ``home``; a relative path
+    resolves under the directory a ``cd`` earlier on the line names, else
+    under ``home``, where cron starts a job.
     """
-    lanes = {lane for lane, _ in LANES}
+    spellings = frozenset({lane for lane, _ in LANES} | set(LANE_ALIASES))
     found: list[Path] = []
     for line in crontab.splitlines():
         if line.lstrip().startswith("#"):
             continue
-        try:
-            words = shlex.split(line)
-        except ValueError:
-            # A quote the shell would read differently (an apostrophe in a
-            # trailing comment): unquoted words are still good.
-            words = line.split()
-        for word, following in itertools.pairwise(words):
-            if Path(word).name != REFRESH_SCRIPT_NAME or following not in lanes:
-                continue
-            path = _crontab_path(word, home)
+        for path in _lane_scripts(line, spellings, home=home, cwd=home):
             if path not in found:
                 found.append(path)
     return found
 
 
-def _crontab_path(word: str, home: Path) -> Path:
-    """Resolve one crontab word naming a file the way cron's shell would."""
+def _lane_scripts(
+    command: str, spellings: frozenset[str], *, home: Path, cwd: Path
+) -> Iterator[Path]:
+    """Yield the script of each lane invocation in one shell command line.
+
+    ``cwd`` is where a relative path resolves; it moves with each ``cd`` the
+    line runs before the script. A quoted word that holds several words is
+    a command of its own (``bash -lc '<script> <lane>'``) and is read as one.
+    """
+    words = _shell_words(command)
+    for index, word in enumerate(words):
+        following = words[index + 1] if index + 1 < len(words) else ""
+        if word == "cd":
+            # A bare `cd` goes home, as does one followed by an operator.
+            names_a_directory = following[:1] not in {"", *_SHELL_OPERATOR_CHARS}
+            cwd = _crontab_path(following, home=home, cwd=cwd) if names_a_directory else home
+        elif Path(word).name == REFRESH_SCRIPT_NAME and following in spellings:
+            yield _crontab_path(word, home=home, cwd=cwd)
+        elif len(word.split()) > 1:
+            yield from _lane_scripts(word, spellings, home=home, cwd=cwd)
+
+
+def _shell_words(command: str) -> list[str]:
+    """Split a command line into words as the shell would, operators apart.
+
+    ``>>``, ``;``, ``&&`` and the like come back as words of their own, so a
+    lane name written against one (``materialize>>log``) is still the lane.
+    """
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=_SHELL_OPERATOR_CHARS)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        return list(lexer)
+    except ValueError:
+        # A quote the shell would read differently (an apostrophe in a
+        # trailing comment): unquoted words are still good.
+        return re.sub(f"([{re.escape(_SHELL_OPERATOR_CHARS)}]+)", r" \1 ", command).split()
+
+
+def _crontab_path(word: str, *, home: Path, cwd: Path) -> Path:
+    """Resolve one crontab word naming a path the way cron's shell would."""
+    if word in {"~", "$HOME", "${HOME}"}:
+        return home
     for prefix in ("~/", "$HOME/", "${HOME}/"):
         if word.startswith(prefix):
             return home / word.removeprefix(prefix)
-    return home / word  # an absolute ``word`` replaces ``home``
+    return cwd / word  # an absolute ``word`` replaces ``cwd``
+
+
+def _distinct_script_dirs(scripts: Iterable[Path]) -> list[Path]:
+    """Keep the first spelling of each script that sits in a distinct directory.
+
+    The directory, not the file, is what tells two armed scripts apart: the
+    lanes keep their locks and log beside the script they were started as.
+    One checkout reached through a symlink and through its real path, or
+    with a ``..`` in one spelling, is one script.
+    """
+    distinct: list[Path] = []
+    for script in scripts:
+        if not any(script.parent.samefile(seen.parent) for seen in distinct):
+            distinct.append(script)
+    return distinct
+
+
+def _run_dir(script: Path) -> Path:
+    """Return the directory the lanes of ``script`` keep their locks and log in.
+
+    Resolved the way the script resolves it: :data:`RUN_DIR_ENV` from this
+    process's environment when set, else ``.run/`` beside the script. An
+    assignment to that variable inside the crontab is not read.
+    """
+    override = os.environ.get(RUN_DIR_ENV)
+    return Path(override) if override else script.parent / ".run"
 
 
 def _read_crontab() -> str | None:
@@ -290,9 +370,9 @@ def _resolve_script(script: Path | None, *, armed: bool = False) -> Path:
     """Resolve the refresh-script path from the flag or by discovery.
 
     Order: the flag; with ``armed``, the script the user's crontab runs the
-    lanes from (the one whose ``.run/`` the lanes really write); then the
-    checkout this CLI is installed from. Exits ``invalid_input`` when none
-    names a script, or when the crontab runs lanes from more than one.
+    lanes from; then the checkout this CLI is installed from. Exits
+    ``invalid_input`` when none names a script, or when the crontab runs
+    lanes from scripts in more than one directory.
     """
     if script is not None:
         return script
@@ -300,7 +380,7 @@ def _resolve_script(script: Path | None, *, armed: bool = False) -> Path:
         crontab = _read_crontab()
         scripts = scripts_in_crontab(crontab, home=Path.home()) if crontab else []
         # A line left behind for a deleted checkout names no script to report on.
-        scripts = [path for path in scripts if path.is_file()]
+        scripts = _distinct_script_dirs(path for path in scripts if path.is_file())
         if len(scripts) > 1:
             _exit_invalid_input(
                 "the crontab runs lanes from more than one refresh script "
@@ -364,8 +444,10 @@ def status(
     ----------
     script
         Path to ``atif-sql-refresh.sh`` (its ``.run/`` sibling holds the
-        locks and log); default: the script your crontab runs the lanes
-        from, else the one in the repo this CLI is installed from.
+        locks and log, or the directory ``ATIF_SQL_REFRESH_RUN_DIR`` names
+        in this command's environment); default: the script your crontab
+        runs the lanes from, else the one in the repo this CLI is installed
+        from.
     tail
         How many trailing log lines to include (0 disables). The lines
         continue into the rotated files when the live log is shorter.
@@ -373,7 +455,7 @@ def status(
         ``auto`` = human lines on a TTY, JSON on a pipe.
     """
     resolved = _resolve_script(script, armed=True)
-    run_dir = resolved.parent / ".run"
+    run_dir = _run_dir(resolved)
     log_path = run_dir / REFRESH_LOG_NAME
     # One pass, oldest file first, feeds both readers: "later lines win"
     # holds across a rotation, and the tail is whatever came last.
@@ -453,6 +535,7 @@ def status(
 
 __all__ = [
     "LANES",
+    "LANE_ALIASES",
     "REFRESH_LOG_NAME",
     "REFRESH_SCRIPT_NAME",
     "REMOVED_LANES",

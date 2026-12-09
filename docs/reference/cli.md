@@ -81,7 +81,7 @@ Both roots resolve through `_corpus_settings` (`:609`), so a `--source-root` giv
 
 The report also says how the corpus is stored and how `query` reads it without the lake. `layout` counts the complete sessions still in the old layout (plain JSON files or per-session parquet) and their bytes; the table form prints one line, and `atif-sql corpus slim` converts them. `query path` is `columnar` when every complete session still carries current parquet, `json` when none does (a corpus that materialize wrote or `corpus slim` converted), `mixed` in between, and `empty` when there's no complete session. `status` applies the same per-session predicate the registry does (`meta.columnar_schema` current and all five files present and longer than a parquet header). `packages/atif-cli/src/atif_cli/app.py:1322-1323`
 
-`--vector-probe` prints a timing instead of the report: the exact top-10 cosine scan `search` runs, over this corpus's embeddings store, minus `search`'s join back to `steps` (`packages/atif-cli/src/atif_cli/vector_probe.py:43`). The query vector is the stored embedding of the smallest uuid, so the probe calls no embedding model and reaches no network, and a store gives the same statement every night. Only the scan is timed; attaching the store, counting its rows and reading the probe vector happen first (`packages/atif-cli/src/atif_cli/vector_probe.py:125-127`). The probe vector comes from one statement, `ORDER BY uuid LIMIT 1`, so a row deleted between picking the uuid and reading its vector can't leave the probe with nothing to read. That statement reads every stored vector too, so the timed scan always runs on a warm page cache and one night compares with the next (`packages/atif-cli/src/atif_cli/vector_probe.py:118-120`). It runs on the store's own bounded connection (1 GiB of DuckDB memory, 2 threads, a private spill directory), and it never downloads the lance extension (`packages/atif-cli/src/atif_cli/vector_probe.py:107`). On a store whose fragments haven't been compacted, 2 threads make the scan slower than the one `search` runs on its unbounded connection. It reads every stored vector, so it costs about what a `search` costs, and a plain `status` never runs it (`packages/atif-cli/src/atif_cli/app.py:1272`). The output is `{corpus, store, vector_rows, scan_s}`, with `corpus` the corpus root's directory name and `scan_s` in seconds to the millisecond. The nightly compact lane logs it per corpus as the tripwire for moving `search` onto a vector index (`scripts/atif-sql-refresh.sh:161-182`).
+`--vector-probe` prints a timing instead of the report: the exact top-10 cosine scan `search` runs, over this corpus's embeddings store, minus `search`'s join back to `steps` (`packages/atif-cli/src/atif_cli/vector_probe.py:43`). The query vector is the stored embedding of the smallest uuid, so the probe calls no embedding model and reaches no network, and a store gives the same statement every night. Only the scan is timed; attaching the store, counting its rows and reading the probe vector happen first (`packages/atif-cli/src/atif_cli/vector_probe.py:125-127`). The probe vector comes from one statement, `ORDER BY uuid LIMIT 1`, so a row deleted between picking the uuid and reading its vector can't leave the probe with nothing to read. That statement reads every stored vector too, so the timed scan always runs on a warm page cache and one night compares with the next (`packages/atif-cli/src/atif_cli/vector_probe.py:118-120`). It runs on the store's own bounded connection (1 GiB of DuckDB memory, 2 threads, a private spill directory), and it never downloads the lance extension (`packages/atif-cli/src/atif_cli/vector_probe.py:107`). On a store whose fragments haven't been compacted, 2 threads make the scan slower than the one `search` runs on its unbounded connection. It reads every stored vector, so it costs about what a `search` costs, and a plain `status` never runs it (`packages/atif-cli/src/atif_cli/app.py:1272`). The output is `{corpus, store, vector_rows, scan_s}`, with `corpus` the corpus root's directory name and `scan_s` in seconds to the millisecond. The nightly compact lane logs it per corpus as the tripwire for moving `search` onto a vector index (`scripts/atif-sql-refresh.sh:171-192`).
 
 Exit codes with `--vector-probe`: `0` done, `2` `no_embeddings` (no store, or a store with no rows; the probe checks for the directory before connecting, because opening a store creates it, `packages/atif-cli/src/atif_cli/vector_probe.py:104`), `78` `extension_missing`, or `terminal_state` when the store holds a Lance dataset the extension can't open (`packages/atif-cli/src/atif_cli/app.py:1175-1180`), and a DuckDB error exits the way `query`'s do (`packages/atif-cli/src/atif_cli/app.py:1154`).
 
@@ -516,13 +516,13 @@ atif-sql cron install [OPTIONS]
 ```
 
 Print the crontab block for the refresh lanes and never write it. The block includes one comment per removed lane asking you to delete its line.
-`packages/atif-cli/src/atif_cli/cron.py:331`
+`packages/atif-cli/src/atif_cli/cron.py:411`
 
 Flags:
 
-- `--script`: path to `atif-sql-refresh.sh`. `packages/atif-cli/src/atif_cli/cron.py:331`
+- `--script`: path to `atif-sql-refresh.sh`. `packages/atif-cli/src/atif_cli/cron.py:411`
 
-Without the flag the script is located by walking up from this module (`:282-285`); a tree where `scripts/atif-sql-refresh.sh` is unreachable, such as a `uv tool install`, exits `64` demanding `--script` (`packages/atif-cli/src/atif_cli/cron.py:311-318`).
+Without the flag the script is located by walking up from this module (`:362-365`); a tree where `scripts/atif-sql-refresh.sh` is unreachable, such as a `uv tool install`, exits `64` demanding `--script` (`packages/atif-cli/src/atif_cli/cron.py:391-398`).
 
 ### cron status
 
@@ -531,24 +531,26 @@ atif-sql cron status [OPTIONS]
 ```
 
 Report each lane's lock holder plus the last run and skip parsed from the refresh log.
-`packages/atif-cli/src/atif_cli/cron.py:352`
+`packages/atif-cli/src/atif_cli/cron.py:432`
 
 Flags:
 
-- `--script`: path to `atif-sql-refresh.sh`, whose `.run/` sibling holds the locks and the log. Optional when your crontab runs the lanes. `packages/atif-cli/src/atif_cli/cron.py:354`
-- `--tail`: how many trailing log lines to include; `0` disables, default `10`. The lines continue into the newest rotated file when the live log is shorter. `:355`
-- `--format`: human lines on a TTY, JSON on a pipe. `:356`
+- `--script`: path to `atif-sql-refresh.sh`, whose `.run/` sibling holds the locks and the log. Optional when your crontab runs the lanes. `packages/atif-cli/src/atif_cli/cron.py:434`
+- `--tail`: how many trailing log lines to include; `0` disables, default `10`. The lines continue into the newest rotated file when the live log is shorter. `:435`
+- `--format`: human lines on a TTY, JSON on a pipe. `:436`
 
-The lock probe acquires and releases nonblocking, so the command perturbs no running lane. `:266-269`
+The lock probe acquires and releases nonblocking, so the command perturbs no running lane. `:346-349`
 
-Without `--script` the command looks for the script in this order (`packages/atif-cli/src/atif_cli/cron.py:297-319`):
+Without `--script` the command looks for the script in this order (`packages/atif-cli/src/atif_cli/cron.py:377-399`):
 
-1. The lane lines of your crontab, listed with `crontab -l` and never written. A lane line is a line, not commented out, where a path ending in `atif-sql-refresh.sh` is followed by a lane name, as in the block `cron install` prints (`packages/atif-cli/src/atif_cli/cron.py:169-196`). This is the script whose `.run/` directory the lanes write, so it works from a `uv tool install` with no checkout around it. A line whose script no longer exists is ignored. A user with no crontab, or a host with no `crontab` command, moves on to the next step (`packages/atif-cli/src/atif_cli/cron.py:207-232`).
+1. The lane lines of your crontab, listed with `crontab -l` and never written. A lane line is a line, not commented out, where a path ending in `atif-sql-refresh.sh` is followed by a lane name, as in the block `cron install` prints, or by one of the other spellings the script accepts (`mat`, `--llm`, `lake-compact`) (`packages/atif-cli/src/atif_cli/cron.py:187-209`). The line is split the way the shell splits it. The lane counts when it's written against `>>` or `;`, and when the command sits in quotes after `bash -c`. A relative path resolves under the directory a `cd` earlier on the line names, else under your home directory, where cron starts a job (`packages/atif-cli/src/atif_cli/cron.py:212-258`). This step needs no checkout, so it works from a `uv tool install`. A line whose script no longer exists is ignored. A user with no crontab, or a host with no `crontab` command, moves on to the next step (`packages/atif-cli/src/atif_cli/cron.py:287-312`).
 2. The checkout the CLI is installed from, found by walking up from the module.
 
-When neither names a script, or the crontab runs lanes from two different scripts, the command exits `64` and asks for `--script`.
+When neither names a script, or the crontab runs lanes from scripts in two different directories, the command exits `64` and asks for `--script`. One script named two ways, through a symlinked checkout or with `..` in the path, counts once (`packages/atif-cli/src/atif_cli/cron.py:261-273`).
 
-The refresh script rotates its log (see `ATIF_SQL_REFRESH_LOG_MAX_SIZE` in the script's header, `scripts/atif-sql-refresh.sh:66-88`). `cron status` reads the rotated files `atif-sql-refresh.log.<n>` with the live log, oldest first, so a lane whose last run was written before the latest rotation still reports it (`packages/atif-cli/src/atif_cli/cron.py:130-147`, `packages/atif-cli/src/atif_cli/cron.py:375-386`). A lane last heard from in a file that rotation has since deleted reports `never`.
+The locks and the log are read from the `.run/` directory beside the script. When `ATIF_SQL_REFRESH_RUN_DIR` is set in the environment `cron status` runs in, they're read from the directory it names, because the script reads the same variable (`packages/atif-cli/src/atif_cli/cron.py:276-284`, `scripts/atif-sql-refresh.sh:220`). An assignment to that variable inside the crontab isn't read. When your crontab sets it, set the same value for `cron status`; without it the command looks beside the script and reports every lane as `never`.
+
+The refresh script rotates its log (see `ATIF_SQL_REFRESH_LOG_MAX_SIZE` in the script's header, `scripts/atif-sql-refresh.sh:66-98`). `cron status` reads the rotated files `atif-sql-refresh.log.<n>` with the live log, oldest first, so a lane whose last run was written before the latest rotation still reports it (`packages/atif-cli/src/atif_cli/cron.py:148-165`, `packages/atif-cli/src/atif_cli/cron.py:457-468`). `<n>` is a number from 1 to 999, the only names the script rotates and deletes. A copy of the log kept under another name, such as `atif-sql-refresh.log.bak`, is read by neither. A lane last heard from in a file that rotation has since deleted reports `never`.
 
 ## corpus slim
 

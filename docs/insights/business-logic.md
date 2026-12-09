@@ -345,7 +345,7 @@ perceived pipeline admits a session only at 2 or more pairs
   maintenance, then one timed vector scan per corpus).
   `packages/atif-cli/src/atif_cli/cron.py:49-57`.
 - **`cron install` never writes a crontab:** it prints the block for a human to paste,
-  after checking `crontab -l`. `packages/atif-cli/src/atif_cli/cron.py:331-348`.
+  after checking `crontab -l`. `packages/atif-cli/src/atif_cli/cron.py:411-428`.
 
 ## See also
 
