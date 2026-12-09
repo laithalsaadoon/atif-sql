@@ -83,6 +83,7 @@ search on this machine are free.
 | Find the fields you need to answer a question | [`atif-sql schema`](docs/reference/cli.md#schema) | Lists columns and macro signatures, tagged by required data: `core`, `analytics`, or `vss`. No corpus needed. |
 | Start with a query that already works | [`atif-sql examples`](docs/reference/cli.md#examples) | Gives tested queries to copy or adapt. Filters select the required data and query type. |
 | Answer your own question about past sessions | [`atif-sql query '<sql>'`](docs/reference/cli.md#query) | Returns a table to read or JSON to pipe into another tool, through a read-only sandboxed connection. |
+| Keep a large result from flooding an agent's context | [`atif-sql query --max-rows 50 --max-cell-chars 2000 '<sql>'`](docs/reference/cli.md#query) | Stops after 50 rows and clips the middle of long cells, at no cost beyond the query. A cut result says so on stdout: an object with `truncated` in place of the JSON array. Set `ATIF_SQL_QUERY_MAX_ROWS` and `ATIF_SQL_QUERY_MAX_CELL_CHARS` to cap every call. |
 | Compare work across Claude Code and Codex | [`atif-sql query --all-corpora 'SELECT agent, count(*) FROM sessions GROUP BY agent'`](docs/reference/cli.md#query) | Counts sessions by agent across all corpora in the lake. Other queries can use `sessions.corpus` to identify each source. Needs the lake. |
 | See which tools your agents rely on most | [`atif-sql query 'SELECT * FROM tool_rank(30) LIMIT 10'`](docs/reference/cli.md#query) | Ranks tool use by call count over the last 30 days. |
 | Estimate the cost of a session | [`atif-sql query 'SELECT * FROM cost_estimate((SELECT session_id FROM sessions LIMIT 1)) LIMIT 10'`](docs/reference/cli.md#query) | Gives a lower-bound USD estimate and priced/unpriced step counts. Unpriced steps and cache-read charges are excluded. Replace the subquery to choose a session. |
@@ -205,6 +206,13 @@ derived from the catalog, not hardcoded strings, and every one is executed
 by the test suite against a fixture corpus, so the listing cannot rot.
 Piped output is JSON; filter with `--requires core|analytics|vss` and
 `--category view|table-macro|scalar-macro`.
+
+An agent that doesn't know how big an answer is caps it:
+`atif-sql query --max-rows 50 --max-cell-chars 2000 '<sql>'`, or
+`ATIF_SQL_QUERY_MAX_ROWS` and `ATIF_SQL_QUERY_MAX_CELL_CHARS` set once. A result that fits
+is printed as before. One that was cut comes back as an object that leads with
+`"truncated": true`, never as a bare array
+([output caps](docs/reference/cli.md#output-caps)).
 
 ## Contributing
 

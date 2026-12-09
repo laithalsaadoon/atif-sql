@@ -80,7 +80,7 @@ Sources, in dispatch order:
 - CLI query: `packages/atif-cli/src/atif_cli/app.py:1389`; `duckdb.connect()` at `:1564`, the lake
   attached at `:1570` when it holds the corpus, `register` called at `:1574`,
   `_harden_query_connection` at `:537` called from `:1583`, caller SQL executed at `:1605`, emit at
-  `:1611`.
+  `:1694`.
 - atif_duck register: `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2238`, whose
   documented order is fixed at `:2258-2266`: `register_raw` `:637` (`register_lake_raw` instead when
   the lake is attached), `register_views` `:1024`, `register_vss` `:1695`, `register_macros` `:1999`,
@@ -96,7 +96,7 @@ Sources, in dispatch order:
   store (installing it is `install_lance_extension` at `:1679`, behind `atif-sql embed`); the
   stamped `(model, dim)` identity is read at `:1820` and checked by
   `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:51`.
-- stdout emitter: `packages/atif-cli/src/atif_cli/output.py:158`; a registration failure routes
+- stdout emitter: `packages/atif-cli/src/atif_cli/output.py:368`; a registration failure routes
   through `packages/atif-cli/src/atif_cli/duck_errors.py:67` instead.
 
 ## analyze

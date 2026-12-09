@@ -495,6 +495,20 @@ For an LLM agent driving `atif-sql`, the discovery loop is this:
    its own cosine kNN over `message_embeddings` (the ranking `semantic_search`
    uses) and joins each hit to its step for a snippet.
 
+   Cap the output when the result's size isn't known:
+   `atif-sql query --max-rows 50 --max-cell-chars 2000 '<sql>'`, or set
+   `ATIF_SQL_QUERY_MAX_ROWS` and `ATIF_SQL_QUERY_MAX_CELL_CHARS` once in the
+   harness (`0` on the flag lifts one for a call). Rows past the cap aren't
+   read, and a long cell keeps its start and end around
+   `...[N chars clipped]...`. A result that fits is printed as it is without
+   caps. One that was cut is never a bare array: on a pipe it's
+   `{truncated, more_rows, clipped_cells, max_rows, max_cell_chars, columns,
+   rows}`, and the table and CSV end with a `truncated:` line, so an array is
+   always the whole answer. `--format json-envelope` gives the object on
+   every call. Narrow the query to get the rest; don't raise the cap. The
+   clip is `atif_cli.output.clip_cell` (`clip_middle` for plain text), and a
+   command that shortens a cell uses it, so every cut reads the same.
+
    What the query sandbox will and won't do: `SELECT`, `EXPLAIN`, `SET
    TimeZone`, and in-memory DDL/DML run; `COPY`, `EXPORT`, `ATTACH`,
    `DETACH`, `INSTALL`, `LOAD`, `PREPARE`, `EXECUTE`, `PRAGMA` and a `PIVOT`

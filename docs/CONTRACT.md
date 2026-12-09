@@ -332,7 +332,10 @@ atif-sql materialize [--force] [--quiesce-seconds N] [--agent ...] [--workers N]
                                        # report adds rejected / rejected_session_ids,
                                        # lake_synced / lake_pending / lake_error
 atif-sql status [--agent ...]          # corpus freshness, counts, watermark age
-atif-sql query 'SQL' [--format auto|table|json|csv]
+atif-sql query 'SQL' [--format auto|table|json|json-envelope|csv] [--max-rows N] [--max-cell-chars N]
+                                       # caps are opt-in; a result they cut says so
+                                       # on stdout (an object with `truncated` in
+                                       # place of the JSON array) and exits 0;
                                        # sized to the host before registration
                                        # (ATIF_SQL_QUERY_MEMORY_LIMIT / _THREADS
                                        # override); private mkdtemp spill dir;
@@ -385,6 +388,10 @@ materialize_workers=min(8, cpu_count) (materialize's pool size; 1 = single proce
 ATIF_SQL_QUERY_MEMORY_LIMIT (DuckDB size literal, for example `6GB`) and ATIF_SQL_QUERY_THREADS
 override query's host-derived cap and thread count; ATIF_SQL_ALLOW_ROOT=1 lets
 query/search/analyze run as uid 0 (a warning is logged).
+ATIF_SQL_QUERY_MAX_ROWS and ATIF_SQL_QUERY_MAX_CELL_CHARS (integers; unset or 0 = no cap,
+a cell cap is at least 40) default query's --max-rows and --max-cell-chars. A result they
+cut reports it on stdout: an object with `truncated` in place of the JSON array, a final
+`truncated:` line in the table and CSV.
 lake_root (default ~/.atif-sql/lake), corpus_base (default ~/.atif-sql/corpus;
 where `lake rebuild` looks for corpora), lake_sync_batch_size=64 and
 lake_load_batch_size=512 (sessions per lake transaction), lake_stage_workers
