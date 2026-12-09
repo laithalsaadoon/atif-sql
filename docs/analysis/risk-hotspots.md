@@ -122,7 +122,7 @@ polars is still writing a larger shard hands it to `pl.read_parquet` (`:129`) an
 atif-corpus, and atif-duck together, wiring every cross-package seam: the `ConverterPort` adapter,
 the clock, version pins, the DuckDB connection (`packages/atif-cli/src/atif_cli/app.py:3-9`). Heavy
 imports are deferred into the command bodies so the `schema` / `--help` fast path stays lean, a
-property pinned by a fresh-interpreter test rather than by a lint (`:50-53`).
+property pinned by a fresh-interpreter test rather than by a lint (`:51-54`).
 
 **Recent activity.** The most commits of any source file (19, 16 of them in the window), so
 `↑ rising`, which is expected of a composition root that gains a wiring line whenever any member
@@ -132,17 +132,17 @@ changes.
 
 **Findings.** No `B608` site: the `search` kNN statement in `search_rows` binds the vector, the
 session id, and `k` as parameters and formats only the width `len(query_vector)` and constant
-fragments into `_SEARCH_SQL` (`:2349`, `:2366-2373`). It sets no complexity ratchet: `search` takes
+fragments into `_SEARCH_SQL` (`:2551`, `:2366-2373`). It sets no complexity ratchet: `search` takes
 seven parameters and the widest command, `analyze`, takes 13, while `max-args = 19` sits at
 `atif_corpus.application.materialize.materialize`
 (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1501`). Its uncovered units
 concentrate in the commands that reach outward: `analyze`
-(`packages/atif-cli/src/atif_cli/app.py:1725-1845`), `convert` (`:690-772`), and `status`
-(`:1211-1380`), with a few in `search` (`:2142-2322`) and `main` (`:2557-2590`). `analyze` always
+(`packages/atif-cli/src/atif_cli/app.py:1845-1965`), `convert` (`:695-777`), and `status`
+(`:1216-1385`), with a few in `search` (`:2142-2322`) and `main` (`:2795-2828`). `analyze` always
 calls Bedrock, and `embed` and `search` do with the default Cohere provider, so the least-covered
 command body in the tree is also the one that spends money; the uncovered region inside `analyze`
 is the settings-override chain that applies the budget ceilings a crontab line depends on
-(`:1808-1822`).
+(`:1928-1942`).
 
 ### `atif_converter.domain.enrichment`
 

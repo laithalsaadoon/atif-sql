@@ -59,7 +59,8 @@ adds what a schema cannot state: what a silence means, and which surface you are
   evidence that it was absent from the transcript. Read the loss report before concluding that.
 
 - **Branch on the exit code, never on the message text.** The codes are a stable wire contract: `64`
-  for malformed input or malformed SQL, `65` for a catalog miss, a trajectory that fails validation, lake
+  for malformed input, malformed SQL, or a session prefix that fits more than one session, `65` for a
+  catalog miss, a session or step that isn't in the corpus, a trajectory that fails validation, lake
   rows that differ from their corpus, or a store written by another embedding provider, `70` for anything the
   database or an adapter raises, `77` for a refusal to run as root, `78` for a state only an operator can
   clear, `127` retired (kept so the table never renumbers), and `2` for a parsed-but-empty result an automated caller
@@ -140,6 +141,16 @@ The shape changes, instead of a warning on stderr or a marker row inside the arr
 that reads only stdout must not be able to take a cut result for a complete one, and a caller that
 never hits a cap must not have to change. The
 [CLI reference](../../docs/reference/cli.md#output-caps) lists the alternatives and what this one costs.
+
+
+A session reads the same way. Most steps hold no message text, because the step is a tool call, so
+`steps` alone shows a run of blanks. `atif-sql read <session> --around <step>` returns that stretch
+in one call: each step's message, its tool calls with their arguments, and its tool results, word
+for word. The session can be an id, a unique prefix, or a step reference of the form
+`atif://<corpus>/<session>#<from>-<to>`, which is what `search` prints as each hit's `ref` and what
+every `read` prints for the window it returned. A call returns at most 60 steps and 32,000
+characters and reports what it left out (`truncated`, `more_after`, `next_from`), so page with
+`--from` and raise the budget with `--max-chars` or `--full` only when you need the whole text.
 
 Errors arrive on stderr as a JSON envelope when the channel is a pipe, carrying a kind, a message and
 a hint. Exit 0 is success. An exit of 64 is fixed by changing the call, a 65 needs its kind read (a
