@@ -16,6 +16,7 @@ to register the command, so everything heavy (duckdb, atif-duck, and
 
 from __future__ import annotations
 
+import csv
 import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -26,7 +27,7 @@ import cyclopts
 from atif_cli.errors import EXIT_CODES, ClassifiedError
 from atif_cli.output import OutputFormat, emit_error, emit_json, emit_rows, resolve_format
 from atif_cli.read import SessionLookupError, format_ref, format_ts, resolve_session
-from atif_cli.scope import ScopeError, kind_scope, parse_window, utc_now as _utc_now
+from atif_cli.scope import ALL, ScopeError, kind_scope, parse_window, utc_now as _utc_now
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -104,8 +105,9 @@ class FindRequest:
     source: str | None
     #: ``--kind`` as given: the only kinds a hit's session may have.
     only_kinds: tuple[str, ...] | None
-    #: The kinds left out when ``--kind`` is not given. A session with no
-    #: kind (no main-chain step) is not one of them, so it stays.
+    #: The kinds left out when neither ``--kind`` nor ``--session`` is given.
+    #: A session with no kind (no main-chain step) is not one of them, so it
+    #: stays.
     excluded_kinds: tuple[str, ...]
     k: int
 
@@ -168,7 +170,8 @@ def build_request(
     Raises :class:`~atif_cli.scope.ScopeError` (:class:`FindInputError` for
     the flags only ``find`` has) on a value it can't use. The window and the
     kinds are parsed by :mod:`atif_cli.scope`, as for ``sessions`` and
-    ``search``; the default kind rule leaves the automated audits out.
+    ``search``. The default kind rule leaves the automated audits out and the
+    default window is 30 days; naming a session lifts both defaults.
     """
     from atif_duck.domain.find_text import AUDIT_KINDS, FIND_SURFACES
 
@@ -185,9 +188,18 @@ def build_request(
     chosen_surfaces = _choices("--in", surfaces, FIND_SURFACES)
     if source == "user":
         # Tool calls and their results belong to agent steps.
+        asked = ",".join(chosen_surfaces)
         chosen_surfaces = tuple(name for name in chosen_surfaces if name == "message")
+        if not chosen_surfaces:
+            problem = (
+                f"--source user with --in {asked} leaves nothing to search: tool arguments "
+                "and results belong to agent steps, so a user step holds a message only"
+            )
+            raise FindInputError(problem)
 
-    kinds = kind_scope(kind, default_excluded=AUDIT_KINDS)
+    # A session named by id is the one the caller means to read, whatever its
+    # kind; the audit rule is for a search that didn't choose its sessions.
+    kinds = kind_scope(kind, default_excluded=() if session is not None else AUDIT_KINDS)
 
     # One session is small, so its whole history is the natural scope.
     since_text = since if since is not None else (None if session is not None else DEFAULT_SINCE)
@@ -264,6 +276,18 @@ def find_rows(
     return columns, rows[: request.k], len(rows) > request.k
 
 
+def _kinds_searched(request: FindRequest) -> list[str] | str | None:
+    """``query.kinds`` of the JSON output: what the search read, by session kind.
+
+    The list ``--kind`` named; ``"all"`` when no kind was left out; ``None``
+    when the default rule left out ``excluded_kinds``, which then says which.
+    Not a list in that case, because a session with no kind is searched too.
+    """
+    if request.only_kinds is not None:
+        return list(request.only_kinds)
+    return None if request.excluded_kinds else ALL
+
+
 def _utc_text(moment: datetime | None) -> str | None:
     """A naive UTC instant as ISO 8601 with its ``Z``, or ``None``."""
     return None if moment is None else moment.isoformat(timespec="seconds") + "Z"
@@ -292,8 +316,14 @@ def _hits(
     return hits
 
 
-def _print_hits(hits: Sequence[dict[str, Any]], *, more: bool, k: int) -> None:
-    """The TTY layout: two lines a hit, where and when above the snippet."""
+def _print_hits(
+    hits: Sequence[dict[str, Any]], *, more: bool, k: int, excluded_kinds: Sequence[str]
+) -> None:
+    """The TTY layout: two lines a hit, where and when above the snippet.
+
+    The last line counts the hits and names what the search left out: hits
+    past the cap, and the session kinds the default rule skipped.
+    """
     lines: list[str] = []
     for hit in hits:
         tool = f" ({hit['tool_name']})" if hit["tool_name"] else ""
@@ -303,14 +333,15 @@ def _print_hits(hits: Sequence[dict[str, Any]], *, more: bool, k: int) -> None:
             f"terms {hit['terms_matched']}  {hit['ref']}"
         )
         lines.append(f"    {hit['snippet']}")
-    count = f"{len(hits)} hit{'s' if len(hits) != 1 else ''}"
+    notes = [f"{len(hits)} hit{'s' if len(hits) != 1 else ''}"]
     if more:
-        lines.append(
-            f"({count}; more matched: raise -k (the most is {K_MAX}, this run used {k}), "
-            "add a term, or narrow --since / --until)"
+        notes.append(
+            f"more matched: raise -k (the most is {K_MAX}, this run used {k}), "
+            "add a term, or narrow --since / --until"
         )
-    else:
-        lines.append(f"({count})")
+    if excluded_kinds:
+        notes.append(f"{', '.join(excluded_kinds)} sessions left out: --kind all searches them too")
+    lines.append(f"({'; '.join(notes)})")
     sys.stdout.write("\n".join(lines) + "\n")
 
 
@@ -363,14 +394,15 @@ def find(
     * ``--session ID``: only this session: its id, or a prefix of it that no
       other session shares, as for ``read``.
     * ``--source WHO``: ``user`` or ``agent``, whose step it is. Tool calls and
-      results belong to agent steps.
+      results belong to agent steps, so ``user`` searches messages only and
+      is refused with an ``--in`` that names no message.
     * ``--in SURFACES``: comma-separated, from message, arguments, results.
       Default: all three.
     * ``--kind KINDS``: comma-separated session kinds (interactive,
       one_shot_job, turn_audit), or ``all``. Default: every kind except
-      turn_audit. An audit session is an automated review of another
-      session's turn and quotes it, so words from real work come back once
-      per audit of that work.
+      turn_audit, or every kind when ``--session`` is given. An audit
+      session is an automated review of another session's turn and quotes
+      it, so words from real work come back once per audit of that work.
     * ``-k N``: the most hits to return (default 20, at most 100).
 
     ``--agent``, ``--corpus-root``, ``--all-corpora`` and ``--no-lake`` pick
@@ -388,21 +420,26 @@ def find(
     and ``ref``, the step reference ``atif://<corpus>/<session>#<step>-<step>``,
     which ``atif-sql read`` takes in place of a session id to show the steps
     around the hit.
-    JSON is one object: ``query`` (the search as it ran, with the kinds it
-    left out under ``excluded_kinds``), ``ranking``, ``more`` (true when the
-    cap cut hits off) and ``hits``. CSV is the hit
-    rows, with a note on stderr when hits were cut off.
+    JSON is one object: ``query`` (the search as it ran), ``ranking``,
+    ``more`` (true when the cap cut hits off) and ``hits``. In ``query``,
+    ``kinds`` is the list ``--kind`` named, ``"all"`` when every kind was
+    searched, or null when the default rule left out the kinds listed under
+    ``excluded_kinds``. On a TTY the last line counts the hits and names
+    what was left out. CSV is the hit rows, and when hits were cut off it
+    ends with the record ``# truncated: more_hits=true k=<k>`` (the same
+    note goes to stderr).
 
     The same search is the ``find_text`` table macro for ``atif-sql query``
     (see ``atif-sql examples``).
 
     Exit codes: 0 ok (no hits is ok), 64 a flag value find can't use (no
-    terms, an unknown --in / --kind / --source value, a --since or --until
-    it can't read, an invalid regular expression or one that matches the
-    empty string, --all-corpora with --no-lake) or ambiguous_session (the
-    --session prefix starts more than one id), 65 session_not_found (no
-    session id starts with --session), 70 runtime, 77 root_refused, 78
-    lake_unavailable (--all-corpora without a usable lake).
+    terms, an unknown --in / --kind / --source value, --source user with an
+    --in that has no message, a --since or --until it can't read, an invalid
+    regular expression or one that matches the empty string, --all-corpora
+    with --no-lake) or ambiguous_session (the --session prefix starts more
+    than one id), 65 session_not_found (no session id starts with
+    --session), 70 runtime, 77 root_refused, 78 lake_unavailable
+    (--all-corpora without a usable lake).
     """
     import duckdb
 
@@ -466,12 +503,15 @@ def find(
 
     resolved = resolve_format(fmt)
     if resolved is OutputFormat.TABLE:
-        _print_hits(hits, more=more, k=request.k)
+        _print_hits(hits, more=more, k=request.k, excluded_kinds=request.excluded_kinds)
         return
     if resolved is OutputFormat.CSV:
         keys = [*columns, "ref"]
         emit_rows(keys, [[hit[key] for key in keys] for hit in hits], fmt)
         if more:
+            # A reader of stdout alone has to see the cut, so it is a record
+            # of the CSV, written as `query` writes its own.
+            csv.writer(sys.stdout).writerow([f"# truncated: more_hits=true k={request.k}"])
             sys.stderr.write(f"find: more than {request.k} hits matched; these are the first\n")
         return
     emit_json(
@@ -484,7 +524,7 @@ def find(
                 "until": _utc_text(request.until),
                 "session": request.session,
                 "source": request.source,
-                "kinds": "all" if request.only_kinds is None else list(request.only_kinds),
+                "kinds": _kinds_searched(request),
                 "excluded_kinds": list(request.excluded_kinds),
                 "k": request.k,
             },

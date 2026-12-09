@@ -336,6 +336,12 @@ class TestBuildRequest:
         assert _request(session=WORK).since is None
         assert _request(session=WORK, since="7d").since == datetime.fromisoformat("2026-10-03")
 
+    def test_one_session_is_searched_whatever_its_kind_unless_kinds_are_given(self) -> None:
+        named = _request(session=AUDIT)
+        assert (named.only_kinds, named.excluded_kinds) == (None, ())
+        narrowed = _request(session=AUDIT, kind="interactive")
+        assert (narrowed.only_kinds, narrowed.excluded_kinds) == (("interactive",), ())
+
     def test_since_all_lifts_the_window(self) -> None:
         assert _request(since="all").since is None
 
@@ -357,7 +363,7 @@ class TestBuildRequest:
 
     def test_a_user_search_reads_messages_only(self) -> None:
         assert _request(source="user").surfaces == ("message",)
-        assert _request(source="user", surfaces="results").surfaces == ()
+        assert _request(source="user", surfaces="results,message").surfaces == ("message",)
         assert _request(source="agent").surfaces == FIND_SURFACES
 
     def test_surfaces_come_back_in_catalog_order(self) -> None:
@@ -375,6 +381,11 @@ class TestBuildRequest:
             ({"kind": "audit"}, "--kind takes one or more of interactive, one_shot_job"),
             ({"kind": "all,interactive"}, "--kind takes one or more of"),
             ({"source": "system"}, "--source takes user or agent"),
+            (
+                {"source": "user", "surfaces": "arguments,results"},
+                "--source user with --in arguments,results leaves nothing to search",
+            ),
+            ({"since": "999999999d"}, "--since names an instant outside the years 1 to 9999"),
             ({"since": "last week"}, "--since takes a span back from now"),
             ({"until": "soon"}, "--until takes a span back from now"),
             ({"since": "2026-10-05", "until": "2026-10-01"}, "is not after --since"),
@@ -430,7 +441,7 @@ def test_a_hit_holds_every_term(search: Searcher) -> None:
         "until": None,
         "session": None,
         "source": None,
-        "kinds": "all",
+        "kinds": None,
         "excluded_kinds": ["turn_audit"],
         "k": 20,
     }
@@ -578,6 +589,24 @@ def test_session_takes_one_session_and_its_whole_history(search: Searcher) -> No
     assert search.where("docker", session=OLD_JOB, since="30d") == []
 
 
+def test_a_named_session_is_searched_whatever_its_kind(search: Searcher) -> None:
+    """A reference from ``search`` or ``sessions --kind turn_audit`` leads here."""
+    payload = search.run("docker", session=AUDIT)
+    assert [(hit["session_id"], hit["step_id"], hit["kind"]) for hit in payload["hits"]] == [
+        (AUDIT, 1, "turn_audit")
+    ]
+    assert payload["query"]["kinds"] == "all"
+    assert payload["query"]["excluded_kinds"] == []
+    # --kind still narrows a named session.
+    assert search.where("docker", session=AUDIT, kind="interactive") == []
+
+
+def test_a_user_search_of_tool_surfaces_is_refused(search: Searcher) -> None:
+    error = search.refused("docker", source="user", surfaces="arguments")
+    assert "--source user with --in arguments leaves nothing to search" in error["message"]
+    assert "agent steps" in error["message"]
+
+
 def test_source_takes_one_side_of_the_conversation(search: Searcher) -> None:
     assert search.where("timeout", source="user") == [
         (RECENT_JOB, 1, "message"),
@@ -677,7 +706,30 @@ def test_the_table_layout_is_two_lines_a_hit(search: Searcher) -> None:
     assert lines[-1].startswith(
         "(2 hits; more matched: raise -k (the most is 100, this run used 2)"
     )
+    assert lines[-1].endswith("; turn_audit sessions left out: --kind all searches them too)")
     assert len(lines) == 5
+
+
+@pytest.mark.parametrize(
+    ("flags", "footer"),
+    [
+        ({}, "(0 hits; turn_audit sessions left out: --kind all searches them too)"),
+        ({"kind": "all"}, "(0 hits)"),
+        ({"kind": "interactive"}, "(0 hits)"),
+        ({"session": WORK}, "(0 hits)"),
+    ],
+)
+def test_the_table_footer_names_the_kinds_left_out(
+    search: Searcher, flags: dict[str, Any], footer: str
+) -> None:
+    find(
+        "no-such-word-anywhere",
+        corpus_root=search.corpus,
+        lake=search.lake,
+        fmt=OutputFormat.TABLE,
+        **flags,
+    )
+    assert search.capsys.readouterr().out.splitlines() == [footer]
 
 
 def test_csv_is_the_hit_rows_and_a_note_when_cut(search: Searcher) -> None:
@@ -690,13 +742,30 @@ def test_csv_is_the_hit_rows_and_a_note_when_cut(search: Searcher) -> None:
         fmt=OutputFormat.CSV,
     )
     captured = search.capsys.readouterr()
-    lines = captured.out.splitlines()
+    lines = captured.out.split("\r\n")
     assert lines[0] == ",".join([*HIT_COLUMNS, "ref"])
-    assert len(lines) == 3
     assert lines[1].startswith(
         f"{RECENT_JOB},1,2026-10-05T10:01:00.000Z,user,message,,2,one_shot_job,"
     )
+    # The cut is reported on stdout, as `query --format csv` reports one.
+    assert lines[3:] == ["# truncated: more_hits=true k=2", ""]
     assert "more than 2 hits matched" in captured.err
+
+
+def test_csv_that_holds_every_hit_has_no_notice(search: Searcher) -> None:
+    find(
+        "docker timeout",
+        any_term=True,
+        k=6,
+        corpus_root=search.corpus,
+        lake=search.lake,
+        fmt=OutputFormat.CSV,
+    )
+    captured = search.capsys.readouterr()
+    lines = captured.out.split("\r\n")
+    assert len(lines) == 8
+    assert not [line for line in lines if line.startswith("#")]
+    assert captured.err == ""
 
 
 # ---------------------------------------------------------------------------
