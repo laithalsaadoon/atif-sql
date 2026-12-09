@@ -1,0 +1,29 @@
+{
+  "name": "failing-tool",
+  "summary": "The model runs a shell command that exits nonzero and reads a file that is not there: tool results that are errors.",
+  "allowed_tools": ["Bash", "Read"],
+  "files": {},
+  "prompts": ["conformance scenario failing-tool: list missing-directory, then read missing.txt."],
+  "scripts": [
+    {
+      "marker": "conformance scenario failing-tool",
+      "turns": [
+        {
+          "content": [
+            {
+              "type": "tool_use",
+              "name": "Bash",
+              "input": {"command": "ls missing-directory", "description": "List a directory that does not exist"}
+            }
+          ]
+        },
+        {
+          "content": [
+            {"type": "tool_use", "name": "Read", "input": {"file_path": "{project}/missing.txt"}}
+          ]
+        },
+        {"content": [{"type": "text", "text": "Neither the directory nor the file exists."}]}
+      ]
+    }
+  ]
+}

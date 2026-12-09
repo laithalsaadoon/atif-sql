@@ -1,0 +1,33 @@
+{
+  "name": "compaction",
+  "summary": "A turn, then /compact, then a turn in the same session: the summary request, the compact boundary, and a conversation that starts from the summary.",
+  "allowed_tools": [],
+  "files": {},
+  "prompts": [
+    "conformance scenario compaction: answer in one short sentence.",
+    "/compact",
+    "Answer once more, from the summary."
+  ],
+  "scripts": [
+    {
+      "marker": "conformance scenario compaction",
+      "turns": [
+        {"content": [{"type": "text", "text": "This is the answer before the compaction."}]},
+        {
+          "content": [
+            {
+              "type": "text",
+              "text": "<summary>\nconformance compacted summary: the user asked for one short sentence and got it.\n</summary>"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "marker": "conformance compacted summary",
+      "turns": [
+        {"content": [{"type": "text", "text": "This is the answer after the compaction."}]}
+      ]
+    }
+  ]
+}

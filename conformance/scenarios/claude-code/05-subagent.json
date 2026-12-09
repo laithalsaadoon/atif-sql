@@ -1,0 +1,40 @@
+{
+  "name": "subagent",
+  "summary": "The model hands a task to a sub-agent, which reads a file and reports back: a side transcript beside the session.",
+  "allowed_tools": ["Agent", "Read"],
+  "files": {"notes.txt": "first line\nsecond line\n"},
+  "prompts": ["conformance scenario subagent: have a sub-agent count the lines of notes.txt."],
+  "scripts": [
+    {
+      "marker": "conformance scenario subagent",
+      "turns": [
+        {
+          "content": [
+            {
+              "type": "tool_use",
+              "name": "Agent",
+              "input": {
+                "description": "Count the lines of notes.txt",
+                "prompt": "conformance delegated task: read {project}/notes.txt and report how many lines it holds.",
+                "subagent_type": "general-purpose",
+                "run_in_background": false
+              }
+            }
+          ]
+        },
+        {"content": [{"type": "text", "text": "The sub-agent counted two lines."}]}
+      ]
+    },
+    {
+      "marker": "conformance delegated task",
+      "turns": [
+        {
+          "content": [
+            {"type": "tool_use", "name": "Read", "input": {"file_path": "{project}/notes.txt"}}
+          ]
+        },
+        {"content": [{"type": "text", "text": "notes.txt holds two lines."}]}
+      ]
+    }
+  ]
+}
