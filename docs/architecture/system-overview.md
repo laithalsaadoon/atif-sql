@@ -53,7 +53,7 @@ transcript never aborts a sync (`packages/atif-corpus/src/atif_corpus/domain/por
 (`docs/CONTRACT.md:274`). Its `register` entry point registers raw readers, views, vector search,
 macros, the authorship views, and the analytics surface in that order, because views bind against
 the raw TEMP tables at CREATE time
-(`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2238`); the per-session raw readers
+(`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2316`); the per-session raw readers
 are `CREATE TEMP TABLE` over `read_json` (`:15`), and every view and macro name is declared in a
 static catalog (`packages/atif-duck/src/atif_duck/domain/catalog.py:30`). `atif-analytics` writes
 parquet plus one SQLite WAL `state.db` under

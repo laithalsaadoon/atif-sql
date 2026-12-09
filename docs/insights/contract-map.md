@@ -667,7 +667,7 @@ the contract, not as a redundant smoke test), and
 ## Token semantics and the pricing table
 
 **Producer:** `packages/atif-duck/src/atif_duck/infrastructure/registry.py:73-76` (the semantics)
-and `packages/atif-duck/src/atif_duck/domain/catalog.py:769` (`DEFAULT_PRICING`)
+and `packages/atif-duck/src/atif_duck/domain/catalog.py:841` (`DEFAULT_PRICING`)
 
 **Consumers:**
 
@@ -677,7 +677,7 @@ and `packages/atif-duck/src/atif_duck/domain/catalog.py:769` (`DEFAULT_PRICING`)
   the pricing override against `DEFAULT_PRICING`.
 - `packages/atif-duck/src/atif_duck/domain/catalog.py:85-88`: the `steps` view schema publishes
   `prompt_tokens`, `completion_tokens`, `cached_tokens`, `cache_creation` to every SQL consumer.
-- `packages/atif-duck/src/atif_duck/domain/catalog.py:671-677`: the agent-facing `cost_estimate`
+- `packages/atif-duck/src/atif_duck/domain/catalog.py:696-702`: the agent-facing `cost_estimate`
   description carries the trust condition.
 
 **Shape:**
@@ -706,15 +706,15 @@ DEFAULT_PRICING: dict[str, tuple[float, float]] = {
   (`packages/atif-duck/src/atif_duck/infrastructure/projections.py:96-97`). `cost_estimate` therefore prices `prompt_tokens - cached_tokens` and
   documents that identity at `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2057-2060`; cache reads are charged nothing.
 - **`in_rate` / `out_rate` are USD per 1,000,000 tokens.** The unit appears in neither name: only
-  the comment at `packages/atif-duck/src/atif_duck/domain/catalog.py:759` and the `/ 1e6` at `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2085` carry it.
+  the comment at `packages/atif-duck/src/atif_duck/domain/catalog.py:831` and the `/ 1e6` at `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2085` carry it.
 - **`est_cost_usd` is USD and covers the PRICED steps only.** It is meaningful only when
-  `unpriced_steps = 0`, stated in each of these places: `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2067-2072`, `packages/atif-duck/src/atif_duck/domain/catalog.py:671-677`, and the
+  `unpriced_steps = 0`, stated in each of these places: `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2067-2072`, `packages/atif-duck/src/atif_duck/domain/catalog.py:696-702`, and the
   `LEFT JOIN` shape itself at `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2093`.
 - **`unpriced_steps` counts only steps with a non-NULL `model_name`**, because user steps carry no
   model and cost nothing
   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2074-2077`). Counting them would put every conversation
   above zero and mask real pricing gaps.
-- **Cache write and read multipliers are NOT modelled.** `packages/atif-duck/src/atif_duck/domain/catalog.py:766-768` states that the 1.25x
+- **Cache write and read multipliers are NOT modelled.** `packages/atif-duck/src/atif_duck/domain/catalog.py:838-840` states that the 1.25x
   / 2x / 0.1x tiers are out of scope, so `est_cost_usd` under-reports a cache-heavy session.
 - **A step's `model_name` matches a pricing row by exact name once a trailing `-YYYYMMDD` is stripped**
   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2094`), so `claude-haiku-4-5-20251001` prices as `claude-haiku-4-5`.
@@ -930,7 +930,7 @@ rather than skipping a file that no longer contains the current version; the gua
   than a column because reading it must not require the table.
 - **The user-step authorship rule table**: `AUTHOR_VALUES`, `AUTHOR_STRIP_CHARS`,
   `AUTHOR_PREFIX_RULES`, and `INTERRUPT_PREFIXES` at
-  `packages/atif-duck/src/atif_duck/domain/authorship.py:57-158`, which the `step_author` macro and
+  `packages/atif-duck/src/atif_duck/domain/authorship.py:57-170`, which the `step_author` macro and
   the `user_steps`, `human_turns`, and `session_outcomes` views compile from. atif-analytics can't
   import atif-duck, so `packages/atif-analytics/src/atif_analytics/domain/authorship.py:44-142`
   carries a twin that its pipelines and transcript renderer read. The twin is pinned as source

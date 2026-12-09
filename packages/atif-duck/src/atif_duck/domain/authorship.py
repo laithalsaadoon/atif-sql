@@ -196,12 +196,11 @@ def _step_author_case() -> SqlFragment:
     an empty message, the first matching rule's author, and ``human`` when
     nothing matches.
 
-    The message is stripped ONCE, into a one-element list, and the rules run
-    over that element as a lambda parameter. Written as one ``CASE`` over
-    ``ltrim(msg, ...)``, every rule a message reaches strips it again, and a
-    human message reaches them all: over a corpus of long messages that was
-    most of the cost of ``session_outcomes``. The stripped text appears once
-    in the expression, so no plan rewrite can put the copies back.
+    The message is stripped once, into a one-element list, and the rules run
+    over that element as a lambda parameter, so no rule strips it again. A
+    human message reaches every rule, and stripping a long message is the
+    costly part of labeling it. The stripped text appears once in the
+    expression, so no plan rewrite can copy the strip into each rule.
     """
     return SqlFragment(
         "CASE\n    WHEN src IS DISTINCT FROM 'user' THEN NULL\n"
