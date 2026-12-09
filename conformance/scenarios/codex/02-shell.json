@@ -1,0 +1,20 @@
+{
+  "summary": "A shell call and its output: the model reads a file, then answers from what the command printed.",
+  "sandbox": "danger-full-access",
+  "files": {"notes.txt": "alpha\n"},
+  "turns": [
+    {
+      "prompt": "Read notes.txt and say what it holds.",
+      "responses": [
+        {
+          "output": [{"shell": "cat notes.txt"}],
+          "usage": {"input_tokens": 1200, "cached_input_tokens": 0, "output_tokens": 18}
+        },
+        {
+          "output": [{"message": "notes.txt holds the single word alpha."}],
+          "usage": {"input_tokens": 1260, "cached_input_tokens": 1200, "output_tokens": 11}
+        }
+      ]
+    }
+  ]
+}

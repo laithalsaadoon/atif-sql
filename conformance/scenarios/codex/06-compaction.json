@@ -1,0 +1,25 @@
+{
+  "summary": "Compaction: a model call reports more tokens than the compaction limit, so the CLI asks for a summary and replaces the history with it before it goes on.",
+  "sandbox": "danger-full-access",
+  "config": {"model_auto_compact_token_limit": 1000},
+  "files": {"notes.txt": "alpha\n"},
+  "turns": [
+    {
+      "prompt": "Read notes.txt and say what it holds.",
+      "responses": [
+        {
+          "output": [{"shell": "cat notes.txt"}],
+          "usage": {"input_tokens": 9000, "cached_input_tokens": 0, "output_tokens": 18}
+        },
+        {
+          "output": [{"message": "Summary so far: the user asked what notes.txt holds, and the file was read. It holds the single word alpha."}],
+          "usage": {"input_tokens": 400, "cached_input_tokens": 0, "output_tokens": 26}
+        },
+        {
+          "output": [{"message": "notes.txt holds the single word alpha."}],
+          "usage": {"input_tokens": 420, "cached_input_tokens": 0, "output_tokens": 11}
+        }
+      ]
+    }
+  ]
+}

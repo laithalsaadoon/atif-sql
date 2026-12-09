@@ -1,0 +1,36 @@
+{
+  "summary": "A reasoning item ahead of a shell call and ahead of the answer, with reasoning tokens in the usage.",
+  "sandbox": "danger-full-access",
+  "files": {"notes.txt": "alpha\n"},
+  "turns": [
+    {
+      "prompt": "Count the lines of notes.txt.",
+      "responses": [
+        {
+          "output": [
+            {"reasoning": "Counting lines needs the file, so read it with wc."},
+            {"shell": "wc -l notes.txt"}
+          ],
+          "usage": {
+            "input_tokens": 1200,
+            "cached_input_tokens": 0,
+            "output_tokens": 40,
+            "reasoning_output_tokens": 22
+          }
+        },
+        {
+          "output": [
+            {"reasoning": "The command printed the count."},
+            {"message": "notes.txt has one line."}
+          ],
+          "usage": {
+            "input_tokens": 1290,
+            "cached_input_tokens": 1200,
+            "output_tokens": 24,
+            "reasoning_output_tokens": 15
+          }
+        }
+      ]
+    }
+  ]
+}
