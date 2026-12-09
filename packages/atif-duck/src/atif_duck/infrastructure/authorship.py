@@ -30,6 +30,7 @@ from atif_duck.domain.authorship import (
     STEP_AUTHOR_CASE_SQL,
     USER_STEP_AUTHOR_SQL,
 )
+from atif_duck.domain.sql_literal import SqlFragment
 
 if TYPE_CHECKING:
     import duckdb
@@ -38,6 +39,72 @@ if TYPE_CHECKING:
 #: code fence and any whitespace. Turn-audit sessions end on one of these.
 _VERDICT_OK_TRUE_RE = r"""^\s*(```(json)?\s*)?\{\s*"ok"\s*:\s*true"""
 _VERDICT_OK_FALSE_RE = r"""^\s*(```(json)?\s*)?\{\s*"ok"\s*:\s*false"""
+
+
+#: The relation ``session_outcomes`` reads: every step of every session.
+_STEPS_VIEW = SqlFragment("steps")
+
+
+def session_outcomes_select(steps: SqlFragment) -> SqlFragment:
+    """The ``session_outcomes`` query over ``steps``, a relation shaped like the ``steps`` view.
+
+    One row per session with a main-chain step. ``kind`` comes from the
+    opening user step and the human-turn count; ``outcome`` is the FIRST of
+    these that holds: an audit verdict (pass / block) as the last agent
+    message, any Stop hook block, any interrupt, else clean_end. The three
+    counts are over the whole session, so ``reviewer_blocked`` means the
+    reviewer blocked at least once, not that it ended blocked.
+
+    The view passes the whole ``steps`` view. A caller that needs the kind of
+    a few sessions passes ``steps`` narrowed to them, so only those sessions'
+    steps are read; a filter on the view's output is applied after every
+    session has been classified.
+    """
+    return SqlFragment(
+        f"""
+            WITH authored AS (
+                SELECT session_id, step_id, source, message,
+                       {USER_STEP_AUTHOR_SQL} AS author
+                  FROM (
+                      SELECT *, step_author(source, message) AS text_author
+                        FROM {steps}
+                       WHERE NOT is_sidechain
+                  )
+            ),
+            per_session AS (
+                SELECT session_id,
+                       arg_min(author, step_id) FILTER (WHERE source = 'user')
+                           AS first_user_author,
+                       arg_max(message, step_id)
+                           FILTER (WHERE source = 'agent' AND length(message) > 0)
+                           AS last_agent_message,
+                       count(*) FILTER (WHERE author = 'human') AS human_turns,
+                       count(*) FILTER (
+                           WHERE author = 'harness' AND {INTERRUPT_PREDICATE_SQL}
+                       ) AS interrupts,
+                       count(*) FILTER (WHERE author = 'stop_hook') AS reviewer_blocks
+                  FROM authored
+                 GROUP BY session_id
+            )
+            SELECT session_id,
+                   CASE
+                       WHEN first_user_author = 'audit_prompt' THEN 'turn_audit'
+                       WHEN human_turns <= 1 THEN 'one_shot_job'
+                       ELSE 'interactive'
+                   END AS kind,
+                   CASE
+                       WHEN regexp_matches(last_agent_message, '{_VERDICT_OK_TRUE_RE}') THEN 'pass'
+                       WHEN regexp_matches(last_agent_message, '{_VERDICT_OK_FALSE_RE}') THEN 'block'
+                       WHEN reviewer_blocks > 0 THEN 'reviewer_blocked'
+                       WHEN interrupts > 0 THEN 'interrupted'
+                       ELSE 'clean_end'
+                   END AS outcome,
+                   human_turns,
+                   interrupts,
+                   reviewer_blocks
+              FROM per_session
+        """  # noqa: S608  # nosec B608 - module constants, domain SqlFragment constants, and a SqlFragment relation
+    )
 
 
 def register_authorship(con: duckdb.DuckDBPyConnection) -> None:
@@ -92,57 +159,8 @@ def register_authorship(con: duckdb.DuckDBPyConnection) -> None:
             """
         )
 
-        # One row per session with a main-chain step. ``kind`` comes from the
-        # opening user step and the human-turn count; ``outcome`` is the FIRST
-        # of these that holds: an audit verdict (pass / block) as the last
-        # agent message, any Stop hook block, any interrupt, else clean_end.
-        # The three counts are over the whole session, so ``reviewer_blocked``
-        # means the reviewer blocked at least once, not that it ended blocked.
         con.execute(
-            f"""
-            CREATE OR REPLACE VIEW session_outcomes AS
-            WITH authored AS (
-                SELECT session_id, step_id, source, message,
-                       {USER_STEP_AUTHOR_SQL} AS author
-                  FROM (
-                      SELECT *, step_author(source, message) AS text_author
-                        FROM steps
-                       WHERE NOT is_sidechain
-                  )
-            ),
-            per_session AS (
-                SELECT session_id,
-                       arg_min(author, step_id) FILTER (WHERE source = 'user')
-                           AS first_user_author,
-                       arg_max(message, step_id)
-                           FILTER (WHERE source = 'agent' AND length(message) > 0)
-                           AS last_agent_message,
-                       count(*) FILTER (WHERE author = 'human') AS human_turns,
-                       count(*) FILTER (
-                           WHERE author = 'harness' AND {INTERRUPT_PREDICATE_SQL}
-                       ) AS interrupts,
-                       count(*) FILTER (WHERE author = 'stop_hook') AS reviewer_blocks
-                  FROM authored
-                 GROUP BY session_id
-            )
-            SELECT session_id,
-                   CASE
-                       WHEN first_user_author = 'audit_prompt' THEN 'turn_audit'
-                       WHEN human_turns <= 1 THEN 'one_shot_job'
-                       ELSE 'interactive'
-                   END AS kind,
-                   CASE
-                       WHEN regexp_matches(last_agent_message, '{_VERDICT_OK_TRUE_RE}') THEN 'pass'
-                       WHEN regexp_matches(last_agent_message, '{_VERDICT_OK_FALSE_RE}') THEN 'block'
-                       WHEN reviewer_blocks > 0 THEN 'reviewer_blocked'
-                       WHEN interrupts > 0 THEN 'interrupted'
-                       ELSE 'clean_end'
-                   END AS outcome,
-                   human_turns,
-                   interrupts,
-                   reviewer_blocks
-              FROM per_session;
-            """  # noqa: S608  # nosec B608 - module constants and domain SqlFragment constants only
+            f"CREATE OR REPLACE VIEW session_outcomes AS {session_outcomes_select(_STEPS_VIEW)};"  # nosec B608 - module constants and domain SqlFragment constants only
         )
         logger.debug("Registered step_author, user_steps, human_turns, session_outcomes")
     except Exception:
@@ -150,4 +168,4 @@ def register_authorship(con: duckdb.DuckDBPyConnection) -> None:
         raise
 
 
-__all__ = ["register_authorship"]
+__all__ = ["register_authorship", "session_outcomes_select"]

@@ -84,7 +84,7 @@ Sources, in dispatch order:
 - atif_duck register: `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2238`, whose
   documented order is fixed at `:2258-2266`: `register_raw` `:637` (`register_lake_raw` instead when
   the lake is attached), `register_views` `:1024`, `register_vss` `:1695`, `register_macros` `:1999`,
-  then the authorship surface and the analytics pair.
+  then the authorship surface, the `find_text` macro, and the analytics pair.
 - DuckDB in-process: the connection opened by the CLI; the sandbox settings and
   `lock_configuration` are issued against it at `packages/atif-cli/src/atif_cli/app.py:597-606`.
 - corpus artifacts: on the per-session path, session globs read through `read_json` at

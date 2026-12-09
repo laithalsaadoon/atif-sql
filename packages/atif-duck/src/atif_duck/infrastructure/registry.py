@@ -2339,7 +2339,8 @@ def register(
     ``message_embeddings`` at CREATE time), then macros (macro bodies bind
     against views at CREATE time), then the authorship surface
     (``step_author`` and the ``user_steps`` / ``human_turns`` /
-    ``session_outcomes`` views over ``steps``), then the v2 analytics views +
+    ``session_outcomes`` views over ``steps``), then ``find_text`` (its body
+    binds ``step_author``), then the v2 analytics views +
     macros (which bind against the analytics parquets AND the base views —
     ``friction_rate`` counts ``human_turns``, ``conflicts_over_time`` joins
     ``messages``).
@@ -2389,6 +2390,7 @@ def register(
         register_analytics_macros,
     )
     from atif_duck.infrastructure.authorship import register_authorship
+    from atif_duck.infrastructure.find_text import register_find_text
 
     if lake is not None:
         from atif_duck.infrastructure.lake import register_lake_raw
@@ -2410,6 +2412,7 @@ def register(
         )
     register_macros(con, pricing=pricing, skip_vss=skip_vss)
     register_authorship(con)
+    register_find_text(con)
     registered = register_analytics(con, *analytics_roots(corpus_root, lake))
     register_analytics_macros(con, registered)
     return sources

@@ -152,6 +152,12 @@ every `read` prints for the window it returned. A call returns at most 60 steps 
 characters and reports what it left out (`truncated`, `more_after`, `next_from`), so page with
 `--from` and raise the budget with `--max-chars` or `--full` only when you need the whole text.
 
+When the question is where a word came up (a command, a path, an error message), skip the SQL:
+`atif-sql find '<terms>'` searches step messages, tool arguments, and tool results for every term and
+returns ranked snippets, each with the session, the step, and a step reference. It makes no model call.
+It looks back 30 days and leaves automated audit sessions out unless told otherwise, and its JSON
+says `"more": true` when the cap cut hits off.
+
 Errors arrive on stderr as a JSON envelope when the channel is a pipe, carrying a kind, a message and
 a hint. Exit 0 is success. An exit of 64 is fixed by changing the call, a 65 needs its kind read (a
 catalog miss wants a different query or a pipeline run, a mismatch wants a rebuilt lake or store), and

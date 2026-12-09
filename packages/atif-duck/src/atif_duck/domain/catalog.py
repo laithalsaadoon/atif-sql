@@ -323,8 +323,9 @@ VIEW_SCHEMA: dict[str, tuple[tuple[str, str], ...]] = {
 
 # The core macros: the ones ``register_macros`` creates over the
 # always-present transcript-derived views, ``semantic_search``, which needs the
-# embedding store and is skipped when ``skip_vss=True``, and ``step_author``,
-# which ``register_authorship`` creates beside its views. The analytics macros
+# embedding store and is skipped when ``skip_vss=True``, ``step_author``,
+# which ``register_authorship`` creates beside its views, and ``find_text``,
+# which ``register_find_text`` creates after them. The analytics macros
 # are NOT here — they live in :data:`ANALYTICS_MACRO_SIGNATURES` and register
 # separately, because their backing views exist only once the pipelines run.
 MACRO_NAMES: tuple[str, ...] = (
@@ -339,6 +340,7 @@ MACRO_NAMES: tuple[str, ...] = (
     "skill_source_mix",
     "step_author",
     "transcript",
+    "find_text",
 )
 
 # Hand-maintained signatures for every macro in :data:`MACRO_NAMES`. They are
@@ -359,6 +361,15 @@ MACRO_SIGNATURES: dict[str, tuple[str, ...]] = {
     "skill_source_mix": ("last_n_days",),
     "step_author": ("src", "msg"),
     "transcript": ("sid", "from_step", "to_step"),
+    "find_text": (
+        "terms",
+        "match_any",
+        "as_regex",
+        "surfaces",
+        "since_ts",
+        "until_ts",
+        "only_session",
+    ),
 }
 
 # ---------------------------------------------------------------------------
@@ -575,6 +586,7 @@ TABLE_MACRO_NAMES: frozenset[str] = frozenset(
         "skill_rank",
         "skill_source_mix",
         "transcript",
+        "find_text",
         *ANALYTICS_MACRO_SIGNATURES,
     }
 )
@@ -704,6 +716,23 @@ DESCRIPTIONS: dict[str, str] = {
         "it's a string and its JSON otherwise. Pass a literal session id so the "
         "filter reaches the stored rows before the join. atif-sql read prints the "
         "same rows with output caps."
+    ),
+    "find_text": (
+        "Keyword search over step messages, tool call arguments, and tool result "
+        "content, one row per matching text: session_id, step_id, ts, source, "
+        "matched_in (message | arguments | results), tool_name (arguments hits), "
+        "terms_matched, snippet (the first match between >>> and <<<, about 90 "
+        "characters of context each side), and kind (session_outcomes.kind). terms "
+        "is a list; a term matches case-insensitively as written, and whitespace "
+        "inside it matches any whitespace, so a multi-word term is a phrase. A text "
+        "must hold every term unless match_any is true; with as_regex true each term "
+        "is an RE2 regular expression. surfaces lists what to search. since_ts, "
+        "until_ts (half-open) and only_session bound the scan, and NULL means no "
+        "bound: pass them here, because a WHERE on the result runs after the scan. "
+        "It is a scan with no index, so give it a window. Rank with ORDER BY "
+        "terms_matched DESC, ts DESC, and filter kind <> 'turn_audit' to drop "
+        "automated audits, which quote the sessions they review; atif-sql find does "
+        "both and prints a step reference per hit."
     ),
     # -- analytics views ----------------------------------------------------
     "session_classifications": (

@@ -3,7 +3,7 @@
 Every process in this system starts as a CLI invocation. There is one console
 script, `atif-sql = "atif_cli.app:main"`
 (`pyproject.toml:74`), and its commands are the complete
-initiator set: the nine `@app.command` sites, `read` (`packages/atif-cli/src/atif_cli/read.py:579`), and the
+initiator set: the nine `@app.command` sites, `read` (`packages/atif-cli/src/atif_cli/read.py:579`), `find` (`packages/atif-cli/src/atif_cli/find.py:348`), and the
 `cron`, `lake`, and `corpus` sub-apps, registered at `packages/atif-cli/src/atif_cli/app.py:107-114`. No HTTP route, RPC tool, message
 handler, or job queue exists to initiate anything else; the only scheduled
 initiators are the crontab lines, one per lane, into `scripts/atif-sql-refresh.sh`. Long-running
@@ -328,7 +328,7 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:1394`
    guard-before-bind: a store written by another provider raises rather than
    returning numerically valid garbage cosine scores (`:1024`, `:1695`).
 5. Create the macros and the authorship views (`user_steps`, `human_turns`,
-   `session_outcomes`), then the analytics views and analytics macros over the
+   `session_outcomes`), then the `find_text` macro, then the analytics views and analytics macros over the
    analytics parquets, which bind against both the parquets and the base views
    (`:1999`, `packages/atif-duck/src/atif_duck/infrastructure/analytics.py:159`).
 6. Harden the connection in a fixed order (the memory cap, thread count and
@@ -520,7 +520,14 @@ Entry point: `scripts/atif-sql-refresh.sh:229`
   `materialize` would build, generation staleness included, without converting anything, so its stale,
   up-to-date, and live counts are exactly what a pass would do
   (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1437`).
-- examples: entry at `packages/atif-cli/src/atif_cli/app.py:2629`. Derives one
+- find: entry at `packages/atif-cli/src/atif_cli/find.py:348`. Resolves the flags into
+  one request (`:184`), opens a sized connection with the catalog registered and the embeddings
+  store left unbound (`packages/atif-cli/src/atif_cli/app.py:1734`), and runs the `find_text`
+  macro once with every value bound, ordered by terms held and then recency, with one row past
+  the cap fetched so `more` needs no second query
+  (`packages/atif-cli/src/atif_cli/find.py:265`,
+  `packages/atif-duck/src/atif_duck/infrastructure/find_text.py:134`).
+- examples: entry at `packages/atif-cli/src/atif_cli/app.py:2391`. Derives one
   runnable example per view and macro from the static catalog and filters by
   `--category` and `--requires`; an unknown value exits 64
   (`packages/atif-duck/src/atif_duck/domain/examples.py:193`).

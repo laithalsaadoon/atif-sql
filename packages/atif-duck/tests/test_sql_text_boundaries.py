@@ -58,6 +58,7 @@ SQL_MODULES: dict[str, Path] = {
     "analytics": _DUCK_INFRA / "analytics.py",
     "authorship": _DUCK_INFRA / "authorship.py",
     "authorship_rules": _DUCK_INFRA.parent / "domain" / "authorship.py",
+    "find_text": _DUCK_INFRA / "find_text.py",
     "lake": _DUCK_INFRA / "lake.py",
     "lake_tables": _DUCK_INFRA.parent / "domain" / "lake.py",
     "lake_steps": _DUCK_INFRA / "lake_steps.py",
