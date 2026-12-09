@@ -31,8 +31,16 @@ _SESSION_ID = "01a09182-2858-7f42-936b-7f027b341fdf"
 _ROLLOUT_NAME = f"rollout-2026-09-11T17-27-01-{_SESSION_ID}.jsonl"
 
 
-def write_rollout(sessions_root: Path, session_id: str = _SESSION_ID) -> Path:
-    """Write a minimal convertible rollout in Codex's on-disk layout."""
+def write_rollout(
+    sessions_root: Path,
+    session_id: str = _SESSION_ID,
+    *,
+    session_meta: dict[str, Any] | None = None,
+) -> Path:
+    """Write a minimal convertible rollout in Codex's on-disk layout.
+
+    ``session_meta`` adds keys to the ``session_meta`` payload.
+    """
     day_dir = sessions_root / "2026" / "09" / "11"
     day_dir.mkdir(parents=True, exist_ok=True)
     rollout = day_dir / _ROLLOUT_NAME.replace(_SESSION_ID, session_id)
@@ -45,6 +53,7 @@ def write_rollout(sessions_root: Path, session_id: str = _SESSION_ID) -> Path:
                 "cwd": "/home/alice/proj",
                 "cli_version": "0.154.0",
                 "git": {"branch": "main"},
+                **(session_meta or {}),
             },
         },
         {
@@ -344,6 +353,59 @@ class TestCodexEndToEnd:
         )
         rows = json.loads(capsys.readouterr().out)
         assert rows[0]["joined"] >= 2, "every attributed id must exist in edges.jsonl"
+
+    def test_a_sub_agent_session_is_listed_under_the_session_that_spawned_it(
+        self,
+        codex_corpus: tuple[Path, Path],
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The converter writes the parent into ``agent.extra`` and the view reads it back.
+
+        The two packages can't import each other, so the key they share is
+        held together here, through a real materialize and a real query.
+        """
+        source_root, corpus_root = codex_corpus
+        monkeypatch.delenv("ATIF_SQL_CORPUS_ROOT", raising=False)
+        child_id = "ffffffff-0000-7000-8000-000000000001"
+        write_rollout(
+            source_root,
+            child_id,
+            session_meta={
+                "source": {
+                    "subagent": {
+                        "thread_spawn": {
+                            "parent_thread_id": _SESSION_ID,
+                            "depth": 1,
+                            "agent_path": "/root/reviewer",
+                            "agent_nickname": "Juniper",
+                        }
+                    }
+                },
+                "multi_agent_version": "v2",
+            },
+        )
+        materialize(
+            agent="codex",
+            source_root=source_root,
+            corpus_root=corpus_root,
+            fmt=OutputFormat.JSON,
+        )
+        assert json.loads(capsys.readouterr().out)["materialized"] == 2
+
+        query(
+            "SELECT session_id, agent_id, link_source, step_count FROM subagents",
+            corpus_root=corpus_root,
+            fmt=OutputFormat.JSON,
+        )
+        assert json.loads(capsys.readouterr().out) == [
+            {
+                "session_id": _SESSION_ID,
+                "agent_id": child_id,
+                "link_source": "session_meta",
+                "step_count": 2,
+            }
+        ]
 
     def test_the_two_agents_get_separate_corpora_by_default(
         self,

@@ -182,7 +182,10 @@ proofs are out of scope for the workspace.
   transcript depth 3, no side files. session_id is the trailing UUID of the
   rollout filename, so it survives the date nesting.
 - One Codex rollout converts to one trajectory, by construction: the converter
-  reads the one file it is given.
+  reads the one file it is given. A Codex sub-agent writes a rollout of its
+  own, so it is a session of its own; the subagents view lists it under the
+  session that spawned it (session_id is the parent, agent_id the sub-agent's
+  own session id, link_source "session_meta").
 - Codex fidelity gaps are their own enum (CodexFidelityGap), all values
   namespaced `codex_*` so one loss_report.gaps_observed array can carry both
   agents' gaps without collision.
