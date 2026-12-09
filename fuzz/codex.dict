@@ -255,6 +255,7 @@
 "\"turn_aborted\""
 "\"turn_complete\""
 "\"turn_context\""
+"\"turn_duration\""
 "\"turn_id\""
 "\"turn_started\""
 "\"type\""

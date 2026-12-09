@@ -12,6 +12,18 @@ I/O. Repairs three fidelity gaps wrap-locally (fidelity.py names them):
 - gap 6 (``CACHE_SPLIT_PARTIAL``): ``trajectory.extra["cache_creation_total"]``
   surfaced from ``final_metrics.extra``.
 
+It also carries what a user record says about its own author onto the user
+step the record becomes. Claude Code writes user records no person typed (a
+background task's notice, a coordinator's or a peer session's message) and
+names what produced each in a top-level ``origin`` object; it flags its own
+bookkeeping records ``isMeta``. harbor keeps neither, so every one of them
+reads as an ordinary user step. ``step.extra["origin"]`` is the record's
+``origin.kind`` as a string (``human``, ``task-notification``,
+``coordinator``, ``peer``; absent when the record has none, as records from
+older CLI versions do), and ``step.extra["is_meta"]`` is ``True`` when the
+record carried ``isMeta`` (absent otherwise). ``source`` stays ``user``: the
+two keys are what a reader tells a person's turn from a machine's by.
+
 MATCHING STRATEGY: harbor 0.22.0 puts no record identity in ``step.extra`` —
 it reads ``requestId`` off the MESSAGE dict and ``id`` off the EVENT dict,
 whereas real transcripts carry ``requestId`` on the event and ``uuid`` on the
@@ -74,6 +86,8 @@ from loguru import logger
 
 _SOURCE_UUIDS = "source_uuids"
 _TRUNCATED_AT = "enrichment_truncated_at_step"
+_ORIGIN = "origin"
+_IS_META = "is_meta"
 
 
 @dataclass(slots=True)
@@ -193,6 +207,35 @@ def _attach(step: dict[str, Any], uuids: list[str], *, compact: bool) -> None:
     extra[_SOURCE_UUIDS] = merged
     if compact:
         extra["is_compact_summary"] = True
+
+
+def _origin_kind(record: dict[str, Any]) -> str | None:
+    """The ``kind`` of a record's ``origin``, or ``None`` when it names none.
+
+    Only the kind is read. The object's other members (the producer and run
+    of a task notice, a peer's name and a copy of its text) identify processes
+    or repeat the message, and their set differs by kind, so carrying them
+    would make the step's shape depend on the sender. A bare string is taken
+    as the kind.
+    """
+    origin = record.get(_ORIGIN)
+    kind = origin.get("kind") if isinstance(origin, dict) else origin
+    return kind if isinstance(kind, str) and kind else None
+
+
+def _attach_author(step: dict[str, Any], record: dict[str, Any]) -> None:
+    """Put the user record's ``origin`` kind and ``isMeta`` flag on its step.
+
+    Runs after :func:`_attach`, which guarantees ``step["extra"]`` is a dict.
+    Each key is written only when the record carries it, so a step from a
+    record with neither is byte for byte what it was.
+    """
+    extra = step["extra"]
+    kind = _origin_kind(record)
+    if kind is not None:
+        extra[_ORIGIN] = kind
+    if record.get("isMeta") is True:
+        extra[_IS_META] = True
 
 
 def enrich_trajectory(
@@ -362,6 +405,7 @@ def enrich_trajectory(
         uuid = record.get("uuid")
         uuids = [uuid] if isinstance(uuid, str) and uuid else []
         _attach(step, uuids, compact=bool(record.get("isCompactSummary", False)))
+        _attach_author(step, record)
     else:
         if consumed_user_records < len(user_steps):
             # length mismatch: user steps left over with no record.

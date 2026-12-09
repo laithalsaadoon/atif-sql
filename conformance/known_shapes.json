@@ -34,7 +34,7 @@
       "compact_boundary": "captured",
       "model_refusal_fallback": "captured",
       "stop_hook_summary": "captured",
-      "turn_duration": "dropped"
+      "turn_duration": "captured"
     },
     "attachment_types": {
       "agent_listing_delta": "dropped",

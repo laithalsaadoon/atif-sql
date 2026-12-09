@@ -131,6 +131,15 @@ History:
   rate, so ``metrics.cost_usd`` and ``total_cost_usd`` rise for each such step and
   session. A model with no 1-hour rate, and a step that reports no split, bill as
   before.
+  Also in 14: a Claude Code user step carries what its record said about its author:
+  ``extra.origin`` is the record's ``origin.kind`` (``human``,
+  ``task-notification``, ``coordinator`` or ``peer``) and ``extra.is_meta`` is
+  ``True`` for an ``isMeta`` record. Both keys are absent when the record has
+  neither, so a step from such a record is unchanged. ``session_events.jsonl``
+  keeps the ``turn_duration`` system records (one per finished turn, with
+  ``durationMs``, ``messageCount`` and ``pendingBackgroundAgentCount``), which
+  counted as dropped before: ``records_captured`` rises and ``records_dropped``
+  falls by their number.
 """
 
 from __future__ import annotations

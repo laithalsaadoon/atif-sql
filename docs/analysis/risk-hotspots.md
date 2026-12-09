@@ -148,10 +148,10 @@ is the settings-override chain that applies the budget ceilings a crontab line d
 
 **What's there.** A pure function over a trajectory dict plus raw records (no harbor import, no IO)
 that repairs some of the named fidelity gaps by re-running harbor's deterministic
-normalization order (`packages/atif-converter/src/atif_converter/domain/enrichment.py:3-30`). It
+normalization order (`packages/atif-converter/src/atif_converter/domain/enrichment.py:3-42`). It
 exists because harbor 0.22.0 puts no record identity in `step.extra`: it reads `requestId` off the
 message dict and `id` off the event dict, while real transcripts carry both on the event, so nothing
-lands in extra and there is nothing to join on (`:15-20`).
+lands in extra and there is nothing to join on (`:27-32`).
 
 **Recent activity.** One commit in its history and none in the window, below the median, so
 `→ flat`.
@@ -162,12 +162,12 @@ lands in extra and there is nothing to join on (`:15-20`).
 workspace's complexity ratchets set by one function: `max-branches = 39` and
 `max-complexity = 38` are both pinned at `enrich_trajectory` (`pyproject.toml:345`, `:340`,
 `:349-354`; the function at
-`packages/atif-converter/src/atif_converter/domain/enrichment.py:198`). Each branch is one named
+`packages/atif-converter/src/atif_converter/domain/enrichment.py:241`). Each branch is one named
 fidelity gap, which is why the count is a ratchet rather than a target. Its uncovered units
-sit mostly inside `enrich_trajectory` (`:198-412`) and `_visible_user_text` (`:113-146`),
+sit mostly inside `enrich_trajectory` (`:241-456`) and `_visible_user_text` (`:127-160`),
 the helper that replicates harbor's rules for which user records produce a visible text message.
 Both untested regions are alignment-failure paths: the user-step mismatch arm that logs a warning
-and truncates attribution from that step onward (`:350-360`) is the behavior a reader most needs
+and truncates attribution from that step onward (`:393-403`) is the behavior a reader most needs
 pinned, since it silently narrows enrichment coverage rather than failing.
 
 ### `atif_analytics.application.use_cases.friction`

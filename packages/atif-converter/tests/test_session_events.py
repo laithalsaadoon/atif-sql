@@ -113,6 +113,18 @@ KEPT: list[dict[str, Any]] = [
         fallbackModel="claude-opus-4-8[1m]",
     ),
     {
+        **_system(
+            "s-5",
+            "10",
+            "turn_duration",
+            durationMs=5912,
+            messageCount=14,
+            pendingBackgroundAgentCount=1,
+        ),
+        "isMeta": False,
+        "slug": "quiet-river",
+    },
+    {
         "type": "cost-state",
         "sessionId": SID,
         "totalCostUSD": 1.5,
@@ -124,11 +136,11 @@ KEPT: list[dict[str, Any]] = [
 ]
 
 DROPPED: list[dict[str, Any]] = [
-    _attachment("x-1", "10", {"type": "skill_listing", "content": "..."}),
-    _attachment("x-2", "11", {"type": "total_tokens_reminder"}),
-    _system("x-3", "12", "turn_duration", durationMs=5),
+    _attachment("x-1", "11", {"type": "skill_listing", "content": "..."}),
+    _attachment("x-2", "12", {"type": "total_tokens_reminder"}),
+    _system("x-3", "13", "local_command", content="ok"),
     {"type": "last-prompt", "sessionId": SID},
-    {"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-09-27T20:00:13Z"},
+    {"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-09-27T20:00:14Z"},
 ]
 
 
@@ -146,6 +158,7 @@ class TestClaudeSelection:
             ("system", "api_error"),
             ("system", "compact_boundary"),
             ("system", "model_refusal_fallback"),
+            ("system", "turn_duration"),
             ("cost-state", None),
             ("mode", None),
             ("permission-mode", None),
@@ -169,8 +182,21 @@ class TestClaudeSelection:
         }
         assert row["payload_truncated"] is False
 
-    def test_records_without_a_timestamp_keep_a_null_ts(self) -> None:
+    def test_a_turn_duration_row_holds_the_turn_length_and_counts(self) -> None:
         (row,) = claude_session_events([(KEPT[9], MAIN)])
+        assert (row["event_type"], row["subtype"]) == ("system", "turn_duration")
+        assert row["uuid"] == "s-5"
+        assert row["parent_uuid"] == "a-1"
+        assert row["ts"] == "2026-09-27T20:00:10Z"
+        # The envelope keys (isMeta and slug among them) stay out of the payload.
+        assert row["payload"] == {
+            "durationMs": 5912,
+            "messageCount": 14,
+            "pendingBackgroundAgentCount": 1,
+        }
+
+    def test_records_without_a_timestamp_keep_a_null_ts(self) -> None:
+        (row,) = claude_session_events([(KEPT[10], MAIN)])
         assert row["ts"] is None
         assert row["payload"]["totalCostUSD"] == 1.5
 
