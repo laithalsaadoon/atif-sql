@@ -117,6 +117,11 @@ it carries no layers contract (`pyproject.toml:567`).
   and the `user_steps`, `human_turns`, and `session_outcomes` views, registered after the core macros
   and before the analytics surface
   (`packages/atif-duck/src/atif_duck/infrastructure/authorship.py:43`).
+- `packages/atif-duck/src/atif_duck/domain/find_text.py` and
+  `packages/atif-duck/src/atif_duck/infrastructure/find_text.py`: the names and bounds of keyword
+  search, and the `find_text` table macro that scans step messages, tool arguments, and tool
+  results for a list of terms
+  (`packages/atif-duck/src/atif_duck/infrastructure/find_text.py:134`).
 - `packages/atif-duck/src/atif_duck/domain/embedding_guard.py`: the read-side provider and
   dimension guard, a deliberate twin of atif-embed's copy because the independence contract forbids
   sharing it (`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:5`).
@@ -146,6 +151,9 @@ atif-converter, pydantic through atif-corpus) are deferred into the command bodi
 
 - `packages/atif-cli/src/atif_cli/app.py`: the commands and every wiring decision
   between them (`packages/atif-cli/src/atif_cli/app.py:3`).
+- `packages/atif-cli/src/atif_cli/find.py`: the `find` command: flag parsing, the default
+  window and session-kind rule, the rank and the cap over atif-duck's `find_text` macro
+  (`packages/atif-cli/src/atif_cli/find.py:348`).
 - `packages/atif-cli/src/atif_cli/lake.py`: the `lake` sub-app: `rebuild`, `verify`,
   `status` and `compact`, each deferring atif-duck's imports into the command body.
 - `packages/atif-cli/src/atif_cli/corpus.py`: the `corpus` sub-app: `slim` converts an

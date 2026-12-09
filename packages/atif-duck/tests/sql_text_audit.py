@@ -38,7 +38,11 @@ SQL_MARKER = re.compile(
 SANITIZERS = frozenset({"sql_literal", "int", "float"})
 
 #: Calls that produce SQL text from their (trusted) arguments.
-PRODUCERS = frozenset({"render", "step_columns", "step_key_columns", "SqlFragment"})
+#: ``session_outcomes_select`` is the authorship module's query builder, which
+#: ``find_text`` imports; its own body is audited where it is defined.
+PRODUCERS = frozenset(
+    {"render", "step_columns", "step_key_columns", "SqlFragment", "session_outcomes_select"}
+)
 
 #: Builtins that pass their arguments' trust through unchanged.
 PASS_THROUGH = frozenset(

@@ -39,7 +39,11 @@ from atif_duck.domain.examples import (
     ExampleQuery,
     build_examples,
 )
-from atif_duck.infrastructure import analytics as analytics_mod, registry as registry_mod
+from atif_duck.infrastructure import (
+    analytics as analytics_mod,
+    find_text as find_text_mod,
+    registry as registry_mod,
+)
 from atif_duck.infrastructure.lake import (
     LakeCorpus,
     LakeLayout,
@@ -226,8 +230,10 @@ def test_every_macro_param_has_exemplar() -> None:
 
 def test_table_macro_names_match_ddl() -> None:
     """TABLE_MACRO_NAMES must equal the macros whose DDL says ``AS TABLE``."""
-    source = inspect.getsource(registry_mod.register_macros) + inspect.getsource(
-        analytics_mod.register_analytics_macros
+    source = (
+        inspect.getsource(registry_mod.register_macros)
+        + inspect.getsource(analytics_mod.register_analytics_macros)
+        + inspect.getsource(find_text_mod)
     )
     pattern = re.compile(
         r"CREATE\s+OR\s+REPLACE\s+MACRO\s+(\w+)\s*\([^)]*\)\s*AS\s+(TABLE)?",

@@ -8,8 +8,9 @@ Those five may never import each other, so every cross-package seam (the
 ConverterPort adapter, the clock, version pins, the DuckDB connection) is
 wired here, per docs/CONTRACT.md §CLI.
 
-The thirteen registered commands: nine ``@app.command`` functions, ``read``
-from :mod:`atif_cli.read`, and the ``cron``, ``lake`` and ``corpus`` sub-apps:
+The fourteen registered commands: nine ``@app.command`` functions, ``read``
+from :mod:`atif_cli.read`, ``find`` from :mod:`atif_cli.find`, and the ``cron``,
+``lake`` and ``corpus`` sub-apps:
 
 * ``convert``      one-shot convert+audit for a single session JSONL
 * ``materialize``  sync the materialized corpus (RealConverter behind the port)
@@ -19,6 +20,7 @@ from :mod:`atif_cli.read`, and the ``cron``, ``lake`` and ``corpus`` sub-apps:
 * ``embed``        backfill step embeddings into the Lance store — CALLS BEDROCK
 * ``search``       embed one query string, then kNN over the store — CALLS BEDROCK
 * ``read``         one session's steps in order with their tool calls and results
+* ``find``         keyword search over messages, tool arguments and tool results
 * ``examples``     derived, test-executed example queries (also ``query --examples``)
 * ``schema``       static catalog dump, no DuckDB bind, <50ms
 * ``cron``         sub-app: ``install`` (prints, never writes) and ``status``
@@ -72,6 +74,7 @@ import cyclopts
 from atif_cli.corpus import corpus_app
 from atif_cli.cron import cron_app
 from atif_cli.errors import EXIT_CODES, ClassifiedError
+from atif_cli.find import find
 from atif_cli.lake import lake_app
 from atif_cli.output import (
     MIN_CELL_CHARS,
@@ -114,6 +117,8 @@ app.command(lake_app)
 app.command(corpus_app)
 # `read` lives in its own module, lean at import like the groups above.
 app.command(read)
+# `find` lives in its own module, lean at import like the groups above.
+app.command(find)
 
 
 # ---------------------------------------------------------------------------
@@ -1919,6 +1924,93 @@ def catalog_connection(
             con.close()
 
 
+@dataclass(frozen=True, slots=True)
+class RegisteredConnection:
+    """A DuckDB connection with the catalog registered, and the corpus it reads."""
+
+    con: Any
+    #: The corpus the views are scoped to (``sessions.corpus`` on every row),
+    #: or ``None`` when they span every corpus the lake holds.
+    corpus: str | None
+
+
+@contextmanager
+def registered_connection(
+    command: str,
+    *,
+    agent: str | None,
+    corpus_root: Path | None,
+    all_corpora: bool,
+    lake: bool,
+    fmt: OutputFormat,
+) -> Generator[RegisteredConnection]:
+    """Open a sized connection over the corpus for a command that runs its own SQL.
+
+    What ``query`` does before it runs a statement, minus what only caller
+    SQL needs: the connection is sized to the host and spills into a private
+    directory, extension auto-install is off, the lake is attached when it
+    holds the corpus (else the per-session artifacts, after ``query``'s
+    one-line warning), and the catalog is registered. The embeddings store is
+    left unbound, so the lance extension is never needed, and the sandbox
+    grants are skipped: the caller's statements are constants with bound
+    parameters. Every failure exits with its classified code: 64 for
+    ``--all-corpora`` with ``--no-lake`` or a malformed resource override, 77
+    as root, 78 for ``--all-corpora`` without a usable lake, and the
+    registration codes ``query`` uses.
+    """
+    _refuse_root(command, fmt)
+    if all_corpora and not lake:
+        err = ClassifiedError(
+            kind="invalid_input",
+            exit_code=EXIT_CODES["invalid_input"],
+            message="--all-corpora reads the lake, and --no-lake turns it off",
+            hint="drop one of the two flags",
+        )
+        emit_error(err, fmt)
+        raise SystemExit(err.exit_code)
+    try:
+        resources = _query_resources()
+    except ValueError as exc:
+        err = ClassifiedError(
+            kind="invalid_input",
+            exit_code=EXIT_CODES["invalid_input"],
+            message=str(exc),
+            hint=f"{QUERY_MEMORY_LIMIT_ENV} takes a size such as 6GB or 512MiB; "
+            f"{QUERY_THREADS_ENV} takes a positive integer",
+        )
+        emit_error(err, fmt)
+        raise SystemExit(err.exit_code) from exc
+
+    import duckdb
+
+    from atif_cli.duck_errors import REGISTRATION_ERRORS, classify_registration_error
+    from atif_duck.infrastructure.registry import register
+
+    settings = _corpus_settings(None, corpus_root, agent)
+    with _private_spill_dir() as spill_dir:
+        con = duckdb.connect()
+        try:
+            try:
+                _configure_query_resources(con, resources, spill_dir)
+                lake_reader = (
+                    _attach_query_lake(
+                        con, settings.corpus_root, all_corpora=all_corpora, fmt=fmt, command=command
+                    )
+                    if lake
+                    else None
+                )
+                register(con, settings.corpus_root, skip_vss=True, lake=lake_reader)
+            except REGISTRATION_ERRORS as exc:
+                err = classify_registration_error(exc)
+                emit_error(err, fmt)
+                raise SystemExit(err.exit_code) from exc
+            yield RegisteredConnection(
+                con=con, corpus=None if all_corpora else settings.corpus_root.name
+            )
+        finally:
+            con.close()
+
+
 # ---------------------------------------------------------------------------
 # analyze
 # ---------------------------------------------------------------------------
@@ -2914,16 +3006,19 @@ def main() -> None:
 __all__ = [
     "EXIT_CODES",
     "ClassifiedError",
+    "RegisteredConnection",
     "analyze",
     "app",
     "catalog_connection",
     "convert",
     "embed",
     "examples",
+    "find",
     "main",
     "materialize",
     "query",
     "read",
+    "registered_connection",
     "schema",
     "search",
     "status",

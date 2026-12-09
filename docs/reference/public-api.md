@@ -309,6 +309,15 @@ MACRO_SIGNATURES: dict[str, tuple[str, ...]] = {
     "skill_source_mix": ("last_n_days",),
     "step_author": ("src", "msg"),
     "transcript": ("sid", "from_step", "to_step"),
+    "find_text": (
+        "terms",
+        "match_any",
+        "as_regex",
+        "surfaces",
+        "since_ts",
+        "until_ts",
+        "only_session",
+    ),
 }
 ```
 
@@ -478,7 +487,7 @@ def register(
 ```
 
 Registers raw readers, views, VSS, core macros, the authorship surface (`step_author`, `user_steps`,
-`human_turns`, `session_outcomes`), and the analytics views and macros over `corpus_root` in
+`human_turns`, `session_outcomes`), the `find_text` macro, and the analytics views and macros over `corpus_root` in
 dependency order on one DuckDB connection. Without `lake`, every call re-scans the corpus and parses
 each session that has no current per-session parquet into TEMP tables, so the cost is O(JSON sessions)
 per connection and a caller should reuse one connection per process. With `lake`, the raw relations

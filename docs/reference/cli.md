@@ -6,7 +6,7 @@ These conventions hold across every subcommand. `--format` takes `auto`, `table`
 
 `analyze` calls Amazon Bedrock and spends money, and so do `embed` and `search` under the default `cohere` embedding provider (the `gemma` provider runs on this machine); the others make no model calls.
 
-Some subcommands take `--agent`, which selects the transcript format and, with it, the default source and corpus roots: `convert`, `materialize`, `status`, `query`, and `read`. The accepted spellings are `claude-code` (the default) and `codex`, and an unknown one exits `64` naming both (`packages/atif-cli/src/atif_cli/app.py:683-686`). `codex` moves the source root to `$CODEX_HOME` (default `~/.codex`) `/sessions` and the corpus root to `~/.atif-sql/corpus/codex`; an explicit flag or `ATIF_SQL_*` env var still wins (`packages/atif-corpus/src/atif_corpus/infrastructure/settings.py`).
+Some subcommands take `--agent`, which selects the transcript format and, with it, the default source and corpus roots: `convert`, `materialize`, `status`, `query`, `read`, and `find`. The accepted spellings are `claude-code` (the default) and `codex`, and an unknown one exits `64` naming both (`packages/atif-cli/src/atif_cli/app.py:683-686`). `codex` moves the source root to `$CODEX_HOME` (default `~/.codex`) `/sessions` and the corpus root to `~/.atif-sql/corpus/codex`; an explicit flag or `ATIF_SQL_*` env var still wins (`packages/atif-corpus/src/atif_corpus/infrastructure/settings.py`).
 
 ## convert
 
@@ -395,7 +395,7 @@ Semantic top-k nearest-neighbor search over step embeddings.
 Flags:
 
 - `QUERY_TEXT`: required positional-only text, embedded by the provider `ATIF_SQL_EMBED_PROVIDER` selects: Cohere Embed v4 in `search_query` mode, or EmbeddingGemma 2 on this machine under its `SearchQuery` prompt. The search reads that provider's store. `:2263`
-- `-k` / `--k`: top-k; default `10`. Apart from the `-h` help flag cyclopts adds, it's the CLI's only short flag. `:2266`
+- `-k` / `--k`: top-k; default `10`. Apart from the `-h` help flag cyclopts adds, it's the CLI's only short flag, and `find` takes it too. `:2266`
 - `--session-id`: confine the kNN to one session. `:2267`
 - `--since` / `--until`: keep steps at or after `--since` and before `--until`. Each takes an ISO date or timestamp in UTC, and a bare date is its midnight, so one day is `--since 2026-08-20 --until 2026-08-21`. `:2268-2269`, `:2531`
 - `--kind`: keep sessions of one kind: `interactive`, `one_shot_job`, or `turn_audit`, the values of `session_outcomes.kind`. It works out every session's kind before it ranks, which is a pass over `steps`. `:2270`, `:2512`
@@ -443,6 +443,42 @@ A window is at most `--max-steps` steps. A range over the cap keeps its first st
 `--format json` prints one object: `ref`, `corpus`, `session_id`, `from`, `to`, `session` (`first_step`, `last_step`, `steps`), `more_before`, `more_after`, `prev_to`, `next_from`, `truncated`, `chars`, `chars_total`, `policy` (`max_steps`, `max_chars`, `min_step_chars`), and `steps`. Each step has `step_id`, `ts`, `source`, `uuid`, `is_sidechain`, `agent_id`, `message`, `tool_calls` (`tool_use_id`, `name`, and `arguments` as JSON text), `tool_results` (`tool_use_id`, `content`, `is_error`), `chars`, and `truncated`. `--format text` prints the same window as a labeled transcript: two `#` lines (the reference, then the step range and what continues it), then a `[step N]` line per step followed by `[source ts] message`, `[tool_use:name ts] arguments`, and `[tool_result id ts] content` lines, with `error` after the timestamp of a result the transcript flagged (`:463`). In text, a step's own `[step ` is written `(step `, so only a real header starts that way; JSON carries the text unchanged.
 
 Exit codes: `0` success, including a range that holds no step (an empty `steps`), `64` `invalid_input` (conflicting or malformed flags, a malformed reference, a corpus the reference names that isn't available) or `ambiguous_session` (the prefix starts more than one session id, and the message lists them), `65` `session_not_found` or `step_not_found` (`--around` or `--uuid` names no step of the session), `70` runtime, `77` `root_refused`. `:554-577`, `:685-720`
+
+## `find`
+
+```
+atif-sql find [OPTIONS] TERMS
+```
+
+Find steps by the words in them: keyword search over step messages, tool call arguments, and tool result content.
+`packages/atif-cli/src/atif_cli/find.py:348`
+
+`search` ranks steps by meaning and reads step messages only. `find` looks for the words themselves and also reads the two places a command, a path, or an error message usually sits: what the agent ran and what came back. It makes no model call, needs no embeddings, and writes nothing.
+
+Flags:
+
+- `TERMS`: required positional-only string. Whitespace separates terms and double quotes make a phrase (`\"` is a literal quote). Matching ignores case, and whitespace inside a phrase matches any whitespace, so a phrase is found across a line break. A hit holds every term. `:349`, parsed at `:121`
+- `--any`: a hit holds at least one term. `:352`
+- `--regex`: read `TERMS` whole as one regular expression (RE2 syntax, case-insensitive). One that doesn't compile, or that matches the empty string, exits `64`. `:353`, checked at `:246`
+- `-k` / `--k`: the most hits to return; default `20`, capped at `100`. `:354`, `:35-36`
+- `--since`: only steps at or after an instant: a span back from now (`90m`, `12h`, `30d`, `2w`), an ISO 8601 date or date and time (UTC unless it carries an offset), or `all`. Default `30d`, or the whole session when `--session` is given. `:355`, parsed at `:150`
+- `--until`: only steps before an instant, in the same forms. The bound itself is excluded, so `--until 2026-12-01` covers through November 30. `:356`
+- `--session` / `--session-id`: only this session, by its full id. `:357`
+- `--source`: `user` or `agent`, whose step it is. Tool calls and results belong to agent steps, so `user` searches messages only. `:358`
+- `--in`: comma-separated surfaces from `message`, `arguments`, `results`; default all three. `:359`
+- `--kind`: comma-separated session kinds from `interactive`, `one_shot_job`, `turn_audit`, or `all`. `:360`
+- `--agent`, `--corpus-root`, `--all-corpora`, `--lake` / `--no-lake`: which corpus is read and from where, as for `query`. `--all-corpora` adds each hit's `corpus`. `:361-364`
+- `--format`: two lines a hit on a TTY, one JSON object on a pipe, the hit rows for `csv`. `:365`
+
+The default kind rule leaves out hits from `turn_audit` sessions. A `turn_audit` session is an automated review of another session's turn: `session_outcomes` gives that kind to a session whose first main-chain user step is a review prompt (`packages/atif-duck/src/atif_duck/infrastructure/authorship.py:43`). The prompt quotes the turn under review, so text that occurs once in real work comes back again for every audit of it. `--kind all` lifts the rule and `--kind turn_audit` searches the audits alone. A session with no main-chain step has no kind and is kept. The kinds the rule leaves out are `AUDIT_KINDS` (`packages/atif-duck/src/atif_duck/domain/find_text.py:42`).
+
+Each hit carries `session_id`, `step_id`, `ts` (UTC), `source`, `matched_in` (`message`, `arguments`, or `results`), `tool_name` (for an `arguments` hit), `terms_matched`, `kind`, `snippet`, and `ref` (`packages/atif-cli/src/atif_cli/find.py:50-60`). The snippet shows the first match between `>>>` and `<<<` with about 90 characters on each side, line breaks collapsed to spaces, and `...` where text was cut. `ref` is the step reference `atif://<corpus>/<session>#<step>-<step>` (`:303`). Hits are ranked by how many distinct terms they hold, then newest first (`:64`); there is no relevance model behind the order. The JSON object holds `query` (the search as it ran, with the kinds it left out under `excluded_kinds`), `ranking`, `more` (`true` when the cap cut hits off), and `hits`.
+
+The search itself is the `find_text` table macro, so `atif-sql query` can run it too and `atif-sql examples` lists a tested call (`packages/atif-duck/src/atif_duck/infrastructure/find_text.py:134`). Every term becomes a regular expression (a plain term is escaped first), and each text is tested first against one pattern, compiled once for the whole search, before anything else is computed for it. A tool call's arguments are searched as their top-level values and a tool result as its text, so a quote or a line break inside either matches as written and a JSON key never matches. The command binds every term and bound as a parameter (`packages/atif-cli/src/atif_cli/find.py:265`). The macro's last three arguments are the window and the session; pass the scope there when calling it from `query`, because a `WHERE` on its result is applied after the scan.
+
+Design notes: `find` is a scan on purpose, the first phase of keyword search. It adds no index, no second copy of the text, and no dependency, so there is nothing to build, keep fresh, or migrate, and a session is searchable as soon as it is materialized. The cost is that a search reads every text in its window. On a large corpus most of that time goes to reading tool results, and the time grows with the window; `--in message,arguments` is the quicker search when the words were said or run and not printed. An inverted index would be justified by measurements this version can't supply: a recall evaluation in which the plain rank loses questions a BM25 rank answers, or everyday searches that need windows too wide for a scan to answer in a few seconds. Until one of those is measured, an index, hybrid ranking with the vector store, and a model that reorders the hits all stay out.
+
+Exit codes: `0` success, including no hits, `64` a flag value `find` can't use (no terms, an unknown `--in`, `--kind`, or `--source` value, a `--since` or `--until` it can't read, a regular expression that doesn't compile or matches the empty string, `--all-corpora` with `--no-lake`), `70` runtime, `77` `root_refused`, `78` `lake_unavailable` (`--all-corpora` without a usable lake). `:427-431`
 
 ## examples
 

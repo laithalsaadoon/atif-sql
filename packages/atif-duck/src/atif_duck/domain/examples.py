@@ -73,6 +73,10 @@ CATEGORY_VALUES: tuple[str, ...] = cast("tuple[str, ...]", get_args(Category))
 #:   queries the flow is two-step: embed the query text first (``atif-sql
 #:   search`` wraps both steps); see
 #:   :data:`~atif_duck.domain.catalog.DESCRIPTIONS`.
+#: * ``terms`` through ``only_session``: ``find_text``'s arguments, two terms a
+#:   text must both hold, every surface, the last 30 days, no upper bound and
+#:   no single session. The window is the part to copy: the macro scans, so a
+#:   call without one reads the whole corpus.
 ARG_EXEMPLARS: dict[str, str] = {
     "sid": "(SELECT session_id FROM sessions LIMIT 1)",
     "from_step": "1",
@@ -86,6 +90,13 @@ ARG_EXEMPLARS: dict[str, str] = {
     "src": "'user'",
     "msg": "'Stop hook feedback: the claim has no evidence'",
     "interval_text": "'7 days'",
+    "terms": "['error', 'timeout']",
+    "match_any": "false",
+    "as_regex": "false",
+    "surfaces": "['message', 'arguments', 'results']",
+    "since_ts": "ago('30 days')",
+    "until_ts": "NULL",
+    "only_session": "NULL",
     "query_vec": (
         "(SELECT list_transform("
         "me.embedding, lambda v: (v / sqrt(list_sum("
