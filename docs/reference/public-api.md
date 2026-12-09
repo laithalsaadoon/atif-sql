@@ -326,7 +326,7 @@ MACRO_SIGNATURES: dict[str, tuple[str, ...]] = {
 Hand-maintained parameter names for every core macro, kept static because DuckDB's
 `duckdb_functions()` returns NULL `parameters` for table macros and cannot recover them at runtime.
 
-`packages/atif-duck/src/atif_duck/domain/catalog.py:349-360`
+`packages/atif-duck/src/atif_duck/domain/catalog.py:354-376`
 
 ### main
 
@@ -495,7 +495,7 @@ each session that has no current per-session parquet into TEMP tables, so the co
 per connection and a caller should reuse one connection per process. With `lake`, the raw relations
 are views over the lake's tables and nothing loads eagerly.
 
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2238-2337`
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2316-2418`
 
 ### run_analyze
 

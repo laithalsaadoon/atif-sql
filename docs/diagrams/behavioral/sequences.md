@@ -81,8 +81,8 @@ Sources, in dispatch order:
   attached at `:1673` when it holds the corpus, `register` called at `:1677`,
   `_harden_query_connection` at `:607` called from `:1686`, caller SQL executed at `:1708`, emit at
   `:1714`.
-- atif_duck register: `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2238`, whose
-  documented order is fixed at `:2258-2266`: `register_raw` `:637` (`register_lake_raw` instead when
+- atif_duck register: `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2316`, whose
+  documented order is fixed at `:2337-2346`: `register_raw` `:637` (`register_lake_raw` instead when
   the lake is attached), `register_views` `:1024`, `register_vss` `:1695`, `register_macros` `:1999`,
   then the authorship surface, the `find_text` macro, and the analytics pair.
 - DuckDB in-process: the connection opened by the CLI; the sandbox settings and
@@ -96,7 +96,7 @@ Sources, in dispatch order:
   store (installing it is `install_lance_extension` at `:1679`, behind `atif-sql embed`); the
   stamped `(model, dim)` identity is read at `:1820` and checked by
   `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:51`.
-- stdout emitter: `packages/atif-cli/src/atif_cli/output.py:368`; a registration failure routes
+- stdout emitter: `packages/atif-cli/src/atif_cli/output.py:374`; a registration failure routes
   through `packages/atif-cli/src/atif_cli/duck_errors.py:67` instead.
 
 ## analyze

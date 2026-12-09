@@ -3,7 +3,7 @@
 Every process in this system starts as a CLI invocation. There is one console
 script, `atif-sql = "atif_cli.app:main"`
 (`pyproject.toml:74`), and its commands are the complete
-initiator set: the nine `@app.command` sites, `read` (`packages/atif-cli/src/atif_cli/read.py:588`), `find` (`packages/atif-cli/src/atif_cli/find.py:317`), `sessions` (`packages/atif-cli/src/atif_cli/sessions.py:277`), `describe` (`packages/atif-cli/src/atif_cli/describe.py:143`), and the
+initiator set: the nine `@app.command` sites, `read` (`packages/atif-cli/src/atif_cli/read.py:588`), `find` (`packages/atif-cli/src/atif_cli/find.py:348`), `sessions` (`packages/atif-cli/src/atif_cli/sessions.py:279`), `describe` (`packages/atif-cli/src/atif_cli/describe.py:143`), and the
 `cron`, `lake`, and `corpus` sub-apps, registered at `packages/atif-cli/src/atif_cli/app.py:119-131`. No HTTP route, RPC tool, message
 handler, or job queue exists to initiate anything else; the only scheduled
 initiators are the crontab lines, one per lane, into `scripts/atif-sql-refresh.sh`. Long-running
@@ -330,7 +330,7 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:1459`
 5. Create the macros and the authorship views (`user_steps`, `human_turns`,
    `session_outcomes`), then the `find_text` macro, then the analytics views and analytics macros over the
    analytics parquets, which bind against both the parquets and the base views
-   (`:1999`, `packages/atif-duck/src/atif_duck/infrastructure/analytics.py:159`).
+   (`:1999`, `packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191`).
 6. Harden the connection in a fixed order (the memory cap, thread count and
    private spill directory were set before step 3, since registration is what
    needs them): a directory allowlist holding only the spill area, a file
@@ -341,7 +341,7 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:1459`
    `EXPORT`, `ATTACH`, `DETACH`, `INSTALL`, `LOAD`, `PREPARE`, `EXECUTE`,
    `PRAGMA` and a `PIVOT` without an `IN` list before anything runs (exit 70, `sandbox_refused`); then execute the
    caller's statement and stream the cursor: a plain table on a TTY, a JSON
-   array of row objects on a pipe (`packages/atif-cli/src/atif_cli/output.py:368`).
+   array of row objects on a pipe (`packages/atif-cli/src/atif_cli/output.py:374`).
    With `--max-rows` or `--max-cell-chars` set (or their `ATIF_SQL_QUERY_MAX_*`
    defaults), the read stops one row past the cap and long cells are clipped
    in the middle; a result that was cut is an object with `truncated` on a
@@ -353,10 +353,10 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:1459`
 
 ### Related
 
-- `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2238`
+- `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2316`
 - `packages/atif-duck/src/atif_duck/domain/catalog.py:59`
 - `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:51`
-- `packages/atif-cli/src/atif_cli/output.py:472`
+- `packages/atif-cli/src/atif_cli/output.py:478`
 - `packages/atif-cli/src/atif_cli/errors.py:30`
 
 ## search: semantic top-k over step embeddings
@@ -370,7 +370,7 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:2394`
    artifacts with a warning), then register the full catalog on a fresh
    in-memory connection; a registration failure or a provider mismatch leaves
    through the classified-error path (a provider mismatch exits 65):
-   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2238`,
+   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2316`,
    `packages/atif-cli/src/atif_cli/duck_errors.py:67`. `--all-corpora` scopes
    the steps to every corpus the lake holds and binds `message_embeddings`
    over each corpus's store (`register_vss_stores`).
@@ -401,7 +401,7 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:2394`
    (plus `corpus` under `--all-corpora`), the step's id, time and source, the
    session kind, and the step reference `read` opens; a DuckDB error classifies to
    its own exit code (`:2610-2614`,
-   `packages/atif-cli/src/atif_cli/output.py:338`).
+   `packages/atif-cli/src/atif_cli/output.py:344`).
 
 ### Related
 
@@ -432,7 +432,7 @@ Entry point: `packages/atif-cli/src/atif_cli/read.py:588`
 5. Read the window through the `transcript` table macro with the session id
    and the bounds bound as parameters, so each filter reaches the stored rows
    before the join (`:519`,
-   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2179`).
+   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2232`).
 6. Share the character budget across the steps, then across each step's
    texts, and cut a text over its share in the middle with the helper every
    command clips with
@@ -443,7 +443,7 @@ Entry point: `packages/atif-cli/src/atif_cli/read.py:588`
 
 ### Related
 
-- `packages/atif-duck/src/atif_duck/domain/catalog.py:698`
+- `packages/atif-duck/src/atif_duck/domain/catalog.py:719`
 - `packages/atif-cli/src/atif_cli/errors.py:30`
 
 ## refresh lane: the scheduled driver
@@ -524,18 +524,18 @@ Entry point: `scripts/atif-sql-refresh.sh:229`
   `materialize` would build, generation staleness included, without converting anything, so its stale,
   up-to-date, and live counts are exactly what a pass would do
   (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1437`).
-- find: entry at `packages/atif-cli/src/atif_cli/find.py:317`. Resolves the flags into
-  one request (`:152`), with the window and the kinds parsed by the module
-  `sessions` and `search` share (`packages/atif-cli/src/atif_cli/scope.py:77`,
-  `:108`), opens a sized connection with the catalog registered and the embeddings
+- find: entry at `packages/atif-cli/src/atif_cli/find.py:348`. Resolves the flags into
+  one request (`:154`), with the window and the kinds parsed by the module
+  `sessions` and `search` share (`packages/atif-cli/src/atif_cli/scope.py:96`,
+  `:127`), opens a sized connection with the catalog registered and the embeddings
   store left unbound (`packages/atif-cli/src/atif_cli/app.py:1867`), and runs the `find_text`
   macro once with every value bound, ordered by terms held and then recency, with one row past
   the cap fetched so `more` needs no second query
-  (`packages/atif-cli/src/atif_cli/find.py:229`,
+  (`packages/atif-cli/src/atif_cli/find.py:241`,
   `packages/atif-duck/src/atif_duck/infrastructure/find_text.py:134`).
-- sessions: entry at `packages/atif-cli/src/atif_cli/sessions.py:277`. Parses the window and
+- sessions: entry at `packages/atif-cli/src/atif_cli/sessions.py:279`. Parses the window and
   the kinds the same way, selects one page of session ids, newest first, and reads the lines for
-  those ids through the `session_briefs` macro (`:182`). Each line's `ref` is
+  those ids through the `session_briefs` macro (`:184`). Each line's `ref` is
   the step reference `read` opens (`packages/atif-cli/src/atif_cli/read.py:120`).
 - describe: entry at `packages/atif-cli/src/atif_cli/describe.py:143`. Checks the name
   against the static catalog, then reads the view's columns, row count, time range, and two sample

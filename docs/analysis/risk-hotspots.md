@@ -64,7 +64,7 @@ which is why coverage, complexity, and concurrency carry the ranking instead.
 as `CREATE TEMP TABLE` over `read_json` under an explicit strict-projection `columns` filter
 (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:3-20`). Every registration function
 follows a register-or-fail-loud contract: log through `logger.exception` and re-raise on any DDL
-failure (`:62-63`, `:994-997`, `:1619-1622`, `:2214-2217`).
+failure (`:62-63`, `:994-997`, `:1619-1622`, `:2292-2295`).
 
 **Recent activity.** 12 commits in the 30-day window against a median of 1, so `↑ rising` under the
 mechanical rule, which here measures how often the file was edited, not whether it is
@@ -82,7 +82,7 @@ an `int()`-coerced width (`:1845`), an int-derived alias (`:1934`), and the pric
 through `sql_literal` and coerces both rates with `float()` (`:1968-1995`, specifically `:1992`),
 because the `pricing` parameter is reachable by an in-process embedding caller even though the CLI
 never passes one, and a `str` rate there would get past the type checkers (`:1985-1990`). Its
-uncovered units sit in `register_views` (`:1023-1577`), `register_macros` (`:1998-2217`),
+uncovered units sit in `register_views` (`:1023-1577`), `register_macros` (`:1999-2296`),
 `register_vss` (`:1695-1851`), `_gate_session_dirs` (`:521-572`), and `_pricing_values_clause`
 itself, although tests drive each of those paths: 14 test files call `register`, which runs
 `register_views` and `register_macros`, seven call `register_vss`, and

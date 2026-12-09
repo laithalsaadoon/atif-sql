@@ -553,7 +553,8 @@ Five rules for answering from the log:
    `turn_audit` session is a review of another session's turn and quotes
    it, so the same words come back once for every audit. `find` and
    `sessions` leave that kind out unasked, and `--kind all` or `--kind
-   turn_audit` brings it back. `search` ranks every kind and labels each
+   turn_audit` brings it back. `find --session <id>` searches the session
+   you name whatever its kind. `search` ranks every kind and labels each
    hit with its `kind`, because filtering costs it a pass over every
    session: pass `--kind interactive,one_shot_job`, or drop the hits whose
    kind is `turn_audit`.

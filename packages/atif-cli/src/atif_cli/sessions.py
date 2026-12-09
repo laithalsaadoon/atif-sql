@@ -13,11 +13,13 @@ Two statements, in this order, because of where the cost is:
    one more than the page so the reply knows whether another page exists.
    A kind filter has to classify every session before the limit can apply,
    so it reads every main-chain step's text; the default rule (the automated
-   audits left out) is one, and ``--kind all`` is the listing that reads
-   nothing but the page.
+   audits left out) is one, and ``--kind all`` skips it.
 2. The lines: ``session_briefs`` over exactly those ids (atif-duck's macro,
    which pushes the id list into each scan), joined to ``session_stories``
-   when that view is bound.
+   when that view is bound. The story view resolves its step range through
+   one pass over every step's id columns, whatever a query selects from it,
+   so on a narrated corpus this statement scans those two columns of
+   ``steps`` for every session, not for the page alone.
 
 Paging is by keyset, not offset: the cursor is the sort key of the last line
 shown, so a session materialized between two calls can't shift a page.
@@ -314,8 +316,9 @@ def sessions(
                    reviews of other sessions' turns, as for find. A kind
                    filter, the default included, classifies every session
                    before it can cut the page, so it reads every main-chain
-                   step's text: seconds on a large corpus. --kind all reads
-                   only the page's sessions.
+                   step's text: seconds on a large corpus. --kind all
+                   skips that. (Where stories exist, every listing also
+                   makes one pass over the step ids to read them.)
         --cwd      Keep sessions whose working directory contains this text.
         --limit    Lines per page, 1 to 500 (default 50).
         --cursor   Continue after the last line of an earlier page: the

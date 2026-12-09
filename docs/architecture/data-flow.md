@@ -116,7 +116,7 @@ sequenceDiagram
    memory (`:1667`).
 3. Registration builds the whole catalog on that connection in a fixed order (raw TEMP tables,
    base views, VSS, macros, the authorship macro and views, analytics views, analytics macros),
-   because each later stage binds against the earlier one at `CREATE` time (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2314-2335`).
+   because each later stage binds against the earlier one at `CREATE` time (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2394-2416`).
 4. When the DuckLake at `ATIF_SQL_LAKE_ROOT` exists, its recorded schema matches the running code,
    and it holds this corpus at this root, the raw relations are views over the lake tables instead,
    filtered to this corpus (`--all-corpora` drops the filter): the command loads the ducklake
@@ -156,7 +156,7 @@ sequenceDiagram
    `EXPORT`, `ATTACH`, `DETACH`, `INSTALL`, `LOAD`, `PREPARE`, `EXECUTE`, `PRAGMA` and a `PIVOT`
    without an `IN` list exit 70 (`sandbox_refused`) before anything runs. Then the caller's statement executes and the cursor
    drains in batches to stdout: a JSON array of row objects on a pipe, a width-aligned table on a
-   TTY (`packages/atif-cli/src/atif_cli/output.py:368`). Under `--max-rows` or `--max-cell-chars`
+   TTY (`packages/atif-cli/src/atif_cli/output.py:374`). Under `--max-rows` or `--max-cell-chars`
    the read stops one row past the cap, long cells lose their middle, and a result that was cut
    says so on stdout. The spill directory is removed when the
    process exits.
