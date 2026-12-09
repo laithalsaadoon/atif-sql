@@ -109,7 +109,7 @@ entry.
 
 | Symbol | Path | Last modified |
 | --- | --- | --- |
-| `is_interrupt` | `packages/atif-analytics/src/atif_analytics/domain/authorship.py:131` | 2026-09-27 |
+| `is_interrupt` | `packages/atif-analytics/src/atif_analytics/domain/authorship.py:178` | 2026-09-27 |
 | `codex_edge_ids` | `packages/atif-converter/src/atif_converter/domain/codex_edges.py:175` | 2026-09-11 |
 | `CODEX_CONVERTIBLE_RECORD_TYPES` | `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:62` | 2026-09-11 |
 | `is_claude_session_event` | `packages/atif-converter/src/atif_converter/domain/session_events.py:215` | 2026-09-27 |
@@ -127,7 +127,7 @@ intra-module use site is named after the table.
 
 | Symbol | Path | Last modified |
 | --- | --- | --- |
-| `session_kind` | `packages/atif-analytics/src/atif_analytics/domain/authorship.py:136` | 2026-09-27 |
+| `session_kind` | `packages/atif-analytics/src/atif_analytics/domain/authorship.py:183` | 2026-09-27 |
 | `CHARS_PER_TOKEN` | `packages/atif-analytics/src/atif_analytics/domain/costs.py:25` | 2026-10-12 |
 | `CLASSIFICATIONS_DIRNAME` | `packages/atif-analytics/src/atif_analytics/domain/layout.py:25` | 2026-08-28 |
 | `CONFLICTS_DIRNAME` | `packages/atif-analytics/src/atif_analytics/domain/layout.py:26` | 2026-08-28 |
@@ -137,8 +137,8 @@ intra-module use site is named after the table.
 | `STATE_DB_FILENAME` | `packages/atif-analytics/src/atif_analytics/domain/layout.py:52` | 2026-08-28 |
 | `UUID_HEADER_ESCAPE` | `packages/atif-analytics/src/atif_analytics/domain/transcript.py:79` | 2026-08-28 |
 | `parse_trajectory_step` | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:118` | 2026-09-28 |
-| `read_trajectory` | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:270` | 2026-11-15 |
-| `read_edges_uuids` | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:382` | 2026-09-28 |
+| `read_trajectory` | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:272` | 2026-11-15 |
+| `read_edges_uuids` | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:384` | 2026-09-28 |
 | `is_sharded_dir` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:35` | 2026-08-28 |
 | `write_part` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:90` | 2026-08-28 |
 | `read_all` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:114` | 2026-08-28 |
@@ -215,7 +215,7 @@ more than once, the citation carries the first site and the remaining line
 numbers follow it as plain numbers.
 
 - `session_kind` is called at
-  `packages/atif-analytics/src/atif_analytics/domain/authorship.py:159`. The
+  `packages/atif-analytics/src/atif_analytics/domain/authorship.py:206`. The
   other `session_kind` matches are a function of the same name in
   `transcript.py` and a reader method.
 - `CHARS_PER_TOKEN` is the default `chars_per_token` argument of `tokens_for_chars` at
@@ -228,9 +228,9 @@ numbers follow it as plain numbers.
 - `UUID_HEADER_ESCAPE` is the substitution at
   `packages/atif-analytics/src/atif_analytics/domain/transcript.py:91`.
 - `parse_trajectory_step` is called at
-  `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:281`,
-  inside `read_trajectory`, which a reader method calls at `:442`;
-  `read_edges_uuids` is called at `:466`.
+  `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:283`,
+  inside `read_trajectory`, which a reader method calls at `:444`;
+  `read_edges_uuids` is called at `:468`.
 - `is_sharded_dir` is called at
   `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:97`;
   the module functions `write_part` and `read_all` are what the `ParquetCache`

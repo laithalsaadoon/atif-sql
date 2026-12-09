@@ -220,6 +220,8 @@ class LakeSessionSource:
             compact,
             uuids,
             agent_id,
+            origin,
+            meta,
         ) in self._reader.turns(in_lake):
             grouped[str(sid)].append(
                 step_event(
@@ -231,6 +233,8 @@ class LakeSessionSource:
                     is_compact_summary=bool(compact),
                     has_error_result=(str(sid), int(step_id)) in errors,
                     agent_id=agent_id,
+                    origin=origin,
+                    is_meta=bool(meta),
                 )
             )
         return {sid: grouped.get(sid, []) for sid in in_lake}
@@ -267,6 +271,8 @@ class LakeSessionSource:
             compact,
             uuids,
             agent_id,
+            origin,
+            meta,
         ) in self._reader.turns(in_lake):
             key = (str(sid), int(step_id))
             grouped[key[0]].append(
@@ -281,6 +287,8 @@ class LakeSessionSource:
                     tool_results=results.get(key, ()),
                     agent_id=agent_id,
                     tool_call_ids=call_ids.get(key, ()),
+                    origin=origin,
+                    is_meta=bool(meta),
                 )
             )
         return {sid: grouped.get(sid, []) for sid in in_lake}

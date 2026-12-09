@@ -106,6 +106,10 @@ def step_columns(access: StepMemberAccess) -> tuple[tuple[str, str], ...]:
     * ``agent_id`` names the subagent a sidechain step belongs to (NULL on the
       main chain); ``images`` lists the attachments pasted into a user
       message, each already moved to the corpus blob store.
+    * ``origin`` / ``is_meta`` are what a Claude Code user record said about
+      its own author (``step.extra.origin`` / ``step.extra.is_meta``). NULL
+      and false on a step whose record said nothing, which is every Codex
+      step and every step converted before the converter kept them.
     """
     message_parts = access.json("message", "[*].text")
     return (
@@ -141,6 +145,8 @@ def step_columns(access: StepMemberAccess) -> tuple[tuple[str, str], ...]:
         (access.json("extra", ".source_uuids"), "source_uuids"),
         (access.string("extra", ".agent_id"), "agent_id"),
         (access.json("extra", ".images"), "images"),
+        (access.string("extra", ".origin"), "origin"),
+        (f"coalesce({access.json('extra', '.is_meta')}::BOOLEAN, false)", "is_meta"),
     )
 
 

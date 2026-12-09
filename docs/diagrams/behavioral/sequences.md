@@ -129,10 +129,10 @@ Sources, in dispatch order:
   `run_analyze` called at `:1826`.
 - run_analyze: `packages/atif-analytics/src/atif_analytics/application/analyze.py:45`; the
   `stages` list at `:117-124`, each stage invoked at `:145`.
-- CorpusReader: `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:469`,
+- CorpusReader: `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:471`,
   constructed once per run at
   `packages/atif-analytics/src/atif_analytics/application/analyze.py:74`; `session_text` at
-  `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:674`.
+  `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:676`.
 - LLM stages: the classify exemplar at
   `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:374`; structured
   call dispatched at

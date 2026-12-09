@@ -7,7 +7,8 @@ every corpus, before any analytics pipeline has run (``requires: core``):
 
 * ``step_author(src, msg)`` — scalar macro: who wrote a step
   (:mod:`atif_duck.domain.authorship` holds the rule table).
-* ``user_steps`` — every user-role step with its ``author``.
+* ``user_steps`` — every user-role step with its ``author``, and the
+  ``origin`` and ``is_meta`` its record carried.
 * ``human_turns`` — main-chain user steps a human wrote. The analytics rate
   macros count their denominators from here.
 * ``session_outcomes`` — one row per session: ``kind`` (interactive |
@@ -24,7 +25,11 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from atif_duck.domain.authorship import INTERRUPT_PREDICATE_SQL, STEP_AUTHOR_CASE_SQL
+from atif_duck.domain.authorship import (
+    INTERRUPT_PREDICATE_SQL,
+    STEP_AUTHOR_CASE_SQL,
+    USER_STEP_AUTHOR_SQL,
+)
 
 if TYPE_CHECKING:
     import duckdb
@@ -47,12 +52,15 @@ def register_authorship(con: duckdb.DuckDBPyConnection) -> None:
         con.execute(f"CREATE OR REPLACE MACRO step_author(src, msg) AS ({STEP_AUTHOR_CASE_SQL});")
 
         # Every user-role step, sidechain included (flagged), with its author.
-        # A compaction summary is harness whatever its text: the flag is the
-        # converter's own record of what the step is.
+        # The text rules decide first; what the converter recorded about the
+        # step (a compaction summary, a machine origin, a meta record) then
+        # overrides a text that reads as a person's
+        # (domain.authorship.USER_STEP_AUTHOR_SQL). ``origin`` and ``is_meta``
+        # are returned so a reader can see which of them decided.
         # ``uuid`` is the step's FIRST source uuid, the key user_friction.uuid
         # and perceived_errors.turn_uuid carry, so either joins here directly.
         con.execute(
-            """
+            f"""
             CREATE OR REPLACE VIEW user_steps AS
             SELECT session_id,
                    step_id,
@@ -60,12 +68,16 @@ def register_authorship(con: duckdb.DuckDBPyConnection) -> None:
                    json_extract_string(source_uuids, '$[0]') AS uuid,
                    is_sidechain,
                    is_compact_summary,
-                   CASE WHEN is_compact_summary THEN 'harness'
-                        ELSE step_author(source, message) END  AS author,
-                   message
-              FROM steps
-             WHERE source = 'user';
-            """
+                   {USER_STEP_AUTHOR_SQL} AS author,
+                   message,
+                   origin,
+                   is_meta
+              FROM (
+                  SELECT *, step_author(source, message) AS text_author
+                    FROM steps
+                   WHERE source = 'user'
+              );
+            """  # noqa: S608  # nosec B608 - domain SqlFragment constant only
         )
 
         # What the user actually said: main chain only (a sidechain's "user"
@@ -91,10 +103,12 @@ def register_authorship(con: duckdb.DuckDBPyConnection) -> None:
             CREATE OR REPLACE VIEW session_outcomes AS
             WITH authored AS (
                 SELECT session_id, step_id, source, message,
-                       CASE WHEN is_compact_summary AND source = 'user' THEN 'harness'
-                            ELSE step_author(source, message) END AS author
-                  FROM steps
-                 WHERE NOT is_sidechain
+                       {USER_STEP_AUTHOR_SQL} AS author
+                  FROM (
+                      SELECT *, step_author(source, message) AS text_author
+                        FROM steps
+                       WHERE NOT is_sidechain
+                  )
             ),
             per_session AS (
                 SELECT session_id,

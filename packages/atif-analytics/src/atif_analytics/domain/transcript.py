@@ -59,7 +59,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from atif_analytics.domain.authorship import SessionKind, kind_of, step_author
+from atif_analytics.domain.authorship import SessionKind, kind_of, user_step_author
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -153,9 +153,11 @@ class StepEvent:
     embeddings on), or ``None`` when the enrichment pass recorded none.
     ``tool_calls`` is ``[(function_name, args_json)]``; ``tool_results`` is
     ``[(source_call_id, content_str)]``. ``author`` is the
-    :func:`~atif_analytics.domain.authorship.step_author` label for a user
-    step (``harness`` for a compaction summary) and ``None`` for any other
-    role; left unset, it is derived from ``role`` and ``text``.
+    :func:`~atif_analytics.domain.authorship.user_step_author` label for a
+    user step and ``None`` for any other role; left unset, it is derived from
+    ``role``, ``text`` and the three things the converter recorded about the
+    step: ``is_compact_summary``, ``origin`` (the kind of the record's
+    ``origin``, ``None`` when it named none) and ``is_meta``.
 
     ``agent_id`` names the subagent a sidechain step belongs to (the step's
     ``extra.agent_id``; ``None`` on the main chain and on a sidechain step
@@ -179,11 +181,18 @@ class StepEvent:
     agent_id: str | None = None
     tool_call_ids: list[str] = field(default_factory=list)
     tool_result_errors: list[bool] = field(default_factory=list)
+    origin: str | None = None
+    is_meta: bool = False
 
     def __post_init__(self) -> None:
         """Derive ``author`` for a user step the caller did not label."""
         if self.author is None and self.role == "user":
-            self.author = "harness" if self.is_compact_summary else step_author("user", self.text)
+            self.author = user_step_author(
+                self.text,
+                is_compact_summary=self.is_compact_summary,
+                origin=self.origin,
+                is_meta=self.is_meta,
+            )
 
 
 def format_step_ts(ts: datetime | None) -> str:
@@ -218,6 +227,8 @@ def step_event(
     has_error_result: bool = False,
     agent_id: str | None = None,
     tool_call_ids: Iterable[str | None] = (),
+    origin: object = None,
+    is_meta: bool = False,
 ) -> StepEvent:
     """Project one ATIF step's values into a :class:`StepEvent`: the rules both sources share.
 
@@ -233,7 +244,10 @@ def step_event(
       one as ``null`` (what ``json.dumps(None)`` writes).
     * the step carries an error when any of its results says so, or when the
       caller says so without handing the results over (``has_error_result``).
-    * the author label is derived in :class:`StepEvent` from the role and text.
+    * the author label is derived in :class:`StepEvent` from the role, the
+      text and the step's marks. ``origin`` is kept when it is a string (the
+      lake's column and the converter's ``extra.origin``); any other value
+      names no origin.
     * ``agent_id`` is kept when it is a non-empty string, and ``tool_call_ids``
       (one per call, in call order) spell an absent id as ``""``.
     """
@@ -268,6 +282,8 @@ def step_event(
         agent_id=agent_id if isinstance(agent_id, str) and agent_id else None,
         tool_call_ids=[str(call_id or "") for call_id in tool_call_ids],
         tool_result_errors=result_errors,
+        origin=origin if isinstance(origin, str) else None,
+        is_meta=is_meta,
     )
 
 

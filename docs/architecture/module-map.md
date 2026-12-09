@@ -57,7 +57,7 @@ is the one member permitted to import a sibling: atif-models and nothing else (`
 - `packages/atif-analytics/src/atif_analytics/domain/transcript.py`: `render_session_text`
   renders the transcript a stage sends, each tool result as a one-line stub with the content's
   length, so what a tool returned stays on disk and never reaches Bedrock
-  (`packages/atif-analytics/src/atif_analytics/domain/transcript.py:293`).
+  (`packages/atif-analytics/src/atif_analytics/domain/transcript.py:309`).
   `ATIF_SQL_SESSION_TEXT_TOOL_RESULT_BODIES=true` puts the bodies back, each clipped at 50,000
   characters (`packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:102`, `:98`).
 - `packages/atif-analytics/src/atif_analytics/domain/models.py`: the response schemas, from
@@ -102,8 +102,8 @@ it carries no layers contract (`pyproject.toml:567`).
   `ATIF_SQL_`-prefixed lake root, corpus base, batch sizes, stage worker count, lock timeout and
   snapshot expiry.
 - `packages/atif-duck/src/atif_duck/domain/catalog.py`: `VIEW_NAMES`
-  (`packages/atif-duck/src/atif_duck/domain/catalog.py:30`), `MACRO_SIGNATURES` (`:343`), the
-  analytics catalogs (`:374-555`), and one `DESCRIPTIONS` entry per object (`:580`).
+  (`packages/atif-duck/src/atif_duck/domain/catalog.py:30`), `MACRO_SIGNATURES` (`:349`), the
+  analytics catalogs (`:380-561`), and one `DESCRIPTIONS` entry per object (`:586`).
 - `packages/atif-duck/src/atif_duck/infrastructure/analytics.py`: the v2 views and macros
   over the analytics parquet outputs, gated on file presence
   (`packages/atif-duck/src/atif_duck/infrastructure/analytics.py:159`).
@@ -112,11 +112,11 @@ it carries no layers contract (`pyproject.toml:567`).
   (`packages/atif-duck/src/atif_duck/domain/examples.py:191`).
 - `packages/atif-duck/src/atif_duck/domain/authorship.py`: the `step_author` rule table:
   prefix matches after stripping leading whitespace, first rule wins, twinned in atif-analytics
-  (`packages/atif-duck/src/atif_duck/domain/authorship.py:51`).
+  (`packages/atif-duck/src/atif_duck/domain/authorship.py:69`).
 - `packages/atif-duck/src/atif_duck/infrastructure/authorship.py`: the `step_author` macro
   and the `user_steps`, `human_turns`, and `session_outcomes` views, registered after the core macros
   and before the analytics surface
-  (`packages/atif-duck/src/atif_duck/infrastructure/authorship.py:38`).
+  (`packages/atif-duck/src/atif_duck/infrastructure/authorship.py:43`).
 - `packages/atif-duck/src/atif_duck/domain/embedding_guard.py`: the read-side provider and
   dimension guard, a deliberate twin of atif-embed's copy because the independence contract forbids
   sharing it (`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:5`).

@@ -20,7 +20,10 @@ from atif_duck.domain.authorship import (
     AUTHOR_PREFIX_RULES,
     AUTHOR_STRIP_CHARS,
     AUTHOR_VALUES,
+    HUMAN_ORIGIN,
     INTERRUPT_PREFIXES,
+    MACHINE_AUTHOR,
+    ORIGIN_AUTHOR_RULES,
 )
 
 #: packages/atif-duck/tests/ -> packages/
@@ -29,7 +32,15 @@ _ANALYTICS_AUTHORSHIP = (
     _PACKAGES_DIR / "atif-analytics" / "src" / "atif_analytics" / "domain" / "authorship.py"
 )
 
-_PINNED = ("AUTHOR_VALUES", "AUTHOR_STRIP_CHARS", "AUTHOR_PREFIX_RULES", "INTERRUPT_PREFIXES")
+_PINNED = (
+    "AUTHOR_VALUES",
+    "AUTHOR_STRIP_CHARS",
+    "AUTHOR_PREFIX_RULES",
+    "INTERRUPT_PREFIXES",
+    "HUMAN_ORIGIN",
+    "ORIGIN_AUTHOR_RULES",
+    "MACHINE_AUTHOR",
+)
 
 
 def _literal_constants(source: str) -> dict[str, object]:
@@ -67,3 +78,6 @@ def test_tables_match_exactly() -> None:
     assert twin["AUTHOR_STRIP_CHARS"] == AUTHOR_STRIP_CHARS
     assert twin["AUTHOR_PREFIX_RULES"] == AUTHOR_PREFIX_RULES
     assert twin["INTERRUPT_PREFIXES"] == INTERRUPT_PREFIXES
+    assert twin["HUMAN_ORIGIN"] == HUMAN_ORIGIN
+    assert twin["ORIGIN_AUTHOR_RULES"] == ORIGIN_AUTHOR_RULES
+    assert twin["MACHINE_AUTHOR"] == MACHINE_AUTHOR

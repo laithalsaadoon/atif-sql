@@ -42,9 +42,11 @@ wheel bundles every member; members under `packages/*`):
   core views and macros plus the analytics views and macros, all declared in
   a static drift-tested catalog. Who wrote a user
   step is decided ONCE, in `domain.authorship` (a prefix rule table rendered
-  into the `step_author` macro and the `user_steps` / `human_turns` /
+  into the `step_author` macro, then the marks the converter keeps from a
+  Claude Code user record, `steps.origin` and `steps.is_meta`, which overrule
+  a text that reads as a person's; both feed the `user_steps` / `human_turns` /
   `session_outcomes` views); atif-analytics carries an AST-pinned twin of the
-  table, and every reader treats only `author = 'human'` as the user
+  tables, and every reader treats only `author = 'human'` as the user
   speaking. Also the
   `ColumnarArtifactProducer`, which types one session's trajectory into
   parquet in bounded memory (the lake loader stages each session through it),

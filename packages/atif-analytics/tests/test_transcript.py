@@ -144,6 +144,30 @@ def test_step_event_author_derivation() -> None:
     assert StepEvent(ts="t", role="agent", text="Stop hook feedback").author is None
 
 
+def test_step_event_author_reads_what_the_record_said() -> None:
+    """Text that reads as a person's is machine-written when the record said so."""
+
+    def author(text: str, *, origin: str | None = None, is_meta: bool = False) -> str | None:
+        return StepEvent(ts="t", role="user", text=text, origin=origin, is_meta=is_meta).author
+
+    assert author("2 background agents were stopped", origin="task-notification") == (
+        "task_notification"
+    )
+    assert author("please rebase first", origin="coordinator") == "harness"
+    assert author("status?", origin="peer", is_meta=True) == "harness"
+    assert author("# Skill reference", is_meta=True) == "harness"
+    # A person's record, and one that says nothing, are decided by the text.
+    assert author("fix it", origin="human") == "human"
+    assert author("fix it") == "human"
+    assert author("[Request interrupted by user]", origin="human") == "harness"
+    # The text rule names the more specific author and keeps it.
+    assert author("Stop hook feedback: no evidence", is_meta=True) == "stop_hook"
+    assert author("<task-notification> x", origin="coordinator") == "task_notification"
+    # Neither mark makes an agent step a user's.
+    agent = StepEvent(ts="t", role="assistant", text="done", origin="peer", is_meta=True)
+    assert agent.author is None
+
+
 def test_human_turns_and_session_kind(reader: CorpusReader) -> None:
     steps = reader.load_steps(SESSION_IDS[0])
     human = [s.uuid for s in steps if is_human_turn(s)]

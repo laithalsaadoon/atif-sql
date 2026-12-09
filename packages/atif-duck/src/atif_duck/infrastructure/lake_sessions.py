@@ -164,7 +164,7 @@ class LakeSessionReader:
         return {str(sid): _utc(ts) for sid, ts in rows}
 
     def turns(self, session_ids: Sequence[str]) -> list[tuple[Any, ...]]:
-        """``(session_id, step_id, ts, source, message, is_sidechain, is_compact_summary, source_uuids, agent_id)``.
+        """``(session_id, step_id, ts, source, message, is_sidechain, is_compact_summary, source_uuids, agent_id, origin, is_meta)``.
 
         In session, then step order; ``source_uuids`` is JSON text.
         """
