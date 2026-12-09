@@ -128,7 +128,7 @@ the audit never read the session separately.
 - `packages/atif-converter/src/atif_converter/infrastructure/census.py:57`
 - `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:76`
 - `packages/atif-converter/src/atif_converter/domain/errors.py:47`
-- `packages/atif-converter/src/atif_converter/domain/fidelity.py:55`
+- `packages/atif-converter/src/atif_converter/domain/fidelity.py:83`
 - `packages/atif-cli/src/atif_cli/errors.py:30`
 
 ## analyze: orchestrate the analytics stages

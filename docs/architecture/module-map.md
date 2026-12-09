@@ -8,12 +8,12 @@ config (`pyproject.toml:1`, `:16`, `:34`). The internal import graph is a
 star: atif-cli declares five of its six siblings as `==`-pinned dependencies
 (`packages/atif-cli/pyproject.toml:32-36`) and reaches atif-models only through atif-analytics,
 plus one further edge from atif-analytics to atif-models that a `forbidden` import-linter contract
-leaves open while it closes every other atif-analytics edge (`pyproject.toml:611`), with every pair
-among the other five members closed by an `independence` contract (`pyproject.toml:606`). Outside
+leaves open while it closes every other atif-analytics edge (`pyproject.toml:625`), with every pair
+among the other five members closed by an `independence` contract (`pyproject.toml:620`). Outside
 atif-cli's adapter modules, which `atif_cli.app` imports only inside command bodies, every
 cross-package import sits inside a function body or a `TYPE_CHECKING` block, so the CLI's fast path
 pulls in no duckdb, harbor, boto3, or polars, which is why `PLC0415` is ignored
-workspace-wide (`pyproject.toml:225`).
+workspace-wide (`pyproject.toml:227`).
 
 ## atif-analytics
 
@@ -33,7 +33,7 @@ response schemas they bind against are pure domain models whose field descriptio
 part of the prompt surface (`packages/atif-analytics/src/atif_analytics/domain/models.py:3`). Who
 wrote a user step comes from `atif_analytics.domain.authorship`, a pinned twin of atif-duck's rule
 table (`packages/atif-analytics/src/atif_analytics/domain/authorship.py`). Apart from atif-cli, this
-is the one member permitted to import a sibling: atif-models and nothing else (`pyproject.toml:611`).
+is the one member permitted to import a sibling: atif-models and nothing else (`pyproject.toml:625`).
 
 - `packages/atif-analytics/src/atif_analytics/application/prompts.py`: the task-framing
   system prompts, public constants assembled at
@@ -76,7 +76,7 @@ macros register separately, each only when its backing parquet is populated, bec
 `atif-sql analyze` run is the default state
 (`packages/atif-duck/src/atif_duck/infrastructure/analytics.py:159`). It has `domain/` and
 `infrastructure/` but no `application/`, and unlike atif-models, the other member with that shape,
-it carries no layers contract (`pyproject.toml:553`).
+it carries no layers contract (`pyproject.toml:567`).
 
 - `packages/atif-duck/src/atif_duck/infrastructure/registry.py`: the raw readers
   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:637`), most of the core views
@@ -294,10 +294,10 @@ frozen to goldens and diffed against the live corpus. harbor is a dev dependency
 data classes and validator the converters build on are vendored from harbor 0.24.0 in
 `packages/atif-converter/src/atif_converter/domain/atif/` and held to upstream by `packages/atif-converter/tests/test_vendored_atif.py`. The
 known conversion gaps are types rather than prose: `FidelityGap` enumerates them
-(`packages/atif-converter/src/atif_converter/domain/fidelity.py:55`) and a pure enrichment pass repairs
+(`packages/atif-converter/src/atif_converter/domain/fidelity.py:83`) and a pure enrichment pass repairs
 some of them by re-running harbor's deterministic normalization order over the raw records
 (`packages/atif-converter/src/atif_converter/domain/enrichment.py:198`). Codex has its own set
-(`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:66`), all values namespaced
+(`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:81`), all values namespaced
 `codex_*` so one `gaps_observed` array can carry either agent's, and its own enrichment pass, which
 attributes agent steps by a re-derived `api_call_id` rather than by message text because harbor drops
 empty text parts and an empty assistant message can never be placed by matching
@@ -334,7 +334,7 @@ table doesn't price is NULL. litellm is a dev dependency, for the identity test 
   refusal on any mid-window mutation (`:199`).
 - `packages/atif-converter/src/atif_converter/domain/fidelity.py`: `RecordType`
   (`packages/atif-converter/src/atif_converter/domain/fidelity.py:26`), `FidelityGap`
-  (`:55`), and the `LossReport` value object (`:114`).
+  (`:83`), and the `LossReport` value object (`:142`).
 - `packages/atif-converter/src/atif_converter/domain/edges.py`: one `edges.jsonl` line per
   raw record, key order fixed by the contract
   (`packages/atif-converter/src/atif_converter/domain/edges.py:22`).
@@ -350,7 +350,7 @@ table doesn't price is NULL. litellm is a dev dependency, for the identity test 
 A deliberately narrow seam: a system prompt, a user prompt, and a pydantic schema in; a validated
 instance of that schema out (`packages/atif-models/src/atif_models/domain/ports.py:131`). Its only
 in-repo consumer is atif-analytics, the single edge the `forbidden` contract leaves open
-(`pyproject.toml:611`), and the registry is the only place in the workspace where a Bedrock model id
+(`pyproject.toml:625`), and the registry is the only place in the workspace where a Bedrock model id
 is written down, so a pipeline names a family and a size alias and lets `resolve` pick the id
 (`packages/atif-models/src/atif_models/domain/registry.py:6`, `:239`). Small, medium, and large resolve
 to the GPT-6 models (`gpt-6-luna`, `gpt-6.1-sol`, `gpt-6-astra`) in the openai family, the default,

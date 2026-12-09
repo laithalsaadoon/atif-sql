@@ -41,9 +41,9 @@ its private converters survive only as the parity oracle in the converter's test
 copy to upstream. It also
 owns the fidelity policy as types: `FidelityGap` enumerates the
 known upstream conversion gaps
-(`packages/atif-converter/src/atif_converter/domain/fidelity.py:55`), and `CodexFidelityGap`
+(`packages/atif-converter/src/atif_converter/domain/fidelity.py:83`), and `CodexFidelityGap`
 enumerates the ones that are Codex's
-(`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:66`). `atif-corpus`
+(`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:81`). `atif-corpus`
 drives materialization, writing per-session artifacts plus a corpus watermark
 (`docs/CONTRACT.md:22`). Its `ConverterPort` Protocol lets an implementation raise anything: the
 materialize use case records the failure against that session and continues, so one broken
@@ -82,10 +82,10 @@ views over the lake, falling back to the per-session artifacts when the lake is 
 doesn't hold the corpus (`packages/atif-duck/src/atif_duck/infrastructure/lake.py`).
 
 The direction of those edges is enforced rather than conventional. `[tool.importlinter]`
-(`pyproject.toml:553`) declares a layers contract for every member except `atif-cli` and
+(`pyproject.toml:567`) declares a layers contract for every member except `atif-cli` and
 `atif-duck`, an independence contract forbidding converter / corpus / duck / models / embed from
-importing each other (`:606`), and a forbidden contract limiting `atif-analytics` to `atif-models`
-alone among the members (`:611`). `atif-cli` is
+importing each other (`:620`), and a forbidden contract limiting `atif-analytics` to `atif-models`
+alone among the members (`:625`). `atif-cli` is
 the sole composition root, and it imports its siblings lazily inside command bodies
 (`packages/atif-cli/src/atif_cli/app.py:727`, `:1805`, `:2017`) so that `atif-sql schema` pays for
 none of the analytics or vector stack. Failures surface as typed exceptions mapped to stable
@@ -108,9 +108,9 @@ process exit codes at the CLI edge (`packages/atif-cli/src/atif_cli/errors.py:30
 | Dataframes | `polars>=1.40.0` | `packages/atif-embed/pyproject.toml:23` |
 | Validation | `pydantic>=2.13.2` | `packages/atif-converter/pyproject.toml:23` |
 | Logging | `loguru>=0.7.3` | `packages/atif-corpus/pyproject.toml:19` |
-| Lint and format | ruff, `select = ["ALL"]` | `pyproject.toml:207` |
-| Architecture gate | import-linter contracts | `pyproject.toml:553` |
-| Tests | pytest, `testpaths = ["packages/*/tests", "fuzz"]` | `pyproject.toml:480` |
+| Lint and format | ruff, `select = ["ALL"]` | `pyproject.toml:209` |
+| Architecture gate | import-linter contracts | `pyproject.toml:567` |
+| Tests | pytest, `testpaths = ["packages/*/tests", "fuzz", "conformance/tests"]` | `pyproject.toml:491` |
 | Definition of done | `mise run check` | `mise.toml:243` |
 
 ## Module map
