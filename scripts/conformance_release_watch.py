@@ -3,7 +3,9 @@
 """Report upstream releases the converter has not been verified against yet.
 
     scripts/conformance_release_watch.py check [--json-out FILE] [--markdown-out FILE]
-    scripts/conformance_release_watch.py issues --report FILE --repository OWNER/NAME
+    scripts/conformance_release_watch.py plan --report FILE [--github-output FILE]
+    scripts/conformance_release_watch.py conform --report FILE --upstream KEY --out DIR
+    scripts/conformance_release_watch.py issues --report FILE [--conform DIR] --repository OWNER/NAME
 
 The converter reads files three upstreams define: Claude Code session files, Codex rollouts,
 and harbor's ATIF models. `.github/conformance-pins.json` records, for each, the release the
@@ -26,7 +28,19 @@ publishes no source for its session files, so its side reads release notes only.
 This is the trigger half of conformance. Whether atif-sql still processes what a release
 writes is answered by running sessions from that release through the chain, which is
 `mise run conformance` (the tool under `conformance/`); this script says which releases to
-run it for.
+run it for, and in the workflow it also makes those runs and reads their reports:
+
+- `plan` turns the JSON report of `check` into job outputs: per upstream the versions newer
+  than the pin, and the upstreams that have a release to run the tool on.
+- `conform` takes one upstream, installs each selected release of its CLI under a scratch
+  directory (nothing is installed for harbor: the tool builds a throwaway environment
+  itself), runs the tool's task for that upstream against it, and keeps the tool's JSON and
+  Markdown reports with a manifest of what ran. Up to `CONFORM_CAP` releases are run per
+  upstream, oldest first; when more are pending the newest takes the last place and the
+  ones in between are named as not run. The tool's exit codes 0 (the chain holds), 1
+  (drift) and 3 (something could not run) are results. Exit 1 of `conform` means a release
+  could not be installed or the tool did not produce a report that agrees with its exit code.
+- `issues --conform DIR` puts those results into each upstream's issue.
 
 Exit codes of `check`, highest wins:
 
@@ -40,27 +54,39 @@ Exit codes of `check`, highest wins:
 `check` prints a Markdown report and can write the same report as JSON. `issues` reads that
 JSON and keeps one open GitHub issue per upstream with pending releases: it opens the issue,
 rewrites it when the upstream state changes, and closes it once the pin has caught up. The
-issue's first line carries a digest of the upstream state it was rendered from, and that
-digest alone decides a rewrite, so a ticked checklist box or an edit to the text is left
-alone until upstream moves. An issue closed by hand stays closed while the state it was
-written for still holds, and a new one opens when the state changes. Text
-from upstream notes is only ever placed inside fenced code blocks, so an author handle or a
-pull request number in a note cannot notify anyone or link back into another repository.
+issue's first line carries a digest of the state it was rendered from, and that digest alone
+decides a rewrite, so a ticked checklist box or an edit to the text is left alone until
+upstream moves or the conformance tool reports something else. An issue closed by hand stays
+closed while the state it was written for still holds, and a new one opens when the state
+changes. With `--conform`, the state covers the tool's results: per tested release its
+verdict and, for each row that is drift or did not run, the row's identity, status and
+fix-here lines. The evidence lines are shown and are not part of the state, because they
+name the files of a fresh recording and so differ between two runs that found the same
+thing. An upstream whose conformance results are missing or incomplete keeps its issue as
+it is, as an upstream whose fetch failed does. Text from upstream notes and every string
+out of a tool report is only ever placed inside fenced code blocks, so an author handle or
+a pull request number in a note, or a name read from a CLI's files, cannot notify anyone or
+link back into another repository.
 
-stdlib only, matching the other gate helpers: it runs on a runner that has no venv. Fetching
-is injected, so every parser and the whole check run offline under
-`packages/atif-cli/tests/test_conformance_release_watch.py`.
+stdlib only, matching the other gate helpers: `check`, `plan` and `issues` run on a runner
+that has no venv (`conform` starts `mise run`, which needs the toolchain). Fetching and
+running a command are injected, so every parser, the whole check and the conform loop run
+offline under `packages/atif-cli/tests/test_conformance_release_watch.py`.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import http.client
 import json
 import os
 import re
+import signal
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -81,6 +107,8 @@ type JsonValue = str | int | float | bool | list[JsonValue] | dict[str, JsonValu
 type Fetch = Callable[[str], bytes]
 #: Call the GitHub REST API: method, path below the API root, JSON payload or None.
 type Api = Callable[[str, str, JsonValue], JsonValue]
+#: Run a command for at most so many seconds: its exit code and what it printed on stdout.
+type Execute = Callable[[Sequence[str], float], tuple[int, str]]
 
 ROOT: Final = Path(__file__).resolve().parents[1]
 DEFAULT_PINS: Final = ROOT / ".github" / "conformance-pins.json"
@@ -133,8 +161,44 @@ _ISSUE_MARKER: Final = re.compile(
 ISSUE_STATE_LENGTH: Final = 16
 ISSUE_CREATOR: Final = "github-actions[bot]"
 
+#: Releases of one upstream that one workflow run puts through the conformance tool. Each is
+#: an install of some 400 MB and a scripted recording, or two throwaway environments for
+#: harbor; three a day keeps a daily run to minutes and covers the usual week, in which each
+#: CLI releases a few times.
+CONFORM_CAP: Final = 3
+#: The exit codes of the conformance tool that are results: the chain holds, drift, and
+#: something could not run. Anything else is the tool failing (2 is its usage error).
+TOOL_EXIT_PASS: Final = 0
+TOOL_EXIT_DRIFT: Final = 1
+TOOL_EXIT_NOT_RUN: Final = 3
+#: The ``schema`` of the tool's JSON report this script reads (conformance/atif_conformance/report.py).
+TOOL_REPORT_SCHEMA: Final = 1
+MANIFEST_SCHEMA: Final = 1
+#: Seconds one install step, one `--version` call and one run of the tool may take. An
+#: install is seconds and a run a few minutes; these bound a hang, and the workflow's job
+#: timeout is set above the most they can add up to for `CONFORM_CAP` releases.
+INSTALL_TIMEOUT: Final = 300.0
+VERSION_TIMEOUT: Final = 60.0
+TOOL_TIMEOUT: Final = 900.0
+#: What `execute` returns for a command that ran out of time or could not be started, after
+#: the shell's convention.
+EXIT_TIMED_OUT: Final = 124
+EXIT_NOT_STARTED: Final = 127
+#: Environment variables a release's CLI and the tool are never handed.
+TOKEN_VARIABLES: Final = frozenset({"GITHUB_TOKEN", "GH_TOKEN"})
+#: The tool's findings in an issue stay under this many characters, which leaves the rest of
+#: `ISSUE_BODY_LIMIT` to the release notes and the checklist.
+TOOL_SECTION_LIMIT: Final = 24_000
+#: Rows shown per run of the tool and evidence lines shown per row, tried in order until the
+#: section fits. The last entry is the table alone, which always fits.
+TOOL_ROW_CAPS: Final = ((40, 10), (20, 3), (10, 1), (0, 0))
+#: Fix-here lines shown per row.
+TOOL_FIX_CAP: Final = 6
+
 _VERSION: Final = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 _DATE: Final = re.compile(r"\d{4}-\d{2}-\d{2}")
+_VERSION_IN_TEXT: Final = re.compile(r"(?<![0-9.])\d+\.\d+\.\d+(?![0-9.])")
+_UPSTREAM_KEY: Final = re.compile(r"[A-Za-z0-9_.-]+")
 _REPOSITORY: Final = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _NPM_PACKAGE: Final = re.compile(r"(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*")
 _SAFE_PATH: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*")
@@ -170,6 +234,10 @@ class UpstreamFormatError(WatchError):
 
 class RustParseError(UpstreamFormatError):
     """A Rust enum is absent, ambiguous, or written in a form this reader does not cover."""
+
+
+class ConformError(WatchError):
+    """The conformance results of one upstream are missing, incomplete or malformed."""
 
 
 # ---------------------------------------------------------------------------
@@ -213,6 +281,25 @@ def _field(document: Mapping[str, JsonValue], key: str, where: str) -> JsonValue
         msg = f"{where} has no {key!r}"
         raise UpstreamFormatError(msg)
     return document[key]
+
+
+def _count(value: JsonValue, where: str) -> int:
+    # `bool` is an `int` in Python, and `true` is not a count.
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        msg = f"{where} is not a count"
+        raise UpstreamFormatError(msg)
+    return value
+
+
+def _flag(value: JsonValue, where: str) -> bool:
+    if not isinstance(value, bool):
+        msg = f"{where} is not true or false"
+        raise UpstreamFormatError(msg)
+    return value
+
+
+def _texts(value: JsonValue, where: str) -> tuple[str, ...]:
+    return tuple(_text(item, f"{where}[]") for item in _items(value, where))
 
 
 # ---------------------------------------------------------------------------
@@ -1182,6 +1269,559 @@ def exit_code(reports: Sequence[UpstreamReport]) -> int:
 
 
 # ---------------------------------------------------------------------------
+# The conformance tool on a pending release
+#
+# The watch says which releases are newer than a pin. Whether atif-sql still processes what
+# such a release writes is the conformance tool's question, and the workflow asks it: `plan`
+# picks the releases, `conform` installs each one and runs the tool's task for that
+# upstream, and `issues` reads the reports back. What is read back was written by a job
+# that ran an upstream's program, so every field is checked before it is used, a report
+# whose summary disagrees with its rows is refused, and file names are derived here and
+# never taken from the manifest.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ToolTask:
+    """One run of the conformance tool for a release: a mise task and its fixed arguments."""
+
+    #: Short name, part of the report's file name.
+    name: str
+    task: str
+    #: The flag that carries the release's version.
+    version_flag: str
+    arguments: tuple[str, ...] = ()
+
+    def command(self) -> str:
+        """The command as an issue shows it, without the per-release arguments."""
+        return " ".join(("mise", "run", self.task, *self.arguments))
+
+
+@dataclass(frozen=True)
+class Recipe:
+    """How the workflow puts one upstream's release through the tool.
+
+    ``package`` is the npm package that ships the upstream's CLI and ``binary`` its name
+    under ``node_modules/.bin``; both are empty for an upstream with nothing to install.
+    The package is installed with its lifecycle scripts off, and ``setup_script`` names the
+    one script of the package itself that is then run with node, for a CLI whose binary is
+    put in place by it.
+    """
+
+    tasks: tuple[ToolTask, ...]
+    package: str = ""
+    binary: str = ""
+    binary_flag: str = ""
+    setup_script: str = ""
+
+
+#: Per upstream key of the pins file. Claude Code and Codex are recorded live: the tool
+#: drives the installed CLI against a local stand-in for the model endpoint. harbor gets
+#: the ATIF leg, and the engine leg over reference trajectories written by that release.
+RECIPES: Final[Mapping[str, Recipe]] = {
+    "claude-code": Recipe(
+        tasks=(
+            ToolTask(
+                "live", "conformance:claude-code", "--claude-code-version", ("--source", "live")
+            ),
+        ),
+        package="@anthropic-ai/claude-code",
+        binary="claude",
+        binary_flag="--claude-bin",
+        # The package's postinstall, which links the platform's native binary into place.
+        setup_script="install.cjs",
+    ),
+    "codex": Recipe(
+        tasks=(ToolTask("live", "conformance:codex", "--codex-version", ("--source", "live")),),
+        package="@openai/codex",
+        binary="codex",
+        binary_flag="--codex-bin",
+    ),
+    "harbor": Recipe(
+        tasks=(
+            ToolTask("atif", "conformance:atif", "--harbor-version"),
+            ToolTask("engine", "conformance:engine", "--harbor-version"),
+        ),
+    ),
+}
+
+
+def oldest_first(versions: Sequence[str]) -> list[str]:
+    """``versions`` without repeats, in version order."""
+    return sorted(set(versions), key=lambda text: _version_of(text, "a pending release"))
+
+
+def select_releases(pending: Sequence[str], cap: int) -> tuple[list[str], list[str]]:
+    """Split pending versions into the ones a run tests and the ones it leaves, each oldest first.
+
+    Up to ``cap`` releases are tested. When more are pending, the oldest ``cap - 1`` and the
+    newest are taken: the oldest are where a change first shows, and the newest is the one a
+    maintainer moves the pin to, so it is never the one left out.
+    """
+    ordered = oldest_first(pending)
+    if len(ordered) <= cap:
+        return ordered, []
+    selected = [*ordered[: cap - 1], ordered[-1]]
+    return selected, [version for version in ordered if version not in selected]
+
+
+def report_upstreams(report: Mapping[str, JsonValue]) -> list[tuple[str, dict[str, JsonValue]]]:
+    """The upstreams of a `check` report as ``(key, entry)``, with each key checked."""
+    found: list[tuple[str, dict[str, JsonValue]]] = []
+    for item in _items(_field(report, "upstreams", "the report"), "upstreams"):
+        upstream = _obj(item, "an upstream")
+        key = _text(_field(upstream, "key", "an upstream"), "key")
+        if _UPSTREAM_KEY.fullmatch(key) is None:
+            msg = f"the report names an upstream {key!r}, which is not a key this script reads"
+            raise UpstreamFormatError(msg)
+        found.append((key, upstream))
+    return found
+
+
+def pending_versions(key: str, upstream: Mapping[str, JsonValue]) -> list[str]:
+    """The versions a `check` report lists as newer than the pin of ``key``, each an X.Y.Z."""
+    versions: list[str] = []
+    for item in _items(_field(upstream, "pending", key), f"{key}.pending"):
+        release = _obj(item, f"a pending release of {key}")
+        version = _text(_field(release, "version", f"a pending release of {key}"), "version")
+        _version_of(version, f"a pending release of {key}")
+        versions.append(version)
+    return versions
+
+
+def plan_outputs(report: Mapping[str, JsonValue], cap: int) -> dict[str, str]:
+    """The job outputs for one `check` report.
+
+    ``pending-<key>`` lists every version newer than the pin and ``tested-<key>`` the ones
+    this run puts through the tool, both oldest first and separated by spaces. ``matrix`` is
+    the job matrix of the upstreams with a release to test, and ``conform`` says whether
+    there is one, because a job cannot run over an empty matrix.
+    """
+    outputs: dict[str, str] = {}
+    include: list[JsonValue] = []
+    for key, upstream in report_upstreams(report):
+        pending = oldest_first(pending_versions(key, upstream))
+        tested = select_releases(pending, cap)[0] if key in RECIPES else []
+        outputs[f"pending-{key}"] = " ".join(pending)
+        outputs[f"tested-{key}"] = " ".join(tested)
+        if tested:
+            include.append({"upstream": key})
+    outputs["matrix"] = json.dumps({"include": include}, separators=(",", ":"))
+    outputs["conform"] = "true" if include else "false"
+    return outputs
+
+
+@dataclass(frozen=True)
+class ToolRow:
+    """One row of a tool report that is drift or did not run."""
+
+    #: ``drift`` or ``not-run``.
+    status: str
+    point: str
+    version: str
+    check: str
+    source: str
+    evidence: tuple[str, ...]
+    #: ``(file, where, change)`` of each fix-here entry.
+    fixes: tuple[tuple[str, str, str], ...]
+
+
+@dataclass(frozen=True)
+class ToolRun:
+    """One run of the tool against one release: its exit code, its counts, its open rows."""
+
+    task: ToolTask
+    exit_code: int
+    passed: int
+    drift: int
+    not_run: int
+    #: The drift rows, then the rows that did not run, each in report order.
+    rows: tuple[ToolRow, ...]
+
+
+@dataclass(frozen=True)
+class ReleaseRun:
+    """What the workflow did with one pending release."""
+
+    version: str
+    #: ``tested``, ``skipped`` (left out by the cap) or ``failed`` (the release could not be
+    #: installed, or the tool did not produce a report that agrees with its exit code).
+    status: str
+    reason: str = ""
+    runs: tuple[ToolRun, ...] = ()
+
+
+@dataclass(frozen=True)
+class ToolFindings:
+    """The conformance results for one upstream's pending releases, oldest first."""
+
+    key: str
+    cap: int
+    releases: tuple[ReleaseRun, ...]
+
+    def failed(self) -> list[str]:
+        """The versions the workflow could not run the tool on."""
+        return [release.version for release in self.releases if release.status == "failed"]
+
+
+def report_stem(key: str, version: str, task: ToolTask) -> str:
+    """The file name, without its suffix, of the tool report for one release and one task."""
+    return f"{key}-{version}-{task.name}"
+
+
+def manifest_name(key: str) -> str:
+    """The file name of the manifest `conform` writes for one upstream."""
+    return f"conform-{key}.json"
+
+
+def _expect(document: Mapping[str, JsonValue], key: str, wanted: JsonValue, where: str) -> None:
+    if document.get(key) != wanted:
+        msg = f"{where} has {key} {document.get(key)!r}; this script reads {wanted!r}"
+        raise UpstreamFormatError(msg)
+
+
+def _optional_text(value: JsonValue, where: str) -> str:
+    return "" if value is None else _text(value, where)
+
+
+def _tool_row(value: JsonValue, where: str) -> ToolRow | None:
+    row = _obj(value, where)
+    status = _text(_field(row, "status", where), f"{where}.status")
+    if status not in {"pass", "drift", "not-run"}:
+        msg = f"{where}.status is {status!r}"
+        raise UpstreamFormatError(msg)
+    if status == "pass":
+        return None
+    fixes: list[tuple[str, str, str]] = []
+    for item in _items(_field(row, "fix_here", where), f"{where}.fix_here"):
+        fix = _obj(item, f"{where}.fix_here[]")
+        fixes.append(
+            (
+                _text(_field(fix, "file", where), f"{where}.fix_here[].file"),
+                _optional_text(fix.get("where"), f"{where}.fix_here[].where"),
+                _optional_text(fix.get("change"), f"{where}.fix_here[].change"),
+            )
+        )
+    return ToolRow(
+        status=status,
+        point=_text(_field(row, "point", where), f"{where}.point"),
+        version=_optional_text(row.get("version"), f"{where}.version"),
+        check=_text(_field(row, "check", where), f"{where}.check"),
+        source=_optional_text(row.get("source"), f"{where}.source"),
+        evidence=_texts(_field(row, "evidence", where), f"{where}.evidence"),
+        fixes=tuple(fixes),
+    )
+
+
+def read_tool_run(directory: Path, key: str, version: str, task: ToolTask) -> ToolRun:
+    """Read the tool's JSON report for one release and one task, and hold it to itself.
+
+    The exit code the report states has to be the one its rows give (1 with a drift row, 3
+    with a row that did not run and none that drifted, else 0), and its counts have to be
+    the counts of its rows. A report that fails either was not written by the tool's
+    report writer, or was cut short.
+    """
+    path = directory / f"{report_stem(key, version, task)}.json"
+    where = path.name
+    try:
+        document = _obj(_read_json(path), where)
+        _expect(document, "schema", TOOL_REPORT_SCHEMA, where)
+        summary = _obj(_field(document, "summary", where), f"{where} summary")
+        stated = {
+            name: _count(_field(summary, name, f"{where} summary"), f"{where} summary.{name}")
+            for name in ("pass", "drift", "not_run", "exit_code")
+        }
+        results = _items(_field(document, "results", where), f"{where} results")
+        rows = [
+            row
+            for index, item in enumerate(results)
+            if (row := _tool_row(item, f"{where} results[{index}]")) is not None
+        ]
+    except (ConfigError, UpstreamFormatError) as error:
+        raise ConformError(str(error)) from error
+    drift = [row for row in rows if row.status == "drift"]
+    not_run = [row for row in rows if row.status == "not-run"]
+    counted = {
+        "pass": len(results) - len(rows),
+        "drift": len(drift),
+        "not_run": len(not_run),
+        "exit_code": (
+            TOOL_EXIT_DRIFT if drift else TOOL_EXIT_NOT_RUN if not_run else TOOL_EXIT_PASS
+        ),
+    }
+    if stated != counted:
+        msg = f"{where}: its summary says {stated} and its rows give {counted}"
+        raise ConformError(msg)
+    return ToolRun(
+        task=task,
+        exit_code=stated["exit_code"],
+        passed=stated["pass"],
+        drift=stated["drift"],
+        not_run=stated["not_run"],
+        rows=(*drift, *not_run),
+    )
+
+
+def execute(argv: Sequence[str], timeout: float) -> tuple[int, str]:
+    """Run ``argv`` from the repository root, without the token: exit code and stdout.
+
+    stderr goes to this process's own, so an install or a tool that fails says why in the
+    job log. A command that runs out of time is 124 and one that cannot be started is 127.
+    The command gets a process group of its own, and running out of time kills the group:
+    `mise run` starts the tool, which starts a CLI, and a CLI left waiting on its input
+    would otherwise outlive the run it was started for.
+    """
+    environment = {name: value for name, value in os.environ.items() if name not in TOKEN_VARIABLES}
+    try:
+        process = subprocess.Popen(  # noqa: S603 - a fixed command line; versions are checked X.Y.Z
+            list(argv),
+            cwd=ROOT,
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            start_new_session=True,
+        )
+    except OSError as error:
+        sys.stderr.write(f"conformance watch: cannot start {argv[0]}: {error}\n")
+        return EXIT_NOT_STARTED, ""
+    with process:
+        try:
+            printed, _ = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+            sys.stderr.write(f"conformance watch: {argv[0]} did not finish in {timeout:.0f} s\n")
+            return EXIT_TIMED_OUT, ""
+    return process.returncode, printed
+
+
+def install_release(
+    recipe: Recipe, version: str, tools: Path, run: Execute
+) -> tuple[Path | None, str]:
+    """Install one release of an upstream's CLI under ``tools``: its binary, or why not.
+
+    The install counts only when the binary then reports the version that was asked for.
+    """
+    spec = f"{recipe.package}@{version}"
+    prefix = tools / f"{recipe.binary}-{version}"
+    code, _ = run(
+        [
+            "npm",
+            "install",
+            "--prefix",
+            str(prefix),
+            "--no-audit",
+            "--no-fund",
+            "--ignore-scripts",
+            "--loglevel=error",
+            spec,
+        ],
+        INSTALL_TIMEOUT,
+    )
+    if code:
+        return None, f"npm install of {spec} exited {code}"
+    modules = prefix / "node_modules"
+    if recipe.setup_script:
+        script = modules.joinpath(*recipe.package.split("/"), recipe.setup_script)
+        code, _ = run(["node", str(script)], INSTALL_TIMEOUT)
+        if code:
+            return None, f"{recipe.setup_script} of {spec} exited {code}"
+    binary = modules / ".bin" / recipe.binary
+    code, printed = run([str(binary), "--version"], VERSION_TIMEOUT)
+    if code or version not in _VERSION_IN_TEXT.findall(printed):
+        return None, f"the installed {recipe.binary} of {spec} does not report version {version}"
+    return binary, ""
+
+
+def run_tool(
+    key: str,
+    version: str,
+    task: ToolTask,
+    binary_arguments: Sequence[str],
+    out: Path,
+    run: Execute,
+) -> tuple[ToolRun | None, str]:
+    """Run one task of the tool against one release: what it reported, or why that is no result."""
+    stem = out / report_stem(key, version, task)
+    code, _ = run(
+        [
+            "mise",
+            "run",
+            task.task,
+            *task.arguments,
+            *binary_arguments,
+            task.version_flag,
+            version,
+            "--json-out",
+            f"{stem}.json",
+            "--markdown-out",
+            f"{stem}.md",
+        ],
+        TOOL_TIMEOUT,
+    )
+    if code not in {TOOL_EXIT_PASS, TOOL_EXIT_DRIFT, TOOL_EXIT_NOT_RUN}:
+        return None, f"`{task.command()}` exited {code}, which is not a result of the tool"
+    try:
+        found = read_tool_run(out, key, version, task)
+    except ConformError as error:
+        return None, f"`{task.command()}` exited {code} and its report cannot be used: {error}"
+    if found.exit_code != code:
+        reason = f"`{task.command()}` exited {code} and its report says {found.exit_code}"
+        return None, reason
+    return found, ""
+
+
+def run_conformance(
+    key: str,
+    pending: Sequence[str],
+    cap: int,
+    out: Path,
+    tools: Path,
+    run: Execute,
+) -> ToolFindings:
+    """Put the selected pending releases of one upstream through the tool, oldest first.
+
+    A release that cannot be installed, or whose run is not a result, is ``failed`` and the
+    next release is still run: one release that fails says nothing about the others.
+    """
+    recipe = RECIPES.get(key)
+    if recipe is None:
+        msg = f"no conformance run is defined for upstream {key!r}"
+        raise ConformError(msg)
+    selected, _ = select_releases(pending, cap)
+    releases: list[ReleaseRun] = []
+    for version in oldest_first(pending):
+        if version not in selected:
+            releases.append(ReleaseRun(version, "skipped"))
+            continue
+        binary_arguments: list[str] = []
+        if recipe.package:
+            binary, reason = install_release(recipe, version, tools, run)
+            if binary is None:
+                releases.append(ReleaseRun(version, "failed", reason))
+                continue
+            binary_arguments = [recipe.binary_flag, str(binary)]
+        runs: list[ToolRun] = []
+        reason = ""
+        for task in recipe.tasks:
+            found, reason = run_tool(key, version, task, binary_arguments, out, run)
+            if found is None:
+                break
+            runs.append(found)
+        releases.append(ReleaseRun(version, "failed" if reason else "tested", reason, tuple(runs)))
+    return ToolFindings(key=key, cap=cap, releases=tuple(releases))
+
+
+def manifest_json(findings: ToolFindings) -> dict[str, JsonValue]:
+    """The manifest of one upstream's conformance runs, as `conform` writes it."""
+    releases: list[JsonValue] = [
+        {
+            "version": release.version,
+            "status": release.status,
+            "reason": release.reason,
+            "runs": [
+                {
+                    "name": found.task.name,
+                    "task": found.task.task,
+                    "exit_code": found.exit_code,
+                    "report": f"{report_stem(findings.key, release.version, found.task)}.json",
+                }
+                for found in release.runs
+            ],
+        }
+        for release in findings.releases
+    ]
+    return {
+        "schema": MANIFEST_SCHEMA,
+        "upstream": findings.key,
+        "cap": findings.cap,
+        "releases": releases,
+    }
+
+
+def _manifest_statuses(manifest: Mapping[str, JsonValue], where: str) -> dict[str, str]:
+    """Version to status for each release a manifest lists."""
+    statuses: dict[str, str] = {}
+    for item in _items(_field(manifest, "releases", where), f"{where} releases"):
+        release = _obj(item, f"{where} releases[]")
+        version = _text(_field(release, "version", where), f"{where} releases[].version")
+        _version_of(version, f"{where} releases[].version")
+        status = _text(_field(release, "status", where), f"{where} releases[].status")
+        if status not in {"tested", "skipped", "failed"} or version in statuses:
+            msg = f"{where} lists release {version} as {status!r}, or twice"
+            raise UpstreamFormatError(msg)
+        statuses[version] = status
+    return statuses
+
+
+def read_findings(directory: Path, key: str, pending: Sequence[str]) -> ToolFindings:
+    """Read back what `conform` wrote for ``key``, and the tool report of each tested release.
+
+    The manifest has to account for exactly the pending releases of the `check` report it is
+    read beside. Only a release's version and status are taken from it; which reports a
+    tested release has is the recipe's to say, and each is read from the file name this
+    script derives.
+    """
+    recipe = RECIPES.get(key)
+    path = directory / manifest_name(key)
+    where = path.name
+    if recipe is None or not path.is_file():
+        msg = f"there is no conformance result for {key} ({where} is absent)"
+        raise ConformError(msg)
+    try:
+        manifest = _obj(_read_json(path), where)
+        _expect(manifest, "schema", MANIFEST_SCHEMA, where)
+        _expect(manifest, "upstream", key, where)
+        cap = _count(_field(manifest, "cap", where), f"{where} cap")
+        statuses = _manifest_statuses(manifest, where)
+    except (ConfigError, UpstreamFormatError) as error:
+        raise ConformError(str(error)) from error
+    expected = oldest_first(pending)
+    if sorted(statuses) != sorted(expected):
+        msg = (
+            f"{where} covers {', '.join(oldest_first(list(statuses))) or 'no release'}, and "
+            f"the report lists {', '.join(expected) or 'none'} as pending"
+        )
+        raise ConformError(msg)
+    return ToolFindings(
+        key=key,
+        cap=cap,
+        releases=tuple(
+            ReleaseRun(
+                version,
+                statuses[version],
+                runs=tuple(read_tool_run(directory, key, version, task) for task in recipe.tasks)
+                if statuses[version] == "tested"
+                else (),
+            )
+            for version in expected
+        ),
+    )
+
+
+def tool_state(findings: ToolFindings) -> str:
+    """What of the tool's findings counts as the state an issue was written for.
+
+    Per release its status, per run its exit code, and per open row its identity, status and
+    fix-here entries. Not the evidence and not the count of passing rows: evidence names
+    the files of a fresh recording, which differ between two runs that found the same thing.
+    """
+    lines = [f"cap {findings.cap}"]
+    for release in findings.releases:
+        lines.append(f"release {release.version} {release.status}")
+        for found in release.runs:
+            lines.append(f"run {found.task.name} exit {found.exit_code}")
+            lines += [
+                json.dumps([row.status, row.point, row.version, row.check, row.source, row.fixes])
+                for row in found.rows
+            ]
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
 # Rendering. Upstream text goes inside fenced blocks and code spans only: GitHub resolves
 # no @mention, issue reference or link there, so a note cannot notify its author or leave a
 # backlink on an upstream pull request.
@@ -1303,6 +1943,91 @@ def _render_findings(report: UpstreamReport, cap: int) -> list[str]:
     return out
 
 
+_VERDICTS: Final = {
+    TOOL_EXIT_PASS: "the chain holds",
+    TOOL_EXIT_DRIFT: "drift",
+    TOOL_EXIT_NOT_RUN: "not checked in full",
+}
+_ROW_LABELS: Final = {"drift": "drift", "not-run": "not run"}
+
+
+def _flat(text: str) -> str:
+    """``text`` on one line, clipped: what one line of a fenced block may hold."""
+    return _clip(" ".join(text.split()))
+
+
+def _row_lines(row: ToolRow, evidence_cap: int) -> list[str]:
+    version = f" {row.version}" if row.version else ""
+    source = f" ({row.source} sessions)" if row.source else ""
+    lines = [_flat(f"{_ROW_LABELS[row.status]}: {row.point}{version}: {row.check}{source}")]
+    lines += [f"  - {_flat(line)}" for line in row.evidence[:evidence_cap]]
+    hidden = len(row.evidence) - min(len(row.evidence), evidence_cap)
+    if hidden:
+        lines.append(f"  - {hidden} more evidence line(s) are in the report")
+    for file, where, change in row.fixes[:TOOL_FIX_CAP]:
+        place = file + (f", {where}" if where else "") + (f": {change}" if change else "")
+        lines.append(f"  fix here: {_flat(place)}")
+    return lines
+
+
+def _render_tool(findings: ToolFindings, row_cap: int, evidence_cap: int) -> list[str]:
+    """The tool's findings for one upstream: a table of the releases, then each run's open rows.
+
+    Everything read from a tool report is inside a fenced block. Outside one are only this
+    script's own words, the commands of `RECIPES`, checked versions and counts.
+    """
+    out = [
+        "### What the conformance tool found",
+        "",
+        (
+            "The workflow ran the conformance tool against the releases below, oldest first, "
+            f"up to {findings.cap} a run with the newest always among them. A drift row is "
+            "work: it names the file to edit. A row that did not run says why and proves "
+            "nothing either way. The full reports are artifacts of the workflow run."
+        ),
+        "",
+        "| Release | Run | Result | Drift | Not run | Passed |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for release in findings.releases:
+        if release.status == "skipped":
+            out.append(
+                f"| {release.version} | not run: more than {findings.cap} releases are "
+                "pending, and this one is neither among the oldest nor the newest | | | | |"
+            )
+        elif release.status == "failed":
+            out.append(f"| {release.version} | could not be run; see the workflow run | | | | |")
+        out += [
+            f"| {release.version} | `{found.task.command()}` | {_VERDICTS[found.exit_code]} "
+            f"| {found.drift} | {found.not_run} | {found.passed} |"
+            for found in release.runs
+        ]
+    for release in findings.releases:
+        for found in release.runs:
+            if not found.rows:
+                continue
+            out += ["", f"**{release.version}**, `{found.task.command()}`", ""]
+            shown = found.rows[:row_cap]
+            if shown:
+                out += _fenced([line for row in shown for line in _row_lines(row, evidence_cap)])
+            hidden = len(found.rows) - len(shown)
+            if hidden:
+                out += ["", f"{hidden} more row(s) are in the report artifact."]
+    return out
+
+
+def _tool_section(findings: ToolFindings | None) -> list[str]:
+    """`_render_tool` at the first row and evidence caps that keep it under its limit."""
+    if findings is None:
+        return []
+    section: list[str] = []
+    for row_cap, evidence_cap in TOOL_ROW_CAPS:
+        section = _render_tool(findings, row_cap, evidence_cap)
+        if len("\n".join(section)) <= TOOL_SECTION_LIMIT:
+            break
+    return [*section, ""]
+
+
 def issue_title(report: UpstreamReport) -> str:
     """The issue title: the upstream and the newest version awaiting review."""
     pin = report.pin
@@ -1312,7 +2037,11 @@ def issue_title(report: UpstreamReport) -> str:
 
 
 def issue_state(title: str, text: str) -> str:
-    """A short digest of one upstream state: the issue's title and its text below the marker.
+    """A short digest of one state: the issue's title and the text that stands for the state.
+
+    For an issue without tool findings that text is the issue's own text below the marker,
+    with every flagged line shown. With tool findings it is that text without them, followed
+    by :func:`tool_state`, so the evidence lines of a fresh recording do not move it.
 
     The marker of an issue carries it, and `issues` rewrites an issue only when the digest of
     a new report differs from the one in the issue. Comparing digests and never the stored
@@ -1337,8 +2066,12 @@ def marker_state(body: object, key: str) -> str | None:
     return None
 
 
-def issue_body(report: UpstreamReport) -> str:
-    """The issue text for one upstream. The same upstream state always renders the same text."""
+def issue_body(report: UpstreamReport, tool: ToolFindings | None = None) -> str:
+    """The issue text for one upstream, with the conformance tool's findings when there are any.
+
+    The same upstream state and the same tool state always carry the same digest in the
+    marker.
+    """
     pin = report.pin
     count = len(report.pending)
     lead = (
@@ -1355,8 +2088,8 @@ def issue_body(report: UpstreamReport) -> str:
         "",
         (
             "`.github/workflows/conformance.yml` opens this issue, rewrites it when the "
-            "upstream state changes, and closes it once the pin in "
-            "`.github/conformance-pins.json` reaches the newest release. A rewrite replaces "
+            "upstream state or the conformance tool's result changes, and closes it once "
+            "the pin in `.github/conformance-pins.json` reaches the newest release. A rewrite replaces "
             "this text and clears the checklist; until then ticked boxes and edits stay. "
             "Closing this issue by hand sets the upstream aside: no new issue opens until "
             "its state changes."
@@ -1364,11 +2097,16 @@ def issue_body(report: UpstreamReport) -> str:
         "",
     ]
     tail = ["", "### Checklist", "", *(f"- [ ] {item}" for item in pin.checklist)]
-    title = issue_title(report)
+    # The state is taken from text no cap has shortened and no evidence line is part of, so
+    # neither the fitting below nor a recording's file names can move it.
+    stands_for = _joined([*head, *_render_findings(report, FLAGGED_LINE_CAPS[0]), *tail])
+    if tool is not None:
+        stands_for += tool_state(tool)
+    marker = ISSUE_MARKER.format(key=pin.key, state=issue_state(issue_title(report), stands_for))
+    found = _tool_section(tool)
     body = ""
     for cap in FLAGGED_LINE_CAPS:
-        text = _joined([*head, *_render_findings(report, cap), *tail])
-        marker = ISSUE_MARKER.format(key=pin.key, state=issue_state(title, text))
+        text = _joined([*head, *found, *_render_findings(report, cap), *tail])
         body = f"{marker}\n{text}"
         if len(body) <= ISSUE_BODY_LIMIT:
             break
@@ -1449,6 +2187,8 @@ def report_json(
             {
                 "key": report.pin.key,
                 "title": report.pin.title,
+                "kind": report.pin.kind,
+                "checklist": list(report.pin.checklist),
                 "status": report.status(),
                 "pinned": {
                     "version": report.pin.version,
@@ -1465,6 +2205,133 @@ def report_json(
             }
         )
     return {"schema": 1, "generated_at": generated_at, "exit_code": code, "upstreams": upstreams}
+
+
+def _release_from_json(value: JsonValue, where: str) -> Release:
+    entry = _obj(value, where)
+    flagged: list[tuple[str, tuple[str, ...]]] = []
+    for item in _items(_field(entry, "flagged", where), f"{where}.flagged"):
+        match = _obj(item, f"{where}.flagged[]")
+        flagged.append(
+            (
+                _text(_field(match, "line", where), f"{where}.flagged[].line"),
+                _texts(_field(match, "terms", where), f"{where}.flagged[].terms"),
+            )
+        )
+    return Release(
+        version=_text(_field(entry, "version", where), f"{where}.version"),
+        url=_text(_field(entry, "url", where), f"{where}.url"),
+        tag=_text(_field(entry, "tag", where), f"{where}.tag"),
+        published=_text(_field(entry, "published", where), f"{where}.published"),
+        notes_found=_flag(_field(entry, "notes_found", where), f"{where}.notes_found"),
+        note_lines=_count(_field(entry, "note_lines", where), f"{where}.note_lines"),
+        flagged=tuple(flagged),
+    )
+
+
+def _diff_from_json(value: JsonValue, where: str) -> EnumDiff:
+    entry = _obj(value, where)
+    unknown: list[tuple[str, str]] = []
+    for item in _items(_field(entry, "unknown", where), f"{where}.unknown"):
+        name = _obj(item, f"{where}.unknown[]")
+        unknown.append(
+            (
+                _text(_field(name, "wire_name", where), f"{where}.unknown[].wire_name"),
+                _text(_field(name, "variant", where), f"{where}.unknown[].variant"),
+            )
+        )
+    return EnumDiff(
+        enum=_text(_field(entry, "enum", where), f"{where}.enum"),
+        path=_text(_field(entry, "path", where), f"{where}.path"),
+        ref=_text(_field(entry, "ref", where), f"{where}.ref"),
+        section=_text(_field(entry, "known_shapes", where), f"{where}.known_shapes"),
+        wire_names=_count(_field(entry, "wire_names", where), f"{where}.wire_names"),
+        unknown=tuple(unknown),
+        removed=_texts(_field(entry, "removed", where), f"{where}.removed"),
+        unlisted_aliases=_texts(
+            _field(entry, "unlisted_aliases", where), f"{where}.unlisted_aliases"
+        ),
+        problem=_text(_field(entry, "problem", where), f"{where}.problem"),
+    )
+
+
+def upstream_from_json(key: str, upstream: Mapping[str, JsonValue]) -> UpstreamReport:
+    """One upstream of a `check` report, read back into what the renderers take.
+
+    The pin carries what an issue shows of it (title, version, date, checklist) and not
+    where its releases are fetched from, which the report does not hold.
+    """
+    pinned = _obj(_field(upstream, "pinned", key), f"{key}.pinned")
+    pin = Pin(
+        key=key,
+        title=_text(_field(upstream, "title", key), f"{key}.title"),
+        kind=_text(_field(upstream, "kind", key), f"{key}.kind"),
+        version=_text(_field(pinned, "version", key), f"{key}.pinned.version"),
+        verified_on=_text(_field(pinned, "verified_on", key), f"{key}.pinned.verified_on"),
+        checklist=_texts(_field(upstream, "checklist", key), f"{key}.checklist"),
+        tag=_text(_field(pinned, "tag", key), f"{key}.pinned.tag"),
+    )
+    return UpstreamReport(
+        pin=pin,
+        newest=_text(_field(upstream, "newest", key), f"{key}.newest"),
+        pending=[
+            _release_from_json(item, f"{key}.pending[{index}]")
+            for index, item in enumerate(_items(_field(upstream, "pending", key), "pending"))
+        ],
+        structure=[
+            _diff_from_json(item, f"{key}.structure[{index}]")
+            for index, item in enumerate(_items(_field(upstream, "structure", key), "structure"))
+        ],
+        notes=list(_texts(_field(upstream, "notes", key), f"{key}.notes")),
+        errors=list(_texts(_field(upstream, "errors", key), f"{key}.errors")),
+    )
+
+
+def with_tool_findings(
+    report: Mapping[str, JsonValue], directory: Path
+) -> tuple[dict[str, JsonValue], list[str]]:
+    """A `check` report whose open issues carry the conformance results under ``directory``.
+
+    Returns the report and one line per upstream whose results could not be used. Such an
+    upstream's issue is left as it is: a run that could not install a release, or whose
+    result is missing, says nothing about the upstream, and writing that into the issue
+    would reset its checklist for a failure of the workflow.
+    """
+    upstreams: list[JsonValue] = []
+    problems: list[str] = []
+    for key, entry in report_upstreams(report):
+        upstream = dict(entry)
+        wanted = _text(_field(upstream, "issue_wanted", key), "issue_wanted")
+        pending = pending_versions(key, upstream)
+        if wanted == "open" and pending and key in RECIPES:
+            try:
+                findings = read_findings(directory, key, pending)
+                if findings.failed():
+                    msg = f"the tool could not be run on {key} {', '.join(findings.failed())}"
+                    raise ConformError(msg)
+                rebuilt = upstream_from_json(key, upstream)
+                issue: JsonValue = {
+                    "title": issue_title(rebuilt),
+                    "body": issue_body(rebuilt, findings),
+                }
+                upstream["issue"] = issue
+            except WatchError as error:
+                upstream["issue_wanted"] = "untouched"
+                upstream["issue"] = None
+                problems.append(f"{key}: {error}; its issue is left as it is")
+        upstreams.append(upstream)
+    return {**report, "upstreams": upstreams}, problems
+
+
+def render_conformance(findings: ToolFindings) -> str:
+    """The Markdown summary of one upstream's conformance runs, for the job summary."""
+    out = [f"# Conformance runs: {findings.key}", ""]
+    out += _render_tool(findings, *TOOL_ROW_CAPS[0])
+    failed = [release for release in findings.releases if release.status == "failed"]
+    if failed:
+        out += ["", "## Could not be run", ""]
+        out += [f"- {release.version}: {release.reason}" for release in failed]
+    return _joined(out)
 
 
 # ---------------------------------------------------------------------------
@@ -1725,12 +2592,53 @@ def _check(args: argparse.Namespace) -> int:
     return code
 
 
+def _plan(args: argparse.Namespace) -> int:
+    try:
+        outputs = plan_outputs(_obj(_read_json(args.report), str(args.report)), args.cap)
+    except WatchError as error:
+        sys.stderr.write(f"conformance watch: {error}\n")
+        return EXIT_BROKEN
+    lines = "".join(f"{name}={value}\n" for name, value in outputs.items())
+    sys.stdout.write(lines)
+    if args.github_output is not None:
+        with args.github_output.open("a", encoding="utf-8") as stream:
+            stream.write(lines)
+    return EXIT_CURRENT
+
+
+def _conform(args: argparse.Namespace) -> int:
+    out: Path = args.out.resolve()
+    try:
+        report = _obj(_read_json(args.report), str(args.report))
+        entries = dict(report_upstreams(report))
+        if args.upstream not in entries:
+            msg = f"{args.report} has no upstream {args.upstream!r}"
+            raise ConformError(msg)
+        pending = pending_versions(args.upstream, entries[args.upstream])
+        out.mkdir(parents=True, exist_ok=True)
+        findings = run_conformance(
+            args.upstream, pending, args.cap, out, args.tools.resolve(), execute
+        )
+    except WatchError as error:
+        sys.stderr.write(f"conformance watch: {error}\n")
+        return EXIT_BROKEN
+    manifest = json.dumps(manifest_json(findings), indent=2) + "\n"
+    (out / manifest_name(args.upstream)).write_text(manifest, encoding="utf-8")
+    summary = render_conformance(findings)
+    (out / manifest_name(args.upstream)).with_suffix(".md").write_text(summary, encoding="utf-8")
+    sys.stdout.write(summary)
+    return EXIT_BROKEN if findings.failed() else EXIT_CURRENT
+
+
 def _issues(args: argparse.Namespace) -> int:
     if _REPOSITORY.fullmatch(args.repository or "") is None:
         sys.stderr.write("conformance watch: --repository must be OWNER/NAME\n")
         return EXIT_BROKEN
+    problems: list[str] = []
     try:
         report = _obj(_read_json(args.report), str(args.report))
+        if args.conform is not None:
+            report, problems = with_tool_findings(report, args.conform)
         api = github_api(_token())
         issues = watch_issues(api, args.repository, args.creator)
         actions = plan_issue_actions(report, issues)
@@ -1740,13 +2648,28 @@ def _issues(args: argparse.Namespace) -> int:
                 + (f"#{action.number}" if action.number else repr(action.title))
                 for action in actions
             ]
+            if args.show_bodies:
+                written = [action for action in actions if action.kind in {"create", "update"}]
+                log += [
+                    f"\n--- {action.upstream}: {action.title}\n\n{action.body.rstrip()}"
+                    for action in written
+                ]
         else:
             log = apply_issue_actions(actions, api, args.repository)
     except WatchError as error:
         sys.stderr.write(f"conformance watch: {error}\n")
         return EXIT_BROKEN
     sys.stdout.write("".join(f"{line}\n" for line in log) or "no issue to open, rewrite or close\n")
-    return EXIT_CURRENT
+    sys.stderr.write("".join(f"conformance watch: {problem}\n" for problem in problems))
+    return EXIT_BROKEN if problems else EXIT_CURRENT
+
+
+def _cap(text: str) -> int:
+    cap = int(text)
+    if cap < 1:
+        msg = "the cap is at least 1"
+        raise argparse.ArgumentTypeError(msg)
+    return cap
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -1761,11 +2684,36 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument("--json-out", type=Path, help="also write the report as JSON")
     check.add_argument("--markdown-out", type=Path, help="also write the Markdown report here")
     check.set_defaults(run=_check)
+    plan = commands.add_parser("plan", help="job outputs: the releases to run the tool on")
+    plan.add_argument("--report", type=Path, required=True, help="the JSON `check` wrote")
+    plan.add_argument("--cap", type=_cap, default=CONFORM_CAP, help="releases per upstream")
+    plan.add_argument("--github-output", type=Path, help="also append the outputs to this file")
+    plan.set_defaults(run=_plan)
+    conform = commands.add_parser(
+        "conform", help="run the conformance tool on one upstream's pending releases"
+    )
+    conform.add_argument("--report", type=Path, required=True, help="the JSON `check` wrote")
+    conform.add_argument("--upstream", required=True, help="a key of the pins file")
+    conform.add_argument("--out", type=Path, required=True, help="where the reports go")
+    conform.add_argument(
+        "--tools",
+        type=Path,
+        default=Path(tempfile.gettempdir()) / "conformance-tools",
+        help="where releases are installed",
+    )
+    conform.add_argument("--cap", type=_cap, default=CONFORM_CAP, help="releases per upstream")
+    conform.set_defaults(run=_conform)
     issues = commands.add_parser("issues", help="open, rewrite or close one issue per upstream")
     issues.add_argument("--report", type=Path, required=True, help="the JSON `check` wrote")
+    issues.add_argument(
+        "--conform", type=Path, help="a directory of `conform` results to put in the issues"
+    )
     issues.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY"))
     issues.add_argument("--creator", default=ISSUE_CREATOR, help="the account whose issues count")
     issues.add_argument("--dry-run", action="store_true", help="print the plan and change nothing")
+    issues.add_argument(
+        "--show-bodies", action="store_true", help="with --dry-run, print what would be written"
+    )
     issues.set_defaults(run=_issues)
     return parser
 
