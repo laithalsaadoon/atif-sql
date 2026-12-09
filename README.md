@@ -94,7 +94,7 @@ search on this machine are free.
 | Find related work across both agent histories | [`atif-sql search --all-corpora '<text>'`](docs/reference/cli.md#search) | **Costs money.** Searches all corpora's embedding stores and identifies each result's corpus. Needs the lake and existing embeddings. |
 | Free space in a corpus from an older version | [`atif-sql corpus slim`](docs/reference/cli.md#corpus-slim) | Previews byte savings. `--no-dry-run` compresses JSON and removes old parquet only after lake verification succeeds. |
 | Keep your history refreshed without remembering each run | [`atif-sql cron install --script <refresh-script>`](docs/reference/cli.md#cron-install) | Prints a schedule to review and install manually. The schedule includes paid embedding and analytics. Obtain `scripts/atif-sql-refresh.sh` from a repo checkout; packaged installs need its explicit path. |
-| Check whether scheduled refreshes ran | [`atif-sql cron status --script <refresh-script>`](docs/reference/cli.md#cron-status) | Shows each lane's last completion, skip, and current lock holder from the refresh script's logs. |
+| Check whether scheduled refreshes ran | [`atif-sql cron status`](docs/reference/cli.md#cron-status) | Free and read-only. Shows each lane's last completion, skip, and current lock holder from the refresh script's logs, rotated files included. Finds the script from the lane lines in your crontab; pass `--script <refresh-script>` when the lanes aren't in your crontab. |
 
 ## How the source is organized
 

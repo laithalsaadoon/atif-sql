@@ -63,6 +63,30 @@
 # which is what the per-mode lock preserves. flock is NONBLOCKING: a busy lane
 # means SKIP this tick, never queue behind it.
 #
+# THE LOG ROTATES ITSELF. Every lane appends to one log,
+# $RUN_DIR/atif-sql-refresh.log, and nothing else trims it. Once a lane holds
+# its own lock it checks the log's size. Past ATIF_SQL_REFRESH_LOG_MAX_SIZE
+# (default 10M: a byte count, or one with a K, M or G suffix in powers of
+# 1024; `off` never rotates) it shifts .log.1 to .log.2 and so on, renames the
+# log to .log.1, and keeps the newest ATIF_SQL_REFRESH_LOG_KEEP rotated files
+# (default 3). The rules, each with its reason:
+#   * Rotation takes its own lock (atif-sql-refresh-rotate.lock), nonblocking
+#     like the lane locks. Lanes of different modes run side by side, and two
+#     of them shifting the same files would rename one's fresh .log.1 over the
+#     other's. A lane that finds the lock busy leaves the rotation to its
+#     holder. The winner measures the log again under the lock, so a lane
+#     that measured the old log can't rotate the new one.
+#   * It renames, and never copies or truncates, so no lane loses a line. A
+#     CLI call another lane started before the rename keeps appending through
+#     the descriptor it holds, and those lines land in the renamed file; each
+#     `log` call opens the log by name and lands in the new one.
+#   * `atif-sql cron status` and the vector probe's median read the rotated
+#     files with the live one, oldest first, so a lane whose last run sits in
+#     .log.1 still reports it. The file that falls off the end (past KEEP) is
+#     the only history either loses.
+#   * A malformed size or count refuses the lane (exit 64, FATAL in the log),
+#     the same as a malformed memory budget.
+#
 # COST POSTURE (CONTRACT-V2 §Cost guards): `analyze` defaults dry_run=true;
 # `--no-dry-run` appears exactly ONCE in this file's executable code, in the
 # llm lane, and the selftest counts it.
@@ -320,6 +344,70 @@ if ! flock -n 9; then
 fi
 echo $$ > "$PIDFILE"
 
+# LOG ROTATION (see header). Once per tick, by a lane that holds its own lock,
+# before any CLI call of this tick opens the log. fd 7 holds the rotation lock
+# for the renames only and is closed before anything else runs, so no CLI call
+# can inherit it.
+LOG_MAX_SIZE="${ATIF_SQL_REFRESH_LOG_MAX_SIZE:-10M}"
+LOG_KEEP="${ATIF_SQL_REFRESH_LOG_KEEP:-3}"
+if ! [[ "$LOG_MAX_SIZE" =~ ^([0-9]+[KMG]?|off)$ ]]; then
+  log "FATAL: ATIF_SQL_REFRESH_LOG_MAX_SIZE='$LOG_MAX_SIZE' is not a size like 10M (or 'off')"
+  exit 64
+fi
+if ! [[ "$LOG_KEEP" =~ ^[1-9][0-9]*$ ]]; then
+  log "FATAL: ATIF_SQL_REFRESH_LOG_KEEP='$LOG_KEEP' is not a count of 1 or more"
+  exit 64
+fi
+
+log_over_limit() {
+  # True when the live log holds more than $1 bytes. A log another lane
+  # renamed away this instant has no size and is not over any limit.
+  local size
+  size="$({ wc -c < "$LOG"; } 2>/dev/null)"
+  [ -n "$size" ] && [ "$size" -gt "$1" ]
+}
+
+rotate_log() {
+  [ "$LOG_MAX_SIZE" != off ] || return 0
+  # `10#` because a size written with a leading zero is still decimal.
+  local max_bytes n old
+  n="${LOG_MAX_SIZE%[KMG]}"
+  case "$LOG_MAX_SIZE" in
+    *K) max_bytes=$((10#$n * 1024)) ;;
+    *M) max_bytes=$((10#$n * 1024 * 1024)) ;;
+    *G) max_bytes=$((10#$n * 1024 * 1024 * 1024)) ;;
+    *)  max_bytes=$((10#$n)) ;;
+  esac
+  log_over_limit "$max_bytes" || return 0
+  exec 7>"$RUN_DIR/atif-sql-refresh-rotate.lock"
+  if flock -n 7 && log_over_limit "$max_bytes"; then
+    # Drop what the shift below would push past KEEP (and anything a larger
+    # KEEP left behind), then shift oldest first so no rename lands on a file
+    # that is still wanted.
+    for old in "$LOG".*; do
+      n="${old##*.}"
+      if [[ "$n" =~ ^[0-9]+$ ]] && [ "$((10#$n))" -ge "$LOG_KEEP" ]; then rm -f "$old"; fi
+    done
+    for ((n = LOG_KEEP - 1; n >= 1; n--)); do
+      if [ -f "$LOG.$n" ]; then mv -f "$LOG.$n" "$LOG.$((n + 1))"; fi
+    done
+    mv -f "$LOG" "$LOG.1"
+    log "log rotated past $LOG_MAX_SIZE: earlier lines are in $LOG.1 (keeping $LOG_KEEP rotated files)"
+  fi
+  exec 7>&-
+}
+rotate_log
+
+retained_log() {
+  # Every line rotation has kept, oldest first: the rotated files from the
+  # highest suffix down, then the live log.
+  local n
+  for ((n = LOG_KEEP; n >= 1; n--)); do
+    if [ -f "$LOG.$n" ]; then cat "$LOG.$n"; fi
+  done
+  if [ -f "$LOG" ]; then cat "$LOG"; fi
+}
+
 # THE LANE LOCK IS HELD BY THE OPEN DESCRIPTOR, NOT BY THIS PID, so every
 # `atif-sql` call below closes fd 9 (`9>&-`). A descendant that inherits it
 # keeps the lane locked for as long as the descendant lives — a lane that
@@ -357,9 +445,10 @@ VECTOR_PROBE_NIGHTS=7
 vector_probe_median() {
   # Median scan_s of the last VECTOR_PROBE_NIGHTS probe lines for corpus $1,
   # or nothing while fewer exist. Only `rows=` lines are samples: TRIP and
-  # WARN lines carry no timing of their own.
+  # WARN lines carry no timing of their own. It reads the rotated files too,
+  # or each rotation would leave the tripwire without a median for a week.
   local values
-  values="$(grep -F "vector-probe $1: rows=" "$LOG" \
+  values="$(retained_log | grep -F "vector-probe $1: rows=" \
     | sed -n 's/.* scan_s=\([0-9][0-9.]*\)$/\1/p' | tail -n "$VECTOR_PROBE_NIGHTS")"
   [ "$(printf '%s\n' "$values" | grep -c .)" -eq "$VECTOR_PROBE_NIGHTS" ] || return 0
   printf '%s\n' "$values" | sort -g | sed -n "$(((VECTOR_PROBE_NIGHTS + 1) / 2))p"

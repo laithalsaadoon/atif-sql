@@ -37,7 +37,13 @@
 #       median of a corpus's own last 7 probe lines (and not on one slow night,
 #       a short history, or another corpus's lines), turns a failing probe
 #       into a WARN line without touching the exit code, runs when compaction
-#       is skipped, and skips with one line against a CLI without the flag.
+#       is skipped, and skips with one line against a CLI without the flag;
+#   (k) the lane log rotates past its size limit and not before, keeps the
+#       configured number of rotated files in age order, leaves rotation to
+#       the holder of a busy rotation lock, loses no line of a CLI call that
+#       is writing while another lane rotates, rotates once when two lanes
+#       race (a lane that gets the rotation lock late measures again), and
+#       the vector probe's median reads across the rotated files.
 #
 # Run by hand after an atif-sql upgrade, or wire into a nightly.
 # Exits the FAILURE COUNT (0 = green).
@@ -824,6 +830,256 @@ if [ "$rc" = 0 ] && [ ! -e "$shim_root/probe-without/probe.log" ] \
   ok "vector probe: a CLI without --vector-probe skips with one line"
 else
   fail "vector probe: absence guard did not fire (exit=$rc)"
+fi
+
+# ---------------------------------------------------------------------------
+# (k) LOG ROTATION. Every run here names its own config dir (a corpus root
+#     with projects/, from (j)), so the lanes do real ticks on any host. The
+#     shim's `analyze` is a CLI call that is still writing when another lane
+#     rotates: it prints a line, waits for a file, and prints another. The
+#     limit is 4K against seeded logs of about 5K, far more than one tick
+#     writes, so a second rotation in a run can only be the bug under test.
+# ---------------------------------------------------------------------------
+rot_dir="$shim_root/rotate"
+mkdir -p "$rot_dir"
+cat > "$rot_dir/atif-sql" <<SHIM
+#!/usr/bin/env bash
+case "\${1:-}" in
+  --help) echo "Usage: atif-sql COMMAND"; echo "  materialize  status  query  schema  analyze"; $LONG_HELP ;;
+  analyze)
+    echo "held-open before"
+    if [ -n "\${ROTATE_SHIM_WAIT_FOR:-}" ]; then
+      for _ in \$(seq 1 100); do [ -e "\$ROTATE_SHIM_WAIT_FOR" ] && break; sleep 0.1; done
+    fi
+    echo "held-open after"
+    ;;
+  *) exit 0 ;;
+esac
+SHIM
+chmod +x "$rot_dir/atif-sql"
+
+run_rotate_tick() {
+  # $1 = run dir, $2 = lane. The rotation settings come from the caller.
+  ATIF_SQL_CLI="$rot_dir/atif-sql" ATIF_SQL_REFRESH_RUN_DIR="$1" \
+    CLAUDE_CONFIG_DIR="$probe_cfg_a" ATIF_SQL_EXTRA_CONFIG_DIRS='' \
+    CODEX_HOME="$shim_root/no-codex" bash "$SCRIPT" "$2"
+}
+
+seed_rotation_log() {
+  # $1 = run dir, $2 = marker. Appends 120 lines (about 5K) carrying the marker.
+  local i
+  mkdir -p "$1"
+  for i in $(seq 1 120); do
+    echo "2026-11-01T00:00:00+00:00 seeded $2 line $i"
+  done >> "$1/atif-sql-refresh.log"
+}
+
+seeded_lines() {
+  # $1 = file, $2 = marker. How many of the marker's seeded lines the file holds.
+  local n
+  n="$(grep -c "seeded $2 line" "$1" 2>/dev/null)" || n=0
+  printf '%s\n' "$n"
+}
+
+# Under the default limit (10M) a 5K log stays where it is.
+rot_run="$shim_root/rotate-run"
+rot_log="$rot_run/atif-sql-refresh.log"
+seed_rotation_log "$rot_run" gen-a
+run_rotate_tick "$rot_run" materialize; rc=$?
+if [ "$rc" = 0 ] && [ ! -e "$rot_log.1" ] && [ "$(seeded_lines "$rot_log" gen-a)" = 120 ]; then
+  ok "log rotation: a log under the default limit is left alone"
+else
+  fail "log rotation: a 5K log rotated under the default 10M limit, or the lane failed (exit=$rc)"
+fi
+
+# Past the limit: every earlier line moves to .1, and the tick's own lines
+# (the rotation notice, the completion) open the new log.
+ATIF_SQL_REFRESH_LOG_MAX_SIZE=4K run_rotate_tick "$rot_run" materialize; rc=$?
+if [ "$rc" = 0 ] && [ "$(seeded_lines "$rot_log.1" gen-a)" = 120 ] && [ "$(seeded_lines "$rot_log" gen-a)" = 0 ] \
+   && grep -q "log rotated past 4K: earlier lines are in $rot_log.1 (keeping 3 rotated files)" "$rot_log" \
+   && grep -q 'refresh complete (mode=materialize, exit=0)' "$rot_log" \
+   && [ ! -e "$rot_log.2" ]; then
+  ok "log rotation: past the limit the log moves to .1 whole and the tick continues in a new log"
+else
+  fail "log rotation: no clean rotation at 4K (exit=$rc, .1 holds $(seeded_lines "$rot_log.1" gen-a) of 120 seeded lines, live holds $(seeded_lines "$rot_log" gen-a))"
+fi
+
+# KEEP=2 over two more rotations: .1 is always the newest generation, .2 the
+# one before, and nothing older survives, including a file a larger KEEP left
+# behind. A neighbor that is not a rotation is not touched.
+echo stray > "$rot_log.7"
+echo mine > "$rot_log.bak"
+seed_rotation_log "$rot_run" gen-b
+ATIF_SQL_REFRESH_LOG_MAX_SIZE=4K ATIF_SQL_REFRESH_LOG_KEEP=2 run_rotate_tick "$rot_run" materialize
+keep_first="$(seeded_lines "$rot_log.1" gen-b)/$(seeded_lines "$rot_log.2" gen-a)"
+seed_rotation_log "$rot_run" gen-c
+ATIF_SQL_REFRESH_LOG_MAX_SIZE=4K ATIF_SQL_REFRESH_LOG_KEEP=2 run_rotate_tick "$rot_run" materialize
+keep_second="$(seeded_lines "$rot_log.1" gen-c)/$(seeded_lines "$rot_log.2" gen-b)"
+if [ "$keep_first" = 120/120 ] && [ "$keep_second" = 120/120 ] \
+   && [ ! -e "$rot_log.3" ] && [ ! -e "$rot_log.7" ] && [ -e "$rot_log.bak" ] \
+   && ! grep -q 'seeded gen-a' "$rot_log" "$rot_log.1" "$rot_log.2"; then
+  ok "log rotation: KEEP=2 keeps the two newest generations in age order and drops the rest"
+else
+  fail "log rotation: KEEP=2 kept the wrong files (.1/.2 after one rotation $keep_first, after two $keep_second; want 120/120 each, no .3, no .7)"
+fi
+
+# `off` never rotates; a malformed size or count refuses the lane.
+rot_off="$shim_root/rotate-off-run"
+seed_rotation_log "$rot_off" gen-a
+ATIF_SQL_REFRESH_LOG_MAX_SIZE=off run_rotate_tick "$rot_off" materialize; rc=$?
+if [ "$rc" = 0 ] && [ ! -e "$rot_off/atif-sql-refresh.log.1" ]; then
+  ok "log rotation: 'off' leaves a log of any size alone"
+else
+  fail "log rotation: 'off' still rotated, or the lane failed (exit=$rc)"
+fi
+ATIF_SQL_REFRESH_LOG_MAX_SIZE=10MB run_rotate_tick "$rot_off" materialize; rc=$?
+if [ "$rc" = 64 ] && grep -q "FATAL: ATIF_SQL_REFRESH_LOG_MAX_SIZE='10MB'" "$rot_off/atif-sql-refresh.log"; then
+  ok "log rotation: a malformed size refuses the lane (exit 64, FATAL logged)"
+else
+  fail "log rotation: a malformed size was not refused (exit=$rc)"
+fi
+ATIF_SQL_REFRESH_LOG_KEEP=0 run_rotate_tick "$rot_off" materialize; rc=$?
+if [ "$rc" = 64 ] && grep -q "FATAL: ATIF_SQL_REFRESH_LOG_KEEP='0'" "$rot_off/atif-sql-refresh.log"; then
+  ok "log rotation: a malformed count refuses the lane (exit 64, FATAL logged)"
+else
+  fail "log rotation: a malformed count was not refused (exit=$rc)"
+fi
+
+# A busy rotation lock: the lane runs its tick and leaves the files alone.
+# With the lock free again, the next tick rotates. `flock -o` keeps the lock
+# out of the sleep it runs, so killing the holder frees it at once.
+rot_busy="$shim_root/rotate-busy-run"
+seed_rotation_log "$rot_busy" gen-a
+flock -o "$rot_busy/atif-sql-refresh-rotate.lock" sleep 5 &
+holder=$!
+sleep 0.5
+ATIF_SQL_REFRESH_LOG_MAX_SIZE=4K run_rotate_tick "$rot_busy" materialize; rc=$?
+busy_rotated=no; [ -e "$rot_busy/atif-sql-refresh.log.1" ] && busy_rotated=yes
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+ATIF_SQL_REFRESH_LOG_MAX_SIZE=4K run_rotate_tick "$rot_busy" materialize
+if [ "$rc" = 0 ] && [ "$busy_rotated" = no ] \
+   && [ "$(seeded_lines "$rot_busy/atif-sql-refresh.log.1" gen-a)" = 120 ] \
+   && [ "$(grep -c 'refresh complete (mode=materialize, exit=0)' "$rot_busy/atif-sql-refresh.log.1")" = 1 ]; then
+  ok "log rotation: a busy rotation lock is left to its holder, and the next tick rotates"
+else
+  fail "log rotation: busy-lock tick exit=$rc rotated=$busy_rotated (want 0, no), or the next tick did not rotate"
+fi
+
+# NO LINE IS LOST. The llm lane's analyze call opens the log, writes, and
+# waits. The log then passes the limit and a materialize tick rotates it.
+# The call's later line must follow the file it opened into .1, both lanes'
+# completions must be in the new log, and every seeded line must still exist.
+rot_held="$shim_root/rotate-held-run"
+mkdir -p "$rot_held"
+ROTATE_SHIM_WAIT_FOR="$rot_held/go" ATIF_SQL_REFRESH_LOG_MAX_SIZE=4K run_rotate_tick "$rot_held" llm &
+llm_tick=$!
+for _ in $(seq 1 100); do
+  grep -q 'held-open before' "$rot_held/atif-sql-refresh.log" 2>/dev/null && break
+  sleep 0.1
+done
+seed_rotation_log "$rot_held" gen-a
+ATIF_SQL_REFRESH_LOG_MAX_SIZE=4K run_rotate_tick "$rot_held" materialize; rc=$?
+touch "$rot_held/go"
+wait "$llm_tick"; llm_rc=$?
+held_log="$rot_held/atif-sql-refresh.log"
+if [ "$rc" = 0 ] && [ "$llm_rc" = 0 ] \
+   && grep -q 'held-open before' "$held_log.1" && grep -q 'held-open after' "$held_log.1" \
+   && [ "$(cat "$held_log.1" "$held_log" | grep -c 'held-open')" = 2 ] \
+   && [ "$(seeded_lines "$held_log.1" gen-a)" = 120 ] \
+   && grep -q 'refresh complete (mode=materialize, exit=0)' "$held_log" \
+   && grep -q 'refresh complete (mode=llm, exit=0)' "$held_log" \
+   && [ ! -e "$held_log.2" ]; then
+  ok "log rotation: a CLI call writing across a rotation loses no line (its output follows the file into .1)"
+else
+  fail "log rotation: lines lost or misplaced across a rotation (materialize exit=$rc, llm exit=$llm_rc, held-open lines $(cat "$held_log.1" "$held_log" 2>/dev/null | grep -c 'held-open') of 2)"
+fi
+
+# TWO LANES RACE. Both start over a log past the limit. Whichever order they
+# reach the rotation lock in, the log rotates once: one .1 holding every
+# seeded line, no .2, one rotation notice.
+race_bad=0
+for round in 1 2 3 4 5 6 7 8; do
+  rot_race="$shim_root/rotate-race-run-$round"
+  seed_rotation_log "$rot_race" gen-a
+  ATIF_SQL_REFRESH_LOG_MAX_SIZE=4K run_rotate_tick "$rot_race" materialize &
+  race_a=$!
+  ATIF_SQL_REFRESH_LOG_MAX_SIZE=4K run_rotate_tick "$rot_race" llm &
+  race_b=$!
+  wait "$race_a"; rc_a=$?
+  wait "$race_b"; rc_b=$?
+  race_log="$rot_race/atif-sql-refresh.log"
+  if [ "$rc_a" != 0 ] || [ "$rc_b" != 0 ] || [ -e "$race_log.2" ] \
+     || [ "$(seeded_lines "$race_log.1" gen-a)" != 120 ] \
+     || [ "$(cat "$race_log.1" "$race_log" 2>/dev/null | grep -c 'log rotated past')" != 1 ] \
+     || [ "$(cat "$race_log.1" "$race_log" 2>/dev/null | grep -c 'refresh complete')" != 2 ]; then
+    race_bad=$((race_bad + 1))
+  fi
+done
+if [ "$race_bad" = 0 ]; then
+  ok "log rotation: two lanes racing over one oversized log rotate it exactly once (8 rounds)"
+else
+  fail "log rotation: $race_bad of 8 racing rounds rotated twice, lost seeded lines, or lost a completion"
+fi
+
+# THE LOSER MEASURES AGAIN. The racing rounds above rarely land in the one
+# order that matters: a lane measures the log as too large, another lane
+# rotates it, and only then does the first lane get the rotation lock. Here
+# that order is forced. The llm lane runs with a home whose ~/.local/bin (the
+# first entry of the PATH the refresh script pins) holds a stand-in `flock`
+# that makes the rotation lock request wait for a file, then runs the real
+# one. While it waits, a materialize tick rotates. Released, the llm lane
+# holds the lock over a new, small log and must leave it alone.
+real_flock="$(command -v flock)"
+slow_home="$shim_root/slow-flock-home"
+mkdir -p "$slow_home/.local/bin"
+cat > "$slow_home/.local/bin/flock" <<SHIM
+#!/usr/bin/env bash
+if [ "\$*" = "-n 7" ] && [ -n "\${ROTATE_SHIM_FLOCK_WAIT_FOR:-}" ]; then
+  touch "\$ROTATE_SHIM_FLOCK_WAIT_FOR.waiting"
+  for _ in \$(seq 1 100); do [ -e "\$ROTATE_SHIM_FLOCK_WAIT_FOR" ] && break; sleep 0.1; done
+fi
+exec "$real_flock" "\$@"
+SHIM
+chmod +x "$slow_home/.local/bin/flock"
+rot_late="$shim_root/rotate-late-run"
+late_log="$rot_late/atif-sql-refresh.log"
+seed_rotation_log "$rot_late" gen-a
+ATIF_SQL_HOME="$slow_home" ROTATE_SHIM_FLOCK_WAIT_FOR="$rot_late/go" \
+  ATIF_SQL_REFRESH_LOG_MAX_SIZE=4K run_rotate_tick "$rot_late" llm &
+late_tick=$!
+for _ in $(seq 1 100); do [ -e "$rot_late/go.waiting" ] && break; sleep 0.1; done
+late_waited=no; [ -e "$rot_late/go.waiting" ] && late_waited=yes
+ATIF_SQL_REFRESH_LOG_MAX_SIZE=4K run_rotate_tick "$rot_late" materialize; rc=$?
+touch "$rot_late/go"
+wait "$late_tick"; late_rc=$?
+if [ "$late_waited" = yes ] && [ "$rc" = 0 ] && [ "$late_rc" = 0 ] && [ ! -e "$late_log.2" ] \
+   && [ "$(seeded_lines "$late_log.1" gen-a)" = 120 ] \
+   && [ "$(cat "$late_log.1" "$late_log" 2>/dev/null | grep -c 'log rotated past')" = 1 ] \
+   && grep -q 'refresh complete (mode=llm, exit=0)' "$late_log"; then
+  ok "log rotation: a lane that measured the old log and got the lock late leaves the new log alone"
+else
+  fail "log rotation: late lock holder rotated again or never waited (waited=$late_waited, materialize exit=$rc, llm exit=$late_rc, rotations $(cat "$late_log.1" "$late_log" 2>/dev/null | grep -c 'log rotated past') of 1)"
+fi
+
+# The vector probe's median reads across the rotation. .2 holds seven fast
+# nights, .1 six slow ones, and tonight is slow: the last 7 samples are the
+# slow ones, so it TRIPs at 3.0. Reading only the live log finds one sample
+# and no median; reading .1 before .2 finds the fast nights and no TRIP.
+run_e="$shim_root/probe-run-e"
+mkdir -p "$run_e"
+for _ in 1 2 3 4 5 6 7; do seed_probe_line "$run_e" primary 0.1; done
+mv "$run_e/atif-sql-refresh.log" "$run_e/atif-sql-refresh.log.2"
+for _ in 1 2 3 4 5 6; do seed_probe_line "$run_e" primary 3.0; done
+mv "$run_e/atif-sql-refresh.log" "$run_e/atif-sql-refresh.log.1"
+: > "$run_e/atif-sql-refresh.log"
+probe_answer claude-a 150659 2.9 0
+probe_answer claude-b none "" 0
+run_probe_tick "$run_e"
+if [ "$probe_rc" = 0 ] \
+   && grep -q 'vector-probe primary: TRIP median_7=3.0 (exact scan over 2.0 s; route search through a vector index)$' "$run_e/appended.log"; then
+  ok "vector probe: the median reads the rotated files, oldest first, with the live log"
+else
+  fail "vector probe: no TRIP at median_7=3.0 across a rotation (exit=$probe_rc): $(grep 'vector-probe primary' "$run_e/appended.log" | tr '\n' ';')"
 fi
 
 printf '\n%s\n' "selftest: $fails failure(s)"

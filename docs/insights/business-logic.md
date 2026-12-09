@@ -343,9 +343,9 @@ perceived pipeline admits a session only at 2 or more pairs
 - **Cron lanes, split by cost:** `materialize` every 10 minutes (cheap incremental),
   `llm` once daily at 10:20 (the lane that spends), and `compact` nightly at 03:40 (lake
   maintenance, then one timed vector scan per corpus).
-  `packages/atif-cli/src/atif_cli/cron.py:43-51`.
+  `packages/atif-cli/src/atif_cli/cron.py:49-57`.
 - **`cron install` never writes a crontab:** it prints the block for a human to paste,
-  after checking `crontab -l`. `packages/atif-cli/src/atif_cli/cron.py:186-203`.
+  after checking `crontab -l`. `packages/atif-cli/src/atif_cli/cron.py:331-348`.
 
 ## See also
 
