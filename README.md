@@ -82,8 +82,8 @@ search on this machine are free.
 | Recover disk space from query storage | [`atif-sql lake compact`](docs/reference/cli.md#lake-compact) | Merges small files, expires old snapshots, and removes unreferenced files while keeping current rows. |
 | Find the fields you need to answer a question | [`atif-sql schema`](docs/reference/cli.md#schema) | Lists columns and macro signatures, tagged by required data: `core`, `analytics`, or `vss`. No corpus needed. |
 | Start with a query that already works | [`atif-sql examples`](docs/reference/cli.md#examples) | Gives tested queries to copy or adapt. Filters select the required data and query type. |
-| See what a view holds before you query it | [`atif-sql describe <view>`](docs/reference/cli.md#describe) | Shows its columns and types, row count, time range, and two sample rows with long cells cut to 200 characters. Free. Needs a materialized corpus. |
-| Find the session you worked in when you remember roughly when | [`atif-sql sessions --since 2026-03-01`](docs/reference/cli.md#sessions) | Lists sessions newest first, one line each: id, start, kind, steps, cost, the first thing you typed, and the story's first sentence where `analyze --narrate` has run. Free. Pages of 50 with a cursor; `--until`, `--kind`, and `--cwd` narrow it. Needs a materialized corpus. |
+| See what a view holds before you query it | [`atif-sql describe <view>`](docs/reference/cli.md#describe) | Shows its columns and types, row count, time range, and two sample rows with long cells clipped to 200 characters. Free. Needs a materialized corpus. |
+| Find the session you worked in when you remember roughly when | [`atif-sql sessions --since 7d`](docs/reference/cli.md#sessions) | Lists sessions newest first, one line each: id, start, kind, steps, cost, the first thing you typed, the story's first sentence where `analyze --narrate` has run, and a reference `read` opens. Free. Pages of 50 with a cursor; `--until`, `--kind`, and `--cwd` narrow it. Automated audit sessions are left out unless `--kind all`, and working out the kinds takes seconds on a large corpus. Needs a materialized corpus. |
 | Answer your own question about past sessions | [`atif-sql query '<sql>'`](docs/reference/cli.md#query) | Returns a table to read or JSON to pipe into another tool, through a read-only sandboxed connection. |
 | Keep a large result from flooding an agent's context | [`atif-sql query --max-rows 50 --max-cell-chars 2000 '<sql>'`](docs/reference/cli.md#query) | Stops after 50 rows and clips the middle of long cells, at no cost beyond the query. A cut result says so on stdout: an object with `truncated` in place of the JSON array. Set `ATIF_SQL_QUERY_MAX_ROWS` and `ATIF_SQL_QUERY_MAX_CELL_CHARS` to cap every call. |
 | Compare work across Claude Code and Codex | [`atif-sql query --all-corpora 'SELECT agent, count(*) FROM sessions GROUP BY agent'`](docs/reference/cli.md#query) | Counts sessions by agent across all corpora in the lake. Other queries can use `sessions.corpus` to identify each source. Needs the lake. |
@@ -91,11 +91,11 @@ search on this machine are free.
 | Estimate the cost of a session | [`atif-sql query 'SELECT * FROM cost_estimate((SELECT session_id FROM sessions LIMIT 1)) LIMIT 10'`](docs/reference/cli.md#query) | Gives a lower-bound USD estimate and priced/unpriced step counts. Unpriced steps and cache-read charges are excluded. Replace the subquery to choose a session. |
 | Find recurring moments when you correct your agents | [`atif-sql query 'SELECT * FROM friction_counts(30) LIMIT 10'`](docs/reference/cli.md#query) | Counts detected friction labels over the last 30 days, after paid analysis has run. |
 | Plan a review of agent interactions before paying | [`atif-sql analyze`](docs/reference/cli.md#analyze) | Previews the work and estimated cost. **Costs money** with `--no-dry-run`, which fills the classifications, conflicts, user friction, and perceived errors views. |
-| Find where a command, a path, or an error message came up | [`atif-sql find '<terms>'`](docs/reference/cli.md#find) | Free: no model call and no embeddings. Searches step messages, tool arguments, and tool results from the last 30 days for every term, and returns ranked snippets, each with a step reference. Automated audit sessions are left out unless `--kind all`. It scans, so it takes seconds on a large corpus and is fastest with the lake. |
-| Search one session's whole history for a word | [`atif-sql find --session <id> '<terms>'`](docs/reference/cli.md#find) | Free. Reads that session only, with no time window. |
+| Find where a command, a path, or an error message came up | [`atif-sql find '<terms>'`](docs/reference/cli.md#find) | Free: no model call and no embeddings. Searches step messages, tool arguments, and tool results from the last 30 days for every term, and returns ranked snippets, each with a reference `read` opens. Automated audit sessions are left out unless `--kind all`. It scans, so it takes seconds on a large corpus and is fastest with the lake. |
+| Search one session's whole history for a word | [`atif-sql find --session <id> '<terms>'`](docs/reference/cli.md#find) | Free. Reads that session only, with no time window. A unique prefix of the id works. |
 | Preview how much history to prepare for semantic search | [`atif-sql embed --limit 100 --dry-run`](docs/reference/cli.md#embed) | Previews embedding up to 100 steps. Removing `--dry-run` **costs money** and prepares those steps for search. |
-| Find prior work when you remember the topic, not the words | [`atif-sql search '<text>'`](docs/reference/cli.md#search) | **Costs money** for one query embedding. Finds similar steps, each with its session, step number, time, session kind, a snippet, and a reference `read` opens. `--since`, `--until`, and `--kind` narrow the search. Needs existing embeddings from `embed`. |
-| See what happened around a step you found | [`atif-sql read <session> --around <step>`](docs/reference/cli.md#read) | Prints that stretch of the session in order: each step's message, tool calls, and tool results, word for word. Free, and nothing leaves the machine. Returns at most 60 steps and 32,000 characters unless you raise the caps, and says what it cut and how to continue. A unique id prefix or a reference from `search` works in place of the session id. |
+| Find prior work when you remember the topic, not the words | [`atif-sql search '<text>'`](docs/reference/cli.md#search) | **Costs money** for one query embedding. Finds similar steps, each with its session, step number, time, session kind, a snippet, and a reference `read` opens. `--since`, `--until`, and `--kind` narrow the search, with the values `find` and `sessions` take. Needs existing embeddings from `embed`. |
+| See what happened around a step you found | [`atif-sql read <session> --around <step>`](docs/reference/cli.md#read) | Prints that stretch of the session in order: each step's message, tool calls, and tool results, word for word. Free, and nothing leaves the machine. Returns at most 60 steps and 32,000 characters unless you raise the caps, and says what it cut and how to continue. A unique id prefix works in place of the session id, and so does the reference `sessions`, `find`, or `search` printed. |
 | Search your sessions without sending text off the machine | [`atif-sql embed --limit 200`](docs/reference/cli.md#embed) | With `ATIF_SQL_EMBED_PROVIDER=gemma` and the `local` extra, embeds 200 steps with EmbeddingGemma 2 on this machine, free, into a store of its own; `search` then reads that store. The first run downloads 1.5 GB. |
 | Find related work across both agent histories | [`atif-sql search --all-corpora '<text>'`](docs/reference/cli.md#search) | **Costs money.** Searches all corpora's embedding stores and identifies each result's corpus. Needs the lake and existing embeddings. |
 | Free space in a corpus from an older version | [`atif-sql corpus slim`](docs/reference/cli.md#corpus-slim) | Previews byte savings. `--no-dry-run` compresses JSON and removes old parquet only after lake verification succeeds. |
@@ -198,7 +198,25 @@ atif-sql search 'the flaky watermark test'
 Working on `atif-sql` itself is a different setup: a clone, `mise`, and `mise run check` as the
 definition of done. `CONTRIBUTING.md` has it.
 
-## Agent workflow: schema → examples → query
+## Agent workflow
+
+An agent recalling what happened in past sessions needs four commands and no SQL:
+
+```bash
+atif-sql sessions --since 7d                # what happened, and when: one line per session
+atif-sql find 'connect timeout'             # where the words came up (search: by meaning)
+atif-sql read '<ref>'                       # that passage, word for word, tool calls included
+atif-sql query --max-rows 50 '<sql>'        # anything else
+```
+
+Each `sessions` line and each `find` or `search` hit carries a `ref`, a step reference of the
+form `atif://<corpus>/<session>#<from>-<to>`, and `read` takes one in place of a session id.
+The [For agents](site/authored/agents.md) page has the loop and five rules for answering from
+the log: bound the search by date, check later sessions for updates, tell a person's words
+from agent and machine text, leave automated audit sessions out, and say so when the log
+doesn't hold the answer.
+
+To write SQL, an agent starts from the catalog:
 
 ```bash
 atif-sql schema                    # every view + macro signature (<50 ms)
@@ -210,7 +228,8 @@ atif-sql query 'SELECT * FROM tool_rank(30) LIMIT 10'
 derived from the catalog, not hardcoded strings, and every one is executed
 by the test suite against a fixture corpus, so the listing cannot rot.
 Piped output is JSON; filter with `--requires core|analytics|vss` and
-`--category view|table-macro|scalar-macro`.
+`--category view|table-macro|scalar-macro|hop` (a `hop` goes from a keyword hit,
+or a story, to the steps it points at).
 
 An agent that doesn't know how big an answer is caps it:
 `atif-sql query --max-rows 50 --max-cell-chars 2000 '<sql>'`, or

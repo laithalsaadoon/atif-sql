@@ -59,11 +59,11 @@ per run, per pipeline) is stated per row.
 | An anthropic string enum value that differs from one declared member only in letter case is that member | Models | `packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:102-127`, `packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:282-283`; tests `packages/atif-models/tests/test_anthropic_provider.py:231`, `packages/atif-models/tests/test_anthropic_provider.py:238`, `packages/atif-models/tests/test_anthropic_provider.py:245`, `packages/atif-models/tests/test_anthropic_provider.py:250` | coerce: folded onto the declared spelling before `model_validate`; a value matching no member, or more than one, passes through for pydantic to reject |
 | A store's stamped `(model, dim)` must match the active embedder before any vector is read or appended | Embeddings | `packages/atif-embed/src/atif_embed/domain/embedding_guard.py:38-80`, `packages/atif-embed/src/atif_embed/application/embed.py:180-190`; tests `packages/atif-embed/tests/test_embed_use_case.py:157`, `packages/atif-embed/tests/test_lance_store.py:724` and `packages/atif-embed/tests/test_lance_store.py:733` | raise `EmbeddingProviderMismatch` (`terminal = True`); `query`/`search` exit 65, `embed` exits 78 |
 | A text over 50,000 characters (per embeddable text) cannot be embedded whole | Embeddings | `packages/atif-embed/src/atif_embed/domain/text_stamp.py:35`, `packages/atif-embed/src/atif_embed/domain/text_stamp.py:43-47`, `packages/atif-embed/src/atif_embed/domain/text_stamp.py:65-68`; tests `packages/atif-embed/tests/test_embed_use_case.py:413` and `packages/atif-embed/tests/test_embed_use_case.py:430` | coerce: sent head-only, and the row stamps `truncated = true` so the search miss is attributable |
-| Every macro parameter name must have an `ARG_EXEMPLARS` entry | SQL surface | `packages/atif-duck/src/atif_duck/domain/examples.py:59-78`, `packages/atif-duck/src/atif_duck/domain/examples.py:167-177`; test `packages/atif-duck/tests/test_examples.py:250` | `build_examples()` raises; the drift test fails with it |
-| Every catalog object must yield a runnable example or carry a documented `EXCLUSIONS` entry | SQL surface | `packages/atif-duck/src/atif_duck/domain/examples.py:101-106`; test `packages/atif-duck/tests/test_examples.py:222` | drift test fails |
-| A materialized session dir with no `meta.json` is incomplete | SQL surface | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:678-683`, `packages/atif-duck/src/atif_duck/infrastructure/registry.py:742-748`, `packages/atif-duck/src/atif_duck/infrastructure/registry.py:566-571`; test `packages/atif-duck/tests/test_duck_views.py:690` | excluded from every view, plus one WARNING per skipped dir so the exclusion is observable |
-| A real `embed` run needs an explicit scope: `--limit N` or `--all` | CLI | `packages/atif-cli/src/atif_cli/app.py:2125-2135` | exit 64 with the hint naming both flags and `--dry-run` |
-| `search` against an empty embeddings store is not a zero-result query | CLI | `packages/atif-cli/src/atif_cli/app.py:2377-2405` | exit 2 with the hint `atif-sql embed --all --no-dry-run` |
+| Every macro parameter name must have an `ARG_EXEMPLARS` entry | SQL surface | `packages/atif-duck/src/atif_duck/domain/examples.py:65-88`, `packages/atif-duck/src/atif_duck/domain/examples.py:249-259`; test `packages/atif-duck/tests/test_examples.py:302` | `build_examples()` raises; the drift test fails with it |
+| Every catalog object must yield a runnable example or carry a documented `EXCLUSIONS` entry | SQL surface | `packages/atif-duck/src/atif_duck/domain/examples.py:120-125`; test `packages/atif-duck/tests/test_examples.py:274` | drift test fails |
+| A materialized session dir with no `meta.json` is incomplete | SQL surface | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:678-683`, `packages/atif-duck/src/atif_duck/infrastructure/registry.py:742-748`, `packages/atif-duck/src/atif_duck/infrastructure/registry.py:566-571`; test `packages/atif-duck/tests/test_duck_views.py:696` | excluded from every view, plus one WARNING per skipped dir so the exclusion is observable |
+| A real `embed` run needs an explicit scope: `--limit N` or `--all` | CLI | `packages/atif-cli/src/atif_cli/app.py:2274-2284` | exit 64 with the hint naming both flags and `--dry-run` |
+| `search` against an empty embeddings store is not a zero-result query | CLI | `packages/atif-cli/src/atif_cli/app.py:2560-2588` | exit 2 with the hint `atif-sql embed --all --no-dry-run` |
 
 Notes on two rows above. The strict-JSON transform in
 `packages/atif-models/src/atif_models/domain/schema.py:6-11` is a *rewriting* validation
@@ -158,8 +158,8 @@ pinned by `packages/atif-models/tests/test_anthropic_provider.py:112` and
 | `cost_estimate`'s `est_cost_usd` covers PRICED steps only and is meaningful only when `unpriced_steps = 0`; an inner join would return a partial number indistinguishable from a complete one | Application code | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2067-2072`, `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2080-2096`; tests `packages/atif-duck/tests/test_duck_views.py:464` and `packages/atif-duck/tests/test_duck_views.py:542` |
 | Both `cost_estimate` counters filter on `model_name IS NOT NULL`, because user steps carry no model and would otherwise make every session look like a pricing gap | Application code | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2086-2091`; test `packages/atif-duck/tests/test_duck_views.py:425` |
 | An absent or unattachable Lance store degrades to an empty `message_embeddings` TABLE with the right schema, so `semantic_search` always binds | Application code | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1783-1814`; tests `packages/atif-duck/tests/test_vss.py:209` and `packages/atif-duck/tests/test_vss.py:345` |
-| Exit codes are a stable wire contract: `EXIT_CODES` is the workspace's one table, atif-converter carries no codes of its own (`convert` translates its typed errors), and no number is ever reassigned, so the retired `harbor_missing` keeps 127 | Application code | `packages/atif-cli/src/atif_cli/errors.py:5-17`, `packages/atif-cli/src/atif_cli/errors.py:29-66` |
-| `terminal` versus transient decides the `embed` exit code, so an unattended lane can stop retrying instead of burning identical ticks | Application code | `packages/atif-embed/src/atif_embed/domain/errors.py:17-26`, `packages/atif-cli/src/atif_cli/app.py:2162-2176` |
+| Exit codes are a stable wire contract: `EXIT_CODES` is the workspace's one table, atif-converter carries no codes of its own (`convert` translates its typed errors), and no number is ever reassigned, so the retired `harbor_missing` keeps 127 | Application code | `packages/atif-cli/src/atif_cli/errors.py:5-17`, `packages/atif-cli/src/atif_cli/errors.py:29-71` |
+| `terminal` versus transient decides the `embed` exit code, so an unattended lane can stop retrying instead of burning identical ticks | Application code | `packages/atif-embed/src/atif_embed/domain/errors.py:17-26`, `packages/atif-cli/src/atif_cli/app.py:2311-2325` |
 
 ## Calculations
 
@@ -200,8 +200,8 @@ strips a dated model suffix (`claude-haiku-4-5-20251001` matches `claude-haiku-4
 base rates only: the prompt-cache write and read multipliers (1.25x, 2x, 0.1x of base
 input) are deliberately not modeled, matching the macro
 (`packages/atif-duck/src/atif_duck/domain/catalog.py:759-783`, pinned by
-`packages/atif-duck/tests/test_duck_views.py:519` against published list rates and by
-`packages/atif-duck/tests/test_duck_views.py:530` for sanity bounds).
+`packages/atif-duck/tests/test_duck_views.py:525` against published list rates and by
+`packages/atif-duck/tests/test_duck_views.py:536` for sanity bounds).
 
 **`human_ai_pair_count`.** Walk the step list in materialized order. Skip any step that
 is sidechain, compact-summary, or has empty text. A human turn arms a pending pair; a
@@ -224,7 +224,7 @@ perceived pipeline admits a session only at 2 or more pairs
   explicit-scope gate under Embeddings and the SQL surface is what keeps a mistyped `embed`
   from spending. `packages/atif-analytics/src/atif_analytics/application/analyze.py:50`,
   `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:366`,
-  `packages/atif-cli/src/atif_cli/app.py:1834`,
+  `packages/atif-cli/src/atif_cli/app.py:1983`,
   `packages/atif-embed/src/atif_embed/application/embed.py:71`.
 - **Session ceiling:** each LLM pipeline admits at most `llm_max_sessions_per_run`
   sessions per run (default 50, newest-first so fresh sessions win), enforced DURING the
@@ -320,10 +320,10 @@ perceived pipeline admits a session only at 2 or more pairs
   so an unattended lane exits 78 and suppresses retries instead of burning identical
   ticks. `packages/atif-embed/src/atif_embed/domain/embedding_guard.py:3-18`,
   `packages/atif-embed/src/atif_embed/domain/errors.py:29-41`,
-  `packages/atif-cli/src/atif_cli/app.py:2162-2176`.
+  `packages/atif-cli/src/atif_cli/app.py:2311-2325`.
 - **Embed requires an explicit scope:** a bare `atif-sql embed` is a real run and exits 64,
   so a full backfill cannot happen from a mistyped command; `--dry-run` needs no scope
-  because it spends nothing. `packages/atif-cli/src/atif_cli/app.py:2081-2085`, `packages/atif-cli/src/atif_cli/app.py:2125-2135`.
+  because it spends nothing. `packages/atif-cli/src/atif_cli/app.py:2230-2234`, `packages/atif-cli/src/atif_cli/app.py:2274-2284`.
 - **`skip_vss` escape hatch:** registration can skip both the `message_embeddings` view
   and the `semantic_search` macro, because the backfill writes the store the view reads
   and binding it first would be circular. `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2276-2282`;
@@ -331,12 +331,12 @@ perceived pipeline admits a session only at 2 or more pairs
 - **Register-or-fail-loud:** any DuckDB error during view or macro registration is logged
   with `logger.exception` and re-raised: an empty or absent corpus fails registration
   rather than yielding empty views. `packages/atif-duck/src/atif_duck/infrastructure/registry.py:994-997`, `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1619-1622`; test
-  `packages/atif-duck/tests/test_duck_views.py:683`.
+  `packages/atif-duck/tests/test_duck_views.py:689`.
 - **A new view or macro cannot land silently:** the drift tests require a `DESCRIPTIONS`
   entry, an `ARG_EXEMPLARS` entry for any new parameter name, `TABLE_MACRO_NAMES`
   membership when the DDL is `AS TABLE`, and an example that EXECUTES, or a documented
-  `EXCLUSIONS` entry. `packages/atif-duck/src/atif_duck/domain/examples.py:101-106`; tests
-  `packages/atif-duck/tests/test_examples.py:222`, `packages/atif-duck/tests/test_examples.py:240`, `packages/atif-duck/tests/test_examples.py:250`, `packages/atif-duck/tests/test_examples.py:259`.
+  `EXCLUSIONS` entry. `packages/atif-duck/src/atif_duck/domain/examples.py:120-125`; tests
+  `packages/atif-duck/tests/test_examples.py:274`, `packages/atif-duck/tests/test_examples.py:292`, `packages/atif-duck/tests/test_examples.py:302`, `packages/atif-duck/tests/test_examples.py:311`.
 
 ### Scheduling
 

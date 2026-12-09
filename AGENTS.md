@@ -478,15 +478,120 @@ copy of the queryable rows:
 
 ## Agent query workflow
 
-For an LLM agent driving `atif-sql`, the discovery loop is this:
+An LLM agent uses `atif-sql` for two jobs. Recall is finding what was said,
+run, or returned in past sessions and reading it word for word. Analysis is
+SQL over the views. Recall comes first here because it's the common one.
+
+### Recall: four verbs and a hop
+
+1. `atif-sql sessions --since 7d`: what happened, and when. One line per
+   session, newest first: id, start, kind, steps, cost, the first thing a
+   person typed (160 characters), the story's first sentence when
+   `analyze --narrate` wrote one, and a `ref`. `--until`, `--cwd` and
+   `--kind` narrow it, and a page is 50 lines with a `next_cursor`.
+2. `atif-sql find '<terms>'`: where the words came up (a command, a path,
+   an error string). It reads step messages, tool arguments, and tool
+   results, makes no model call, and returns ranked snippets. It looks back
+   30 days unless `--since` says otherwise, returns 20 hits (`-k`), and
+   says `"more": true` when it cut some off. `atif-sql search '<text>'` is
+   the other finder: by meaning, over step messages only. It embeds the
+   query first (a Bedrock call under the default provider) and needs the
+   store `atif-sql embed` fills.
+3. `atif-sql read <ref>`: the passage, word for word, each step with its
+   message, tool calls, and tool results (most steps hold no message text
+   because the step is a tool call). It takes a step reference, a session
+   id, or a prefix of an id that no other session shares; `--around N`,
+   `--from N --to M` or `--uuid U` pick the steps. A call returns at most
+   60 steps and 32,000 characters and says what it left out (`truncated`,
+   `more_before`, `more_after`, `prev_to`, `next_from`); `--max-chars` and
+   `--full` lift the budget.
+4. `atif-sql query '<sql>'`: whatever the first three don't answer, such as
+   counts, joins, and the analytics views. `session_briefs`, `find_text`
+   and `transcript` are the table macros behind `sessions`, `find` and
+   `read`, so SQL can call them too, and `atif-sql examples --category hop`
+   lists tested statements that go from a hit, or from a story, to its
+   steps. The catalog loop below is how to write the SQL.
+
+The hop is the same everywhere. Every `sessions` line, `find` hit, and
+`search` hit carries `ref`, a step reference of the form
+`atif://<corpus>/<session>#<from>-<to>`, and `read` takes one in place of a
+session id, so the next call is `atif-sql read '<ref>'` with nothing
+retyped. A hit's reference is its one step; `atif-sql read <session_id>
+--around <step_id>` shows the steps on each side of it. Every `read` prints
+the reference of the window it returned: cite that in a note, and a later
+call reopens the passage. A `session_stories`, `subagent_stories`, or
+`session_narration` row carries `first_step_id` and `last_step_id`, which
+are a `--from` and a `--to`.
+
+`--since`, `--until` and `--kind` take the same values in `sessions`, `find`
+and `search`. A time is a span back from now (`90m`, `12h`, `30d`, `2w`), an
+ISO date or timestamp (UTC unless it carries an offset, a bare date is its
+midnight), or `all`; `--since` is inclusive and `--until` exclusive. A kind
+is `interactive`, `one_shot_job` or `turn_audit`, several separated by
+commas, or `all`. They are parsed once, in `atif_cli.scope`, and the
+session kinds are defined once, in `atif_duck.domain.authorship`.
+
+Five rules for answering from the log:
+
+1. Bound the search by date. Start from when the thing happened
+   (`sessions --since <date> --until <date>`, `find --since 7d`) and widen
+   only when the window comes back empty. `find` scans, so the window is
+   also what keeps it fast.
+2. Check later sessions before you answer. A decision, a path, or a number
+   stated in one session is often changed in a later one. Once you've found
+   it, search the days after it for the same terms (`find '<terms>' --since
+   <that day>`) and read the newest hit. The latest statement wins, and a
+   contradiction between two sessions is worth reporting as one.
+3. Tell the person's own words from everything else. A step's `source` is
+   `user` or `agent`, and not every `user` step was typed: stop hooks, task
+   notifications, harness notices, and audit prompts arrive in the user
+   role too. `step_author(source, message)` names the writer, and the
+   `human_turns` view holds only what a person wrote. Quote a person only
+   from those. An agent's plan or summary isn't what happened: read the
+   tool call and its result.
+4. Leave automated audit sessions out unless they are the question. A
+   `turn_audit` session is a review of another session's turn and quotes
+   it, so the same words come back once for every audit. `find` and
+   `sessions` leave that kind out unasked, and `--kind all` or `--kind
+   turn_audit` brings it back. `search` ranks every kind and labels each
+   hit with its `kind`, because filtering costs it a pass over every
+   session: pass `--kind interactive,one_shot_job`, or drop the hits whose
+   kind is `turn_audit`.
+5. Say so when the log doesn't hold the answer. No hit in a bounded search
+   means the words weren't found in that window. Report that, and name the
+   window and the terms you tried. Don't fill the gap
+   from a story, a summary, or what seems likely. The log has edges too: a
+   session shows up once `materialize` has run, and `search` sees only the
+   steps `embed` has reached.
+
+Every one of these commands caps what it prints and says what it cut.
+`query` is the exception, because its result is whatever the SQL returns,
+so cap it when the size isn't known:
+`atif-sql query --max-rows 50 --max-cell-chars 2000 '<sql>'`, or set
+`ATIF_SQL_QUERY_MAX_ROWS` and `ATIF_SQL_QUERY_MAX_CELL_CHARS` once in the
+harness (`0` on the flag lifts one for a call). Rows past the cap aren't
+read, and a long cell keeps its start and end around
+`...[N chars clipped]...`. A result that fits is printed as it is without
+caps. One that was cut is never a bare array: on a pipe it's
+`{truncated, more_rows, clipped_cells, max_rows, max_cell_chars, columns,
+rows}`, and the table and CSV end with a `truncated:` line, so an array is
+always the whole answer. `--format json-envelope` gives the object on
+every call. Narrow the query to get the rest; don't raise the cap. The
+clip is `atif_cli.output.clip_cell` (`clip_middle` for plain text), and
+`read` and `describe` cut with it too, so every cut reads the same. The
+previews in a listing (a `find` or `search` snippet, a `sessions` line's
+`first_ask` and `story`) are excerpts of a fixed length, not clipped
+values.
+
+### Analysis: the catalog loop
 
 1. `atif-sql schema`: every view (with columns) and macro signature, core
    and analytics, each with what it `requires`, from the static catalog in
    <50 ms. Its output ends with an `examples_hint` and a `describe_hint`.
    `atif-sql describe <view>` opens the corpus for one view: columns as
    bound, row count, the span of its first timestamp column, and two sample
-   rows with each cell cut to 200 characters. An unknown name exits 65 with
-   the nearest view names.
+   rows with each cell clipped to 200 characters. An unknown name exits 65
+   with the nearest view names.
 2. `atif-sql examples` (alias: `atif-sql query --examples`): runnable
    example queries for every view and macro, DERIVED from the catalog (never
    hardcoded per object) and each one EXECUTED by
@@ -494,7 +599,7 @@ For an LLM agent driving `atif-sql`, the discovery loop is this:
    the header's "test-executed against this version" is literal. Piped
    output is JSON `{note, examples: [{name, sql, description, requires,
    category}]}`; filter with `--requires core|analytics|vss` and
-   `--category view|table-macro|scalar-macro`.
+   `--category view|table-macro|scalar-macro|hop`.
 3. `atif-sql query '<sql>'`: run it. `--agent codex` points it at the Codex
    corpus without spelling the path, and `--all-corpora` runs it over every
    corpus the lake holds (`sessions.corpus` names each row's corpus). Copy an example verbatim (the `sid`
@@ -504,47 +609,11 @@ For an LLM agent driving `atif-sql`, the discovery loop is this:
    exits 64: a real run needs an explicit scope). For semantic search over TEXT,
    prefer `atif-sql search 'query'`, which embeds the text first, then runs
    its own cosine kNN over `message_embeddings` (the ranking `semantic_search`
-   uses) and joins each hit to its step for a snippet, the step's id, time
-   and source, its session's kind, and a step reference. For the WORDS themselves
-   (a command, a path, an error string), use `atif-sql find '<terms>'`: it
-   reads step messages, tool arguments, and tool results, which `search`
-   doesn't, costs nothing, and returns ranked snippets with a step reference
-   each. It is the `find_text` table macro with a 30-day window, the
-   `turn_audit` sessions left out, and a cap of 20 hits (`--since`, `--kind`
-   and `-k` change them). The macro scans, so give it a window when you call
-   it from `query`: its scope is its last three arguments, and a `WHERE` on
-   its result is applied after the scan. To find a session
-   by when it happened, `atif-sql sessions --since <date> --until <date>`
-   lists one line per session, newest first (id, start, kind, steps, cost,
-   the first human ask, the story's first sentence), 50 to a page with a
-   `next_cursor`; `--kind interactive` leaves out one-shot jobs and
-   automated turn audits. A `session_stories`, `subagent_stories`, or
-   `session_narration` row carries `first_step_id` and `last_step_id`, so
-   the steps behind a story are `steps WHERE session_id = ... AND step_id
-   BETWEEN` the two.
-4. `atif-sql read <session>`: read a stretch of one session word for word,
-   each step with its tool calls and results (most steps hold no message
-   text because the step is a tool call). `<session>` is an id, a unique
-   prefix, or a step reference `atif://<corpus>/<session>#<from>-<to>` such
-   as the `ref` of a search hit; `--around N`, `--from N --to M` or `--uuid U`
-   pick the steps. A call returns at most 60 steps and 32,000 characters and
-   says what it cut (`truncated`, `more_after`, `next_from`); `--max-chars`
-   and `--full` lift the budget. The rows are the `transcript(sid, from_step,
-   to_step)` table macro's, so `query` can read the same window uncapped.
-
-   Cap the output when the result's size isn't known:
-   `atif-sql query --max-rows 50 --max-cell-chars 2000 '<sql>'`, or set
-   `ATIF_SQL_QUERY_MAX_ROWS` and `ATIF_SQL_QUERY_MAX_CELL_CHARS` once in the
-   harness (`0` on the flag lifts one for a call). Rows past the cap aren't
-   read, and a long cell keeps its start and end around
-   `...[N chars clipped]...`. A result that fits is printed as it is without
-   caps. One that was cut is never a bare array: on a pipe it's
-   `{truncated, more_rows, clipped_cells, max_rows, max_cell_chars, columns,
-   rows}`, and the table and CSV end with a `truncated:` line, so an array is
-   always the whole answer. `--format json-envelope` gives the object on
-   every call. Narrow the query to get the rest; don't raise the cap. The
-   clip is `atif_cli.output.clip_cell` (`clip_middle` for plain text), and a
-   command that shortens a cell uses it, so every cut reads the same.
+   uses); the macro takes a vector, not text. `find_text` scans, so
+   give it a window when you call it from `query`: its scope is its last
+   three arguments, and a `WHERE` on its result is applied after the scan.
+   `transcript(sid, from_step, to_step)` returns the rows `read` prints,
+   uncapped.
 
    What the query sandbox will and won't do: `SELECT`, `EXPLAIN`, `SET
    TimeZone`, and in-memory DDL/DML run; `COPY`, `EXPORT`, `ATTACH`,

@@ -17,17 +17,15 @@ ends with a pointer to the examples command.
 `atif-sql examples` (the same thing as `atif-sql query --examples`) prints a runnable query per view
 and per macro. Those queries are **derived from the catalog**, never hardcoded per object, and every
 one is executed against a fixture corpus by `atif-duck`'s test suite. Filter with
-`--requires core|analytics|vss` and `--category view|table-macro|scalar-macro`. Piped output is JSON.
+`--requires core|analytics|vss` and `--category view|table-macro|scalar-macro|hop`. Piped output is JSON.
 
 `atif-sql describe <view>` is the one that opens the corpus: for a single view it prints the columns
 as bound, the row count, the span of its first timestamp column, and two sample rows with every cell
-cut to 200 characters. Use it when you need to see what a column holds before you filter on it. A
+clipped to 200 characters. Use it when you need to see what a column holds before you filter on it. A
 name that isn't a view exits 65 and lists the nearest ones.
 
-`atif-sql sessions` lists sessions newest first, one line each: id, start time, kind, step count,
-cost, the first thing a human typed, and the first sentence of the session's story where one exists.
-Bound it with `--since` and `--until`, narrow it with `--kind` and `--cwd`, and page with the
-`next_cursor` it returns. It is the cheapest way to turn "some time last week" into a session id.
+Those three are for writing SQL. To find and read what happened in past sessions, you don't need SQL
+at all: section 5 has the commands and the rules for using them.
 
 :::agent
 
@@ -85,7 +83,7 @@ never a call that has to fail first.
 | --- | --- | --- |
 | You can run a shell command | CLI | `atif-sql schema`, then the command you need |
 | You can execute Python in this workspace | In-process library | Import the package that owns the capability: `atif_duck` to register views on a connection, `atif_corpus` to materialize |
-| Neither | Read-only | You are reading documentation. Fetch the Markdown, not the HTML; section 7 has the URLs |
+| Neither | Read-only | You are reading documentation. Fetch the Markdown, not the HTML; section 8 has the URLs |
 
 The CLI and the library are the same implementation: `atif-cli` is a composition root and holds no
 query logic of its own, so a fact learned on one surface transfers to the other. The layering is
@@ -107,7 +105,7 @@ mise trust && mise install && mise run install   # first-time setup, from the re
 atif-sql materialize                             # scan, convert, write; skips non-quiescent sessions
 atif-sql schema                                  # the contract: views, columns, macro signatures
 atif-sql describe steps                          # one view from the data: row count, sample rows
-atif-sql sessions --since 2026-03-01 --limit 20  # one line per session, newest first
+atif-sql sessions --since 7d --limit 20          # one line per session, newest first
 atif-sql query 'SELECT * FROM tool_rank(30) LIMIT 10'
 ```
 
@@ -155,30 +153,87 @@ never hits a cap must not have to change. The
 [CLI reference](../../docs/reference/cli.md#output-caps) lists the alternatives and what this one costs.
 
 
-A session reads the same way. Most steps hold no message text, because the step is a tool call, so
-`steps` alone shows a run of blanks. `atif-sql read <session> --around <step>` returns that stretch
-in one call: each step's message, its tool calls with their arguments, and its tool results, word
-for word. The session can be an id, a unique prefix, or a step reference of the form
-`atif://<corpus>/<session>#<from>-<to>`, which is what `search` prints as each hit's `ref` and what
-every `read` prints for the window it returned. A call returns at most 60 steps and 32,000
-characters and reports what it left out (`truncated`, `more_after`, `next_from`), so page with
-`--from` and raise the budget with `--max-chars` or `--full` only when you need the whole text.
-
-When the question is where a word came up (a command, a path, an error message), skip the SQL:
-`atif-sql find '<terms>'` searches step messages, tool arguments, and tool results for every term and
-returns ranked snippets, each with the session, the step, and a step reference. It makes no model call.
-It looks back 30 days and leaves automated audit sessions out unless told otherwise, and its JSON
-says `"more": true` when the cap cut hits off.
-
 Errors arrive on stderr as a JSON envelope when the channel is a pipe, carrying a kind, a message and
 a hint. Exit 0 is success. An exit of 64 is fixed by changing the call, a 65 needs its kind read (a
 catalog miss wants a different query or a pipeline run, a mismatch wants a rebuilt lake or store), and
 an exit of 70, 77, or 78 is fixed by changing the environment.
 
-## 5. What to avoid
+## 5. Reading past sessions
+
+When the question is about what happened (what was decided, what a command printed, what the person
+asked for), answer it from the transcripts. These commands do it, and each one hands the next what it
+needs:
+
+| Command | The question it answers | What comes back |
+| --- | --- | --- |
+| `atif-sql sessions --since 7d` | What happened, and when? | One line per session, newest first: id, start, kind, step count, cost, the first thing a person typed, and the first sentence of the session's story where one exists |
+| `atif-sql find '<terms>'` | Where did these words come up? | Ranked snippets from step messages, tool arguments, and tool results, with the match marked. No model call, no index |
+| `atif-sql search '<text>'` | Where was something like this said? | Step messages ranked by meaning. It embeds the query, so it needs an embedding run and, under the default provider, a Bedrock call |
+| `atif-sql read <ref>` | What exactly was said and run there? | The steps in order, word for word. Each one has its tool calls and tool results |
+| `atif-sql query '<sql>'` | Anything the others don't answer | Rows. Section 4 has the caps to set |
+
+Every `sessions` line and every `find` or `search` hit carries a `ref`: a step reference of the form
+`atif://<corpus>/<session>#<from>-<to>`. `read` takes one in place of a session id, so the hop from
+finding to reading is one call with nothing retyped:
+
+```bash
+atif-sql find 'connect timeout' --since 14d        # each hit: session_id, step_id, snippet, ref
+atif-sql read 'atif://<corpus>/<session>#212-212'  # that step, word for word
+atif-sql read <session> --around 212               # the same step with five steps on each side
+```
+
+Most steps hold no message text, because the step is a tool call, so `steps` alone shows a run of
+blanks; `read` joins each step to its calls and results. One call returns at most 60 steps and 32,000
+characters, marks each cut where it made it, and reports what it left out (`truncated`, `more_before`,
+`more_after`, `prev_to`, `next_from`). Page with `--from` and `--to`, and raise the budget with
+`--max-chars` or `--full` only when you need the whole text. A session can also be named by its id or
+by a prefix of it that no other session shares. Every `read` prints the reference of the window it
+returned. Put that reference in whatever you write down, and a later call reopens the passage.
+
+`--since`, `--until` and `--kind` mean the same thing in `sessions`, `find` and `search`. A time is a
+span back from now (`90m`, `12h`, `30d`, `2w`), an ISO date or timestamp in UTC, or `all`; `--since`
+includes its instant and `--until` excludes it, so one day is `--since 2026-03-01 --until 2026-03-02`.
+A kind is `interactive`, `one_shot_job` or `turn_audit`, several separated by commas, or `all`.
+
+Five rules for answering from the log:
+
+1. **Bound the search by date.** Start from when the thing happened and widen only when the window
+   comes back empty. `find` looks back 30 days unless `--since` says otherwise, and it scans, so the
+   window is also what keeps it fast.
+2. **Check later sessions before you answer.** A decision, a path, or a number stated in one session
+   is often changed in a later one. Once you've found it, search the days after it for the same terms
+   and read the newest hit. The latest statement wins, and a contradiction between two sessions is
+   worth reporting as one.
+3. **Tell the person's own words from everything else.** A step's `source` is `user` or `agent`, and
+   not every `user` step was typed: stop hooks, task notifications, harness notices, and audit prompts
+   arrive in the user role too. `step_author(source, message)` names the writer, and the `human_turns`
+   view holds only what a person wrote. Quote a person only from those. An agent's plan or summary
+   isn't what happened: read the tool call and its result.
+4. **Leave automated audit sessions out unless they are the question.** A `turn_audit` session is a
+   review of another session's turn and quotes it, so the same words come back once for every audit.
+   `find` and `sessions` leave that kind out unasked, and `--kind all` brings it back. `search` ranks
+   every kind and labels each hit with its `kind`, because the filter costs it a pass over every
+   session: pass `--kind interactive,one_shot_job`, or drop the hits whose kind is `turn_audit`.
+5. **Say so when the log doesn't hold the answer.** No hit in a bounded search means the words weren't
+   found in that window. Report that, with the window and the terms you tried, and don't fill the gap
+   from a story, a summary, or what seems likely. The log has edges too: a session shows up once
+   `materialize` has run (section 2), and `search` sees only the steps an embedding run has reached.
+
+:::agent
+
+**For an agent.** A snippet, a story, and a summary are pointers, never the evidence. Before you state
+what happened, `read` the steps, quote from them, and cite the reference `read` printed.
+
+:::
+
+The same moves exist in SQL: `find_text`, `transcript` and `session_briefs` are the table macros behind
+`find`, `read` and `sessions`, and `atif-sql examples --category hop` lists tested statements that go
+from a hit, or from a story, to its steps.
+
+## 6. What to avoid
 
 - **Scraping these pages.** Every one of them is served as Markdown at its own path with `.md`
-  appended, and section 7 has the URLs. Scraping the rendered HTML buys navigation chrome, a search
+  appended, and section 8 has the URLs. Scraping the rendered HTML buys navigation chrome, a search
   widget and a theme toggle in exchange for reading three paragraphs.
 
 - **Re-deriving trajectory semantics in SQL.** The whole reason the conversion happens at the boundary
@@ -200,7 +255,7 @@ an exit of 70, 77, or 78 is fixed by changing the environment.
 - **Embedding without a scope, or with `--all` on a corpus you have not sized.** `--dry-run` prints the
   plan at no cost. Read it first.
 
-## 6. Read next
+## 7. Read next
 
 This table is built at publish time from the set of pages the site actually wrote, so a page added to
 the documentation tree appears here without an edit and a removed page cannot leave a row behind. The
@@ -208,7 +263,7 @@ right-hand column is that page's raw Markdown twin; fetch that instead of the pa
 
 GENERATED-READ-NEXT-TABLE
 
-## 7. The machine surfaces
+## 8. The machine surfaces
 
 Any page here is available as Markdown: append `.md` to its path. `/agents/` is served at
 [`/agents.md`](/agents.md). That holds for every page on the site, generated ones included, and each
