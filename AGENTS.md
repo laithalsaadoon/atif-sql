@@ -489,6 +489,81 @@ Adding a view/macro? The drift tests force: a `DESCRIPTIONS` entry in
 parameter name, `TABLE_MACRO_NAMES` membership if the DDL is `AS TABLE`, and
 the derived example must execute (or a documented `EXCLUSIONS` entry).
 
+## Conformance
+
+Claude Code's session format, Codex's rollout format and ATIF (the spec, and
+the models and validator vendored from harbor) each change without notice
+here, and an unknown record type converts without an error: the census counts
+it as `other` and the converter drops it. `conformance/` holds the
+development tool that runs sessions through the whole chain (convert, ATIF
+validation, corpus and lake, views and queries) and reports where it no
+longer holds. `mise run conformance` runs it; no wheel carries it and no
+`atif-sql` command reaches it. CONTRIBUTING.md ("Conformance") lists the
+tasks, the session sources, the report, and the exit codes.
+
+- The taxonomy. `RecordType` (`atif_converter.domain.fidelity`) and
+  `CodexRecordType` (`domain.codex_fidelity`) name every record type the
+  converter has looked at, including the ones it drops. `OTHER` means a type
+  no release of the converter has seen, so a rising `other` count in
+  `loss_reports.record_counts` is a CLI release writing something new.
+- The allowlist, `conformance/known_shapes.json`. One object per harness
+  (`claude_code`, `codex`), each with `verified_through` (the CLI version it
+  was last checked against), name sections that map a name to `converted`,
+  `captured` or `dropped`, and key sections. The Claude Code sections are
+  `record_types`, `system_subtypes`, `attachment_types`,
+  `content_block_types`, `tool_result_block_types`, `top_level_keys` and
+  `usage_keys`; the Codex ones are `record_types`, `response_item_types`,
+  `event_msg_types`, `item_types`, `content_block_types`, `top_level_keys` and
+  `payload_keys`. The disposition is how the loss report counts the record. A
+  name ending in `*` is a prefix. It is development data: nothing under
+  `packages/*/src` reads it.
+- The tool, `conformance/atif_conformance`. A session source
+  (`model.Source`) hands over one agent's sessions as a `SessionSet`, a leg
+  (`model.Leg`) checks them, and `registry.py` lists both. Every leg reports
+  `model.Result` rows: point (`claude-code`, `codex`, `atif`, `engine`),
+  version tested, check, status (`pass`, `drift`, `not-run`), evidence, and
+  `fix_here` (a file and, where known, the symbol or allowlist section).
+  Nothing that didn't look reads as a pass: a source that couldn't deliver, a
+  leg that raised and a file that couldn't be read are `not-run` rows. The
+  tool reads names, counts and paths from a session, never a value, and
+  writes only under its temporary working directory.
+- The release watch. `.github/workflows/conformance.yml` runs
+  `scripts/conformance_release_watch.py` daily. It compares the releases
+  pinned in `.github/conformance-pins.json` with the ones Claude Code, Codex
+  and harbor have published, and fails when a Codex wire enum writes a name
+  the allowlist doesn't list. A test holds each pin equal to the matching
+  `verified_through`, so the two move in one pull request.
+
+`conformance/tests/test_conformance_known_shapes.py` holds the allowlist and
+the code to the same names and dispositions in both directions, by asking the
+code: the convertible sets, and `is_claude_session_event` /
+`is_codex_session_event` on a probe record. That covers record types,
+subtypes, attachment types, and the Codex payload and item types. The
+`content_block_types` and `tool_result_block_types` sections are kept by
+hand: the converters keep no set of block types to ask, so no test compares
+those dispositions with the code.
+
+Adding a record type a `record-types` drift row reported:
+
+1. Add the member to `RecordType` or `CodexRecordType`. That alone changes
+   `loss_report.json` (the count moves out of `other`), so bump
+   `CONVERTER_SCHEMA_VERSION` and re-pin the digest.
+2. Decide its disposition. Dropped needs nothing more. Captured means adding
+   it to the sets in `domain.session_events` (`CLAUDE_WHOLE_RECORD_TYPES`,
+   `CLAUDE_SYSTEM_SUBTYPES`, `CLAUDE_ATTACHMENT_TYPES`,
+   `CODEX_WHOLE_RECORD_TYPES`, `CODEX_EVENT_MSG_TYPES`). Converted means
+   conversion code and the convertible sets in the fidelity modules.
+3. Add the name to the matching section of `known_shapes.json` with that
+   disposition, keys sorted, and its key list under `top_level_keys` (and
+   `payload_keys` for Codex) if new keys on it should be reported.
+4. Run `mise run conformance:test`. The allowlist test fails on an enum
+   member with no entry, an entry with no member, and a disposition the code
+   contradicts.
+
+A new subtype, attachment type, payload type or item type is steps 2 to 4
+with no enum member. Move `verified_through`, and the pin with it, only once
+a run over sessions that the new CLI version wrote lists no other drift.
+
 ## Definition of done
 
 `mise run check` fully green (lint + fmt + typecheck + typecheck:pyright + lint:imports + lint:workflows +

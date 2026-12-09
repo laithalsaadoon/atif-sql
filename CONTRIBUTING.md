@@ -48,7 +48,7 @@ that.
 | `lint:pnpm-lock` | `python3 scripts/verify_single_yaml_document.py site/pnpm-lock.yaml` | `site/pnpm-lock.yaml` holding more than one YAML document, which GitHub's dependency graph cannot read |
 | `security:vex:check` | `uv run python scripts/vex_to_osv_config.py ... --check` | either `osv-scanner.toml` (root, beside `uv.lock`, and `site/`, beside `pnpm-lock.yaml`, since osv-scanner reads only the config in a lockfile's own directory) or the `allow-ghsas:` line of `.github/workflows/dependency-review.yml` drifting from `security/atif-sql.openvex.json`, or a ledger PURL version that `uv.lock` or `site/pnpm-lock.yaml` no longer locks; `mise run security:vex` re-renders both |
 | `docs:prose` | `python3 scripts/vale_gate.py` | an error-level Vale alert in `docs/**/*.md`, `site/authored/**/*.md`, `README.md`, `AGENTS.md` or `CONTRIBUTING.md`, a run that checked fewer files than that scope holds, or a glob that matched fewer files than its floor in `scripts/vale_gate.py` (`docs/**/*.md` at least 15, `site/authored/**/*.md` at least 2, each root file at least 1), or a rule whose warnings rose past its count in `.vale-baseline.json` (or that warns and is not in it); a baseline that is missing, empty, or does not parse fails as well. `.vale.ini` names the rules and why each one below error sits there, and a new term goes in `.vale/styles/config/vocabularies/atif-sql/accept.txt` |
-| `test` | `uv run pytest --no-header -q` | `[tool.pytest.ini_options] testpaths = ["packages/*/tests", "fuzz"]` |
+| `test` | `uv run pytest --no-header -q` | `[tool.pytest.ini_options] testpaths = ["packages/*/tests", "fuzz", "conformance/tests"]` |
 
 Most gates declare `sources`, so mise skips one whose inputs have not moved by
 mtime (`typecheck:pyright`, `lint:pnpm-lock`, and `docs:prose` run every time). Run `mise run --force check` when you want them all to execute anyway.
@@ -115,6 +115,151 @@ must convert, and a fixed crash is usually a rejection). A new target is a funct
 Never reach green by relaxing a gate. Widening an `ignore` list, adding a
 blanket per-file ignore, or deleting a contract is a change to the project's
 standards, not a fix to your branch. Raise it in the pull request instead.
+
+## Conformance: `mise run conformance`
+
+atif-sql sits between three things that other projects define and move without telling this
+repository. They are the session files of Claude Code, the rollouts of Codex, and ATIF (the
+spec, and the models and validator vendored from harbor). A record type the converter has never seen is dropped
+without an error, so a format change shows up as a converter that reads less, not as a
+failure. The conformance tool runs sessions through the whole chain and reports, for each
+point of it, what no longer holds and the file to fix:
+
+```text
+Claude Code session --+
+                      +--> ATIF <-- atif-sql (the lake, the views, the SQL engine)
+Codex rollout --------+
+```
+
+The tool lives in `conformance/`, beside `fuzz/` and for the same reason: it is development
+tooling with its own data and tests, run by path (`uv run python conformance/run.py`), and no
+wheel or sdist carries it. No `atif-sql` command reaches it.
+
+| Task | What it runs |
+| --- | --- |
+| `conformance` | every session source for both agents through every leg |
+| `conformance:offline` | the committed fixtures through the legs that need no network: what a pull request can run |
+| `conformance:claude-code`, `conformance:codex` | one agent's sessions through the `shapes`, `convert` and `engine` legs: the task for a new release of that CLI |
+| `conformance:atif` | the `atif` leg: the task for a new harbor release |
+| `conformance:engine` | the `engine` leg over the fixtures |
+| `conformance:upstream` | the release watch, described below |
+| `conformance:test` | the tool's tests and the release watch's tests |
+
+Arguments after the task name go to the tool (`mise run conformance:codex --newest 5`), and
+`uv run python conformance/run.py --help` lists them.
+
+Sessions come from three sources behind one interface. `fixtures` are synthetic sessions
+committed under `conformance/fixtures/`, in each agent's own directory layout. `local` is a
+directory of real sessions read in place, by default your own `~/.claude/projects` and
+`~/.codex/sessions` when they exist (`--claude-dir`, `--codex-dir`, and `--newest` to bound
+how many it takes); nothing from it is copied into the repository. `live` records fresh
+sessions by driving the installed CLI against a local stand-in for its model endpoint, so no
+model is called and no credential is read.
+
+A leg is a group of checks. `shapes` compares the record types, subtypes, content block
+types, keys and CLI versions in the sessions with the allowlist, `conformance/known_shapes.json`.
+`convert` puts each session through the converter, the vendored ATIF validator, and the price
+table. `atif` holds the vendored ATIF models and validator, and the converter's output, to
+harbor's latest release. `engine` loads the result into a temporary corpus and lake and runs
+every view, macro, and example query. The two `live` sources and the `atif` and `engine` legs
+are registered and report `not-run` until they are built.
+
+Every leg reports rows of one shape: the point of the chain (`claude-code`, `codex`, `atif`
+or `engine`), the upstream version tested, the check, a status, the evidence, and where to
+fix it (a file and, where known, the symbol or allowlist section in it). A status is `pass`,
+`drift` (something in this repository has to change), or `not-run` (the check did not look,
+and says why). The Markdown report on stdout lists the drift rows first, as a work list:
+make the change each row names and run the task again until it lists none. `--json-out`
+writes the same rows as JSON.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | every row passed |
+| 1 | at least one row is drift |
+| 3 | no drift, and at least one row could not run |
+| 2 | usage error |
+
+A full run reads your own sessions, drives an installed Claude Code and Codex, and reaches
+the network, so it stays out of `check`. Its tests run under `check`, and one of them is the offline run over
+the fixtures, so a change to the converter that breaks the chain on the fixtures fails there.
+
+A new leg is a module under `conformance/atif_conformance/legs/` that exports a `Leg`, and a
+new source one under `sources/` that exports a `Source`; `atif_conformance/registry.py` lists
+both. `atif_conformance/model.py` documents what each receives and returns.
+
+### What moved upstream: `mise run conformance:upstream`
+
+The release watch is the trigger: it says which releases to run the tool for.
+`.github/conformance-pins.json` holds, for each upstream, the release this repository was last
+verified against and the date.
+`scripts/conformance_release_watch.py check` compares those pins with what is published, and
+`.github/workflows/conformance.yml` runs it every day.
+
+| Upstream | Releases come from | Notes come from | Structure check |
+| --- | --- | --- | --- |
+| Claude Code | the `npm` registry document of `@anthropic-ai/claude-code`, up to its `latest` dist-tag | the `## X.Y.Z` sections of `CHANGELOG.md` in `anthropics/claude-code` | none |
+| Codex | GitHub releases of `openai/codex` tagged `rust-vX.Y.Z` | each release body | the enums `ResponseItem` and `RolloutItemWire` at the newest tag |
+| harbor | GitHub releases of `harbor-framework/harbor` | each release body | none |
+
+A release GitHub marks `draft` or `prerelease` is skipped. The Claude Code pin follows
+`latest` because that is the build a plain install delivers, so it is the first one whose
+session files a maintainer can produce and check. The `next` dist-tag runs ahead of it and
+`stable` trails it; the report shows where both stand without counting them.
+
+For every release newer than its pin the report lists the note lines that match a term in
+`.github/conformance-terms.json`, with the matched terms beside each line. The file holds
+named term groups and, per upstream, the groups that apply; a term matches at the start of a
+word in any case, so `persist` also finds `persisted`. A match is a prompt to read the line. A
+release can change the format without saying so, which is why Codex gets the second check: the
+script fetches the two enums that define the rollout wire format, derives the name `serde`
+writes for each variant, and requires each to be a key of `codex.response_item_types` or
+`codex.record_types` in `conformance/known_shapes.json`.
+
+Claude Code has no such check. It publishes no source for its session files, and its `npm`
+package is a compiled binary that gives no steady place to read record type names from. Of
+four releases tried on 2026-12-09, 2.1.332 and 2.1.337 held the names in one table a script
+could find, 2.1.300 had no such table, and 2.1.341 no longer held the quoted names at all. So
+this side reads release notes only, and the check against real session files is
+`mise run conformance:claude-code` with that release installed.
+
+| Exit code | Meaning | The scheduled run |
+| --- | --- | --- |
+| 0 | no pin is behind, and the Codex enums match `conformance/known_shapes.json` | green |
+| 3 | releases newer than a pin are pending review | green, with one open issue per upstream |
+| 4 | a Codex enum writes a name `conformance/known_shapes.json` does not list | red |
+| 1 | a fetch or a parse failed; an enum that moved or no longer parses counts as one | red |
+
+Pending releases stay green on purpose: they are work for a person, and a run that is red
+every day until someone reads release notes stops being read. The issue is the record. Its
+title names the upstream and the newest version, its body lists the releases since the pin,
+the flagged lines, the enum comparison, and a checklist, and the workflow rewrites it when the
+upstream state changes and closes it once the pin has caught up. The first line of the issue
+carries a digest of the state it was written for, and a run compares that digest and never the
+text, so ticking the checklist or editing the issue does not bring on a rewrite. A rewrite
+replaces the text and clears the checklist. To set an upstream aside, close its issue: no new
+one opens until the state changes, which a newer release or a different finding does. Note
+text sits inside fenced blocks, so a handle or a pull request number in a note notifies
+nobody. A run started by hand only reports, unless its `sync_issues` box is ticked.
+
+To move a pin, do what the issue's checklist says for that upstream, then edit
+`.github/conformance-pins.json` in the same pull request:
+
+- **Claude Code or Codex.** With the new release installed, run
+  `mise run conformance:claude-code` or `mise run conformance:codex` and fix each drift row at
+  the file it names. The last row left is the version itself: set `verified_through` in
+  `conformance/known_shapes.json`, then `version` and `verified_on` in the pin, and `tag` for
+  Codex.
+- **harbor.** Follow the harbor bump described later in this file, then set `version`, `tag`
+  and `verified_on`. A test holds the harbor pin equal to `UPSTREAM_VERSION`, and another
+  holds each pin equal to the matching `verified_through`.
+
+`mise run conformance:upstream` runs the same check from a laptop; it needs the network, so it
+stays out of `check`. Set `GITHUB_TOKEN` or `GH_TOKEN` when the 60 requests an hour that
+GitHub allows without one get in the way. The parsers and the whole check run offline in
+`packages/atif-cli/tests/test_conformance_release_watch.py`, which `check` runs and which the
+workflow runs with the tool's tests on a pull request that touches the script, the pins, the
+terms, or anything under `conformance/`. When Codex moves an enum to another file the run goes red and says so:
+point `wire_enums` in the pins file at the new path.
 
 ## Commits
 
@@ -209,6 +354,12 @@ derived example that actually executes (or a documented `EXCLUSIONS` entry, in t
 `examples.py`). The tests
 in `packages/atif-duck/tests/` fail until that is true.
 
+**A record type, subtype, or payload type.** The converter's taxonomy and the allowlist of
+known record shapes move together, and `conformance/tests/test_conformance_known_shapes.py`
+fails until they agree: an enum member in `domain/fidelity.py` or `domain/codex_fidelity.py`,
+an entry with its disposition in `conformance/known_shapes.json`, and a converter schema
+bump, because the loss report's counts change. `AGENTS.md` ("Conformance") has the steps.
+
 ## harbor and litellm are test oracles, not dependencies
 
 Neither is installed with atif-sql. Both sit in the root `[dependency-groups] dev`,
@@ -250,7 +401,9 @@ and read its failures as upstream-behavior reports. A model change fails
 `test_vendored_atif.py`, naming the file; re-vendor it (copy upstream's file under
 the existing header, rewrite the import path) and move `UPSTREAM_VERSION`. A
 conversion behavior change fails the golden test. Each is a decision about whether
-the port follows upstream. Re-freeze the goldens only after that decision:
+the port follows upstream. Move the `harbor` pin in `.github/conformance-pins.json` with
+`UPSTREAM_VERSION`; the release watch reports every harbor release newer than it.
+Re-freeze the goldens only after that decision:
 `ATIF_FREEZE_GOLDENS=1 uv run pytest packages/atif-converter/tests/test_harbor_oracle.py -k freeze`.
 
 **Prices are vendored data.** `atif_converter/domain/model_prices.json` is a filtered
@@ -290,6 +443,6 @@ change.
 
 An experiment goes under `experiments/` as a numbered protocol with a README (and, once run, a
 REPORT); the tree holds none. Nothing there is wired into a gate: pytest's `testpaths` only
-collects `packages/*/tests` and `fuzz`, and outputs are written to `experiments/**/out/`,
+collects `packages/*/tests`, `fuzz` and `conformance/tests`, and outputs are written to `experiments/**/out/`,
 which `.gitignore` excludes. An experiment's recorded numbers are measurements;
 if you re-run one, add your measurement rather than editing the one already recorded.
