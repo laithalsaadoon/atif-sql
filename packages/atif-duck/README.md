@@ -78,7 +78,9 @@ it writes.
 - **Macros**: `ago`, `model_used`, `cost_estimate`, `tool_rank`,
   `todo_velocity`, `subagent_fanout`, `skill_rank`, `skill_source_mix`,
   `semantic_search(query_vec, k)` (kNN over `message_embeddings`; skipped
-  when `register(..., skip_vss=True)`), and `step_author(src, msg)`.
+  when `register(..., skip_vss=True)`), `step_author(src, msg)`, and
+  `transcript(sid, from_step, to_step)` (one session's steps in order, each
+  with its tool calls and tool results joined; what `atif-sql read` prints).
 
 ## Authorship: who wrote a user step
 

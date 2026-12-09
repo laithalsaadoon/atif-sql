@@ -75,6 +75,8 @@ CATEGORY_VALUES: tuple[str, ...] = cast("tuple[str, ...]", get_args(Category))
 #:   :data:`~atif_duck.domain.catalog.DESCRIPTIONS`.
 ARG_EXEMPLARS: dict[str, str] = {
     "sid": "(SELECT session_id FROM sessions LIMIT 1)",
+    "from_step": "1",
+    "to_step": "30",
     "since_days": "30",
     "last_n_days": "30",
     "k": "10",

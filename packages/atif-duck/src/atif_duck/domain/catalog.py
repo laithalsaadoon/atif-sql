@@ -338,6 +338,7 @@ MACRO_NAMES: tuple[str, ...] = (
     "skill_rank",
     "skill_source_mix",
     "step_author",
+    "transcript",
 )
 
 # Hand-maintained signatures for every macro in :data:`MACRO_NAMES`. They are
@@ -357,6 +358,7 @@ MACRO_SIGNATURES: dict[str, tuple[str, ...]] = {
     "skill_rank": ("last_n_days",),
     "skill_source_mix": ("last_n_days",),
     "step_author": ("src", "msg"),
+    "transcript": ("sid", "from_step", "to_step"),
 }
 
 # ---------------------------------------------------------------------------
@@ -572,6 +574,7 @@ TABLE_MACRO_NAMES: frozenset[str] = frozenset(
         "semantic_search",
         "skill_rank",
         "skill_source_mix",
+        "transcript",
         *ANALYTICS_MACRO_SIGNATURES,
     }
 )
@@ -690,6 +693,17 @@ DESCRIPTIONS: dict[str, str] = {
     "step_author": (
         "Who wrote a step: NULL for non-user sources, else human, stop_hook, "
         "task_notification, harness, or audit_prompt (prefix rules)."
+    ),
+    "transcript": (
+        "One session's steps in order, each with its tool calls and tool results "
+        "joined: the window of a transcript a reader needs, since most steps are a "
+        "tool call with no message text. from_step and to_step are inclusive step "
+        "ids; NULL leaves that end open. tool_calls (tool_use_id, tool_name, "
+        "tool_input) and tool_results (tool_use_id, content, is_error) are lists, in "
+        "source order when read from the lake; content is the result's text when "
+        "it's a string and its JSON otherwise. Pass a literal session id so the "
+        "filter reaches the stored rows before the join. atif-sql read prints the "
+        "same rows with output caps."
     ),
     # -- analytics views ----------------------------------------------------
     "session_classifications": (
