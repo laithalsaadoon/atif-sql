@@ -1,0 +1,21 @@
+{
+  "name": "tool-call",
+  "summary": "The model reads a project file and answers from it: a tool call and its result.",
+  "allowed_tools": ["Read"],
+  "files": {"notes.txt": "first line\nsecond line\n"},
+  "prompts": ["conformance scenario tool-call: read notes.txt and say how many lines it holds."],
+  "scripts": [
+    {
+      "marker": "conformance scenario tool-call",
+      "turns": [
+        {
+          "content": [
+            {"type": "text", "text": "Reading the file."},
+            {"type": "tool_use", "name": "Read", "input": {"file_path": "{project}/notes.txt"}}
+          ]
+        },
+        {"content": [{"type": "text", "text": "notes.txt holds two lines."}]}
+      ]
+    }
+  ]
+}

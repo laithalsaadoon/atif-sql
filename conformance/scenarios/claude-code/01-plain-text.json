@@ -1,0 +1,15 @@
+{
+  "name": "plain-text",
+  "summary": "One prompt and one text answer: the smallest session the CLI writes.",
+  "allowed_tools": [],
+  "files": {},
+  "prompts": ["conformance scenario plain-text: answer in one short sentence."],
+  "scripts": [
+    {
+      "marker": "conformance scenario plain-text",
+      "turns": [
+        {"content": [{"type": "text", "text": "This is the stand-in answering the plain text scenario."}]}
+      ]
+    }
+  ]
+}

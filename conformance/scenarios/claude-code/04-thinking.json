@@ -1,0 +1,35 @@
+{
+  "name": "thinking",
+  "summary": "Two answers that start with a thinking block: one with its text, as an interactive session gets it, and one with a signature only, as a non-interactive run gets it. The first also calls a tool, so its block is sent back in the next request.",
+  "allowed_tools": ["Read"],
+  "files": {"notes.txt": "first line\nsecond line\n"},
+  "prompts": ["conformance scenario thinking: think, then read notes.txt and name its first word."],
+  "scripts": [
+    {
+      "marker": "conformance scenario thinking",
+      "turns": [
+        {
+          "content": [
+            {
+              "type": "thinking",
+              "thinking": "The first word is in the file, so the file has to be read first.",
+              "signature": "c3RhbmQtaW4gc2lnbmF0dXJl",
+              "shown": true
+            },
+            {"type": "tool_use", "name": "Read", "input": {"file_path": "{project}/notes.txt"}}
+          ]
+        },
+        {
+          "content": [
+            {
+              "type": "thinking",
+              "thinking": "The first line starts with the word first.",
+              "signature": "c3RhbmQtaW4gc2lnbmF0dXJl"
+            },
+            {"type": "text", "text": "The first word is first."}
+          ]
+        }
+      ]
+    }
+  ]
+}
