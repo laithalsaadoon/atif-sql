@@ -258,6 +258,15 @@ Rules of the road:
   changes the lake's recorded identity, so the next materialize rebuilds the
   lake, and an old-layout session whose `meta.columnar_schema` no longer
   matches is read from its trajectory.
+- Planning reads the watermark once per pass, not once per session.
+  `build_plan` finds each session's recorded entries through
+  `domain.sessions.WatermarkIndex` (the paths sorted, one binary search per
+  session). `owns_path` is still the rule for which entries a session owns,
+  and `test_domain.py::TestWatermarkIndex` holds the index to it. Filtering
+  the whole watermark for each session reads sessions x entries, which on a
+  corpus of tens of thousands of sessions took most of a pass and of a
+  `status` call; `test_materialize.py::TestPassCostOnUnchangedSessions`
+  counts the reads for both, so don't add a per-session walk of it.
 - A transcript with nothing to convert (the converter's `EmptySessionError`,
   translated to the port's `EmptySourceError`) is recorded in
   `<corpus>/empty_sessions.json` with the generation it was checked under, its

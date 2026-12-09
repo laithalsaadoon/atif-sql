@@ -6,11 +6,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from corpus_fixtures import CountingWatermark
+from hypothesis import given, strategies as st
+
 from atif_corpus.domain.layout import CorpusLayout
 from atif_corpus.domain.sessions import (
     NANOS_PER_SECOND,
     QuiescencePolicy,
     SessionSource,
+    WatermarkIndex,
     build_plan,
     owns_path,
 )
@@ -208,6 +212,107 @@ class TestOwnsPath:
         assert not owns_path(self.main, "/src/-proj/s-10.jsonl")
         assert not owns_path(self.main, "/src/-proj/s-10/subagents/agent-a.jsonl")
         assert not owns_path(self.main, "/src/-proj/s-1-backup/subagents/agent-a.jsonl")
+
+
+#: Path pieces chosen to collide: ids that prefix each other, a dot inside a
+#: directory name, and the characters that sort on either side of ``/``.
+_SEGMENTS = st.sampled_from(["s-1", "s-10", "s-1-backup", "s-1.d", "s", "a.b", "s-1.", "s-1 "])
+_TAILS = st.sampled_from(["", ".jsonl", ".meta.json", ".jsonl.bak"])
+
+
+def _path(segments: list[str], tail: str) -> str:
+    return "/" + "/".join(segments) + tail
+
+
+_PATHS = st.builds(_path, st.lists(_SEGMENTS, min_size=1, max_size=4), _TAILS)
+_WATERMARKS = st.dictionaries(_PATHS, st.integers(min_value=0, max_value=3), max_size=12)
+
+
+class TestWatermarkIndex:
+    """The index answers what ``owns_path`` answers over every entry, without
+    reading every entry: ``owns_path`` stays the rule and these hold the index
+    to it."""
+
+    @given(watermark=_WATERMARKS, main=_PATHS)
+    def test_scope_is_exactly_the_entries_owns_path_selects(
+        self, watermark: dict[str, int], main: str
+    ) -> None:
+        expected = {path: mtime for path, mtime in watermark.items() if owns_path(main, path)}
+        assert WatermarkIndex(watermark).scope(main) == expected
+
+    @given(watermark=_WATERMARKS, main=_PATHS)
+    def test_records_says_whether_any_entry_is_owned(
+        self, watermark: dict[str, int], main: str
+    ) -> None:
+        expected = any(owns_path(main, path) for path in watermark)
+        assert WatermarkIndex(watermark).records(main) is expected
+
+    def test_a_lookalike_sibling_between_two_side_files_is_left_out(self) -> None:
+        """``s-1.jsonl`` and ``s-10/...`` sort beside ``s-1/...`` and belong to
+        other sessions."""
+        watermark = {
+            "/src/-proj/s-1.jsonl": 1,
+            "/src/-proj/s-1/subagents/agent-a.jsonl": 2,
+            "/src/-proj/s-1/subagents/agent-b.meta.json": 3,
+            "/src/-proj/s-10.jsonl": 4,
+            "/src/-proj/s-10/subagents/agent-a.jsonl": 5,
+            "/src/-proj/s-1-backup/subagents/agent-a.jsonl": 6,
+        }
+        assert WatermarkIndex(watermark).scope("/src/-proj/s-1.jsonl") == {
+            "/src/-proj/s-1.jsonl": 1,
+            "/src/-proj/s-1/subagents/agent-a.jsonl": 2,
+            "/src/-proj/s-1/subagents/agent-b.meta.json": 3,
+        }
+
+    def test_later_changes_to_the_mapping_do_not_reach_the_index(self) -> None:
+        watermark = {"/src/-proj/s-1.jsonl": 1}
+        index = WatermarkIndex(watermark)
+        watermark["/src/-proj/s-1/subagents/agent-a.jsonl"] = 2
+        assert index.scope("/src/-proj/s-1.jsonl") == {"/src/-proj/s-1.jsonl": 1}
+
+
+class TestPlanCostOnUnchangedSessions:
+    policy = QuiescencePolicy(quiesce_seconds=300)
+
+    def test_each_watermark_entry_is_read_a_fixed_number_of_times(self) -> None:
+        """A plan over sessions that did not move reads the watermark a fixed
+        number of times, however many sessions share it. Filtering the whole
+        watermark once per session reads sessions x entries, which on a corpus
+        of tens of thousands of sessions is the whole pass.
+
+        Counted, not timed: the two differ by the session count, so the bound
+        below separates them at a size that plans in milliseconds."""
+        old = NOW - 3600 * NANOS_PER_SECOND
+        sessions = [
+            _session(f"s-{n:03d}", {f"/src/-proj/s-{n:03d}/subagents/agent-a.jsonl": old})
+            for n in range(200)
+        ]
+        recorded = {path: mtime for s in sessions for path, mtime in s.source_mtimes.items()}
+        watermark = CountingWatermark(recorded)
+
+        plan = build_plan(sessions, watermark=watermark, policy=self.policy, now_ns=NOW)
+
+        assert plan.up_to_date == tuple(sessions)
+        assert len(recorded) == 400
+        # One pass over the paths and one lookup per entry is 2 x entries; a
+        # filter per session is 200 x that.
+        assert watermark.entries_read <= 4 * len(recorded)
+
+    def test_a_moved_session_is_still_found_among_unchanged_ones(self) -> None:
+        old = NOW - 3600 * NANOS_PER_SECOND
+        sessions = [
+            _session(f"s-{n:03d}", {f"/src/-proj/s-{n:03d}/subagents/agent-a.jsonl": old})
+            for n in range(50)
+        ]
+        recorded = {path: mtime for s in sessions for path, mtime in s.source_mtimes.items()}
+        recorded["/src/-proj/s-007/subagents/agent-a.jsonl"] -= 1  # rewritten since
+        recorded["/src/-proj/s-021/subagents/agent-gone.jsonl"] = old  # deleted since
+        del recorded["/src/-proj/s-033.jsonl"]  # never recorded
+
+        plan = build_plan(sessions, watermark=recorded, policy=self.policy, now_ns=NOW)
+
+        assert [s.session_id for s in plan.to_materialize] == ["s-007", "s-021", "s-033"]
+        assert len(plan.up_to_date) == 47
 
 
 class TestUnmaterializedReplan:

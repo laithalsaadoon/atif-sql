@@ -349,8 +349,8 @@ modules that declare no `__all__` at all, so they're module-internal helpers:
   (`staged_side_name`) and
   `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:58`
   (`require_transcript_file`).
-- `packages/atif-corpus/src/atif_corpus/application/materialize.py:210`
-  (`MaterializationFailure`), `:321` (`DEFAULT_SINK_BATCH_SIZE`), and `:1414`
+- `packages/atif-corpus/src/atif_corpus/application/materialize.py:211`
+  (`MaterializationFailure`), `:322` (`DEFAULT_SINK_BATCH_SIZE`), and `:1418`
   (`PassPreview`).
 - `packages/atif-corpus/src/atif_corpus/domain/layout.py:25`
   (`WATERMARK_FILENAME`), `:27` (`EMPTY_SESSIONS_FILENAME`), and `:30`

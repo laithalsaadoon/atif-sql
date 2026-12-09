@@ -23,6 +23,7 @@ same plan (pinned by the determinism tests).
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -146,11 +147,60 @@ def owns_path(session_jsonl: str, path: str) -> bool:
     :class:`SessionSource` so a session the scanner could NOT read — it has
     a path but no mtimes — gets scoped by the same rule.
     """
+    return path == session_jsonl or path.startswith(_side_file_prefix(session_jsonl))
+
+
+def _side_file_prefix(session_jsonl: str) -> str:
+    """``<main-jsonl-stem>/``, the prefix every side-file path of a session starts with."""
     stem = session_jsonl.rsplit(".", 1)[0]
-    return path == session_jsonl or path.startswith(f"{stem}/")
+    return f"{stem}/"
 
 
-def _is_stale(session: SessionSource, watermark: Mapping[str, int]) -> bool:
+class WatermarkIndex:
+    """A recorded watermark, arranged so one session's entries are found without reading the rest.
+
+    :func:`owns_path` is the rule and this is the same rule over a sorted
+    copy of the paths: a session's side-files share the prefix
+    ``<main-jsonl-stem>/``, paths sharing a prefix sit together in sorted
+    order, and a binary search finds where they start. Asking ``owns_path``
+    about every entry for every session reads sessions x entries, which on a
+    corpus of tens of thousands of sessions costs more than the conversions
+    the pass exists for. Here the watermark is read once to build the index,
+    and each session then costs a search plus its own entries.
+
+    The index copies the mapping, so it describes the watermark as it was
+    when the index was built.
+    """
+
+    __slots__ = ("_entries", "_paths")
+
+    def __init__(self, watermark: Mapping[str, int]) -> None:
+        self._entries: dict[str, int] = dict(watermark)
+        self._paths: list[str] = sorted(self._entries)
+
+    def scope(self, session_jsonl: str) -> dict[str, int]:
+        """The recorded ``{path: mtime_ns}`` entries the session at ``session_jsonl`` owns."""
+        recorded: dict[str, int] = {}
+        if session_jsonl in self._entries:
+            recorded[session_jsonl] = self._entries[session_jsonl]
+        prefix = _side_file_prefix(session_jsonl)
+        for position in range(bisect_left(self._paths, prefix), len(self._paths)):
+            path = self._paths[position]
+            if not path.startswith(prefix):
+                break
+            recorded[path] = self._entries[path]
+        return recorded
+
+    def records(self, session_jsonl: str) -> bool:
+        """True when at least one recorded entry belongs to the session at ``session_jsonl``."""
+        if session_jsonl in self._entries:
+            return True
+        prefix = _side_file_prefix(session_jsonl)
+        position = bisect_left(self._paths, prefix)
+        return position < len(self._paths) and self._paths[position].startswith(prefix)
+
+
+def _is_stale(session: SessionSource, recorded: WatermarkIndex) -> bool:
     """True when the recorded watermark fails to describe this session's sources.
 
     Delegates the comparison to
@@ -160,10 +210,9 @@ def _is_stale(session: SessionSource, watermark: Mapping[str, int]) -> bool:
     counts because the materialized trajectory still embeds the vanished
     file's records.
     """
-    recorded = {
-        path: mtime for path, mtime in watermark.items() if owns_path(session.session_jsonl, path)
-    }
-    return not diff_source_mtimes(recorded, session.source_mtimes).is_empty
+    return not diff_source_mtimes(
+        recorded.scope(session.session_jsonl), session.source_mtimes
+    ).is_empty
 
 
 def build_plan(
@@ -211,13 +260,14 @@ def build_plan(
     """
     ordered = sorted(sessions, key=lambda s: s.session_id)
     missing = set(unmaterialized_session_ids) | set(generation_stale_session_ids)
+    recorded = WatermarkIndex(watermark)
     to_materialize: list[SessionSource] = []
     up_to_date: list[SessionSource] = []
     skipped_live: list[SessionSource] = []
     for session in ordered:
         if not policy.is_quiescent(session.newest_mtime_ns, now_ns):
             skipped_live.append(session)
-        elif force or session.session_id in missing or _is_stale(session, watermark):
+        elif force or session.session_id in missing or _is_stale(session, recorded):
             to_materialize.append(session)
         else:
             up_to_date.append(session)

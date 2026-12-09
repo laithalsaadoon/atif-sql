@@ -29,12 +29,12 @@ sequenceDiagram
 Sources, in dispatch order:
 
 - CLI materialize: `packages/atif-cli/src/atif_cli/app.py:878`; report rendered at `:1042`.
-- materialize UC: `packages/atif-corpus/src/atif_corpus/application/materialize.py:1497`;
-  `read_watermark` at `:424` called from `:1620`, `scan_sources` called at `:1622`, `build_plan` called
-  at `:1696`, `_write_session` at `:612` called from `:777`, watermark advanced at `:1776-1779`, report
-  built at `:1791`.
+- materialize UC: `packages/atif-corpus/src/atif_corpus/application/materialize.py:1501`;
+  `read_watermark` at `:425` called from `:1624`, `scan_sources` called at `:1626`, `build_plan` called
+  at `:1700`, `_write_session` at `:613` called from `:778`, watermark advanced at `:1780-1783`, report
+  built at `:1795`.
 - scanner: `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:206`.
-- build_plan: `packages/atif-corpus/src/atif_corpus/domain/sessions.py:169`.
+- build_plan: `packages/atif-corpus/src/atif_corpus/domain/sessions.py:218`.
 - RealConverter: `packages/atif-cli/src/atif_cli/converter_adapter.py:80`, calling
   `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:220`.
 - converter: our ported Claude Code converter,
@@ -44,7 +44,7 @@ Sources, in dispatch order:
   `atif_converter.domain.atif`.
 - corpus artifacts: path arithmetic in
   `packages/atif-corpus/src/atif_corpus/domain/layout.py:65`; the artifacts written and the
-  directory swapped at `packages/atif-corpus/src/atif_corpus/application/materialize.py:691-733`
+  directory swapped at `packages/atif-corpus/src/atif_corpus/application/materialize.py:692-734`
   through `write_json_atomic` (`packages/atif-corpus/src/atif_corpus/infrastructure/atomic.py:72`),
   its zstd siblings (`:142`, `:159`), and `replace_dir_atomic` (`:165`).
 

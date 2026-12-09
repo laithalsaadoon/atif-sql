@@ -19,16 +19,19 @@ from corpus_fixtures import (
     SESSION_A,
     SESSION_B,
     STALE_NS,
+    CountingWatermark,
     read_artifact_bytes,
     read_artifact_text,
     write_session,
 )
 
+from atif_corpus.application import materialize as materialize_module
 from atif_corpus.application.materialize import (
     MaterializationReport,
     SuspiciousEmptyScanError,
     _unmaterialized_session_ids,
     materialize,
+    preview_pass,
     read_watermark,
 )
 from atif_corpus.domain.layout import SESSION_EVENTS_FILENAME, CorpusLayout, stored_filename
@@ -595,10 +598,9 @@ class TestUnmaterializedScanCost:
         self, source_root: Path, corpus_root: Path
     ) -> None:
         """`_unmaterialized_session_ids` must test the CHEAP condition first.
-        The dir check is one stat; the watermark check is a linear scan of
-        every entry, so putting the scan first makes the pass
-        O(sessions x watermark_entries) rather than O(sessions) while flagging
-        nothing.
+        The dir check is one stat; answering from the watermark means reading
+        all of it, so a pass where every session dir is present must not read
+        it at all.
 
         Asserted structurally rather than by wall-clock: a timing assertion at
         a size that reliably separates the two orderings takes seconds and
@@ -626,8 +628,7 @@ class TestUnmaterializedScanCost:
         )
 
         # Both session dirs are present, so nothing is unmaterialized AND the
-        # watermark was never iterated. Under the expensive-first ordering this
-        # list holds one entry per session.
+        # watermark was never iterated.
         assert ids == frozenset()
         assert scanned == []
 
@@ -647,6 +648,75 @@ class TestUnmaterializedScanCost:
         # A session absent from the watermark was never materialized, so it is
         # ordinary first-pass work rather than a lost swap.
         assert _unmaterialized_session_ids(layout, {}, sessions) == frozenset()
+
+
+class TestPassCostOnUnchangedSessions:
+    """A pass over a corpus where nothing moved reads each watermark entry a
+    fixed number of times. Counted through a watermark that counts its own
+    reads, because the difference from reading it once per session is the
+    session count, which no timing at test size shows."""
+
+    sessions = 40
+
+    def _materialized_corpus(self, source_root: Path, corpus_root: Path) -> int:
+        """Materialize ``sessions`` sessions with side-files; return the watermark's length."""
+        for n in range(self.sessions):
+            write_session(
+                source_root,
+                f"00000000-0000-0000-0000-{n:012d}",
+                mtime_ns=STALE_NS,
+                with_side_files=True,
+            )
+        report = run(source_root, corpus_root, FakeConverter())
+        assert report.materialized_count == self.sessions
+        entries = len(read_watermark(CorpusLayout(corpus_root=corpus_root).watermark_path))
+        assert entries == 4 * self.sessions  # main + 2 side-files + sidecar, per session
+        return entries
+
+    def _count_reads(self, monkeypatch: pytest.MonkeyPatch) -> list[CountingWatermark]:
+        """Make the pass read its watermark through a counter; return the ones handed out."""
+        handed_out: list[CountingWatermark] = []
+
+        def counted(path: Path) -> CountingWatermark:
+            watermark = CountingWatermark(read_watermark(path))
+            handed_out.append(watermark)
+            return watermark
+
+        monkeypatch.setattr(materialize_module, "read_watermark", counted)
+        return handed_out
+
+    def test_a_materialize_pass_reads_the_watermark_a_fixed_number_of_times(
+        self, source_root: Path, corpus_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        entries = self._materialized_corpus(source_root, corpus_root)
+        handed_out = self._count_reads(monkeypatch)
+
+        report = run(source_root, corpus_root, FakeConverter())
+
+        assert report.up_to_date_count == self.sessions
+        assert report.materialized_count == 0
+        (watermark,) = handed_out
+        # Planning and advancing each walk the watermark once (2 reads per
+        # entry each). A filter per session is 40 x that for planning alone.
+        assert watermark.entries_read <= 6 * entries
+
+    def test_the_status_preview_reads_the_watermark_a_fixed_number_of_times(
+        self, source_root: Path, corpus_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        entries = self._materialized_corpus(source_root, corpus_root)
+        handed_out = self._count_reads(monkeypatch)
+
+        preview = preview_pass(
+            source_root=source_root,
+            corpus_root=corpus_root,
+            converter_version=VERSIONS["converter_version"],
+            now_ns=NOW_NS,
+        )
+
+        assert len(preview.plan.up_to_date) == self.sessions
+        assert preview.plan.is_noop
+        (watermark,) = handed_out
+        assert watermark.entries_read <= 4 * entries
 
 
 class TestUnreadableVisibility:

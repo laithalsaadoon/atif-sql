@@ -98,7 +98,7 @@ materialization, taking the watermark and the quiescence policy as data. A sessi
 `generation_stale_session_ids` (its recorded converter or columnar schema differs from this pass's)
 is stale even though no source byte moved.
 
-`packages/atif-corpus/src/atif_corpus/domain/sessions.py:169-228`
+`packages/atif-corpus/src/atif_corpus/domain/sessions.py:218-278`
 
 ### build_structured_provider
 
@@ -362,7 +362,7 @@ atif-converter.
 `converter` into each worker; `worker_setup` is the composition root's per-process hook (atif-cli
 uses it to install its stderr log sink). The default `1` is the inline path.
 
-`packages/atif-corpus/src/atif_corpus/application/materialize.py:1497-1826`
+`packages/atif-corpus/src/atif_corpus/application/materialize.py:1501-1830`
 
 ### MaterializationReport
 
@@ -375,7 +375,7 @@ What one materialization pass did, for logs and the CLI status line. `convert_se
 per-session sum and `workers` the pool size the pass used, so with several workers
 `convert_seconds` can exceed `total_seconds`, the wall clock.
 
-`packages/atif-corpus/src/atif_corpus/application/materialize.py:219-317`
+`packages/atif-corpus/src/atif_corpus/application/materialize.py:220-318`
 
 ### message_prompt
 
@@ -446,7 +446,7 @@ The rule for when a session is settled enough to convert: quiescent once its new
 at least `quiesce_seconds` in the past, an observed rather than announced signal that the writer
 finished.
 
-`packages/atif-corpus/src/atif_corpus/domain/sessions.py:70-114`
+`packages/atif-corpus/src/atif_corpus/domain/sessions.py:71-115`
 
 ### RefusalError
 

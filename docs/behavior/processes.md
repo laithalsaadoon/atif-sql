@@ -22,15 +22,15 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:878`
 2. Sweep `.staging/`: an entry whose `tmp-<pid>` owner is a dead pid is crash
    debris and is removed, while a live pid belongs to a concurrent pass and is
    left alone
-   (`packages/atif-corpus/src/atif_corpus/application/materialize.py:971`).
+   (`packages/atif-corpus/src/atif_corpus/application/materialize.py:972`).
 3. Read `watermark.json` as a path-to-mtime map; an unreadable or wrongly
    shaped file degrades to empty, costing one full re-materialization rather
-   than refusing to sync: `packages/atif-corpus/src/atif_corpus/application/materialize.py:424`.
+   than refusing to sync: `packages/atif-corpus/src/atif_corpus/application/materialize.py:425`.
 4. Scan the source root for main transcripts and every side-file, then fold
    sessions living under a directory that would not list into the unreadable
    set using the watermark as the only record of what lived there:
    `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:206`,
-   `packages/atif-corpus/src/atif_corpus/application/materialize.py:1092`.
+   `packages/atif-corpus/src/atif_corpus/application/materialize.py:1096`.
 5. Guard, then retain sourceless sessions: a corpus whose `meta.json` names
    another agent raises `CorpusAgentMismatchError` before anything is touched,
    and zero scanned sessions over a
@@ -42,29 +42,29 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:878`
 6. Build the pure `MaterializationPlan` from quiescence, the watermark, and
    each session's recorded generation, force-replanning sessions the watermark calls current whose artifact
    directory is missing (the one state reachable by a kill inside the swap
-   window): `packages/atif-corpus/src/atif_corpus/domain/sessions.py:169`,
-   `packages/atif-corpus/src/atif_corpus/application/materialize.py:1017`.
+   window): `packages/atif-corpus/src/atif_corpus/domain/sessions.py:218`,
+   `packages/atif-corpus/src/atif_corpus/application/materialize.py:1018`.
 7. Per planned session: convert (the converter writes the raw source archive
    while it verifies its input), store the attachments in the shared blob
    store, write trajectory, loss report, edges, and session events, and `meta.json` last into a staging directory, then rename the whole directory
    into `sessions/<id>/` so a reader observes only a complete generation; a
-   session that raises is recorded and the pass continues (`packages/atif-corpus/src/atif_corpus/application/materialize.py:612`,
+   session that raises is recorded and the pass continues (`packages/atif-corpus/src/atif_corpus/application/materialize.py:613`,
    `packages/atif-corpus/src/atif_corpus/infrastructure/atomic.py:197`).
    A retained session whose recorded generation is stale re-converts from its
    restored source archive in the same stage.
    With `--workers` above 1 this step runs on a spawn-context process pool;
    each worker runs the same per-session function under its own pid, outcomes
    are folded back in plan order, and a single planned session runs inline:
-   `packages/atif-corpus/src/atif_corpus/application/materialize.py:874`.
+   `packages/atif-corpus/src/atif_corpus/application/materialize.py:875`.
 8. Hand every session published or marked this pass, plus any an earlier pass
    left in `sink_pending.json`, to the DuckLake session sink in batches
    (`--no-lake` skips it); the first batch that raises, and every batch after
    it, stays pending for the next pass:
-   `packages/atif-corpus/src/atif_corpus/application/materialize.py:384`.
+   `packages/atif-corpus/src/atif_corpus/application/materialize.py:385`.
 9. Advance the watermark for succeeded sessions only, retaining every entry of
    a failed, unplanned, or unreadable session so staleness still signals a
    retry, and write it atomically before emitting the report:
-   `packages/atif-corpus/src/atif_corpus/application/materialize.py:1310`,
+   `packages/atif-corpus/src/atif_corpus/application/materialize.py:1314`,
    `packages/atif-corpus/src/atif_corpus/infrastructure/atomic.py:72`.
 
 ### Related
@@ -480,7 +480,7 @@ Entry point: `scripts/atif-sql-refresh.sh:229`
   freshness report: scans source mtimes and replays the same pure plan
   `materialize` would build, generation staleness included, without converting anything, so its stale,
   up-to-date, and live counts are exactly what a pass would do
-  (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1433`).
+  (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1437`).
 - examples: entry at `packages/atif-cli/src/atif_cli/app.py:2391`. Derives one
   runnable example per view and macro from the static catalog and filters by
   `--category` and `--requires`; an unknown value exits 64
