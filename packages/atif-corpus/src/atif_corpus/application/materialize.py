@@ -146,6 +146,7 @@ from atif_corpus.domain.ports import EmptySourceError
 from atif_corpus.domain.sessions import (
     MaterializationPlan,
     QuiescencePolicy,
+    WatermarkIndex,
     build_plan,
     owns_path,
 )
@@ -1035,19 +1036,22 @@ def _unmaterialized_session_ids(
     exclusion every empty session would be retried every pass, which is the
     loop the empty record exists to stop.
 
-    Operand order is the whole cost of this function. The dir check is one
-    ``stat``; the watermark check is a linear scan of every watermark entry,
-    so testing it first makes the pass O(sessions x watermark_entries) rather
-    than O(sessions), every pass, to flag nothing. The missing dir is the rare
-    condition, so it gates the scan.
+    The dir check is one ``stat`` per session and gates everything else: the
+    watermark is read only when some dir is missing, and then once, into a
+    :class:`~atif_corpus.domain.sessions.WatermarkIndex`, so a pass that
+    discovers many new sessions does not filter the whole watermark for each.
     """
     empty = set(known_empty)
-    return frozenset(
-        session.session_id
+    without_dir = [
+        session
         for session in sessions
-        if session.session_id not in empty
-        and not layout.session_dir(session.session_id).is_dir()
-        and any(owns_path(session.session_jsonl, path) for path in watermark)
+        if session.session_id not in empty and not layout.session_dir(session.session_id).is_dir()
+    ]
+    if not without_dir:
+        return frozenset()
+    recorded = WatermarkIndex(watermark)
+    return frozenset(
+        session.session_id for session in without_dir if recorded.records(session.session_jsonl)
     )
 
 

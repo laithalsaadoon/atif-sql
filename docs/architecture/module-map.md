@@ -224,10 +224,10 @@ per-session reader otherwise.
 ## atif-corpus
 
 One materialization pass is sweep, scan, plan, convert, write, advance watermark, and `materialize` is
-that pass (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1497`). The decision half
+that pass (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1501`). The decision half
 is pure: the domain never stats a file and never reads a clock, so `build_plan` partitions scanned
 sessions into to-materialize, up-to-date, and skipped-live deterministically from mtimes in epoch
-nanoseconds plus an injected now (`packages/atif-corpus/src/atif_corpus/domain/sessions.py:169`). The
+nanoseconds plus an injected now (`packages/atif-corpus/src/atif_corpus/domain/sessions.py:218`). The
 write half is atomic by construction: artifacts land in a temp session directory that is renamed into
 place, and every writer fsyncs the tmp file before the rename and the directory after, because
 atif-duck reads the corpus with no locks and no journal
@@ -246,16 +246,16 @@ The agent enum itself is an AST-pinned twin of the converter's, since the indepe
 forbids the import (`packages/atif-corpus/src/atif_corpus/domain/agents.py:25`).
 
 - `packages/atif-corpus/src/atif_corpus/application/materialize.py`: the pass itself
-  (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1497`), the report value object
-  (`:220`), and the public `read_watermark` its consumers call (`:424`).
+  (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1501`), the report value object
+  (`:221`), and the public `read_watermark` its consumers call (`:425`).
 - `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py`: the only place this
   member stats the source corpus
   (`packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:5`); `SourceScan` keeps a
   genuinely absent transcript separate from a failed `stat`, so a transient error never marks a live
   session as source-removed (`:67`).
 - `packages/atif-corpus/src/atif_corpus/domain/sessions.py`: `SessionSource`
-  (`packages/atif-corpus/src/atif_corpus/domain/sessions.py:42`), `QuiescencePolicy` (`:71`),
-  `MaterializationPlan` (`:118`), and `build_plan` (`:169`).
+  (`packages/atif-corpus/src/atif_corpus/domain/sessions.py:43`), `QuiescencePolicy` (`:72`),
+  `MaterializationPlan` (`:119`), and `build_plan` (`:218`).
 - `packages/atif-corpus/src/atif_corpus/infrastructure/atomic.py`: tmp-sibling write,
   fsync, rename, for files (plain and zstd-compressed) and whole directories.
 - `packages/atif-corpus/src/atif_corpus/infrastructure/compress_artifacts.py`: compresses an

@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterator, Mapping
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -34,6 +36,37 @@ STALE_NS = NOW_NS - 3_600 * 1_000_000_000
 
 #: Ten seconds before NOW_NS — inside the quiesce window (live).
 LIVE_NS = NOW_NS - 10 * 1_000_000_000
+
+
+class CountingWatermark(Mapping[str, int]):
+    """A recorded watermark that counts every entry a reader takes from it.
+
+    ``entries_read`` goes up by one for each path handed out by iteration and
+    for each mtime looked up, so a reader that walks the whole watermark once
+    per session shows up as sessions x entries, and one that reads it a fixed
+    number of times shows up as a small multiple of its length. Counting is
+    exact where a wall-clock assertion would need a corpus large enough to take
+    seconds.
+    """
+
+    def __init__(self, entries: Mapping[str, int]) -> None:
+        self._entries = dict(entries)
+        self.entries_read = 0
+
+    @override
+    def __getitem__(self, path: str) -> int:
+        self.entries_read += 1
+        return self._entries[path]
+
+    @override
+    def __iter__(self) -> Iterator[str]:
+        for path in self._entries:
+            self.entries_read += 1
+            yield path
+
+    @override
+    def __len__(self) -> int:
+        return len(self._entries)
 
 
 def read_artifact_bytes(path: Path) -> bytes:
