@@ -2206,11 +2206,89 @@ def register_macros(
             """
         )
 
+        # One session's steps in order, each with its tool calls and results:
+        # the three-table join a reader of a transcript needs, written once.
+        # Most steps carry no message text because the step IS a tool call, so
+        # ``steps`` alone reads as a run of blanks.
+        #
+        # Every scan filters on the session and the step range BEFORE the
+        # join, and with a literal or bound ``sid`` those filters reach the
+        # stored rows, so a window costs a few row groups rather than three
+        # scans of the corpus. A NULL bound leaves that end of the range open.
+        #
+        # A step's calls and results have no ordinal column: their order is
+        # the order the relation yields them in, which ``row_number() OVER ()``
+        # numbers before the aggregate, since ``list`` alone promises no
+        # order. Over the lake that is source order (its writer inserts the
+        # step-level tables on one thread). The per-session reader unnests
+        # each step's calls through a join, so there the order within a step
+        # is DuckDB's to pick.
+        #
+        # ``content`` is the result's text when the transcript holds a string
+        # and its JSON otherwise, so a reader never unquotes it; ``tool_input``
+        # stays the parsed JSON value ``tool_calls`` exposes.
+        con.execute(
+            """
+            CREATE OR REPLACE MACRO transcript(sid, from_step, to_step) AS TABLE (
+                WITH calls AS (
+                    SELECT step_id, tool_use_id, tool_name, tool_input,
+                           row_number() OVER () AS ord
+                      FROM tool_calls
+                     WHERE session_id = sid
+                       AND step_id BETWEEN coalesce(from_step, 0)
+                                       AND coalesce(to_step, 9223372036854775807)
+                ),
+                results AS (
+                    SELECT step_id, tool_use_id,
+                           CASE WHEN json_type(content) = 'VARCHAR' THEN content ->> '$'
+                                ELSE CAST(content AS VARCHAR) END AS content,
+                           is_error,
+                           row_number() OVER () AS ord
+                      FROM tool_results
+                     WHERE session_id = sid
+                       AND step_id BETWEEN coalesce(from_step, 0)
+                                       AND coalesce(to_step, 9223372036854775807)
+                )
+                SELECT s.session_id,
+                       s.step_id,
+                       s.ts,
+                       s.source,
+                       json_extract_string(s.source_uuids, '$[0]') AS uuid,
+                       s.is_sidechain,
+                       s.agent_id,
+                       s.message,
+                       coalesce(c.tool_calls, [])   AS tool_calls,
+                       coalesce(r.tool_results, []) AS tool_results
+                  FROM steps s
+                  LEFT JOIN (
+                      SELECT step_id,
+                             list({'tool_use_id': tool_use_id,
+                                   'tool_name': tool_name,
+                                   'tool_input': tool_input} ORDER BY ord) AS tool_calls
+                        FROM calls
+                       GROUP BY step_id
+                  ) c USING (step_id)
+                  LEFT JOIN (
+                      SELECT step_id,
+                             list({'tool_use_id': tool_use_id,
+                                   'content': content,
+                                   'is_error': is_error} ORDER BY ord) AS tool_results
+                        FROM results
+                       GROUP BY step_id
+                  ) r USING (step_id)
+                 WHERE s.session_id = sid
+                   AND s.step_id BETWEEN coalesce(from_step, 0)
+                                     AND coalesce(to_step, 9223372036854775807)
+                 ORDER BY s.step_id
+            );
+            """
+        )
+
         _semantic_search_part = "" if skip_vss else "semantic_search, "
         logger.debug(
             "Registered macros: ago, model_used, cost_estimate, tool_rank, "
             f"todo_velocity, subagent_fanout, {_semantic_search_part}skill_rank, "
-            "skill_source_mix"
+            "skill_source_mix, transcript"
         )
     except Exception:
         # register-or-fail-loud — any DuckDB error must surface to the caller.
