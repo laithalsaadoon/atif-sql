@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
-"""Shared helpers for the conformance tests: the fixtures and copies of them."""
+"""Shared helpers for the conformance tool's tests: the fixtures, copies of them, and options."""
 
 from __future__ import annotations
 
@@ -8,6 +8,10 @@ import json
 import shutil
 from pathlib import Path
 from typing import Any
+
+from atif_conformance.model import Options
+from atif_conformance.registry import leg_names, source_names
+from atif_converter.domain.agents import AgentSource
 
 #: Repository root: ``conformance/tests/`` is two levels below it.
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -63,3 +67,16 @@ def append_record(session: Path, record: dict[str, Any]) -> None:
     """Add one record to the end of a session file."""
     with session.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(record) + "\n")
+
+
+def make_options(workdir: Path, **overrides: Any) -> Options:
+    """Options for a run over the real repository, everything selected unless overridden."""
+    values: dict[str, Any] = {
+        "repo_root": REPO_ROOT,
+        "workdir": workdir,
+        "agents": tuple(AgentSource),
+        "sources": source_names(),
+        "legs": leg_names(),
+    }
+    values.update(overrides)
+    return Options(**values)

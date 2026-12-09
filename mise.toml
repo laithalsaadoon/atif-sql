@@ -866,14 +866,53 @@ dir = "site"
 run = "pnpm run check && pnpm run test"
 
 # ---------------------------------------------------------------------------
-# Conformance. These tasks sit at the end of the file so that adding one moves no line a doc
-# cites.
+# Conformance: can atif-sql still process what Claude Code, Codex and ATIF write?
 #
-# `[tasks.test] sources` lists what the conformance tests read beyond the Python trees:
-# everything under conformance/ (fixtures and the allowlist), this file's task table, and the
-# release watch's script, its two data files under .github/, the workflow and their fixtures.
-# Without them an edit to a pin, a term or a fixture would be served a cached pass.
+# conformance/ holds a development tool, outside every wheel, that runs sessions through the
+# whole chain (session -> convert -> ATIF validation -> corpus and lake -> views and queries)
+# and reports, per point of the chain, what no longer holds and the file to fix. Sessions come
+# from the committed fixtures, from a directory of real sessions read in place, and from fresh
+# recordings of the installed CLIs against a local stand-in for the model endpoint.
+#
+# Outside `check`: a full run reads the developer's own sessions, drives installed CLIs and
+# reaches the network, none of which a gate may depend on. The tool's tests run under `test`
+# (and so under `check`), and one of them is the offline run over the fixtures, so a change
+# that breaks the chain on the fixtures fails `check`.
+#
+# Exit codes of every task that runs conformance/run.py: 0 the chain holds at every point
+# checked, 1 drift (the report names each fix), 3 no drift and something could not run, 2 usage.
+# Arguments after the task name go to the tool: `mise run conformance:codex --newest 5`.
+# These tasks sit at the end of the file so that adding one moves no line a doc cites.
+#
+# `[tasks.test] sources` lists what these tests read beyond the Python trees: everything under
+# conformance/ (fixtures and the allowlist), this file's task table, and the release watch's
+# script, its two data files under .github/, the workflow and their fixtures. Without them an
+# edit to a pin, a term or a fixture would be served a cached pass.
 # ---------------------------------------------------------------------------
+
+[tasks.conformance]
+description = "Run sessions from every source through every leg of the chain and report where it no longer holds (exit 1 = drift, 3 = something could not run)"
+run = "uv run python conformance/run.py"
+
+[tasks."conformance:offline"]
+description = "The conformance run a pull request can make: committed fixtures only, legs that need no network"
+run = "uv run python conformance/run.py --offline"
+
+[tasks."conformance:claude-code"]
+description = "Claude Code moved: its sessions (fixtures, your own, a fresh recording) through shapes, conversion and the engine"
+run = "uv run python conformance/run.py --agent claude-code --leg shapes --leg convert --leg engine"
+
+[tasks."conformance:codex"]
+description = "Codex moved: its rollouts (fixtures, your own, a fresh recording) through shapes, conversion and the engine"
+run = "uv run python conformance/run.py --agent codex --leg shapes --leg convert --leg engine"
+
+[tasks."conformance:atif"]
+description = "ATIF moved: the vendored models and validator against upstream's latest, and the converter's output under upstream's validator (network)"
+run = "uv run python conformance/run.py --source fixtures --leg atif"
+
+[tasks."conformance:engine"]
+description = "The engine on its own: fixture sessions and reference trajectories into a temporary corpus and lake, every view, macro and example query"
+run = "uv run python conformance/run.py --source fixtures --leg engine"
 
 [tasks."conformance:upstream"]
 description = "What moved upstream: compare .github/conformance-pins.json with the published Claude Code, Codex and harbor releases (network; exit 3 = releases pending, 4 = unknown Codex wire names, 1 = a fetch or parse failed)"
