@@ -1,0 +1,193 @@
+# Watch the three upstreams whose formats the converter reads, and say when one has moved.
+#
+# The converter turns Claude Code session files and Codex rollouts into harbor's ATIF models,
+# and none of the three announces a format change to this repository. A new record type is
+# dropped without an error, so the converter keeps exiting 0 while it reads less.
+# `.github/conformance-pins.json` records the release of each upstream the converter was last
+# verified against; `scripts/conformance_release_watch.py check` compares those pins with what
+# is published, lists the release-note lines that mention the transcript or rollout format
+# (terms in `.github/conformance-terms.json`), and, for Codex, reads the Rust enums that define
+# the rollout wire format at the newest tag and holds their serde names to
+# `conformance/known_shapes.json`. Claude Code publishes no source for its session files, so
+# its side reads release notes only. Whether atif-sql still processes what a release writes is
+# the conformance tool's question (`mise run conformance`, under `conformance/`), which runs
+# sessions through the converter, ATIF validation and the engine.
+#
+# What turns this workflow red, and what does not:
+#   red    a Codex enum writes a name `known_shapes.json` does not list (exit 4), or a fetch or
+#          a parse failed, an enum that moved included (exit 1). The first means the converter
+#          is known to drop something; the second means the report cannot be trusted.
+#   green  releases newer than a pin are pending review (exit 3). That is work for a person,
+#          not a defect in the tree, and it stays pending until someone has read the notes and
+#          run the converter on files from that release. A daily red run for it would teach
+#          everyone to ignore this workflow's color. The record of pending work is the issue
+#          the `issues` job keeps open, one per upstream, titled with the newest version.
+#
+# Daily, because both CLIs release several times a week and a format change is cheapest to
+# handle before a week of transcripts has been converted without it. At 08:17 UTC, after the
+# slots the other scheduled workflows hold (06:31 to 07:23), so it does not queue behind them.
+#
+# On a pull request it runs the offline tests of the watch and of the conformance tool and
+# nothing else: no upstream is fetched, so a fork's pull request neither depends on three
+# outside hosts nor spends the API rate limit, and the tests prove on fixtures what the
+# scheduled run does live. One of the tool's tests is its offline run over the committed
+# fixture sessions.
+#
+# No secret and no cloud credential: the npm registry, the GitHub API and raw file hosts are
+# public, and the job token only lifts the API rate limit and writes this repository's issues.
+name: conformance
+on:
+  pull_request:
+    paths:
+      - "scripts/conformance_release_watch.py"
+      - ".github/conformance-pins.json"
+      - ".github/conformance-terms.json"
+      - "conformance/**"
+      - "packages/atif-cli/tests/test_conformance_release_watch.py"
+      - "packages/atif-cli/tests/fixtures/conformance_watch/**"
+      - ".github/workflows/conformance.yml"
+  schedule:
+    - cron: "17 8 * * *"
+  workflow_dispatch:
+    inputs:
+      sync_issues:
+        description: "Also open, rewrite or close the tracking issues, as the scheduled run does"
+        type: boolean
+        default: false
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Only a superseded pull request run is cancelled. A scheduled or dispatched run finishes:
+  # cancelling one between its comment and its close would leave an issue half updated.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+jobs:
+  offline-tests:
+    name: offline tests of the release watch and the conformance tool
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read # check out the script, the tool, their data files and their tests
+    steps:
+      # `persist-credentials: false`: nothing in this job pushes, and a token left in
+      # .git/config is readable by every subsequent step.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # `cache: false`, for the reason security.yml gives: a cached tool directory is a tool
+      # nobody verified.
+      - uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5.2.9
+        with:
+          # `minimum_release_age` because a mise release exists on GitHub before its assets finish
+          # uploading: the 2026-09-08 scheduled security run asked for the just-cut v2026.9.3, its
+          # tarball 404'd five times, and every scanner was skipped. A day-old release has its
+          # assets. `version` stays unpinned so the runner keeps following mise, gated by that day.
+          minimum_release_age: 24h
+          cache: false
+      - run: mise run lock:check
+      - run: mise run install:ci
+      - run: mise run conformance:test
+
+  watch:
+    name: compare the pins with upstream
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # check out the script and its data files
+    outputs:
+      exit-code: ${{ steps.check.outputs.exit-code }}
+      report: ${{ steps.check.outputs.report }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The runner's own python3, with no toolchain install: the script is stdlib only and
+      # written for Python 3.12, which is what `ubuntu-latest` (24.04) ships, and a job that
+      # installs nothing has nothing to verify. The token is the read-only job token; it
+      # lifts the GitHub API from the 60 requests an hour a shared runner address gets
+      # without one, and the script sends it to api.github.com and to no other host.
+      #
+      # The exit code is recorded, not acted on, so the report is uploaded and the issues
+      # are brought up to date before the last step decides the job's color.
+      - id: check
+        name: Check the pins
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          code=0
+          python3 scripts/conformance_release_watch.py check \
+            --json-out conformance-report.json \
+            --markdown-out conformance-report.md > /dev/null || code=$?
+          echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+          if [ -s conformance-report.md ]; then
+            cat conformance-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -s conformance-report.json ]; then
+            echo "report=true" >> "$GITHUB_OUTPUT"
+          fi
+      # The machine-readable report: what the `issues` job reads, and what a later run can
+      # be compared with. Short retention, because the next daily run supersedes it.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.check.outputs.report == 'true'
+        with:
+          name: conformance-report
+          path: |
+            conformance-report.json
+            conformance-report.md
+          retention-days: 14
+      # 0 is nothing pending and 3 is releases pending review, which stays green for the
+      # reason the header gives. Everything else fails the job: 1 (a fetch or a parse
+      # failed), 4 (a Codex wire name `known_shapes.json` does not list), and any code the
+      # script does not define.
+      - name: Fail on unknown wire names or an incomplete report
+        env:
+          CODE: ${{ steps.check.outputs.exit-code }}
+        run: |
+          case "$CODE" in
+            0) echo "No pin is behind." ;;
+            3) echo "Releases are pending review; see the job summary and the open issues." ;;
+            *) echo "::error::conformance_release_watch.py exited $CODE; see the job summary."; exit 1 ;;
+          esac
+
+  # The only job with a write permission, and it never reads an upstream: it turns the report
+  # the `watch` job uploaded into issues. Parsing three outside documents and holding a token
+  # that can write are kept in different jobs on purpose.
+  #
+  # It runs when `watch` failed as well as when it passed, because an enum that moved is
+  # exactly what the issue should say; it does not run when there is no report to read. A
+  # manual dispatch only reports unless `sync_issues` is ticked, so trying the workflow by
+  # hand cannot rewrite an issue someone is working through.
+  issues:
+    name: keep one issue per upstream with pending releases
+    needs: watch
+    if: ${{ !cancelled() && needs.watch.outputs.report == 'true' && (github.event_name == 'schedule' || inputs.sync_issues) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # check out the script
+      issues: write # open, rewrite, comment on and close the tracking issues
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: conformance-report
+          path: conformance-report
+      # One open issue per upstream, found by a marker in its body among the issues this
+      # workflow's own account opened, so nobody else's issue can be taken for it. The
+      # script opens it, rewrites it only when the upstream state changed (a rewrite resets
+      # the checklist), and closes it once the pin has reached the newest release. The
+      # marker carries a digest of the state the issue was written for, and that digest is
+      # what a run compares, so a ticked box or an edit never causes a rewrite, and an issue
+      # closed by hand stays closed until the state changes. Text from upstream notes is
+      # inside fenced blocks, where it notifies nobody and links nowhere.
+      - name: Open, rewrite or close the tracking issues
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/conformance_release_watch.py issues \
+            --report conformance-report/conformance-report.json \
+            --repository "$GITHUB_REPOSITORY"

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "upstreams": {
+    "claude-code": {
+      "title": "Claude Code",
+      "kind": "npm",
+      "package": "@anthropic-ai/claude-code",
+      "dist_tag": "latest",
+      "changelog": {
+        "repository": "anthropics/claude-code",
+        "ref": "main",
+        "path": "CHANGELOG.md"
+      },
+      "version": "2.1.337",
+      "verified_on": "2026-12-09",
+      "checklist": [
+        "Read the flagged note lines above, and the rest of the notes of each release.",
+        "With the newest release installed, run `mise run conformance:claude-code` and fix what its report lists under Drift, at the file each row names, until it lists nothing.",
+        "The last drift row is the version itself: set `claude_code.verified_through` in `conformance/known_shapes.json`.",
+        "Set `version` and `verified_on` for `claude-code` in `.github/conformance-pins.json`."
+      ]
+    },
+    "codex": {
+      "title": "Codex",
+      "kind": "github-releases",
+      "repository": "openai/codex",
+      "tag_prefix": "rust-v",
+      "version": "0.175.0",
+      "tag": "rust-v0.175.0",
+      "verified_on": "2026-12-09",
+      "wire_enums": [
+        {
+          "path": "codex-rs/protocol/src/models.rs",
+          "enum": "ResponseItem",
+          "tag": "type",
+          "known_shapes": ["codex", "response_item_types"]
+        },
+        {
+          "path": "codex-rs/history/src/rollout_payload.rs",
+          "enum": "RolloutItemWire",
+          "tag": "type",
+          "known_shapes": ["codex", "record_types"]
+        }
+      ],
+      "checklist": [
+        "Read the flagged note lines above, and the rest of the notes of each release.",
+        "Give every unknown wire name listed above a disposition in `codex` of `conformance/known_shapes.json`. If an enum moved, point `wire_enums` in `.github/conformance-pins.json` at its new file.",
+        "With the newest release installed, run `mise run conformance:codex` and fix what its report lists under Drift, at the file each row names, until it lists nothing.",
+        "Set `verified_through` for `codex` in `conformance/known_shapes.json`, and `version`, `tag` and `verified_on` for `codex` in `.github/conformance-pins.json`."
+      ]
+    },
+    "harbor": {
+      "title": "harbor",
+      "kind": "github-releases",
+      "repository": "harbor-framework/harbor",
+      "tag_prefix": "v",
+      "version": "0.24.0",
+      "tag": "v0.24.0",
+      "verified_on": "2026-10-08",
+      "checklist": [
+        "Read the flagged note lines above: changes to the ATIF models, the trajectory validator, and harbor's Claude Code and Codex converters are the ones the port follows.",
+        "Move the dev `harbor` pin, run the atif-converter suite, and read its failures as CONTRIBUTING.md describes under \"harbor and litellm are test oracles, not dependencies\".",
+        "Re-vendor any changed model file and move `UPSTREAM_VERSION`.",
+        "Set `version`, `tag` and `verified_on` for `harbor` in `.github/conformance-pins.json`; a test holds `version` equal to `UPSTREAM_VERSION`."
+      ]
+    }
+  }
+}

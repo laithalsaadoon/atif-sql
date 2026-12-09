@@ -1,0 +1,52 @@
+# Changelog
+
+Synthetic test fixture for scripts/conformance_release_watch.py, laid out like the
+`CHANGELOG.md` of `anthropics/claude-code`: one `## <version>` section per release and one
+bullet per change. The version numbers are published versions, the same ones
+`npm_packument.json` lists. Every bullet below was written for this test and quotes no
+upstream text.
+
+## 2.1.340
+
+- Added a `panelMaxWidth` setting that limits how wide the side panel can grow
+- Fixed a turn going missing from a conversation after you resume it in a second terminal
+- Fixed the status line flickering while the window is being resized
+
+## 2.1.339
+
+- Added a keyboard shortcut that opens the model picker
+- Changed the sign-in prompt to name the organization before it continues
+
+## 2.1.337
+
+- Added clickable file paths in rendered Markdown
+- Added a command that installs a plugin from a repository address
+
+## 2.1.330
+
+- Fixed session files growing by megabytes when a tool's input schema is refused on every turn
+- Changed shell commands to leave out the file diff when nothing shows it, so transcripts can lack one
+
+## 2.1.323
+
+- Fixed subagent transcripts being written outside the session's own directory inside a nested repository
+- Fixed lines lost from a saved transcript when a second process rewrote the file during a trim
+
+## 2.1.317
+
+- Added `EXAMPLE_KEEP_OUTER_SESSION_ID`: set it to `1` to have a run started inside a session keep that session's ID
+- Fixed a run started inside a session writing into the outer transcript because the two shared one ID
+
+## 2.1.307
+
+- Fixed subagent transcripts recording a zero token usage for streamed responses
+
+## 2.1.304
+
+- Fixed lines lost from a saved transcript when the disk filled up during a trim
+- Improved session file size: the permission check's context is no longer stored with every request
+
+## 2.1.296
+
+- Fixed a line lost from a saved transcript when its text held a Unicode paragraph separator
+- Improved trimming: a large transcript file is left alone when rewriting it would free little space

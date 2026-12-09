@@ -1,0 +1,38 @@
+[
+  {
+    "tag_name": "rust-v0.177.0-alpha.1",
+    "name": "0.177.0-alpha.1",
+    "draft": false,
+    "prerelease": true,
+    "published_at": "2026-12-09T01:18:10Z",
+    "html_url": "https://github.com/openai/codex/releases/tag/rust-v0.177.0-alpha.1",
+    "body": "Release 0.177.0-alpha.1"
+  },
+  {
+    "tag_name": "rust-v0.175.0",
+    "name": "0.175.0",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-12-09T01:53:45Z",
+    "html_url": "https://github.com/openai/codex/releases/tag/rust-v0.175.0",
+    "body": "## New Features\n\n- Run Cloud tasks from scripts with `codex exec --cloud`, resume existing Cloud threads, and stream results as JSON. (#65586)\n- `/diff` now shows staged, unstaged, and untracked changes across the entire worktree, even from a subdirectory. (#65094, #65211)\n\n## Bug Fixes\n\n- Restore Ctrl+C and Ctrl+D on non-ASCII keyboard layouts in supported terminals. (#65162)\n\n## Documentation\n\n\n## Chores\n\n- Deprecated `-c` and `--config` and restricted them to legacy configuration keys. Use dedicated flags or `config.toml` for other settings. (#65357)\n- Removed the legacy `codex cloud` and `codex apply` commands. Use `codex exec --cloud` for non-interactive Cloud runs. (#65173, #65586)\n\n## Changelog\n\n\nFull Changelog: https://github.com/openai/codex/compare/rust-v0.174.0...rust-v0.175.0\n\n- #65066 Validate config server policy before replacing login credentials @example-author\n- #65094 Make `/diff` worktree-wide from subdirectories @example-author\n- #65162 Fix TUI Ctrl+C and Ctrl+D on non-ASCII keyboard layouts @example-author\n- #65357 Deprecate `--config` and limit it to legacy keys @example-author\n- #65420 Preserve accepted assistant output metadata in rollout traces @example-author\n- #65586 Support non-interactive Cloud runs in `codex exec` @example-author\n"
+  },
+  {
+    "tag_name": "rust-v0.176.0-alpha.45",
+    "name": "0.176.0-alpha.45",
+    "draft": false,
+    "prerelease": true,
+    "published_at": "2026-12-09T01:08:10Z",
+    "html_url": "https://github.com/openai/codex/releases/tag/rust-v0.176.0-alpha.45",
+    "body": "Release 0.176.0-alpha.45"
+  },
+  {
+    "tag_name": "rust-v0.174.0",
+    "name": "0.174.0",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-12-04T02:05:06Z",
+    "html_url": "https://github.com/openai/codex/releases/tag/rust-v0.174.0",
+    "body": "## New Features\n\n- Choose Auto, Concise, Detailed, or None for reasoning summaries in new chats under **Sessions** in `/config`. OpenAI models default to Auto in the terminal. (#62904, #62905)\n\n## Bug Fixes\n\n- Multiline pastes keep their line breaks and indentation in terminals that send pasted text as keystrokes, preventing a pasted newline from submitting the prompt early. (#63785)\n- Arabic and Hebrew text mixed with code, URLs, or numbers displays in the correct reading order in transcripts and resume previews. Copying preserves the original text. (#63844, #63845)\n\n## Documentation\n\n\n## Chores\n\n\n## Changelog\n\n\nFull Changelog: https://github.com/openai/codex/compare/rust-v0.173.0...rust-v0.174.0\n\n- #62903 Enable concurrent reasoning summaries by default @example-author\n- #62904 Use automatic reasoning summaries by default in the TUI @example-author\n- #62905 Add a reasoning summary picker to `/config` @example-author\n- #63312 Wake idle root threads on persisted agent messages @example-author\n- #63766 Support structured dynamic tool results in Code Mode @example-author\n- #63785 Preserve multiline pastes without bracketed paste markers @example-author\n- #63844 Render bidirectional transcript text on terminals without native ordering @example-author\n- #64341 Persist command completions when approval is declined or fails @example-author\n"
+  }
+]

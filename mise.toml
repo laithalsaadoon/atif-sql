@@ -864,3 +864,28 @@ dir = "site"
 # The probes read site/dist rather than the inputs, and derive every count from the build —
 # a hardcoded page or diagram count would pass a build that emitted neither.
 run = "pnpm run check && pnpm run test"
+
+# ---------------------------------------------------------------------------
+# Conformance. These tasks sit at the end of the file so that adding one moves no line a doc
+# cites.
+#
+# `[tasks.test] sources` lists what the conformance tests read beyond the Python trees:
+# everything under conformance/ (fixtures and the allowlist), this file's task table, and the
+# release watch's script, its two data files under .github/, the workflow and their fixtures.
+# Without them an edit to a pin, a term or a fixture would be served a cached pass.
+# ---------------------------------------------------------------------------
+
+[tasks."conformance:upstream"]
+description = "What moved upstream: compare .github/conformance-pins.json with the published Claude Code, Codex and harbor releases (network; exit 3 = releases pending, 4 = unknown Codex wire names, 1 = a fetch or parse failed)"
+# The release watch, the trigger half of conformance: it says which releases are newer than
+# the ones this repository was verified against, lists their release-note lines that mention
+# the session or rollout format, and holds the Codex wire enums to conformance/known_shapes.json.
+# .github/workflows/conformance.yml runs it daily and keeps one issue per upstream with pending
+# releases. `python3`, not `uv run python`: the script is stdlib only, as the SARIF verifier is,
+# so it runs before `uv sync`. Set GITHUB_TOKEN or GH_TOKEN to lift the GitHub API's 60
+# requests an hour; a run makes about six. Its exit codes are its own, listed above.
+run = "python3 scripts/conformance_release_watch.py check"
+
+[tasks."conformance:test"]
+description = "The offline tests of the conformance tool and of the release watch alone, as conformance.yml runs them on a pull request"
+run = "uv run pytest --no-header -q conformance/tests packages/atif-cli/tests/test_conformance_release_watch.py"
