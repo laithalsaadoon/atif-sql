@@ -159,7 +159,7 @@ Shows up in:
 - `packages/atif-duck/src/atif_duck/domain/sql_literal.py:31` and
   `packages/atif-embed/src/atif_embed/domain/sql_literal.py:33`: the domain-layer escapers,
   each in its own package's `domain/`, each reached by that package's adapters.
-- `packages/atif-cli/src/atif_cli/app.py:134`: the composition root's copy, which
+- `packages/atif-cli/src/atif_cli/app.py:144`: the composition root's copy, which
   could legally import either of those above and does not.
 - `packages/atif-embed/tests/test_guard_twin_pin.py:93-95`: the substring assertions that
   stand in for a shared import.

@@ -62,6 +62,12 @@ AUTHOR_VALUES: tuple[str, ...] = (
     "audit_prompt",
 )
 
+#: The ``session_outcomes.kind`` values: a session a person steered, a session
+#: with at most one human turn (a scheduled or scripted job), and an automated
+#: review of another agent's turn. ``test_authorship.py`` pins the tuple
+#: against the view's ``CASE``.
+SESSION_KINDS: tuple[str, ...] = ("interactive", "one_shot_job", "turn_audit")
+
 #: Characters stripped from the left of a message before matching.
 AUTHOR_STRIP_CHARS: str = " \t\r\n"
 
@@ -261,6 +267,7 @@ __all__ = [
     "INTERRUPT_PREFIXES",
     "MACHINE_AUTHOR",
     "ORIGIN_AUTHOR_RULES",
+    "SESSION_KINDS",
     "STEP_AUTHOR_CASE_SQL",
     "USER_STEP_AUTHOR_SQL",
 ]

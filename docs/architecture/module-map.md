@@ -74,7 +74,7 @@ drift tests assert it column-for-column against `DESCRIBE` and signature-for-sig
 DDL (`packages/atif-duck/src/atif_duck/domain/catalog.py:3`). The analytics views and
 macros register separately, each only when its backing parquet is populated, because a corpus with no
 `atif-sql analyze` run is the default state
-(`packages/atif-duck/src/atif_duck/infrastructure/analytics.py:159`). It has `domain/` and
+(`packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191`). It has `domain/` and
 `infrastructure/` but no `application/`, and unlike atif-models, the other member with that shape,
 it carries no layers contract (`pyproject.toml:567`).
 
@@ -106,10 +106,10 @@ it carries no layers contract (`pyproject.toml:567`).
   analytics catalogs (`:380-561`), and one `DESCRIPTIONS` entry per object (`:586`).
 - `packages/atif-duck/src/atif_duck/infrastructure/analytics.py`: the v2 views and macros
   over the analytics parquet outputs, gated on file presence
-  (`packages/atif-duck/src/atif_duck/infrastructure/analytics.py:159`).
+  (`packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191`).
 - `packages/atif-duck/src/atif_duck/domain/examples.py`: `build_examples` derives one
   runnable query per catalog object from `ARG_EXEMPLARS` rather than hardcoding strings
-  (`packages/atif-duck/src/atif_duck/domain/examples.py:191`).
+  (`packages/atif-duck/src/atif_duck/domain/examples.py:197`).
 - `packages/atif-duck/src/atif_duck/domain/authorship.py`: the `step_author` rule table:
   prefix matches after stripping leading whitespace, first rule wins, twinned in atif-analytics
   (`packages/atif-duck/src/atif_duck/domain/authorship.py:71`).
@@ -139,12 +139,12 @@ The composition root: it declares five of its six siblings as `==`-pinned depend
 (`packages/atif-cli/pyproject.toml:32-36`) and wires every cross-package seam: the `ConverterPort`
 adapter, the clock, version pins, the DuckDB connection (`packages/atif-cli/src/atif_cli/app.py:7-9`).
 The commands hang off one cyclopts `App`: `@app.command` functions from `convert`
-(`packages/atif-cli/src/atif_cli/app.py:690`) to `schema` (`:2483`), plus the `cron`, `lake`, and
-`corpus` sub-apps registered at `:104-109`, with `main` (`:2557`) exposed as the single console
+(`packages/atif-cli/src/atif_cli/app.py:700`) to `schema` (`:2586`), plus the `cron`, `lake`, and
+`corpus` sub-apps registered at `:110-115`, with `main` (`:2667`) exposed as the single console
 script named `atif-sql` (`pyproject.toml:74`). Heavy imports (duckdb, the ATIF models through
 atif-converter, pydantic through atif-corpus) are deferred into the command bodies that use them so
 `schema`, `--help`, and `--version` stay on a lean import graph that a fresh-interpreter test pins
-(`packages/atif-cli/src/atif_cli/app.py:50-53`). Failures resolve to stable exit codes, 64 for parse,
+(`packages/atif-cli/src/atif_cli/app.py:54-57`). Failures resolve to stable exit codes, 64 for parse,
 65 for catalog, 70 for runtime, split between a pure taxonomy module
 (`packages/atif-cli/src/atif_cli/errors.py:30`) and a driver-dependent classifier
 (`packages/atif-cli/src/atif_cli/duck_errors.py:35`) so the lean path never imports duckdb.

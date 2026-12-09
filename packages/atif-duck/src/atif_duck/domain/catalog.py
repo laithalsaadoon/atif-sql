@@ -323,11 +323,12 @@ VIEW_SCHEMA: dict[str, tuple[tuple[str, str], ...]] = {
 
 # The core macros: the ones ``register_macros`` creates over the
 # always-present transcript-derived views, ``semantic_search``, which needs the
-# embedding store and is skipped when ``skip_vss=True``, ``step_author``,
-# which ``register_authorship`` creates beside its views, and ``find_text``,
-# which ``register_find_text`` creates after them. The analytics macros
-# are NOT here — they live in :data:`ANALYTICS_MACRO_SIGNATURES` and register
-# separately, because their backing views exist only once the pipelines run.
+# embedding store and is skipped when ``skip_vss=True``, ``step_author``
+# and ``session_briefs``, which ``register_authorship`` creates beside its
+# views, and ``find_text``, which ``register_find_text`` creates after them.
+# The analytics macros are NOT here: they live in
+# :data:`ANALYTICS_MACRO_SIGNATURES` and register separately, because their
+# backing views exist only once the pipelines run.
 MACRO_NAMES: tuple[str, ...] = (
     "ago",
     "model_used",
@@ -341,6 +342,7 @@ MACRO_NAMES: tuple[str, ...] = (
     "step_author",
     "transcript",
     "find_text",
+    "session_briefs",
 )
 
 # Hand-maintained signatures for every macro in :data:`MACRO_NAMES`. They are
@@ -370,6 +372,7 @@ MACRO_SIGNATURES: dict[str, tuple[str, ...]] = {
         "until_ts",
         "only_session",
     ),
+    "session_briefs": ("sids",),
 }
 
 # ---------------------------------------------------------------------------
@@ -484,6 +487,8 @@ ANALYTICS_VIEW_SCHEMA: dict[str, tuple[tuple[str, str], ...]] = {
         ("model_id", "VARCHAR"),
         ("prompt_digest", "VARCHAR"),
         ("narrated_at", "TIMESTAMP WITH TIME ZONE"),
+        ("first_step_id", "BIGINT"),
+        ("last_step_id", "BIGINT"),
     ),
     "session_stories": (
         ("session_id", "VARCHAR"),
@@ -499,6 +504,8 @@ ANALYTICS_VIEW_SCHEMA: dict[str, tuple[tuple[str, str], ...]] = {
         ("model_id", "VARCHAR"),
         ("prompt_digest", "VARCHAR"),
         ("narrated_at", "TIMESTAMP WITH TIME ZONE"),
+        ("first_step_id", "BIGINT"),
+        ("last_step_id", "BIGINT"),
     ),
     "subagent_stories": (
         ("session_id", "VARCHAR"),
@@ -515,6 +522,8 @@ ANALYTICS_VIEW_SCHEMA: dict[str, tuple[tuple[str, str], ...]] = {
         ("model_id", "VARCHAR"),
         ("prompt_digest", "VARCHAR"),
         ("narrated_at", "TIMESTAMP WITH TIME ZONE"),
+        ("first_step_id", "BIGINT"),
+        ("last_step_id", "BIGINT"),
     ),
     "session_findings": (
         ("session_id", "VARCHAR"),
@@ -587,6 +596,7 @@ TABLE_MACRO_NAMES: frozenset[str] = frozenset(
         "skill_source_mix",
         "transcript",
         "find_text",
+        "session_briefs",
         *ANALYTICS_MACRO_SIGNATURES,
     }
 )
@@ -734,6 +744,14 @@ DESCRIPTIONS: dict[str, str] = {
         "automated audits, which quote the sessions they review; atif-sql find does "
         "both and prints a step reference per hit."
     ),
+    "session_briefs": (
+        "One line per session id in the list, newest first: start time, kind "
+        "(session_outcomes), step count, estimated cost (NULL when a step's model "
+        "has no price), cwd, and first_ask, the first thing a human typed, on one "
+        "line and cut to 160 characters (NULL when no human turn). Pass a list "
+        "literal such as ['<session id>', ...]. `atif-sql sessions` pages through "
+        "every session with these columns and filters by date, kind and cwd."
+    ),
     # -- analytics views ----------------------------------------------------
     "session_classifications": (
         "LLM session labels: work category and goal. autonomy_tier and success are "
@@ -749,7 +767,11 @@ DESCRIPTIONS: dict[str, str] = {
         "the subagent's id for a window of a subagent's own steps (join subagents "
         "on session_id, agent_id); window_index counts within that stream. "
         "first_step_uuid and last_step_uuid are the step uuids "
-        "(steps.source_uuids[0]) the window covers, boundary says what closed it "
+        "(steps.source_uuids[0]) the window covers, and first_step_id and "
+        "last_step_id are those steps' step_id, so the window reads from steps "
+        "WHERE step_id BETWEEN first_step_id AND last_step_id (its own steps "
+        "are the ones in that range with its agent_id; an id is NULL when no "
+        "step carries the uuid); boundary says what closed it "
         "(human_turn, compaction, subagent_start, subagent_end, parent_message, "
         "size_cap, session_end), and model_id and prompt_digest say what wrote "
         "it. Order by session_id, agent_id, window_index. Covers every session kind."
@@ -757,13 +779,20 @@ DESCRIPTIONS: dict[str, str] = {
     "session_stories": (
         "One short story per narrated session, folded from its main-chain window "
         "narrations and its subagents' digests; window_count and step_count say how "
-        "much of the main chain it covers, subagent_count how many subagents."
+        "much of the main chain it covers, subagent_count how many subagents. "
+        "first_step_id and last_step_id are the step_id of first_step_uuid and "
+        "last_step_uuid: read what the story covers from steps WHERE session_id "
+        "matches AND step_id BETWEEN them, where subagent steps sit inline with "
+        "an agent_id (NULL when no step carries the uuid)."
     ),
     "subagent_stories": (
         "One short story per narrated subagent, folded from the windows of its own "
         "steps, plus digest (two to four sentences: what it was asked, did and "
         "returned) and returned (whether the launching transcript shows it coming "
-        "back). Join subagents on session_id, agent_id for its type and launch."
+        "back). Join subagents on session_id, agent_id for its type and launch. "
+        "first_step_id and last_step_id are the step_id of its first and last "
+        "step (NULL when no step carries the uuid); its own steps are the ones "
+        "in that range with the same agent_id."
     ),
     "session_findings": (
         "Where the agent fell short in a session, one row per finding from the review "

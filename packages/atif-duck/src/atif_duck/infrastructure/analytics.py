@@ -34,7 +34,11 @@ Column semantics worth stating once (repeated per macro below):
   ``first_step_uuid`` and ``last_step_uuid`` are step uuids
   (``source_uuids[0]``), so a window joins back to the steps it covers, and
   ``agent_id`` is the subagent a window belongs to (NULL on the main chain,
-  as in ``steps``), so ``(session_id, agent_id)`` joins ``subagents``.
+  as in ``steps``), so ``(session_id, agent_id)`` joins ``subagents``. Each of
+  the three views also carries ``first_step_id`` and ``last_step_id``, the
+  ``steps.step_id`` of those two uuids, so a row names a step range a reader
+  can open with ``step_id BETWEEN``. The parquets hold the uuids only; the
+  ids are resolved against ``steps`` when the view is read.
 * ``friction_rate`` / ``perceived_rate`` count their user-message
   denominator from ``human_turns``: main-chain user steps a HUMAN wrote, so
   Stop hook feedback, task notifications and harness text are not in it.
@@ -122,6 +126,34 @@ _VIEW_ROW_FILTERS: dict[str, str] = {
     ),
 }
 
+#: Views whose rows name the first and last step they cover by uuid. Each one
+#: gains ``first_step_id`` and ``last_step_id`` after its stored columns.
+_STEP_RANGE_VIEWS: frozenset[str] = frozenset(
+    {"session_narration", "session_stories", "subagent_stories"}
+)
+
+#: Every step's primary uuid with its ``step_id``, the lookup a step-range view
+#: resolves its two uuids through. MATERIALIZED so both joins share one scan of
+#: ``steps``. Grouped, so a view keeps exactly its own rows even where one
+#: uuid is held twice (a query over every corpus of a lake that holds a copied
+#: corpus); ``min`` picks the same id either way, because a copy repeats it.
+_STEP_IDS_CTE: str = """WITH step_ids AS MATERIALIZED (
+    SELECT session_id,
+           json_extract_string(source_uuids, '$[0]') AS uuid,
+           min(step_id) AS step_id
+      FROM steps
+     GROUP BY ALL
+)"""
+
+#: The select a step-range view ends on, over its stored rows (``narrated``).
+#: LEFT JOINs: a uuid that is no step's primary uuid (the session's steps
+#: aren't in the lake yet, or a later converter version grouped its records
+#: into steps differently) reads as a NULL id rather than dropping the row.
+_STEP_RANGE_SELECT: str = """SELECT r.*, f.step_id AS first_step_id, l.step_id AS last_step_id
+  FROM narrated r
+  LEFT JOIN step_ids f ON f.session_id = r.session_id AND f.uuid = r.first_step_uuid
+  LEFT JOIN step_ids l ON l.session_id = r.session_id AND l.uuid = r.last_step_uuid"""
+
 #: Per-macro view dependencies, keyed on the views this module registers. A
 #: macro whose entry is unsatisfied is skipped: DuckDB binds a macro body at
 #: CREATE time, so registering it against an absent view fails outright.
@@ -163,7 +195,8 @@ def register_analytics(
 
     Each view is created only when its backing parquet is populated.
     Derived views (``session_goals``, ``conflicts_summary``) follow their
-    upstream. Idempotent against a partially-populated corpus.
+    upstream. Idempotent against a partially-populated corpus. Must run after
+    ``register_views``: the narrate stage's three views bind against ``steps``.
 
     With ``more_roots`` (a query over every corpus of the lake) each view
     reads the parquets under every root's ``analytics/``. The rows carry no
@@ -204,10 +237,16 @@ def register_analytics(
             # View name, projection and row filter are module constants (the
             # three dicts above); the reader name is a constant prefix plus
             # that view name.
-            con.execute(
-                f"CREATE OR REPLACE VIEW {view_name} AS "  # noqa: S608  # nosec B608 - constants only; paths are bound into the reader relation
-                f"SELECT {projection} FROM {reader} {row_filter};"
-            )
+            stored = f"SELECT {projection} FROM {reader} {row_filter}"  # noqa: S608  # nosec B608 - constants only; paths are bound into the reader relation
+            if view_name in _STEP_RANGE_VIEWS:
+                # The row filter runs inside ``narrated``, so only the rows the
+                # view keeps are resolved against ``steps``.
+                con.execute(
+                    f"CREATE OR REPLACE VIEW {view_name} AS "  # nosec B608 - constants only; paths are bound into the reader relation
+                    f"{_STEP_IDS_CTE}, narrated AS ({stored}) {_STEP_RANGE_SELECT};"
+                )
+            else:
+                con.execute(f"CREATE OR REPLACE VIEW {view_name} AS {stored};")
             logger.debug("Registered analytics view: {}", view_name)
             registered.add(view_name)
         except Exception:

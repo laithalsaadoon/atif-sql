@@ -78,9 +78,10 @@ it writes.
 - **Macros**: `ago`, `model_used`, `cost_estimate`, `tool_rank`,
   `todo_velocity`, `subagent_fanout`, `skill_rank`, `skill_source_mix`,
   `semantic_search(query_vec, k)` (kNN over `message_embeddings`; skipped
-  when `register(..., skip_vss=True)`), `step_author(src, msg)`, and
+  when `register(..., skip_vss=True)`), `step_author(src, msg)`,
   `transcript(sid, from_step, to_step)` (one session's steps in order, each
-  with its tool calls and tool results joined; what `atif-sql read` prints).
+  with its tool calls and tool results joined; what `atif-sql read` prints),
+  and `session_briefs(sids)` (below).
 
 ## Authorship: who wrote a user step
 
@@ -116,6 +117,13 @@ what a human typed. It reads only `steps`, so it registers on every corpus
   `one_shot_job`, `turn_audit`), `outcome` (`pass`, `block`,
   `reviewer_blocked`, `interrupted`, `clean_end`), and the counts
   `human_turns`, `interrupts`, `reviewer_blocks`.
+- `session_briefs(sids)` is a table macro: one line per session whose id is
+  in the list, newest first, with `session_id`, `corpus`, `started_at`,
+  `kind`, `step_count`, `total_cost_usd`, `cwd` and `first_ask`, the first
+  human turn on one line, cut to 160 characters. It filters each scan with
+  `list_contains` over the argument, so a list literal or a bound list is
+  pushed into the scans and only the listed sessions' steps are read.
+  `atif-sql sessions` builds its listing from it.
 
 The rule table lives in `atif_duck.domain.authorship` and the DDL in
 `atif_duck.infrastructure.authorship.register_authorship`, which `register`
@@ -141,7 +149,12 @@ parquet is populated — run `atif-sql analyze` first.
   `session_narration` (one row per narrated window; `agent_id` is NULL on
   the main chain and joins `subagents` otherwise), `session_stories` (the
   newest story per session) and `subagent_stories` (the newest per
-  subagent) exist once `atif-sql analyze --narrate` has run.
+  subagent) exist once `atif-sql analyze --narrate` has run. Each of the
+  three ends on `first_step_id` and `last_step_id`, the `steps.step_id` of
+  its `first_step_uuid` and `last_step_uuid`, resolved against `steps` when
+  the view is read (NULL when no step has that uuid first), so a row points
+  at a step range: `steps WHERE step_id BETWEEN first_step_id AND
+  last_step_id`.
   `session_findings` (one row per review finding, the newest per
   `finding_key`; `evidence_step_uuids` are step keys) and `session_reviews`
   (one row per review of a session) exist once `atif-sql analyze --review`

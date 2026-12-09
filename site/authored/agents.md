@@ -19,6 +19,16 @@ and per macro. Those queries are **derived from the catalog**, never hardcoded p
 one is executed against a fixture corpus by `atif-duck`'s test suite. Filter with
 `--requires core|analytics|vss` and `--category view|table-macro|scalar-macro`. Piped output is JSON.
 
+`atif-sql describe <view>` is the one that opens the corpus: for a single view it prints the columns
+as bound, the row count, the span of its first timestamp column, and two sample rows with every cell
+cut to 200 characters. Use it when you need to see what a column holds before you filter on it. A
+name that isn't a view exits 65 and lists the nearest ones.
+
+`atif-sql sessions` lists sessions newest first, one line each: id, start time, kind, step count,
+cost, the first thing a human typed, and the first sentence of the session's story where one exists.
+Bound it with `--since` and `--until`, narrow it with `--kind` and `--cwd`, and page with the
+`next_cursor` it returns. It is the cheapest way to turn "some time last week" into a session id.
+
 :::agent
 
 **For an agent.** Prefer `atif-sql schema` and `atif-sql examples` to this page wherever the two could
@@ -96,6 +106,8 @@ cheapest probe that distinguishes "installed" from "not installed".
 mise trust && mise install && mise run install   # first-time setup, from the repository root
 atif-sql materialize                             # scan, convert, write; skips non-quiescent sessions
 atif-sql schema                                  # the contract: views, columns, macro signatures
+atif-sql describe steps                          # one view from the data: row count, sample rows
+atif-sql sessions --since 2026-03-01 --limit 20  # one line per session, newest first
 atif-sql query 'SELECT * FROM tool_rank(30) LIMIT 10'
 ```
 

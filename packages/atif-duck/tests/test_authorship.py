@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
-"""``step_author`` and the three views on it: every rule, every kind, every outcome.
+"""``step_author``, the three views on it and ``session_briefs``: every rule, kind and outcome.
 
 The corpus here is built for the authorship surface: one session per
 ``session_outcomes.kind`` x ``outcome`` shape the live corpora show, each
@@ -27,6 +27,7 @@ from atif_duck.domain.authorship import (
     INTERRUPT_PREFIXES,
     MACHINE_AUTHOR,
     ORIGIN_AUTHOR_RULES,
+    SESSION_KINDS,
 )
 
 INTERACTIVE = "10000000-0000-0000-0000-000000000001"
@@ -430,3 +431,77 @@ def test_no_text_rule_claims_a_persons_meta_opening() -> None:
     """A prefix rule would label the wrapper first and the exception would never fire."""
     for opening in HUMAN_META_PREFIXES:
         assert not any(opening.startswith(prefix) for _, prefix in AUTHOR_PREFIX_RULES)
+
+
+def test_session_kinds_are_the_kinds_the_view_yields(con: duckdb.DuckDBPyConnection) -> None:
+    """``SESSION_KINDS`` is what a ``--kind`` filter accepts, so it must be the view's own set."""
+    kinds = {r[0] for r in con.execute("SELECT DISTINCT kind FROM session_outcomes").fetchall()}
+    assert kinds == set(SESSION_KINDS)
+
+
+# ---------------------------------------------------------------------------
+# session_briefs
+# ---------------------------------------------------------------------------
+
+
+def test_session_briefs_returns_one_line_per_listed_session(
+    con: duckdb.DuckDBPyConnection,
+) -> None:
+    rows = con.execute(
+        "SELECT session_id, kind, step_count, first_ask FROM session_briefs(?)",
+        [[INTERACTIVE, AUDIT_PASS, ONE_SHOT, NO_USER, "not-a-session"]],
+    ).fetchall()
+    # Every session here starts at the same instant, so the order is the id's.
+    assert rows == [
+        (NO_USER, "one_shot_job", 1, None),
+        (ONE_SHOT, "one_shot_job", 4, "Run the nightly report."),
+        (AUDIT_PASS, "turn_audit", 2, None),
+        (INTERACTIVE, "interactive", 12, "Refactor the auth middleware."),
+    ]
+
+
+def test_session_briefs_columns(con: duckdb.DuckDBPyConnection) -> None:
+    described = con.execute("DESCRIBE SELECT * FROM session_briefs(['x'])").fetchall()
+    assert [(str(r[0]), str(r[1])) for r in described] == [
+        ("session_id", "VARCHAR"),
+        ("corpus", "VARCHAR"),
+        ("started_at", "TIMESTAMP"),
+        ("kind", "VARCHAR"),
+        ("step_count", "BIGINT"),
+        ("total_cost_usd", "DOUBLE"),
+        ("cwd", "VARCHAR"),
+        ("first_ask", "VARCHAR"),
+    ]
+
+
+def test_session_briefs_of_an_empty_list_is_empty(con: duckdb.DuckDBPyConnection) -> None:
+    assert con.execute("SELECT * FROM session_briefs(CAST([] AS VARCHAR[]))").fetchall() == []
+
+
+def test_session_briefs_puts_a_long_ask_on_one_line_of_160_characters(tmp_path: Path) -> None:
+    """The first HUMAN turn is the ask: collapsed to one line, cut with an ellipsis."""
+    long_ask = "  Rename the\n\tconfig key   everywhere.\n" + "and then " * 40
+    _write(
+        tmp_path,
+        INTERACTIVE,
+        [
+            ("user", "<system-reminder>context</system-reminder>", _NONE),
+            ("user", long_ask, _NONE),
+            ("agent", "Renaming.", _NONE),
+            ("user", "a second ask", _NONE),
+        ],
+    )
+    _write(tmp_path, ONE_SHOT, [("user", "short\nask", _NONE), ("agent", "ok", _NONE)])
+    connection = duckdb.connect()
+    register_via(connection, tmp_path, "per-session")
+    asks = dict(
+        connection.execute(
+            "SELECT session_id, first_ask FROM session_briefs(?)", [[INTERACTIVE, ONE_SHOT]]
+        ).fetchall()
+    )
+    connection.close()
+    one_line = " ".join(long_ask.split())
+    assert len(one_line) > 160
+    assert asks[INTERACTIVE] == one_line[:159] + "…"
+    assert len(asks[INTERACTIVE]) == 160
+    assert asks[ONE_SHOT] == "short ask"

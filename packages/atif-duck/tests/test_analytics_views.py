@@ -414,6 +414,62 @@ def test_a_subagents_windows_join_the_subagents_view(
     assert covered == (1,)
 
 
+def test_a_window_names_its_step_range_by_step_id(
+    analytics_con: duckdb.DuckDBPyConnection,
+) -> None:
+    """``first_step_id`` and ``last_step_id`` are the ``step_id`` of the two uuids.
+
+    The second main-chain window ends on a uuid no step of the corpus carries,
+    so its last id is NULL and the row is still there.
+    """
+    rows = analytics_con.execute(
+        "SELECT agent_id, window_index, first_step_uuid, first_step_id, last_step_uuid, "
+        "last_step_id FROM session_narration ORDER BY agent_id NULLS FIRST, window_index"
+    ).fetchall()
+    assert rows == [
+        (None, 0, "u-1", 1, "a-3", 5),
+        (None, 1, "u-2", 7, "a-9", None),
+        ("agent-r1", 0, "su-1", 3, "sa-1", 4),
+    ]
+
+
+def test_a_windows_step_range_reads_back_from_steps(
+    analytics_con: duckdb.DuckDBPyConnection,
+) -> None:
+    """The hop a pointer exists for: a window's row opens the steps it covers."""
+    rows = analytics_con.execute(
+        "SELECT s.step_id, s.source FROM session_narration n JOIN steps s "
+        "ON s.session_id = n.session_id AND s.step_id BETWEEN n.first_step_id AND n.last_step_id "
+        "WHERE n.agent_id IS NULL AND n.window_index = 0 ORDER BY s.step_id"
+    ).fetchall()
+    assert [r[0] for r in rows] == [1, 2, 3, 4, 5]
+    assert rows[0][1] == "user"
+
+
+def test_stories_name_their_step_range_by_step_id(
+    analytics_con: duckdb.DuckDBPyConnection,
+) -> None:
+    story = analytics_con.execute(
+        "SELECT first_step_uuid, first_step_id, last_step_uuid, last_step_id FROM session_stories"
+    ).fetchall()
+    assert story == [("u-1", 1, "a-9", None)]
+    subagent = analytics_con.execute(
+        "SELECT agent_id, first_step_id, last_step_id FROM subagent_stories"
+    ).fetchall()
+    assert subagent == [("agent-r1", 3, 4)]
+
+
+def test_resolving_step_ids_keeps_each_views_row_count(
+    analytics_con: duckdb.DuckDBPyConnection,
+) -> None:
+    """A step range is looked up, never joined in: one row in, one row out."""
+    counts = {
+        view: analytics_con.execute(f"SELECT count(*) FROM {view}").fetchone()
+        for view in ("session_narration", "session_stories", "subagent_stories")
+    }
+    assert counts == {"session_narration": (3,), "session_stories": (1,), "subagent_stories": (1,)}
+
+
 def test_subagent_stories_keeps_the_newest_story_per_subagent(
     analytics_con: duckdb.DuckDBPyConnection,
 ) -> None:
