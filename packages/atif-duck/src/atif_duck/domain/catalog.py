@@ -621,7 +621,10 @@ DESCRIPTIONS: dict[str, str] = {
         "One row per subagent a session spawned: its type, description, and the "
         "Task/Agent call that spawned it (parent_tool_call_id joins tool_calls."
         "tool_use_id; link_source says whether the agent-*.meta.json sidecar or the "
-        "call's own result supplied it), plus the span and count of its steps."
+        "call's own result supplied it), plus the span and count of its steps. A "
+        "Codex sub-agent is a session of its own: its row has the parent session in "
+        "session_id, its own session id in agent_id (its steps are that session's), "
+        "link_source 'session_meta', and NULL for the type and spawning call."
     ),
     "images": (
         "One row per image lifted out of a tool result or a user message into the "
@@ -639,7 +642,10 @@ DESCRIPTIONS: dict[str, str] = {
         "'hook_additional_context'), 'api_error', 'compact_boundary', "
         "'model_refusal_fallback', 'turn_duration' (how long a turn ran, in "
         "payload.durationMs), 'cost-state', 'mode', 'permission-mode'; for "
-        "Codex 'compacted' and event_msg 'turn_aborted' / 'error'. payload is the "
+        "Codex 'compacted' and event_msg 'turn_aborted' / 'error' / "
+        "'thread_settings_applied' (the model, approval policy and sandbox a thread "
+        "ran with), plus completed items 'SubAgentActivity' and 'ContextCompaction' "
+        "(subtype is the item type; payload.item holds the item). payload is the "
         "record body, cut to 8 KB (payload_bytes = original size, "
         "payload_truncated says whether it was cut). ts is NULL for cost-state and "
         "mode rows; order by seq. parent_uuid joins steps.source_uuids."

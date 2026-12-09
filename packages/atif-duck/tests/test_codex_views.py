@@ -16,7 +16,13 @@ from pathlib import Path
 
 import duckdb
 import pytest
-from duck_fixtures import CODEX_SESSION_ID, register_via, write_codex_session
+from duck_fixtures import (
+    CODEX_CHILD_SESSION_ID,
+    CODEX_SESSION_ID,
+    codex_subagent_trajectory,
+    register_via,
+    write_codex_session,
+)
 
 from atif_duck.domain.catalog import VIEW_SCHEMA
 
@@ -154,3 +160,83 @@ def test_model_used_and_cost_estimate_still_bind(codex_con: duckdb.DuckDBPyConne
     total_cost = codex_con.execute("SELECT total_cost_usd FROM sessions").fetchone()
     assert total_cost is not None
     assert total_cost[0] == pytest.approx(0.0256)
+
+
+_SUBAGENT_COLUMNS = (
+    "session_id, agent_id, agent_type, description, parent_tool_call_id, parent_step_id, "
+    "link_source, spawn_depth, parent_agent_id, first_ts::VARCHAR, last_ts::VARCHAR, step_count"
+)
+
+
+@pytest.fixture
+def codex_family_con(
+    tmp_path: Path, read_path: str, shared_lakes_dir: Path
+) -> duckdb.DuckDBPyConnection:
+    """A Codex corpus holding a session and the sub-agent session it spawned."""
+    write_codex_session(tmp_path)
+    write_codex_session(tmp_path, codex_subagent_trajectory())
+    connection = duckdb.connect(":memory:")
+    register_via(connection, tmp_path, read_path, lakes_dir=shared_lakes_dir)
+    return connection
+
+
+def test_subagents_lists_a_codex_sub_agent_under_its_parent(
+    codex_family_con: duckdb.DuckDBPyConnection,
+) -> None:
+    """The parent is ``session_id`` as for Claude Code; the sub-agent is a session of its own."""
+    rows = codex_family_con.execute(f"SELECT {_SUBAGENT_COLUMNS} FROM subagents").fetchall()
+    assert rows == [
+        (
+            CODEX_SESSION_ID,
+            CODEX_CHILD_SESSION_ID,
+            None,
+            None,
+            None,
+            None,
+            "session_meta",
+            None,
+            None,
+            "2026-09-11 17:27:01.5",
+            "2026-09-11 17:27:03",
+            3,
+        )
+    ]
+
+
+def test_a_codex_sub_agents_steps_are_its_own_sessions(
+    codex_family_con: duckdb.DuckDBPyConnection,
+) -> None:
+    """``agent_id`` is the sub-agent's session id, so that is the key its steps join on."""
+    row = codex_family_con.execute(
+        """
+        SELECT p.session_id, count(*)
+        FROM subagents sa
+        JOIN sessions p ON p.session_id = sa.session_id
+        JOIN steps s ON s.session_id = sa.agent_id
+        GROUP BY p.session_id
+        """
+    ).fetchone()
+    assert row == (CODEX_SESSION_ID, 3)
+
+
+def test_subagents_schema_holds_with_codex_rows(
+    codex_family_con: duckdb.DuckDBPyConnection,
+) -> None:
+    rows = codex_family_con.execute("DESCRIBE subagents").fetchall()
+    assert tuple((str(r[0]), str(r[1])) for r in rows) == VIEW_SCHEMA["subagents"]
+
+
+def test_a_root_codex_session_is_nobodys_subagent(codex_con: duckdb.DuckDBPyConnection) -> None:
+    count = codex_con.execute("SELECT count(*) FROM subagents").fetchone()
+    assert count == (0,)
+
+
+def test_a_codex_sub_agent_is_listed_when_its_parent_is_not_in_the_corpus(
+    tmp_path: Path, read_path: str, shared_lakes_dir: Path
+) -> None:
+    """Codex expires old rollouts, so the link must not depend on the parent being there."""
+    write_codex_session(tmp_path, codex_subagent_trajectory("01a09182-0000-7000-8000-00000000dead"))
+    connection = duckdb.connect(":memory:")
+    register_via(connection, tmp_path, read_path, lakes_dir=shared_lakes_dir)
+    rows = connection.execute("SELECT session_id, agent_id, step_count FROM subagents").fetchall()
+    assert rows == [("01a09182-0000-7000-8000-00000000dead", CODEX_CHILD_SESSION_ID, 3)]

@@ -732,6 +732,25 @@ def codex_trajectory() -> dict[str, Any]:
     }
 
 
+#: A sub-agent thread the session above spawned: a rollout, and so a session, of its own.
+CODEX_CHILD_SESSION_ID = "ffffffff-0000-7000-8000-000000000001"
+
+
+def codex_subagent_trajectory(parent_session_id: str = CODEX_SESSION_ID) -> dict[str, Any]:
+    """The same three steps as a spawned sub-agent's own session, naming its parent."""
+    trajectory = codex_trajectory()
+    trajectory["session_id"] = CODEX_CHILD_SESSION_ID
+    trajectory["agent"]["extra"].update(
+        {
+            "parent_thread_id": parent_session_id,
+            "agent_nickname": "Juniper",
+            "agent_path": "/root/reviewer",
+            "multi_agent_version": "v2",
+        }
+    )
+    return trajectory
+
+
 def codex_edges() -> list[dict[str, Any]]:
     """One line per raw rollout record, in the contract shape."""
 
@@ -784,13 +803,17 @@ def codex_edges() -> list[dict[str, Any]]:
     ]
 
 
-def write_codex_session(root: Path) -> Path:
-    """Write the one Codex session under ``root/sessions/``; return its directory."""
-    session_dir = root / "sessions" / CODEX_SESSION_ID
+def write_codex_session(root: Path, trajectory: dict[str, Any] | None = None) -> Path:
+    """Write one Codex session under ``root/sessions/``; return its directory.
+
+    ``trajectory`` defaults to :func:`codex_trajectory`; the directory and
+    ``meta.json`` take its ``session_id``.
+    """
+    trajectory = codex_trajectory() if trajectory is None else trajectory
+    session_id = trajectory["session_id"]
+    session_dir = root / "sessions" / session_id
     session_dir.mkdir(parents=True)
-    (session_dir / "trajectory.json").write_text(
-        json.dumps(codex_trajectory(), separators=(",", ":"))
-    )
+    (session_dir / "trajectory.json").write_text(json.dumps(trajectory, separators=(",", ":")))
     (session_dir / "edges.jsonl").write_text(
         "\n".join(json.dumps(edge) for edge in codex_edges()) + "\n"
     )
@@ -815,9 +838,9 @@ def write_codex_session(root: Path) -> Path:
     (session_dir / "meta.json").write_text(
         json.dumps(
             {
-                "session_id": CODEX_SESSION_ID,
+                "session_id": session_id,
                 "source_mtime_ns": 1_789_000_000_000_000_000,
-                "source_files": [f"rollout-2026-09-11T17-27-01-{CODEX_SESSION_ID}.jsonl"],
+                "source_files": [f"rollout-2026-09-11T17-27-01-{session_id}.jsonl"],
                 "harbor_version": "0.22.0",
                 "converter_version": "0.1.0",
                 "materialized_at": "2026-09-11T18:00:00Z",

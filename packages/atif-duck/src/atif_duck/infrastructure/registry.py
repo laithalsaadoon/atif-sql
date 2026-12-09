@@ -1442,6 +1442,18 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
         # activity onto the declared list loses no agent. ``description``
         # falls back to the spawning call's own input when the sidecar has
         # none.
+        #
+        # A Codex sub-agent is not inlined: it writes a rollout of its own, so
+        # it is a session of its own, and the converter copies the thread that
+        # spawned it from its ``session_meta`` into ``agent.extra``
+        # (``parent_thread_id``). The second half lists each such session under
+        # its parent: ``session_id`` is the parent session, as above, and
+        # ``agent_id`` is the sub-agent's own session id, so its steps are the
+        # ``steps`` rows of that session. ``link_source`` says ``session_meta``.
+        # The rollout names no spawning call, type or depth in a form these
+        # columns mean, so those stay NULL. The step aggregate is limited to
+        # the spawned sessions, which keeps a corpus with none from paying for
+        # a pass over every step.
         con.execute(
             """
             CREATE OR REPLACE VIEW subagents AS
@@ -1467,6 +1479,22 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
                 FROM steps
                 WHERE agent_id IS NOT NULL
                 GROUP BY session_id, agent_id
+            ),
+            codex_spawned AS (
+                SELECT
+                    json_extract_string(t.agent.extra, '$.parent_thread_id')  AS session_id,
+                    t.session_id_path                                         AS agent_id
+                FROM v_raw_trajectories t
+                WHERE json_extract_string(t.agent.extra, '$.parent_thread_id') IS NOT NULL
+            ),
+            codex_activity AS (
+                SELECT session_id,
+                       min(ts)   AS first_ts,
+                       max(ts)   AS last_ts,
+                       count(*)  AS step_count
+                FROM steps
+                WHERE session_id IN (SELECT agent_id FROM codex_spawned)
+                GROUP BY session_id
             )
             SELECT
                 d.session_id,
@@ -1485,7 +1513,24 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
             LEFT JOIN activity a
               ON a.session_id = d.session_id AND a.agent_id = d.agent_id
             LEFT JOIN subagent_spawns sp
-              ON sp.session_id = d.session_id AND sp.tool_use_id = d.parent_tool_call_id;
+              ON sp.session_id = d.session_id AND sp.tool_use_id = d.parent_tool_call_id
+            UNION ALL
+            SELECT
+                c.session_id,
+                c.agent_id,
+                CAST(NULL AS VARCHAR)                      AS agent_type,
+                CAST(NULL AS VARCHAR)                      AS description,
+                CAST(NULL AS VARCHAR)                      AS parent_tool_call_id,
+                CAST(NULL AS BIGINT)                       AS parent_step_id,
+                'session_meta'                             AS link_source,
+                CAST(NULL AS BIGINT)                       AS spawn_depth,
+                CAST(NULL AS VARCHAR)                      AS parent_agent_id,
+                a.first_ts,
+                a.last_ts,
+                coalesce(a.step_count, 0)                  AS step_count
+            FROM codex_spawned c
+            LEFT JOIN codex_activity a
+              ON a.session_id = c.agent_id;
             """
         )
         logger.debug("Registered view: subagents")
