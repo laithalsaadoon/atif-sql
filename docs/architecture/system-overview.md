@@ -43,14 +43,14 @@ owns the fidelity policy as types: `FidelityGap` enumerates the
 known upstream conversion gaps
 (`packages/atif-converter/src/atif_converter/domain/fidelity.py:83`), and `CodexFidelityGap`
 enumerates the ones that are Codex's
-(`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:81`). `atif-corpus`
+(`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:87`). `atif-corpus`
 drives materialization, writing per-session artifacts plus a corpus watermark
 (`docs/CONTRACT.md:22`). Its `ConverterPort` Protocol lets an implementation raise anything: the
 materialize use case records the failure against that session and continues, so one broken
 transcript never aborts a sync (`packages/atif-corpus/src/atif_corpus/domain/ports.py:104-106`).
 
 `atif-duck` reads the corpus root and never imports the packages that wrote it
-(`docs/CONTRACT.md:253`). Its `register` entry point registers raw readers, views, vector search,
+(`docs/CONTRACT.md:268`). Its `register` entry point registers raw readers, views, vector search,
 macros, the authorship views, and the analytics surface in that order, because views bind against
 the raw TEMP tables at CREATE time
 (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2185`); the per-session raw readers

@@ -234,6 +234,19 @@ proofs are out of scope for the workspace.
      carries its own is_error / exit_code. A script whose attribution is
      ambiguous emits none, and the exec result keeps the outcome folded from
      its items. The harbor port emits none, so parity is unchanged.
+   - Codex multi-agent sessions (domain.codex_enrichment): a tool call whose
+     record names a namespace carries it in tool_calls[].extra.namespace, and
+     function_name stays the bare tool name. A sub-agent's rollout is a
+     session of its own, and agent.extra carries parent_thread_id (the parent
+     session's id), agent_nickname, agent_path and multi_agent_version from
+     its session_meta. agent_message and additional_tools items become no
+     step: the named gaps codex_agent_messages_dropped and
+     codex_additional_tools_dropped report them, and
+     trajectory.extra.codex_agent_message_count /
+     codex_additional_tools_count count them. An
+     inter_agent_communication_metadata record is counted under its own name
+     in loss_report.record_counts and reported as
+     codex_inter_agent_metadata_dropped. The harbor port writes none of this.
    - atif_converter.domain.schema_version.CONVERTER_SCHEMA_VERSION (currently 9) is
      bumped with any change to the converter's output for the same input.
 3. Census + edges + session events are derived from RAW jsonl (never from the
@@ -242,7 +255,9 @@ proofs are out of scope for the workspace.
    stop_hook_summary / api_error / compact_boundary / model_refusal_fallback /
    turn_duration, and cost-state / mode / permission-mode records; Codex compacted records
    and event_msg turn_aborted / error / stream_error / context_compacted /
-   warning. Payloads are bounded to 8 KB (payload_bytes keeps the original
+   warning / thread_settings_applied, plus the item_completed events whose
+   item is a SubAgentActivity or a ContextCompaction (subtype is the item
+   type). Payloads are bounded to 8 KB (payload_bytes keeps the original
    size). loss_report.records_captured counts them, and
    records_converted + records_captured + records_dropped = records_total.
    The last Claude Code cost-state's totalCostUSD lands in

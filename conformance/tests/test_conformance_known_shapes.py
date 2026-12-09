@@ -55,6 +55,7 @@ from atif_converter.domain.session_events import (
     CLAUDE_ATTACHMENT_TYPES,
     CLAUDE_SYSTEM_SUBTYPES,
     CLAUDE_WHOLE_RECORD_TYPES,
+    CODEX_COMPLETED_ITEM_TYPES,
     CODEX_EVENT_MSG_TYPES,
     CODEX_WHOLE_RECORD_TYPES,
     is_claude_session_event,
@@ -111,6 +112,10 @@ def _claude_attachment(kind: str) -> dict[str, Any]:
 
 def _codex_event(kind: str) -> dict[str, Any]:
     return {"type": "event_msg", "payload": {"type": kind}}
+
+
+def _codex_item_event(kind: str, item_type: str) -> dict[str, Any]:
+    return {"type": "event_msg", "payload": {"type": kind, "item": {"type": item_type}}}
 
 
 def _claude_record_disposition(name: str) -> Disposition:
@@ -358,7 +363,11 @@ class TestCodexAgreesWithTheCode:
 
     @pytest.mark.parametrize("name", _exact_names(_CODEX, "event_msg_types"))
     def test_event_msg_disposition(self, name: str) -> None:
-        captured = is_codex_session_event(_codex_event(name))
+        probes = [
+            _codex_event(name),
+            *(_codex_item_event(name, item_type) for item_type in CODEX_COMPLETED_ITEM_TYPES),
+        ]
+        captured = any(is_codex_session_event(probe) for probe in probes)
         expected = Disposition.CAPTURED if captured else Disposition.DROPPED
         assert _CODEX.names["event_msg_types"][name] is expected
 
@@ -367,12 +376,19 @@ class TestCodexAgreesWithTheCode:
 
     @pytest.mark.parametrize("name", _exact_names(_CODEX, "item_types"))
     def test_item_type_disposition(self, name: str) -> None:
-        nested = name in NESTED_CALL_ITEM_TYPES
-        expected = Disposition.CONVERTED if nested else Disposition.DROPPED
+        if name in NESTED_CALL_ITEM_TYPES:
+            expected = Disposition.CONVERTED
+        elif is_codex_session_event(_codex_item_event("item_completed", name)):
+            expected = Disposition.CAPTURED
+        else:
+            expected = Disposition.DROPPED
         assert _CODEX.names["item_types"][name] is expected
 
     def test_every_item_type_that_becomes_a_tool_call_is_listed(self) -> None:
         assert set(_CODEX.names["item_types"]) >= NESTED_CALL_ITEM_TYPES
+
+    def test_every_captured_item_type_is_listed(self) -> None:
+        assert set(_CODEX.names["item_types"]) >= CODEX_COMPLETED_ITEM_TYPES
 
     def test_the_loss_report_names_every_listed_type_and_no_other(self, tmp_path: Path) -> None:
         names = _exact_names(_CODEX, "record_types")

@@ -140,6 +140,19 @@ History:
   ``durationMs``, ``messageCount`` and ``pendingBackgroundAgentCount``), which
   counted as dropped before: ``records_captured`` rises and ``records_dropped``
   falls by their number.
+  Also in 14, for Codex multi-agent rollouts: a tool call whose record names a
+  ``namespace`` carries it in ``tool_calls[].extra.namespace`` (the tool name
+  is unchanged). A sub-agent rollout's ``agent.extra`` carries
+  ``parent_thread_id``, ``agent_nickname``, ``agent_path`` and
+  ``multi_agent_version`` from its ``session_meta``. ``session_events.jsonl``
+  gains ``thread_settings_applied`` events and the ``item_completed`` events
+  of ``SubAgentActivity`` and ``ContextCompaction`` items, so
+  ``records_captured`` rises and ``records_dropped`` falls by as many.
+  In ``loss_report.json``, ``gaps_observed`` can name
+  ``codex_agent_messages_dropped``, ``codex_additional_tools_dropped`` and
+  ``codex_inter_agent_metadata_dropped``; ``trajectory.extra`` counts the
+  first two as ``codex_agent_message_count`` and
+  ``codex_additional_tools_count``.
 """
 
 from __future__ import annotations

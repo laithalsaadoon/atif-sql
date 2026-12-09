@@ -57,6 +57,8 @@ _ITEM_TYPE_GAPS: dict[str, CodexFidelityGap] = {
     "reasoning": CodexFidelityGap.REASONING_ENCRYPTED_DROPPED,
     "tool_search_call": CodexFidelityGap.TOOL_SEARCH_CALLS_DROPPED,
     "tool_search_output": CodexFidelityGap.TOOL_SEARCH_CALLS_DROPPED,
+    "agent_message": CodexFidelityGap.AGENT_MESSAGES_DROPPED,
+    "additional_tools": CodexFidelityGap.ADDITIONAL_TOOLS_DROPPED,
 }
 
 
@@ -80,6 +82,8 @@ def _loss_report(
         gaps.add(CodexFidelityGap.NON_ITEM_RECORDS_DROPPED)
     if census.record_counts.get(CodexRecordType.COMPACTED):
         gaps.add(CodexFidelityGap.COMPACTION_UNHANDLED)
+    if census.record_counts.get(CodexRecordType.INTER_AGENT_COMMUNICATION_METADATA):
+        gaps.add(CodexFidelityGap.INTER_AGENT_METADATA_DROPPED)
     if developer_messages:
         gaps.add(CodexFidelityGap.DEVELOPER_ROLE_FLATTENED_TO_SYSTEM)
     for item_type, gap in _ITEM_TYPE_GAPS.items():
