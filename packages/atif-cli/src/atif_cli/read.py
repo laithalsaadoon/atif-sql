@@ -28,11 +28,14 @@ arguments, tool results; the text format's labels aren't counted). The
 character budget is shared: a step under its share keeps all of its text and
 what it didn't use goes to the longer steps, and no step is cut below
 :data:`MIN_STEP_CHARS` (so a window of many long steps can exceed the budget
-by that floor). A text over its share keeps its opening and its ending
-around a marker that says how many characters are missing, and the marker
-counts toward the share. The payload reports every cut: ``truncated``, each
-step's ``truncated`` and full ``chars``, ``more_before`` / ``more_after`` and
-the flags that continue.
+by that floor). A text over its share is cut by
+:func:`atif_cli.output.clip_middle`, the cut every command makes: it keeps
+its opening and its ending around ``...[N chars clipped]...``, and the
+marker counts toward the share. That helper cuts no text below
+:data:`~atif_cli.output.MIN_CELL_CHARS` characters, so a step made of many
+long texts can run over its share by that much a text. The payload reports
+every cut: ``truncated``, each step's ``truncated`` and full ``chars``,
+``more_before`` / ``more_after`` and the flags that continue.
 
 The pure parts (references, the budget, rendering) import nothing heavy, so
 registering the command keeps ``atif_cli.app`` on its lean import path;
@@ -55,7 +58,7 @@ from urllib.parse import quote, unquote
 import cyclopts
 
 from atif_cli.errors import EXIT_CODES, ClassifiedError
-from atif_cli.output import OutputFormat, emit_error, emit_json
+from atif_cli.output import MIN_CELL_CHARS, OutputFormat, clip_middle, emit_error, emit_json
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -83,9 +86,6 @@ _REF_RE = re.compile(
     r"atif://(?P<corpus>[^/#\s]+)/(?P<session>[A-Za-z0-9][A-Za-z0-9._-]*)"
     r"(?:#(?P<lo>\d+)(?:-(?P<hi>\d+))?)?"
 )
-
-#: What stands where a text was cut; ``{n}`` is how many characters are missing.
-_CUT_MARKER = "\n[... {n} chars cut ...]\n"
 
 #: What opens a step in the text format, and what a body's own copy of it
 #: becomes, so a transcript pasted into a step can't pass for a step header.
@@ -247,22 +247,6 @@ def share_budget(sizes: Sequence[int], budget: int, floor: int = 0) -> list[int]
     return [min(size, level) for size in sizes]
 
 
-def clip_middle(text: str, keep: int) -> str:
-    """``text`` cut to ``keep`` characters: its opening and ending around a marker of what's gone.
-
-    The marker is part of the ``keep`` characters, so a cut text never runs
-    over its share, except a share too small to hold the marker, which
-    comes back as the marker alone.
-    """
-    if len(text) <= keep:
-        return text
-    kept = max(keep - len(_CUT_MARKER.format(n=len(text))), 0)
-    head = (kept + 1) // 2
-    tail = kept - head
-    marker = _CUT_MARKER.format(n=len(text) - kept)
-    return text[:head] + marker + (text[len(text) - tail :] if tail else "")
-
-
 @dataclass(slots=True)
 class ReadStep:
     """One step of the window, as read: its text, calls and results in order."""
@@ -325,7 +309,9 @@ def apply_budget(steps: Sequence[ReadStep], max_chars: int | None) -> None:
 
     The window's budget is shared across steps (:func:`share_budget`, with
     the :data:`MIN_STEP_CHARS` floor), then each step's share across its own
-    texts the same way, and a text over its share is cut in the middle.
+    texts the same way, with the floor the shared clip helper needs
+    (:data:`~atif_cli.output.MIN_CELL_CHARS`), and a text over its share is
+    cut in the middle by :func:`~atif_cli.output.clip_middle`.
     """
     if max_chars is None:
         return
@@ -334,8 +320,11 @@ def apply_budget(steps: Sequence[ReadStep], max_chars: int | None) -> None:
         if share >= step.chars:
             continue
         texts = step.texts()
-        keeps = share_budget([len(text) for text in texts], share)
-        cut = [clip_middle(text, keep) for text, keep in zip(texts, keeps, strict=True)]
+        keeps = share_budget([len(text) for text in texts], share, MIN_CELL_CHARS)
+        cut = [
+            clip_middle(text, keep)[0] if len(text) > keep else text
+            for text, keep in zip(texts, keeps, strict=True)
+        ]
         step.message = cut[0]
         calls = len(step.tool_calls)
         step.tool_calls = [
@@ -551,26 +540,46 @@ def _error_format(fmt: ReadFormat) -> OutputFormat:
     return OutputFormat.JSON if fmt is ReadFormat.JSON else OutputFormat.AUTO
 
 
-def _resolve_session(con: Any, wanted: str, fmt: OutputFormat) -> tuple[str, int, int, int]:
-    """``(session_id, first step, last step, step count)`` for a full id or a unique prefix."""
+class SessionLookupError(LookupError):
+    """A session id or prefix that names no session, or more than one.
+
+    ``kind`` is the ``EXIT_CODES`` key (``session_not_found`` or
+    ``ambiguous_session``), ``message`` and ``hint`` what the error envelope
+    carries.
+    """
+
+    def __init__(self, *, kind: str, message: str, hint: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.message = message
+        self.hint = hint
+
+
+def resolve_session(con: Any, wanted: str) -> tuple[str, int, int, int]:
+    """``(session_id, first step, last step, step count)`` for a full id or a unique prefix.
+
+    The one resolver every command that takes a session uses. ``con`` is a
+    registered connection; the lookup is over the corpus (or corpora) its
+    ``steps`` view reads. A full id wins over longer ids that start with it.
+    Raises :class:`SessionLookupError` when nothing starts with ``wanted`` or
+    when more than one session does.
+    """
     rows = con.execute(SESSIONS_BY_PREFIX_SQL, [wanted]).fetchall()
     exact = [row for row in rows if row[0] == wanted]
     if not rows:
-        _fail(
-            "session_not_found",
-            f"no session id in this corpus starts with {wanted!r}",
-            "the id may belong to another corpus (--agent, --corpus-root, or a step "
+        raise SessionLookupError(
+            kind="session_not_found",
+            message=f"no session id in this corpus starts with {wanted!r}",
+            hint="the id may belong to another corpus (--agent, --corpus-root, or a step "
             "reference that names it), or the session isn't materialized yet",
-            fmt,
         )
     if not exact and len(rows) > 1:
         listed = ", ".join(str(row[0]) for row in rows[:_AMBIGUOUS_LISTED])
         more = " and more" if len(rows) > _AMBIGUOUS_LISTED else ""
-        _fail(
-            "ambiguous_session",
-            f"{wanted!r} is the start of more than one session id: {listed}{more}",
-            "give more of the id",
-            fmt,
+        raise SessionLookupError(
+            kind="ambiguous_session",
+            message=f"{wanted!r} is the start of more than one session id: {listed}{more}",
+            hint="give more of the id",
         )
     session_id, first, last, count = (exact or rows)[0]
     return str(session_id), int(first), int(last), int(count)
@@ -631,11 +640,12 @@ def read(
     --max-chars N     At most N characters of transcript text across the
                       window (default 32000), shared so short steps stay
                       whole and long ones are cut in the middle, never
-                      below 256 characters a step.
+                      below 256 characters a step or 40 a text.
     --full            No character budget: every step whole.
 
     The output says what was left out: ``truncated`` (text was cut; each
-    cut is marked in place with the number of characters missing),
+    cut is marked in place as ``...[N chars clipped]...``, the marker
+    ``query --max-cell-chars`` leaves),
     ``more_before`` / ``more_after`` with ``prev_to`` / ``next_from`` (the
     ``--to`` / ``--from`` that continue), and the ``policy`` in force.
 
@@ -721,15 +731,24 @@ def read(
 
     import duckdb
 
-    from atif_cli.app import catalog_connection
+    from atif_cli.app import registered_connection
     from atif_cli.duck_errors import classify_duckdb_error
 
-    with catalog_connection(
-        "read", error_fmt, corpus_root=corpus_root, agent=agent, corpus=corpus, lake=lake
+    with registered_connection(
+        "read",
+        agent=agent,
+        corpus_root=corpus_root,
+        all_corpora=False,
+        lake=lake,
+        fmt=error_fmt,
+        corpus=corpus,
     ) as catalog:
         con = catalog.con
         try:
-            session_id, first, last, count = _resolve_session(con, target, error_fmt)
+            try:
+                session_id, first, last, count = resolve_session(con, target)
+            except SessionLookupError as miss:
+                _fail(miss.kind, miss.message, miss.hint, error_fmt)
             anchor = around
             if uuid is not None:
                 row = con.execute(STEP_BY_UUID_SQL, [session_id, uuid]).fetchone()
@@ -774,7 +793,7 @@ def read(
         budget = None if full else max_chars
         apply_budget(steps, budget)
         result = ReadResult(
-            corpus=catalog.corpus,
+            corpus=catalog.corpus or "",
             session_id=session_id,
             first_step=first,
             last_step=last,
@@ -798,16 +817,17 @@ __all__ = [
     "ReadFormat",
     "ReadResult",
     "ReadStep",
+    "SessionLookupError",
     "StepRef",
     "Window",
     "apply_budget",
-    "clip_middle",
     "format_ref",
     "format_ts",
     "is_ref",
     "parse_ref",
     "plan_window",
     "read",
+    "resolve_session",
     "share_budget",
     "step_from_row",
 ]

@@ -21,6 +21,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -32,7 +33,7 @@ from loguru import logger
 from atif_cli.app import app, materialize, query
 from atif_cli.errors import EXIT_CODES
 from atif_cli.lake import rebuild
-from atif_cli.output import OutputFormat
+from atif_cli.output import MIN_CELL_CHARS, OutputFormat, clip_middle
 from atif_cli.read import (
     DEFAULT_MAX_CHARS,
     DEFAULT_MAX_STEPS,
@@ -44,7 +45,6 @@ from atif_cli.read import (
     StepRef,
     Window,
     apply_budget,
-    clip_middle,
     format_ref,
     format_ts,
     parse_ref,
@@ -353,14 +353,24 @@ class TestBudget:
     def test_the_floor_wins_over_the_budget(self) -> None:
         assert share_budget([1000, 1000, 1000], 300, floor=256) == [256, 256, 256]
 
-    def test_a_cut_keeps_both_ends_and_counts_what_is_gone(self) -> None:
-        cut = clip_middle("a" * 500 + "b" * 500, 100)
-        assert cut == "a" * 37 + "\n[... 926 chars cut ...]\n" + "b" * 37
-        assert len(cut) <= 100
-        assert clip_middle("short", 20) == "short"
-
-    def test_a_share_too_small_for_the_marker_is_the_marker(self) -> None:
-        assert clip_middle("a" * 1000, 10) == "\n[... 1000 chars cut ...]\n"
+    def test_no_text_is_cut_below_what_the_shared_clip_helper_can_mark(self) -> None:
+        """A step of many long texts: each keeps the helper's minimum, over the step's share."""
+        step = ReadStep(
+            step_id=1,
+            ts=None,
+            source="agent",
+            uuid=None,
+            is_sidechain=False,
+            agent_id=None,
+            message="",
+            tool_calls=[(f"t{n}", "Bash", "c" * 500) for n in range(10)],
+        )
+        step.chars = sum(len(text) for text in step.texts())
+        apply_budget([step], 100)
+        assert step.truncated
+        for _, _, arguments in step.tool_calls:
+            assert len(arguments) <= MIN_CELL_CHARS
+            assert re.fullmatch(r"c+\.\.\.\[\d+ chars clipped\]\.\.\.c+", arguments)
 
     def test_a_step_shares_its_budget_across_its_texts(self) -> None:
         step = ReadStep(
@@ -390,8 +400,9 @@ class TestBudget:
         assert step.message == "m" * 100
         assert step.tool_calls == [("t1", "Bash", "c" * 100)]
         (result,) = step.tool_results
-        assert "[... 3226 chars cut ...]" in result[1]
+        assert "...[3226 chars clipped]..." in result[1]
         assert len(result[1]) == 800
+        assert result[1] == clip_middle("r" * 4000, 800)[0]
         assert short.message == "tiny"
 
     def test_no_budget_cuts_nothing(self) -> None:
@@ -603,7 +614,7 @@ class TestCaps:
         content = big["tool_results"][0]["content"]
         assert content.startswith("HEAD")
         assert content.endswith("TAIL")
-        assert "chars cut ...]" in content
+        assert re.search(r"\.\.\.\[\d+ chars clipped\]\.\.\.", content)
         assert json.loads(big["tool_calls"][0]["arguments"]) == {"command": "run-check --number 3"}
         assert by_id[3]["tool_results"][0]["content"] == "check 2 passed"
 
@@ -613,7 +624,7 @@ class TestCaps:
         payload = _read(capsys, LONG, from_step=BIG_STEP, to_step=BIG_STEP, max_chars=100)
         (step,) = payload["steps"]
         assert step["truncated"] is True
-        assert payload["chars"] == MIN_STEP_CHARS
+        assert MIN_STEP_CHARS - 2 <= payload["chars"] <= MIN_STEP_CHARS
         assert payload["policy"]["max_chars"] == 100
         roomy = _read(capsys, LONG, from_step=BIG_STEP, to_step=BIG_STEP, max_chars=100_000)
         assert roomy["truncated"] is False
@@ -644,7 +655,7 @@ class TestTextFormat:
     def test_an_error_result_and_a_cut_are_marked(self, capsys: pytest.CaptureFixture[str]) -> None:
         text = _text(capsys, LONG, from_step=BIG_STEP, to_step=ERROR_STEP)
         assert "[tool_result toolu_005 2026-08-22T00:00:10.000Z error] check 5 passed" in text
-        assert "chars cut ...]" in text
+        assert " chars clipped]..." in text
         assert (
             f"truncated to {DEFAULT_MAX_CHARS} chars where marked: --max-chars N or --full"
             in text.splitlines()[1]

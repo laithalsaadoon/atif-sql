@@ -68,6 +68,12 @@ AUTHOR_VALUES: tuple[str, ...] = (
 #: against the view's ``CASE``.
 SESSION_KINDS: tuple[str, ...] = ("interactive", "one_shot_job", "turn_audit")
 
+#: The kinds that are automated audits of other sessions. An audit session's
+#: prompt quotes the turn it reviews, so text that appears once in real work
+#: appears again in every audit of it. ``atif-sql find`` and ``atif-sql
+#: sessions`` leave these out unless asked.
+AUDIT_KINDS: tuple[str, ...] = ("turn_audit",)
+
 #: Characters stripped from the left of a message before matching.
 AUTHOR_STRIP_CHARS: str = " \t\r\n"
 
@@ -258,6 +264,7 @@ INTERRUPT_PREDICATE_SQL: SqlFragment = _interrupt_predicate()
 
 
 __all__ = [
+    "AUDIT_KINDS",
     "AUTHOR_PREFIX_RULES",
     "AUTHOR_STRIP_CHARS",
     "AUTHOR_VALUES",

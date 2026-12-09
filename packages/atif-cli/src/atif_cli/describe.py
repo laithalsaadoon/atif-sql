@@ -6,8 +6,8 @@
 can say which columns a view has and not what is in them. This command opens
 the corpus for one view and reports its columns and types as bound, how many
 rows it has, the span of its first timestamp column, and two sample rows with
-every cell cut short, which is usually enough to write the next query without
-a trial ``SELECT *``.
+every long cell clipped by the helper ``query --max-cell-chars`` uses, which
+is usually enough to write the next query without a trial ``SELECT *``.
 
 The name is checked against the catalog before anything is opened: only a
 catalog view name ever reaches a statement, and a miss costs no DuckDB start.
@@ -26,13 +26,14 @@ from typing import Annotated, Any, NoReturn
 import cyclopts
 
 from atif_cli.errors import EXIT_CODES, ClassifiedError
-from atif_cli.output import OutputFormat, emit_error, emit_json, resolve_format
+from atif_cli.output import OutputFormat, clip_cell, emit_error, emit_json, resolve_format
 
 #: Sample rows shown.
 SAMPLE_ROWS = 2
 
-#: Longest sample cell, in characters. A longer one is cut here and ends on
-#: an ellipsis, and the reply counts how many were cut.
+#: Longest sample cell, in characters. A longer one keeps its start and its
+#: end around ``...[N chars clipped]...`` (:func:`atif_cli.output.clip_cell`),
+#: and the reply counts how many were clipped.
 SAMPLE_CELL_CHARS = 200
 
 #: How many near names an unknown view's error offers.
@@ -67,27 +68,6 @@ def nearest_names(name: str, known: list[str]) -> list[str]:
     return (close + containing)[:_NEAREST]
 
 
-def clip_cell(value: Any, limit: int = SAMPLE_CELL_CHARS) -> tuple[Any, bool]:
-    """One sample cell as JSON-ready data, cut to ``limit`` characters; and whether it was cut.
-
-    NULL, booleans and numbers pass through. Everything else becomes text
-    (a list or struct as compact JSON, anything else through ``str``), and
-    text longer than ``limit`` keeps its first ``limit - 1`` characters and
-    an ellipsis.
-    """
-    if value is None or isinstance(value, bool | int | float):
-        return value, False
-    if isinstance(value, str):
-        text = value
-    elif isinstance(value, list | tuple | dict):
-        text = json.dumps(value, default=str, separators=(",", ":"))
-    else:
-        text = str(value)
-    if len(text) <= limit:
-        return text, False
-    return text[: limit - 1] + "…", True
-
-
 def describe_view(con: Any, view: str) -> dict[str, Any]:
     """Columns, row count, time range and sample rows of one catalog view.
 
@@ -116,8 +96,8 @@ def describe_view(con: Any, view: str) -> dict[str, Any]:
     for row in cursor.fetchall():
         sample: dict[str, Any] = {}
         for name, value in zip(names, row, strict=True):
-            sample[name], was_cut = clip_cell(value)
-            clipped_cells += was_cut
+            sample[name], omitted = clip_cell(value, SAMPLE_CELL_CHARS)
+            clipped_cells += omitted > 0
         samples.append(sample)
 
     return {
@@ -143,14 +123,19 @@ def _emit_table(report: dict[str, Any]) -> None:
         *(f"  {column['column']:<28} {column['type']}" for column in report["columns"]),
         "",
         (
-            f"sample rows ({len(report['samples'])}, cells cut to "
-            f"{report['sample_cell_chars']} characters, {report['clipped_cells']} cut)"
+            f"sample rows ({len(report['samples'])}, cells clipped to "
+            f"{report['sample_cell_chars']} characters, {report['clipped_cells']} clipped)"
         ),
     ]
     for index, sample in enumerate(report["samples"], start=1):
         lines.append(f"[{index}]")
         for name, value in sample.items():
-            shown = "∅" if value is None else str(value).replace("\n", "\\n")
+            if value is None:
+                shown = "∅"
+            elif isinstance(value, list | dict):
+                shown = json.dumps(value, default=str, ensure_ascii=False)
+            else:
+                shown = str(value).replace("\n", "\\n")
             lines.append(f"  {name:<28} {shown}")
     sys.stdout.write("\n".join(lines) + "\n")
 
@@ -170,8 +155,11 @@ def describe(
     The look at real data that ``schema`` can't give. Columns and types come
     from the bound view (``DESCRIBE``), the row count from ``count(*)``, the
     time range from the view's first timestamp column when it has one, and
-    the samples from ``LIMIT 2`` with every cell cut to 200 characters. The
-    samples are the first two rows the scan yields, in no particular order.
+    the samples from ``LIMIT 2`` with every cell clipped to 200 characters:
+    a longer one keeps its start and its end around
+    ``...[N chars clipped]...``, and a clipped list or struct becomes that
+    text. The samples are the first two rows the scan yields, in no
+    particular order.
     Free: no model call. A view computed from every step
     (``session_outcomes``, the story views) takes as long to count as to
     query.
@@ -273,7 +261,6 @@ def describe(
 __all__ = [
     "SAMPLE_CELL_CHARS",
     "SAMPLE_ROWS",
-    "clip_cell",
     "describe",
     "describe_view",
     "nearest_names",

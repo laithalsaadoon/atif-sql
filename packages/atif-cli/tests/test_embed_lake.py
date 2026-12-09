@@ -581,9 +581,18 @@ class TestSearchOverTheLake:
         assert {hit["session_id"] for hit in interactive} == {SESSION_A, SESSION_B}
         assert _search(corpus, capsys, k=50, kind="turn_audit") == []
         assert _search(corpus, capsys, k=1, kind="one_shot_job")[0]["kind"] == "one_shot_job"
+        several = _search(corpus, capsys, k=50, kind="one_shot_job,interactive")
+        assert {hit["session_id"] for hit in several} == {SESSION_A, SESSION_B, SESSION_C}
+        assert _search(corpus, capsys, k=50, kind="all") == _search(corpus, capsys, k=50)
 
     @pytest.mark.parametrize(
-        "flags", [{"kind": "audit"}, {"since": "yesterday"}, {"until": "2026-13-01"}]
+        "flags",
+        [
+            {"kind": "audit"},
+            {"since": "yesterday"},
+            {"until": "2026-13-01"},
+            {"since": "2026-08-23", "until": "2026-08-22"},
+        ],
     )
     def test_a_bad_filter_exits_64_before_the_query_is_embedded(
         self, flags: dict[str, str], corpus: Path, monkeypatch: pytest.MonkeyPatch
