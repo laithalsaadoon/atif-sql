@@ -258,15 +258,24 @@ Rules of the road:
   changes the lake's recorded identity, so the next materialize rebuilds the
   lake, and an old-layout session whose `meta.columnar_schema` no longer
   matches is read from its trajectory.
-- Planning reads the watermark once per pass, not once per session.
-  `build_plan` finds each session's recorded entries through
+- Planning reads the watermark a fixed number of times per pass, never once
+  per session. `build_plan` finds each session's recorded entries through
   `domain.sessions.WatermarkIndex` (the paths sorted, one binary search per
-  session). `owns_path` is still the rule for which entries a session owns,
-  and `test_domain.py::TestWatermarkIndex` holds the index to it. Filtering
-  the whole watermark for each session reads sessions x entries, which on a
+  session), and `_unmaterialized_session_ids` builds a second index only when
+  some scanned session has no artifact dir, so a pass copies the watermark
+  once for the plan and at most once more for those sessions. `owns_path` is
+  still the rule for which entries a session owns, and
+  `test_domain.py::TestWatermarkIndex` holds the index to it. Filtering the
+  whole watermark for each session costs sessions x entries, which on a
   corpus of tens of thousands of sessions took most of a pass and of a
-  `status` call; `test_materialize.py::TestPassCostOnUnchangedSessions`
-  counts the reads for both, so don't add a per-session walk of it.
+  `status` call. The cost tests count two things through
+  `corpus_fixtures.CountingWatermark`: entries taken from the mapping, and
+  comparisons and prefix checks made on its paths, which follow the paths
+  into the index's own copy. `test_domain.py::TestWatermarkIndexLookupCost`
+  bounds one lookup, `test_materialize.py::TestPassCostOnUnchangedSessions`
+  bounds a pass and the `status` preview, and
+  `test_materialize.py::TestUnmaterializedScanCost` bounds the missing-dir
+  path, so don't add a per-session walk of the watermark or of the index.
 - A transcript with nothing to convert (the converter's `EmptySessionError`,
   translated to the port's `EmptySourceError`) is recorded in
   `<corpus>/empty_sessions.json` with the generation it was checked under, its

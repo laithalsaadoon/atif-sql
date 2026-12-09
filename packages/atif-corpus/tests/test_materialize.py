@@ -8,7 +8,7 @@ import dataclasses
 import json
 import os
 import shutil
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any, TypedDict, Unpack, override
 
@@ -20,6 +20,7 @@ from corpus_fixtures import (
     SESSION_B,
     STALE_NS,
     CountingWatermark,
+    path_check_budget,
     read_artifact_bytes,
     read_artifact_text,
     write_session,
@@ -604,33 +605,25 @@ class TestUnmaterializedScanCost:
 
         Asserted structurally rather than by wall-clock: a timing assertion at
         a size that reliably separates the two orderings takes seconds and
-        would flake on a loaded box. Counting watermark iteration instead
-        pins the ordering exactly and runs in microseconds."""
+        would flake on a loaded box. Counting every entry taken from the
+        watermark instead pins the ordering exactly and runs in microseconds.
+        The counter is a ``Mapping`` of its own, not a ``dict`` subclass:
+        ``dict(a_dict_subclass)`` copies the entries without calling any method
+        a subclass can override, so a copy would go uncounted."""
         write_session(source_root, SESSION_A, mtime_ns=STALE_NS, with_side_files=True)
         write_session(source_root, SESSION_B, mtime_ns=STALE_NS)
         run(source_root, corpus_root, FakeConverter())
         layout = CorpusLayout(corpus_root=corpus_root)
-        watermark = json.loads(layout.watermark_path.read_text())
+        watermark = CountingWatermark(read_watermark(layout.watermark_path))
         assert len(watermark) == 5  # A: main + 2 side-files + sidecar, B: main
 
-        scanned: list[int] = []
+        ids = _unmaterialized_session_ids(layout, watermark, scan_source_root(source_root))
 
-        class _CountingWatermark(dict[str, int]):
-            @override
-            def __iter__(self) -> Iterator[str]:
-                scanned.append(len(self))
-                return super().__iter__()
-
-        ids = _unmaterialized_session_ids(
-            layout,
-            _CountingWatermark(watermark),
-            scan_source_root(source_root),
-        )
-
-        # Both session dirs are present, so nothing is unmaterialized AND the
-        # watermark was never iterated.
+        # Both session dirs are present, so nothing is unmaterialized AND no
+        # entry was taken from the watermark, by iteration, lookup or copy.
         assert ids == frozenset()
-        assert scanned == []
+        assert watermark.entries_read == 0
+        assert watermark.path_checks == 0
 
     def test_missing_dir_still_reaches_the_watermark_and_is_flagged(
         self, source_root: Path, corpus_root: Path
@@ -649,14 +642,51 @@ class TestUnmaterializedScanCost:
         # ordinary first-pass work rather than a lost swap.
         assert _unmaterialized_session_ids(layout, {}, sessions) == frozenset()
 
+    def test_many_missing_dirs_share_one_read_of_the_watermark(
+        self, source_root: Path, corpus_root: Path
+    ) -> None:
+        """Sessions without a dir are routine in number: every transcript
+        discovered since the last pass has none, and so does every session
+        that lost its dir. Each one asks whether the watermark records it, and
+        between them they read the watermark once. Answering each by filtering
+        the whole watermark reads missing dirs x entries; a never-recorded
+        session is the worst case, because nothing ends its filter early."""
+        recorded_ids = [f"00000000-0000-0000-0000-{n:012d}" for n in range(30)]
+        for session_id in recorded_ids:
+            write_session(source_root, session_id, mtime_ns=STALE_NS, with_side_files=True)
+        run(source_root, corpus_root, FakeConverter())
+        layout = CorpusLayout(corpus_root=corpus_root)
+        lost = recorded_ids[::2]
+        for session_id in lost:
+            shutil.rmtree(layout.session_dir(session_id))
+        for n in range(15):
+            write_session(source_root, f"99999999-0000-0000-0000-{n:012d}", mtime_ns=STALE_NS)
+        watermark = CountingWatermark(read_watermark(layout.watermark_path))
+        sessions = scan_source_root(source_root)
+        assert len(watermark) == 4 * len(recorded_ids)
+        assert len(sessions) == 45
+
+        ids = _unmaterialized_session_ids(layout, watermark, sessions)
+
+        # Only the recorded sessions that lost their dir; the 15 new ones are
+        # ordinary first-pass work.
+        assert ids == frozenset(lost)
+        # One copy of the watermark (2 reads per entry) for 30 sessions without
+        # a dir. A filter per session reads up to 30 x 120.
+        assert watermark.entries_read <= 2 * len(watermark)
+        assert watermark.path_checks <= path_check_budget(len(watermark), len(sessions))
+
 
 class TestPassCostOnUnchangedSessions:
-    """A pass over a corpus where nothing moved reads each watermark entry a
-    fixed number of times. Counted through a watermark that counts its own
-    reads, because the difference from reading it once per session is the
-    session count, which no timing at test size shows."""
+    """A pass over a corpus whose sources did not move reads each watermark
+    entry a fixed number of times, and does not walk a copy of the watermark
+    per session either. Counted through a watermark that counts its own reads
+    and the checks made on its paths, because the difference from once per
+    session is the session count, which no timing at test size shows.
 
-    sessions = 40
+    The read bounds are the exact counts, so one more full read fails them."""
+
+    sessions = 80
 
     def _materialized_corpus(self, source_root: Path, corpus_root: Path) -> int:
         """Materialize ``sessions`` sessions with side-files; return the watermark's length."""
@@ -685,6 +715,19 @@ class TestPassCostOnUnchangedSessions:
         monkeypatch.setattr(materialize_module, "read_watermark", counted)
         return handed_out
 
+    def _assert_no_walk_per_session(
+        self, watermark: CountingWatermark, *, lookups: int | None = None
+    ) -> None:
+        """The checks made on the watermark's paths fit a sort and a search per session.
+
+        A walk of the pass's own copy per session makes ``sessions x entries``
+        prefix checks, which reads of the mapping it was copied from never show.
+        """
+        entries = len(watermark)
+        budget = path_check_budget(entries, self.sessions if lookups is None else lookups)
+        assert budget < self.sessions * entries // 2
+        assert watermark.path_checks <= budget
+
     def test_a_materialize_pass_reads_the_watermark_a_fixed_number_of_times(
         self, source_root: Path, corpus_root: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -697,8 +740,9 @@ class TestPassCostOnUnchangedSessions:
         assert report.materialized_count == 0
         (watermark,) = handed_out
         # Planning and advancing each walk the watermark once (2 reads per
-        # entry each). A filter per session is 40 x that for planning alone.
-        assert watermark.entries_read <= 6 * entries
+        # entry each). A filter per session is 80 x that for planning alone.
+        assert watermark.entries_read <= 4 * entries
+        self._assert_no_walk_per_session(watermark)
 
     def test_the_status_preview_reads_the_watermark_a_fixed_number_of_times(
         self, source_root: Path, corpus_root: Path, monkeypatch: pytest.MonkeyPatch
@@ -716,7 +760,36 @@ class TestPassCostOnUnchangedSessions:
         assert len(preview.plan.up_to_date) == self.sessions
         assert preview.plan.is_noop
         (watermark,) = handed_out
+        # Planning walks the watermark once; every session dir exists, so
+        # nothing else reads it.
+        assert watermark.entries_read <= 2 * entries
+        self._assert_no_walk_per_session(watermark)
+
+    def test_missing_session_dirs_cost_the_preview_one_more_read_in_total(
+        self, source_root: Path, corpus_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Half the sessions lost their dir. Finding which of them the
+        watermark records is one more walk of it for all of them together, on
+        top of the plan's own."""
+        entries = self._materialized_corpus(source_root, corpus_root)
+        layout = CorpusLayout(corpus_root=corpus_root)
+        lost = sorted(path.name for path in layout.sessions_dir.iterdir())[::2]
+        for session_id in lost:
+            shutil.rmtree(layout.session_dir(session_id))
+        handed_out = self._count_reads(monkeypatch)
+
+        preview = preview_pass(
+            source_root=source_root,
+            corpus_root=corpus_root,
+            converter_version=VERSIONS["converter_version"],
+            now_ns=NOW_NS,
+        )
+
+        assert [s.session_id for s in preview.plan.to_materialize] == lost
+        assert len(preview.plan.up_to_date) == self.sessions - len(lost)
+        (watermark,) = handed_out
         assert watermark.entries_read <= 4 * entries
+        self._assert_no_walk_per_session(watermark, lookups=self.sessions + len(lost))
 
 
 class TestUnreadableVisibility:
