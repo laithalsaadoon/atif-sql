@@ -23,6 +23,11 @@ The only hand-maintained prose is
 :data:`~atif_duck.domain.catalog.DESCRIPTIONS` in ``catalog.py``; a coverage
 drift test forces one description per catalog object.
 
+After the one-object examples come the hops (:data:`HOPS`): a row of one
+catalog object opened as the steps it points at, in one statement. They are
+derived the same way, from the source object's own example and the
+``transcript`` macro's signature, and executed by the same test.
+
 Pure domain module: no duckdb import, no I/O — safe on the CLI's lean
 import path (``schema`` / ``examples`` / ``--help``).
 """
@@ -50,8 +55,9 @@ Requires = Literal["core", "analytics", "vss"]
 
 #: Structural kind, derived from which catalog the object lives in and
 #: whether its DDL is ``AS TABLE`` (see
-#: :data:`~atif_duck.domain.catalog.TABLE_MACRO_NAMES`).
-Category = Literal["view", "table-macro", "scalar-macro"]
+#: :data:`~atif_duck.domain.catalog.TABLE_MACRO_NAMES`). ``hop`` is an example
+#: that joins two objects: a row of one, read as steps by ``transcript``.
+Category = Literal["view", "table-macro", "scalar-macro", "hop"]
 
 REQUIRES_VALUES: tuple[str, ...] = cast("tuple[str, ...]", get_args(Requires))
 CATEGORY_VALUES: tuple[str, ...] = cast("tuple[str, ...]", get_args(Category))
@@ -120,13 +126,76 @@ EXCLUSIONS: dict[str, str] = {}
 
 
 @dataclass(frozen=True, slots=True)
+class Hop:
+    """A row of one catalog object, opened as the steps it points at.
+
+    Every retrieval surface names a passage as a session id and step ids,
+    and the ``transcript`` macro reads one. A hop example does both in one
+    statement: it picks the first row of ``source`` under ``order`` and reads
+    ``transcript`` over the step range that row names. ``atif-sql find``,
+    ``search`` and ``sessions`` print the same pointer as a step reference
+    and ``atif-sql read`` opens it; a hop is that move written as SQL.
+
+    Attributes
+    ----------
+    source
+        The view or table macro a row is picked from.
+    order
+        The ``ORDER BY`` that puts the row to open first.
+    from_step, to_step
+        Expressions over the picked row for the first and last step to read.
+    description
+        Agent-facing prose for the example.
+    """
+
+    source: str
+    order: str
+    from_step: str
+    to_step: str
+    description: str
+
+
+#: The hop examples, in listing order. The statement text is derived (the
+#: source's call from the catalog and :data:`ARG_EXEMPLARS`, the reader's
+#: from ``transcript``'s signature); this table holds what can't be: which
+#: row to open and which of its columns bound the steps.
+HOPS: tuple[Hop, ...] = (
+    Hop(
+        source="find_text",
+        order="terms_matched DESC, ts DESC",
+        from_step="step_id - 2",
+        to_step="step_id + 2",
+        description=(
+            "From a keyword hit to what happened around it: the best find_text hit, "
+            "then that step with the two before it and the two after, each with its "
+            "tool calls and tool results. atif-sql find prints a step reference per "
+            "hit and atif-sql read opens one; this is the same hop in one statement."
+        ),
+    ),
+    Hop(
+        source="session_stories",
+        order="started_at DESC",
+        from_step="first_step_id",
+        to_step="last_step_id",
+        description=(
+            "From a story to the steps it tells: the newest session story, then the "
+            "steps from its first_step_id to its last_step_id. A story is a summary "
+            "a model wrote; the steps are what was said and run, so read them before "
+            "quoting the story as fact."
+        ),
+    ),
+)
+
+
+@dataclass(frozen=True, slots=True)
 class ExampleQuery:
     """One runnable example query, derived from the catalog.
 
     Attributes
     ----------
     name
-        The catalog object (view or macro) the example demonstrates.
+        The catalog object (view or macro) the example demonstrates, or for
+        a hop ``<source>_to_transcript``.
     sql
         A complete, runnable statement for ``atif-sql query``.
     description
@@ -134,7 +203,7 @@ class ExampleQuery:
     requires
         ``core`` | ``analytics`` | ``vss`` — what must be registered/populated.
     category
-        ``view`` | ``table-macro`` | ``scalar-macro``.
+        ``view`` | ``table-macro`` | ``scalar-macro`` | ``hop``.
     """
 
     name: str
@@ -194,6 +263,31 @@ def _macro_sql(name: str, params: tuple[str, ...]) -> str:
     return f"SELECT {name}({args}) AS {name}"
 
 
+def _hop_sql(hop: Hop) -> str:
+    """One statement for a hop: pick a row of the source, read its steps.
+
+    The picked row is a materialized CTE, so the source runs once however
+    many times ``transcript``'s body uses its arguments. The reader's
+    arguments are filled by parameter NAME from ``transcript``'s signature,
+    so a change to that signature fails here and not at run time.
+    """
+    params = MACRO_SIGNATURES.get(hop.source)
+    source = hop.source
+    if params is not None:
+        source = f"{hop.source}({', '.join(ARG_EXEMPLARS[param] for param in params)})"
+    # Every piece below is a catalog name, an exemplar, or a HOPS constant.
+    picked = {
+        "sid": "(SELECT session_id FROM picked)",
+        "from_step": f"(SELECT {hop.from_step} FROM picked)",  # noqa: S608  # nosec B608 - a HOPS constant
+        "to_step": f"(SELECT {hop.to_step} FROM picked)",  # noqa: S608  # nosec B608 - a HOPS constant
+    }
+    reader = ", ".join(picked[param] for param in MACRO_SIGNATURES["transcript"])
+    return (
+        f"WITH picked AS MATERIALIZED (SELECT * FROM {source} ORDER BY {hop.order} LIMIT 1) "  # noqa: S608  # nosec B608 - catalog names, ARG_EXEMPLARS and HOPS constants only
+        f"SELECT * FROM transcript({reader})"
+    )
+
+
 def _description(name: str) -> str:
     """DESCRIPTIONS lookup that fails loud on a missing catalog object."""
     try:
@@ -211,8 +305,8 @@ def build_examples() -> tuple[ExampleQuery, ...]:
     """Derive the full example inventory from the catalogs.
 
     Order: core views, VSS view, analytics views, then core macros, VSS
-    macro, analytics macros — stable, so the CLI listing and the JSON array
-    are deterministic across runs.
+    macro, analytics macros, then the hops. The order is stable, so the CLI
+    listing and the JSON array are deterministic across runs.
     """
     examples: list[ExampleQuery] = []
 
@@ -268,6 +362,17 @@ def build_examples() -> tuple[ExampleQuery, ...]:
             )
         )
 
+    examples.extend(
+        ExampleQuery(
+            name=f"{hop.source}_to_transcript",
+            sql=_hop_sql(hop),
+            description=hop.description,
+            requires=object_requires(hop.source),
+            category="hop",
+        )
+        for hop in HOPS
+    )
+
     return tuple(examples)
 
 
@@ -275,9 +380,11 @@ __all__ = [
     "ARG_EXEMPLARS",
     "CATEGORY_VALUES",
     "EXCLUSIONS",
+    "HOPS",
     "REQUIRES_VALUES",
     "Category",
     "ExampleQuery",
+    "Hop",
     "Requires",
     "build_examples",
     "object_requires",

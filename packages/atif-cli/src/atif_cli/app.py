@@ -2772,7 +2772,9 @@ def examples(
 
     Flags
     -----
-    --category   Filter: view | table-macro | scalar-macro.
+    --category   Filter: view | table-macro | scalar-macro | hop. A hop reads a
+                 row of one object as steps: a keyword hit or a story, then
+                 the ``transcript`` of the steps it points at.
     --requires   Filter: core | analytics | vss.
 
     Exit codes: 0 ok, 64 unknown --category/--requires value.

@@ -35,9 +35,11 @@ from atif_duck.domain.examples import (
     ARG_EXEMPLARS,
     CATEGORY_VALUES,
     EXCLUSIONS,
+    HOPS,
     REQUIRES_VALUES,
     ExampleQuery,
     build_examples,
+    object_requires,
 )
 from atif_duck.infrastructure import (
     analytics as analytics_mod,
@@ -154,6 +156,55 @@ def test_story_examples_carry_a_step_range(full_con: duckdb.DuckDBPyConnection) 
         assert rows, name
         assert all(isinstance(row["first_step_id"], int) for row in rows), name
         assert "last_step_id" in columns, name
+
+
+def test_the_story_hop_reads_the_steps_a_story_points_at(
+    full_con: duckdb.DuckDBPyConnection,
+) -> None:
+    """The hop from the newest story returns that story's steps, in order, and no others."""
+    example = next(e for e in EXAMPLES if e.name == "session_stories_to_transcript")
+    cursor = full_con.execute(example.sql)
+    columns = [d[0] for d in cursor.description]
+    rows = [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
+    assert rows
+    story = full_con.execute(
+        "SELECT session_id, first_step_id, last_step_id FROM session_stories "
+        "ORDER BY started_at DESC LIMIT 1"
+    ).fetchone()
+    assert story is not None
+    session_id, first, last = story
+    assert {row["session_id"] for row in rows} == {session_id}
+    assert [row["step_id"] for row in rows] == sorted(row["step_id"] for row in rows)
+    assert rows[0]["step_id"] == first
+    assert last is None or rows[-1]["step_id"] == last
+
+
+def test_the_keyword_hop_reads_the_steps_around_a_hit(
+    full_con: duckdb.DuckDBPyConnection,
+) -> None:
+    """With a term the fixture holds, the hop returns the hit's step and its neighbors."""
+    example = next(e for e in EXAMPLES if e.name == "find_text_to_transcript")
+    term = full_con.execute(
+        "SELECT regexp_extract(message, '[A-Za-z]{4,}') FROM steps "
+        "WHERE regexp_matches(message, '[A-Za-z]{4,}') ORDER BY ts DESC, step_id DESC LIMIT 1"
+    ).fetchone()
+    assert term is not None
+    sql = example.sql.replace(ARG_EXEMPLARS["terms"], f"['{term[0]}']").replace(
+        ARG_EXEMPLARS["since_ts"], "NULL"
+    )
+    assert sql != example.sql
+    hit = full_con.execute(
+        f"SELECT session_id, step_id FROM find_text(['{term[0]}'], false, false, "
+        "['message', 'arguments', 'results'], NULL, NULL, NULL) "
+        "ORDER BY terms_matched DESC, ts DESC LIMIT 1"
+    ).fetchone()
+    assert hit is not None
+    rows = full_con.execute(sql).fetchall()
+    assert rows
+    assert {row[0] for row in rows} == {hit[0]}
+    steps = [row[1] for row in rows]
+    assert hit[1] in steps
+    assert all(hit[1] - 2 <= step <= hit[1] + 2 for step in steps)
 
 
 def test_semantic_search_example_returns_rows(full_con: duckdb.DuckDBPyConnection) -> None:
@@ -284,5 +335,25 @@ def test_example_fields_are_well_formed() -> None:
     for example in EXAMPLES:
         assert example.requires in REQUIRES_VALUES
         assert example.category in CATEGORY_VALUES
+        if example.category == "hop":
+            continue
         assert example.name in example.sql
         assert example.description == DESCRIPTIONS[example.name]
+
+
+def test_hop_examples_are_derived_from_the_catalog() -> None:
+    """A hop reads a row of a catalog object through ``transcript``, and says what it shows."""
+    hops = [e for e in EXAMPLES if e.category == "hop"]
+    assert [e.name for e in hops] == [f"{hop.source}_to_transcript" for hop in HOPS]
+    assert not {e.name for e in hops} & _all_catalog_objects()
+    for example, hop in zip(hops, HOPS, strict=True):
+        assert hop.source in _all_catalog_objects()
+        assert f"FROM {hop.source}" in example.sql
+        assert "FROM transcript(" in example.sql
+        assert example.requires == object_requires(hop.source)
+        assert example.description == hop.description
+        assert example.description.strip()
+    # The one-object example of a macro source and its hop call it the same way.
+    find_text = next(e for e in EXAMPLES if e.name == "find_text")
+    call = find_text.sql.removeprefix("SELECT * FROM ").removesuffix(" LIMIT 10")
+    assert call in next(e for e in hops if e.name == "find_text_to_transcript").sql
