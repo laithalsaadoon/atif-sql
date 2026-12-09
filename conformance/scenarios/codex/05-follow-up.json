@@ -1,0 +1,24 @@
+{
+  "summary": "Two user turns in one rollout: the second prompt resumes the session the first one started.",
+  "sandbox": "read-only",
+  "turns": [
+    {
+      "prompt": "Name one thing a notes file is for.",
+      "responses": [
+        {
+          "output": [{"message": "A notes file keeps short reminders next to the work."}],
+          "usage": {"input_tokens": 1200, "cached_input_tokens": 0, "output_tokens": 13}
+        }
+      ]
+    },
+    {
+      "prompt": "Say that again in fewer words.",
+      "responses": [
+        {
+          "output": [{"message": "It keeps reminders close."}],
+          "usage": {"input_tokens": 1240, "cached_input_tokens": 1200, "output_tokens": 6}
+        }
+      ]
+    }
+  ]
+}

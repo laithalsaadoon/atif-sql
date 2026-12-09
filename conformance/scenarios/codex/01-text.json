@@ -1,0 +1,15 @@
+{
+  "summary": "A plain text turn under the read-only sandbox: one prompt, one assistant message.",
+  "sandbox": "read-only",
+  "turns": [
+    {
+      "prompt": "Reply with one short sentence about this project directory.",
+      "responses": [
+        {
+          "output": [{"message": "The project directory holds a short notes file."}],
+          "usage": {"input_tokens": 1200, "cached_input_tokens": 0, "output_tokens": 12}
+        }
+      ]
+    }
+  ]
+}

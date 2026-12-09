@@ -359,7 +359,14 @@ class TestNothingUnlookedAtPasses:
         self, tmp_path: Path
     ) -> None:
         report = run(
-            make_options(tmp_path, agents=(AgentSource.CODEX,), sources=("live",), legs=_BUILT_LEGS)
+            make_options(
+                tmp_path,
+                agents=(AgentSource.CODEX,),
+                sources=("live",),
+                legs=_BUILT_LEGS,
+                # No binary at this path, so the outcome is the same whatever is installed here.
+                codex_bin=str(tmp_path / "absent" / "codex"),
+            )
         )
         assert [(row.point, row.check, row.status, row.source) for row in report.results] == [
             (Point.CODEX, "sessions", Status.NOT_RUN, "live")
