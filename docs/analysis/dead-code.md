@@ -343,7 +343,7 @@ modules that declare no `__all__` at all, so they're module-internal helpers:
   (`edge_from_record`),
   `packages/atif-converter/src/atif_converter/domain/fidelity.py:138`
   (`AnyFidelityGap`), and
-  `packages/atif-converter/src/atif_converter/domain/pricing.py:94`
+  `packages/atif-converter/src/atif_converter/domain/pricing.py:112`
   (`TABLE_FILENAME`).
 - `packages/atif-converter/src/atif_converter/infrastructure/claude_code_converter.py:46`
   (`staged_side_name`) and

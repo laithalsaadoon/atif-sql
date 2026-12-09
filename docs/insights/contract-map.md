@@ -804,7 +804,7 @@ the same commit, which is what both docstrings instruct.
 
 **Consumers:**
 
-- `packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:981`: `convert_claude_code_records`, our Claude Code converter, a parity port of harbor
+- `packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:1009`: `convert_claude_code_records`, our Claude Code converter, a parity port of harbor
   0.24.0's, building `Trajectory` / `Step` / `ToolCall` / `Metrics` from the public models.
 - `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:924`: `convert_codex_records`, the Codex counterpart.
 - `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py`: `validate_trajectory`, the only call into the vendored validator.
@@ -823,7 +823,7 @@ DEV_ONLY: frozenset[str] = frozenset({"harbor", "litellm"})
 **Assumptions consumers make:**
 
 - **The data classes are the contract, and they are versioned by ATIF.** Our converters write
-  `schema_version` explicitly (`packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:1067`, `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:1023`), so a harbor release that adds a newer
+  `schema_version` explicitly (`packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:1095`, `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:1023`), so a harbor release that adds a newer
   default still validates what we emit; a release that changes a field fails the drift tests.
 - **Parity is measured, not assumed.** `test_harbor_oracle.py` asserts the live oracle equals the
   frozen goldens, and `test_parity_*` asserts our output equals both. A harbor bump that changes

@@ -180,6 +180,11 @@ Rules of the road:
   for bit against the dev litellm over every vendored entry whose data the
   installed litellm shares; `tests/test_pricing_policy.py` pins frozen values
   that run without litellm. A model the table doesn't price is NULL, never $0.
+  A Claude Code step's cache writes bill by cache lifetime: the step's
+  `usage.cache_creation` split reaches pricing as a `CacheCreationSplit`, and
+  1-hour writes take the entry's 1-hour rate where it has one. That is harbor
+  0.28.0's behavior (harbor #4345), ahead of the pinned 0.24.0, and
+  `harbor_oracle._cache_lifetime_forgiven` forgives exactly that difference.
 - The converter reads each transcript file ONCE. `raw_records.load_session`
   fingerprints and parses a file in the same pass, and the converter, the
   census, the edges emitter and the enrichment pass all consume that one list

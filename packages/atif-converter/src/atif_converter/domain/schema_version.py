@@ -119,12 +119,24 @@ History:
   ``records_captured``, ``records_dropped``, the trajectory and every other
   artifact are unchanged; only the keys of ``record_counts`` move, and
   ``other`` goes back to meaning a type this converter has never looked at.
+* 14: prices from litellm v1.112.0, and cache writes priced by cache lifetime. The
+  table adds 35 ids: Claude Fable 5.2 and Mythos 5.2 (direct and five Bedrock ids
+  each), GPT-6.2 Sol and GPT-6.2 Astra (direct and three Bedrock ids each),
+  gpt-6.2-astra-law, gpt-6-cyber, and 13 more Bedrock ids, so sessions on those
+  that were unpriced now carry a cost. gpt-6-rosalind's rates fall by a third and
+  gpt-6-astra-law gains above-272k rates. No Claude rate changes and no id is
+  removed. A Claude Code step whose ``usage.cache_creation`` reports 1-hour cache
+  writes bills them at the entry's ``cache_creation_input_token_cost_above_1hr``,
+  as harbor 0.28.0 does (harbor #4345), where every write billed at the 5-minute
+  rate, so ``metrics.cost_usd`` and ``total_cost_usd`` rise for each such step and
+  session. A model with no 1-hour rate, and a step that reports no split, bill as
+  before.
 """
 
 from __future__ import annotations
 
 from typing import Final
 
-CONVERTER_SCHEMA_VERSION: Final = 13
+CONVERTER_SCHEMA_VERSION: Final = 14
 
 __all__ = ["CONVERTER_SCHEMA_VERSION"]
