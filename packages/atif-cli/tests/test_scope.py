@@ -50,6 +50,29 @@ class TestWhen:
         with pytest.raises(ScopeError, match="--until takes a span back from now"):
             parse_when("--until", text, now=NOW)
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "999999999d",
+            "99999999999d",
+            "99999999999w",
+            pytest.param("9" * 5000 + "m", id="a 5000-digit span"),
+            "0001-01-01T00:00:00+05:00",
+            "9999-12-31T23:59:59-05:00",
+        ],
+    )
+    def test_an_instant_outside_the_calendar_is_refused_naming_the_flag(self, text: str) -> None:
+        with pytest.raises(
+            ScopeError, match="--since names an instant outside the years 1 to 9999"
+        ):
+            parse_when("--since", text, now=NOW)
+
+    def test_the_calendars_first_and_last_instants_are_read(self) -> None:
+        first = parse_when("--since", "0001-01-01T00:00:00Z", now=NOW)
+        last = parse_when("--until", "9999-12-31T23:59:59", now=NOW)
+        assert first == datetime.fromisoformat("0001-01-01")
+        assert last == datetime.fromisoformat("9999-12-31T23:59:59")
+
     def test_a_window_is_half_open_and_must_run_forward(self) -> None:
         since, until = parse_window("2026-10-01", "2026-10-02", now=NOW)
         assert (since, until) == (

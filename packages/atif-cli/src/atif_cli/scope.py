@@ -36,6 +36,9 @@ ALL = "all"
 _SPAN_RE = re.compile(r"(\d+)\s*(m|h|d|w)")
 _SPAN_UNITS = {"m": "minutes", "h": "hours", "d": "days", "w": "weeks"}
 
+#: The most of a rejected value an out-of-range message repeats.
+_ECHO_CHARS = 40
+
 
 class ScopeError(ValueError):
     """A scope flag value a command can't use; the message names the flag and says why."""
@@ -46,11 +49,20 @@ def utc_now() -> datetime:
     return datetime.now(tz=UTC)
 
 
+def _outside_calendar(flag: str, value: str) -> ScopeError:
+    """The refusal for a value that reads but names an instant ``datetime`` can't hold."""
+    shown = value if len(value) <= _ECHO_CHARS else f"{value[:_ECHO_CHARS]}..."
+    return ScopeError(f"{flag} names an instant outside the years 1 to 9999; got {shown!r}")
+
+
 def parse_when(flag: str, value: str | None, *, now: datetime) -> datetime | None:
     """A ``--since`` / ``--until`` value as a naive UTC instant, the form the views' timestamps have.
 
     ``None`` when the flag is absent or says ``all``. Raises
-    :class:`ScopeError` naming ``flag`` for anything else it can't read.
+    :class:`ScopeError` naming ``flag`` for anything else it can't read, and
+    for a value that reads but names an instant ``datetime`` can't hold: a
+    span longer than the calendar, or an offset timestamp whose UTC instant
+    falls before year 1 or after year 9999.
     """
     if value is None:
         return None
@@ -59,7 +71,11 @@ def parse_when(flag: str, value: str | None, *, now: datetime) -> datetime | Non
         return None
     span = _SPAN_RE.fullmatch(text.lower())
     if span is not None:
-        moment = now - timedelta(**{_SPAN_UNITS[span.group(2)]: int(span.group(1))})
+        try:
+            # int() refuses a digit run past the interpreter's limit with ValueError.
+            moment = now - timedelta(**{_SPAN_UNITS[span.group(2)]: int(span.group(1))})
+        except (OverflowError, ValueError):
+            raise _outside_calendar(flag, value) from None
     else:
         try:
             moment = datetime.fromisoformat(text)
@@ -70,7 +86,10 @@ def parse_when(flag: str, value: str | None, *, now: datetime) -> datetime | Non
             )
             raise ScopeError(problem) from None
     if moment.tzinfo is not None:
-        moment = moment.astimezone(UTC)
+        try:
+            moment = moment.astimezone(UTC)
+        except OverflowError:
+            raise _outside_calendar(flag, value) from None
     return moment.replace(tzinfo=None)
 
 
