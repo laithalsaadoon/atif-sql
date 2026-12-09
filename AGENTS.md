@@ -144,7 +144,10 @@ wheel bundles every member; members under `packages/*`):
   Layered: `application` > `infrastructure` > `domain`.
 - `packages/atif-cli`: cyclopts CLI composing the rest into commands
   (`convert`, `materialize`, `status`, `query`, `analyze`, `embed`,
-  `search`, `examples`, `schema`, `cron`, `lake`, `corpus`).
+  `search`, `read`, `examples`, `schema`, `cron`, `lake`, `corpus`).
+  `read` lives in `atif_cli.read`; it opens its connection through
+  `atif_cli.app.catalog_connection`, which sizes it and registers one
+  corpus's views and macros without the embeddings surface or the sandbox.
 
 Rules of the road:
 
@@ -493,7 +496,17 @@ For an LLM agent driving `atif-sql`, the discovery loop is this:
    exits 64: a real run needs an explicit scope). For semantic search over TEXT,
    prefer `atif-sql search 'query'`, which embeds the text first, then runs
    its own cosine kNN over `message_embeddings` (the ranking `semantic_search`
-   uses) and joins each hit to its step for a snippet.
+   uses) and joins each hit to its step for a snippet, the step's id, time
+   and source, its session's kind, and a step reference.
+4. `atif-sql read <session>`: read a stretch of one session word for word,
+   each step with its tool calls and results (most steps hold no message
+   text because the step is a tool call). `<session>` is an id, a unique
+   prefix, or a step reference `atif://<corpus>/<session>#<from>-<to>` such
+   as the `ref` of a search hit; `--around N`, `--from N --to M` or `--uuid U`
+   pick the steps. A call returns at most 60 steps and 32,000 characters and
+   says what it cut (`truncated`, `more_after`, `next_from`); `--max-chars`
+   and `--full` lift the budget. The rows are the `transcript(sid, from_step,
+   to_step)` table macro's, so `query` can read the same window uncapped.
 
    Cap the output when the result's size isn't known:
    `atif-sql query --max-rows 50 --max-cell-chars 2000 '<sql>'`, or set

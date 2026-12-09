@@ -263,6 +263,31 @@ class TestSearchCommand:
         assert hit["sim"] == pytest.approx(1.0)
 
     @pytest.mark.usefixtures("_fake_cohere")
+    def test_a_hit_says_which_step_it_is(
+        self, corpus: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        embed(all_steps=True, corpus_root=corpus, fmt=OutputFormat.JSON)
+        capsys.readouterr()
+        search("what was the qualifying step?", corpus_root=corpus, fmt=OutputFormat.JSON)
+        (hit,) = json.loads(capsys.readouterr().out)
+        sid = "11111111-1111-1111-1111-111111111111"
+        assert list(hit) == [
+            "uuid",
+            "session_id",
+            "snippet",
+            "sim",
+            "step_id",
+            "ts",
+            "source",
+            "kind",
+            "ref",
+        ]
+        assert (hit["step_id"], hit["source"]) == (1, "user")
+        assert hit["ts"] == "2026-08-20T10:00:00.000Z"
+        assert hit["kind"] == "one_shot_job"
+        assert hit["ref"] == f"atif://{corpus.name}/{sid}#1-1"
+
+    @pytest.mark.usefixtures("_fake_cohere")
     def test_session_filter_excludes_other_sessions(
         self, corpus: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:

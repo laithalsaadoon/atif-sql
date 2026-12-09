@@ -30,6 +30,7 @@ from atif_cli.embed_lake import lake_steps_port
 from atif_cli.errors import EXIT_CODES
 from atif_cli.lake import compact, rebuild
 from atif_cli.output import OutputFormat
+from atif_cli.read import ReadFormat, read
 from atif_embed.domain.text_stamp import text_hash
 from atif_embed.infrastructure.corpus_text_rows import DuckDbTextRows
 from atif_embed.infrastructure.lake_text_rows import (
@@ -526,6 +527,75 @@ class TestSearchOverTheLake:
             _search(corpus, capsys, session_id=SESSION_B, lake=False)
         )
 
+    def test_a_hit_names_its_step_and_read_opens_it(
+        self, corpus: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _embed_all(corpus, capsys)
+        hits = _search(corpus, capsys, k=50)
+        assert hits
+        for hit in hits:
+            step_id = hit["step_id"]
+            assert hit["ref"] == f"atif://corpus-one/{hit['session_id']}#{step_id}-{step_id}"
+            assert hit["kind"] == "interactive"
+            read(hit["ref"], corpus_root=corpus, fmt=ReadFormat.JSON)
+            (step,) = _json(capsys)["steps"]
+            assert step["message"].startswith(hit["snippet"])
+            assert (step["uuid"], step["ts"], step["source"]) == (
+                hit["uuid"],
+                hit["ts"],
+                hit["source"],
+            )
+
+    def test_since_and_until_bound_the_steps_time(
+        self, corpus: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _embed_all(corpus, capsys)
+        every = _search(corpus, capsys, k=50)
+        late = _search(corpus, capsys, k=50, since="2026-08-22T00:01:00Z")
+        early = _search(corpus, capsys, k=50, until="2026-08-22 00:01:00")
+        assert late
+        assert early
+        assert all(hit["ts"] >= "2026-08-22T00:01:00" for hit in late)
+        assert all(hit["ts"] < "2026-08-22T00:01:00" for hit in early)
+        assert {hit["session_id"] for hit in late} == {SESSION_B}
+        assert len(late) + len(early) == len(every)
+        assert _search(corpus, capsys, k=50, since="2026-08-23") == []
+        one_day = _search(corpus, capsys, k=50, since="2026-08-22", until="2026-08-23")
+        assert len(one_day) == len(every)
+
+    def test_kind_keeps_one_kind_of_session(
+        self, corpus: Path, source_root: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _write_session(source_root, SESSION_C, _session_c(SESSION_C))
+        _materialize(source_root, corpus, capsys)
+        _embed_all(corpus, capsys)
+        kinds = {hit["session_id"]: hit["kind"] for hit in _search(corpus, capsys, k=50)}
+        assert kinds == {
+            SESSION_A: "interactive",
+            SESSION_B: "interactive",
+            SESSION_C: "one_shot_job",
+        }
+        one_shot = _search(corpus, capsys, k=50, kind="one_shot_job")
+        assert {hit["session_id"] for hit in one_shot} == {SESSION_C}
+        interactive = _search(corpus, capsys, k=50, kind="interactive")
+        assert {hit["session_id"] for hit in interactive} == {SESSION_A, SESSION_B}
+        assert _search(corpus, capsys, k=50, kind="turn_audit") == []
+        assert _search(corpus, capsys, k=1, kind="one_shot_job")[0]["kind"] == "one_shot_job"
+
+    @pytest.mark.parametrize(
+        "flags", [{"kind": "audit"}, {"since": "yesterday"}, {"until": "2026-13-01"}]
+    )
+    def test_a_bad_filter_exits_64_before_the_query_is_embedded(
+        self, flags: dict[str, str], corpus: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def never(*args: object, **kwargs: object) -> list[float]:
+            del args, kwargs
+            pytest.fail("the query was embedded")
+
+        monkeypatch.setattr("atif_embed.application.embed.embed_query", never)
+        code = _exit_code(search, "anything", corpus_root=corpus, fmt=OutputFormat.JSON, **flags)
+        assert code == EXIT_CODES["invalid_input"]
+
     def test_all_corpora_searches_every_corpus_store(
         self,
         corpus: Path,
@@ -544,6 +614,10 @@ class TestSearchOverTheLake:
         _embed_all(other, capsys)
         hits = _search(corpus, capsys, k=50, all_corpora=True)
         assert {hit["corpus"] for hit in hits} == {"corpus-one", "corpus-two"}
+        assert all(
+            hit["ref"].startswith(f"atif://{hit['corpus']}/{hit['session_id']}#") for hit in hits
+        )
+        assert list(hits[0])[3:6] == ["sim", "corpus", "step_id"]
         one = _search(corpus, capsys, k=50)
         two = _search(other, capsys, k=50)
         assert len(hits) == len(one) + len(two)

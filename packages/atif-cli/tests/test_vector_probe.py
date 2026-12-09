@@ -225,7 +225,7 @@ class TestProbeScan:
         CTE, the similarity column, the ranking) is in the probe, with the
         ``LIMIT``.
         """
-        search_sql = _SEARCH_SQL.format(dim=DIM, corpus="", corpus_join="", session_filter="")
+        search_sql = _SEARCH_SQL.format(dim=DIM, corpus="", corpus_join="", filters="")
         search_lines = [line.strip() for line in search_sql.splitlines() if line.strip()]
         probe_lines = [line.strip() for line in probe_sql(dim=DIM, table="t").splitlines()]
         probe_lines = [line for line in probe_lines if line]

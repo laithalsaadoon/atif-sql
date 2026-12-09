@@ -59,6 +59,11 @@ EXIT_CODES: dict[str, int] = {
     # (EX_DATAERR). `atif-sql lake rebuild` reloads every corpus from its artifacts.
     "lake_unavailable": 78,  # lake verify/compact: no lake, a stale one, or no ducklake
     # extension; an operator runs `atif-sql lake rebuild` (EX_CONFIG, like terminal_state).
+    "ambiguous_session": 64,  # read: the given prefix starts more than one session id;
+    # give more of it. EX_USAGE, like invalid_input: the call has to change.
+    "session_not_found": 65,  # read: no session id in the corpus starts with the given text.
+    # The catalog-class code: the named object does not exist here.
+    "step_not_found": 65,  # read: --around or --uuid names no step of the session.
     "harbor_missing": 127,  # RETIRED, kept so this table never renumbers. It named
     # the loss of the private harbor method the converter used to be built on; the
     # conversion is ours now (atif_converter.domain.*_conversion), so no code path
