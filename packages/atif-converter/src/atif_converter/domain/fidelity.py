@@ -29,6 +29,14 @@ class RecordType(Enum):
     ``type`` field values seen in the wild, plus ``OTHER`` for anything new.
     Only USER and ASSISTANT records are converted by harbor 0.22.0; everything
     else is silently dropped (:attr:`FidelityGap.NON_MESSAGE_RECORDS_DROPPED`).
+
+    A member here means the converter has SEEN the type, not that it keeps
+    it: the repository's ``conformance/known_shapes.json`` (development
+    data, not shipped) records what happens to each one (converted, captured
+    or dropped), and a test holds that file and this enum to the same set of
+    names. ``OTHER`` stays reserved for a type no release of this converter
+    has looked at, so a rising ``other`` count in a loss report means a CLI
+    release wrote something new.
     """
 
     USER = "user"
@@ -45,6 +53,26 @@ class RecordType(Enum):
     #: Claude Code's running session cost (``totalCostUSD`` + per-model usage).
     COST_STATE = "cost-state"
     PERMISSION_MODE = "permission-mode"
+    #: The request the model received, stored beside the transcript: one
+    #: ``api-request`` per call, which names its system prompt and tool
+    #: definitions by ``shapeHash`` (an ``api-request-shape`` record) and its
+    #: messages by hash (``api-request-blob`` records). ``api-request-route``
+    #: names the provider the session's requests went to.
+    API_REQUEST = "api-request"
+    API_REQUEST_BLOB = "api-request-blob"
+    API_REQUEST_SHAPE = "api-request-shape"
+    API_REQUEST_ROUTE = "api-request-route"
+    ATIS_LATCH = "atis-latch"
+    #: A list of tool names for the session.
+    TOOLS_USED = "tools-used"
+    #: A forked subagent's link to the session and record it forked from.
+    FORK_CONTEXT_REF = "fork-context-ref"
+    #: Workflow journal entry, beside ``started`` and ``result``.
+    LAUNCHED = "launched"
+    CUSTOM_TITLE = "custom-title"
+    AGENT_NAME = "agent-name"
+    FILE_HISTORY_SNAPSHOT = "file-history-snapshot"
+    FILE_HISTORY_DELTA = "file-history-delta"
     OTHER = "other"
 
 
