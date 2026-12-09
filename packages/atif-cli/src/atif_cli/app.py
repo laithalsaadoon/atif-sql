@@ -73,6 +73,8 @@ from atif_cli.cron import cron_app
 from atif_cli.errors import EXIT_CODES, ClassifiedError
 from atif_cli.lake import lake_app
 from atif_cli.output import (
+    MIN_CELL_CHARS,
+    OutputCaps,
     OutputFormat,
     emit_cursor,
     emit_error,
@@ -143,6 +145,14 @@ QUERY_MEMORY_LIMIT_ENV = "ATIF_SQL_QUERY_MEMORY_LIMIT"
 
 #: Env override for the DuckDB thread count ``query`` runs under.
 QUERY_THREADS_ENV = "ATIF_SQL_QUERY_THREADS"
+
+#: Env default for ``query --max-rows``: how many rows ``query`` writes before
+#: it stops and reports the cut. Unset or ``0`` is no cap.
+QUERY_MAX_ROWS_ENV = "ATIF_SQL_QUERY_MAX_ROWS"
+
+#: Env default for ``query --max-cell-chars``: how many characters of one cell
+#: ``query`` writes before it clips the middle. Unset or ``0`` is no cap.
+QUERY_MAX_CELL_CHARS_ENV = "ATIF_SQL_QUERY_MAX_CELL_CHARS"
 
 #: Set to ``1`` to let ``query``, ``search`` and ``analyze`` run as uid 0.
 ALLOW_ROOT_ENV = "ATIF_SQL_ALLOW_ROOT"
@@ -370,6 +380,46 @@ def _query_resources() -> QueryResources:
     else:
         threads = _query_threads(memory)
     return QueryResources(memory_limit_bytes=memory, threads=threads)
+
+
+def _cap_limit(flag_value: int | None, flag: str, env: str, minimum: int) -> int | None:
+    """One output cap for ``query``: the flag when given, else its env default.
+
+    ``0`` from either source is no cap, which is how a flag lifts a default
+    the environment set. Raises ``ValueError`` naming the flag or the
+    variable at fault.
+    """
+    source = flag
+    value = flag_value
+    if value is None:
+        raw = os.environ.get(env, "").strip()
+        if not raw:
+            return None
+        source = env
+        try:
+            value = int(raw)
+        except ValueError:
+            value = -1
+    if value == 0:
+        return None
+    if value < minimum:
+        problem = f"{source} must be 0 (no cap) or an integer of at least {minimum}"
+        raise ValueError(problem)
+    return value
+
+
+def _query_output_caps(max_rows: int | None, max_cell_chars: int | None) -> OutputCaps:
+    """Resolve the row and cell caps one ``query`` writes its result under.
+
+    Raises ``ValueError`` on a malformed flag or env default; the command
+    turns that into exit 64.
+    """
+    return OutputCaps(
+        max_rows=_cap_limit(max_rows, "--max-rows", QUERY_MAX_ROWS_ENV, 1),
+        max_cell_chars=_cap_limit(
+            max_cell_chars, "--max-cell-chars", QUERY_MAX_CELL_CHARS_ENV, MIN_CELL_CHARS
+        ),
+    )
 
 
 def _configure_query_resources(con: Any, resources: QueryResources, spill_dir: Path) -> None:
@@ -1397,6 +1447,8 @@ def query(
     corpus_root: Path | None = None,
     all_corpora: bool = False,
     lake: Annotated[bool, cyclopts.Parameter(negative="--no-lake")] = True,
+    max_rows: int | None = None,
+    max_cell_chars: int | None = None,
     fmt: Annotated[OutputFormat, cyclopts.Parameter(name="--format")] = OutputFormat.AUTO,
 ) -> None:
     """Run one SQL statement against the atif-duck catalog and emit results.
@@ -1422,6 +1474,22 @@ def query(
     per-session artifacts as it always has, after a one-line warning saying
     why. ``--all-corpora`` has no per-session fallback and exits 78
     (``lake_unavailable``) without a usable lake.
+
+    Output caps
+    -----------
+    ``--max-rows N`` stops after N rows and ``--max-cell-chars N`` clips the
+    middle out of any cell longer than N characters, leaving
+    ``...[K chars clipped]...`` where the middle was. Neither is set by
+    default; ``ATIF_SQL_QUERY_MAX_ROWS`` and ``ATIF_SQL_QUERY_MAX_CELL_CHARS``
+    set them once for a harness, and ``0`` on the flag lifts a cap the
+    environment set. A result the caps did not touch is written exactly as
+    it is without them. One that lost rows or characters says so on stdout:
+    the table and CSV end with a ``truncated:`` line, and JSON writes
+    ``{"truncated", "more_rows", "clipped_cells", "max_rows",
+    "max_cell_chars", "columns", "rows"}`` in place of the bare array, so a
+    bare array is always the whole result. ``--format json-envelope`` writes
+    that object every time. The read stops one row past the cap, so
+    ``more_rows`` says that more exist and never how many.
 
     Sandbox
     -------
@@ -1489,7 +1557,8 @@ def query(
     ----------
     * 64  parse_error   malformed SQL (or no SQL and no --examples)
     * 64  invalid_input a malformed ``ATIF_SQL_QUERY_MEMORY_LIMIT`` or
-      ``ATIF_SQL_QUERY_THREADS``
+      ``ATIF_SQL_QUERY_THREADS``, or an output cap that is negative or too
+      small to hold the clip marker
     * 65  catalog_error unknown view/macro/column (try ``atif-sql schema``)
     * 65  embedding_mismatch the Lance store was written by another provider
     * 70  sandbox_refused a statement kind the sandbox never runs (COPY,
@@ -1504,6 +1573,7 @@ def query(
 
         atif-sql query 'SELECT count(*) FROM sessions'
         atif-sql query 'SELECT * FROM tool_rank(14)' --format json
+        atif-sql query 'SELECT * FROM steps' --max-rows 50 --max-cell-chars 2000
         atif-sql query --examples --requires core
         atif-sql query --agent codex 'SELECT agent, count(*) FROM sessions GROUP BY 1'
 
@@ -1537,6 +1607,19 @@ def query(
             message=str(exc),
             hint=f"{QUERY_MEMORY_LIMIT_ENV} takes a size such as 6GB or 512MiB; "
             f"{QUERY_THREADS_ENV} takes a positive integer",
+        )
+        emit_error(err, fmt)
+        raise SystemExit(err.exit_code) from exc
+    try:
+        caps = _query_output_caps(max_rows, max_cell_chars)
+    except ValueError as exc:
+        err = ClassifiedError(
+            kind="invalid_input",
+            exit_code=EXIT_CODES["invalid_input"],
+            message=str(exc),
+            hint=f"--max-rows and --max-cell-chars (env defaults {QUERY_MAX_ROWS_ENV} and "
+            f"{QUERY_MAX_CELL_CHARS_ENV}) take 0 for no cap or a positive integer, and a "
+            f"cell cap is at least {MIN_CELL_CHARS} characters",
         )
         emit_error(err, fmt)
         raise SystemExit(err.exit_code) from exc
@@ -1608,7 +1691,7 @@ def query(
                 emit_error(err, fmt)
                 raise SystemExit(err.exit_code) from exc
             try:
-                emit_cursor(cursor, fmt)
+                emit_cursor(cursor, fmt, caps)
             except REGISTRATION_ERRORS as exc:
                 err = _per_session_memory_hint(classify_registration_error(exc), exc, lake_reader)
                 emit_error(err, fmt)

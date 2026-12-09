@@ -341,7 +341,11 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:1389`
    `EXPORT`, `ATTACH`, `DETACH`, `INSTALL`, `LOAD`, `PREPARE`, `EXECUTE`,
    `PRAGMA` and a `PIVOT` without an `IN` list before anything runs (exit 70, `sandbox_refused`); then execute the
    caller's statement and stream the cursor: a plain table on a TTY, a JSON
-   array of row objects on a pipe (`packages/atif-cli/src/atif_cli/output.py:158`).
+   array of row objects on a pipe (`packages/atif-cli/src/atif_cli/output.py:368`).
+   With `--max-rows` or `--max-cell-chars` set (or their `ATIF_SQL_QUERY_MAX_*`
+   defaults), the read stops one row past the cap and long cells are clipped
+   in the middle; a result that was cut is an object with `truncated` on a
+   pipe, never the bare array.
    The spill directory is removed on exit.
 8. Classify any DuckDB failure into parse, catalog, or runtime (or an
    embedding-provider mismatch) and exit 64, 65, or 70 with a JSON error

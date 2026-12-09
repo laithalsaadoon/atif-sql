@@ -156,7 +156,9 @@ sequenceDiagram
    `EXPORT`, `ATTACH`, `DETACH`, `INSTALL`, `LOAD`, `PREPARE`, `EXECUTE`, `PRAGMA` and a `PIVOT`
    without an `IN` list exit 70 (`sandbox_refused`) before anything runs. Then the caller's statement executes and the cursor
    drains in batches to stdout: a JSON array of row objects on a pipe, a width-aligned table on a
-   TTY (`packages/atif-cli/src/atif_cli/output.py:158`). The spill directory is removed when the
+   TTY (`packages/atif-cli/src/atif_cli/output.py:368`). Under `--max-rows` or `--max-cell-chars`
+   the read stops one row past the cap, long cells lose their middle, and a result that was cut
+   says so on stdout. The spill directory is removed when the
    process exits.
 
 ```mermaid

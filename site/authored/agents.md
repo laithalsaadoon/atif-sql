@@ -104,6 +104,43 @@ example is meant to be copied verbatim before it is adapted: the session-id exem
 is a subquery over `sessions`, so a pasted example runs against any corpus rather than needing an id
 you do not have yet.
 
+Cap what a query may print whenever you do not know how big its answer is. A transcript column can
+hold a whole file, and an uncapped `SELECT *` over `steps` or `tool_results` can return more text than
+your context holds:
+
+```bash
+atif-sql query --max-rows 50 --max-cell-chars 2000 'SELECT session_id, step_id, message FROM steps'
+```
+
+`--max-rows` stops the read one row past the cap. `--max-cell-chars` cuts the middle out of a long cell
+and leaves `...[N chars clipped]...` where it was, so you still see how a tool result starts and how it
+ends. Your harness can set both once, with `ATIF_SQL_QUERY_MAX_ROWS` and
+`ATIF_SQL_QUERY_MAX_CELL_CHARS`, and `0` on the flag lifts a cap for one call. A result that fits under
+the caps is printed exactly as it is without them. One that lost anything is a different shape, on
+stdout, in its first bytes:
+
+```json
+{"truncated": true, "more_rows": true, "clipped_cells": 3, "max_rows": 50, "max_cell_chars": 2000,
+ "columns": ["session_id", "step_id", "message"], "rows": [{"session_id": "...", "step_id": 1, "message": "..."}]}
+```
+
+`rows` is the array you would otherwise have received. `more_rows` says rows exist past the cap and not
+how many, because the read stopped there. `clipped_cells` counts the cells that carry a marker.
+
+:::agent
+
+**For an agent.** A bare array is always the whole answer. An object with `truncated` is a partial one:
+say so in what you report, and get the rest by narrowing the query (`WHERE`, `LIMIT` with `OFFSET`,
+`substr(message, 1, 4000)`, or one session at a time) instead of raising the cap. If you parse the
+output in code and want one shape on every call, pass `--format json-envelope`.
+
+:::
+
+The shape changes, instead of a warning on stderr or a marker row inside the array, because a caller
+that reads only stdout must not be able to take a cut result for a complete one, and a caller that
+never hits a cap must not have to change. The
+[CLI reference](../../docs/reference/cli.md#output-caps) lists the alternatives and what this one costs.
+
 Errors arrive on stderr as a JSON envelope when the channel is a pipe, carrying a kind, a message and
 a hint. Exit 0 is success. An exit of 64 is fixed by changing the call, a 65 needs its kind read (a
 catalog miss wants a different query or a pipeline run, a mismatch wants a rebuilt lake or store), and
