@@ -1,23 +1,535 @@
 # SPDX-License-Identifier: Apache-2.0
 
-"""The engine leg, until it is built: it says so, and never reads as a pass.
+"""The engine leg, end to end: the fixtures pass, planted defects are drift, and it stays in scratch.
 
-Whoever builds the leg replaces this file with the leg's own tests.
+What must hold: the committed fixtures and the reference trajectories go
+through a corpus, a lake and the whole query surface with every row passing;
+each kind of break the leg exists for (a session that does not land, a lake
+that does not load or differs, a view that does not bind, an example that
+fails, a row the lake lost) is a drift row that names where to fix it; a
+check that could not look is ``not-run``; and nothing is written outside the
+run's working directory.
 """
 
 from __future__ import annotations
 
+import os
+import tempfile
+import time
+import typing
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, override
 
-from conformance_helpers import make_options
+import duckdb
+import pytest
+from conformance_engine_helpers import (
+    REFERENCE_CHECKS,
+    SESSION_CHECKS,
+    by_check,
+    delete_lake_rows,
+    ensure_ducklake,
+    run_engine,
+    without_reference,
+)
+from conformance_helpers import (
+    CLAUDE_SESSION,
+    REPO_ROOT,
+    copy_claude_fixtures,
+    make_options,
+    write_records,
+)
 
+from atif_cli.converter_adapter import RealConverter
+from atif_conformance.engine import corpus as corpus_module, lake as lake_module, surface
+from atif_conformance.legs import engine as engine_leg
 from atif_conformance.model import Point, Status
+from atif_conformance.registry import LEGS
+from atif_conformance.report import EXIT_DRIFT, EXIT_NOT_RUN, EXIT_PASS, Report
 from atif_conformance.runner import run
+from atif_converter.domain.agents import AgentSource
+from atif_converter.domain.atif import Trajectory
+from atif_duck.domain.examples import ExampleQuery
+from atif_duck.infrastructure import authorship
+from atif_duck.infrastructure.lake import LakeMismatch, VerifyReport
+
+_DUCK = "packages/atif-duck/src/atif_duck"
+_CODEX_SESSION_ID = "00000000-0000-7000-8000-000000000003"
+_CODEX_SESSION_FILE = (
+    "conformance/fixtures/codex/sessions/2026/01/01/"
+    f"rollout-2026-01-01T00-00-01-{_CODEX_SESSION_ID}.jsonl"
+)
 
 
-def test_the_leg_reports_not_run_and_names_the_file_to_build(tmp_path: Path) -> None:
-    report = run(make_options(tmp_path, sources=("fixtures",), legs=("engine",)))
-    rows = [result for result in report.results if result.point is Point.ENGINE]
-    assert [row.status for row in rows] == [Status.NOT_RUN]
-    assert "not built yet" in rows[0].evidence[0]
-    assert rows[0].fix_here[0].file == "conformance/atif_conformance/legs/engine.py"
+@pytest.fixture(scope="module", autouse=True)
+def ducklake_extension() -> None:
+    ensure_ducklake()
+
+
+def _tree(root: Path) -> list[tuple[str, int, int]]:
+    """Every file under ``root`` with its size and modification time."""
+    return sorted(
+        (str(path.relative_to(root)), path.stat().st_size, path.stat().st_mtime_ns)
+        for path in root.rglob("*")
+        if path.is_file()
+    )
+
+
+def _not_installed(_connection: duckdb.DuckDBPyConnection) -> bool:
+    return False
+
+
+def _statuses(report: Report, source: str | None = "fixtures") -> dict[str, Status]:
+    return {check: row.status for check, row in by_check(report, source).items()}
+
+
+# ---------------------------------------------------------------------------
+# The clean tree: one run of the whole leg, offline, with HOME somewhere empty
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class CleanRun:
+    report: Report
+    home: Path
+    workdir: Path
+    seconds: float
+    fixtures_before: list[tuple[str, int, int]]
+
+
+@pytest.fixture(scope="module")
+def clean_run(tmp_path_factory: pytest.TempPathFactory) -> CleanRun:
+    """Both agents' fixtures and the reference trajectories, with ``HOME`` pointed elsewhere.
+
+    The one thing the engine reads under the home directory is DuckDB's
+    extension cache, so the stand-in home holds a link to it and nothing else.
+    """
+    home = tmp_path_factory.mktemp("home")
+    workdir = tmp_path_factory.mktemp("clean-run")
+    (home / ".duckdb").symlink_to(Path.home() / ".duckdb")
+    fixtures_before = _tree(REPO_ROOT / "conformance" / "fixtures")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("HOME", str(home))
+        for name in [name for name in os.environ if name.startswith("ATIF_SQL_")]:
+            patch.delenv(name)
+        started = time.perf_counter()
+        report = run_engine(workdir, agents=tuple(AgentSource))
+        seconds = time.perf_counter() - started
+    return CleanRun(report, home, workdir, seconds, fixtures_before)
+
+
+class TestCleanTree:
+    def test_every_row_passes_and_the_run_exits_zero(self, clean_run: CleanRun) -> None:
+        rows = [(row.check, row.source, row.status) for row in clean_run.report.results]
+        assert rows == [
+            *((check, "fixtures", Status.PASS) for check in SESSION_CHECKS),
+            *((check, None, Status.PASS) for check in REFERENCE_CHECKS),
+        ]
+        assert {row.point for row in clean_run.report.results} == {Point.ENGINE}
+        assert clean_run.report.exit_code == EXIT_PASS
+
+    def test_a_session_row_holds_each_agents_part(self, clean_run: CleanRun) -> None:
+        for row in by_check(clean_run.report).values():
+            labels = {line.split(":", 1)[0] for line in row.evidence}
+            assert labels == {"claude-code", "codex"}, row
+
+    def test_the_version_is_the_schema_version_of_what_was_loaded(
+        self, clean_run: CleanRun
+    ) -> None:
+        accepted = typing.get_args(Trajectory.model_fields["schema_version"].annotation)
+        for row in by_check(clean_run.report).values():
+            assert row.version in accepted
+        for row in by_check(clean_run.report, None).values():
+            # The reference implementation writes the newest version its models accept.
+            assert row.version == accepted[-1]
+
+    def test_the_sidecar_of_a_subagent_reaches_the_corpus(self, clean_run: CleanRun) -> None:
+        # The Claude Code fixture has a subagent with a `.meta.json` sidecar; the stored
+        # trajectory equals the converter's only when the side directory was linked whole.
+        materialize = by_check(clean_run.report)["materialize"]
+        assert (
+            "claude-code: 2 of 2 session(s) are in a temporary corpus, each stored trajectory "
+            "equal to the converter's output"
+        ) in materialize.evidence
+
+    def test_nothing_is_created_under_the_home_directory(self, clean_run: CleanRun) -> None:
+        assert sorted(path.name for path in clean_run.home.iterdir()) == [".duckdb"]
+
+    def test_every_corpus_and_lake_is_under_the_scratch_directory(
+        self, clean_run: CleanRun
+    ) -> None:
+        engine = clean_run.workdir / "engine"
+        for directory in ("fixtures/claude-code", "fixtures/codex", "reference/00"):
+            assert (engine / directory / "lake" / "catalog.duckdb").is_file()
+        assert (engine / "fixtures" / "codex" / "codex" / "sessions").is_dir()
+        # The lake writers' spill directories were made under scratch and removed again.
+        assert list((engine / "tmp").iterdir()) == []
+        assert not Path(tempfile.gettempdir()).is_relative_to(clean_run.workdir)
+
+    def test_the_sessions_are_linked_never_copied_and_the_fixtures_are_untouched(
+        self, clean_run: CleanRun
+    ) -> None:
+        source = clean_run.workdir / "engine" / "fixtures" / "claude-code" / "source"
+        linked = source / CLAUDE_SESSION
+        assert linked.is_symlink()
+        assert linked.with_suffix("").is_symlink()
+        # Under the built source root there are directories and links, and no file of its own.
+        assert [
+            path for path in source.rglob("*") if path.is_file() and not path.is_symlink()
+        ] == []
+        assert _tree(REPO_ROOT / "conformance" / "fixtures") == clean_run.fixtures_before
+
+    def test_the_leg_runs_in_well_under_a_minute(self, clean_run: CleanRun) -> None:
+        assert clean_run.seconds < 60
+
+    def test_the_offline_run_of_every_leg_exits_zero(self, tmp_path: Path) -> None:
+        # What a pull request runs (`mise run conformance:offline`): no row is left not-run.
+        report = run(make_options(tmp_path, offline=True))
+        assert report.legs == ("shapes", "convert", "engine")
+        assert {row.status for row in report.results} == {Status.PASS}
+        assert report.exit_code == EXIT_PASS
+
+    def test_the_leg_is_registered_as_an_offline_leg_of_the_engine_point(self) -> None:
+        leg = next(leg for leg in LEGS if leg.name == "engine")
+        assert leg is engine_leg.LEG
+        assert leg.offline is True
+        assert leg.points == (Point.ENGINE,)
+
+
+# ---------------------------------------------------------------------------
+# Planted defects, each a drift row that names where to fix it
+# ---------------------------------------------------------------------------
+
+
+class TestViewsBind:
+    def test_a_view_whose_ddl_names_a_missing_column_is_drift_naming_the_view(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def broken(connection: duckdb.DuckDBPyConnection) -> None:
+            connection.execute(
+                "CREATE OR REPLACE VIEW user_steps AS SELECT no_such_column FROM steps"
+            )
+
+        monkeypatch.setattr(authorship, "register_authorship", broken)
+        without_reference(monkeypatch)
+        report = run_engine(tmp_path)
+        rows = by_check(report)
+        assert _statuses(report) == {
+            "materialize": Status.PASS,
+            "lake": Status.PASS,
+            "views-bind": Status.DRIFT,
+            "examples": Status.NOT_RUN,
+            "invariants": Status.NOT_RUN,
+        }
+        (line,) = rows["views-bind"].evidence
+        assert line.startswith("codex: the registration stopped at creating `user_steps`: ")
+        assert "no_such_column" in line
+        fix = rows["views-bind"].fix_here[0]
+        assert fix.file == f"{_DUCK}/infrastructure/authorship.py"
+        assert fix.where == "register_authorship"
+        assert "see `views-bind`" in rows["examples"].evidence[0]
+        assert report.exit_code == EXIT_DRIFT
+
+    def test_a_view_that_lost_a_column_the_catalog_declares_is_drift_naming_both(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real = authorship.register_authorship
+
+        def narrowed(connection: duckdb.DuckDBPyConnection) -> None:
+            real(connection)
+            connection.execute(
+                "CREATE OR REPLACE VIEW session_outcomes AS SELECT session_id FROM sessions"
+            )
+
+        monkeypatch.setattr(authorship, "register_authorship", narrowed)
+        without_reference(monkeypatch)
+        row = by_check(run_engine(tmp_path))["views-bind"]
+        assert row.status is Status.DRIFT
+        (line,) = row.evidence
+        assert line.startswith("codex: view `session_outcomes`: the catalog lists column `")
+        assert [fix.where for fix in row.fix_here] == ["register_authorship", "VIEW_SCHEMA"]
+
+    def test_a_view_the_facts_are_read_from_that_stops_answering_leaves_them_not_run(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real = authorship.register_authorship
+
+        def narrowed(connection: duckdb.DuckDBPyConnection) -> None:
+            real(connection)
+            connection.execute("CREATE OR REPLACE VIEW sessions AS SELECT session_id FROM steps")
+
+        monkeypatch.setattr(authorship, "register_authorship", narrowed)
+        without_reference(monkeypatch)
+        rows = by_check(run_engine(tmp_path))
+        assert rows["views-bind"].status is Status.DRIFT
+        assert any("view `sessions`: " in line for line in rows["views-bind"].evidence)
+        assert rows["invariants"].status is Status.NOT_RUN
+        assert (
+            rows["invariants"]
+            .evidence[0]
+            .startswith("codex: the views the facts are read from do not answer: BinderException")
+        )
+
+
+class TestExamples:
+    def test_an_example_that_fails_is_drift_naming_the_object(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        broken = ExampleQuery(
+            name="tool_rank",
+            sql="SELECT * FROM tool_rank(30, 'one argument too many')",
+            description="",
+            requires="core",
+            category="table-macro",
+        )
+
+        def examples() -> tuple[ExampleQuery, ...]:
+            return (broken,)
+
+        monkeypatch.setattr(surface, "build_examples", examples)
+        without_reference(monkeypatch)
+        report = run_engine(tmp_path)
+        assert _statuses(report)["invariants"] is Status.PASS
+        row = by_check(report)["examples"]
+        assert row.status is Status.DRIFT
+        assert row.evidence[0].startswith("codex: the example of `tool_rank` fails: ")
+        assert [(fix.file, fix.where) for fix in row.fix_here] == [
+            (f"{_DUCK}/infrastructure/registry.py", "register_macros"),
+            (f"{_DUCK}/domain/examples.py", "ARG_EXEMPLARS"),
+        ]
+
+
+class TestInvariants:
+    @pytest.mark.parametrize(
+        ("table", "where", "fact", "symbol"),
+        [
+            (
+                "steps",
+                "session_id = ? AND step_id = 1",
+                "steps: 5 in the trajectory, 4",
+                "step_columns",
+            ),
+            ("tool_calls", "session_id = ?", "tool calls: ", "CALL_COLUMNS"),
+            ("tool_results", "session_id = ?", "tool results: ", "RESULT_COLUMNS"),
+            ("sessions", "session_id = ?", "the `sessions` view has no row", "register_views"),
+        ],
+    )
+    def test_a_row_dropped_from_the_lake_is_drift_naming_the_session_and_the_mapping(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        table: str,
+        where: str,
+        fact: str,
+        symbol: str,
+    ) -> None:
+        real = engine_leg.load_lake
+
+        def load_then_lose_rows(*arguments: Any, **options: Any) -> Any:
+            load = real(*arguments, **options)
+            delete_lake_rows(load.layout, table, where, [_CODEX_SESSION_ID])
+            return load
+
+        monkeypatch.setattr(engine_leg, "load_lake", load_then_lose_rows)
+        without_reference(monkeypatch)
+        report = run_engine(tmp_path)
+        # The verifier ran before the rows went missing, so only the invariants see it.
+        assert _statuses(report)["lake"] is Status.PASS
+        row = by_check(report)["invariants"]
+        assert row.status is Status.DRIFT
+        assert any(
+            line.startswith(f"codex: {_CODEX_SESSION_FILE}: ") and fact in line
+            for line in row.evidence
+        ), row.evidence
+        assert symbol in [fix.where for fix in row.fix_here]
+        assert all(fix.file.startswith(f"{_DUCK}/infrastructure/") for fix in row.fix_here)
+
+
+class TestLake:
+    def test_a_load_that_raises_is_drift_and_the_later_checks_do_not_run(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def refuse(*_arguments: Any, **_options: Any) -> None:
+            message = 'Conversion Error: Failed to cast value to numerical: "many"'
+            raise duckdb.ConversionException(message)
+
+        monkeypatch.setattr(lake_module, "rebuild_lake", refuse)
+        without_reference(monkeypatch)
+        report = run_engine(tmp_path)
+        assert _statuses(report) == {
+            "materialize": Status.PASS,
+            "lake": Status.DRIFT,
+            "views-bind": Status.NOT_RUN,
+            "examples": Status.NOT_RUN,
+            "invariants": Status.NOT_RUN,
+        }
+        row = by_check(report)["lake"]
+        assert row.evidence == (
+            (
+                "codex: the lake did not load: ConversionException: Conversion Error: Failed to "
+                'cast value to numerical: "many"'
+            ),
+        )
+        assert [fix.file for fix in row.fix_here] == [
+            f"{_DUCK}/infrastructure/columnar.py",
+            f"{_DUCK}/domain/lake.py",
+        ]
+        assert by_check(report)["invariants"].evidence[0].startswith("codex: no lake to read: ")
+
+    def test_a_difference_lake_verify_finds_is_drift_naming_the_table_and_the_session(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        differing = VerifyReport(
+            stale=(),
+            corpora=(("codex", 2),),
+            mismatches=(
+                LakeMismatch("codex", "tool_results", _CODEX_SESSION_ID, 3, 2),
+                LakeMismatch("codex", "steps", _CODEX_SESSION_ID, 5, 5),
+            ),
+        )
+
+        def verify(*_arguments: Any, **_options: Any) -> VerifyReport:
+            return differing
+
+        monkeypatch.setattr(lake_module, "verify_lake", verify)
+        without_reference(monkeypatch)
+        report = run_engine(tmp_path)
+        row = by_check(report)["lake"]
+        assert row.status is Status.DRIFT
+        assert row.evidence[:2] == (
+            (
+                f"codex: after the rebuild: `tool_results` of session {_CODEX_SESSION_ID} holds 2 "
+                "row(s) in the lake and 3 in the artifacts"
+            ),
+            (
+                f"codex: after the rebuild: `steps` of session {_CODEX_SESSION_ID} holds the same 5 "
+                "row(s) in the lake and the artifacts, with other values"
+            ),
+        )
+        # A lake that differs can still be read, so the later checks look.
+        assert _statuses(report)["invariants"] is Status.PASS
+
+    def test_an_offline_run_without_the_extension_downloads_nothing_and_says_not_run(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def never(*_arguments: Any) -> None:
+            pytest.fail("an offline run tried to install the ducklake extension")
+
+        monkeypatch.setattr(lake_module, "ducklake_extension_installed", _not_installed)
+        monkeypatch.setattr(lake_module, "install_ducklake_extension", never)
+        report = run_engine(tmp_path)
+        assert _statuses(report) == {
+            "materialize": Status.PASS,
+            "lake": Status.NOT_RUN,
+            "views-bind": Status.NOT_RUN,
+            "examples": Status.NOT_RUN,
+            "invariants": Status.NOT_RUN,
+        }
+        assert "ducklake extension is not installed" in by_check(report)["lake"].evidence[0]
+        assert _statuses(report, None) == dict.fromkeys(REFERENCE_CHECKS, Status.NOT_RUN)
+        assert report.exit_code == EXIT_NOT_RUN
+
+    def test_a_run_with_the_network_installs_the_extension_and_says_when_it_cannot(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def unreachable() -> None:
+            message = "IO Error: could not reach the extension repository"
+            raise duckdb.IOException(message)
+
+        monkeypatch.setattr(lake_module, "ducklake_extension_installed", _not_installed)
+        monkeypatch.setattr(lake_module, "install_ducklake_extension", unreachable)
+        without_reference(monkeypatch)
+        row = by_check(run_engine(tmp_path, offline=False))["lake"]
+        assert row.status is Status.NOT_RUN
+        assert "could not be installed: IOException" in row.evidence[0]
+
+
+class TestMaterialize:
+    def test_a_session_the_pass_fails_on_is_drift_and_the_rest_still_loads(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class FailsOnOne(RealConverter):
+            @override
+            def convert(self, session_jsonl: Path, *, archive_dir: Path | None = None) -> Any:
+                if _CODEX_SESSION_ID in session_jsonl.name:
+                    message = "the adapter refused this session"
+                    raise RuntimeError(message)
+                return super().convert(session_jsonl, archive_dir=archive_dir)
+
+        monkeypatch.setattr(corpus_module, "RealConverter", FailsOnOne)
+        without_reference(monkeypatch)
+        report = run_engine(tmp_path)
+        row = by_check(report)["materialize"]
+        assert row.status is Status.DRIFT
+        (line,) = row.evidence
+        assert line.startswith(
+            f"codex: {_CODEX_SESSION_FILE} is not in the corpus: the pass failed"
+        )
+        assert "the adapter refused this session" in line
+        assert row.fix_here[0].file == "packages/atif-cli/src/atif_cli/converter_adapter.py"
+        assert _statuses(report)["invariants"] is Status.PASS
+        assert by_check(report)["invariants"].evidence[0].startswith("codex: 1 session(s): ")
+
+    def test_a_stored_trajectory_that_is_not_the_converters_is_drift_naming_what_differs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class Rewrites(RealConverter):
+            @override
+            def convert(self, session_jsonl: Path, *, archive_dir: Path | None = None) -> Any:
+                output = super().convert(session_jsonl, archive_dir=archive_dir)
+                output.trajectory_dict["notes"] = "changed on the way into the corpus"
+                return output
+
+        monkeypatch.setattr(corpus_module, "RealConverter", Rewrites)
+        without_reference(monkeypatch)
+        row = by_check(run_engine(tmp_path))["materialize"]
+        assert row.status is Status.DRIFT
+        assert len(row.evidence) == 2
+        assert row.evidence[0] == (
+            f"codex: {_CODEX_SESSION_FILE}: the stored trajectory is not the converter's "
+            "output; they differ under `notes`"
+        )
+
+    def test_a_set_where_nothing_converts_is_not_run_on_every_check(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sessions = tmp_path / "projects"
+        write_records(
+            sessions / "-home-dev-example" / "00000000-0000-7000-8000-000000000009.jsonl",
+            [{"type": "summary", "summary": "nothing to convert", "leafUuid": "u-1"}],
+        )
+        without_reference(monkeypatch)
+        report = run_engine(
+            tmp_path / "work",
+            sources=("local",),
+            agents=(AgentSource.CLAUDE_CODE,),
+            claude_dir=sessions,
+            offline=False,
+        )
+        assert _statuses(report, "local") == dict.fromkeys(SESSION_CHECKS, Status.NOT_RUN)
+        assert by_check(report, "local")["materialize"].evidence == (
+            "claude-code: none of the set's 1 session(s) converted, so there is nothing to load",
+        )
+
+    def test_a_selection_out_of_a_larger_directory_loads_only_what_was_selected(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sessions = copy_claude_fixtures(tmp_path / "projects")
+        older = sessions / CLAUDE_SESSION
+        os.utime(older, (1_600_000_000, 1_600_000_000))
+        before = _tree(sessions)
+        without_reference(monkeypatch)
+        work = tmp_path / "work"
+        report = run_engine(
+            work,
+            sources=("local",),
+            agents=(AgentSource.CLAUDE_CODE,),
+            claude_dir=sessions,
+            offline=False,
+            newest=1,
+        )
+        assert _statuses(report, "local") == dict.fromkeys(SESSION_CHECKS, Status.PASS)
+        stored = work / "engine" / "local" / "claude-code" / "claude-code" / "sessions"
+        assert [path.name for path in stored.iterdir()] == ["00000000-0000-7000-8000-000000000002"]
+        # The developer's directory is read in place: nothing in it was written or removed.
+        assert _tree(sessions) == before
