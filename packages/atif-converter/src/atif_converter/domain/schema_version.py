@@ -108,12 +108,23 @@ History:
   step on those bills input at the standard rate. No Claude rate changes and no id
   is removed. Upstream dropped ``max_tokens`` from every entry and added 12-hour
   cache-write rates to nine OpenAI ids; the arithmetic here reads neither.
+* 13 — ``loss_report.json`` counts more record types under their own names
+  instead of ``other``. Claude Code: ``api-request``, ``api-request-blob``,
+  ``api-request-shape``, ``api-request-route``, ``atis-latch``, ``tools-used``,
+  ``fork-context-ref``, ``launched``, ``custom-title``, ``agent-name``,
+  ``file-history-snapshot`` and ``file-history-delta``. Codex:
+  ``inter_agent_communication_metadata``, ``inter_agent_communication``,
+  ``dynamic_tools_updated``, ``retained_context``, ``security_risk_score`` and
+  ``realtime_item``. Each is still dropped, so ``records_converted``,
+  ``records_captured``, ``records_dropped``, the trajectory and every other
+  artifact are unchanged; only the keys of ``record_counts`` move, and
+  ``other`` goes back to meaning a type this converter has never looked at.
 """
 
 from __future__ import annotations
 
 from typing import Final
 
-CONVERTER_SCHEMA_VERSION: Final = 12
+CONVERTER_SCHEMA_VERSION: Final = 13
 
 __all__ = ["CONVERTER_SCHEMA_VERSION"]

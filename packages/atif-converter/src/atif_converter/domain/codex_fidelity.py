@@ -28,6 +28,15 @@ class CodexRecordType(Enum):
     ``EVENT_MSG`` and ``TURN_CONTEXT`` are read for turn ids and token
     counts but produce no step of their own, and the rest are dropped
     (:attr:`CodexFidelityGap.NON_ITEM_RECORDS_DROPPED`).
+
+    The members are the ``type`` values of Codex's persisted rollout item
+    (``RolloutItemWire`` in ``codex-rs/history/src/rollout_payload.rs``,
+    read at ``rust-v0.175.0``). A member means the converter has SEEN the
+    type, not that it keeps it: the repository's
+    ``conformance/known_shapes.json`` (development data, not shipped) records
+    what happens to each one, and a test holds that file and this enum to
+    the same set of names, so ``OTHER`` means a type no release of this
+    converter has looked at.
     """
 
     SESSION_META = "session_meta"
@@ -37,6 +46,12 @@ class CodexRecordType(Enum):
     TOKEN_USAGE_RECORD = "token_usage_record"  # noqa: S105 — a record type, not a secret
     WORLD_STATE = "world_state"
     COMPACTED = "compacted"
+    DYNAMIC_TOOLS_UPDATED = "dynamic_tools_updated"
+    INTER_AGENT_COMMUNICATION = "inter_agent_communication"
+    INTER_AGENT_COMMUNICATION_METADATA = "inter_agent_communication_metadata"
+    RETAINED_CONTEXT = "retained_context"
+    SECURITY_RISK_SCORE = "security_risk_score"
+    REALTIME_ITEM = "realtime_item"
     OTHER = "other"
 
 
