@@ -4,13 +4,14 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
 from listing_fixtures import SPECS, STEERED_EARLY, STEERED_LATE, run_error, run_json
 
 from atif_cli.app import app
-from atif_cli.describe import SAMPLE_CELL_CHARS, clip_cell, describe, nearest_names
+from atif_cli.describe import SAMPLE_CELL_CHARS, describe, nearest_names
 from atif_cli.errors import EXIT_CODES
 from atif_duck.domain.catalog import (
     ANALYTICS_VIEW_SCHEMA,
@@ -74,7 +75,8 @@ class TestDescribe:
         report = run_json(capsys, describe, "session_stories", corpus_root=listing_corpus)
         assert report["row_count"] == 2
         stories = [sample["story"] for sample in report["samples"]]
-        assert all(len(story) == SAMPLE_CELL_CHARS and story.endswith("…") for story in stories)
+        assert all(len(story) <= SAMPLE_CELL_CHARS for story in stories)
+        assert all(re.search(r"\.\.\.\[\d+ chars clipped\]\.\.\.", story) for story in stories)
         assert report["clipped_cells"] == 2
         for sample in report["samples"]:
             for value in sample.values():
@@ -129,7 +131,7 @@ class TestDescribe:
         assert "\nrows: 0   ts: None .. None\n" in out
         assert f"\ncolumns ({len(VIEW_SCHEMA['tool_calls'])})\n" in out
         assert "  tool_input                   JSON\n" in out
-        assert "\nsample rows (0, cells cut to 200 characters, 0 cut)\n" in out
+        assert "\nsample rows (0, cells clipped to 200 characters, 0 clipped)\n" in out
 
 
 class TestCatalogErrors:
@@ -194,25 +196,3 @@ class TestPieces:
         assert nearest_names("STEPS", known)[0] == "steps"
         assert len(nearest_names("session", known)) == 3
         assert nearest_names("", known) == []
-
-    def test_clip_cell_passes_scalars_and_cuts_text(self) -> None:
-        assert clip_cell(None) == (None, False)
-        assert clip_cell(7) == (7, False)
-        assert clip_cell(0.5) == (0.5, False)
-        assert clip_cell(True) == (True, False)  # noqa: FBT003 - the cell's value
-        assert clip_cell("short") == ("short", False)
-        text, cut = clip_cell("x" * 500)
-        assert cut
-        assert text == "x" * 199 + "…"
-
-    def test_clip_cell_cuts_on_a_character_not_a_byte(self) -> None:
-        text, cut = clip_cell("é" * 300)
-        assert cut
-        assert text == "é" * 199 + "…"
-
-    def test_clip_cell_renders_lists_and_structs_as_json(self) -> None:
-        assert clip_cell(["a", "b"]) == ('["a","b"]', False)
-        assert clip_cell({"k": 1}) == ('{"k":1}', False)
-        text, cut = clip_cell([0.25] * 1024)
-        assert cut
-        assert len(text) == SAMPLE_CELL_CHARS

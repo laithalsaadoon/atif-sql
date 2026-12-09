@@ -91,10 +91,12 @@ from atif_cli.output import (
     resolve_format,
 )
 from atif_cli.read import format_ref, format_ts, read
+from atif_cli.scope import KindScope, ScopeError, kind_scope, parse_window, utc_now
 from atif_cli.sessions import sessions as sessions_command
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
+    from datetime import datetime
 
     from atif_corpus.application.materialize import MaterializationReport
     from atif_duck.infrastructure.lake import LakeCorpus
@@ -1817,15 +1819,6 @@ def _attach_query_lake(
     return attached
 
 
-@dataclass(frozen=True, slots=True)
-class CatalogConnection:
-    """One corpus's views and macros on an open DuckDB connection."""
-
-    con: Any
-    #: The corpus's name, as ``sessions.corpus`` spells it.
-    corpus: str
-
-
 def _named_corpus_root(
     selected: Path, corpus: str | None, *, explicit: bool, fmt: OutputFormat
 ) -> Path:
@@ -1860,78 +1853,6 @@ def _named_corpus_root(
     raise SystemExit(err.exit_code)
 
 
-@contextmanager
-def catalog_connection(
-    command: str,
-    fmt: OutputFormat,
-    *,
-    corpus_root: Path | None = None,
-    agent: str | None = None,
-    corpus: str | None = None,
-    lake: bool = True,
-) -> Generator[CatalogConnection]:
-    """Open a connection with one corpus's views and macros, for a command that runs its own SQL.
-
-    What ``query`` does before it runs a caller's statement, without the
-    parts only a caller's statement needs: the root refusal, the host-sized
-    memory cap and thread count, a private spill directory, extension
-    auto-install and auto-load off, the lake attached when it holds the
-    corpus (one warning and the per-session files otherwise, or with
-    ``lake=False``), then registration. The embeddings surface is left out,
-    so a store written by another provider can't stop a command that reads
-    no vector. No sandbox is armed: nothing here executes text from outside
-    this package.
-
-    ``corpus`` selects a corpus by name (:func:`_named_corpus_root`). A
-    failure before the connection is handed over is emitted in ``fmt`` and
-    exits with its code; the caller classifies what its own statements raise.
-    """
-    _refuse_root(command, fmt)
-    try:
-        resources = _query_resources()
-    except ValueError as exc:
-        err = ClassifiedError(
-            kind="invalid_input",
-            exit_code=EXIT_CODES["invalid_input"],
-            message=str(exc),
-            hint=f"{QUERY_MEMORY_LIMIT_ENV} takes a size such as 6GB or 512MiB; "
-            f"{QUERY_THREADS_ENV} takes a positive integer",
-        )
-        emit_error(err, fmt)
-        raise SystemExit(err.exit_code) from exc
-
-    import duckdb
-
-    from atif_cli.duck_errors import REGISTRATION_ERRORS, classify_registration_error
-    from atif_duck.infrastructure.registry import register
-
-    settings = _corpus_settings(None, corpus_root, agent)
-    root = _named_corpus_root(
-        settings.corpus_root,
-        corpus,
-        explicit=corpus_root is not None or agent is not None,
-        fmt=fmt,
-    )
-    with _private_spill_dir() as spill_dir:
-        con = duckdb.connect()
-        try:
-            try:
-                _configure_query_resources(con, resources, spill_dir)
-                lake_reader = (
-                    _attach_query_lake(con, root, all_corpora=False, fmt=fmt, command=command)
-                    if lake
-                    else None
-                )
-                register(con, root, skip_vss=True, lake=lake_reader)
-            except REGISTRATION_ERRORS as exc:
-                err = classify_registration_error(exc)
-                emit_error(err, fmt)
-                raise SystemExit(err.exit_code) from exc
-            yield CatalogConnection(con=con, corpus=root.name)
-        finally:
-            con.close()
-
-
 @dataclass(frozen=True, slots=True)
 class RegisteredConnection:
     """A DuckDB connection with the catalog registered, and the corpus it reads."""
@@ -1952,6 +1873,7 @@ def registered_connection(
     lake: bool,
     fmt: OutputFormat,
     vss: bool = False,
+    corpus: str | None = None,
 ) -> Generator[RegisteredConnection]:
     """Open a sized connection over the corpus for a command that runs its own SQL.
 
@@ -1965,6 +1887,10 @@ def registered_connection(
     ``vss`` binds the embeddings surface too. Off by default: a command that
     never reads ``message_embeddings`` shouldn't load the lance extension or
     fail on a store another provider wrote.
+
+    ``corpus`` selects one corpus by name, which is how a step reference
+    names it (:func:`_named_corpus_root`); it can't be combined with
+    ``all_corpora``.
 
     Every failure before the connection is handed over exits with its
     classified code; errors raised by the caller's own statements pass
@@ -2002,6 +1928,12 @@ def registered_connection(
     from atif_duck.infrastructure.registry import register
 
     settings = _corpus_settings(None, corpus_root, agent)
+    root = _named_corpus_root(
+        settings.corpus_root,
+        corpus,
+        explicit=corpus_root is not None or agent is not None,
+        fmt=fmt,
+    )
     with _private_spill_dir() as spill_dir:
         con = duckdb.connect()
         try:
@@ -2009,9 +1941,7 @@ def registered_connection(
             try:
                 _configure_query_resources(con, resources, spill_dir)
                 lake_reader = (
-                    _attach_query_lake(
-                        con, settings.corpus_root, all_corpora=all_corpora, fmt=fmt, command=command
-                    )
+                    _attach_query_lake(con, root, all_corpora=all_corpora, fmt=fmt, command=command)
                     if lake
                     else None
                 )
@@ -2020,22 +1950,20 @@ def registered_connection(
                     expected_model, expected_dim = embed_settings.expected_embedding_identity()
                     register(
                         con,
-                        settings.corpus_root,
-                        lance_uri=embed_settings.resolve_lance_uri(settings.corpus_root),
+                        root,
+                        lance_uri=embed_settings.resolve_lance_uri(root),
                         expected_model=expected_model,
                         expected_dim=expected_dim,
                         lake=lake_reader,
                         lance_uris=_embedding_stores(lake_reader, embed_settings),
                     )
                 else:
-                    register(con, settings.corpus_root, skip_vss=True, lake=lake_reader)
+                    register(con, root, skip_vss=True, lake=lake_reader)
             except REGISTRATION_ERRORS as exc:
                 err = _per_session_memory_hint(classify_registration_error(exc), exc, lake_reader)
                 emit_error(err, fmt)
                 raise SystemExit(err.exit_code) from exc
-            yield RegisteredConnection(
-                con=con, corpus=None if all_corpora else settings.corpus_root.name
-            )
+            yield RegisteredConnection(con=con, corpus=None if all_corpora else root.name)
         finally:
             con.close()
 
@@ -2509,13 +2437,21 @@ def search(
     -----
     --k N            Top-k (default 10).
     --session-id ID  Confine the kNN to one session.
-    --since WHEN     Only steps at or after WHEN: an ISO date or timestamp,
-                     UTC (a bare date is its midnight).
+    --since WHEN     Only steps at or after WHEN: a span back from now
+                     (90m, 12h, 30d, 2w), an ISO date or timestamp (UTC
+                     unless it carries an offset; a bare date is its
+                     midnight), or ``all``. The forms ``find`` and
+                     ``sessions`` take.
     --until WHEN     Only steps before WHEN, so one day is
                      ``--since 2026-08-20 --until 2026-08-21``.
-    --kind KIND      Only sessions of one kind: interactive, one_shot_job or
-                     turn_audit (``session_outcomes.kind``). Works out every
-                     session's kind first, which is a pass over ``steps``.
+    --kind KINDS     Only sessions of these kinds: interactive, one_shot_job,
+                     turn_audit (``session_outcomes.kind``), several
+                     separated by commas, or ``all``. Default: every kind,
+                     since the filter works out every session's kind first,
+                     which is a pass over ``steps``; each hit carries its
+                     ``kind``. ``--kind interactive,one_shot_job`` leaves out
+                     the automated audits, as ``find`` and ``sessions`` do
+                     unasked.
     --corpus-root    Override the materialized corpus root.
     --all-corpora    Search every corpus the lake holds.
     --no-lake        Read the per-session artifacts even when a lake exists.
@@ -2567,10 +2503,9 @@ def search(
         emit_error(err, fmt)
         raise SystemExit(err.exit_code)
     try:
-        since_ts = _search_instant("--since", since)
-        until_ts = _search_instant("--until", until)
-        _check_session_kind(kind)
-    except ValueError as exc:
+        since_ts, until_ts = parse_window(since, until, now=utc_now())
+        kinds = kind_scope(kind)
+    except ScopeError as exc:
         err = ClassifiedError(
             kind="invalid_input", exit_code=EXIT_CODES["invalid_input"], message=str(exc)
         )
@@ -2669,7 +2604,7 @@ def search(
                 with_corpus=all_corpora,
                 since=since_ts,
                 until=until_ts,
-                kind=kind,
+                kinds=kinds,
                 corpus=settings.corpus_root.name,
             )
         except duckdb.Error as exc:
@@ -2712,8 +2647,16 @@ _SEARCH_SQL = """
     LIMIT ?
 """
 
-#: The session kinds ``session_outcomes.kind`` takes, which ``search --kind`` accepts.
-SESSION_KINDS: tuple[str, ...] = ("interactive", "one_shot_job", "turn_audit")
+#: ``search``'s kind filters (param: the kinds as one list). Either one works
+#: out every session's kind before the top-k, which is a pass over ``steps``.
+_SEARCH_KIND_ONLY = (
+    "s.session_id IN (SELECT session_id FROM session_outcomes"
+    " WHERE list_contains(CAST(? AS VARCHAR[]), kind))"
+)
+_SEARCH_KIND_EXCLUDED = (
+    "s.session_id NOT IN (SELECT session_id FROM session_outcomes"
+    " WHERE list_contains(CAST(? AS VARCHAR[]), kind))"
+)
 
 #: The kind of each session a page of hits came from (param: the session ids
 #: as one list). The list is bound, so the filter reaches the scan of ``steps``
@@ -2725,33 +2668,6 @@ _HIT_KINDS_SQL = """
 """
 
 
-def _check_session_kind(kind: str | None) -> None:
-    """Raise ``ValueError`` naming the accepted kinds when ``kind`` isn't one of them."""
-    if kind is not None and kind not in SESSION_KINDS:
-        problem = f"unknown --kind {kind!r} (one of: {', '.join(SESSION_KINDS)})"
-        raise ValueError(problem)
-
-
-def _search_instant(flag: str, value: str | None) -> str | None:
-    """``value`` as the timestamp text DuckDB is handed, or ``ValueError`` naming ``flag``.
-
-    An ISO date or timestamp. The views' ``ts`` is naive UTC, so an offset is
-    converted to UTC and dropped, and a bare date is that day's midnight.
-    """
-    if value is None:
-        return None
-    from datetime import UTC, datetime
-
-    try:
-        parsed = datetime.fromisoformat(value.strip())
-    except ValueError:
-        problem = f"{flag} takes an ISO date or timestamp such as 2026-08-20, not {value!r}"
-        raise ValueError(problem) from None
-    if parsed.tzinfo is not None:
-        parsed = parsed.astimezone(UTC).replace(tzinfo=None)
-    return parsed.isoformat(sep=" ")
-
-
 def search_rows(
     con: Any,
     query_vector: list[float],
@@ -2759,9 +2675,9 @@ def search_rows(
     k: int,
     session_id: str | None = None,
     with_corpus: bool = False,
-    since: str | None = None,
-    until: str | None = None,
-    kind: str | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    kinds: KindScope | None = None,
     corpus: str | None = None,
 ) -> tuple[list[str], list[tuple[Any, ...]]]:
     """Run ``search``'s kNN on a registered connection; return ``(columns, rows)``.
@@ -2769,10 +2685,10 @@ def search_rows(
     Separate from the command so the same statement runs over a query vector
     the caller already has (the tests' fixed vectors; no Bedrock call).
 
-    ``since`` and ``until`` bound the step's time (``since`` inclusive,
-    ``until`` exclusive) and ``kind`` its session's kind; all three narrow
-    the candidates BEFORE the top-k, so ``k`` hits come back when that many
-    match. Each row ends with ``step_id``, ``ts`` (``...Z`` text), ``source``,
+    ``since`` and ``until`` bound the step's time (naive UTC, ``since``
+    inclusive, ``until`` exclusive) and ``kinds`` its session's kind
+    (:func:`atif_cli.scope.kind_scope`); all three narrow the candidates
+    BEFORE the top-k, so ``k`` hits come back when that many match. Each row ends with ``step_id``, ``ts`` (``...Z`` text), ``source``,
     ``kind`` and ``ref``, the step reference ``atif-sql read`` accepts. The
     reference names the row's ``corpus`` column when ``with_corpus`` says the
     statement returns one, else ``corpus`` (``None`` leaves ``ref`` NULL).
@@ -2783,7 +2699,11 @@ def search_rows(
         ("s.session_id = ?", session_id),
         ("s.ts >= CAST(? AS TIMESTAMP)", since),
         ("s.ts < CAST(? AS TIMESTAMP)", until),
-        ("s.session_id IN (SELECT session_id FROM session_outcomes WHERE kind = ?)", kind),
+        (_SEARCH_KIND_ONLY, None if kinds is None or kinds.only is None else list(kinds.only)),
+        (
+            _SEARCH_KIND_EXCLUDED,
+            list(kinds.excluded) if kinds is not None and kinds.excluded else None,
+        ),
     ):
         if value is not None:
             filters.append(clause)
@@ -2800,15 +2720,15 @@ def search_rows(
     cursor = con.execute(sql, params)
     columns = [d[0] for d in cursor.description or ()]
     hits = [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
-    kinds: dict[str, str] = {}
+    hit_kinds: dict[str, str] = {}
     if hits:
         session_ids = sorted({str(hit["session_id"]) for hit in hits})
-        kinds = dict(con.execute(_HIT_KINDS_SQL, [session_ids]).fetchall())
+        hit_kinds = dict(con.execute(_HIT_KINDS_SQL, [session_ids]).fetchall())
     rows: list[tuple[Any, ...]] = []
     for hit in hits:
         hit_corpus = hit["corpus"] if with_corpus else corpus
         hit["ts"] = format_ts(hit["ts"])
-        hit["kind"] = kinds.get(str(hit["session_id"]))
+        hit["kind"] = hit_kinds.get(str(hit["session_id"]))
         hit["ref"] = (
             None
             if hit_corpus is None
@@ -3045,7 +2965,6 @@ __all__ = [
     "RegisteredConnection",
     "analyze",
     "app",
-    "catalog_connection",
     "convert",
     "embed",
     "examples",

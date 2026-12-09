@@ -11,8 +11,10 @@ Two statements, in this order, because of where the cost is:
 
 1. The page: ids only, from ``sessions``, filtered and ordered, ``LIMIT``
    one more than the page so the reply knows whether another page exists.
-   Nothing here reads a step's text unless ``--kind`` is given, which has to
-   classify every session before the limit can apply.
+   A kind filter has to classify every session before the limit can apply,
+   so it reads every main-chain step's text; the default rule (the automated
+   audits left out) is one, and ``--kind all`` is the listing that reads
+   nothing but the page.
 2. The lines: ``session_briefs`` over exactly those ids (atif-duck's macro,
    which pushes the id list into each scan), joined to ``session_stories``
    when that view is bound.
@@ -31,7 +33,7 @@ import binascii
 import json
 import re
 import sys
-from datetime import UTC, date, datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, NoReturn
 
@@ -39,6 +41,8 @@ import cyclopts
 
 from atif_cli.errors import EXIT_CODES, ClassifiedError
 from atif_cli.output import OutputFormat, emit_error, emit_json, emit_rows, resolve_format
+from atif_cli.read import format_ref
+from atif_cli.scope import KindScope, ScopeError, kind_scope, parse_window, utc_now as _utc_now
 
 #: Lines per page unless ``--limit`` says otherwise.
 DEFAULT_LIMIT = 50
@@ -50,9 +54,6 @@ MAX_LIMIT = 500
 #: Longest ``story`` cell, in characters. The first sentence of a story is
 #: usually far shorter; this bounds one that never ends a sentence.
 STORY_CHARS = 240
-
-#: ``--kind`` value that lifts the filter.
-KIND_ALL = "all"
 
 #: Sort position of a session with no step timestamp: after every dated one.
 _UNDATED = "TIMESTAMP '1970-01-01 00:00:00'"
@@ -66,8 +67,10 @@ _SINCE_CLAUSE = "s.started_at >= ?::TIMESTAMP"
 _UNTIL_CLAUSE = "s.started_at < ?::TIMESTAMP"
 _CWD_CLAUSE = "contains(s.cwd, ?::VARCHAR)"
 _CURSOR_CLAUSE = f"{_SORT_KEY} < (?::TIMESTAMP, ?::VARCHAR, ?::VARCHAR)"
-_KIND_JOIN = "JOIN session_outcomes o ON o.session_id = s.session_id"
-_KIND_CLAUSE = "list_contains(?::VARCHAR[], o.kind)"
+_KIND_JOIN = "LEFT JOIN session_outcomes o ON o.session_id = s.session_id"
+_KIND_ONLY_CLAUSE = "list_contains(?::VARCHAR[], o.kind)"
+#: A session with no main-chain step has no kind, and is not an audit.
+_KIND_EXCLUDED_CLAUSE = "(o.kind IS NULL OR NOT list_contains(?::VARCHAR[], o.kind))"
 
 #: The lines of one page. ``{story}`` and ``{story_join}`` are the two
 #: constants below, chosen by whether ``session_stories`` is bound.
@@ -99,59 +102,6 @@ def _invalid(message: str, hint: str, fmt: OutputFormat) -> NoReturn:
     )
     emit_error(err, fmt)
     raise SystemExit(err.exit_code)
-
-
-def parse_instant(text: str, *, end_of_day: bool = False) -> datetime:
-    """An ISO 8601 date or timestamp as a naive UTC ``datetime``.
-
-    The catalog's timestamps are UTC without a zone, so a value with an
-    offset is converted and one without is read as UTC. A bare date is its
-    first instant, or with ``end_of_day`` the first instant of the next day,
-    which is what makes ``--until 2026-03-05`` include all of March 5.
-
-    Raises ``ValueError`` on anything else.
-    """
-    stripped = text.strip()
-    try:
-        day = date.fromisoformat(stripped)
-    except ValueError:
-        moment = datetime.fromisoformat(stripped)
-        if moment.tzinfo is not None:
-            moment = moment.astimezone(UTC).replace(tzinfo=None)
-        return moment
-    start = datetime(day.year, day.month, day.day)  # noqa: DTZ001 - the catalog's naive UTC
-    return start + timedelta(days=1) if end_of_day else start
-
-
-def _bound(flag: str, text: str | None, fmt: OutputFormat) -> datetime | None:
-    """``--since`` or ``--until`` as an instant, or exit 64 naming the flag."""
-    if text is None:
-        return None
-    try:
-        return parse_instant(text, end_of_day=flag == "--until")
-    except ValueError:
-        _invalid(
-            f"{flag} takes an ISO 8601 date or timestamp, not {text!r}",
-            "for example 2026-03-01 or 2026-03-01T14:30:00Z",
-            fmt,
-        )
-
-
-def parse_kinds(text: str | None, known: tuple[str, ...]) -> tuple[str, ...] | None:
-    """``--kind`` as the kinds to keep, or ``None`` for no filter.
-
-    Accepts one kind, several separated by commas, or ``all``. Raises
-    ``ValueError`` naming the first value that isn't a kind.
-    """
-    if text is None:
-        return None
-    wanted = tuple(part.strip() for part in text.split(",") if part.strip())
-    if not wanted or KIND_ALL in wanted:
-        return None
-    for value in wanted:
-        if value not in known:
-            raise ValueError(value)
-    return tuple(dict.fromkeys(wanted))
 
 
 def encode_cursor(sort_ts: datetime, session_id: str, corpus: str) -> str:
@@ -198,13 +148,16 @@ def session_ref(corpus: str | None, session_id: str, step_count: int | None) -> 
 
     Step ids count from 1 with no gaps, so the range ``1-<step_count>`` is
     every step. ``None`` for a session with no steps or no corpus name.
+    Written by :func:`atif_cli.read.format_ref`, so ``atif-sql read`` opens it.
     """
     if not corpus or not step_count:
         return None
-    return f"atif://{corpus}/{session_id}#1-{step_count}"
+    return format_ref(corpus, session_id, 1, step_count)
 
 
-def _page_sql(*, since: bool, until: bool, cwd: bool, cursor: bool, kinds: bool) -> str:
+def _page_sql(
+    *, since: bool, until: bool, cwd: bool, cursor: bool, only_kinds: bool, excluded_kinds: bool
+) -> str:
     """The id page for the filters in play. Every piece is a module constant."""
     clauses = [
         clause
@@ -212,7 +165,8 @@ def _page_sql(*, since: bool, until: bool, cwd: bool, cursor: bool, kinds: bool)
             (_SINCE_CLAUSE, since),
             (_UNTIL_CLAUSE, until),
             (_CWD_CLAUSE, cwd),
-            (_KIND_CLAUSE, kinds),
+            (_KIND_ONLY_CLAUSE, only_kinds),
+            (_KIND_EXCLUDED_CLAUSE, excluded_kinds),
             (_CURSOR_CLAUSE, cursor),
         )
         if present
@@ -220,7 +174,7 @@ def _page_sql(*, since: bool, until: bool, cwd: bool, cursor: bool, kinds: bool)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     return (
         f"SELECT s.session_id, s.corpus, coalesce(s.started_at, {_UNDATED}) AS sort_ts "  # noqa: S608  # nosec B608 - module constants only; every value is bound
-        f"FROM sessions s {_KIND_JOIN if kinds else ''} {where} "
+        f"FROM sessions s {_KIND_JOIN if only_kinds or excluded_kinds else ''} {where} "
         f"ORDER BY {_SORT_KEY} DESC LIMIT ?"
     )
 
@@ -230,19 +184,30 @@ def list_sessions(
     *,
     since: datetime | None = None,
     until: datetime | None = None,
-    kinds: tuple[str, ...] | None = None,
+    kinds: KindScope | None = None,
     cwd: str | None = None,
     limit: int = DEFAULT_LIMIT,
     after: tuple[datetime, str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """One page of session lines on a registered connection, and the next cursor.
 
-    ``until`` is exclusive. ``after`` is a decoded cursor. The second value
-    is ``None`` on the last page. Separate from the command so it runs on any
-    connection ``atif_duck.register`` has prepared.
+    ``until`` is exclusive. ``kinds`` is the kind filter
+    (:func:`atif_cli.scope.kind_scope`); ``None`` lists every kind. ``after``
+    is a decoded cursor. The second value is ``None`` on the last page.
+    Separate from the command so it runs on any connection
+    ``atif_duck.register`` has prepared.
     """
+    kinds = kinds or KindScope()
     params: list[object] = [
-        value for value in (since, until, cwd, list(kinds) if kinds else None) if value is not None
+        value
+        for value in (
+            since,
+            until,
+            cwd,
+            list(kinds.only) if kinds.only is not None else None,
+            list(kinds.excluded) if kinds.excluded else None,
+        )
+        if value is not None
     ]
     if after is not None:
         params.extend(after)
@@ -253,7 +218,8 @@ def list_sessions(
             until=until is not None,
             cwd=cwd is not None,
             cursor=after is not None,
-            kinds=bool(kinds),
+            only_kinds=kinds.only is not None,
+            excluded_kinds=bool(kinds.excluded),
         ),
         params,
     ).fetchall()
@@ -336,15 +302,20 @@ def sessions(
     -----
     ::
 
-        --since    Sessions that started at or after this instant: an ISO 8601
-                   date (2026-03-01) or timestamp. No offset means UTC.
-        --until    Sessions that started before this instant. A bare date
-                   includes that whole day.
-        --kind     Keep one kind, or several separated by commas. "all" (the
-                   default) keeps every kind. A kind filter classifies every
-                   session before it can cut the page, so it reads every
-                   main-chain step's text: seconds on a large corpus, where
-                   the unfiltered listing reads only the page's sessions.
+        --since    Sessions that started at or after this instant: a span
+                   back from now (90m, 12h, 30d, 2w), an ISO 8601 date
+                   (2026-03-01, its midnight) or timestamp, or "all". No
+                   offset means UTC.
+        --until    Sessions that started before this instant, in the same
+                   forms. The bound itself is excluded, so a week is
+                   --since 2026-03-01 --until 2026-03-08.
+        --kind     Keep one kind, or several separated by commas, or "all".
+                   Default: every kind except turn_audit, the automated
+                   reviews of other sessions' turns, as for find. A kind
+                   filter, the default included, classifies every session
+                   before it can cut the page, so it reads every main-chain
+                   step's text: seconds on a large corpus. --kind all reads
+                   only the page's sessions.
         --cwd      Keep sessions whose working directory contains this text.
         --limit    Lines per page, 1 to 500 (default 50).
         --cursor   Continue after the last line of an earlier page: the
@@ -358,8 +329,12 @@ def sessions(
     page exists. Piped or ``--format json``: ``{"sessions": [{session_id,
     corpus, started_at, kind, step_count, total_cost_usd, cwd, first_ask,
     story, ref}, ...], "count", "limit", "next_cursor", "filters"}``.
-    ``next_cursor`` is null on the last page. ``ref`` is the session's step
-    reference, ``atif://<corpus>/<session>#1-<steps>``.
+    ``next_cursor`` is null on the last page. ``filters`` is the listing as
+    it ran: ``since``, ``until``, ``kind`` (the kinds asked for, or null),
+    ``excluded_kinds`` (the kinds the default rule left out) and ``cwd``.
+    ``ref`` is the session's step reference,
+    ``atif://<corpus>/<session>#1-<steps>``, which ``atif-sql read`` takes in
+    place of a session id.
 
     Exit codes: 0 ok (an empty page included), 64 a malformed flag value or
     ``--all-corpora`` with ``--no-lake``, 70 a DuckDB runtime error, 77
@@ -370,22 +345,18 @@ def sessions(
     --------
     ::
 
-        atif-sql sessions --since 2026-03-01 --until 2026-03-07
+        atif-sql sessions --since 7d
+        atif-sql sessions --since 2026-03-01 --until 2026-03-08
         atif-sql sessions --kind interactive --limit 20 --format json
         atif-sql sessions --cwd /work/api --cursor <next_cursor>
     """
-    from atif_duck.domain.authorship import SESSION_KINDS
+    from atif_duck.domain.authorship import AUDIT_KINDS
 
-    since_ts = _bound("--since", since, fmt)
-    until_ts = _bound("--until", until, fmt)
     try:
-        kinds = parse_kinds(kind, SESSION_KINDS)
-    except ValueError as exc:
-        _invalid(
-            f"unknown --kind value: {exc.args[0]!r}",
-            f"one of: {', '.join((*SESSION_KINDS, KIND_ALL))}; separate several with commas",
-            fmt,
-        )
+        since_ts, until_ts = parse_window(since, until, now=_utc_now())
+        kinds = kind_scope(kind, default_excluded=AUDIT_KINDS)
+    except ScopeError as problem:
+        _invalid(str(problem), "atif-sql sessions --help lists every flag and its forms", fmt)
     if not 1 <= limit <= MAX_LIMIT:
         _invalid(
             f"--limit must be between 1 and {MAX_LIMIT}, not {limit}",
@@ -441,7 +412,8 @@ def sessions(
             "filters": {
                 "since": since_ts.isoformat() if since_ts is not None else None,
                 "until": until_ts.isoformat() if until_ts is not None else None,
-                "kind": list(kinds) if kinds else None,
+                "kind": list(kinds.only) if kinds.only is not None else None,
+                "excluded_kinds": list(kinds.excluded),
                 "cwd": cwd,
             },
         },
@@ -457,8 +429,6 @@ __all__ = [
     "first_sentence",
     "list_sessions",
     "one_line",
-    "parse_instant",
-    "parse_kinds",
     "session_ref",
     "sessions",
 ]

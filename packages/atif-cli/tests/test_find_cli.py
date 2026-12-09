@@ -29,15 +29,13 @@ from atif_cli.find import (
     HIT_COLUMNS,
     K_DEFAULT,
     K_MAX,
-    FindInputError,
     build_request,
     find,
     parse_terms,
-    parse_when,
-    step_ref,
 )
 from atif_cli.lake import rebuild
 from atif_cli.output import OutputFormat
+from atif_cli.scope import ScopeError
 from atif_duck.domain.catalog import DESCRIPTIONS
 from atif_duck.domain.find_text import (
     AUDIT_KINDS,
@@ -303,32 +301,6 @@ class TestParseTerms:
         assert parse_terms('  ""  " " ') == ()
 
 
-class TestParseWhen:
-    @pytest.mark.parametrize(
-        ("text", "expected"),
-        [
-            ("90m", "2026-10-09T22:30:00"),
-            ("12h", "2026-10-09T12:00:00"),
-            ("30d", "2026-09-10T00:00:00"),
-            ("2w", "2026-09-26T00:00:00"),
-            ("30 D", "2026-09-10T00:00:00"),
-            ("2026-10-01", "2026-10-01T00:00:00"),
-            ("2026-10-01T10:02:00", "2026-10-01T10:02:00"),
-            ("2026-10-01T10:02:00Z", "2026-10-01T10:02:00"),
-            ("2026-10-01T12:02:00+02:00", "2026-10-01T10:02:00"),
-        ],
-    )
-    def test_a_span_or_an_iso_instant_becomes_naive_utc(self, text: str, expected: str) -> None:
-        moment = parse_when(text, now=NOW)
-        assert moment.tzinfo is None
-        assert moment.isoformat() == expected
-
-    @pytest.mark.parametrize("text", ["yesterday", "30", "d30", "2026-13-01", ""])
-    def test_anything_else_is_refused_by_name(self, text: str) -> None:
-        with pytest.raises(FindInputError, match="neither a span"):
-            parse_when(text, now=NOW)
-
-
 def _request(terms: str = "docker", **flags: Any) -> Any:
     defaults: dict[str, Any] = {
         "any_term": False,
@@ -401,21 +373,18 @@ class TestBuildRequest:
             ({"surfaces": "message,stdout"}, "--in takes one or more of message, arguments"),
             ({"surfaces": ""}, "--in takes"),
             ({"kind": "audit"}, "--kind takes one or more of interactive, one_shot_job"),
+            ({"kind": "all,interactive"}, "--kind takes one or more of"),
             ({"source": "system"}, "--source takes user or agent"),
-            ({"since": "last week"}, "neither a span"),
-            ({"until": "soon"}, "neither a span"),
+            ({"since": "last week"}, "--since takes a span back from now"),
+            ({"until": "soon"}, "--until takes a span back from now"),
             ({"since": "2026-10-05", "until": "2026-10-01"}, "is not after --since"),
         ],
     )
     def test_a_value_it_cant_use_is_refused_by_name(
         self, flags: dict[str, Any], message: str
     ) -> None:
-        with pytest.raises(FindInputError, match=message):
+        with pytest.raises(ScopeError, match=message):
             _request(**flags)
-
-
-def test_the_step_reference() -> None:
-    assert step_ref("my-corpus", WORK, 7) == f"atif://my-corpus/{WORK}#7-7"
 
 
 def test_the_help_text_names_the_markers_the_bounds_and_the_kinds() -> None:
@@ -474,7 +443,7 @@ def test_a_hit_carries_its_step_its_surface_its_kind_and_a_reference(search: Sea
     assert hit == {
         "session_id": WORK,
         "step_id": 2,
-        "ts": "2026-10-01T10:02:00Z",
+        "ts": "2026-10-01T10:02:00.000Z",
         "source": "agent",
         "matched_in": "arguments",
         "tool_name": "Bash",
@@ -700,11 +669,11 @@ def test_the_table_layout_is_two_lines_a_hit(search: Searcher) -> None:
     )
     lines = search.capsys.readouterr().out.splitlines()
     assert lines[0] == (
-        f"2026-10-05T10:01:00Z  message  user  one_shot_job  terms 2  "
+        f"2026-10-05T10:01:00.000Z  message  user  one_shot_job  terms 2  "
         f"atif://{CORPUS_NAME}/{RECENT_JOB}#1-1"
     )
     assert lines[1] == (f"    Check the {MATCH_START}docker{MATCH_END} timeout settings again.")
-    assert lines[2].startswith("2026-10-01T10:04:00Z  message  agent  interactive  terms 2  ")
+    assert lines[2].startswith("2026-10-01T10:04:00.000Z  message  agent  interactive  terms 2  ")
     assert lines[-1].startswith(
         "(2 hits; more matched: raise -k (the most is 100, this run used 2)"
     )
@@ -724,7 +693,9 @@ def test_csv_is_the_hit_rows_and_a_note_when_cut(search: Searcher) -> None:
     lines = captured.out.splitlines()
     assert lines[0] == ",".join([*HIT_COLUMNS, "ref"])
     assert len(lines) == 3
-    assert lines[1].startswith(f"{RECENT_JOB},1,2026-10-05T10:01:00Z,user,message,,2,one_shot_job,")
+    assert lines[1].startswith(
+        f"{RECENT_JOB},1,2026-10-05T10:01:00.000Z,user,message,,2,one_shot_job,"
+    )
     assert "more than 2 hits matched" in captured.err
 
 

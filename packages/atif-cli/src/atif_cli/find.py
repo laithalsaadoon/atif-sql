@@ -16,10 +16,8 @@ to register the command, so everything heavy (duckdb, atif-duck, and
 
 from __future__ import annotations
 
-import re
 import sys
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -27,9 +25,12 @@ import cyclopts
 
 from atif_cli.errors import EXIT_CODES, ClassifiedError
 from atif_cli.output import OutputFormat, emit_error, emit_json, emit_rows, resolve_format
+from atif_cli.read import SessionLookupError, format_ref, format_ts, resolve_session
+from atif_cli.scope import ScopeError, kind_scope, parse_window, utc_now as _utc_now
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from datetime import datetime
 
 #: Hits returned when ``-k`` is not given, and the most ``-k`` may ask for.
 K_DEFAULT = 20
@@ -41,10 +42,6 @@ DEFAULT_SINCE = "30d"
 #: ``--in`` when it is not given: every surface, in ``matched_in`` order.
 #: ``tests/test_find_cli.py`` pins this to atif-duck's ``FIND_SURFACES``.
 DEFAULT_SURFACES = "message,arguments,results"
-
-#: ``--since`` / ``--until`` as a span back from now: a count and a unit.
-_SPAN_RE = re.compile(r"(\d+)\s*(m|h|d|w)")
-_SPAN_UNITS = {"m": "minutes", "h": "hours", "d": "days", "w": "weeks"}
 
 #: The hit columns, in output order.
 HIT_COLUMNS: tuple[str, ...] = (
@@ -89,12 +86,7 @@ _WHERE_KIND_IN = "list_contains(CAST(? AS VARCHAR[]), kind)"
 _WHERE_KIND_NOT_IN = "(kind IS NULL OR NOT list_contains(CAST(? AS VARCHAR[]), kind))"
 
 
-def _utc_now() -> datetime:
-    """The wall clock a relative ``--since`` or ``--until`` counts back from."""
-    return datetime.now(tz=UTC)
-
-
-class FindInputError(ValueError):
+class FindInputError(ScopeError):
     """A flag value ``find`` can't use; the message says which and why."""
 
 
@@ -147,30 +139,6 @@ def parse_terms(text: str) -> tuple[str, ...]:
     return tuple(term for term in terms if term.strip())
 
 
-def parse_when(value: str, *, now: datetime) -> datetime:
-    """A ``--since`` / ``--until`` value as a naive UTC instant, the form ``steps.ts`` has.
-
-    A span back from ``now`` (``90m``, ``12h``, ``30d``, ``2w``), or an ISO
-    8601 date or datetime; one without an offset is read as UTC.
-    """
-    text = value.strip()
-    span = _SPAN_RE.fullmatch(text.lower())
-    if span is not None:
-        moment = now - timedelta(**{_SPAN_UNITS[span.group(2)]: int(span.group(1))})
-    else:
-        try:
-            moment = datetime.fromisoformat(text)
-        except ValueError:
-            problem = (
-                f"{value!r} is neither a span back from now (90m, 12h, 30d, 2w) "
-                "nor an ISO 8601 date or datetime (2026-11-30, 2026-11-30T14:00:00Z)"
-            )
-            raise FindInputError(problem) from None
-    if moment.tzinfo is not None:
-        moment = moment.astimezone(UTC)
-    return moment.replace(tzinfo=None)
-
-
 def _choices(flag: str, value: str, allowed: Sequence[str]) -> tuple[str, ...]:
     """A comma-separated flag value as its distinct choices, in ``allowed`` order."""
     chosen = {part.strip() for part in value.split(",") if part.strip()}
@@ -195,8 +163,14 @@ def build_request(
     kind: str | None,
     now: datetime,
 ) -> FindRequest:
-    """Resolve the flags into a :class:`FindRequest`; raise :class:`FindInputError` on a bad one."""
-    from atif_duck.domain.find_text import AUDIT_KINDS, FIND_SURFACES, SESSION_KINDS
+    """Resolve the flags into a :class:`FindRequest`.
+
+    Raises :class:`~atif_cli.scope.ScopeError` (:class:`FindInputError` for
+    the flags only ``find`` has) on a value it can't use. The window and the
+    kinds are parsed by :mod:`atif_cli.scope`, as for ``sessions`` and
+    ``search``; the default kind rule leaves the automated audits out.
+    """
+    from atif_duck.domain.find_text import AUDIT_KINDS, FIND_SURFACES
 
     terms = (terms_text,) if regex else parse_terms(terms_text)
     if not any(term.strip() for term in terms):
@@ -213,21 +187,11 @@ def build_request(
         # Tool calls and their results belong to agent steps.
         chosen_surfaces = tuple(name for name in chosen_surfaces if name == "message")
 
-    only_kinds = (
-        None if kind is None or kind.strip() == "all" else _choices("--kind", kind, SESSION_KINDS)
-    )
+    kinds = kind_scope(kind, default_excluded=AUDIT_KINDS)
 
     # One session is small, so its whole history is the natural scope.
     since_text = since if since is not None else (None if session is not None else DEFAULT_SINCE)
-    since_at = (
-        None
-        if since_text is None or since_text.strip() == "all"
-        else parse_when(since_text, now=now)
-    )
-    until_at = None if until is None else parse_when(until, now=now)
-    if since_at is not None and until_at is not None and until_at <= since_at:
-        problem = f"--until ({until}) is not after --since ({since_text})"
-        raise FindInputError(problem)
+    since_at, until_at = parse_window(since_text, until, now=now)
     return FindRequest(
         terms=tuple(terms),
         match_any=any_term,
@@ -237,8 +201,8 @@ def build_request(
         until=until_at,
         session=session,
         source=source,
-        only_kinds=only_kinds,
-        excluded_kinds=AUDIT_KINDS if kind is None else (),
+        only_kinds=kinds.only,
+        excluded_kinds=kinds.excluded,
         k=min(k, K_MAX),
     )
 
@@ -300,11 +264,6 @@ def find_rows(
     return columns, rows[: request.k], len(rows) > request.k
 
 
-def step_ref(corpus: str | None, session_id: str, step_id: int) -> str:
-    """The step reference for one step: ``atif://<corpus>/<session>#<step>-<step>``."""
-    return f"atif://{corpus or ''}/{session_id}#{step_id}-{step_id}"
-
-
 def _utc_text(moment: datetime | None) -> str | None:
     """A naive UTC instant as ISO 8601 with its ``Z``, or ``None``."""
     return None if moment is None else moment.isoformat(timespec="seconds") + "Z"
@@ -313,12 +272,22 @@ def _utc_text(moment: datetime | None) -> str | None:
 def _hits(
     columns: Sequence[str], rows: Sequence[Sequence[Any]], corpus: str | None
 ) -> list[dict[str, Any]]:
-    """Rows as hit objects: the columns, ``ts`` as text, and the step reference."""
+    """Rows as hit objects: the columns, ``ts`` as text, and the step reference.
+
+    ``ts`` and ``ref`` are written by the functions ``read`` and ``search``
+    use, so a hit's reference is one ``atif-sql read`` opens and its
+    timestamp reads the same in all three.
+    """
     hits: list[dict[str, Any]] = []
     for row in rows:
         hit = dict(zip(columns, row, strict=True))
-        hit["ts"] = _utc_text(hit["ts"])
-        hit["ref"] = step_ref(hit.get("corpus", corpus), hit["session_id"], hit["step_id"])
+        hit_corpus = hit.get("corpus", corpus)
+        hit["ts"] = format_ts(hit["ts"])
+        hit["ref"] = (
+            None
+            if hit_corpus is None
+            else format_ref(str(hit_corpus), str(hit["session_id"]), hit["step_id"], hit["step_id"])
+        )
         hits.append(hit)
     return hits
 
@@ -386,12 +355,13 @@ def find(
     The search is a scan with no index, so it is bounded by default.
 
     * ``--since WHEN``: only steps at or after WHEN, which is a span back from
-      now (90m, 12h, 30d, 2w), an ISO 8601 date or datetime (UTC unless it
-      carries an offset), or ``all``. Default: 30d, or all of a session when
-      ``--session`` is given.
+      now (90m, 12h, 30d, 2w), an ISO 8601 date or timestamp (UTC unless it
+      carries an offset; a bare date is its midnight), or ``all``. Default:
+      30d, or all of a session when ``--session`` is given.
     * ``--until WHEN``: only steps before WHEN (same forms; the bound itself
       is excluded).
-    * ``--session ID``: only this session (the full id).
+    * ``--session ID``: only this session: its id, or a prefix of it that no
+      other session shares, as for ``read``.
     * ``--source WHO``: ``user`` or ``agent``, whose step it is. Tool calls and
       results belong to agent steps.
     * ``--in SURFACES``: comma-separated, from message, arguments, results.
@@ -415,7 +385,9 @@ def find(
     (message, arguments or results), ``tool_name`` (for arguments),
     ``terms_matched``, ``kind``, ``snippet`` (the first match between ``>>>``
     and ``<<<`` with about 90 characters on each side, line breaks as spaces)
-    and ``ref``, the step reference ``atif://<corpus>/<session>#<step>-<step>``.
+    and ``ref``, the step reference ``atif://<corpus>/<session>#<step>-<step>``,
+    which ``atif-sql read`` takes in place of a session id to show the steps
+    around the hit.
     JSON is one object: ``query`` (the search as it ran, with the kinds it
     left out under ``excluded_kinds``), ``ranking``, ``more`` (true when the
     cap cut hits off) and ``hits``. CSV is the hit
@@ -427,15 +399,17 @@ def find(
     Exit codes: 0 ok (no hits is ok), 64 a flag value find can't use (no
     terms, an unknown --in / --kind / --source value, a --since or --until
     it can't read, an invalid regular expression or one that matches the
-    empty string, --all-corpora with --no-lake), 70 runtime, 77 root_refused,
-    78 lake_unavailable (--all-corpora without a usable lake).
+    empty string, --all-corpora with --no-lake) or ambiguous_session (the
+    --session prefix starts more than one id), 65 session_not_found (no
+    session id starts with --session), 70 runtime, 77 root_refused, 78
+    lake_unavailable (--all-corpora without a usable lake).
     """
     import duckdb
 
     from atif_cli.app import registered_connection
     from atif_cli.duck_errors import classify_duckdb_error
 
-    def refuse(problem: FindInputError) -> SystemExit:
+    def refuse(problem: ScopeError) -> SystemExit:
         err = ClassifiedError(
             kind="invalid_input",
             exit_code=EXIT_CODES["invalid_input"],
@@ -459,17 +433,30 @@ def find(
             kind=kind,
             now=_utc_now(),
         )
-    except FindInputError as problem:
+    except ScopeError as problem:
         raise refuse(problem) from problem
 
     with registered_connection(
         "find", agent=agent, corpus_root=corpus_root, all_corpora=all_corpora, lake=lake, fmt=fmt
     ) as registered:
         try:
+            if request.session is not None:
+                # A prefix is resolved the way `read` resolves one.
+                session_id, *_ = resolve_session(registered.con, request.session)
+                request = replace(request, session=session_id)
             if request.as_regex:
                 check_pattern(registered.con, request.terms[0])
             columns, rows, more = find_rows(registered.con, request, with_corpus=all_corpora)
-        except FindInputError as problem:
+        except SessionLookupError as miss:
+            err = ClassifiedError(
+                kind=miss.kind,
+                exit_code=EXIT_CODES[miss.kind],
+                message=miss.message,
+                hint=miss.hint,
+            )
+            emit_error(err, fmt)
+            raise SystemExit(err.exit_code) from miss
+        except ScopeError as problem:
             raise refuse(problem) from problem
         except duckdb.Error as exc:
             err = classify_duckdb_error(exc)
@@ -522,6 +509,4 @@ __all__ = [
     "find",
     "find_rows",
     "parse_terms",
-    "parse_when",
-    "step_ref",
 ]

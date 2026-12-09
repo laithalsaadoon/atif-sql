@@ -26,6 +26,7 @@ from listing_fixtures import (
     run_json,
 )
 
+from atif_cli import sessions as sessions_module
 from atif_cli.app import app
 from atif_cli.errors import EXIT_CODES
 from atif_cli.sessions import (
@@ -34,8 +35,6 @@ from atif_cli.sessions import (
     encode_cursor,
     first_sentence,
     one_line,
-    parse_instant,
-    parse_kinds,
     session_ref,
     sessions,
 )
@@ -43,6 +42,9 @@ from atif_cli.sessions import (
 pytestmark = pytest.mark.integration
 
 NEWEST_FIRST = [spec.session_id for spec in reversed(SPECS)]
+
+#: What the listing shows unasked: every session but the automated audit.
+LISTED = [sid for sid in NEWEST_FIRST if sid != AUDIT.session_id]
 
 
 def _naive_utc(*parts: int) -> datetime:
@@ -61,19 +63,38 @@ class TestListing:
     def test_one_line_per_session_newest_first(
         self, listing_corpus: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        payload = run_json(capsys, sessions, corpus_root=listing_corpus)
+        payload = run_json(capsys, sessions, corpus_root=listing_corpus, kind="all")
         assert _ids(payload) == NEWEST_FIRST
         assert payload["count"] == len(SPECS)
         assert payload["limit"] == 50
         assert payload["next_cursor"] is None
-        assert payload["filters"] == {"since": None, "until": None, "kind": None, "cwd": None}
+        assert payload["filters"] == {
+            "since": None,
+            "until": None,
+            "kind": None,
+            "excluded_kinds": [],
+            "cwd": None,
+        }
+
+    def test_automated_audits_are_left_out_unless_asked_for(
+        self, listing_corpus: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        payload = run_json(capsys, sessions, corpus_root=listing_corpus)
+        assert _ids(payload) == LISTED
+        assert payload["filters"]["kind"] is None
+        assert payload["filters"]["excluded_kinds"] == ["turn_audit"]
+        audits = run_json(capsys, sessions, corpus_root=listing_corpus, kind="turn_audit")
+        assert _ids(audits) == [AUDIT.session_id]
+        assert audits["filters"]["excluded_kinds"] == []
 
     def test_a_line_carries_start_kind_steps_cost_cwd_and_ref(
         self, listing_corpus: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         lines = {
             line["session_id"]: line
-            for line in run_json(capsys, sessions, corpus_root=listing_corpus)["sessions"]
+            for line in run_json(capsys, sessions, corpus_root=listing_corpus, kind="all")[
+                "sessions"
+            ]
         }
         steered = lines[STEERED_EARLY.session_id]
         assert set(steered) == {
@@ -116,7 +137,9 @@ class TestListing:
     ) -> None:
         lines = {
             line["session_id"]: line
-            for line in run_json(capsys, sessions, corpus_root=listing_corpus)["sessions"]
+            for line in run_json(capsys, sessions, corpus_root=listing_corpus, kind="all")[
+                "sessions"
+            ]
         }
         flat = " ".join(LONG_ASK.split())
         assert lines[STEERED_EARLY.session_id]["first_ask"] == flat[:159] + "…"
@@ -154,7 +177,7 @@ class TestListing:
         self, listing_corpus: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         payload = run_json(capsys, sessions, corpus_root=listing_corpus, all_corpora=True)
-        assert _ids(payload) == NEWEST_FIRST
+        assert _ids(payload) == LISTED
         assert {line["corpus"] for line in payload["sessions"]} == {listing_corpus.name}
 
     def test_table_format_prints_a_line_per_session_and_the_next_cursor(
@@ -179,12 +202,24 @@ class TestFilters:
         assert _ids(payload) == [STEERED_LATE.session_id, JOB_LATE.session_id]
         assert payload["filters"]["since"] == "2026-03-04T00:00:00"
 
-    def test_until_with_a_bare_date_includes_that_day(
+    def test_until_is_exclusive_and_a_bare_date_is_its_midnight(
         self, listing_corpus: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         payload = run_json(capsys, sessions, corpus_root=listing_corpus, until="2026-03-02")
-        assert _ids(payload) == [JOB_EARLY.session_id, STEERED_EARLY.session_id]
-        assert payload["filters"]["until"] == "2026-03-03T00:00:00"
+        assert _ids(payload) == [STEERED_EARLY.session_id]
+        assert payload["filters"]["until"] == "2026-03-02T00:00:00"
+
+    def test_since_takes_a_span_back_from_now(
+        self,
+        listing_corpus: Path,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(sessions_module, "_utc_now", lambda: datetime(2026, 3, 6, tzinfo=UTC))
+        payload = run_json(capsys, sessions, corpus_root=listing_corpus, since="2d")
+        assert _ids(payload) == [STEERED_LATE.session_id, JOB_LATE.session_id]
+        assert payload["filters"]["since"] == "2026-03-04T00:00:00"
+        assert _ids(run_json(capsys, sessions, corpus_root=listing_corpus, since="all")) == LISTED
 
     def test_until_with_a_timestamp_is_exclusive_and_offsets_are_converted(
         self, listing_corpus: Path, capsys: pytest.CaptureFixture[str]
@@ -199,7 +234,12 @@ class TestFilters:
         self, listing_corpus: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         payload = run_json(
-            capsys, sessions, corpus_root=listing_corpus, since="2026-03-02", until="2026-03-03"
+            capsys,
+            sessions,
+            corpus_root=listing_corpus,
+            since="2026-03-02",
+            until="2026-03-04",
+            kind="all",
         )
         assert _ids(payload) == [AUDIT.session_id, JOB_EARLY.session_id]
 
@@ -220,11 +260,14 @@ class TestFilters:
         everything = run_json(capsys, sessions, corpus_root=listing_corpus, kind="all")
         assert _ids(everything) == NEWEST_FIRST
         assert everything["filters"]["kind"] is None
+        assert several["filters"]["kind"] == ["one_shot_job", "turn_audit"]
 
     def test_cwd_keeps_sessions_whose_directory_contains_the_text(
         self, listing_corpus: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        payload = run_json(capsys, sessions, corpus_root=listing_corpus, cwd="/work/api")
+        payload = run_json(
+            capsys, sessions, corpus_root=listing_corpus, cwd="/work/api", kind="all"
+        )
         assert _ids(payload) == [
             STEERED_LATE.session_id,
             AUDIT.session_id,
@@ -263,7 +306,9 @@ class TestPaging:
         cursor: str | None = None
         pages = 0
         while True:
-            payload = run_json(capsys, sessions, corpus_root=listing_corpus, limit=2, cursor=cursor)
+            payload = run_json(
+                capsys, sessions, corpus_root=listing_corpus, kind="all", limit=2, cursor=cursor
+            )
             seen.extend(_ids(payload))
             pages += 1
             if payload["next_cursor"] is None:
@@ -276,7 +321,9 @@ class TestPaging:
     def test_a_page_that_ends_the_listing_has_no_cursor(
         self, listing_corpus: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        payload = run_json(capsys, sessions, corpus_root=listing_corpus, limit=len(SPECS))
+        payload = run_json(
+            capsys, sessions, corpus_root=listing_corpus, kind="all", limit=len(SPECS)
+        )
         assert payload["count"] == len(SPECS)
         assert payload["next_cursor"] is None
 
@@ -303,7 +350,8 @@ class TestRefusals:
         [
             ({"since": "last tuesday"}, "--since"),
             ({"until": "2026-13-45"}, "--until"),
-            ({"kind": "interactive,robot"}, "'robot'"),
+            ({"kind": "interactive,robot"}, "--kind takes one or more of"),
+            ({"since": "2026-03-05", "until": "2026-03-01"}, "is not after --since"),
             ({"limit": 0}, "--limit"),
             ({"limit": MAX_LIMIT + 1}, "--limit"),
             ({"cursor": "not-a-cursor"}, "--cursor"),
@@ -335,27 +383,6 @@ class TestRefusals:
 
 
 class TestPieces:
-    def test_parse_instant_reads_dates_and_timestamps_as_utc(self) -> None:
-        assert parse_instant("2026-03-01") == _naive_utc(2026, 3, 1)
-        assert parse_instant("2026-03-01", end_of_day=True) == _naive_utc(2026, 3, 2)
-        assert parse_instant("2026-03-01T14:30:00Z") == _naive_utc(2026, 3, 1, 14, 30)
-        assert parse_instant("2026-03-01T14:30:00-05:00") == _naive_utc(2026, 3, 1, 19, 30)
-        # A timestamp is an instant either way: end_of_day moves only a bare date.
-        assert parse_instant("2026-03-01 14:30", end_of_day=True) == _naive_utc(2026, 3, 1, 14, 30)
-        with pytest.raises(ValueError, match="yesterday"):
-            parse_instant("yesterday")
-
-    def test_parse_kinds(self) -> None:
-        known = ("interactive", "one_shot_job", "turn_audit")
-        assert parse_kinds(None, known) is None
-        assert parse_kinds("all", known) is None
-        assert parse_kinds("interactive, turn_audit,interactive", known) == (
-            "interactive",
-            "turn_audit",
-        )
-        with pytest.raises(ValueError, match="robot"):
-            parse_kinds("robot", known)
-
     def test_a_cursor_round_trips_and_rejects_other_text(self) -> None:
         position = (_naive_utc(2026, 3, 1, 10, 0, 10, 123456), "a-session", "a-corpus")
         assert decode_cursor(encode_cursor(*position)) == position

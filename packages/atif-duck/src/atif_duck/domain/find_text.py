@@ -8,11 +8,15 @@ arguments), and what came back (a tool result's content). Commands, file
 paths and error strings mostly live in the last two, which is why the search
 covers all three.
 
-Pure domain module: stdlib only, no duckdb, so the CLI reads these on its
-lean import path.
+Pure domain module: the stdlib and the authorship names, no duckdb, so the
+CLI reads these on its lean import path.
 """
 
 from __future__ import annotations
+
+# The session kinds are the authorship module's; they are re-exported here
+# because a hit's ``kind`` column takes them.
+from atif_duck.domain.authorship import AUDIT_KINDS, SESSION_KINDS
 
 #: Where a hit matched, in ``matched_in`` order: a step's message, a tool
 #: call's arguments, a tool result's content.
@@ -31,15 +35,6 @@ SNIPPET_MATCH_CHARS: int = 120
 
 #: What stands for text cut off either end of a snippet.
 SNIPPET_ELLIPSIS: str = "..."
-
-#: Every value ``session_outcomes.kind`` takes.
-SESSION_KINDS: tuple[str, ...] = ("interactive", "one_shot_job", "turn_audit")
-
-#: The kinds that are automated audits of other sessions. An audit session's
-#: prompt quotes the turn it reviews, so text that appears once in real work
-#: appears again in every audit of it. ``atif-sql find`` leaves these out
-#: unless asked.
-AUDIT_KINDS: tuple[str, ...] = ("turn_audit",)
 
 __all__ = [
     "AUDIT_KINDS",
