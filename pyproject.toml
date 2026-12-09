@@ -196,6 +196,8 @@ src = [
     "packages/atif-analytics/src",
     "packages/atif-embed/src",
     "packages/atif-cli/src",
+    # The conformance tool's package, so isort sorts `atif_conformance` as first-party.
+    "conformance",
 ]
 
 [tool.ruff.lint]
@@ -296,6 +298,13 @@ ignore = [
 # test modules by rootdir like any tests tree, which is why `assert` is allowed there.
 "fuzz/**" = ["INP001"]
 "fuzz/test_*.py" = ["S101", "PLR2004", "SLF001"]
+# conformance/run.py is executed by path as well (`python conformance/run.py`); the package it
+# runs, conformance/atif_conformance, is a real package, and its tests sit under
+# conformance/tests, which the tests rule above covers.
+"conformance/run.py" = ["INP001"]
+# conformance/isolated/ holds single-file scripts a leg runs by path in a throwaway environment
+# (`uv run --isolated --with <an upstream release>`); each prints its answer as JSON on stdout.
+"conformance/isolated/**" = ["INP001", "T20"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["atif_converter", "atif_corpus", "atif_duck", "atif_models", "atif_analytics", "atif_embed", "atif_cli", "conftest"]
@@ -413,6 +422,10 @@ root = [
     "./packages/atif-cli/tests",
     # The fuzz harnesses import their target module by its bare name, as libFuzzer runs them.
     "./fuzz",
+    # The conformance tool: `atif_conformance` is imported from conformance/, the directory
+    # `python conformance/run.py` puts on sys.path, and its tests import a helper by bare name.
+    "./conformance",
+    "./conformance/tests",
 ]
 
 [tool.ty.src]
@@ -431,6 +444,7 @@ include = [
     "packages/atif-cli/src",
     "packages/atif-cli/tests",
     "fuzz",
+    "conformance",
 ]
 # Vendored harbor source, kept byte for byte (see `[tool.ruff] extend-exclude`).
 # Its own `ty: ignore` comments target an older ty, so checking it would mean
@@ -451,7 +465,7 @@ all = "error"
 truthiness-test-of-none-union = "ignore"
 
 [[tool.ty.overrides]]
-include = ["packages/*/tests/**"]
+include = ["packages/*/tests/**", "conformance/tests/**"]
 
 [tool.ty.overrides.rules]
 not-subscriptable = "ignore"
@@ -477,7 +491,10 @@ import-not-found = "ignore"
 # pytest — one run over every member's tests/ tree.
 # ---------------------------------------------------------------------------
 [tool.pytest.ini_options]
-testpaths = ["packages/*/tests", "fuzz"]
+testpaths = ["packages/*/tests", "fuzz", "conformance/tests"]
+# The conformance tool is not installed: `python conformance/run.py` finds its package because
+# Python puts the script's directory on sys.path, and this does the same for its tests.
+pythonpath = ["conformance"]
 markers = [
     "integration: end-to-end tests through the real converter into a tmp corpus",
 ]
@@ -702,9 +719,11 @@ include = [
     "packages/atif-cli/tests",
     "scripts",
     "fuzz",
+    "conformance",
 ]
 # The seven member src/ trees, so a first-party import resolves to the
-# workspace source rather than to the editable install's redirect.
+# workspace source rather than to the editable install's redirect. The
+# conformance tool's directory is here for its uninstalled package.
 extraPaths = [
     "packages/atif-converter/src",
     "packages/atif-corpus/src",
@@ -713,6 +732,7 @@ extraPaths = [
     "packages/atif-analytics/src",
     "packages/atif-embed/src",
     "packages/atif-cli/src",
+    "conformance",
 ]
 exclude = [
     "**/__pycache__",
@@ -825,6 +845,10 @@ reportPrivateUsage = "none"
 
 [[tool.pyright.executionEnvironments]]
 root = "packages/atif-cli/tests"
+reportPrivateUsage = "none"
+
+[[tool.pyright.executionEnvironments]]
+root = "conformance/tests"
 reportPrivateUsage = "none"
 
 # ---------------------------------------------------------------------------

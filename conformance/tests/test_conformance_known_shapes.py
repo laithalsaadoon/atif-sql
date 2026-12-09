@@ -1,0 +1,337 @@
+# SPDX-License-Identifier: Apache-2.0
+
+"""The allowlist and the code name the same shapes and agree on what happens to each.
+
+``conformance/known_shapes.json`` is data the conformance tool diffs sessions
+against, so it's only worth something while it says what the converter does.
+These tests ask the code, not a second list: a record type's disposition
+comes from the census's convertible sets and from ``is_*_session_event`` run
+on a probe record, and the comparison runs both ways, so a name the code
+handles and the file lacks fails as loudly as a file entry the code
+contradicts.
+
+Adding a record type, a captured subtype or a convertible item type means an
+enum member or a set entry in the code AND an entry here; either one alone
+turns this file red.
+
+What is held to the code: record types, Claude Code system subtypes and
+attachment types, and Codex response item, event and item types. What is not:
+``content_block_types`` and ``tool_result_block_types``. The converters keep
+no set of message block types a probe could ask, so those sections are kept
+by hand, their dispositions are checked only for being one of the three
+values, and a scan uses them for names alone.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from conformance_helpers import codex_fixture_records, write_codex_rollout
+
+from atif_conformance.allowlist import (
+    HARNESS_KEYS,
+    KNOWN_SHAPES_PATH,
+    KNOWN_SHAPES_SCHEMA,
+    Disposition,
+    HarnessShapes,
+    KnownShapesError,
+    load_known_shapes,
+    parse_known_shapes,
+)
+from atif_converter.application.convert_and_audit import convert_and_audit
+from atif_converter.application.convert_codex import convert_codex_and_audit
+from atif_converter.domain.agents import AgentSource
+from atif_converter.domain.codex_fidelity import (
+    CODEX_CONVERTIBLE_ITEM_TYPES,
+    CODEX_CONVERTIBLE_RECORD_TYPES,
+    CodexRecordType,
+)
+from atif_converter.domain.codex_nested_calls import NESTED_CALL_ITEM_TYPES
+from atif_converter.domain.fidelity import CONVERTIBLE_RECORD_TYPES, RecordType
+from atif_converter.domain.session_events import (
+    CLAUDE_ATTACHMENT_TYPES,
+    CLAUDE_SYSTEM_SUBTYPES,
+    CLAUDE_WHOLE_RECORD_TYPES,
+    CODEX_EVENT_MSG_TYPES,
+    CODEX_WHOLE_RECORD_TYPES,
+    is_claude_session_event,
+    is_codex_session_event,
+)
+
+#: The section names other tools read. Renaming one is a contract change.
+_CLAUDE_SECTIONS = {
+    "verified_through",
+    "record_types",
+    "system_subtypes",
+    "attachment_types",
+    "content_block_types",
+    "top_level_keys",
+    "usage_keys",
+}
+_CODEX_SECTIONS = {
+    "verified_through",
+    "record_types",
+    "response_item_types",
+    "event_msg_types",
+    "item_types",
+    "top_level_keys",
+}
+
+#: An attachment type no release writes, to probe the ``hook_`` prefix rule.
+_UNLISTED_HOOK = "hook_probe_for_the_prefix_rule"
+
+_SHAPES = load_known_shapes()
+_CLAUDE = _SHAPES.for_agent(AgentSource.CLAUDE_CODE)
+_CODEX = _SHAPES.for_agent(AgentSource.CODEX)
+
+
+def _document() -> dict[str, Any]:
+    return json.loads(KNOWN_SHAPES_PATH.read_text(encoding="utf-8"))
+
+
+def _exact_names(shapes: HarnessShapes, section: str) -> list[str]:
+    return sorted(name for name in shapes.names[section] if not name.endswith("*"))
+
+
+def _claude_system(subtype: str) -> dict[str, Any]:
+    return {"type": "system", "subtype": subtype}
+
+
+def _claude_attachment(kind: str) -> dict[str, Any]:
+    return {"type": "attachment", "attachment": {"type": kind}}
+
+
+def _codex_event(kind: str) -> dict[str, Any]:
+    return {"type": "event_msg", "payload": {"type": kind}}
+
+
+def _claude_record_disposition(name: str) -> Disposition:
+    """What the code does with a Claude Code record of type ``name``."""
+    if RecordType(name) in CONVERTIBLE_RECORD_TYPES:
+        return Disposition.CONVERTED
+    probes = [
+        {"type": name},
+        *({"type": name, "subtype": subtype} for subtype in CLAUDE_SYSTEM_SUBTYPES),
+        *({"type": name, "attachment": {"type": kind}} for kind in CLAUDE_ATTACHMENT_TYPES),
+    ]
+    if any(is_claude_session_event(probe) for probe in probes):
+        return Disposition.CAPTURED
+    return Disposition.DROPPED
+
+
+def _codex_record_disposition(name: str) -> Disposition:
+    """What the code does with a Codex rollout line of type ``name``."""
+    if CodexRecordType(name) in CODEX_CONVERTIBLE_RECORD_TYPES:
+        return Disposition.CONVERTED
+    probes = [
+        {"type": name},
+        *({"type": name, "payload": {"type": kind}} for kind in CODEX_EVENT_MSG_TYPES),
+    ]
+    if any(is_codex_session_event(probe) for probe in probes):
+        return Disposition.CAPTURED
+    return Disposition.DROPPED
+
+
+class TestFileContract:
+    def test_schema_and_harness_keys(self) -> None:
+        document = _document()
+        assert document["schema"] == KNOWN_SHAPES_SCHEMA == 1
+        assert set(document) == {"schema", *HARNESS_KEYS.values()}
+
+    def test_the_sections_other_tools_read_are_present(self) -> None:
+        document = _document()
+        assert set(document["claude_code"]) >= _CLAUDE_SECTIONS
+        assert set(document["codex"]) >= _CODEX_SECTIONS
+
+    def test_every_disposition_is_one_of_the_three(self) -> None:
+        for shapes in (_CLAUDE, _CODEX):
+            for entries in shapes.names.values():
+                assert set(entries.values()) <= set(Disposition)
+
+    def test_names_and_keys_are_sorted_so_a_diff_is_one_line(self) -> None:
+        document = _document()
+        for harness in HARNESS_KEYS.values():
+            for section, value in document[harness].items():
+                if isinstance(value, dict):
+                    assert list(value) == sorted(value), f"{harness}.{section}"
+                    for scope, keys in value.items():
+                        if isinstance(keys, list):
+                            assert keys == sorted(keys), f"{harness}.{section}.{scope}"
+                elif isinstance(value, list):
+                    assert value == sorted(value), f"{harness}.{section}"
+
+    def test_key_lists_only_name_known_record_types(self) -> None:
+        assert set(_CLAUDE.keys["top_level_keys"]) <= set(_CLAUDE.names["record_types"])
+        assert set(_CODEX.keys["top_level_keys"]) <= set(_CODEX.names["record_types"])
+        for scope in _CODEX.keys["payload_keys"]:
+            record_type, _, payload_type = scope.partition("/")
+            assert record_type in _CODEX.names["record_types"]
+            if record_type == "response_item":
+                assert payload_type in _CODEX.names["response_item_types"]
+            elif record_type == "event_msg":
+                assert payload_type in _CODEX.names["event_msg_types"]
+            else:
+                assert not payload_type
+
+    @pytest.mark.parametrize(
+        "document",
+        [
+            [],
+            {"schema": 2, "claude_code": {}, "codex": {}},
+            {"schema": 1, "claude_code": {"verified_through": "2.1.337"}},
+            {"schema": 1, "claude_code": {"verified_through": "new"}, "codex": {}},
+            {
+                "schema": 1,
+                "claude_code": {"verified_through": "2.1.337", "record_types": {"user": "kept"}},
+                "codex": {"verified_through": "0.175.0"},
+            },
+            {
+                "schema": 1,
+                "claude_code": {"verified_through": "2.1.337", "usage_keys": [1]},
+                "codex": {"verified_through": "0.175.0"},
+            },
+        ],
+    )
+    def test_a_malformed_document_is_refused(self, document: Any) -> None:
+        with pytest.raises(KnownShapesError):
+            parse_known_shapes(document)
+
+
+class TestClaudeCodeAgreesWithTheCode:
+    def test_record_types_are_exactly_the_enum(self) -> None:
+        enum_names = {member.value for member in RecordType} - {RecordType.OTHER.value}
+        assert set(_CLAUDE.names["record_types"]) == enum_names
+
+    @pytest.mark.parametrize("name", _exact_names(_CLAUDE, "record_types"))
+    def test_record_type_disposition(self, name: str) -> None:
+        assert _CLAUDE.names["record_types"][name] is _claude_record_disposition(name)
+
+    def test_every_record_type_the_code_keeps_whole_is_listed_as_captured(self) -> None:
+        for name in CLAUDE_WHOLE_RECORD_TYPES:
+            assert _CLAUDE.disposition("record_types", name) is Disposition.CAPTURED
+
+    @pytest.mark.parametrize("name", _exact_names(_CLAUDE, "system_subtypes"))
+    def test_system_subtype_disposition(self, name: str) -> None:
+        captured = is_claude_session_event(_claude_system(name))
+        expected = Disposition.CAPTURED if captured else Disposition.DROPPED
+        assert _CLAUDE.names["system_subtypes"][name] is expected
+
+    def test_every_captured_system_subtype_is_listed(self) -> None:
+        assert set(_CLAUDE.names["system_subtypes"]) >= CLAUDE_SYSTEM_SUBTYPES
+
+    @pytest.mark.parametrize("name", _exact_names(_CLAUDE, "attachment_types"))
+    def test_attachment_type_disposition(self, name: str) -> None:
+        captured = is_claude_session_event(_claude_attachment(name))
+        expected = Disposition.CAPTURED if captured else Disposition.DROPPED
+        assert _CLAUDE.names["attachment_types"][name] is expected
+
+    def test_every_captured_attachment_type_is_listed(self) -> None:
+        assert set(_CLAUDE.names["attachment_types"]) >= CLAUDE_ATTACHMENT_TYPES
+
+    def test_the_hook_prefix_rule_is_listed_as_a_prefix(self) -> None:
+        assert is_claude_session_event(_claude_attachment(_UNLISTED_HOOK))
+        assert _CLAUDE.disposition("attachment_types", _UNLISTED_HOOK) is Disposition.CAPTURED
+
+    def test_a_prefix_entry_matches_what_the_code_does_with_the_prefix(self) -> None:
+        for name, disposition in _CLAUDE.names["attachment_types"].items():
+            if not name.endswith("*"):
+                continue
+            captured = is_claude_session_event(_claude_attachment(name[:-1] + "probe"))
+            assert (disposition is Disposition.CAPTURED) == captured, name
+
+    def test_the_loss_report_names_every_listed_type_and_no_other(self, tmp_path: Path) -> None:
+        names = _exact_names(_CLAUDE, "record_types")
+        records: list[dict[str, Any]] = [
+            {
+                "type": "user",
+                "uuid": "u-1",
+                "timestamp": "2026-08-22T00:00:01Z",
+                "message": {"role": "user", "content": "hello"},
+            },
+            {
+                "type": "assistant",
+                "uuid": "a-1",
+                "parentUuid": "u-1",
+                "timestamp": "2026-08-22T00:00:02Z",
+                "message": {
+                    "id": "msg_01",
+                    "role": "assistant",
+                    "model": "claude-test-1",
+                    "content": [{"type": "text", "text": "hi"}],
+                },
+            },
+            *({"type": name} for name in names if name not in {"user", "assistant"}),
+            {"type": "a-type-no-release-writes"},
+        ]
+        session = tmp_path / "33333333-3333-3333-3333-333333333333.jsonl"
+        session.write_text("".join(json.dumps(record) + "\n" for record in records))
+
+        _result, report = convert_and_audit(session)
+
+        counts = {record_type.value: count for record_type, count in report.record_counts.items()}
+        assert counts == {**dict.fromkeys(names, 1), "other": 1}
+        whole = [name for name in names if name in CLAUDE_WHOLE_RECORD_TYPES]
+        assert report.records_converted == 2
+        assert report.records_captured == len(whole)
+        assert report.records_dropped == len(records) - 2 - len(whole)
+
+
+class TestCodexAgreesWithTheCode:
+    def test_record_types_are_exactly_the_enum(self) -> None:
+        enum_names = {member.value for member in CodexRecordType} - {CodexRecordType.OTHER.value}
+        assert set(_CODEX.names["record_types"]) == enum_names
+
+    @pytest.mark.parametrize("name", _exact_names(_CODEX, "record_types"))
+    def test_record_type_disposition(self, name: str) -> None:
+        assert _CODEX.names["record_types"][name] is _codex_record_disposition(name)
+
+    def test_every_record_type_the_code_keeps_whole_is_listed_as_captured(self) -> None:
+        for name in CODEX_WHOLE_RECORD_TYPES:
+            assert _CODEX.disposition("record_types", name) is Disposition.CAPTURED
+
+    @pytest.mark.parametrize("name", _exact_names(_CODEX, "response_item_types"))
+    def test_response_item_disposition(self, name: str) -> None:
+        convertible = name in CODEX_CONVERTIBLE_ITEM_TYPES
+        expected = Disposition.CONVERTED if convertible else Disposition.DROPPED
+        assert _CODEX.names["response_item_types"][name] is expected
+
+    def test_every_convertible_item_type_is_listed(self) -> None:
+        assert set(_CODEX.names["response_item_types"]) >= CODEX_CONVERTIBLE_ITEM_TYPES
+
+    @pytest.mark.parametrize("name", _exact_names(_CODEX, "event_msg_types"))
+    def test_event_msg_disposition(self, name: str) -> None:
+        captured = is_codex_session_event(_codex_event(name))
+        expected = Disposition.CAPTURED if captured else Disposition.DROPPED
+        assert _CODEX.names["event_msg_types"][name] is expected
+
+    def test_every_captured_event_msg_type_is_listed(self) -> None:
+        assert set(_CODEX.names["event_msg_types"]) >= CODEX_EVENT_MSG_TYPES
+
+    @pytest.mark.parametrize("name", _exact_names(_CODEX, "item_types"))
+    def test_item_type_disposition(self, name: str) -> None:
+        nested = name in NESTED_CALL_ITEM_TYPES
+        expected = Disposition.CONVERTED if nested else Disposition.DROPPED
+        assert _CODEX.names["item_types"][name] is expected
+
+    def test_every_item_type_that_becomes_a_tool_call_is_listed(self) -> None:
+        assert set(_CODEX.names["item_types"]) >= NESTED_CALL_ITEM_TYPES
+
+    def test_the_loss_report_names_every_listed_type_and_no_other(self, tmp_path: Path) -> None:
+        names = _exact_names(_CODEX, "record_types")
+        fixture = codex_fixture_records()
+        present = {record["type"] for record in fixture}
+        records = [
+            *fixture,
+            *({"type": name, "payload": {}} for name in names if name not in present),
+            {"type": "a_type_no_release_writes", "payload": {}},
+        ]
+        rollout = write_codex_rollout(tmp_path / "sessions", records)
+
+        _result, report = convert_codex_and_audit(rollout)
+
+        counts = {record_type.value: count for record_type, count in report.record_counts.items()}
+        assert set(counts) == {*names, "other"}
+        assert counts["other"] == 1
