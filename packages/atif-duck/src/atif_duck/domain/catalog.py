@@ -622,9 +622,11 @@ DESCRIPTIONS: dict[str, str] = {
         "Task/Agent call that spawned it (parent_tool_call_id joins tool_calls."
         "tool_use_id; link_source says whether the agent-*.meta.json sidecar or the "
         "call's own result supplied it), plus the span and count of its steps. A "
-        "Codex sub-agent is a session of its own: its row has the parent session in "
-        "session_id, its own session id in agent_id (its steps are that session's), "
-        "link_source 'session_meta', and NULL for the type and spawning call."
+        "Codex sub-agent is a session of its own: its row has the session that "
+        "spawned it in session_id (the direct parent, which for a nested sub-agent "
+        "is itself a sub-agent's session), its own session id in agent_id (its "
+        "steps are that session's), link_source 'session_meta', the spawn_depth "
+        "its rollout states, and NULL for the type and spawning call."
     ),
     "images": (
         "One row per image lifted out of a tool result or a user message into the "

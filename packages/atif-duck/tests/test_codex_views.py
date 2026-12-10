@@ -18,6 +18,7 @@ import duckdb
 import pytest
 from duck_fixtures import (
     CODEX_CHILD_SESSION_ID,
+    CODEX_GRANDCHILD_SESSION_ID,
     CODEX_SESSION_ID,
     codex_subagent_trajectory,
     register_via,
@@ -194,13 +195,49 @@ def test_subagents_lists_a_codex_sub_agent_under_its_parent(
             None,
             None,
             "session_meta",
-            None,
+            1,
             None,
             "2026-09-11 17:27:01.5",
             "2026-09-11 17:27:03",
             3,
         )
     ]
+
+
+def test_a_nested_codex_sub_agent_is_listed_under_the_sub_agent_that_spawned_it(
+    tmp_path: Path, read_path: str, shared_lakes_dir: Path
+) -> None:
+    """Rows are keyed by the direct parent, and ``spawn_depth`` says how far down each is."""
+    write_codex_session(tmp_path)
+    write_codex_session(tmp_path, codex_subagent_trajectory())
+    write_codex_session(
+        tmp_path,
+        codex_subagent_trajectory(
+            CODEX_CHILD_SESSION_ID, session_id=CODEX_GRANDCHILD_SESSION_ID, spawn_depth=2
+        ),
+    )
+    connection = duckdb.connect(":memory:")
+    register_via(connection, tmp_path, read_path, lakes_dir=shared_lakes_dir)
+    rows = connection.execute(
+        "SELECT session_id, agent_id, spawn_depth, parent_agent_id FROM subagents ORDER BY spawn_depth"
+    ).fetchall()
+    assert rows == [
+        (CODEX_SESSION_ID, CODEX_CHILD_SESSION_ID, 1, None),
+        (CODEX_CHILD_SESSION_ID, CODEX_GRANDCHILD_SESSION_ID, 2, None),
+    ]
+
+
+def test_a_codex_sub_agent_with_no_stated_depth_has_none(
+    tmp_path: Path, read_path: str, shared_lakes_dir: Path
+) -> None:
+    """A rollout whose lineage sits only at the top of ``session_meta`` states no depth."""
+    trajectory = codex_subagent_trajectory()
+    del trajectory["agent"]["extra"]["spawn_depth"]
+    write_codex_session(tmp_path, trajectory)
+    connection = duckdb.connect(":memory:")
+    register_via(connection, tmp_path, read_path, lakes_dir=shared_lakes_dir)
+    rows = connection.execute("SELECT agent_id, spawn_depth FROM subagents").fetchall()
+    assert rows == [(CODEX_CHILD_SESSION_ID, None)]
 
 
 def test_a_codex_sub_agents_steps_are_its_own_sessions(

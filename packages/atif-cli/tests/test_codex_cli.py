@@ -360,9 +360,9 @@ class TestCodexEndToEnd:
         capsys: pytest.CaptureFixture[str],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """The converter writes the parent into ``agent.extra`` and the view reads it back.
+        """The converter writes the parent and the depth into ``agent.extra`` and the view reads them back.
 
-        The two packages can't import each other, so the key they share is
+        The two packages can't import each other, so the keys they share are
         held together here, through a real materialize and a real query.
         """
         source_root, corpus_root = codex_corpus
@@ -394,7 +394,7 @@ class TestCodexEndToEnd:
         assert json.loads(capsys.readouterr().out)["materialized"] == 2
 
         query(
-            "SELECT session_id, agent_id, link_source, step_count FROM subagents",
+            "SELECT session_id, agent_id, link_source, spawn_depth, step_count FROM subagents",
             corpus_root=corpus_root,
             fmt=OutputFormat.JSON,
         )
@@ -403,6 +403,7 @@ class TestCodexEndToEnd:
                 "session_id": _SESSION_ID,
                 "agent_id": child_id,
                 "link_source": "session_meta",
+                "spawn_depth": 1,
                 "step_count": 2,
             }
         ]

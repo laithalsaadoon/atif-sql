@@ -326,11 +326,11 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:1389`
    `packages/atif-duck/src/atif_duck/infrastructure/registry.py:637`.
 4. Create the core views, then bind `message_embeddings` over the Lance store
    guard-before-bind: a store written by another provider raises rather than
-   returning numerically valid garbage cosine scores (`:1024`, `:1687`).
+   returning numerically valid garbage cosine scores (`:1024`, `:1695`).
 5. Create the macros and the authorship views (`user_steps`, `human_turns`,
    `session_outcomes`), then the analytics views and analytics macros over the
    analytics parquets, which bind against both the parquets and the base views
-   (`:1991`, `packages/atif-duck/src/atif_duck/infrastructure/analytics.py:159`).
+   (`:1999`, `packages/atif-duck/src/atif_duck/infrastructure/analytics.py:159`).
 6. Harden the connection in a fixed order (the memory cap, thread count and
    private spill directory were set before step 3, since registration is what
    needs them): a directory allowlist holding only the spill area, a file
@@ -349,7 +349,7 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:1389`
 
 ### Related
 
-- `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2230`
+- `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2238`
 - `packages/atif-duck/src/atif_duck/domain/catalog.py:59`
 - `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:51`
 - `packages/atif-cli/src/atif_cli/output.py:206`
@@ -366,7 +366,7 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:2142`
    artifacts with a warning), then register the full catalog on a fresh
    in-memory connection; a registration failure or a provider mismatch leaves
    through the classified-error path (a provider mismatch exits 65):
-   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2230`,
+   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2238`,
    `packages/atif-cli/src/atif_cli/duck_errors.py:67`. `--all-corpora` scopes
    the steps to every corpus the lake holds and binds `message_embeddings`
    over each corpus's store (`register_vss_stores`).
@@ -399,7 +399,7 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:2142`
 
 ### Related
 
-- `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1687`
+- `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1695`
 - `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:51`
 - `packages/atif-cli/src/atif_cli/errors.py:30`
 

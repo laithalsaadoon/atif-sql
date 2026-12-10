@@ -50,10 +50,10 @@ materialize use case records the failure against that session and continues, so 
 transcript never aborts a sync (`packages/atif-corpus/src/atif_corpus/domain/ports.py:104-106`).
 
 `atif-duck` reads the corpus root and never imports the packages that wrote it
-(`docs/CONTRACT.md:271`). Its `register` entry point registers raw readers, views, vector search,
+(`docs/CONTRACT.md:274`). Its `register` entry point registers raw readers, views, vector search,
 macros, the authorship views, and the analytics surface in that order, because views bind against
 the raw TEMP tables at CREATE time
-(`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2230`); the per-session raw readers
+(`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2238`); the per-session raw readers
 are `CREATE TEMP TABLE` over `read_json` (`:15`), and every view and macro name is declared in a
 static catalog (`packages/atif-duck/src/atif_duck/domain/catalog.py:30`). `atif-analytics` writes
 parquet plus one SQLite WAL `state.db` under
@@ -62,7 +62,7 @@ parquet plus one SQLite WAL `state.db` under
 machine, into a Lance store it writes through DuckDB's lance extension
 (`packages/atif-embed/pyproject.toml:4`); `atif-duck` reads it back through the same extension,
 never by importing `atif-embed`
-(`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1707-1710`). `atif-models` is the single
+(`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1715-1718`). `atif-models` is the single
 owner of model ids, so no other package hardcodes one (`packages/atif-models/pyproject.toml:4`).
 
 Every corpus is also loaded into one DuckLake, kept at `ATIF_SQL_LAKE_ROOT` beside the corpora.

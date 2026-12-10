@@ -1447,13 +1447,19 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
         # it is a session of its own, and the converter copies the thread that
         # spawned it from its ``session_meta`` into ``agent.extra``
         # (``parent_thread_id``). The second half lists each such session under
-        # its parent: ``session_id`` is the parent session, as above, and
+        # its parent: ``session_id`` is the session that spawned it, and
         # ``agent_id`` is the sub-agent's own session id, so its steps are the
-        # ``steps`` rows of that session. ``link_source`` says ``session_meta``.
-        # The rollout names no spawning call, type or depth in a form these
-        # columns mean, so those stay NULL. The step aggregate is limited to
-        # the spawned sessions, which keeps a corpus with none from paying for
-        # a pass over every step.
+        # ``steps`` rows of that session. ``link_source`` says ``session_meta``,
+        # and ``spawn_depth`` is the depth the rollout states (1 under the
+        # root). The row is keyed by the DIRECT parent: a sub-agent that a
+        # sub-agent spawned is listed under that sub-agent's session, not
+        # under the root as a Claude Code row is, so walking a Codex tree
+        # follows ``agent_id`` to the next row's ``session_id``. The rollout
+        # names no spawning call or type in a form these columns mean, so
+        # those stay NULL, and ``parent_agent_id`` with them because
+        # ``session_id`` already is the direct parent. The step aggregate is
+        # limited to the spawned sessions, which keeps a corpus with none from
+        # paying for a pass over every step.
         con.execute(
             """
             CREATE OR REPLACE VIEW subagents AS
@@ -1483,7 +1489,9 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
             codex_spawned AS (
                 SELECT
                     json_extract_string(t.agent.extra, '$.parent_thread_id')  AS session_id,
-                    t.session_id_path                                         AS agent_id
+                    t.session_id_path                                         AS agent_id,
+                    TRY_CAST(json_extract(t.agent.extra, '$.spawn_depth') AS BIGINT)
+                                                                              AS spawn_depth
                 FROM v_raw_trajectories t
                 WHERE json_extract_string(t.agent.extra, '$.parent_thread_id') IS NOT NULL
             ),
@@ -1523,7 +1531,7 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
                 CAST(NULL AS VARCHAR)                      AS parent_tool_call_id,
                 CAST(NULL AS BIGINT)                       AS parent_step_id,
                 'session_meta'                             AS link_source,
-                CAST(NULL AS BIGINT)                       AS spawn_depth,
+                c.spawn_depth,
                 CAST(NULL AS VARCHAR)                      AS parent_agent_id,
                 a.first_ts,
                 a.last_ts,

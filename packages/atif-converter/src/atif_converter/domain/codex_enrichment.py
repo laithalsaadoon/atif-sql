@@ -44,7 +44,10 @@ Sub-agent lineage
     ``source.subagent.thread_spawn`` (where harbor 0.28.0 reads them) and
     otherwise from the same keys at the top of ``session_meta``, plus
     ``multi_agent_version``. The keys keep Codex's own names, as the ones the
-    port already copies do. A rollout that states none gains none.
+    port already copies do. ``agent.extra["spawn_depth"]`` is the ``depth``
+    that ``thread_spawn`` states (1 for a thread the root spawned), under the
+    name the Claude Code sub-agent list uses, because a bare ``depth`` on an
+    agent block would not say of what. A rollout that states none gains none.
 
 ``AGENT_MESSAGES_DROPPED`` / ``ADDITIONAL_TOOLS_DROPPED``
     ``trajectory.extra["codex_agent_message_count"]`` and
@@ -134,6 +137,11 @@ _SPAWN_KEYS: tuple[str, ...] = ("parent_thread_id", "agent_nickname", "agent_pat
 #: ``agent.extra`` key for the multi-agent runtime the thread ran under, which
 #: ``session_meta`` states at its top level only.
 _MULTI_AGENT_VERSION = "multi_agent_version"
+
+#: ``agent.extra`` key for how many spawns separate the thread from the root,
+#: and the ``thread_spawn`` member that states it.
+_SPAWN_DEPTH = "spawn_depth"
+_THREAD_SPAWN_DEPTH = "depth"
 
 #: ``trajectory.extra`` counts of the response items no step is built from.
 _UNCONVERTED_ITEM_COUNTS: dict[str, str] = {
@@ -330,19 +338,19 @@ def _text(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def _agent_lineage(session_meta: dict[str, Any] | None) -> dict[str, str]:
+def _agent_lineage(session_meta: dict[str, Any] | None) -> dict[str, str | int]:
     """The sub-agent keys a ``session_meta`` payload states, in a fixed order.
 
     ``source.subagent.thread_spawn`` is read first because that is where harbor
     0.28.0 reads the same three keys; the top-level copy covers a rollout that
-    carries only it.
+    carries only it. The depth is stated under ``thread_spawn`` alone.
     """
     if session_meta is None:
         return {}
     source = session_meta.get("source")
     subagent = source.get("subagent") if isinstance(source, dict) else None
     spawn = subagent.get("thread_spawn") if isinstance(subagent, dict) else None
-    lineage: dict[str, str] = {}
+    lineage: dict[str, str | int] = {}
     for key in _SPAWN_KEYS:
         value = _text(spawn.get(key)) if isinstance(spawn, dict) else None
         if value is None:
@@ -352,10 +360,13 @@ def _agent_lineage(session_meta: dict[str, Any] | None) -> dict[str, str]:
     version = _text(session_meta.get(_MULTI_AGENT_VERSION))
     if version is not None:
         lineage[_MULTI_AGENT_VERSION] = version
+    depth = spawn.get(_THREAD_SPAWN_DEPTH) if isinstance(spawn, dict) else None
+    if isinstance(depth, int) and not isinstance(depth, bool):
+        lineage[_SPAWN_DEPTH] = depth
     return lineage
 
 
-def _record_agent_lineage(trajectory: dict[str, Any], lineage: dict[str, str]) -> None:
+def _record_agent_lineage(trajectory: dict[str, Any], lineage: dict[str, str | int]) -> None:
     """Merge ``lineage`` into ``agent.extra``, after the keys the port copied."""
     agent = trajectory.get("agent")
     if not lineage or not isinstance(agent, dict):
