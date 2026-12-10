@@ -258,6 +258,18 @@ def _jobs() -> dict[str, str]:
     }
 
 
+def test_no_job_is_named_by_an_expression() -> None:
+    # A skipped job is listed under its name as written, so an expression in the name of a
+    # job that pull requests skip shows up unexpanded in every pull request's checks.
+    names = {
+        job: found.group(1)
+        for job, text in _jobs().items()
+        if (found := re.search(r"^    name: (.+)$", text, flags=re.MULTILINE))
+    }
+    assert set(names) == set(_jobs()), "every job has a name"
+    assert [job for job, name in names.items() if "${{" in name] == []
+
+
 def _code(job: str) -> str:
     """A job's text without its comment lines."""
     return "\n".join(line for line in job.splitlines() if not line.lstrip().startswith("#"))
@@ -1986,8 +1998,12 @@ def _gone(pid: int) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return True
-    stat = Path(f"/proc/{pid}/stat")
-    return stat.exists() and stat.read_text("utf-8").rpartition(")")[2].split()[0] == "Z"
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text("utf-8").rpartition(")")[2].split()[0]
+    except FileNotFoundError:
+        # It ended and was reaped between the signal and the read.
+        return True
+    return state == "Z"
 
 
 def test_a_command_that_runs_out_of_time_takes_what_it_started_with_it(tmp_path: Path) -> None:
