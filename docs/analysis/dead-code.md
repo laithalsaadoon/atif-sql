@@ -14,7 +14,7 @@ declaration with no consumer**: a name in an `__all__` that nothing imports.
 **Technique, and what it cannot see.** No code index covers this repo (there is no `.codegraph/`, no LSP index, no AST
 symbol graph), and no dead-code analyzer is wired into the project: `grep -n
 "vulture|dead|unused|deptry|knip"` over `pyproject.toml` and `mise.toml` returns
-only unrelated hits, ty's `unused-ignore-comment` rule at `pyproject.toml:474`
+only unrelated hits, ty's `unused-ignore-comment` rule at `pyproject.toml:477`
 and a comment about it on line 465. The
 finding set is therefore derived, in these passes:
 
@@ -92,8 +92,8 @@ Enforced gates are why the list is short rather than thin. ruff runs
 commented-out code, with two carve-outs: `pyproject.toml:287`
 (`"**/__init__.py" = ["F401", "E402"]`), and the vendored harbor tree, which
 ruff doesn't lint at all (`pyproject.toml:189`). pyright runs
-`typeCheckingMode = "strict"` (`pyproject.toml:701`) over every `src/` and
-`tests/` tree plus `scripts` and `fuzz` (`pyproject.toml:702-720`) at zero errors, which enforces
+`typeCheckingMode = "strict"` (`pyproject.toml:704`) over every `src/` and
+`tests/` tree plus `scripts` and `fuzz` (`pyproject.toml:705-723`) at zero errors, which enforces
 `reportUnusedFunction` / `reportUnusedClass` / `reportUnusedVariable` for every
 `_`-prefixed definition unused inside its own file. Neither gate can see a
 *public* symbol that no other module imports, and that gap is exactly what the
