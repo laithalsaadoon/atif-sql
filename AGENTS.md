@@ -798,3 +798,19 @@ and pytest's `testpaths` skip the directory.
 Migration parity oracles are not part of this repo. Parity is not a standing
 gate: re-running one would need a reference implementation this workspace does
 not depend on.
+
+## Agents
+
+`.claude/agents/` holds this repository's standing agents. Each is a Claude
+Code agent definition with one concern, and it proposes a change or reports
+on one and never merges.
+
+- `conformance` (`.claude/agents/conformance.md`) holds the chain that the
+  Conformance section describes. Hand it a new release of Claude Code, Codex,
+  or harbor, a drift row, or a Conformance watch issue, and it reproduces the
+  gap with the conformance tool, fixes it on a branch at the point of the
+  chain that is wrong, and proposes the change. Hand it a change that touches
+  the converter, the vendored ATIF models, the corpus reader, the lake, the
+  views, `conformance/`, `fuzz/`, or the pins, and it reviews the change
+  against the same standard before anyone merges. `claude --agent
+  conformance` runs a session as it.
