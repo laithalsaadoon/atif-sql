@@ -17,7 +17,8 @@ run the task, read the report, make the fix it names, move the pin.
 
 The tool lives in `conformance/`. No wheel carries it and no `atif-sql` command reaches it.
 `CONTRIBUTING.md` ("Conformance") describes its parts; `AGENTS.md` ("Conformance") has the
-allowlist's layout.
+allowlist's layout. `.claude/agents/conformance.md` defines the agent that works this runbook
+and reviews a change to the chain against it.
 
 ## What is checked at each point
 
