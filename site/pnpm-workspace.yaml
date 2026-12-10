@@ -29,3 +29,11 @@ pmOnFail: ignore
 # @expressive-code/core ships a postcss-nested 7 range.
 overrides:
   postcss-nested: 7.0.2
+  # GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff and GHSA-4x64-245j-54h4 (css-what < 8.1.0). css-what
+  # reaches the site on one path: astro depends on svgo, and svgo 4.1.0, the newest release, takes
+  # css-what ^7.0.0 itself and again through css-select ^6.0.0, so both resolve 7.0.0. astro 7.5.0,
+  # the newest release, still takes svgo ^4.1.0, so no update of a parent reaches the fix. css-what
+  # 8 is ESM-only and exports the same names as 7, and svgo and css-select import it as ES modules.
+  # Drop this override once svgo ships a css-what range that admits 8.1.0, directly and through
+  # its css-select.
+  css-what: 8.1.0
