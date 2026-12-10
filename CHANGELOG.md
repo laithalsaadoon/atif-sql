@@ -1,3 +1,46 @@
+## v0.9.0 (2026-12-10)
+
+### Feat
+
+- **duck**: add hop examples that read a keyword hit or a story as its steps
+- **cli**: share one scope grammar, session resolver and step reference across retrieval commands
+- **cli**: list sessions, describe a view, and point story rows at a step range
+- **cli**: find steps by keyword in messages, tool arguments, and tool results
+- **cli**: add read, and give each search hit its step, time, session kind and a reference
+- **duck**: add the transcript table macro, a session's steps with their calls and results
+- **cli**: cap query output with --max-rows and --max-cell-chars
+- **duck**: list a Codex sub-agent session under the session that spawned it
+- **converter**: keep what a multi-agent Codex rollout says about tools, parents and agents
+- **conformance**: the engine leg loads ATIF into a corpus and a lake and holds every query surface to it
+- **conformance**: hold the vendored ATIF models and validator to an upstream harbor release
+- **conformance**: record Codex rollouts by driving the real CLI against a local stand-in
+- **conformance**: record Claude Code sessions by driving the installed CLI against a local stand-in
+- **conformance**: a development tool that runs sessions through the chain and names what to fix
+- **conformance**: an allowlist of record shapes, held to the converter's code
+- **converter**: name every known record type so `other` means unknown
+
+### Fix
+
+- **conformance**: leave the keyword search example out of what the fixtures must populate
+- **cli**: search a session named by --session whatever its kind
+- **cli**: clip a map keyed by dates under --max-cell-chars
+- **cli**: exit 64 on a --since or --until outside the calendar
+- **cron**: delete only rotated logs and read more crontab spellings
+- **cron**: find the refresh script from the crontab and rotate the lane log
+- **converter**: keep the depth a Codex sub-agent rollout states
+- **duck**: keep a person's mid-turn message a human turn, and report an origin kind no rule names
+- **duck**: keep machine-written user steps out of human_turns
+- **converter**: keep what a Claude Code user record says about its author
+- **converter**: litellm v1.112.0 prices, and 1-hour cache writes at the 1-hour rate
+- **test**: count a process reaped during the read of its state as gone
+- **conformance**: hold the chain to the values a session carries, and never pass a run that checked nothing
+- **conformance**: keep the values of local variables out of a logged traceback
+
+### Perf
+
+- **duck**: strip a user message once in step_author
+- **corpus**: look up each session's watermark entries instead of filtering them all
+
 ## v0.8.0 (2026-11-19)
 
 ### Feat
