@@ -2000,10 +2000,25 @@ def _gone(pid: int) -> bool:
         return True
     try:
         state = Path(f"/proc/{pid}/stat").read_text("utf-8").rpartition(")")[2].split()[0]
-    except FileNotFoundError:
-        # It ended and was reaped between the signal and the read.
+    except (FileNotFoundError, ProcessLookupError):
+        # It ended and was reaped between the signal and the read: before the file was
+        # opened the entry is missing, and after it the read reports no such process.
         return True
     return state == "Z"
+
+
+@pytest.mark.parametrize("reaped", [FileNotFoundError, ProcessLookupError])
+def test_a_process_reaped_while_its_state_is_read_counts_as_gone(
+    monkeypatch: pytest.MonkeyPatch, reaped: type[OSError]
+) -> None:
+    # This process answers the signal, so only the read can say it ended.
+    assert not _gone(os.getpid())
+
+    def read_text(self: Path, *args: object, **kwargs: object) -> str:
+        raise reaped(str(self))
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert _gone(os.getpid())
 
 
 def test_a_command_that_runs_out_of_time_takes_what_it_started_with_it(tmp_path: Path) -> None:
