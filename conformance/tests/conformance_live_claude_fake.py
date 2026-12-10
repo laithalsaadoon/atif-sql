@@ -10,7 +10,9 @@ streamed request per turn, runs the tool calls it is answered with (reading
 a file, failing a shell command, starting a sub-agent conversation, and
 ``/compact`` replacing the conversation by its summary), and writes a session
 file under ``<CLAUDE_CONFIG_DIR>/projects/`` whose records are copies of the
-committed fixture's with the conversation put in.
+committed fixture's with the conversation put in: each answer with the
+message id and the usage the endpoint sent, each tool result, and for a
+compaction the command and the summary record.
 
 ``mode`` plants one failure per test: see :data:`MODES`. Every mode leaves
 the environment it was started with in ``<CLAUDE_CONFIG_DIR>/fake-environment.json``.
@@ -50,6 +52,7 @@ MODES = (
     "extra-turn",
     "phones-home",
     "new-record-type",
+    "renames-model",
 )
 
 _TOOLS = [{"name": name, "input_schema": {"type": "object"}} for name in ("Read", "Bash", "Agent")]
@@ -76,15 +79,20 @@ def _option(arguments: list[str], name: str) -> str | None:
     return arguments[arguments.index(name) + 1] if name in arguments else None
 
 
-def _stream_content(body: bytes) -> list[dict[str, Any]]:
-    """The content blocks a Messages API event stream adds up to."""
+def _stream_message(body: bytes) -> dict[str, Any]:
+    """What a Messages API event stream adds up to: the message's id, usage and content."""
     blocks: list[dict[str, Any]] = []
     partial: dict[int, str] = {}
+    message: dict[str, Any] = {}
     for line in body.decode().splitlines():
         if not line.startswith("data: "):
             continue
         event = json.loads(line.removeprefix("data: "))
-        if event["type"] == "content_block_start":
+        if event["type"] == "message_start":
+            message = {"id": event["message"]["id"], "usage": dict(event["message"]["usage"])}
+        elif event["type"] == "message_delta":
+            message["usage"].update(event["usage"])
+        elif event["type"] == "content_block_start":
             blocks.append(dict(event["content_block"]))
         elif event["type"] == "content_block_delta":
             block, delta = blocks[event["index"]], event["delta"]
@@ -95,7 +103,7 @@ def _stream_content(body: bytes) -> list[dict[str, Any]]:
                 block[key] += delta[key]
     for index, text in partial.items():
         blocks[index]["input"] = json.loads(text)
-    return blocks
+    return {**message, "content": blocks}
 
 
 class _Fake:
@@ -116,10 +124,14 @@ class _Fake:
         self.records: list[tuple[Path, dict[str, Any]]] = []
         self.parents: dict[Path, str] = {}
 
-    def ask(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """One model turn: a streamed Messages request, or a canned answer with no endpoint."""
+    def ask(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
+        """One model turn: a streamed Messages request, or a canned answer with no endpoint.
+
+        The answer is the message as the CLI stores it: its id, usage and content.
+        """
         if self.base_url is None:
-            return [{"type": "text", "text": "An answer made without an endpoint."}]
+            text = "An answer made without an endpoint."
+            return {"id": f"msg_{uuid.uuid4().hex}", "content": [{"type": "text", "text": text}]}
         request = urllib.request.Request(  # noqa: S310 - the test's own loopback endpoint
             f"{self.base_url}/v1/messages?beta=true",
             data=json.dumps(
@@ -135,7 +147,7 @@ class _Fake:
             headers={"content-type": "application/json", "user-agent": "fake-claude"},
         )
         with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310
-            return _stream_content(response.read())
+            return _stream_message(response.read())
 
     def note(self, file: Path, kind: str, message: dict[str, Any], **extra: Any) -> None:
         """Queue one session record: the fixture's record of that type with ``message`` in it."""
@@ -172,14 +184,20 @@ class _Fake:
             self.note(side, "user", delegated[0], isSidechain=True, agentId="a1")
             report = self.converse(delegated, side, isSidechain=True, agentId="a1")
             return {**result, "content": report, "is_error": False}
-        return {**result, "content": "Exit code 2", "is_error": True}
+        failed = f"Exit code 2\n{call['input'].get('command')}: no such file or directory"
+        return {**result, "content": failed, "is_error": True}
 
     def converse(self, messages: list[dict[str, Any]], file: Path, **extra: Any) -> str:
         """Ask until an answer calls no tool; returns the last answer's text."""
         while True:
-            reply = self.ask(messages)
+            answer = self.ask(messages)
+            reply = answer["content"]
             messages.append({"role": "assistant", "content": reply})
-            self.note(file, "assistant", {"model": self.model, "content": reply}, **extra)
+            # A release that renames a member the conversion reads: the planted case.
+            model_key = "model_id" if self.mode == "renames-model" else "model"
+            self.note(file, "assistant", {**answer, model_key: self.model}, **extra)
+            if self.mode == "renames-model":
+                del self.records[-1][1]["message"]["model"]
             calls = [block for block in reply if block["type"] == "tool_use"]
             if not calls or self.mode == "skips-tools":
                 return "".join(str(block.get("text", "")) for block in reply)
@@ -193,8 +211,19 @@ class _Fake:
             json.loads(state.read_text("utf-8")) if state.exists() else []
         )
         if text == "/compact":
-            summary = self.ask([*messages, {"role": "user", "content": "Summarize."}])
-            messages = [{"role": "user", "content": [{"type": "text", "text": summary[0]["text"]}]}]
+            asked = self.ask([*messages, {"role": "user", "content": "Summarize."}])
+            summary = asked["content"][0]["text"]
+            messages = [{"role": "user", "content": [{"type": "text", "text": summary}]}]
+            # What the CLI keeps of a compaction: the command, and the summary without its tags.
+            command = "<command-name>/compact</command-name>"
+            self.note(self.session_file, "user", {"content": command})
+            kept = summary.replace("<summary>", "").replace("</summary>", "").strip()
+            self.note(
+                self.session_file,
+                "user",
+                {"content": f"This session is being continued. Summary:\n{kept}"},
+                isCompactSummary=True,
+            )
             answer = "Compacted"
         else:
             if messages and messages[-1]["role"] == "user":

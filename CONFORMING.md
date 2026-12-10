@@ -28,15 +28,16 @@ look is never a pass.
 
 | Point | Leg | Check | Drift means |
 | --- | --- | --- | --- |
-| `claude-code`, `codex` | `shapes` | `read-sessions` | never drift; `not-run` when a session file could not be read |
+| `claude-code`, `codex` | `shapes` | `read-sessions` | never drift; `not-run` when a session file could not be read, when a line written in full is not a JSON object, or when the sidecar of a subagent is not one |
 | | | `record-types` | a record type the allowlist does not list |
 | | | `subtypes` | a system subtype, attachment type, response item, event or item type it does not list |
-| | | `content-blocks` | a content block type it does not list |
-| | | `keys` | a key on a record or payload type whose keys are listed |
+| | | `content-blocks` | a content block type it does not list, or a message content that is no longer text or a list of blocks |
+| | | `keys` | a key the allowlist does not list: on a record or payload type, in an object below it that the conversion reads (a message, a token count), on a content block, or in the sidecar of a subagent |
 | | | `cli-version` | sessions from a CLI newer than the allowlist's `verified_through` |
 | | `convert` | `convert` | the converter raised on a session |
 | | | `validate` | the vendored ATIF validator rejects a trajectory the converter wrote |
-| | | `price` | a model that used tokens has no price |
+| | | `price` | a model that used tokens has no price, or a step that used tokens names no model |
+| | | `values` | the trajectories do not carry what the sessions held: a kind of value (answer text, a model, token counts, tool names, tool results) is missing from the whole set, or a recorded session lacks a value its scenario scripted |
 | `atif` | `atif` | `upstream-release` | never drift; `not-run` when harbor could not be installed |
 | | | `vendored-models` | a vendored model or validator file differs from that harbor release, or the files match and the recorded release is older |
 | | | `json-schema` | the `Trajectory` JSON Schema differs from upstream's |
@@ -45,8 +46,8 @@ look is never a pass.
 | `engine` | `engine` | `materialize` | a session that converts is not in the corpus, or is stored differently from the converter's output |
 | | | `lake` | the lake did not load, or `lake verify` finds a difference |
 | | | `views-bind` | a catalog view or macro does not bind, or its columns differ from the catalog |
-| | | `examples` | a derived example query fails |
-| | | `invariants` | a trajectory and its rows disagree on steps, tool calls, tool results, tokens, agent, version, model, or cost |
+| | | `examples` | a derived example query fails; `not-run` when one returns no row over the Claude Code fixtures, which hold what every view reads |
+| | | `invariants` | a trajectory and its rows disagree: on the counts of steps, tool calls and tool results, on the token sums, on the value of a message, model name, tool name, call id or text result (compared as digests), or on the agent, version, model or cost |
 | | | `reference-load` | a trajectory written by harbor's own models, with no transcript behind it, does not load |
 | | | `reference-query` | it loads, and a view, macro, example, or fact fails over it |
 
@@ -56,19 +57,27 @@ Sessions come from three sources, and each row says which one it ran over:
   the only source a pull request uses.
 - `local`: a directory of real sessions read in place, by default your own
   `~/.claude/projects` and `~/.codex/sessions` when they exist (`--claude-dir`, `--codex-dir`,
-  and `--newest N` for how many of the newest it takes, 20 by default).
+  and `--newest N` for how many of the newest it takes, 20 by default). A default directory
+  that does not exist leaves no row, unless you asked for the source by name
+  (`--source local`): then it is a `not-run` row.
 - `live`: fresh sessions, recorded by driving the installed `claude` and `codex` through
   scripted scenarios (a text turn, a tool call, a failing tool, thinking or reasoning,
   compaction, and for Claude Code a sub-agent) in a throwaway configuration directory. The
   CLI talks to a stand-in for its model endpoint on `127.0.0.1` that replays scripted
   responses, so the real CLI writes a real session file at its real version with no model
-  call and no credential.
+  call and no credential. Because the stand-in scripted every answer, the tool knows what
+  each recorded session must hold, and the `values` row asks the converted trajectory for
+  it: each prompt and answer, the reasoning, each tool call with its arguments and its
+  result, the model, and the token counts the stand-in reported.
 
 ## 1. Run the task
 
 Each task prints a Markdown report and exits 0 (every row passed), 1 (drift), or 3 (no drift,
 and something could not run). Arguments after the task name go to the tool;
-`uv run python conformance/run.py --help` lists them.
+`uv run python conformance/run.py --help` lists them. A run that checks nothing never exits
+0: a selection that leaves no leg or no source (`--offline` with a leg that needs the
+network, or with only the `live` or `local` source) is a usage error, exit 2, and a leg that
+no session reached is a `not-run` row.
 
 | Your goal | Run | Needs |
 | --- | --- | --- |
@@ -107,8 +116,13 @@ narrow a run.
 
 What a run reads and writes: it reads session files in place and writes only under its
 working directory, never under a session directory, the repository, `~/.atif-sql`,
-`~/.claude` or `~/.codex`. Evidence lines hold names, counts and paths, never a value from a
-session.
+`~/.claude` or `~/.codex`. Evidence lines hold names, counts, digests and paths, never a
+value from a session. An error message is the one thing that can quote a value: the
+converter, the validator and DuckDB each say what they failed on. Over the fixtures and a
+recording that value is synthetic and the message is printed. Over the `local` source the
+report gives the error's type and withholds its message, and the shipped packages' loggers
+are silenced meanwhile; `--quote-errors` prints the messages when you need them, in a report
+you then keep to yourself.
 
 ## 2. Read the report
 
@@ -139,11 +153,28 @@ The CLI writes something the allowlist, `conformance/known_shapes.json`, does no
   allowlist section and the set in the converter that decides the disposition.
 - **`keys`**: read what the key carries in a real session, decide whether the conversion
   should read it, then add it to the key list the row names. A new key the converter should
-  read is conversion work; one it can ignore is one line in the allowlist.
+  read is conversion work; one it can ignore is one line in the allowlist. The key lists go
+  below a record's first level where the conversion reads: `nested_keys` (scopes are paths
+  such as `assistant.message` or `event_msg/token_count.info.last_token_usage`),
+  `content_block_keys` (by block type) and `sidecar_keys` (`agent-*.meta.json`). A new key
+  there, beside a `price` or `values` row over the same sessions, is a rename: the member
+  the conversion reads is gone and this is its new name. A row that says a scope "is not an
+  object", or a `content-blocks` row naming `(not text or a list of blocks)`, is a value
+  that changed kind, and is fixed in the conversion, not in the allowlist.
 - **`convert`** and **`validate`**: the converter raised, or wrote a trajectory the vendored
   validator rejects. The row names the session and the agent's `*_conversion.py`.
 - **`price`**: a model has no price. Refresh the price table with
-  `scripts/update_prices.py`; never edit the JSON by hand.
+  `scripts/update_prices.py`; never edit the JSON by hand. When the row says steps used
+  tokens and name no model, no price is missing: the conversion lost the model, and the row
+  names the conversion module and the member each agent's sessions carry it in.
+- **`values`**: the conversion ran, the validator accepted the result, and something the
+  session held is not in the trajectory. "No agent step names a model, in N of them" means
+  the whole set lost that kind of value, which is what reading a renamed member looks like;
+  the `keys` row of the same sessions usually names the new member. Over `live` sessions a
+  line names the scenario and the scripted value that is missing ("scenario tool-call: the
+  result of tool call 1 (`Read`) is not marked failed"). Fix the conversion, or the scenario
+  file the row lists when the CLI now stores that answer differently and the trajectory is
+  right. The row prints counts and scenario names, never the text.
 - **`cli-version`**: the last row left on a healthy new release. It is the pin, described
   under step 4.
 
@@ -186,9 +217,17 @@ The trajectories are valid ATIF and the corpus, the lake, or a view does not tak
   producer; a verify difference names the table and the session.
 - **`views-bind`** and **`examples`**: the evidence names the view or macro. Fix its DDL
   where the row points, or the catalog entry in `atif_duck/domain/catalog.py` when the DDL
-  is right.
-- **`invariants`**: the line names the session, the fact, and both values. A count that is
-  lower in the rows points at the expression that reads that step member.
+  is right. The `examples` row also says how many examples returned rows and names the ones
+  that returned none: a query over a view that holds nothing for those sessions ran and
+  showed nothing. Over the Claude Code fixtures, which call every tool a view reads by name
+  (`TodoWrite`, `TaskCreate`, `TaskUpdate`, `Skill`, `Agent`) and hold an image, an empty
+  example makes the row `not-run`: either the view stopped reading the call, or a new view
+  needs a fixture session that exercises it.
+- **`invariants`**: the line names the session, the fact, and both sides. A count that is
+  lower in the rows points at the expression that reads that step member. A fact named
+  "digest" compares the values themselves: the two digests differ when the column holds
+  other text than the trajectory, for example when it reads the wrong member, even though
+  every count agrees.
 - **`reference-load`** naming unset fields: a new harbor release added fields. Set them in
   `full_document` in `conformance/isolated/reference_trajectories.py`, run again, and decide
   whether a column should carry them.
@@ -224,6 +263,10 @@ Finish with `mise run conformance` and `mise run check`.
 | `sessions` (live) | the binary reports another version than the run asked for | install the version you named |
 | `sessions` (live) | the CLI exited nonzero, did not finish, or wrote no session file | rerun with `--workdir DIR` and read the CLI's output under `DIR/live/<agent>/` |
 | `sessions` (live) | the CLI made fewer or more model calls than the scenario scripts | the release changed when it calls the model, or renamed a tool: adjust the scenario under `conformance/scenarios/` |
+| `sessions` (local) | the run asked for the `local` source and the directory is absent | name one with `--claude-dir` or `--codex-dir`, or drop `--source local` |
+| `shapes`, `convert` | the leg had nothing to check | no source delivered sessions to it; the `sessions` row above it says why |
+| `read-sessions` | a line written in full is not a JSON object, or a file ends in a line cut short | the names on that line were compared with nothing; the row names the file. Only the `local` source accepts a last line cut short, as a session still being written |
+| `examples` | an example returned no row over the Claude Code fixtures | fix the view, or add a fixture session that holds what the view reads |
 | `upstream-release` | `uv` is missing, or the network is | fix the environment |
 | `upstream-release` | the release is inside the `exclude-newer` window | wait: see below |
 | engine rows | DuckDB's ducklake extension is not installed, in an offline run | run `mise run conformance:engine` once with the network |
@@ -288,4 +331,14 @@ produces.
 - The analytics views and macros are not part of `views-bind` and `examples`: they read the
   output of the analyze pipelines, which no session produces.
 - An ATIF field with no column in the lake is not compared, because there is nothing to
-  compare it with.
+  compare it with. A step's reasoning is one: the convert leg checks that the trajectory
+  carries it, and no view has a column for it.
+- Keys are compared at a record's first level and in the objects listed under
+  `nested_keys`, `content_block_keys` and `sidecar_keys`. A tool's input and a tool's
+  structured result are free-form and are not walked.
+- The `values` row asks a recording for exact values and any other source for a floor: a
+  kind of value missing from every session of the set. One session of twenty that lost its
+  answer text is not seen over `local` sessions.
+- The recorded scenarios call `Read`, `Bash` and `Agent`. The tools behind the todo, task
+  and skill views are not offered to a non-interactive run, so a change to their input
+  shape shows in `local` sessions and in the fixtures' views, not in a recording.

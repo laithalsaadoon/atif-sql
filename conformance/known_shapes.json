@@ -172,6 +172,7 @@
         "thinkingDurationMs",
         "timestamp",
         "toolInputStreamMs",
+        "toolLimits",
         "type",
         "userType",
         "uuid",
@@ -199,6 +200,7 @@
         "session_id",
         "slug",
         "timestamp",
+        "toolLimits",
         "type",
         "userType",
         "uuid",
@@ -385,6 +387,8 @@
         "toolDenialBeforeRun",
         "toolDenialKind",
         "toolEndsTurn",
+        "toolLimits",
+        "toolResultFileRefusal",
         "toolResultRemedy",
         "toolResultScreened",
         "toolUseResult",
@@ -411,7 +415,92 @@
       "server_tool_use",
       "service_tier",
       "speed"
-    ]
+    ],
+    "nested_keys": {
+      "assistant.message": [
+        "container",
+        "content",
+        "context_management",
+        "diagnostics",
+        "id",
+        "model",
+        "role",
+        "stop_details",
+        "stop_reason",
+        "stop_sequence",
+        "type",
+        "usage"
+      ],
+      "user.message": [
+        "content",
+        "role"
+      ]
+    },
+    "content_block_keys": {
+      "image": [
+        "source",
+        "type"
+      ],
+      "text": [
+        "text",
+        "type"
+      ],
+      "thinking": [
+        "signature",
+        "thinking",
+        "type"
+      ],
+      "tool_result": [
+        "content",
+        "is_error",
+        "tool_use_id",
+        "type"
+      ],
+      "tool_result/document": [
+        "source",
+        "type"
+      ],
+      "tool_result/image": [
+        "source",
+        "type"
+      ],
+      "tool_result/text": [
+        "text",
+        "type"
+      ],
+      "tool_result/tool_reference": [
+        "tool_name",
+        "type"
+      ],
+      "tool_use": [
+        "id",
+        "input",
+        "name",
+        "type"
+      ]
+    },
+    "sidecar_keys": {
+      "agent_meta": [
+        "agentType",
+        "description",
+        "effort",
+        "finished",
+        "inWorkflowRun",
+        "isBuiltIn",
+        "isFork",
+        "launchedWithDefaults",
+        "model",
+        "modelNotNamed",
+        "parentAgentId",
+        "pickedEffortModel",
+        "requestNonInteractive",
+        "requestShape",
+        "spawnDepth",
+        "stoppedByUser",
+        "toolUseId",
+        "workflowPhase"
+      ]
+    }
   },
   "codex": {
     "verified_through": "0.175.0",
@@ -800,6 +889,51 @@
       "world_state": [
         "full",
         "state"
+      ]
+    },
+    "nested_keys": {
+      "event_msg/token_count.info": [
+        "last_token_usage",
+        "last_usage_includes_reasoning",
+        "model_context_window",
+        "total_token_usage"
+      ],
+      "event_msg/token_count.info.last_token_usage": [
+        "cache_write_input_tokens",
+        "cached_input_tokens",
+        "input_tokens",
+        "output_tokens",
+        "reasoning_output_tokens",
+        "total_tokens"
+      ],
+      "event_msg/token_count.info.total_token_usage": [
+        "cache_write_input_tokens",
+        "cached_input_tokens",
+        "input_tokens",
+        "output_tokens",
+        "reasoning_output_tokens",
+        "total_tokens"
+      ],
+      "response_item/reasoning.summary[]": [
+        "text",
+        "type"
+      ]
+    },
+    "content_block_keys": {
+      "input_image": [
+        "detail",
+        "image_url",
+        "type"
+      ],
+      "input_text": [
+        "text",
+        "type"
+      ],
+      "output_text": [
+        "annotations",
+        "logprobs",
+        "text",
+        "type"
       ]
     }
   }

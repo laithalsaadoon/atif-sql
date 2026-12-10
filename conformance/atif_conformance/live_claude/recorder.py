@@ -48,7 +48,7 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, cast
 
-from atif_conformance.live_claude.standin import Kind, StandIn
+from atif_conformance.live_claude.standin import USAGE, Kind, StandIn
 from atif_conformance.model import FixHere
 
 if TYPE_CHECKING:
@@ -149,10 +149,16 @@ class Tree:
 
 @dataclass(frozen=True, slots=True)
 class Recording:
-    """What a recording did: the scenarios it ran and every request the stand-in received."""
+    """What a recording did: the scenarios it ran and every request the stand-in received.
+
+    ``sessions`` holds, per scenario in run order, the scenario as it ran
+    (its project directory filled in) and the session file the CLI wrote for
+    it.
+    """
 
     scenarios: tuple[str, ...]
     exchanges: tuple[Exchange, ...]
+    sessions: tuple[tuple[Scenario, Path], ...] = ()
 
     def summary(self) -> str:
         """One clause for the session set's description: scenarios, requests, refusals."""
@@ -380,7 +386,8 @@ def _record_scenario(
     *,
     model: str | None,
     timeout: float,
-) -> None:
+) -> Path:
+    """Run one scenario's prompts and return the session file the CLI wrote for it."""
     for name, text in scenario.files:
         path = tree.project / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -403,12 +410,14 @@ def _record_scenario(
             timeout=timeout,
             fix_here=fix_here,
         )
-    if not list(tree.projects.glob(f"*/{session_id}.jsonl")):
+    written = sorted(tree.projects.glob(f"*/{session_id}.jsonl"))
+    if not written:
         message = (
             f"scenario {scenario.name}: `{binary}` exited 0 and wrote no session file "
             f"under {tree.projects}"
         )
         raise RecordingError(message, fix_here)
+    return written[0]
 
 
 def record(
@@ -430,16 +439,25 @@ def record(
     if real_model:
         environment = real_model_environment(tree)
         model = None if environment.get("ANTHROPIC_MODEL") else MODEL
-        for scenario in placed:
-            _record_scenario(binary, scenario, tree, environment, model=model, timeout=timeout)
-        return Recording(names, ())
+        sessions = [
+            (
+                scenario,
+                _record_scenario(binary, scenario, tree, environment, model=model, timeout=timeout),
+            )
+            for scenario in placed
+        ]
+        return Recording(names, (), tuple(sessions))
+    sessions = []
     with StandIn(tree.request_log) as standin:
         environment = standin_environment(tree, standin.url)
         for scenario in placed:
             standin.use(scenario)
-            _record_scenario(binary, scenario, tree, environment, model=MODEL, timeout=timeout)
+            session = _record_scenario(
+                binary, scenario, tree, environment, model=MODEL, timeout=timeout
+            )
             check_scripts(scenario, standin.exchanges)
-        return Recording(names, standin.exchanges)
+            sessions.append((scenario, session))
+        return Recording(names, standin.exchanges, tuple(sessions))
 
 
 __all__ = [
@@ -449,6 +467,7 @@ __all__ = [
     "PROMPT_TIMEOUT",
     "RECORDER_FILE",
     "STANDIN_FILE",
+    "USAGE",
     "VERSION_TIMEOUT",
     "Recording",
     "RecordingError",

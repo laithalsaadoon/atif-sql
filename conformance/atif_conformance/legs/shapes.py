@@ -6,16 +6,25 @@ For each session set it reads every record's type, the kind inside it, its
 content block types, its keys and the CLI version stamped on it, and compares
 them with the allowlist half for that agent. It reports six rows per set:
 
-* ``read-sessions``: every file of the set was read. A file that could not
-  be opened makes this ``not-run``, since a scan that skipped a file has not
-  looked at everything.
+* ``read-sessions``: every file of the set was read, line by line. A file
+  that could not be opened makes this ``not-run``, since a scan that skipped
+  a file has not looked at everything. So does a line that was written in
+  full and is not a JSON object, and a subagent sidecar that is not one: the
+  names on it were never compared. A last line cut short is a session still
+  being written, which only a developer's own directory holds; in the
+  fixtures or a recording it is ``not-run`` too.
 * ``record-types``: record types.
 * ``subtypes``: the kinds inside a record type (a Claude Code ``system``
   subtype or attachment type; a Codex response item, event or item type).
 * ``content-blocks``: content block types inside a message, and inside a
   tool result.
-* ``keys``: keys on a record type, or in a usage block or a Codex payload,
+* ``keys``: keys on a record type, in a usage block or a Codex payload, in
+  an object below those that the conversion reads (``nested_keys``: a
+  message, a token count), on a content block, or in a subagent's sidecar,
   that its key list doesn't hold. A scope with no key list isn't compared.
+  A value that is not the kind the conversion reads (an object where a list
+  of blocks was, text where an object was) is reported here and under
+  ``content-blocks`` with the conversion module as the place to fix.
 * ``cli-version``: no session was written by a CLI newer than the allowlist's
   ``verified_through``.
 
@@ -29,8 +38,23 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final
 
-from atif_conformance.allowlist import HARNESS_KEYS, diff_inventory
-from atif_conformance.model import AGENT_POINTS, FixHere, Leg, Point, Result, Status
+from atif_conformance.allowlist import (
+    HARNESS_KEYS,
+    MISSING_TYPE,
+    NOT_A_BLOCK,
+    NOT_AN_OBJECT,
+    NOT_BLOCKS,
+    diff_inventory,
+)
+from atif_conformance.model import (
+    AGENT_POINTS,
+    REAL_SESSIONS_SOURCE,
+    FixHere,
+    Leg,
+    Point,
+    Result,
+    Status,
+)
 from atif_conformance.pins import PINS_FILE
 from atif_converter.domain.agents import AgentSource
 
@@ -39,6 +63,7 @@ if TYPE_CHECKING:
 
     from atif_conformance.allowlist import NewKey, NewName, NewVersion
     from atif_conformance.model import LegContext, SessionSet
+    from atif_conformance.scan import ScanStats
 
 NAME: Final = "shapes"
 
@@ -99,6 +124,25 @@ _CODE_SITES: Final[dict[tuple[AgentSource, str], tuple[str, str, str]]] = {
     ),
 }
 
+#: The module that turns each agent's records into a trajectory: where a value of another
+#: kind than the conversion reads has to be handled.
+_CONVERSION_MODULES: Final[dict[AgentSource, str]] = {
+    AgentSource.CLAUDE_CODE: f"{_DOMAIN}/claude_code_conversion.py",
+    AgentSource.CODEX: f"{_DOMAIN}/codex_conversion.py",
+}
+
+#: Names and keys the inventory records for a value of the wrong kind, not for a name a
+#: session wrote. Nobody adds these to the allowlist.
+_KIND_FINDINGS: Final = frozenset({MISSING_TYPE, NOT_A_BLOCK, NOT_AN_OBJECT, NOT_BLOCKS})
+
+_KEYS_CLEAN: Final = (
+    "every key is listed for its record or payload type, for the objects below it that the "
+    "conversion reads, for its content blocks and for the subagent sidecars"
+)
+
+#: How many files a row names before it says how many more there are.
+_FILE_LIMIT: Final = 5
+
 #: The pins file's key for each agent.
 _PIN_KEYS: Final[dict[AgentSource, str]] = {
     AgentSource.CLAUDE_CODE: "claude-code",
@@ -106,21 +150,35 @@ _PIN_KEYS: Final[dict[AgentSource, str]] = {
 }
 
 
+def _kind_fix(agent: AgentSource, what: str) -> FixHere:
+    return FixHere(
+        _CONVERSION_MODULES[agent],
+        None,
+        f"read {what} in the kind the sessions now write it; the allowlist has nothing to add "
+        "for it",
+    )
+
+
 def _name_fixes(agent: AgentSource, names: Sequence[NewName]) -> tuple[FixHere, ...]:
     harness = HARNESS_KEYS[agent]
     fixes: list[FixHere] = []
     for section in sorted({entry.section for entry in names}):
-        listed = ", ".join(f"`{entry.name}`" for entry in names if entry.section == section)
-        fixes.append(
-            FixHere(
-                ALLOWLIST_FILE,
-                f"{harness}.{section}",
-                f"add {listed} with a disposition: converted, captured or dropped",
+        mine = [entry.name for entry in names if entry.section == section]
+        kinds = [name for name in mine if section in _BLOCK_SECTIONS and name in _KIND_FINDINGS]
+        listed = ", ".join(f"`{name}`" for name in mine if name not in kinds)
+        if listed:
+            fixes.append(
+                FixHere(
+                    ALLOWLIST_FILE,
+                    f"{harness}.{section}",
+                    f"add {listed} with a disposition: converted, captured or dropped",
+                )
             )
-        )
-        site = _CODE_SITES.get((agent, section))
-        if site is not None:
-            fixes.append(FixHere(*site))
+            site = _CODE_SITES.get((agent, section))
+            if site is not None:
+                fixes.append(FixHere(*site))
+        if kinds:
+            fixes.append(_kind_fix(agent, "a message's content and its blocks"))
     return tuple(fixes)
 
 
@@ -129,19 +187,24 @@ def _key_fixes(agent: AgentSource, keys: Sequence[NewKey]) -> tuple[FixHere, ...
     scopes = sorted({(entry.section, entry.scope or "") for entry in keys})
     fixes: list[FixHere] = []
     for section, scope in scopes:
-        listed = ", ".join(
-            f"`{entry.name}`"
+        mine = [
+            entry.name
             for entry in keys
             if entry.section == section and (entry.scope or "") == scope
-        )
+        ]
+        listed = ", ".join(f"`{name}`" for name in mine if name not in _KIND_FINDINGS)
         where = f"{harness}.{section}.{scope}" if scope else f"{harness}.{section}"
-        fixes.append(
-            FixHere(
-                ALLOWLIST_FILE,
-                where,
-                f"add {listed}, after deciding whether the conversion should read it",
+        if listed:
+            fixes.append(
+                FixHere(
+                    ALLOWLIST_FILE,
+                    where,
+                    f"add {listed}, after deciding whether the conversion should read it "
+                    "(a key that replaces one it reads is a rename the conversion has to follow)",
+                )
             )
-        )
+        if NOT_AN_OBJECT in mine:
+            fixes.append(_kind_fix(agent, f"`{scope}`"))
     return tuple(fixes)
 
 
@@ -155,10 +218,76 @@ def _name_evidence(context: LegContext, names: Sequence[NewName]) -> tuple[str, 
 
 def _key_evidence(context: LegContext, keys: Sequence[NewKey]) -> tuple[str, ...]:
     return tuple(
-        f"{entry.section}: `{entry.name}` on {entry.scope or 'the usage block'}, "
-        f"first in {context.shown(entry.example)}"
+        (
+            f"{entry.section}: `{entry.scope}` is not an object, "
+            if entry.name == NOT_AN_OBJECT
+            else f"{entry.section}: `{entry.name}` on {entry.scope or 'the usage block'}, "
+        )
+        + f"first in {context.shown(entry.example)}"
         for entry in keys
     )
+
+
+def _read_row(
+    context: LegContext, session_set: SessionSet, version: str | None, records: int
+) -> Result:
+    """Whether every file of the set was read to its last line."""
+    _inventory, stats = context.inventory(session_set)
+    read = (
+        f"{stats.files} file(s), {stats.sidecars} subagent sidecar(s) and {records} record(s) "
+        f"read; {stats.vanished_files} file(s) were deleted before they were read"
+    )
+    reasons = _unread(stats, partial_allowed=session_set.source == REAL_SESSIONS_SOURCE)
+    if not reasons:
+        notes = [read]
+        if stats.partial_last_lines:
+            notes.append(
+                f"{stats.partial_last_lines} file(s) end in a line cut short, which is a "
+                "session still being written; that line was not read"
+            )
+        return Result(
+            AGENT_POINTS[session_set.agent],
+            version,
+            "read-sessions",
+            Status.PASS,
+            tuple(notes),
+            source=session_set.source,
+        )
+    shown = [context.shown(path) for path in stats.unparsed_files[:_FILE_LIMIT]]
+    if len(stats.unparsed_files) > _FILE_LIMIT:
+        shown.append(f"and {len(stats.unparsed_files) - _FILE_LIMIT} more")
+    where = (f"in {', '.join(shown)}",) if shown else ()
+    return Result(
+        AGENT_POINTS[session_set.agent],
+        version,
+        "read-sessions",
+        Status.NOT_RUN,
+        (*reasons, *where, read),
+        source=session_set.source,
+    )
+
+
+def _unread(stats: ScanStats, *, partial_allowed: bool) -> list[str]:
+    """Why a scan did not read everything, one line per kind; empty when it did."""
+    reasons: list[str] = []
+    if stats.unreadable_files:
+        reasons.append(f"{stats.unreadable_files} file(s) could not be opened or read")
+    if stats.unparsed_whole_lines:
+        reasons.append(
+            f"{stats.unparsed_whole_lines} line(s) written in full are not a JSON object, so "
+            "the names on them were compared with nothing"
+        )
+    if stats.partial_last_lines and not partial_allowed:
+        reasons.append(
+            f"{stats.partial_last_lines} file(s) end in a line cut short, and these files are "
+            "not being written to: the names on those lines were compared with nothing"
+        )
+    if stats.unparsed_sidecars:
+        reasons.append(
+            f"{stats.unparsed_sidecars} subagent sidecar(s) (`agent-*.meta.json`) are not a "
+            "JSON object"
+        )
+    return reasons
 
 
 def _version_row(
@@ -211,27 +340,12 @@ def _rows(context: LegContext, session_set: SessionSet) -> list[Result]:
     agent = session_set.agent
     point = AGENT_POINTS[agent]
     source = session_set.source
-    inventory, stats = context.inventory(session_set)
+    inventory, _stats = context.inventory(session_set)
     version = context.version(session_set)
     shapes = context.known_shapes.for_agent(agent)
     diff = diff_inventory(inventory, shapes)
 
-    read = (
-        f"{stats.files} file(s) and {inventory.records} record(s) read; "
-        f"{stats.unparsed_lines} line(s) were not a JSON object; "
-        f"{stats.vanished_files} file(s) were deleted before they were read"
-    )
-    if stats.unreadable_files:
-        read_row = Result(
-            point,
-            version,
-            "read-sessions",
-            Status.NOT_RUN,
-            (f"{stats.unreadable_files} file(s) could not be opened or read", read),
-            source=source,
-        )
-    else:
-        read_row = Result(point, version, "read-sessions", Status.PASS, (read,), source=source)
+    read_row = _read_row(context, session_set, version, inventory.records)
 
     all_names = (*diff.new_types, *diff.new_subtypes)
     groups: tuple[tuple[str, list[NewName], str], ...] = (
@@ -290,7 +404,7 @@ def _rows(context: LegContext, session_set: SessionSet) -> list[Result]:
                 version,
                 "keys",
                 Status.PASS,
-                ("every key is listed for its record or payload type",),
+                (_KEYS_CLEAN,),
                 source=source,
             )
         )

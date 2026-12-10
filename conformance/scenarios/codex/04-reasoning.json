@@ -9,7 +9,7 @@
         {
           "output": [
             {"reasoning": "Counting lines needs the file, so read it with wc."},
-            {"shell": "wc -l notes.txt"}
+            {"shell": "wc -l notes.txt", "result_holds": "notes.txt"}
           ],
           "usage": {
             "input_tokens": 1200,

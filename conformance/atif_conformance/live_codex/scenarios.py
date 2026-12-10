@@ -49,6 +49,15 @@ set up is not what the recording is about. ``config`` adds top-level keys to
 the throwaway ``config.toml``. ``files`` are written into the project
 directory before the scenario runs. ``sandbox``, ``config``, ``files`` and
 every ``usage`` field are optional.
+
+WHAT THE ROLLOUT MUST HOLD. The rollout the CLI writes holds what the
+scenario scripted, and the ``values`` row of the report asks the converted
+trajectory for each scripted value back (:func:`scripted_session`): the
+prompts, the messages, the reasoning, each command, the model, and the sums
+of the ``usage`` counts. What a command prints is not in the script, so a
+``shell`` entry may say it: ``"result_holds"`` is text the command's output
+has to contain, and ``"result_is_error": true`` says the command has to
+fail. Without the second the result must not be marked as an error.
 """
 
 from __future__ import annotations
@@ -57,6 +66,8 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Final, cast
+
+from atif_conformance.model import Scripted, ScriptedCall
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -74,6 +85,9 @@ MESSAGE: Final = "message"
 REASONING: Final = "reasoning"
 SHELL: Final = "shell"
 _OUTPUT_KINDS: Final = (MESSAGE, REASONING, SHELL)
+#: What a ``shell`` entry may say about its command's result.
+RESULT_HOLDS: Final = "result_holds"
+RESULT_IS_ERROR: Final = "result_is_error"
 
 _USAGE_FIELDS: Final = (
     "input_tokens",
@@ -101,10 +115,16 @@ class Usage:
 
 @dataclass(frozen=True, slots=True)
 class Output:
-    """One item of a scripted response: its kind and its text (or command)."""
+    """One item of a scripted response: its kind and its text (or command).
+
+    For a command, ``result_holds`` is text its output has to contain, when
+    the scenario says, and ``result_is_error`` whether it has to fail.
+    """
 
     kind: str
     text: str
+    result_holds: str | None = None
+    result_is_error: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,11 +198,25 @@ def _usage(path: Path, raw: object, where: str) -> Usage:
 
 def _output(path: Path, raw: Mapping[str, Any], where: str) -> Output:
     kinds = [kind for kind in _OUTPUT_KINDS if kind in raw]
-    if len(kinds) != 1 or len(raw) != 1:
+    about_result = {RESULT_HOLDS, RESULT_IS_ERROR} & set(raw)
+    if len(kinds) != 1 or len(raw) != 1 + len(about_result):
         raise _fail(
             path, f"an output entry in {where} holds exactly one of {', '.join(_OUTPUT_KINDS)}"
         )
-    return Output(kinds[0], _text(path, raw, kinds[0], where))
+    if about_result and kinds[0] != SHELL:
+        raise _fail(
+            path,
+            f"only a `{SHELL}` entry has a result to describe ({where} sets {RESULT_HOLDS} "
+            f"or {RESULT_IS_ERROR} on a `{kinds[0]}`)",
+        )
+    holds = raw.get(RESULT_HOLDS)
+    is_error = raw.get(RESULT_IS_ERROR, False)
+    if not isinstance(holds, str | None) or not isinstance(is_error, bool):
+        raise _fail(
+            path,
+            f"`{RESULT_HOLDS}` in {where} must be a string and `{RESULT_IS_ERROR}` true or false",
+        )
+    return Output(kinds[0], _text(path, raw, kinds[0], where), holds, is_error)
 
 
 def _response(path: Path, raw: Mapping[str, Any], where: str) -> ModelResponse:
@@ -279,9 +313,44 @@ def load_scenarios(directory: Path = SCENARIO_DIR) -> tuple[Scenario, ...]:
     return tuple(load_scenario(path) for path in paths)
 
 
+def scripted_session(scenario: Scenario, rollout: Path, *, model: str, file: str) -> Scripted:
+    """What the rollout the CLI wrote for ``scenario`` has to hold, read off its script.
+
+    Each model response becomes one agent step, so the token counts are the
+    sums of the scripted ``usage`` over the scenario's responses. A command
+    is named the way the installed release names its shell tool, which the
+    script does not say; the command text is what is asked for.
+    """
+    responses = [response for turn in scenario.turns for response in turn.responses]
+    outputs = [output for response in responses for output in response.outputs]
+    return Scripted(
+        scenario=scenario.name,
+        file=file,
+        session=rollout,
+        model=model,
+        agent_texts=tuple(output.text for output in outputs if output.kind == MESSAGE),
+        other_texts=tuple(turn.prompt for turn in scenario.turns),
+        reasoning=tuple(output.text for output in outputs if output.kind == REASONING),
+        calls=tuple(
+            ScriptedCall(
+                argument_text=output.text,
+                result_holds=output.result_holds,
+                result_is_error=output.result_is_error,
+            )
+            for output in outputs
+            if output.kind == SHELL
+        ),
+        prompt_tokens=sum(response.usage.input_tokens for response in responses),
+        completion_tokens=sum(response.usage.output_tokens for response in responses),
+        cached_tokens=sum(response.usage.cached_input_tokens for response in responses),
+    )
+
+
 __all__ = [
     "MESSAGE",
     "REASONING",
+    "RESULT_HOLDS",
+    "RESULT_IS_ERROR",
     "SANDBOX_FULL_ACCESS",
     "SANDBOX_READ_ONLY",
     "SCENARIO_DIR",
@@ -295,4 +364,5 @@ __all__ = [
     "Usage",
     "load_scenario",
     "load_scenarios",
+    "scripted_session",
 ]

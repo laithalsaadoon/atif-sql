@@ -16,22 +16,37 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from conformance_helpers import CLAUDE_SESSION, REPO_ROOT, append_record, copy_claude_fixtures
+from conformance_helpers import (
+    CLAUDE_SESSION,
+    REPO_ROOT,
+    append_record,
+    copy_claude_fixtures,
+    read_records,
+    write_records,
+)
 from loguru import logger
 
 from atif_conformance.cli import main
-from atif_conformance.report import EXIT_DRIFT, EXIT_PASS, EXIT_USAGE
+from atif_conformance.report import EXIT_DRIFT, EXIT_NOT_RUN, EXIT_PASS, EXIT_USAGE
 
-_BUILT = ["--leg", "shapes", "--leg", "convert"]
+#: The legs that read session files and their conversions, and need no lake.
+_SESSION_LEGS = ["--leg", "shapes", "--leg", "convert"]
 
 
-def test_an_offline_run_of_the_built_legs_passes_and_writes_both_reports(
+def test_an_offline_run_of_the_session_legs_passes_and_writes_both_reports(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     json_out = tmp_path / "report.json"
     markdown_out = tmp_path / "report.md"
     code = main(
-        ["--offline", *_BUILT, "--json-out", str(json_out), "--markdown-out", str(markdown_out)]
+        [
+            "--offline",
+            *_SESSION_LEGS,
+            "--json-out",
+            str(json_out),
+            "--markdown-out",
+            str(markdown_out),
+        ]
     )
     printed = capsys.readouterr().out
     assert code == EXIT_PASS
@@ -53,7 +68,9 @@ def test_a_planted_record_type_in_a_named_directory_exits_drift(
 ) -> None:
     root = copy_claude_fixtures(tmp_path / "projects")
     append_record(root / CLAUDE_SESSION, {"type": "holo-frame"})
-    code = main(["--agent", "claude-code", "--source", "local", "--claude-dir", str(root), *_BUILT])
+    code = main(
+        ["--agent", "claude-code", "--source", "local", "--claude-dir", str(root), *_SESSION_LEGS]
+    )
     printed = capsys.readouterr().out
     assert code == EXIT_DRIFT
     assert "## Drift: 1 to fix" in printed
@@ -73,6 +90,82 @@ def test_a_bad_argument_is_a_usage_error(arguments: list[str]) -> None:
     with pytest.raises(SystemExit) as raised:
         main(arguments)
     assert raised.value.code == EXIT_USAGE
+
+
+@pytest.mark.parametrize(
+    ("arguments", "said"),
+    [
+        # What `mise run conformance:atif --offline` comes to: the one leg needs the network.
+        (["--offline", "--leg", "atif"], "no leg is left to run"),
+        (["--offline", "--source", "live", *_SESSION_LEGS], "no session source is left to run"),
+        (["--offline", "--source", "local"], "no session source is left to run"),
+    ],
+)
+def test_a_selection_that_leaves_nothing_to_run_is_a_usage_error_not_a_pass(
+    arguments: list[str], said: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as raised:
+        main(arguments)
+    assert raised.value.code == EXIT_USAGE
+    captured = capsys.readouterr()
+    assert said in captured.err
+    assert "the chain holds" not in captured.out
+
+
+def test_the_local_source_named_on_a_machine_without_sessions_exits_not_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "no-claude"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex"))
+    assert main(["--source", "local", *_SESSION_LEGS]) == EXIT_NOT_RUN
+    printed = capsys.readouterr().out
+    assert "the chain holds" not in printed
+    assert "could not run, so the chain was not checked in full (exit 3)" in printed
+    assert "### claude-code: sessions (local sessions)" in printed
+
+
+_PLANTED = "PLANTED-SESSION-VALUE-1"
+
+
+def _session_with_a_value_duckdb_refuses(tmp_path: Path) -> Path:
+    """A copy of the fixtures where one session's timestamps are a string no timestamp is."""
+    root = copy_claude_fixtures(tmp_path / "projects")
+    session = root / "-home-dev-example" / "00000000-0000-7000-8000-000000000002.jsonl"
+    records = read_records(session)
+    for record in records:
+        if record["type"] == "assistant":
+            record["timestamp"] = _PLANTED
+    write_records(session, records)
+    return root
+
+
+def _local(root: Path) -> list[str]:
+    return ["--agent", "claude-code", "--source", "local", "--claude-dir", str(root)]
+
+
+def test_an_error_over_a_developers_sessions_keeps_its_message_out_of_the_report(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _session_with_a_value_duckdb_refuses(tmp_path)
+    json_out = tmp_path / "report.json"
+    code = main([*_local(root), "--leg", "convert", "--leg", "engine", "--json-out", str(json_out)])
+    captured = capsys.readouterr()
+    assert code == EXIT_DRIFT
+    # DuckDB quotes the value it could not read. Over real sessions that is session content,
+    # so neither the report nor stderr carries it; the row still says what kind of error.
+    assert "the lake did not load: InvalidInputException: (message withheld" in captured.out
+    assert "--quote-errors" in captured.out
+    for text in (captured.out, captured.err, json_out.read_text(encoding="utf-8")):
+        assert _PLANTED not in text
+
+
+def test_quote_errors_puts_the_message_back(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _session_with_a_value_duckdb_refuses(tmp_path)
+    code = main([*_local(root), "--leg", "engine", "--quote-errors"])
+    assert code == EXIT_DRIFT
+    assert _PLANTED in capsys.readouterr().out
 
 
 def _raise_over(piece: str) -> None:

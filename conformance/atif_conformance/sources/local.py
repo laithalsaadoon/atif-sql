@@ -9,9 +9,11 @@ and ``--codex-dir`` point it somewhere else. The files are opened for
 reading where they are: nothing is copied into the repository, and what a leg
 writes about them goes to the run's working directory.
 
-A default folder that does not exist is not a finding: the source does not
-apply on that machine and reports nothing. A folder the caller named has to
-be there.
+A default folder that does not exist is not a finding when the run took every
+source by default: the source does not apply on that machine and reports
+nothing. When the caller asked for this source by name (``--source local``),
+a missing folder is a ``not-run`` row: the run was asked to read sessions
+and read none. A folder the caller named has to be there.
 
 A session folder can hold years of sessions, so the source takes the newest
 ones (``--newest``, 20 by default; 0 takes all). Old sessions were written by
@@ -24,14 +26,14 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
-from atif_conformance.model import NotRun, Source
+from atif_conformance.model import REAL_SESSIONS_SOURCE, NotRun, Source
 from atif_conformance.sessions import session_set_from_root
 from atif_converter.domain.agents import AgentSource
 
 if TYPE_CHECKING:
     from atif_conformance.model import Options, SessionSet
 
-NAME: Final = "local"
+NAME: Final = REAL_SESSIONS_SOURCE
 
 
 def default_claude_dir() -> Path:
@@ -47,22 +49,29 @@ def default_codex_dir() -> Path:
 
 
 def _collect(
-    agent: AgentSource, named: Path | None, default: Path, newest: int
+    agent: AgentSource, named: Path | None, default: Path, flag: str, options: Options
 ) -> SessionSet | NotRun | None:
     if named is None and not default.is_dir():
-        return None
+        if NAME not in options.named_sources:
+            return None
+        return NotRun(
+            f"the run asked for the {NAME} source and {default} is not a directory: this "
+            f"machine has no {agent.value} sessions there; name a directory with {flag}"
+        )
     root = named if named is not None else default
-    return session_set_from_root(agent, NAME, root, newest=newest)
+    return session_set_from_root(agent, NAME, root, newest=options.newest)
 
 
 def _collect_claude_code(options: Options) -> SessionSet | NotRun | None:
     return _collect(
-        AgentSource.CLAUDE_CODE, options.claude_dir, default_claude_dir(), options.newest
+        AgentSource.CLAUDE_CODE, options.claude_dir, default_claude_dir(), "--claude-dir", options
     )
 
 
 def _collect_codex(options: Options) -> SessionSet | NotRun | None:
-    return _collect(AgentSource.CODEX, options.codex_dir, default_codex_dir(), options.newest)
+    return _collect(
+        AgentSource.CODEX, options.codex_dir, default_codex_dir(), "--codex-dir", options
+    )
 
 
 CLAUDE_CODE: Final = Source(

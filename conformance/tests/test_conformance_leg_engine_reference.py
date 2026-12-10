@@ -198,6 +198,16 @@ class TestRunning:
         assert outcome.unavailable == "`uv run --isolated` exited 2: error: no network"
         assert dict(outcome.trajectories) == {}
 
+    def test_the_command_names_the_script_by_its_place_in_the_repository(self) -> None:
+        def no_network(script: Path, *, requirements: list[str]) -> IsolatedRun:
+            del requirements
+            return IsolatedRun(("uv", "run", "--isolated", str(script)), 2, "", "error: none\n")
+
+        outcome = isolated_reference("0.28.0", run=no_network)
+        # The same line on every machine: no path of the checkout it ran in.
+        assert outcome.unavailable == f"`uv run --isolated {SCRIPT_FILE}` exited 2: error: none"
+        assert str(REPO_ROOT) not in str(outcome.unavailable)
+
 
 class TestWhichReleases:
     @pytest.fixture(autouse=True)

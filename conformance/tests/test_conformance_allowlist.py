@@ -18,6 +18,9 @@ from conformance_helpers import codex_fixture_records, write_codex_rollout
 
 from atif_conformance.allowlist import (
     MISSING_TYPE,
+    NOT_A_BLOCK,
+    NOT_AN_OBJECT,
+    NOT_BLOCKS,
     ConformanceDiff,
     Disposition,
     HarnessShapes,
@@ -35,14 +38,14 @@ _CODEX = load_known_shapes().for_agent(AgentSource.CODEX)
 
 
 def _claude_diff(*records: dict[str, Any], source: str = "a.jsonl") -> ConformanceDiff:
-    inventory = Inventory(agent=AgentSource.CLAUDE_CODE)
+    inventory = Inventory(agent=AgentSource.CLAUDE_CODE, nested=_CLAUDE.nested_paths())
     for record in records:
         inventory.observe(record, source)
     return diff_inventory(inventory, _CLAUDE)
 
 
 def _codex_diff(*records: dict[str, Any], source: str = "rollout-a.jsonl") -> ConformanceDiff:
-    inventory = Inventory(agent=AgentSource.CODEX)
+    inventory = Inventory(agent=AgentSource.CODEX, nested=_CODEX.nested_paths())
     for record in records:
         inventory.observe(record, source)
     return diff_inventory(inventory, _CODEX)
@@ -326,6 +329,10 @@ class TestScanner:
         assert stats.files == 1
         assert stats.bytes == session.stat().st_size
         assert stats.unparsed_lines == 2
+        # Both ended in a newline: they were written in full, and neither is a session's
+        # half-written last line.
+        assert (stats.partial_last_lines, stats.unparsed_whole_lines) == (0, 2)
+        assert stats.unparsed_files == [str(session)]
         assert stats.unreadable_files == 0
         diff = diff_inventory(inventory, _CLAUDE)
         assert _names(diff.new_types) == [("record_types", "holo-frame")]
@@ -392,3 +399,229 @@ class TestScanner:
         inventory, _stats = scan_transcripts(files, AgentSource.CODEX)
         assert inventory.records == len(codex_fixture_records())
         assert (rollout.read_bytes(), rollout.stat().st_mtime_ns, sorted(root.rglob("*"))) == before
+
+
+def _keys(diff: ConformanceDiff) -> list[tuple[str, str | None, str]]:
+    return [(entry.section, entry.scope, entry.name) for entry in diff.new_keys]
+
+
+class TestBelowTheFirstLevel:
+    """A member renamed inside a record leaves every type and top-level key as it was."""
+
+    def test_the_paths_come_from_the_allowlists_nested_scopes(self) -> None:
+        assert _CLAUDE.nested_paths() == {"assistant": (("message",),), "user": (("message",),)}
+        codex = _CODEX.nested_paths()
+        assert set(codex["event_msg/token_count"]) == {
+            ("info",),
+            ("info", "last_token_usage"),
+            ("info", "total_token_usage"),
+        }
+        assert codex["response_item/reasoning"] == (("summary[]",),)
+
+    def test_a_new_key_of_a_claude_code_message_names_the_message(self) -> None:
+        diff = _claude_diff(
+            {"type": "assistant", "message": {"role": "assistant", "model_id": "m", "content": []}}
+        )
+        assert _keys(diff) == [("nested_keys", "assistant.message", "model_id")]
+
+    def test_without_the_paths_only_the_first_level_is_read(self) -> None:
+        inventory = Inventory(agent=AgentSource.CLAUDE_CODE)
+        inventory.observe({"type": "assistant", "message": {"model_id": "m"}}, "a.jsonl")
+        assert diff_inventory(inventory, _CLAUDE).new_keys == ()
+
+    def test_a_new_key_of_a_content_block_names_the_block_type(self) -> None:
+        diff = _claude_diff(
+            {
+                "type": "assistant",
+                "message": {
+                    "content": [
+                        {"type": "text", "value": "renamed"},
+                        {"type": "tool_use", "id": "t", "name": "Read", "arguments": {}},
+                    ]
+                },
+            },
+            {
+                "type": "user",
+                "message": {
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "t",
+                            "body": "renamed",
+                            "content": [{"type": "text", "value": "renamed"}],
+                        }
+                    ]
+                },
+            },
+        )
+        assert _keys(diff) == [
+            ("content_block_keys", "text", "value"),
+            ("content_block_keys", "tool_result", "body"),
+            ("content_block_keys", "tool_result/text", "value"),
+            ("content_block_keys", "tool_use", "arguments"),
+        ]
+
+    def test_a_block_type_with_no_key_list_is_not_compared(self) -> None:
+        assert "redacted_thinking" not in _CLAUDE.keys["content_block_keys"]
+        diff = _claude_diff(
+            {"type": "assistant", "message": {"content": [{"type": "redacted_thinking", "x": 1}]}}
+        )
+        assert diff == ConformanceDiff()
+
+    def test_a_content_that_is_not_text_or_a_list_is_a_finding_of_its_own(self) -> None:
+        diff = _claude_diff(
+            {"type": "assistant", "message": {"content": {"blocks": []}}},
+            {"type": "user", "message": {"content": "plain text is a content"}},
+            {"type": "user", "message": {"content": None}},
+        )
+        assert _names(diff.new_types) == [("content_block_types", NOT_BLOCKS)]
+        assert diff.new_types[0].count == 1
+
+    def test_a_list_member_that_is_no_block_is_counted(self) -> None:
+        diff = _claude_diff(
+            {"type": "assistant", "message": {"content": ["loose text", {"text": "no type"}]}}
+        )
+        assert sorted(_names(diff.new_types)) == sorted(
+            [("content_block_types", NOT_A_BLOCK), ("content_block_types", MISSING_TYPE)]
+        )
+
+    def test_a_path_that_leads_to_another_kind_of_value_is_a_key_of_its_scope(self) -> None:
+        diff = _claude_diff({"type": "assistant", "message": "flattened"})
+        assert _keys(diff) == [("nested_keys", "assistant.message", NOT_AN_OBJECT)]
+        # A member that is absent or null is no object to read, and no finding.
+        assert _claude_diff({"type": "assistant"}, {"type": "user", "message": None}).new_keys == ()
+
+    def test_new_keys_at_each_depth_of_a_codex_token_count(self) -> None:
+        usage = {"input_tokens": 1, "output_tokens": 1}
+        diff = _codex_diff(
+            {
+                "type": "event_msg",
+                "payload": {
+                    "type": "token_count",
+                    "info": {
+                        "total_token_usage": usage,
+                        "last_token_usage": {**usage, "thought_tokens": 3},
+                        "window": 1,
+                    },
+                },
+            },
+            {"type": "event_msg", "payload": {"type": "token_count", "info": None}},
+        )
+        assert _keys(diff) == [
+            ("nested_keys", "event_msg/token_count.info", "window"),
+            ("nested_keys", "event_msg/token_count.info.last_token_usage", "thought_tokens"),
+        ]
+
+    def test_a_list_path_reads_every_object_of_the_list(self) -> None:
+        diff = _codex_diff(
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "reasoning",
+                    "summary": [
+                        {"type": "summary_text", "text": "kept"},
+                        {"type": "summary_text", "body": "renamed"},
+                    ],
+                },
+            }
+        )
+        assert _keys(diff) == [("nested_keys", "response_item/reasoning.summary[]", "body")]
+
+    def test_a_new_key_of_a_codex_message_block(self) -> None:
+        diff = _codex_diff(
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "value": "renamed"}],
+                },
+            }
+        )
+        assert ("content_block_keys", "output_text", "value") in _keys(diff)
+
+    def test_the_keys_of_a_sidecar_are_compared(self) -> None:
+        inventory = Inventory(agent=AgentSource.CLAUDE_CODE)
+        inventory.observe_sidecar({"agentType": "general-purpose", "kind": "new"}, "a.meta.json")
+        diff = diff_inventory(inventory, _CLAUDE)
+        assert [entry.to_json() for entry in diff.new_keys] == [
+            {
+                "section": "sidecar_keys",
+                "scope": "agent_meta",
+                "name": "kind",
+                "example": "a.meta.json",
+            }
+        ]
+
+    def test_no_value_from_below_the_first_level_is_kept(self) -> None:
+        inventory = Inventory(agent=AgentSource.CLAUDE_CODE, nested=_CLAUDE.nested_paths())
+        inventory.observe(
+            {
+                "type": "assistant",
+                "message": {
+                    "model": "a private model",
+                    "content": [{"type": "text", "text": "a private line"}],
+                },
+            },
+            "a.jsonl",
+        )
+        inventory.observe_sidecar({"description": "a private task"}, "a.meta.json")
+        held = json.dumps({"keys": inventory.keys, "names": sorted(inventory.names)})
+        assert "private" not in held
+
+
+class TestScannerSidecarsAndPartialLines:
+    def test_the_sidecar_of_a_subagent_transcript_is_read_with_it(self, tmp_path: Path) -> None:
+        root = tmp_path / "projects"
+        side = root / "-proj" / "s1" / "subagents"
+        _write(side / "agent-a1.jsonl", json.dumps({"type": "user"}))
+        (side / "agent-a1.meta.json").write_text(json.dumps({"agentType": "x", "odd": 1}))
+        _write(side / "agent-a2.jsonl", json.dumps({"type": "user"}))
+        files = discover_transcripts(root, AgentSource.CLAUDE_CODE)
+        inventory, stats = scan_transcripts(files, AgentSource.CLAUDE_CODE)
+        # A subagent without a sidecar is a subagent without one, not a file that went missing.
+        assert (stats.files, stats.sidecars, stats.unparsed_sidecars) == (2, 1, 0)
+        assert set(inventory.keys["sidecar_keys"]["agent_meta"]) == {"agentType", "odd"}
+
+    @pytest.mark.parametrize("text", ["{", "[1]", ""])
+    def test_a_sidecar_that_is_not_an_object_is_counted(self, tmp_path: Path, text: str) -> None:
+        root = tmp_path / "projects"
+        side = root / "-proj" / "s1" / "subagents"
+        _write(side / "agent-a1.jsonl", json.dumps({"type": "user"}))
+        (side / "agent-a1.meta.json").write_text(text)
+        files = discover_transcripts(root, AgentSource.CLAUDE_CODE)
+        _inventory, stats = scan_transcripts(files, AgentSource.CLAUDE_CODE)
+        assert (stats.sidecars, stats.unparsed_sidecars) == (0, 1)
+        assert stats.unparsed_files == [str(side / "agent-a1.meta.json")]
+
+    def test_a_codex_rollout_has_no_sidecar(self, tmp_path: Path) -> None:
+        rollout = write_codex_rollout(tmp_path / "sessions")
+        rollout.with_name("agent-x.meta.json").write_text("{")
+        files = discover_transcripts(tmp_path / "sessions", AgentSource.CODEX)
+        _inventory, stats = scan_transcripts(files, AgentSource.CODEX)
+        assert (stats.sidecars, stats.unparsed_sidecars) == (0, 0)
+
+    def test_a_last_line_without_its_newline_is_counted_as_partial(self, tmp_path: Path) -> None:
+        root = tmp_path / "projects"
+        session = root / "-proj" / "s1.jsonl"
+        session.parent.mkdir(parents=True)
+        session.write_text(json.dumps({"type": "user"}) + "\n" + '{"type": "assis')
+        files = discover_transcripts(root, AgentSource.CLAUDE_CODE)
+        inventory, stats = scan_transcripts(files, AgentSource.CLAUDE_CODE)
+        assert inventory.records == 1
+        assert (stats.unparsed_lines, stats.partial_last_lines) == (1, 1)
+        assert stats.unparsed_whole_lines == 0
+
+    def test_the_scan_follows_the_paths_it_is_given(self, tmp_path: Path) -> None:
+        root = tmp_path / "projects"
+        _write(
+            root / "-proj" / "s1.jsonl",
+            json.dumps({"type": "assistant", "message": {"model_id": "m"}}),
+        )
+        files = discover_transcripts(root, AgentSource.CLAUDE_CODE)
+        plain, _stats = scan_transcripts(files, AgentSource.CLAUDE_CODE)
+        assert "nested_keys" not in plain.keys
+        nested, _stats = scan_transcripts(
+            files, AgentSource.CLAUDE_CODE, nested=_CLAUDE.nested_paths()
+        )
+        assert set(nested.keys["nested_keys"]["assistant.message"]) == {"model_id"}

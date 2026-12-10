@@ -7,7 +7,7 @@
       "prompt": "Read missing.txt and say what it holds.",
       "responses": [
         {
-          "output": [{"shell": "cat missing.txt"}],
+          "output": [{"shell": "cat missing.txt", "result_holds": "missing.txt", "result_is_error": true}],
           "usage": {"input_tokens": 1200, "cached_input_tokens": 0, "output_tokens": 18}
         },
         {

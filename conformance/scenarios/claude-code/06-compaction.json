@@ -19,7 +19,8 @@
               "type": "text",
               "text": "<summary>\nconformance compacted summary: the user asked for one short sentence and got it.\n</summary>"
             }
-          ]
+          ],
+          "kept_as_summary": "conformance compacted summary: the user asked for one short sentence and got it."
         }
       ]
     },

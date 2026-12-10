@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
-"""The runner and the two built legs, end to end over the fixtures and over planted drift.
+"""The runner with the shapes and convert legs, end to end over the fixtures and planted drift.
 
 What must hold: the committed fixtures conform; a shape the allowlist does
 not list is a drift row that names the allowlist section and the converter
@@ -47,7 +47,8 @@ from atif_converter.domain.agents import AgentSource
 #: The CLI version each agent's fixtures are stamped with: the allowlist's ``verified_through``.
 _VERIFIED = {agent: load_known_shapes().for_agent(agent).verified_through for agent in AgentSource}
 
-_BUILT_LEGS = ("shapes", "convert")
+#: The two legs that read session files and their conversions, and need no lake.
+_SESSION_LEGS = ("shapes", "convert")
 _ALLOWLIST = "conformance/known_shapes.json"
 _DOMAIN = "packages/atif-converter/src/atif_converter/domain"
 
@@ -73,7 +74,7 @@ def _local_claude(tmp_path: Path, record: dict[str, Any]) -> Report:
         tmp_path / "work",
         agents=(AgentSource.CLAUDE_CODE,),
         sources=("local",),
-        legs=_BUILT_LEGS,
+        legs=_SESSION_LEGS,
         claude_dir=root,
     )
     return run(options)
@@ -86,14 +87,14 @@ def _local_codex(tmp_path: Path, record: dict[str, Any]) -> Report:
         tmp_path / "work",
         agents=(AgentSource.CODEX,),
         sources=("local",),
-        legs=_BUILT_LEGS,
+        legs=_SESSION_LEGS,
         codex_dir=root,
     )
     return run(options)
 
 
 class TestTheCommittedFixturesConform:
-    def test_an_offline_run_finds_no_drift_and_passes_every_built_check(
+    def test_an_offline_run_finds_no_drift_and_passes_every_session_check(
         self, tmp_path: Path
     ) -> None:
         report = run(make_options(tmp_path, offline=True))
@@ -113,6 +114,7 @@ class TestTheCommittedFixturesConform:
                 "convert",
                 "validate",
                 "price",
+                "values",
             ):
                 row = _one(report, check, point)
                 assert row.status is Status.PASS, row.to_json()
@@ -121,7 +123,7 @@ class TestTheCommittedFixturesConform:
     def test_each_row_carries_the_cli_version_the_sessions_were_written_by(
         self, tmp_path: Path
     ) -> None:
-        report = run(make_options(tmp_path, sources=("fixtures",), legs=_BUILT_LEGS))
+        report = run(make_options(tmp_path, sources=("fixtures",), legs=_SESSION_LEGS))
         assert {row.version for row in report.results if row.point is Point.CLAUDE_CODE} == {
             _VERIFIED[AgentSource.CLAUDE_CODE]
         }
@@ -307,7 +309,7 @@ class TestPlantedDrift:
         )
         row = _one(report, "convert", Point.CLAUDE_CODE)
         assert row.status is Status.DRIFT, row.to_json()
-        assert "2 of 3 session(s) converted" in row.evidence[0]
+        assert "3 of 4 session(s) converted" in row.evidence[0]
         assert "000000000009.jsonl" in row.evidence[1]
         assert row.fix_here[0].file == f"{_DOMAIN}/claude_code_conversion.py"
 
@@ -363,21 +365,69 @@ class TestNothingUnlookedAtPasses:
                 tmp_path,
                 agents=(AgentSource.CODEX,),
                 sources=("live",),
-                legs=_BUILT_LEGS,
+                legs=_SESSION_LEGS,
                 # No binary at this path, so the outcome is the same whatever is installed here.
                 codex_bin=str(tmp_path / "absent" / "codex"),
             )
         )
+        # The source says why, and each leg it left with nothing to check says so as well.
         assert [(row.point, row.check, row.status, row.source) for row in report.results] == [
-            (Point.CODEX, "sessions", Status.NOT_RUN, "live")
+            (Point.CODEX, "sessions", Status.NOT_RUN, "live"),
+            (Point.CODEX, "shapes", Status.NOT_RUN, None),
+            (Point.CODEX, "convert", Status.NOT_RUN, None),
         ]
         assert report.exit_code == EXIT_NOT_RUN
 
-    def test_a_source_that_does_not_apply_leaves_no_row(self, tmp_path: Path) -> None:
+    def test_a_source_that_does_not_apply_leaves_no_row_and_the_run_is_not_a_pass(
+        self, tmp_path: Path
+    ) -> None:
         absent = Source("local", AgentSource.CODEX, lambda _options: None, offline=False)
         report = run(make_options(tmp_path, legs=()), sources=[absent], legs=[])
         assert report.results == ()
-        assert report.exit_code == EXIT_PASS
+        # No row at all: nothing was checked, which is not the chain holding.
+        assert report.exit_code == EXIT_NOT_RUN
+        assert "the chain holds" not in report.to_markdown()
+
+    def test_a_leg_that_no_session_reached_is_not_run_at_the_selected_agents_points(
+        self, tmp_path: Path
+    ) -> None:
+        absent = Source("local", AgentSource.CODEX, lambda _options: None, offline=False)
+        report = run(
+            make_options(
+                tmp_path, agents=(AgentSource.CODEX,), sources=("local",), legs=_SESSION_LEGS
+            ),
+            sources=[absent],
+        )
+        assert [(row.point, row.check, row.status) for row in report.results] == [
+            (Point.CODEX, "shapes", Status.NOT_RUN),
+            (Point.CODEX, "convert", Status.NOT_RUN),
+        ]
+        assert all("had nothing to check" in row.evidence[0] for row in report.results)
+        assert report.exit_code == EXIT_NOT_RUN
+        assert "the chain holds" not in report.to_markdown()
+
+    def test_the_local_source_asked_for_by_name_and_absent_is_not_run(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "no-claude"))
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex"))
+        report = run(
+            make_options(
+                tmp_path / "work",
+                sources=("local",),
+                legs=_SESSION_LEGS,
+                named_sources=("local",),
+            )
+        )
+        sessions = _rows(report, "sessions")
+        assert [(row.point, row.status, row.source) for row in sessions] == [
+            (Point.CLAUDE_CODE, Status.NOT_RUN, "local"),
+            (Point.CODEX, Status.NOT_RUN, "local"),
+        ]
+        assert "--claude-dir" in sessions[0].evidence[0]
+        assert "--codex-dir" in sessions[1].evidence[0]
+        assert report.count(Status.PASS) == 0
+        assert report.exit_code == EXIT_NOT_RUN
 
     def test_a_source_that_raises_is_not_run_and_names_its_module(self, tmp_path: Path) -> None:
         def collect(_options: Options) -> SessionSet | NotRun | None:
@@ -442,7 +492,7 @@ class TestSelection:
         assert seen
         assert all(first == second for first, second in seen)
         converted = sorted(path.name for path in (tmp_path / "converted").rglob("*.json"))
-        assert converted.count("trajectory.json") == 4, "under the working directory, not the repo"
+        assert converted.count("trajectory.json") == 5, "under the working directory, not the repo"
 
 
 def test_evidence_names_a_file_in_the_repository_by_its_relative_path(tmp_path: Path) -> None:

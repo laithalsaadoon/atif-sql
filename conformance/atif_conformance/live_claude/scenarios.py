@@ -50,6 +50,18 @@ runs a prompt non-interactively, the block goes out with its signature and no
 text. ``"shown": true`` on a scripted block sends its text regardless, so a
 recording also holds the block an interactive session is given.
 
+WHAT THE SESSION MUST HOLD. The session the CLI writes holds what the script
+said, and the ``values`` row of the report asks the converted trajectory for
+each scripted value back (:func:`scripted_session`). Two things a script
+cannot say are written beside it and never sent to the CLI:
+
+* a ``tool_use`` block may carry ``"result_holds"``, text the tool's result
+  has to contain, and ``"result_is_error": true`` when the tool has to fail.
+  Without the second the result must not be marked as an error.
+* a turn may carry ``"kept_as_summary"``: the CLI does not store this answer
+  as an assistant record, it keeps this text in the summary a compaction
+  writes.
+
 Scenarios run in file name order, which is why the files carry a number.
 """
 
@@ -59,7 +71,10 @@ import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, cast
 
+from atif_conformance.model import Scripted, ScriptedCall
+
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
 #: The scenario directory, relative to the repository root.
@@ -70,6 +85,11 @@ PROJECT_PLACEHOLDER: Final = "{project}"
 
 #: The content block types a scripted turn may hold.
 BLOCK_TYPES: Final = frozenset({"text", "thinking", "tool_use"})
+
+#: Keys of a scripted ``tool_use`` block that say what its result must show. They are kept
+#: off the block the stand-in sends.
+RESULT_HOLDS: Final = "result_holds"
+RESULT_IS_ERROR: Final = "result_is_error"
 
 
 class ScenarioError(ValueError):
@@ -89,10 +109,25 @@ class _DocumentError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class ExpectedResult:
+    """What the result of one scripted tool call has to show."""
+
+    holds: str | None = None
+    is_error: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class Turn:
-    """One scripted answer of the model: its content blocks, in order."""
+    """One scripted answer of the model: its content blocks, in order.
+
+    ``results`` runs parallel to the ``tool_use`` blocks of ``content``.
+    ``kept_as_summary`` is set for an answer the CLI keeps as a compaction's
+    summary instead of an assistant record, and is the text it keeps.
+    """
 
     content: tuple[dict[str, Any], ...]
+    results: tuple[ExpectedResult, ...] = ()
+    kept_as_summary: str | None = None
 
     @property
     def calls_a_tool(self) -> bool:
@@ -147,7 +182,14 @@ class Scenario:
                 Script(
                     marker=resolved(script.marker),
                     turns=tuple(
-                        Turn(tuple(resolved(block) for block in turn.content))
+                        Turn(
+                            tuple(resolved(block) for block in turn.content),
+                            tuple(
+                                ExpectedResult(resolved(result.holds), result.is_error)
+                                for result in turn.results
+                            ),
+                            resolved(turn.kept_as_summary),
+                        )
                         for turn in script.turns
                     ),
                 )
@@ -185,8 +227,9 @@ def _turn(raw: Any) -> Turn:
         message = "a turn needs at least one content block"
         raise _DocumentError(message)
     content: list[dict[str, Any]] = []
+    results: list[ExpectedResult] = []
     for raw_block in blocks:
-        block = cast("dict[str, Any]", raw_block) if isinstance(raw_block, dict) else {}
+        block = dict(cast("dict[str, Any]", raw_block)) if isinstance(raw_block, dict) else {}
         kind = block.get("type")
         if kind not in BLOCK_TYPES:
             message = f"a content block's `type` must be one of {sorted(BLOCK_TYPES)}"
@@ -194,6 +237,15 @@ def _turn(raw: Any) -> Turn:
         if kind == "tool_use":
             _field(block, "name", str)
             _field(block, "input", dict)
+            holds = block.pop(RESULT_HOLDS, None)
+            is_error = block.pop(RESULT_IS_ERROR, False)
+            if not isinstance(holds, str | None) or not isinstance(is_error, bool):
+                message = (
+                    f"a tool_use block's `{RESULT_HOLDS}` must be a string and its "
+                    f"`{RESULT_IS_ERROR}` true or false"
+                )
+                raise _DocumentError(message)
+            results.append(ExpectedResult(holds, is_error))
         elif kind == "thinking":
             _field(block, "thinking", str)
             _field(block, "signature", str)
@@ -203,7 +255,11 @@ def _turn(raw: Any) -> Turn:
         else:
             _field(block, "text", str)
         content.append(block)
-    return Turn(tuple(content))
+    summary = cast("dict[str, Any]", raw).get("kept_as_summary")
+    if not isinstance(summary, str | None) or summary == "":
+        message = "a turn's `kept_as_summary` must be a non-empty string"
+        raise _DocumentError(message)
+    return Turn(tuple(content), tuple(results), summary)
 
 
 def _script(raw: Any) -> Script:
@@ -295,14 +351,73 @@ def load_scenarios(repo_root: Path, directory: str = SCENARIO_DIRECTORY) -> tupl
     return tuple(scenarios)
 
 
+def scripted_session(
+    scenario: Scenario, session: Path, *, model: str, usage: Mapping[str, int]
+) -> Scripted:
+    """What the session the CLI wrote for ``scenario`` has to hold, read off its scripts.
+
+    ``scenario`` is the one the recording ran, with its project directory
+    filled in. ``usage`` is the usage block the stand-in reports with every
+    answer, in the Messages API's names. Each answer the CLI stores as an
+    assistant record becomes one agent step, whose prompt tokens are the
+    uncached, cache-read and cache-creation input together, which is how
+    ATIF counts them.
+    """
+    turns = [turn for script in scenario.scripts for turn in script.turns]
+    stored = [turn for turn in turns if turn.kept_as_summary is None]
+    calls: list[ScriptedCall] = []
+    for turn in stored:
+        uses = [block for block in turn.content if block["type"] == "tool_use"]
+        calls.extend(
+            ScriptedCall(
+                name=block["name"],
+                arguments=block["input"],
+                result_holds=result.holds,
+                result_is_error=result.is_error,
+            )
+            for block, result in zip(uses, turn.results, strict=True)
+        )
+    cached = usage.get("cache_read_input_tokens", 0)
+    prompt = usage.get("input_tokens", 0) + cached + usage.get("cache_creation_input_tokens", 0)
+    return Scripted(
+        scenario=scenario.name,
+        file=scenario.file,
+        session=session,
+        model=model,
+        agent_texts=tuple(
+            block["text"] for turn in stored for block in turn.content if block["type"] == "text"
+        ),
+        other_texts=(
+            # A prompt that starts with a slash is a command, which the session keeps in
+            # markup of its own; its name is still in there.
+            *scenario.prompts,
+            *(turn.kept_as_summary for turn in turns if turn.kept_as_summary is not None),
+        ),
+        reasoning=tuple(
+            block["thinking"]
+            for turn in stored
+            for block in turn.content
+            if block["type"] == "thinking" and block.get("shown") is True
+        ),
+        calls=tuple(calls),
+        prompt_tokens=prompt * len(stored),
+        completion_tokens=usage.get("output_tokens", 0) * len(stored),
+        cached_tokens=cached * len(stored),
+    )
+
+
 __all__ = [
     "BLOCK_TYPES",
     "PROJECT_PLACEHOLDER",
+    "RESULT_HOLDS",
+    "RESULT_IS_ERROR",
     "SCENARIO_DIRECTORY",
+    "ExpectedResult",
     "Scenario",
     "ScenarioError",
     "Script",
     "Turn",
     "load_scenarios",
     "parse_scenario",
+    "scripted_session",
 ]

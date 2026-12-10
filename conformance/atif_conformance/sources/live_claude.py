@@ -11,6 +11,11 @@ CLI then writes real session files at its own version with no model call and
 no secret, and the source hands them over as a session set whose ``version``
 is the one the binary reports.
 
+With the stand-in the set also says what each session must hold
+(``SessionSet.scripted``): the prompts, answers, reasoning, tool calls, model
+and token counts of its scenario, which the ``values`` row asks the converted
+trajectory for. Against the real model nothing is scripted, so it does not.
+
 It never reads as a pass when it could not record: no binary, a binary at
 another version than the caller asked for, a prompt that failed or timed out,
 a scenario the CLI did not follow, or no session file is each a ``not-run``
@@ -28,8 +33,10 @@ from typing import TYPE_CHECKING, Final
 
 from atif_conformance.live_claude.recorder import (
     CREDENTIAL_VARIABLES,
+    MODEL,
     PROMPT_TIMEOUT,
     RECORDER_FILE,
+    USAGE,
     RecordingError,
     Tree,
     has_credentials,
@@ -37,7 +44,11 @@ from atif_conformance.live_claude.recorder import (
     read_version,
     record,
 )
-from atif_conformance.live_claude.scenarios import ScenarioError, load_scenarios
+from atif_conformance.live_claude.scenarios import (
+    ScenarioError,
+    load_scenarios,
+    scripted_session,
+)
 from atif_conformance.model import FixHere, NotRun, SessionSet, Source
 from atif_conformance.sessions import session_set_from_root
 from atif_converter.domain.agents import AgentSource
@@ -94,12 +105,21 @@ def _record(options: Options, prompt_timeout: float) -> SessionSet:
     outcome = session_set_from_root(AgentSource.CLAUDE_CODE, NAME, tree.projects, version=version)
     if isinstance(outcome, NotRun):
         raise RecordingError(outcome.reason, (FixHere(RECORDER_FILE, "record"),))
+    scripted = (
+        ()
+        if options.real_model
+        else tuple(
+            scripted_session(scenario, session, model=MODEL, usage=USAGE)
+            for scenario, session in recording.sessions
+        )
+    )
     return dataclasses.replace(
         outcome,
         description=(
             f"{outcome.description}, written by Claude Code {version} run through "
             f"{recording.summary()}"
         ),
+        scripted=scripted,
     )
 
 

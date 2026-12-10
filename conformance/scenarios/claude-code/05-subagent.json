@@ -18,7 +18,8 @@
                 "prompt": "conformance delegated task: read {project}/notes.txt and report how many lines it holds.",
                 "subagent_type": "general-purpose",
                 "run_in_background": false
-              }
+              },
+              "result_holds": "notes.txt holds two lines."
             }
           ]
         },
@@ -30,7 +31,12 @@
       "turns": [
         {
           "content": [
-            {"type": "tool_use", "name": "Read", "input": {"file_path": "{project}/notes.txt"}}
+            {
+              "type": "tool_use",
+              "name": "Read",
+              "input": {"file_path": "{project}/notes.txt"},
+              "result_holds": "second line"
+            }
           ]
         },
         {"content": [{"type": "text", "text": "notes.txt holds two lines."}]}

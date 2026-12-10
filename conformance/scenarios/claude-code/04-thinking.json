@@ -16,7 +16,12 @@
               "signature": "c3RhbmQtaW4gc2lnbmF0dXJl",
               "shown": true
             },
-            {"type": "tool_use", "name": "Read", "input": {"file_path": "{project}/notes.txt"}}
+            {
+              "type": "tool_use",
+              "name": "Read",
+              "input": {"file_path": "{project}/notes.txt"},
+              "result_holds": "first line"
+            }
           ]
         },
         {

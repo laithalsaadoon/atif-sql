@@ -120,7 +120,9 @@ class Recording:
     ``model_calls`` counts the model calls the stand-in answered from the
     script (0 with a real model). ``refused`` are the targets of calls the
     CLI addressed to other hosts, and ``side_calls`` the paths it asked the
-    stand-in for that are not a model call, each once.
+    stand-in for that are not a model call, each once. ``rollouts`` holds,
+    per scenario in run order, the scenario and the rollout file the CLI
+    wrote for it.
     """
 
     sessions_root: Path
@@ -128,6 +130,7 @@ class Recording:
     model_calls: int
     refused: tuple[str, ...] = ()
     side_calls: tuple[str, ...] = ()
+    rollouts: tuple[tuple[Scenario, Path], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -366,7 +369,8 @@ def _record_scenario(
     environment: Mapping[str, str],
     standin: StandIn | None,
     timeout: float,
-) -> None:
+) -> Path:
+    """Run one scenario's turns and return the rollout file the CLI wrote for it."""
     _write_files(tree.project, scenario.files)
     before = tree.rollouts()
     for number, turn in enumerate(scenario.turns, start=1):
@@ -395,12 +399,20 @@ def _record_scenario(
             raise RecordingError(reason)
         if standin is not None:
             _check_script_used(standin, label, len(turn.responses))
-    if not tree.rollouts() - before:
+    written = sorted(tree.rollouts() - before)
+    if not written:
         reason = (
             f"scenario {scenario.name}: `codex exec` exited 0 and wrote no rollout file under "
             f"{tree.sessions}"
         )
         raise RecordingError(reason)
+    if len(written) > 1:
+        reason = (
+            f"scenario {scenario.name}: `codex exec` wrote {len(written)} rollout files under "
+            f"{tree.sessions}, and the scenario scripts one session"
+        )
+        raise RecordingError(reason, SCENARIO_FILES)
+    return written[0]
 
 
 def _once(values: Sequence[str]) -> tuple[str, ...]:
@@ -414,6 +426,7 @@ def _record_with_stand_in(
     environ: Mapping[str, str],
     timeout: float,
 ) -> Recording:
+    rollouts: list[tuple[Scenario, Path]] = []
     with StandIn() as standin:
         environment = _stand_in_environment(tree.root, environ, standin)
         try:
@@ -428,7 +441,7 @@ def _record_with_stand_in(
                     ),
                     encoding="utf-8",
                 )
-                _record_scenario(
+                rollout = _record_scenario(
                     binary,
                     scenario,
                     tree,
@@ -436,6 +449,7 @@ def _record_with_stand_in(
                     standin=standin,
                     timeout=timeout,
                 )
+                rollouts.append((scenario, rollout))
         finally:
             standin.write_log(tree.root / "requests.jsonl")
         answered = [entry for entry in standin.requests(MODEL_CALL) if not entry.note]
@@ -447,6 +461,7 @@ def _record_with_stand_in(
             side_calls=_once(
                 [f"{entry.method} {entry.target}" for entry in standin.requests(SIDE_CALL)]
             ),
+            rollouts=tuple(rollouts),
         )
 
 

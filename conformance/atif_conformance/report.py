@@ -9,7 +9,9 @@ the one shape every leg reports in.
 
 EXIT CODES. 0: every row passed. 1: at least one row is drift. 3: no drift,
 and at least one row could not run, so the run did not check everything it
-was asked to. 2 is a usage error and never comes from a report.
+was asked to; a report with no row at all is 3 as well, since a run that
+checked nothing has not found that the chain holds. 2 is a usage error and
+never comes from a report.
 """
 
 from __future__ import annotations
@@ -65,10 +67,13 @@ class Report:
 
     @property
     def exit_code(self) -> int:
-        """0 when every row passed, 1 on drift, 3 when a row could not run and none drifted."""
+        """0 when every row passed, 1 on drift, 3 when a row could not run and none drifted.
+
+        A report with no row is 3: nothing was checked.
+        """
         if self.count(Status.DRIFT):
             return EXIT_DRIFT
-        if self.count(Status.NOT_RUN):
+        if self.count(Status.NOT_RUN) or not self.results:
             return EXIT_NOT_RUN
         return EXIT_PASS
 
@@ -185,6 +190,8 @@ def _verdict(report: Report) -> str:
             f"Result: no drift found, and {not_run} row(s) could not run, so the chain was not "
             f"checked in full (exit {EXIT_NOT_RUN})."
         )
+    if not report.results:
+        return f"Result: nothing was checked, so nothing is known (exit {EXIT_NOT_RUN})."
     return f"Result: the chain holds at every point checked (exit {EXIT_PASS})."
 
 

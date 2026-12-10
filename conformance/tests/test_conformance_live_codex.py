@@ -5,8 +5,10 @@
 No real CLI, no network and no model: the fake is a small script that does
 what the recorder relies on the real one doing. It reads the provider out of
 ``$CODEX_HOME/config.toml``, calls the provider's ``/responses`` endpoint
-until a response holds no tool call, and writes a rollout under
-``$CODEX_HOME/sessions``. Each planted failure is one way it can misbehave,
+until a response holds no tool call, runs the commands it is answered with,
+and writes a rollout under ``$CODEX_HOME/sessions`` that holds the exchange:
+the prompt, every response item, the token counts the endpoint reported and
+each command's output. Each planted failure is one way it can misbehave,
 and each has to come back as a ``not-run`` with its own reason.
 """
 
@@ -22,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conformance_helpers import CODEX_FIXTURES, CODEX_ROLLOUT, make_options
+from conformance_helpers import make_options
 
 from atif_conformance.live_codex.recorder import MODEL
 from atif_conformance.live_codex.scenarios import ModelResponse, Output, load_scenarios
@@ -49,7 +51,6 @@ import urllib.request
 
 VERSION = {version!r}
 MODE = {mode!r}
-ROLLOUT = pathlib.Path({rollout!r})
 arguments = sys.argv[1:]
 
 if arguments == ["--version"]:
@@ -127,30 +128,98 @@ def call(history):
     return items, usage
 
 
+day = home / "sessions" / "2026" / "01" / "01"
+written = sorted(day.glob("rollout-*.jsonl")) if day.is_dir() else []
+records = []
+
+
+def note(kind, payload):
+    """Queue one rollout record, stamped a second after the one before it."""
+    second = len(written) * 600 + sum(1 for _ in records) + (300 if resume else 0)
+    stamp = f"2026-01-01T{{second // 3600:02d}}:{{second // 60 % 60:02d}}:{{second % 60:02d}}.000Z"
+    records.append({{"timestamp": stamp, "type": kind, "payload": payload}})
+
+
+def note_response(items, usage):
+    """Queue what the real CLI writes for one model response: its items, then the token count."""
+    for item in items:
+        # Members of a response item the real CLI does not write into a rollout.
+        wire_only = ("status", "content") if item["type"] == "reasoning" else ("status",)
+        kept = {{key: value for key, value in item.items() if key not in wire_only}}
+        if MODE == "renames-text" and kept["type"] == "message":
+            kept["content"] = [
+                {{"type": block["type"], "value": block["text"]}} for block in kept["content"]
+            ]
+        note("response_item", kept)
+    last = {{
+        "input_tokens": usage["input_tokens"],
+        "cached_input_tokens": usage["input_tokens_details"]["cached_tokens"],
+        "output_tokens": usage["output_tokens"],
+        "reasoning_output_tokens": usage["output_tokens_details"]["reasoning_tokens"],
+        "total_tokens": usage["total_tokens"],
+    }}
+    for name, count in last.items():
+        TOTAL[name] = TOTAL.get(name, 0) + count
+    info = {{"total_token_usage": dict(TOTAL), "last_token_usage": last}}
+    note("event_msg", {{"type": "token_count", "info": {{**info, "model_context_window": 258400}}}})
+
+
+def run_command(item):
+    """Run the command a function call names, the way the real CLI's shell tool reports it."""
+    command = json.loads(item["arguments"])["cmd"]
+    done = subprocess.run(command, shell=True, capture_output=True, text=True)
+    output = {{"output": done.stdout + done.stderr, "metadata": {{"exit_code": done.returncode}}}}
+    return {{"type": "function_call_output", "call_id": item["call_id"], "output": json.dumps(output)}}
+
+
+TOTAL = {{}}
+turn = f"turn-{{len(written)}}-{{int(resume)}}"
+if not resume:
+    number = len(written) + 1
+    session = f"00000000-0000-7000-8000-{{number:012d}}"
+    meta = {{"id": session, "timestamp": "2026-01-01T00:00:00.000Z", "cwd": os.getcwd()}}
+    meta.update(originator="codex_exec", cli_version=VERSION, source="exec")
+    note("session_meta", {{**meta, "model_provider": config["model_provider"]}})
+note("event_msg", {{"type": "task_started", "turn_id": turn}})
+note("turn_context", {{"turn_id": turn, "cwd": os.getcwd(), "model": config["model"]}})
+prompt = {{"type": "message", "role": "user"}}
+prompt["content"] = [{{"type": "input_text", "text": arguments[-1]}}]
+note("response_item", prompt)
+
 history = [{{"type": "message", "role": "user", "content": arguments[-1]}}]
 limit = config.get("model_auto_compact_token_limit")
 while MODE != "silent":
     items, usage = call(history)
     history += items
+    note_response(items, usage)
     calls = [item for item in items if item["type"] in ("function_call", "local_shell_call")]
     if not calls:
         break
-    history += [
-        {{"type": "function_call_output", "call_id": item["call_id"], "output": "ok"}}
-        for item in calls
-    ]
+    outputs = [run_command(item) for item in calls]
+    history += outputs
+    for output in outputs:
+        note("response_item", output)
     if limit and usage["total_tokens"] > limit:
-        # What the real CLI does past its compaction limit: one more call, for a summary.
-        call(history)
+        # What the real CLI does past its compaction limit: one more call, for a summary,
+        # which replaces the history.
+        items, usage = call(history)
+        note_response(items, usage)
+        summary = items[-1]["content"][0]["text"]
+        note("compacted", {{"message": summary, "replacement_history": []}})
+        note("event_msg", {{"type": "context_compacted"}})
+        history = [{{"type": "message", "role": "user", "content": summary}}]
 if MODE == "extra-call":
     call(history)
+note("event_msg", {{"type": "task_complete", "turn_id": turn, "last_agent_message": None}})
 
-if MODE != "no-session" and not resume:
-    day = home / "sessions" / "2026" / "01" / "01"
+if MODE != "no-session":
     day.mkdir(parents=True, exist_ok=True)
-    number = len(list(day.glob("rollout-*.jsonl"))) + 1
-    name = f"rollout-2026-01-01T00-00-{{number:02d}}-00000000-0000-7000-8000-{{number:012d}}.jsonl"
-    (day / name).write_text(ROLLOUT.read_text())
+    if resume:
+        target = written[-1]
+    else:
+        target = day / f"rollout-2026-01-01T00-00-{{number:02d}}-{{session}}.jsonl"
+    with target.open("a") as rollout:
+        rollout.writelines(json.dumps(record) + "\n" for record in records)
 '''
 
 
@@ -159,12 +228,7 @@ def _fake_codex(directory: Path, mode: str = "ok", version: str = _VERSION) -> s
     directory.mkdir(parents=True, exist_ok=True)
     binary = directory / "codex"
     binary.write_text(
-        _FAKE_CODEX.format(
-            python=sys.executable,
-            version=version,
-            mode=mode,
-            rollout=str(CODEX_FIXTURES / CODEX_ROLLOUT),
-        ),
+        _FAKE_CODEX.format(python=sys.executable, version=version, mode=mode),
         encoding="utf-8",
     )
     binary.chmod(0o755)
@@ -556,6 +620,70 @@ def test_the_committed_scenarios_record_and_their_rows_run_over_the_live_source(
     assert {result.source for result in report.results} == {"live"}
     assert {result.version for result in report.results} == {_VERSION}
     assert {result.check for result in report.results} >= {"record-types", "convert", "validate"}
+    # The rollouts hold what the scenarios scripted, and the trajectories carry it.
+    assert [entry.scenario for entry in session_set.scripted] == [s.name for s in scenarios]
+    values = next(result for result in report.results if result.check == "values")
+    assert values.status is Status.PASS
+    assert f"each of the {len(scenarios)} scripted session(s) carries" in values.evidence[0]
+
+
+def test_the_set_says_what_each_rollout_must_hold(tmp_path: Path) -> None:
+    session_set = _set(
+        live_codex.collect(
+            make_options(tmp_path / "work", codex_bin=_fake_codex(tmp_path / "bin")),
+            environ=_environ(),
+            timeout=30.0,
+        )
+    )
+    by_name = {entry.scenario: entry for entry in session_set.scripted}
+    assert {entry.session for entry in session_set.scripted} == set(session_set.sessions)
+    assert {entry.model for entry in session_set.scripted} == {MODEL}
+    reasoning = by_name["04-reasoning"]
+    assert reasoning.file == "conformance/scenarios/codex/04-reasoning.json"
+    assert reasoning.agent_texts == ("notes.txt has one line.",)
+    assert reasoning.other_texts == ("Count the lines of notes.txt.",)
+    assert len(reasoning.reasoning) == 2
+    (call,) = reasoning.calls
+    assert (call.name, call.argument_text, call.result_is_error) == (None, "wc -l notes.txt", False)
+    assert call.result_holds == "notes.txt"
+    # The token counts are the sums of what the scenario's responses report.
+    assert (reasoning.prompt_tokens, reasoning.completion_tokens) == (1200 + 1290, 40 + 24)
+    assert reasoning.cached_tokens == 1200
+    (failing,) = by_name["03-failing-command"].calls
+    assert failing.result_is_error is True
+
+
+def test_a_real_model_recording_scripts_nothing(tmp_path: Path) -> None:
+    with StandIn() as endpoint:
+        endpoint.script("the caller's endpoint", [ModelResponse((Output("message", "Hello."),))])
+        caller = _environ(OPENAI_API_KEY="the-callers-own-key", OPENAI_BASE_URL=endpoint.base_url)
+        session_set = _set(_collect(tmp_path, "ok", environ=caller, real_model=True))
+    assert session_set.scripted == ()
+
+
+def test_a_cli_that_renames_the_text_of_a_message_is_drift_at_the_keys_and_the_values(
+    tmp_path: Path,
+) -> None:
+    options = make_options(
+        tmp_path / "work",
+        agents=(AgentSource.CODEX,),
+        sources=("live",),
+        legs=("shapes", "convert"),
+        codex_bin=_fake_codex(tmp_path / "bin", "renames-text"),
+    )
+    report = run(options)
+    drift = {result.check: result for result in report.results if result.status is Status.DRIFT}
+    assert set(drift) == {"keys", "values"}, report.to_markdown()
+    assert any("`value` on output_text" in line for line in drift["keys"].evidence)
+    assert "codex.content_block_keys.output_text" in {fix.where for fix in drift["keys"].fix_here}
+    evidence = "\n".join(drift["values"].evidence)
+    assert "no agent step carries answer text" in evidence
+    assert "scenario 01-text: scripted answer 1 is in no step that should carry it" in evidence
+    # The scripted text itself is not what the row prints.
+    assert "The project directory holds a short notes file." not in report.to_markdown()
+    files = [fix.file for fix in drift["values"].fix_here]
+    assert files[0].endswith("codex_conversion.py")
+    assert "conformance/scenarios/codex/01-text.json" in files
 
 
 def test_a_failed_recording_is_one_not_run_row_and_never_a_pass(tmp_path: Path) -> None:
@@ -568,6 +696,11 @@ def test_a_failed_recording_is_one_not_run_row_and_never_a_pass(tmp_path: Path) 
     )
     report = run(options)
     assert report.exit_code == EXIT_NOT_RUN
-    (row,) = report.results
+    row, *legs = report.results
     assert (row.check, row.status, row.source) == ("sessions", Status.NOT_RUN, "live")
     assert "`codex exec` exited 7" in row.evidence[0]
+    # Each leg that was left with nothing to check says so, too.
+    assert [(leg.check, leg.status) for leg in legs] == [
+        ("shapes", Status.NOT_RUN),
+        ("convert", Status.NOT_RUN),
+    ]

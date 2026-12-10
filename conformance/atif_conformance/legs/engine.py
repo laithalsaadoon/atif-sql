@@ -14,9 +14,15 @@ in a scratch directory, and reports five rows:
 * ``views-bind``: with the lake attached the way ``query`` attaches it, every
   view and macro the catalog lists for a corpus registers, and each view has
   the columns the catalog declares.
-* ``examples``: every derived, test-executed example query runs.
+* ``examples``: every derived, test-executed example query runs. The row
+  says how many returned rows and names the ones that returned none: a
+  query over a view that holds nothing for these sessions has shown
+  nothing. Over the Claude Code fixtures, which call every tool a view
+  reads, an example that returns no row makes the row ``not-run``.
 * ``invariants``: steps, tokens, tool calls, tool results and the session
-  row agree between each stored trajectory and its rows.
+  row agree between each stored trajectory and its rows, in their counts and
+  in their values: every message, model name, tool name, call id and text
+  result, compared as digests so no session text reaches the report.
 
 Then the engine on its own, with no transcript and none of this repository's
 conversion: trajectories the reference implementation (harbor) writes at the
@@ -53,7 +59,6 @@ from atif_conformance.engine.corpus import (
     stored_trajectory,
     write_documents,
 )
-from atif_conformance.engine.evidence import clipped, raised
 from atif_conformance.engine.lake import LakeLoad, load_lake
 from atif_conformance.engine.surface import (
     SurfaceError,
@@ -61,10 +66,13 @@ from atif_conformance.engine.surface import (
     catalog_problems,
     core_examples,
     core_views,
-    example_failures,
+    fixture_populated,
     open_surface,
+    run_examples,
 )
+from atif_conformance.evidence import clipped, raised, session_errors_withheld
 from atif_conformance.model import FixHere, Leg, Point, Result, Status
+from atif_conformance.sources.fixtures import FIXTURE_ROOTS, NAME as FIXTURES_SOURCE
 from atif_converter.domain.agents import AgentSource
 from atif_duck.domain.catalog import MACRO_NAMES
 from atif_duck.infrastructure.lake import LakeLayout, corpus_session_ids
@@ -90,6 +98,8 @@ REFERENCE_QUERY: Final = "reference-query"
 _DUCK: Final = "packages/atif-duck/src/atif_duck"
 _PROJECTIONS: Final = f"{_DUCK}/infrastructure/projections.py"
 _REGISTRY: Final = f"{_DUCK}/infrastructure/registry.py"
+
+_CLAUDE_FIXTURES: Final = FIXTURE_ROOTS[AgentSource.CLAUDE_CODE]
 
 _FIX_MATERIALIZE: Final = (
     FixHere(
@@ -153,8 +163,9 @@ _FIX_BY_KIND: Final[dict[str, FixHere]] = {
     invariants.STEPS: FixHere(
         _PROJECTIONS,
         "step_columns",
-        "the expression that reads the step member the fact is counted from (the token columns "
-        "cast `metrics.prompt_tokens`, `completion_tokens` and `cached_tokens`)",
+        "the expression that reads the step member the fact is taken from (`message`, "
+        "`model_name`, and the token columns that cast `metrics.prompt_tokens`, "
+        "`completion_tokens` and `cached_tokens`)",
     ),
     invariants.TOOL_CALLS: FixHere(
         _PROJECTIONS,
@@ -270,16 +281,54 @@ class _Queried:
     invariants: _Finding
 
 
+def _examples_finding(
+    connection: duckdb.DuckDBPyConnection, must_populate: frozenset[str]
+) -> _Finding:
+    """Run the examples; ``must_populate`` are the objects that have to return rows here."""
+    finding = _Finding()
+    outcome = run_examples(connection)
+    if outcome.failures:
+        finding.drift(
+            clipped([message for _name, message in outcome.failures]),
+            [*(_created_in(name) for name, _message in outcome.failures), _FIX_EXEMPLARS],
+        )
+        return finding
+    unexpected = sorted(set(outcome.empty) & must_populate)
+    if unexpected:
+        finding.status = Status.NOT_RUN
+        finding.evidence.append(
+            f"{len(unexpected)} example(s) returned no row over sessions that hold what they "
+            f"read: {', '.join(f'`{name}`' for name in unexpected)}. Either the view no "
+            f"longer reads it (the statement that creates it is in {_REGISTRY}) or no "
+            f"fixture session exercises it (add one under {_CLAUDE_FIXTURES})"
+        )
+    said = (
+        f"{outcome.ran} derived example(s) ran and {outcome.ran - len(outcome.empty)} returned rows"
+    )
+    if outcome.empty:
+        said += (
+            f"; {len(outcome.empty)} returned none, so they say nothing about these "
+            f"sessions: {', '.join(f'`{name}`' for name in outcome.empty)}"
+        )
+    finding.evidence.append(
+        f"{said}; {analytics_example_count()} more read the analyze pipelines' output, which "
+        "no session produces, and are not part of this check"
+    )
+    return finding
+
+
 def _query(
     load: LakeLoad,
     corpus_root: Path,
     trajectories: Mapping[str, Mapping[str, Any]],
     names: Mapping[str, str],
     temp_directory: Path,
+    must_populate: frozenset[str] = frozenset(),
 ) -> _Queried:
     """Bind the catalog, run the examples and compare the facts, over ``load``'s lake.
 
-    ``names`` maps a session id to how evidence names that session.
+    ``names`` maps a session id to how evidence names that session, and
+    ``must_populate`` are the objects whose example has to return rows.
     """
     if not load.queryable:
         why = f"no lake to read: {load.unavailable or load.error}"
@@ -305,19 +354,7 @@ def _query(
                 f"{len(core_views())} view(s) have the columns the catalog declares and "
                 f"{len(MACRO_NAMES)} macro(s) are registered, over the lake"
             )
-        examples = _Finding()
-        failures = example_failures(connection)
-        if failures:
-            examples.drift(
-                clipped([message for _name, message in failures]),
-                [*(_created_in(name) for name, _message in failures), _FIX_EXEMPLARS],
-            )
-        else:
-            examples.evidence.append(
-                f"{len(core_examples())} derived example(s) ran; {analytics_example_count()} "
-                "more read the analyze pipelines' output, which no session produces, and are "
-                "not part of this check"
-            )
+        examples = _examples_finding(connection, must_populate)
         facts = _Finding()
         try:
             found = invariants.disagreements(connection, trajectories)
@@ -336,9 +373,19 @@ def _query(
             )
         elif facts.status is Status.PASS:
             facts.evidence.append(
-                f"{len(trajectories)} session(s): steps, token sums, tool calls, tool results, "
-                "agent, version, model and cost agree between each trajectory and its rows"
+                f"{len(trajectories)} session(s): the counts of steps, tool calls and tool "
+                "results, the token sums, and the values of every message, model name, tool "
+                "name, call id and text result (compared as digests), with the failed flags, "
+                "exit codes, agent, version, model and cost, agree between each trajectory "
+                "and its rows"
             )
+            left_out = invariants.uncompared(trajectories)
+            if left_out:
+                facts.evidence.append(
+                    f"{left_out} session(s) hold a string Python and DuckDB encode differently "
+                    "(a NUL or an unpaired surrogate); their digests were not compared, their "
+                    "counts were"
+                )
     finally:
         connection.close()
     return _Queried(bind, examples, facts)
@@ -490,7 +537,15 @@ def _session_set_findings(
     load = load_lake(
         corpus_root, session_set.agent.value, layout, install=not context.options.offline
     )
-    queried = _query(load, corpus_root, corpus.trajectories, corpus.names, temp_directory)
+    covered = session_set.source == FIXTURES_SOURCE and session_set.agent is AgentSource.CLAUDE_CODE
+    queried = _query(
+        load,
+        corpus_root,
+        corpus.trajectories,
+        corpus.names,
+        temp_directory,
+        fixture_populated() if covered else frozenset(),
+    )
     findings.update(
         {
             LAKE: _lake_finding(load),
@@ -512,7 +567,10 @@ def _session_rows(context: LegContext, workdir: Path, temp_directory: Path) -> l
     stored: dict[str, dict[str, dict[str, Any]]] = {}
     for session_set in context.session_sets:
         base = workdir / session_set.source / session_set.agent.value
-        findings, trajectories = _session_set_findings(context, session_set, base, temp_directory)
+        with session_errors_withheld(context.withholds_errors(session_set)):
+            findings, trajectories = _session_set_findings(
+                context, session_set, base, temp_directory
+            )
         by_source.setdefault(session_set.source, []).append((session_set.agent.value, findings))
         stored.setdefault(session_set.source, {}).update(trajectories)
     return [

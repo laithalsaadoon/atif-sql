@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 
 import duckdb
 
-from atif_conformance.engine.evidence import raised
+from atif_conformance.evidence import raised
 from atif_duck.infrastructure.lake import (
     DuckLakeSessionSink,
     LakeCorpus,

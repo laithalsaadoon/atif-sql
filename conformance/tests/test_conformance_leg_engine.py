@@ -148,7 +148,7 @@ class TestCleanTree:
         # trajectory equals the converter's only when the side directory was linked whole.
         materialize = by_check(clean_run.report)["materialize"]
         assert (
-            "claude-code: 2 of 2 session(s) are in a temporary corpus, each stored trajectory "
+            "claude-code: 3 of 3 session(s) are in a temporary corpus, each stored trajectory "
             "equal to the converter's output"
         ) in materialize.evidence
 
@@ -298,6 +298,92 @@ class TestExamples:
             (f"{_DUCK}/domain/examples.py", "ARG_EXEMPLARS"),
         ]
 
+    def test_an_example_that_fails_only_when_its_rows_are_read_is_reported(self) -> None:
+        # DuckDB hands back a result before it has computed every row, so a projection that
+        # fails on a late row passes `execute` and fails on the fetch.
+        lazily_failing = ExampleQuery(
+            name="late_failure",
+            sql=(
+                "SELECT CAST(CASE WHEN i < 100000 THEN '1' ELSE 'not a number' END AS INTEGER) "
+                "FROM range(200000) t(i)"
+            ),
+            description="",
+            requires="core",
+            category="view",
+        )
+        connection = duckdb.connect()
+        try:
+            assert connection.execute(lazily_failing.sql).description
+            outcome = surface.run_examples(connection, [lazily_failing])
+        finally:
+            connection.close()
+        assert outcome.ran == 1
+        ((name, message),) = outcome.failures
+        assert name == "late_failure"
+        assert message.startswith("the example of `late_failure` fails: Conversion Error")
+
+    def test_an_example_that_returns_no_row_is_named(self) -> None:
+        def example(name: str, sql: str) -> ExampleQuery:
+            return ExampleQuery(
+                name=name, sql=sql, description="", requires="core", category="view"
+            )
+
+        connection = duckdb.connect()
+        try:
+            outcome = surface.run_examples(
+                connection,
+                [example("holds_rows", "SELECT 1"), example("holds_none", "SELECT 1 WHERE false")],
+            )
+        finally:
+            connection.close()
+        assert (outcome.ran, outcome.failures, outcome.empty) == (2, (), ("holds_none",))
+
+    def test_the_row_says_how_many_examples_returned_rows_and_names_the_empty_ones(
+        self, clean_run: CleanRun
+    ) -> None:
+        row = by_check(clean_run.report)["examples"]
+        assert row.status is Status.PASS
+        by_agent = {line.partition(": ")[0]: line for line in row.evidence}
+        # The Claude Code fixtures call every tool a view reads; what is left empty are the
+        # embeddings no temporary corpus has and the macros that look back from today.
+        assert (
+            "returned rows; 5 returned none, so they say nothing about these sessions"
+            in (by_agent["claude-code"])
+        )
+        for name in ("message_embeddings", "semantic_search", "tool_rank"):
+            assert f"`{name}`" in by_agent["claude-code"]
+        for name in ("todo_events", "task_creations", "skill_invocations", "images"):
+            assert f"`{name}`" not in by_agent["claude-code"]
+            # A Codex rollout holds none of those tool calls, and the row says so.
+            assert f"`{name}`" in by_agent["codex"]
+
+    def test_over_the_claude_code_fixtures_an_example_with_no_row_is_not_a_pass(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # `tool_rank` looks back from today and the fixtures are dated, so it returns nothing:
+        # here it stands for a view that stopped reading what a fixture session holds.
+        assert "tool_rank" not in surface.fixture_populated()
+        assert {"todo_events", "task_updates", "skill_usage", "images", "subagents"} <= (
+            surface.fixture_populated()
+        )
+
+        def populated() -> frozenset[str]:
+            return frozenset({"tool_rank", "todo_events"})
+
+        monkeypatch.setattr(engine_leg, "fixture_populated", populated)
+        without_reference(monkeypatch)
+        report = run_engine(tmp_path, agents=(AgentSource.CLAUDE_CODE, AgentSource.CODEX))
+        row = by_check(report)["examples"]
+        assert row.status is Status.NOT_RUN, row.evidence
+        assert row.evidence[0].startswith(
+            "claude-code: 1 example(s) returned no row over sessions that hold what they read: "
+            "`tool_rank`."
+        )
+        assert "conformance/fixtures/claude-code/projects" in row.evidence[0]
+        # The Codex fixtures are held to nothing of the kind: its part passed.
+        assert "codex: passed" in row.evidence
+        assert report.exit_code == EXIT_NOT_RUN
+
 
 class TestInvariants:
     @pytest.mark.parametrize(
@@ -343,6 +429,59 @@ class TestInvariants:
         ), row.evidence
         assert symbol in [fix.where for fix in row.fix_here]
         assert all(fix.file.startswith(f"{_DUCK}/infrastructure/") for fix in row.fix_here)
+
+    @pytest.mark.parametrize(
+        ("view", "column", "expression", "fact", "symbol"),
+        [
+            ("steps", "message", "CAST(NULL AS VARCHAR)", "steps with a message: ", "step_columns"),
+            ("steps", "message", "reverse(message)", "message digest: ", "step_columns"),
+            (
+                "tool_calls",
+                "tool_name",
+                "CAST(NULL AS VARCHAR)",
+                "tool calls with a name: ",
+                "CALL_COLUMNS",
+            ),
+            (
+                "tool_results",
+                "content",
+                "CAST(NULL AS JSON)",
+                "tool results with content: ",
+                "RESULT_COLUMNS",
+            ),
+        ],
+    )
+    def test_a_column_that_loses_or_misreads_its_value_is_drift_naming_the_mapping(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        view: str,
+        column: str,
+        expression: str,
+        fact: str,
+        symbol: str,
+    ) -> None:
+        # Every row is there and every count of rows agrees: only the value is gone or wrong.
+        real = engine_leg.open_surface
+
+        def open_then_shadow(*arguments: Any, **options: Any) -> Any:
+            connection = real(*arguments, **options)
+            connection.execute(f"ALTER VIEW {view} RENAME TO {view}_as_registered")
+            connection.execute(
+                f"CREATE VIEW {view} AS "
+                f"SELECT * REPLACE ({expression} AS {column}) FROM {view}_as_registered"
+            )
+            return connection
+
+        monkeypatch.setattr(engine_leg, "open_surface", open_then_shadow)
+        without_reference(monkeypatch)
+        report = run_engine(tmp_path)
+        assert _statuses(report)["lake"] is Status.PASS
+        row = by_check(report)["invariants"]
+        assert row.status is Status.DRIFT, row.evidence
+        assert any(fact in line for line in row.evidence), row.evidence
+        assert symbol in [fix.where for fix in row.fix_here]
+        assert report.exit_code == EXIT_DRIFT
 
 
 class TestLake:
@@ -408,6 +547,34 @@ class TestLake:
         )
         # A lake that differs can still be read, so the later checks look.
         assert _statuses(report)["invariants"] is Status.PASS
+
+    def test_a_difference_only_the_sinks_replace_leaves_is_drift_too(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A real lake is written both ways. The rebuild is verified clean here, and the
+        # verifier then finds a difference after the materialize sink replaced the rows.
+        clean = VerifyReport(stale=(), corpora=(("codex", 2),), mismatches=())
+        differing = VerifyReport(
+            stale=(),
+            corpora=(("codex", 2),),
+            mismatches=(LakeMismatch("codex", "tool_calls", _CODEX_SESSION_ID, 3, 1),),
+        )
+        reports = iter((clean, differing))
+
+        def verify(*_arguments: Any, **_options: Any) -> VerifyReport:
+            return next(reports)
+
+        monkeypatch.setattr(lake_module, "verify_lake", verify)
+        without_reference(monkeypatch)
+        report = run_engine(tmp_path)
+        row = by_check(report)["lake"]
+        assert row.status is Status.DRIFT
+        (line,) = row.evidence
+        assert line == (
+            f"codex: after the sink's replace: `tool_calls` of session {_CODEX_SESSION_ID} "
+            "holds 1 row(s) in the lake and 3 in the artifacts"
+        )
+        assert report.exit_code == EXIT_DRIFT
 
     def test_an_offline_run_without_the_extension_downloads_nothing_and_says_not_run(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -515,8 +682,11 @@ class TestMaterialize:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         sessions = copy_claude_fixtures(tmp_path / "projects")
-        older = sessions / CLAUDE_SESSION
-        os.utime(older, (1_600_000_000, 1_600_000_000))
+        # Every session but the second is made older than it, so the newest one is known.
+        kept = "00000000-0000-7000-8000-000000000002"
+        for session in sessions.glob("*/*.jsonl"):
+            if session.stem != kept:
+                os.utime(session, (1_600_000_000, 1_600_000_000))
         before = _tree(sessions)
         without_reference(monkeypatch)
         work = tmp_path / "work"
@@ -530,6 +700,6 @@ class TestMaterialize:
         )
         assert _statuses(report, "local") == dict.fromkeys(SESSION_CHECKS, Status.PASS)
         stored = work / "engine" / "local" / "claude-code" / "claude-code" / "sessions"
-        assert [path.name for path in stored.iterdir()] == ["00000000-0000-7000-8000-000000000002"]
+        assert [path.name for path in stored.iterdir()] == [kept]
         # The developer's directory is read in place: nothing in it was written or removed.
         assert _tree(sessions) == before

@@ -221,7 +221,7 @@ class TestAnUpstreamThatIsTheVendoredCopy:
             for entry in context.conversions(session_set)
         ]
         assert listed == converted
-        assert len(listed) == 4
+        assert len(listed) == 5
         assert list_file.is_relative_to(tmp_path / "work")
         assert all(Path(path).is_relative_to(tmp_path / "work") for path in listed)
 
@@ -615,7 +615,7 @@ class TestValidateOutput:
         _assert_drift_names_a_real_file(row)
         assert row.source == "fixtures"
         assert row.evidence == (
-            f"claude-code: harbor {_RECORDED}'s validator accepts all 2 trajectory(ies)",
+            f"claude-code: harbor {_RECORDED}'s validator accepts all 3 trajectory(ies)",
             f"codex: harbor {_RECORDED}'s validator rejects 1 of 2 trajectory(ies)",
             (
                 f"codex: {context.shown(session)}: 1 error(s), first: trajectory.agent: required "
@@ -668,7 +668,7 @@ class TestValidateOutput:
         context = _context(tmp_path, agents=(AgentSource.CLAUDE_CODE,))
         row = _checks(atif_rows(context, isolated=_Upstream()))["validate-output"]
         assert row.evidence == (
-            f"claude-code: harbor {_RECORDED}'s validator accepts all 2 trajectory(ies)",
+            f"claude-code: harbor {_RECORDED}'s validator accepts all 3 trajectory(ies)",
         )
 
 

@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, cast
 
-from atif_conformance.engine.evidence import first_line
+from atif_conformance.evidence import first_line
 from atif_conformance.isolated import run_isolated
 
 if TYPE_CHECKING:
@@ -129,12 +129,12 @@ def isolated_reference(
     label = f"harbor {release} (a throwaway environment)"
     outcome = run(_SCRIPT, requirements=[f"harbor=={release}"])
     if not outcome.ok:
+        # The command names the script by its absolute path; evidence names it by its place
+        # in the repository, which is the same on every machine.
+        command = " ".join(outcome.command).replace(str(_SCRIPT), SCRIPT_FILE)
         return ReferenceSet(
             label,
-            unavailable=(
-                f"`{' '.join(outcome.command)}` exited {outcome.returncode}: "
-                f"{_last_line(outcome.stderr)}"
-            ),
+            unavailable=f"`{command}` exited {outcome.returncode}: {_last_line(outcome.stderr)}",
         )
     return parse_report(label, outcome.stdout)
 

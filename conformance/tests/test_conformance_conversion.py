@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from conformance_helpers import (
     CLAUDE_FIXTURES,
     CLAUDE_SESSION,
@@ -15,8 +16,10 @@ from conformance_helpers import (
     write_records,
 )
 
-from atif_conformance.conversion import convert_session, unpriced_models
+from atif_conformance import conversion as conversion_module
+from atif_conformance.conversion import convert_session, unattributed_steps, unpriced_models
 from atif_converter.domain.agents import AgentSource
+from atif_converter.domain.errors import EmptySessionError
 
 
 def test_a_fixture_session_of_each_agent_converts_valid_and_priced(tmp_path: Path) -> None:
@@ -29,6 +32,10 @@ def test_a_fixture_session_of_each_agent_converts_valid_and_priced(tmp_path: Pat
         assert conversion.skipped is None
         assert conversion.validation_errors == ()
         assert conversion.unpriced_models == ()
+        assert conversion.unattributed_steps == 0
+        # What the trajectory carries is counted with the conversion, for the `values` row.
+        assert conversion.carried.agent_steps_with_model == conversion.carried.agent_steps > 0
+        assert conversion.carried.agent_steps_with_tokens == conversion.carried.agent_steps
         assert conversion.trajectory_path is not None
         assert conversion.loss_report_path is not None
         trajectory = json.loads(conversion.trajectory_path.read_text(encoding="utf-8"))
@@ -56,8 +63,46 @@ def test_a_file_the_converter_rejects_is_an_error_with_its_message(tmp_path: Pat
     session.write_bytes(b'{"type": "user", "message": {"role": "user", "content": "\xff"}}\n')
     conversion = convert_session(session, AgentSource.CLAUDE_CODE, tmp_path / "out")
     assert conversion.error
+    assert conversion.error_type
     assert conversion.skipped is None
     assert conversion.trajectory_path is None
+
+
+def test_a_converter_that_crashes_is_an_error_and_never_a_skipped_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A crash on a record the converter never met is the finding. Recorded as skipped it
+    # would read as a session with nothing to convert.
+    def crash(_session: Path) -> None:
+        message = "a record of a shape nobody handled"
+        raise KeyError(message)
+
+    monkeypatch.setattr(conversion_module, "convert_and_audit", crash)
+    monkeypatch.setattr(conversion_module, "convert_codex_and_audit", crash)
+    for agent, session in (
+        (AgentSource.CLAUDE_CODE, CLAUDE_FIXTURES / CLAUDE_SESSION),
+        (AgentSource.CODEX, CODEX_FIXTURES / CODEX_ROLLOUT),
+    ):
+        conversion = convert_session(session, agent, tmp_path / agent.value)
+        assert conversion.skipped is None
+        assert conversion.trajectory_path is None
+        assert conversion.error_type == "KeyError"
+        assert conversion.error is not None
+        assert conversion.error.startswith("KeyError: ")
+        assert "a record of a shape nobody handled" in conversion.error
+
+
+def test_only_an_empty_session_is_skipped_as_having_nothing_to_convert(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def empty(_session: Path) -> None:
+        raise EmptySessionError
+
+    monkeypatch.setattr(conversion_module, "convert_and_audit", empty)
+    conversion = convert_session(
+        CLAUDE_FIXTURES / CLAUDE_SESSION, AgentSource.CLAUDE_CODE, tmp_path / "out"
+    )
+    assert (conversion.skipped, conversion.error) == ("nothing to convert", None)
 
 
 def test_a_model_is_unpriced_when_it_used_tokens_and_has_no_cost() -> None:
@@ -70,3 +115,18 @@ def test_a_model_is_unpriced_when_it_used_tokens_and_has_no_cost() -> None:
         "not a step",
     ]
     assert unpriced_models(steps) == ("model-a", "model-b")
+
+
+def test_a_step_that_used_tokens_and_names_no_model_is_counted() -> None:
+    steps = [
+        {"metrics": {"prompt_tokens": 5}},
+        {"model_name": "", "metrics": {"completion_tokens": 1}},
+        {"model_name": None, "metrics": {"prompt_tokens": 2, "cost_usd": 0.1}},
+        {"model_name": "named", "metrics": {"prompt_tokens": 5}},
+        {"metrics": {"prompt_tokens": 0, "completion_tokens": 0}},
+        {"source": "user"},
+        "not a step",
+    ]
+    assert unattributed_steps(steps) == 3
+    # Such a step has no model to name, so the list of unpriced models alone would be empty.
+    assert unpriced_models(steps) == ("named",)

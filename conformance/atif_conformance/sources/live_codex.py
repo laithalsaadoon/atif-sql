@@ -15,6 +15,11 @@ The binary is ``--codex-bin``, else the ``codex`` on the path. With
 ``--codex-version`` the binary must report that version, which is how the
 release workflow knows it tested the release it installed.
 
+With the stand-in the set also says what each rollout must hold
+(``SessionSet.scripted``): the prompts, messages, reasoning, commands, model
+and token counts of its scenario, which the ``values`` row asks the converted
+trajectory for. Against the real model nothing is scripted, so it does not.
+
 Every way the recording can fail to deliver is a ``not-run`` with its
 reason: no binary, another version than the one asked for, a CLI that exits
 nonzero or outlives its time, a turn that did not follow its script, a run
@@ -31,6 +36,7 @@ import shutil
 from typing import TYPE_CHECKING, Final
 
 from atif_conformance.live_codex.recorder import (
+    MODEL,
     REAL_KEY_VARIABLE,
     RECORDER_FILE,
     SCENARIO_FILES,
@@ -41,7 +47,12 @@ from atif_conformance.live_codex.recorder import (
     read_version,
     record,
 )
-from atif_conformance.live_codex.scenarios import SCENARIO_DIR, ScenarioError, load_scenarios
+from atif_conformance.live_codex.scenarios import (
+    SCENARIO_DIR,
+    ScenarioError,
+    load_scenarios,
+    scripted_session,
+)
 from atif_conformance.model import FixHere, NotRun, SessionSet, Source
 from atif_conformance.sessions import session_set_from_root
 from atif_converter.domain.agents import AgentSource
@@ -153,7 +164,19 @@ def _recorded(
     if isinstance(outcome, NotRun):
         raise _NoRecordingError(outcome.reason, FixHere(RECORDER_FILE))
     made = _described(recording, version, real_model=options.real_model)
-    return dataclasses.replace(outcome, description=f"{outcome.description}; {made}")
+    scripted = (
+        ()
+        if options.real_model
+        else tuple(
+            scripted_session(
+                scenario, rollout, model=MODEL, file=f"{SCENARIO_FILES}/{scenario.name}.json"
+            )
+            for scenario, rollout in recording.rollouts
+        )
+    )
+    return dataclasses.replace(
+        outcome, description=f"{outcome.description}; {made}", scripted=scripted
+    )
 
 
 def collect(

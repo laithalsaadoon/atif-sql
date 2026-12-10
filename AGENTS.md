@@ -519,6 +519,20 @@ how to read each row, and where each kind of fix goes.
   `payload_keys`. The disposition is how the loss report counts the record. A
   name ending in `*` is a prefix. It is development data: nothing under
   `packages/*/src` reads it.
+- Keys below the first level. A release that renames a member the conversion
+  reads leaves every record type and top-level key as it was, so three key
+  sections look further down. `nested_keys` lists the keys of an object
+  inside a record; its scopes are paths (`assistant.message`,
+  `event_msg/token_count.info.last_token_usage`, and `name[]` for the
+  objects of a list), and the scan walks exactly the paths listed, so a
+  free-form object such as a tool's input is never walked.
+  `content_block_keys` lists the keys of a content block by block type
+  (`tool_result/<type>` for a block inside a tool result), and `sidecar_keys`
+  those of the `agent-<id>.meta.json` file beside a subagent transcript. A value of another kind than
+  the conversion reads (text where an object was, an object where a list of
+  blocks was) is reported with the conversion module as the place to fix.
+  When the conversion starts reading a member of an object that has no key
+  list, add its path, so a rename of that member is seen.
 - The tool, `conformance/atif_conformance`. A session source
   (`model.Source`) hands over one agent's sessions as a `SessionSet`, a leg
   (`model.Leg`) checks them, and `registry.py` lists both. Every leg reports
@@ -526,8 +540,13 @@ how to read each row, and where each kind of fix goes.
   version tested, check, status (`pass`, `drift`, `not-run`), evidence, and
   `fix_here` (a file and, where known, the symbol or allowlist section).
   Nothing that didn't look reads as a pass: a source that couldn't deliver, a
-  leg that raised and a file that couldn't be read are `not-run` rows. The
-  tool reads names, counts and paths from a session, never a value, and
+  leg that raised, a leg no session reached, a file that couldn't be read and
+  a line that couldn't be parsed are `not-run` rows, a selection that leaves
+  no leg or no source is a usage error, and a report with no row exits 3.
+  Evidence holds names, counts, digests, and paths, never a value from a
+  session. An error message can quote a value, so over the `local` source
+  the report gives an error's type and withholds its message
+  (`atif_conformance/evidence.py`; `--quote-errors` prints it). The tool
   writes only under its temporary working directory.
 - The sources. `fixtures` are the synthetic sessions under
   `conformance/fixtures/`. `local` reads a directory of real sessions in
@@ -535,14 +554,26 @@ how to read each row, and where each kind of fix goes.
   installed `claude` and `codex` through the scenarios under
   `conformance/scenarios/` against a stand-in model endpoint on `127.0.0.1`,
   so the real CLI writes real session files with no model call and no
-  credential.
+  credential. A recording also says what each session must hold
+  (`SessionSet.scripted`): the stand-in scripted every answer, so the
+  prompts, answers, reasoning, tool calls and results, model, and token
+  counts are known. A scenario file says what a script cannot (`result_holds`,
+  `result_is_error`, `kept_as_summary`).
 - The legs. `shapes` holds the sessions to the allowlist. `convert` runs the
-  converter, the vendored validator, and the price table. `atif` holds the
-  vendored models and validator, and the converter's output, to a harbor
-  release installed in a throwaway environment. `engine` loads the
-  trajectories into a temporary corpus and lake, binds every catalog view and
-  macro, runs the derived examples, compares each trajectory with its rows,
-  and does the same for trajectories written by harbor's own models.
+  converter, the vendored validator, and the price table, and its `values`
+  row checks that the trajectories carry what the sessions held
+  (`atif_conformance/values.py`): over any source no kind of value is missing
+  from the whole set, and over a recording each session carries every value
+  its scenario scripted. `atif` holds the vendored models and validator, and
+  the converter's output, to a harbor release installed in a throwaway
+  environment. `engine` loads the trajectories into a temporary corpus and
+  lake, binds every catalog view and macro, runs the derived examples and
+  says which returned no row, compares each trajectory with its rows in
+  counts and in values (every message, model name, tool name, call id, and
+  text result, as digests), and does the same for trajectories written by
+  harbor's own models. The Claude Code fixtures call every tool a view reads
+  by name, so over them an example that returns no row is `not-run`: a new
+  view over a tool's input needs a fixture session that calls the tool.
 - The release watch. `.github/workflows/conformance.yml` runs
   `scripts/conformance_release_watch.py` daily. It compares the releases
   pinned in `.github/conformance-pins.json` with the ones Claude Code, Codex

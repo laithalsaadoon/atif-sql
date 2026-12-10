@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from atif_cli.converter_adapter import RealConverter
-from atif_conformance.engine.evidence import first_line
+from atif_conformance.evidence import quoted
 from atif_converter.domain.atif import UPSTREAM_VERSION
 from atif_converter.domain.schema_version import CONVERTER_SCHEMA_VERSION
 from atif_corpus.application.materialize import materialize
@@ -177,7 +177,7 @@ def failure_of(report: MaterializationReport, session_id: str) -> str:
     """Why a pass says a session isn't in the corpus, in a few words."""
     for failure in report.failures:
         if failure.session_id == session_id:
-            return f"the pass failed on it: {first_line(failure.error)}"
+            return f"the pass failed on it: {quoted(failure.error)}"
     if session_id in report.empty_session_ids:
         return "the pass found nothing to convert in it"
     if session_id in report.unreadable_session_ids:

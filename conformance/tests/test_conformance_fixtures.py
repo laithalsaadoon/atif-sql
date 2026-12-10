@@ -63,6 +63,11 @@ def test_the_claude_code_fixtures_cover_what_a_session_carries() -> None:
     assert any(record.get("isSidechain") is True for record in records), "a subagent"
     subtypes = {record.get("subtype") for record in records if record["type"] == "system"}
     assert "compact_boundary" in subtypes, "a compaction"
+    # A call of each tool a view reads by name, and an image, so no view over the fixtures
+    # is empty for want of a session that exercises it.
+    tools = {block["name"] for block in blocks if block["type"] == "tool_use"}
+    assert {"TodoWrite", "TaskCreate", "TaskUpdate", "Skill", "Agent"} <= tools
+    assert "image" in block_types
 
 
 def test_the_codex_fixtures_cover_what_a_rollout_carries() -> None:

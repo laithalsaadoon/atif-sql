@@ -11,7 +11,12 @@
         {
           "content": [
             {"type": "text", "text": "Reading the file."},
-            {"type": "tool_use", "name": "Read", "input": {"file_path": "{project}/notes.txt"}}
+            {
+              "type": "tool_use",
+              "name": "Read",
+              "input": {"file_path": "{project}/notes.txt"},
+              "result_holds": "second line"
+            }
           ]
         },
         {"content": [{"type": "text", "text": "notes.txt holds two lines."}]}
