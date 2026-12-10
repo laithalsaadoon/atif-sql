@@ -12,7 +12,7 @@ this guide is organized around them:
 2. **The classified error envelope on stderr**: one readable line on a TTY,
    one JSON object on a pipe (`packages/atif-cli/src/atif_cli/output.py:571-578`).
 3. **The loguru sink.** Exactly one, added in `main()`, stderr, WARNING and up unless
-   `ATIF_SQL_LOG_LEVEL` sets another level (`packages/atif-cli/src/atif_cli/app.py:2946-2949`).
+   `ATIF_SQL_LOG_LEVEL` sets another level (`packages/atif-cli/src/atif_cli/app.py:2961-2964`).
 4. **The cron refresh log and its marker files**, for anything that failed
    unattended (`scripts/atif-sql-refresh.sh:220-222`).
 
@@ -54,11 +54,11 @@ On a pipe the envelope is the last line on stderr, in this shape:
 | Symptom | Likely surface | First check | Citation |
 | --- | --- | --- | --- |
 | `query` exits 64, kind `parse_error` | `duckdb.ParserException`, or no SQL argument at all | Run `atif-sql schema --format json` for the real view and column names; a bare `atif-sql query` also exits 64 | `packages/atif-cli/src/atif_cli/duck_errors.py:38-44`, `packages/atif-cli/src/atif_cli/app.py:1607-1618` |
-| `query` exits 65, kind `catalog_error` | `duckdb.CatalogException`: the view, macro, or column does not exist | `atif-sql schema` answers from the static catalog with no DuckDB bind, so it works even on an unmaterialized corpus | `packages/atif-cli/src/atif_cli/duck_errors.py:45-51`, `packages/atif-cli/src/atif_cli/app.py:2847` |
+| `query` exits 65, kind `catalog_error` | `duckdb.CatalogException`: the view, macro, or column does not exist | `atif-sql schema` answers from the static catalog with no DuckDB bind, so it works even on an unmaterialized corpus | `packages/atif-cli/src/atif_cli/duck_errors.py:45-51`, `packages/atif-cli/src/atif_cli/app.py:2862` |
 | `query` exits 70 with `IO Error: No files found that match the pattern .../sessions/*/meta.json` | The corpus is not materialized; `register_raw`'s glob matches nothing | `atif-sql status`; a `watermark: never materialized` line means run `atif-sql materialize` | `packages/atif-cli/src/atif_cli/duck_errors.py:52-58`, `packages/atif-duck/src/atif_duck/infrastructure/registry.py:737` |
 | `query` or `search` exits 65, kind `embedding_mismatch` | The Lance store's stamped `(model, dim)` differs from the active embedder | The message names both sides; either point `ATIF_SQL_EMBED_MODEL_ID` at the model that wrote the store, or delete the store | `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:78-85`, `packages/atif-cli/src/atif_cli/duck_errors.py:75-82` |
-| `search` exits 2, kind `no_embeddings` | The store is empty or absent, so `register_vss` bound an empty fallback table | `atif-sql query 'SELECT count(*) FROM message_embeddings'`; a count of 0 confirms it | `packages/atif-cli/src/atif_cli/app.py:2560-2588`, `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1783-1814` |
-| `embed`, `search` or `status --vector-probe` exits 78 with `holds a Lance dataset the lance extension can't open` | The store directory holds a dataset the extension can't open, most likely a newest manifest cut short; the extension leaves it out of the catalog rather than failing, and `query` binds it as an empty `message_embeddings` | `ls <store>/embeddings.lance/_versions`: the newest manifest has the smallest name, and one far smaller than the others is the likely cause. Restore the store from a backup, or move it aside and re-embed | `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:320-328`, `packages/atif-cli/src/atif_cli/app.py:2564-2578`, `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1863` |
+| `search` exits 2, kind `no_embeddings` | The store is empty or absent, so `register_vss` bound an empty fallback table | `atif-sql query 'SELECT count(*) FROM message_embeddings'`; a count of 0 confirms it | `packages/atif-cli/src/atif_cli/app.py:2563-2591`, `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1783-1814` |
+| `embed`, `search` or `status --vector-probe` exits 78 with `holds a Lance dataset the lance extension can't open` | The store directory holds a dataset the extension can't open, most likely a newest manifest cut short; the extension leaves it out of the catalog rather than failing, and `query` binds it as an empty `message_embeddings` | `ls <store>/embeddings.lance/_versions`: the newest manifest has the smallest name, and one far smaller than the others is the likely cause. Restore the store from a backup, or move it aside and re-embed | `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:320-328`, `packages/atif-cli/src/atif_cli/app.py:2567-2581`, `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1863` |
 | A bare `atif-sql embed` exits 64 | The scope guard, which runs before any Bedrock client is built | Pass `--limit N`, `--all`, or `--dry-run`; this is the accidental-full-backfill guard, not a fault | `packages/atif-cli/src/atif_cli/app.py:2274-2284` |
 | `embed` exits 78 and the cron lane stops trying | A `DomainError` with `terminal = True`; the store or its config needs an operator | Read the terminal marker file the refresh lane drops: three lines, store path, mtime, reason | `packages/atif-embed/src/atif_embed/domain/errors.py:14-26`, `scripts/atif-sql-refresh.sh:592-597` |
 | A session directory exists under `sessions/` but no view returns its rows | Torn artifact set: the dir has no `meta.json`, so the meta gate excludes it from every reader | Grep the WARNING; `meta.json` is written last and completes the set | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:567-571`, `packages/atif-corpus/src/atif_corpus/application/materialize.py:707-708` |
@@ -84,7 +84,7 @@ On a pipe the envelope is the last line on stderr, in this shape:
 | `atif-sql examples` raises a bare `KeyError` naming `ARG_EXEMPLARS` or `DESCRIPTIONS` | A catalog drift tripwire firing at example-build time, not query time | Add the missing exemplar or description entry named in the message | `packages/atif-duck/src/atif_duck/domain/examples.py:252-259`, `packages/atif-duck/src/atif_duck/domain/examples.py:293-301` |
 | A cron lane logs `analytics not yet installed, skipping` and exits 0 | The resolved CLI predates the `analyze` subcommand; `~/.local/bin/atif-sql` wins over the workspace venv | Check which binary the lane resolved, in the CLI-resolution order the script documents | `scripts/atif-sql-refresh.sh:517-522`, `scripts/atif-sql-refresh.sh:335-342` |
 | The refresh log shows `[structural] lane removed 2026-09-27 ...` once an hour | A crontab line still calls the `structural` lane, which the script accepts and exits 0 on | Delete the hourly `structural` crontab line; `atif-sql cron install` prints a reminder comment for it | `scripts/atif-sql-refresh.sh:233-236`, `packages/atif-cli/src/atif_cli/cron.py:426-427` |
-| The refresh log shows `vector-probe <corpus>: TRIP median_7=...` after a compact run | The median of that corpus's last 7 nightly probe timings is over 2.0 s: `search` ranks every stored vector, and the store has grown past the point an exact scan stays quick | Move `search` onto a vector index for that store; until then each search pays about the logged `scan_s`. `atif-sql status --vector-probe` repeats one timing on demand | `scripts/atif-sql-refresh.sh:459-469`, `scripts/atif-sql-refresh.sh:501`, `packages/atif-cli/src/atif_cli/vector_probe.py:43` |
+| The refresh log shows `vector-probe <corpus>: TRIP median_7=...` after a compact run | The median of that corpus's last 7 nightly probe timings is over 2.0 s: `search` ranks every stored vector, and the store has grown past the point an exact scan stays quick | Move `search` onto a vector index for that store; until then each search pays about the logged `scan_s`. `atif-sql status --vector-probe` repeats one timing on demand | `scripts/atif-sql-refresh.sh:459-469`, `scripts/atif-sql-refresh.sh:501`, `packages/atif-cli/src/atif_cli/vector_probe.py:47` |
 
 ## Log and error surfaces
 
@@ -94,7 +94,7 @@ shell-side refresh log.
 
 | Surface | Where it emits | What to grep for | Citation |
 | --- | --- | --- | --- |
-| The one loguru sink | stderr, WARNING and above unless `ATIF_SQL_LOG_LEVEL` sets another level; `logger.remove()` deletes loguru's default handler first | `WARNING` / `ERROR`; INFO and DEBUG lines appear only under `ATIF_SQL_LOG_LEVEL=INFO` or `DEBUG` | `packages/atif-cli/src/atif_cli/app.py:2946-2954` |
+| The one loguru sink | stderr, WARNING and above unless `ATIF_SQL_LOG_LEVEL` sets another level; `logger.remove()` deletes loguru's default handler first | `WARNING` / `ERROR`; INFO and DEBUG lines appear only under `ATIF_SQL_LOG_LEVEL=INFO` or `DEBUG` | `packages/atif-cli/src/atif_cli/app.py:2961-2969` |
 | Classified error envelope, pipe form | stderr, one JSON object | `"error"`, `"kind"`, `"hint"` | `packages/atif-cli/src/atif_cli/errors.py:83-91` |
 | Classified error, TTY form | stderr, one line plus an optional hint line | `[<kind>]` at line start, then `hint:` | `packages/atif-cli/src/atif_cli/output.py:572-575` |
 | Process exit code | the shell | the reachable `EXIT_CODES` values | `packages/atif-cli/src/atif_cli/errors.py:30-71` |
@@ -127,7 +127,7 @@ These properties of this surface change how you read it.
 from `ATIF_SQL_LOG_LEVEL` (default `WARNING`; an unknown level falls back to it
 with a warning). There is no `--verbose` and no `--log-level`, and `LOGURU_LEVEL`
 has no effect: `logger.remove()` deletes the default handler that would honor
-it (`packages/atif-cli/src/atif_cli/app.py:2946-2954`). The INFO lines that
+it (`packages/atif-cli/src/atif_cli/app.py:2961-2969`). The INFO lines that
 narrate a materialize pass
 (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1815-1829`) or
 an embed backfill
@@ -166,9 +166,9 @@ Cheapest first. Steps 1 through 6 are free and read-only; step 10 spends money.
    corpus and separate "my SQL is wrong" from "the corpus is not there". Every
    example is executed by the test suite against a fixture corpus, so a
    verbatim copy is known to parse.
-   `packages/atif-cli/src/atif_cli/app.py:2853-2857`,
-   `packages/atif-cli/src/atif_cli/app.py:2764-2765`,
-   `packages/atif-cli/src/atif_cli/app.py:2761-2763`
+   `packages/atif-cli/src/atif_cli/app.py:2868-2872`,
+   `packages/atif-cli/src/atif_cli/app.py:2779-2780`,
+   `packages/atif-cli/src/atif_cli/app.py:2776-2778`
 5. **Cross-check `status`'s session count against the view.** `atif-sql query
    --no-lake 'SELECT count(*) FROM sessions'` applies the meta gate; `status`
    counts directories. A gap is the number of dirs the gates excluded (a torn
@@ -201,14 +201,14 @@ Cheapest first. Steps 1 through 6 are free and read-only; step 10 spends money.
    `ATIF_SQL_LOG_LEVEL=DEBUG` shows the DEBUG narration of the staging sweep,
    the mid-scan races, the atomic-write tmp cleanups, and every view and macro
    registration.
-   `packages/atif-cli/src/atif_cli/app.py:2915`
+   `packages/atif-cli/src/atif_cli/app.py:2930`
 10. **Only now re-run a billable command**, and bound it: `analyze` defaults to
     a dry run and needs `--no-dry-run` to spend, and `embed` refuses to run
     without `--limit N` or `--all`. `atif-sql search` embeds the query once per
     run, on Bedrock under the default Cohere provider.
     `packages/atif-cli/src/atif_cli/app.py:1983`,
     `packages/atif-cli/src/atif_cli/app.py:2274`,
-    `packages/atif-cli/src/atif_cli/app.py:2591`
+    `packages/atif-cli/src/atif_cli/app.py:2594`
 
 ## Known incident patterns
 

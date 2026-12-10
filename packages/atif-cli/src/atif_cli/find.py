@@ -57,9 +57,13 @@ HIT_COLUMNS: tuple[str, ...] = (
     "snippet",
 )
 
-#: The rank, spelled once: most distinct terms first, then newest; the last
-#: three keys only make the order of equal hits repeatable.
-_RANK = "terms_matched DESC, ts DESC, session_id, step_id, matched_in"
+#: The rank, spelled once: most distinct terms first, then newest. The keys
+#: after ``ts`` only make the order of equal hits repeatable. Session, step
+#: and surface don't name one hit: a step can hold several tool calls, and
+#: each matching call and each matching result is a hit of its own, so the
+#: tool name and the snippet finish the order. Two hits that still tie are
+#: the same in every column.
+_RANK = "terms_matched DESC, ts DESC, session_id, step_id, matched_in, tool_name, snippet"
 
 #: One more row than asked for is fetched, so ``more`` costs no second query.
 #: ``{where}`` is filled from the constant fragments below; every value is a
@@ -73,12 +77,13 @@ _FIND_SQL = f"""
 """  # noqa: S608 - module constants only
 
 #: Under ``--all-corpora`` each hit also names its corpus, looked up for the
-#: returned hits only.
+#: returned hits only. The corpus is the last sort key: a session id two
+#: corpora hold joins both.
 _FIND_ALL_CORPORA_SQL = f"""
     SELECT f.*, c.corpus
       FROM ({{inner}}) f
       LEFT JOIN sessions c ON c.session_id = f.session_id
-     ORDER BY {_RANK}
+     ORDER BY {_RANK}, corpus
 """  # noqa: S608 - module constants only
 
 _WHERE_SOURCE = "source = ?"
@@ -412,7 +417,10 @@ def find(
     Output
     ------
     Ranked by how many distinct terms a hit holds, then newest first. There
-    is no relevance model: the order says only that. Each hit carries
+    is no relevance model: the order says only that. Hits that tie on both
+    come in ``session_id``, ``step_id``, ``matched_in``, ``tool_name`` and
+    ``snippet`` order, so the same search over the same data lists them the
+    same way every time. Each hit carries
     ``session_id``, ``step_id``, ``ts`` (UTC), ``source``, ``matched_in``
     (message, arguments or results), ``tool_name`` (for arguments),
     ``terms_matched``, ``kind``, ``snippet`` (the first match between ``>>>``

@@ -507,25 +507,78 @@ def _search(corpus: Path, capsys: pytest.CaptureFixture[str], **kw: Any) -> list
     return rows
 
 
+def _where(hits: list[dict[str, Any]]) -> list[tuple[str, int]]:
+    """Each hit's session and step, in the order ``search`` returned them."""
+    return [(hit["session_id"], hit["step_id"]) for hit in hits]
+
+
+#: The three sessions in the order their ids sort, and in another order.
+_WRITERS = {SESSION_A: _session_a, SESSION_B: _session_b, SESSION_C: _session_c}
+_WRITE_ORDERS = {
+    "written-in-id-order": (SESSION_A, SESSION_B, SESSION_C),
+    "written-against-id-order": (SESSION_C, SESSION_B, SESSION_A),
+}
+
+
 class TestSearchOverTheLake:
     def test_lake_and_per_session_search_agree(
         self, corpus: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         _embed_all(corpus, capsys)
-
         # A uuid two sessions share joins both steps at one similarity, and
-        # the order within such a tie is DuckDB's to pick, on either path.
-        def ranked(rows: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
-            return sorted(
-                (-row["sim"], row["uuid"], row["session_id"], row["snippet"]) for row in rows
-            )
-
+        # the session id orders them, so the two paths agree hit for hit.
         lake_hits = _search(corpus, capsys, k=50)
         assert lake_hits
-        assert ranked(lake_hits) == ranked(_search(corpus, capsys, k=50, lake=False))
-        assert ranked(_search(corpus, capsys, session_id=SESSION_B)) == ranked(
-            _search(corpus, capsys, session_id=SESSION_B, lake=False)
+        assert len({hit["sim"] for hit in lake_hits}) < len(lake_hits)
+        assert lake_hits == _search(corpus, capsys, k=50, lake=False)
+        assert _search(corpus, capsys, session_id=SESSION_B) == _search(
+            corpus, capsys, session_id=SESSION_B, lake=False
         )
+
+    @pytest.mark.parametrize("write_order", list(_WRITE_ORDERS.values()), ids=list(_WRITE_ORDERS))
+    def test_hits_with_one_similarity_come_in_session_then_step_order(
+        self,
+        write_order: tuple[str, ...],
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Every stored vector is the same one, so similarity orders nothing.
+
+        The sessions reach the corpus, the lake and the store one at a time,
+        in id order or against it, and the hits come back in session id then
+        step id order either way: the order of the rows underneath is not
+        the order of the hits.
+        """
+
+        async def one_vector(self: _FakeCohere, texts: list[str]) -> list[list[float]]:
+            del self
+            return [[1.0, 0.25] + [0.0] * (DIM - 2) for _ in texts]
+
+        monkeypatch.setattr(_FakeCohere, "embed_documents", one_vector)
+        source = tmp_path / "tied-src" / "projects"
+        root = tmp_path / "tied-corpus"
+        for position, sid in enumerate(write_order):
+            _write_session(source, sid, _WRITERS[sid](sid))
+            _materialize(source, root, capsys)
+            if position == 0:
+                rebuild(corpus_root=[root], fmt=OutputFormat.JSON)
+                capsys.readouterr()
+            _embed_all(root, capsys)
+
+        hits = _search(root, capsys, k=50)
+        assert len({hit["sim"] for hit in hits}) == 1
+        assert {hit["session_id"] for hit in hits} == set(write_order)
+        assert len(hits) > len(write_order)
+        assert _where(hits) == sorted(_where(hits))
+        for _ in range(3):
+            assert _search(root, capsys, k=50) == hits
+        assert _search(root, capsys, k=50, kind="all") == hits
+        assert _search(root, capsys, k=50, lake=False) == hits
+        # The cut a small k makes falls at the same hits every time.
+        for k in range(1, len(hits)):
+            assert _search(root, capsys, k=k) == hits[:k]
+            assert _search(root, capsys, k=k, lake=False) == hits[:k]
 
     def test_a_hit_names_its_step_and_read_opens_it(
         self, corpus: Path, capsys: pytest.CaptureFixture[str]
@@ -639,6 +692,34 @@ class TestSearchOverTheLake:
         )
         stored = len(get_embedded_hashes(_store(corpus))) + len(get_embedded_hashes(_store(other)))
         assert _json(capsys) == [{"n": stored}]
+
+    def test_a_session_two_corpora_hold_is_listed_in_corpus_order(
+        self,
+        corpus: Path,
+        source_root: Path,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """The same step in two corpora ties on similarity, session and step."""
+        other_source = tmp_path / "src-two" / "projects"
+        for root in (other_source, source_root):
+            _write_session(root, SESSION_C, _session_c(SESSION_C))
+        other = tmp_path / "corpus-two"
+        _materialize(other_source, other, capsys)
+        _materialize(source_root, corpus, capsys)
+        rebuild(corpus_root=[other, corpus], fmt=OutputFormat.JSON)
+        capsys.readouterr()
+        _embed_all(other, capsys)
+        _embed_all(corpus, capsys)
+        hits = _search(corpus, capsys, k=50, all_corpora=True)
+        placed = [(-hit["sim"], hit["session_id"], hit["step_id"], hit["corpus"]) for hit in hits]
+        assert {corpus_name for _, sid, _, corpus_name in placed if sid == SESSION_C} == {
+            "corpus-one",
+            "corpus-two",
+        }
+        assert placed == sorted(placed)
+        for _ in range(3):
+            assert _search(corpus, capsys, k=50, all_corpora=True) == hits
 
     def test_all_corpora_needs_the_lake(
         self, corpus: Path, capsys: pytest.CaptureFixture[str]

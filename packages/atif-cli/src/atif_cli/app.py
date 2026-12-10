@@ -2463,7 +2463,10 @@ def search(
     is), kind (its session's kind, NULL for a session with no main-chain
     step) and ref: the step reference ``atif-sql read <ref>`` opens
     (``atif-sql read <session_id> --around <step_id>`` shows what happened
-    next to it). Sorted by cosine distance ascending, highest sim first.
+    next to it). Sorted by cosine distance ascending, highest sim first;
+    hits with the same sim come in session_id order, then step_id (then
+    corpus under ``--all-corpora``), so the same search over the same data
+    lists them the same way every time.
 
     Exit codes: 0 success, 2 no_embeddings, 64 --all-corpora with --no-lake,
     or an unparseable --since / --until or an unknown --kind (checked before
@@ -2627,6 +2630,13 @@ def search(
 #: ranks. ``{dim}`` is filled with ``int(len(vector))``; the other placeholders
 #: take constants from :func:`search_rows`.
 #:
+#: Similarity alone is not a total order: a step a resumed session repeats
+#: carries the first session's uuid, so both steps join one vector, and steps
+#: with the same text share a similarity too. The keys after the distance
+#: (session id, step id, and the corpus when the statement returns one) name
+#: one hit each, so hits that tie come back in that order on every run
+#: instead of in whichever order the join produced them.
+#:
 #: The step columns after ``sim`` open with their comma: ``sim`` then stays the
 #: last thing on its line, which is the line ``atif_cli.vector_probe`` shares
 #: (``tests/test_vector_probe.py`` compares the two statements line by line).
@@ -2644,6 +2654,7 @@ _SEARCH_SQL = """
       ON json_extract_string(s.source_uuids, '$[0]') = me.uuid{corpus_join}
     {filters}
     ORDER BY array_cosine_distance(me.embedding, (SELECT v FROM qv)) ASC
+           , s.session_id ASC, s.step_id ASC{corpus_order}
     LIMIT ?
 """
 
@@ -2688,7 +2699,10 @@ def search_rows(
     ``since`` and ``until`` bound the step's time (naive UTC, ``since``
     inclusive, ``until`` exclusive) and ``kinds`` its session's kind
     (:func:`atif_cli.scope.kind_scope`); all three narrow the candidates
-    BEFORE the top-k, so ``k`` hits come back when that many match. Each row ends with ``step_id``, ``ts`` (``...Z`` text), ``source``,
+    BEFORE the top-k, so ``k`` hits come back when that many match. Rows are
+    in rank order: highest similarity first, and hits that tie by session id,
+    then step id, then corpus (the keys :data:`_SEARCH_SQL` sorts by). Each
+    row ends with ``step_id``, ``ts`` (``...Z`` text), ``source``,
     ``kind`` and ``ref``, the step reference ``atif-sql read`` accepts. The
     reference names the row's ``corpus`` column when ``with_corpus`` says the
     statement returns one, else ``corpus`` (``None`` leaves ``ref`` NULL).
@@ -2715,6 +2729,7 @@ def search_rows(
         if with_corpus
         else "",
         corpus_join="\n    JOIN sessions c ON c.session_id = s.session_id" if with_corpus else "",
+        corpus_order=", c.corpus ASC" if with_corpus else "",
         filters=("WHERE " + "\n      AND ".join(filters)) if filters else "",
     )
     cursor = con.execute(sql, params)

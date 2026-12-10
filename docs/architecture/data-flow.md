@@ -2,7 +2,7 @@
 
 The distribution declares exactly one entry point, the console script
 `atif-sql = "atif_cli.app:main"` (`pyproject.toml:74`), and the `main` it names
-installs a WARNING-and-up loguru sink and hands control to cyclopts (`packages/atif-cli/src/atif_cli/app.py:2928`).
+installs a WARNING-and-up loguru sink and hands control to cyclopts (`packages/atif-cli/src/atif_cli/app.py:2943`).
 Every process below therefore begins as a CLI invocation; there is no HTTP, RPC, or queue surface
 to enter through.
 
@@ -10,8 +10,8 @@ The flows below either produce the corpus or consume it: `materialize` fills
 `<corpus_root>/sessions/` (`:948`), `analyze` fills `<corpus_root>/analytics/` (`:1977`), and
 `query` binds both and runs caller SQL over them (`:1459`). The other commands are subsets of
 these flows: `convert` (`:760`) is one iteration of flow 1's inner loop, `search` (`:2394`)
-re-enters flow 2's registration at `:2531` and adds one kNN statement, `embed` (`:2164`) writes the
-vector store that flow 2 and `search` read, `schema` (`:2847`) and `examples` (`:2753`) answer
+re-enters flow 2's registration at `:2534` and adds one kNN statement, `embed` (`:2164`) writes the
+vector store that flow 2 and `search` read, `schema` (`:2862`) and `examples` (`:2768`) answer
 from static catalog data, and `status` (`:1281`) replays materialize's plan and reads the lake's
 vitals without writing anything.
 
