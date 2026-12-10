@@ -17,6 +17,7 @@ import pytest
 from conformance_helpers import codex_fixture_records, write_codex_rollout
 
 from atif_conformance.allowlist import (
+    MISSING_KIND,
     MISSING_TYPE,
     NOT_A_BLOCK,
     NOT_AN_OBJECT,
@@ -148,6 +149,41 @@ class TestClaudeCodeInventory:
             ("system_subtypes", "tide_change"),
         ]
         assert not diff.new_types
+
+    @pytest.mark.parametrize(
+        "origin",
+        [
+            {"kind": "human"},
+            {"kind": "task-notification", "producer": "p", "runId": "r"},
+            {"kind": "coordinator"},
+            {"kind": "peer", "from": "f", "name": "n"},
+            "human",
+            None,
+        ],
+    )
+    def test_a_listed_origin_kind_is_not_new(self, origin: Any) -> None:
+        diff = _claude_diff({"type": "user", "origin": origin, "message": {"content": "hi"}})
+        assert diff == ConformanceDiff()
+
+    def test_a_new_origin_kind_is_a_new_subtype(self) -> None:
+        diff = _claude_diff(
+            {"type": "user", "origin": {"kind": "tide-gauge"}, "message": {"content": "hi"}},
+            {"type": "user", "origin": "tide-gauge"},
+            {"type": "user", "message": {"content": "hi"}},
+        )
+        assert _names(diff.new_subtypes) == [("origin_kinds", "tide-gauge")]
+        assert diff.new_subtypes[0].count == 2
+        assert not diff.new_types
+
+    @pytest.mark.parametrize("origin", [{"type": "human"}, {"kind": ""}, {"kind": 7}, {}, 7, []])
+    def test_an_origin_that_names_no_kind_is_counted_as_one(self, origin: Any) -> None:
+        """The conversion reads ``origin.kind``; a release that moves it leaves this behind."""
+        diff = _claude_diff({"type": "user", "origin": origin, "message": {"content": "hi"}})
+        assert _names(diff.new_subtypes) == [("origin_kinds", MISSING_KIND)]
+
+    def test_only_a_user_records_origin_is_read(self) -> None:
+        diff = _claude_diff({"type": "queue-operation", "origin": {"kind": "tide-gauge"}})
+        assert not diff.new_subtypes
 
     def test_an_unlisted_hook_attachment_is_covered_by_the_prefix_entry(self) -> None:
         diff = _claude_diff({"type": "attachment", "attachment": {"type": "hook_never_listed"}})

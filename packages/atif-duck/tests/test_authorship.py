@@ -22,6 +22,7 @@ from atif_duck.domain.authorship import (
     AUTHOR_PREFIX_RULES,
     AUTHOR_STRIP_CHARS,
     AUTHOR_VALUES,
+    HUMAN_META_PREFIXES,
     HUMAN_ORIGIN,
     INTERRUPT_PREFIXES,
     MACHINE_AUTHOR,
@@ -44,7 +45,7 @@ def _step(
     *,
     sidechain: bool = False,
     compact: bool = False,
-    origin: str | None = None,
+    origin: Any = None,
     meta: bool = False,
 ) -> dict[str, Any]:
     extra: dict[str, Any] = {
@@ -211,6 +212,19 @@ def con(
             # The converter writes neither key on an agent step; the views
             # must not read them off one if another writer does.
             ("agent", "Shipped.", {"origin": "peer", "meta": True}),
+            # A message the person sent while the agent was mid-turn: Claude
+            # Code wraps it in a meta record and names a person as its origin.
+            (
+                "user",
+                f"{HUMAN_META_PREFIXES[0]}\nuse the staging database\n\nAddress it as you go.",
+                {"origin": "human", "meta": True},
+            ),
+            # Any other meta record stays machine-written, whoever its origin is.
+            ("user", "# Command body", {"origin": "human", "meta": True}),
+            # Another writer's trajectory may hold an origin that is not text.
+            # It names no origin: the text decides, as in the Python reader.
+            ("user", "one more thing", {"origin": {"kind": "peer"}}),
+            ("user", "and another", {"origin": 7}),
         ],
     )
     connection = duckdb.connect()
@@ -315,6 +329,10 @@ def test_steps_carry_the_origin_and_meta_flag(con: duckdb.DuckDBPyConnection) ->
         (8, "human", False),
         (9, None, False),
         (10, "peer", True),
+        (11, "human", True),
+        (12, "human", True),
+        (13, None, False),
+        (14, None, False),
     ]
 
 
@@ -346,6 +364,12 @@ def test_a_machine_origin_relabels_text_that_reads_as_human(
         # A person's origin doesn't make harness text a turn.
         (8, "human", False, "harness"),
         (9, None, False, "human"),
+        # A person's mid-turn message is theirs although its record is meta.
+        (11, "human", True, "human"),
+        (12, "human", True, "harness"),
+        # An origin that is not text names none.
+        (13, None, False, "human"),
+        (14, None, False, "human"),
     ]
 
 
@@ -368,6 +392,9 @@ def test_human_turns_drop_sidechain_and_machine_text(con: duckdb.DuckDBPyConnect
         (INTERRUPTED, 4),
         (MACHINE, 1),
         (MACHINE, 9),
+        (MACHINE, 11),
+        (MACHINE, 13),
+        (MACHINE, 14),
     ]
 
 
@@ -386,8 +413,8 @@ def test_session_outcomes(con: duckdb.DuckDBPyConnection) -> None:
         ONE_SHOT: ("one_shot_job", "clean_end", 1, 0, 0),
         INTERRUPTED: ("interactive", "interrupted", 2, 1, 0),
         NO_USER: ("one_shot_job", "clean_end", 0, 0, 0),
-        # Two human turns, not six: the four marked steps don't count.
-        MACHINE: ("interactive", "reviewer_blocked", 2, 1, 1),
+        # Five human turns, not ten: the five marked steps don't count.
+        MACHINE: ("interactive", "reviewer_blocked", 5, 1, 1),
     }
 
 
@@ -397,3 +424,9 @@ def test_origin_rules_use_documented_labels() -> None:
         assert kind != HUMAN_ORIGIN
         assert author in AUTHOR_VALUES
         assert author != "human"
+
+
+def test_no_text_rule_claims_a_persons_meta_opening() -> None:
+    """A prefix rule would label the wrapper first and the exception would never fire."""
+    for opening in HUMAN_META_PREFIXES:
+        assert not any(opening.startswith(prefix) for _, prefix in AUTHOR_PREFIX_RULES)

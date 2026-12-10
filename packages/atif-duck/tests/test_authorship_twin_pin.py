@@ -20,6 +20,7 @@ from atif_duck.domain.authorship import (
     AUTHOR_PREFIX_RULES,
     AUTHOR_STRIP_CHARS,
     AUTHOR_VALUES,
+    HUMAN_META_PREFIXES,
     HUMAN_ORIGIN,
     INTERRUPT_PREFIXES,
     MACHINE_AUTHOR,
@@ -40,6 +41,7 @@ _PINNED = (
     "HUMAN_ORIGIN",
     "ORIGIN_AUTHOR_RULES",
     "MACHINE_AUTHOR",
+    "HUMAN_META_PREFIXES",
 )
 
 
@@ -81,3 +83,4 @@ def test_tables_match_exactly() -> None:
     assert twin["HUMAN_ORIGIN"] == HUMAN_ORIGIN
     assert twin["ORIGIN_AUTHOR_RULES"] == ORIGIN_AUTHOR_RULES
     assert twin["MACHINE_AUTHOR"] == MACHINE_AUTHOR
+    assert twin["HUMAN_META_PREFIXES"] == HUMAN_META_PREFIXES

@@ -27,7 +27,9 @@ text reads as ``human`` is still machine-written when its record named a
 machine ``origin`` (a background task's notice, a coordinator's or a peer
 session's message) or was ``is_meta``. The text rules go first because they
 name the more specific author: a Stop hook's feedback is a meta record, and
-it stays ``stop_hook``.
+it stays ``stop_hook``. One meta record stays ``human``: the wrapper Claude
+Code puts around a message a person sends while a turn is running
+(:data:`HUMAN_META_PREFIXES`).
 
 Pure domain module: stdlib only.
 """
@@ -113,18 +115,29 @@ INTERRUPT_PREFIXES: tuple[str, ...] = ("[Request interrupted", "<turn_aborted>")
 #: The ``origin`` Claude Code writes on a user record a person typed.
 HUMAN_ORIGIN: str = "human"
 
-#: ``(origin, author)`` for the machine origins that have a label of their
-#: own. ``origin`` is the ``kind`` of the user record's ``origin`` object, as
+#: ``(origin, author)`` for every machine origin Claude Code is known to
+#: write. ``origin`` is the ``kind`` of the user record's ``origin`` object, as
 #: Claude Code spells it (the converter's ``step.extra.origin``).
 ORIGIN_AUTHOR_RULES: tuple[tuple[str, str], ...] = (
     # A background task or agent reporting that it finished or was stopped.
     ("task-notification", "task_notification"),
+    # A message from the session coordinating this one, or from a peer session.
+    ("coordinator", "harness"),
+    ("peer", "harness"),
 )
 
-#: The author of a user step its record marked machine-written without a
-#: label of its own: any other origin that is not :data:`HUMAN_ORIGIN` (a
-#: coordinator's or a peer session's message), and an ``is_meta`` record.
+#: The author of a user step its record marked machine-written without a rule
+#: of its own: an origin that is neither :data:`HUMAN_ORIGIN` nor named in
+#: :data:`ORIGIN_AUTHOR_RULES`, and an ``is_meta`` record.
 MACHINE_AUTHOR: str = "harness"
+
+#: Openings of an ``is_meta`` record that carries a person's own words, so the
+#: meta flag does not make it machine-written.
+HUMAN_META_PREFIXES: tuple[str, ...] = (
+    # A message sent while the agent was mid-turn: Claude Code delivers it
+    # inside the running turn under this line, with a closing note of its own.
+    "The user sent a new message while you were working:",
+)
 
 #: ``session_outcomes.kind`` values (atif-duck's view computes the same).
 SessionKind = Literal["interactive", "one_shot_job", "turn_audit"]
@@ -158,7 +171,8 @@ def user_step_author(
 
     Mirrors atif-duck's ``user_steps.author``, rule for rule and in the same
     order: the compaction flag, any text label but ``human``, a machine
-    ``origin``, the meta flag, then ``human``. ``origin`` and ``is_meta`` are
+    ``origin``, a meta record that carries a person's words, the meta flag,
+    then ``human``. ``origin`` and ``is_meta`` are
     ``None`` and ``False`` for a step whose record said nothing (every Codex
     step, and a Claude Code step converted before the converter kept them),
     which leaves the text to decide alone.
@@ -170,7 +184,9 @@ def user_step_author(
         return text_author
     if origin is not None and origin != HUMAN_ORIGIN:
         return dict(ORIGIN_AUTHOR_RULES).get(origin, MACHINE_AUTHOR)
-    return MACHINE_AUTHOR if is_meta else "human"
+    if is_meta and not (message or "").lstrip(AUTHOR_STRIP_CHARS).startswith(HUMAN_META_PREFIXES):
+        return MACHINE_AUTHOR
+    return "human"
 
 
 def is_interrupt(message: str | None) -> bool:
@@ -208,6 +224,7 @@ __all__ = [
     "AUTHOR_PREFIX_RULES",
     "AUTHOR_STRIP_CHARS",
     "AUTHOR_VALUES",
+    "HUMAN_META_PREFIXES",
     "HUMAN_ORIGIN",
     "INTERRUPT_PREFIXES",
     "MACHINE_AUTHOR",

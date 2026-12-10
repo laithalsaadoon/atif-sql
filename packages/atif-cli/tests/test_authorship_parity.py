@@ -11,7 +11,8 @@ run side by side: one sample per rule with and without leading whitespace,
 the rule prefix quoted inside human text, and the edge cases. The second test
 does the same for the whole decision over a user step (``user_steps.author``
 against ``user_step_author``): every text label crossed with the compaction
-flag, every origin and the meta flag.
+flag, every origin and the meta flag, with the wrapper of a person's mid-turn
+message among the texts.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ import pytest
 from atif_analytics.domain import authorship as py_authorship
 from atif_duck.domain.authorship import (
     AUTHOR_PREFIX_RULES,
+    HUMAN_META_PREFIXES,
     HUMAN_ORIGIN,
     ORIGIN_AUTHOR_RULES,
     STEP_AUTHOR_CASE_SQL,
@@ -81,12 +83,14 @@ def _marked_samples() -> list[tuple[str | None, bool, str | None, bool]]:
         "",
         # One prefix per text label (the last rule of each).
         *dict(AUTHOR_PREFIX_RULES).values(),
+        # A person's words inside a meta record, plain, indented and cut short.
+        *(f"{prefix}\nuse the staging database" for prefix in HUMAN_META_PREFIXES),
+        *(f" \n\t{prefix}\nuse the staging database" for prefix in HUMAN_META_PREFIXES),
+        *(prefix[:-1] for prefix in HUMAN_META_PREFIXES),
     ]
     origins = [
         None,
         HUMAN_ORIGIN,
-        "coordinator",
-        "peer",
         "an-origin-no-rule-names",
         "",
         *(origin for origin, _ in ORIGIN_AUTHOR_RULES),
@@ -121,10 +125,38 @@ def test_sql_and_python_agree_on_every_marked_user_step(con: duckdb.DuckDBPyConn
     assert {sql for (sql,) in rows} == set(py_authorship.AUTHOR_VALUES)
 
 
+def test_a_mid_turn_message_stays_human_only_without_a_machine_origin(
+    con: duckdb.DuckDBPyConnection,
+) -> None:
+    """The one meta record that is a person's: the grid above can't say which side is right."""
+    message = f"{HUMAN_META_PREFIXES[0]}\nuse the staging database"
+    expected = {
+        (None, True): "human",
+        (HUMAN_ORIGIN, True): "human",
+        (HUMAN_ORIGIN, False): "human",
+        ("peer", True): "harness",
+        ("task-notification", True): "task_notification",
+    }
+    for (origin, meta), author in expected.items():
+        py = py_authorship.user_step_author(message, origin=origin, is_meta=meta)
+        row = con.execute(
+            f"SELECT {USER_STEP_AUTHOR_SQL} FROM (SELECT 'user' AS source, "  # nosec B608 - a domain SqlFragment constant
+            "? AS message, false AS is_compact_summary, ? AS origin, ? AS is_meta, "
+            "step_author('user', ?) AS text_author)",
+            [message, origin, meta, message],
+        ).fetchone()
+        assert (py, row) == (author, (author,)), (origin, meta)
+    # Any other text in a meta record a person's origin is on stays machine-written.
+    assert (
+        py_authorship.user_step_author("# Skill reference", origin=HUMAN_ORIGIN, is_meta=True)
+        == "harness"
+    )
+
+
 def test_a_non_user_step_has_no_author_whatever_it_carries(con: duckdb.DuckDBPyConnection) -> None:
     row = con.execute(
         f"SELECT {USER_STEP_AUTHOR_SQL} FROM (SELECT 'agent' AS source, "  # nosec B608 - a domain SqlFragment constant
-        "true AS is_compact_summary, 'peer' AS origin, true AS is_meta, "
+        "'done' AS message, true AS is_compact_summary, 'peer' AS origin, true AS is_meta, "
         "step_author('agent', 'done') AS text_author)"
     ).fetchone()
     assert row == (None,)

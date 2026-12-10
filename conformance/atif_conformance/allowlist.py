@@ -32,6 +32,13 @@ disposition one of its kinds gets, and the section for the kind refines it.
 A Codex ``item_completed`` event follows the same rule one level down: it is
 ``captured`` because some of the item types it carries are.
 
+``origin_kinds`` lists who Claude Code says wrote a user record: the ``kind``
+of the record's ``origin``. Each is ``converted``, because the record becomes
+a step whoever wrote it; what the kind decides is the step's author, in
+``atif_duck.domain.authorship``. A user record whose ``origin`` names no kind
+is counted as :data:`MISSING_KIND`, which the allowlist never lists: the
+member the conversion reads moved.
+
 A name ending in ``*`` is a prefix: ``hook_*`` covers every attachment type
 the converter captures by that prefix. Key sections are only compared for a
 scope the allowlist lists, so a record type with no key list isn't checked
@@ -103,6 +110,11 @@ TYPE_SECTIONS: Final = frozenset({"record_types", "content_block_types", "tool_r
 
 #: The name a record with no string ``type`` is counted under.
 MISSING_TYPE: Final = "(no type)"
+
+#: The section of the kinds a Claude Code user record's ``origin`` names, and
+#: the name an ``origin`` with no kind is counted under.
+ORIGIN_KINDS_SECTION: Final = "origin_kinds"
+MISSING_KIND: Final = "(no kind)"
 
 #: The scope of a key section that is one flat list (``usage_keys``).
 FLAT_SCOPE: Final = ""
@@ -423,6 +435,8 @@ class Inventory:
             if isinstance(kind, str):
                 self._name("attachment_types", kind, source)
         elif record_type in {"user", "assistant"}:
+            if record_type == "user":
+                self._origin(record.get("origin"), source)
             message = record.get("message")
             if not isinstance(message, dict):
                 return
@@ -430,6 +444,14 @@ class Inventory:
             usage = message.get("usage")
             if record_type == "assistant" and isinstance(usage, dict):
                 self._keys("usage_keys", FLAT_SCOPE, usage, source)
+
+    def _origin(self, origin: Any, source: str) -> None:
+        """Note the kind a user record's ``origin`` names, read as the conversion reads it."""
+        if origin is None:
+            return
+        kind = origin.get("kind") if isinstance(origin, dict) else origin
+        name = kind if isinstance(kind, str) and kind else MISSING_KIND
+        self._name(ORIGIN_KINDS_SECTION, name, source)
 
     def _observe_codex(self, record: dict[str, Any], source: str) -> None:
         raw_type = record.get("type")
@@ -597,11 +619,13 @@ __all__ = [
     "KNOWN_SHAPES_PATH",
     "KNOWN_SHAPES_SCHEMA",
     "LIST_MARK",
+    "MISSING_KIND",
     "MISSING_TYPE",
     "NESTED_SECTION",
     "NOT_AN_OBJECT",
     "NOT_A_BLOCK",
     "NOT_BLOCKS",
+    "ORIGIN_KINDS_SECTION",
     "PATH_SEPARATOR",
     "SIDECAR_SECTION",
     "TYPE_SECTIONS",
