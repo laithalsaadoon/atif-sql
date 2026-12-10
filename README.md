@@ -215,6 +215,14 @@ Releases are cut by commitizen and published to PyPI over OIDC Trusted Publishin
 **[RELEASING.md](RELEASING.md)** covers the flow, the versioning model, and the install-weight
 measurements.
 
+To find out whether atif-sql still reads what a new Claude Code, Codex, or harbor (ATIF)
+release writes, run `mise run conformance` in a clone. It records sessions with the installed
+`claude` and `codex` against a local stand-in for the model endpoint (no model call, no
+credential), runs them
+through conversion, ATIF validation, the lake and every view, and lists what no longer holds
+with the file to fix. It is development tooling, not an `atif-sql` command:
+**[CONFORMING.md](CONFORMING.md)** is the runbook.
+
 ## Security
 
 Report a vulnerability privately through

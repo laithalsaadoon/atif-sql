@@ -499,7 +499,9 @@ development tool that runs sessions through the whole chain (convert, ATIF
 validation, corpus and lake, views and queries) and reports where it no
 longer holds. `mise run conformance` runs it; no wheel carries it and no
 `atif-sql` command reaches it. CONTRIBUTING.md ("Conformance") lists the
-tasks, the session sources, the report, and the exit codes.
+tasks, the session sources, the report, and the exit codes, and
+CONFORMING.md is the runbook for a new upstream release: the task to run,
+how to read each row, and where each kind of fix goes.
 
 - The taxonomy. `RecordType` (`atif_converter.domain.fidelity`) and
   `CodexRecordType` (`domain.codex_fidelity`) name every record type the
@@ -527,12 +529,31 @@ tasks, the session sources, the report, and the exit codes.
   leg that raised and a file that couldn't be read are `not-run` rows. The
   tool reads names, counts and paths from a session, never a value, and
   writes only under its temporary working directory.
+- The sources. `fixtures` are the synthetic sessions under
+  `conformance/fixtures/`. `local` reads a directory of real sessions in
+  place. `live` (`atif_conformance/live_claude`, `live_codex`) drives the
+  installed `claude` and `codex` through the scenarios under
+  `conformance/scenarios/` against a stand-in model endpoint on `127.0.0.1`,
+  so the real CLI writes real session files with no model call and no
+  credential.
+- The legs. `shapes` holds the sessions to the allowlist. `convert` runs the
+  converter, the vendored validator, and the price table. `atif` holds the
+  vendored models and validator, and the converter's output, to a harbor
+  release installed in a throwaway environment. `engine` loads the
+  trajectories into a temporary corpus and lake, binds every catalog view and
+  macro, runs the derived examples, compares each trajectory with its rows,
+  and does the same for trajectories written by harbor's own models.
 - The release watch. `.github/workflows/conformance.yml` runs
   `scripts/conformance_release_watch.py` daily. It compares the releases
   pinned in `.github/conformance-pins.json` with the ones Claude Code, Codex
   and harbor have published, and fails when a Codex wire enum writes a name
-  the allowlist doesn't list. A test holds each pin equal to the matching
-  `verified_through`, so the two move in one pull request.
+  the allowlist doesn't list. For each release newer than its pin it then
+  runs the tool against that release (the `live` source for Claude Code and Codex,
+  the `atif` and `engine` legs for harbor) and puts the drift rows, with
+  their `fix_here` lines, in that upstream's issue. A test holds each pin
+  equal to the matching `verified_through`, so the two move in one pull
+  request. On a pull request the workflow runs `mise run conformance:test`
+  and `mise run conformance:offline`, and only exit 0 passes.
 
 `conformance/tests/test_conformance_known_shapes.py` holds the allowlist and
 the code to the same names and dispositions in both directions, by asking the

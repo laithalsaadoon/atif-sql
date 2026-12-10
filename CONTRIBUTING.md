@@ -133,12 +133,14 @@ Codex rollout --------+
 
 The tool lives in `conformance/`, beside `fuzz/` and for the same reason: it is development
 tooling with its own data and tests, run by path (`uv run python conformance/run.py`), and no
-wheel or sdist carries it. No `atif-sql` command reaches it.
+wheel or sdist carries it. No `atif-sql` command reaches it. This section says what the tool
+is made of. [CONFORMING.md](CONFORMING.md) is the runbook for the day an upstream publishes a
+release: which task to run, how to read each row, and where each kind of fix goes.
 
 | Task | What it runs |
 | --- | --- |
 | `conformance` | every session source for both agents through every leg |
-| `conformance:offline` | the committed fixtures through the legs that need no network: what a pull request can run |
+| `conformance:offline` | the committed fixtures through the legs that need no network: what a pull request runs |
 | `conformance:claude-code`, `conformance:codex` | one agent's sessions through the `shapes`, `convert` and `engine` legs: the task for a new release of that CLI |
 | `conformance:atif` | the `atif` leg: the task for a new harbor release |
 | `conformance:engine` | the `engine` leg over the fixtures |
@@ -153,22 +155,40 @@ committed under `conformance/fixtures/`, in each agent's own directory layout. `
 directory of real sessions read in place, by default your own `~/.claude/projects` and
 `~/.codex/sessions` when they exist (`--claude-dir`, `--codex-dir`, and `--newest` to bound
 how many it takes); nothing from it is copied into the repository. `live` records fresh
-sessions by driving the installed CLI against a local stand-in for its model endpoint, so no
-model is called and no credential is read.
+sessions by driving the installed `claude` and `codex` through the scripted scenarios under
+`conformance/scenarios/`, in a throwaway configuration directory, against a stand-in for the
+model endpoint on `127.0.0.1` that replays scripted responses. The real CLI then writes a
+real session file at its real version, no model is called, and no credential is read. The
+CLI's proxy variables point at the stand-in too, so a call it tries to make to another host
+is refused and named in the report. `--claude-bin`, `--codex-bin`, `--claude-code-version`
+and `--codex-version` choose the binary and the version it must report; `--real-model`
+records against the real model with your own credentials, and is never the default.
 
 A leg is a group of checks. `shapes` compares the record types, subtypes, content block
 types, keys and CLI versions in the sessions with the allowlist, `conformance/known_shapes.json`.
 `convert` puts each session through the converter, the vendored ATIF validator, and the price
-table. `atif` holds the vendored ATIF models and validator, and the converter's output, to
-harbor's latest release. `engine` loads the result into a temporary corpus and lake and runs
-every view, macro, and example query. The two `live` sources and the `atif` and `engine` legs
-are registered and report `not-run` until they are built.
+table. `atif` installs a harbor release into a throwaway environment (`uv run --isolated`,
+so the workspace and `uv.lock` stay as they are) and holds the vendored model and validator
+files, the `Trajectory` JSON Schema, the accepted spec versions, and the converter's output
+to it: the newest release `uv` resolves, or the one `--harbor-version` names. `engine` runs
+the path after conversion in a temporary corpus and lake: the `materialize` use case, `lake
+rebuild` and `lake verify`, every catalog view and macro, every derived example query, and a
+comparison of each trajectory with its rows. It then does the same for trajectories written
+by harbor's own models with no transcript behind them, so the engine is held to ATIF and not
+only to what the converter happens to write. The analytics views are outside it: they read
+the output of the analyze pipelines, which no session produces.
+
+The isolated environment resolves under this repository's `[tool.uv] exclude-newer = "7 days"`
+rule, so a harbor release less than seven days old cannot be installed, and its rows are
+`not-run` and say so.
 
 Every leg reports rows of one shape: the point of the chain (`claude-code`, `codex`, `atif`
 or `engine`), the upstream version tested, the check, a status, the evidence, and where to
 fix it (a file and, where known, the symbol or allowlist section in it). A status is `pass`,
 `drift` (something in this repository has to change), or `not-run` (the check did not look,
-and says why). The Markdown report on stdout lists the drift rows first, as a work list:
+and says why). A row is identified by its check, its point and its session source; the
+`atif` and `engine` rows cover both agents of a source and label each agent's part of the
+evidence. The Markdown report on stdout lists the drift rows first, as a work list:
 make the change each row names and run the task again until it lists none. `--json-out`
 writes the same rows as JSON.
 
@@ -193,7 +213,8 @@ The release watch is the trigger: it says which releases to run the tool for.
 `.github/conformance-pins.json` holds, for each upstream, the release this repository was last
 verified against and the date.
 `scripts/conformance_release_watch.py check` compares those pins with what is published, and
-`.github/workflows/conformance.yml` runs it every day.
+`.github/workflows/conformance.yml` runs it every day, then runs the tool against each release
+that is newer than its pin.
 
 | Upstream | Releases come from | Notes come from | Structure check |
 | --- | --- | --- | --- |
@@ -229,19 +250,39 @@ this side reads release notes only, and the check against real session files is
 | 4 | a Codex enum writes a name `conformance/known_shapes.json` does not list | red |
 | 1 | a fetch or a parse failed; an enum that moved or no longer parses counts as one | red |
 
-Pending releases stay green on purpose: they are work for a person, and a run that is red
-every day until someone reads release notes stops being read. The issue is the record. Its
-title names the upstream and the newest version, its body lists the releases since the pin,
-the flagged lines, the enum comparison, and a checklist, and the workflow rewrites it when the
-upstream state changes and closes it once the pin has caught up. The first line of the issue
-carries a digest of the state it was written for, and a run compares that digest and never the
-text, so ticking the checklist or editing the issue does not bring on a rewrite. A rewrite
-replaces the text and clears the checklist. To set an upstream aside, close its issue: no new
-one opens until the state changes, which a newer release or a different finding does. Note
-text sits inside fenced blocks, so a handle or a pull request number in a note notifies
-nobody. A run started by hand only reports, unless its `sync_issues` box is ticked.
+The scheduled workflow has three jobs. `watch` runs that check. `conform` runs once per
+upstream that has a pending release. It has read access only, and no step is handed a
+token. For Claude Code and Codex it installs the release from `npm` into a temporary prefix
+(lifecycle scripts off) and runs `mise run conformance:claude-code --source live` or
+`mise run conformance:codex --source live` against that binary; for harbor it runs
+`mise run conformance:atif` and `mise run conformance:engine` with `--harbor-version`. It
+tests up to three releases per upstream in a run: when more are pending it takes the oldest
+two, where a change first shows, and the newest, which is the one the pin moves to, and
+names the ones in between as not run. `issues` is the only job that can write, and it reads
+the other two jobs' artifacts and nothing an upstream published.
 
-To move a pin, do what the issue's checklist says for that upstream, then edit
+Pending releases stay green on purpose, and so do drift and not-run rows on a new release:
+they are work for a person, and a run that is red every day until someone does it stops
+being read. Red means the workflow could not do its job: the watch's exit codes 1 and 4, a
+release that could not be installed, or a run of the tool that ended without a report that
+agrees with its exit code. The issue is the record. Its title names the upstream and the
+newest version. Its body lists what the conformance tool found on each tested release (the
+verdict, each drift row with its `fix here` lines, each not-run row with its reason), the
+releases since the pin, the flagged lines, the enum comparison, and a checklist. The
+workflow rewrites it when the upstream state or a tool result changes and closes it once the
+pin has caught up. The first line of the issue carries a digest of the state it was written
+for, and a run compares that digest and never the text, so ticking the checklist or editing
+the issue does not bring on a rewrite. The digest covers each open row's identity and
+`fix here` lines and leaves out its evidence, because a fresh recording names new session
+files on every run. A rewrite replaces the text and clears the checklist. To set an upstream
+aside, close its issue: no new one opens until the state changes, which a newer release or a
+different finding does. Note text and text from a tool report sit inside fenced blocks, so a
+handle or a pull request number in either notifies nobody. An upstream whose results are
+missing or incomplete keeps its issue as it is, and the job fails so the gap is seen. A run
+started by hand only reports, unless its `sync_issues` box is ticked.
+
+To move a pin, start from the issue's drift rows and do what its checklist says for that
+upstream ([CONFORMING.md](CONFORMING.md) walks through it), then edit
 `.github/conformance-pins.json` in the same pull request:
 
 - **Claude Code or Codex.** With the new release installed, run
@@ -258,8 +299,11 @@ stays out of `check`. Set `GITHUB_TOKEN` or `GH_TOKEN` when the 60 requests an h
 GitHub allows without one get in the way. The parsers and the whole check run offline in
 `packages/atif-cli/tests/test_conformance_release_watch.py`, which `check` runs and which the
 workflow runs with the tool's tests on a pull request that touches the script, the pins, the
-terms, or anything under `conformance/`. When Codex moves an enum to another file the run goes red and says so:
-point `wire_enums` in the pins file at the new path.
+terms, anything under `conformance/`, or any shipped module (`packages/*/src/**`). The same
+job then runs `mise run conformance:offline`, and only exit 0 passes: a change that breaks the
+chain on the fixtures, or stops a leg from looking, fails the pull request. When Codex moves
+an enum to another file the scheduled run goes red and says so: point `wire_enums` in the pins
+file at the new path.
 
 ## Commits
 
