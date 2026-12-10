@@ -108,7 +108,7 @@ History:
   step on those bills input at the standard rate. No Claude rate changes and no id
   is removed. Upstream dropped ``max_tokens`` from every entry and added 12-hour
   cache-write rates to nine OpenAI ids; the arithmetic here reads neither.
-* 13 — ``loss_report.json`` counts more record types under their own names
+* 13: ``loss_report.json`` counts more record types under their own names
   instead of ``other``. Claude Code: ``api-request``, ``api-request-blob``,
   ``api-request-shape``, ``api-request-route``, ``atis-latch``, ``tools-used``,
   ``fork-context-ref``, ``launched``, ``custom-title``, ``agent-name``,
