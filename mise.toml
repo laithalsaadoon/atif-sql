@@ -919,8 +919,9 @@ description = "What moved upstream: compare .github/conformance-pins.json with t
 # The release watch, the trigger half of conformance: it says which releases are newer than
 # the ones this repository was verified against, lists their release-note lines that mention
 # the session or rollout format, and holds the Codex wire enums to conformance/known_shapes.json.
-# .github/workflows/conformance.yml runs it daily and keeps one issue per upstream with pending
-# releases. `python3`, not `uv run python`: the script is stdlib only, as the SARIF verifier is,
+# .github/workflows/conformance.yml runs it daily, runs the tool above against each release newer
+# than its pin, and keeps one issue per upstream with pending releases and what the tool found
+# on them. `python3`, not `uv run python`: the script is stdlib only, as the SARIF verifier is,
 # so it runs before `uv sync`. Set GITHUB_TOKEN or GH_TOKEN to lift the GitHub API's 60
 # requests an hour; a run makes about six. Its exit codes are its own, listed above.
 run = "python3 scripts/conformance_release_watch.py check"

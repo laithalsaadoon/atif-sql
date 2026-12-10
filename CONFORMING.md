@@ -1,0 +1,291 @@
+# Conforming to a new Claude Code, Codex, or ATIF release
+
+atif-sql sits between three things other projects define and change without telling this
+repository: the session files Claude Code writes, the rollouts Codex writes, and ATIF (the
+spec, and the models and validator this repository vendors from harbor).
+
+```text
+Claude Code session --+
+                      +--> ATIF <-- atif-sql (the lake, the views, the SQL engine)
+Codex rollout --------+
+```
+
+Conformance is this repository's ability to show that the chain still holds end to end, and
+when it does not, to say at which point and which file to edit. `mise run conformance` is the
+development tool that does it. This page is the runbook for the day one of the three moves:
+run the task, read the report, make the fix it names, move the pin.
+
+The tool lives in `conformance/`. No wheel carries it and no `atif-sql` command reaches it.
+`CONTRIBUTING.md` ("Conformance") describes its parts; `AGENTS.md` ("Conformance") has the
+allowlist's layout.
+
+## What is checked at each point
+
+Every check reports one row: the point, the upstream version tested, the check, a status,
+the evidence, and where to fix it. A status is `pass`, `drift` (something in this repository
+has to change), or `not-run` (the check did not look, and says why). A check that could not
+look is never a pass.
+
+| Point | Leg | Check | Drift means |
+| --- | --- | --- | --- |
+| `claude-code`, `codex` | `shapes` | `read-sessions` | never drift; `not-run` when a session file could not be read |
+| | | `record-types` | a record type the allowlist does not list |
+| | | `subtypes` | a system subtype, attachment type, response item, event or item type it does not list |
+| | | `content-blocks` | a content block type it does not list |
+| | | `keys` | a key on a record or payload type whose keys are listed |
+| | | `cli-version` | sessions from a CLI newer than the allowlist's `verified_through` |
+| | `convert` | `convert` | the converter raised on a session |
+| | | `validate` | the vendored ATIF validator rejects a trajectory the converter wrote |
+| | | `price` | a model that used tokens has no price |
+| `atif` | `atif` | `upstream-release` | never drift; `not-run` when harbor could not be installed |
+| | | `vendored-models` | a vendored model or validator file differs from that harbor release, or the files match and the recorded release is older |
+| | | `json-schema` | the `Trajectory` JSON Schema differs from upstream's |
+| | | `spec-version` | upstream accepts or writes an ATIF version the vendored models do not, or rejects the version a converter stamps |
+| | | `validate-output` | upstream's validator rejects what the converter writes |
+| `engine` | `engine` | `materialize` | a session that converts is not in the corpus, or is stored differently from the converter's output |
+| | | `lake` | the lake did not load, or `lake verify` finds a difference |
+| | | `views-bind` | a catalog view or macro does not bind, or its columns differ from the catalog |
+| | | `examples` | a derived example query fails |
+| | | `invariants` | a trajectory and its rows disagree on steps, tool calls, tool results, tokens, agent, version, model, or cost |
+| | | `reference-load` | a trajectory written by harbor's own models, with no transcript behind it, does not load |
+| | | `reference-query` | it loads, and a view, macro, example, or fact fails over it |
+
+Sessions come from three sources, and each row says which one it ran over:
+
+- `fixtures`: synthetic sessions committed under `conformance/fixtures/`. Always available;
+  the only source a pull request uses.
+- `local`: a directory of real sessions read in place, by default your own
+  `~/.claude/projects` and `~/.codex/sessions` when they exist (`--claude-dir`, `--codex-dir`,
+  and `--newest N` for how many of the newest it takes, 20 by default).
+- `live`: fresh sessions, recorded by driving the installed `claude` and `codex` through
+  scripted scenarios (a text turn, a tool call, a failing tool, thinking or reasoning,
+  compaction, and for Claude Code a sub-agent) in a throwaway configuration directory. The
+  CLI talks to a stand-in for its model endpoint on `127.0.0.1` that replays scripted
+  responses, so the real CLI writes a real session file at its real version with no model
+  call and no credential.
+
+## 1. Run the task
+
+Each task prints a Markdown report and exits 0 (every row passed), 1 (drift), or 3 (no drift,
+and something could not run). Arguments after the task name go to the tool;
+`uv run python conformance/run.py --help` lists them.
+
+| Your goal | Run | Needs |
+| --- | --- | --- |
+| Check a Claude Code release | `mise run conformance:claude-code` | `claude` on `PATH`, or `--claude-bin` |
+| Check a Codex release | `mise run conformance:codex` | `codex` and `node` on `PATH`, or `--codex-bin` |
+| Check a harbor release | `mise run conformance:atif` then `mise run conformance:engine --harbor-version X` | `uv` and the network |
+| Check the engine after changing a view | `mise run conformance:engine` | nothing beyond the dev environment |
+| Check everything at once | `mise run conformance` | all of the above |
+| See which releases are newer than the pins | `mise run conformance:upstream` | the network |
+
+To test one release without touching your own install, put it in a throwaway prefix and
+name the binary and the version it must report:
+
+```bash
+npm install --prefix /tmp/cc @anthropic-ai/claude-code@X
+mise run conformance:claude-code --source live \
+  --claude-bin /tmp/cc/node_modules/.bin/claude --claude-code-version X
+
+npm install --prefix /tmp/cx @openai/codex@X
+mise run conformance:codex --source live \
+  --codex-bin /tmp/cx/node_modules/.bin/codex --codex-version X
+
+mise run conformance:atif --harbor-version X
+mise run conformance:engine --harbor-version X
+```
+
+A live recording takes a few seconds per agent. The ATIF leg builds a throwaway environment
+that holds the harbor release (`uv run --isolated`), so nothing is installed into the
+workspace and `uv.lock` does not change. Without `--harbor-version` it takes the newest
+release `uv` resolves.
+
+Useful flags: `--workdir DIR` keeps the recordings, the stand-in's request log, the
+converted trajectories, and the temporary corpora and lakes for inspection; `--json-out FILE`
+and `--markdown-out FILE` write the report to files; `--source`, `--agent` and `--leg`
+narrow a run.
+
+What a run reads and writes: it reads session files in place and writes only under its
+working directory, never under a session directory, the repository, `~/.atif-sql`,
+`~/.claude` or `~/.codex`. Evidence lines hold names, counts and paths, never a value from a
+session.
+
+## 2. Read the report
+
+The report opens with the verdict and a table per point (versions tested, rows passed,
+drifted, not run), then lists the sessions each source delivered. `## Drift: N to fix` is the
+work list: each numbered row has its evidence and a `Fix here:` list of files, with the
+symbol or allowlist section to edit where the tool knows it. `## Not run` gives each
+reason. `## Passed` is a table.
+
+Work from the top. Fix the first drift row at the file it names, run the task again, and
+repeat until the report lists no drift. Rows often fall together: one new record type can
+also be a `validate` or an `invariants` row further down the chain.
+
+## 3. Make the fix
+
+There are three kinds, one per moving part.
+
+### A new record type, subtype, block type or key (points `claude-code` and `codex`)
+
+The CLI writes something the allowlist, `conformance/known_shapes.json`, does not list.
+
+- **`record-types`**: add the member to `RecordType` (`atif_converter.domain.fidelity`) or
+  `CodexRecordType` (`domain.codex_fidelity`), decide whether the converter converts,
+  captures or drops it, and list it in the matching section of the allowlist with that
+  disposition. `AGENTS.md` ("Conformance") has the steps. Naming a record type changes the
+  loss report, so it needs a converter schema version bump.
+- **`subtypes`** and **`content-blocks`**: the same without an enum member. The row names the
+  allowlist section and the set in the converter that decides the disposition.
+- **`keys`**: read what the key carries in a real session, decide whether the conversion
+  should read it, then add it to the key list the row names. A new key the converter should
+  read is conversion work; one it can ignore is one line in the allowlist.
+- **`convert`** and **`validate`**: the converter raised, or wrote a trajectory the vendored
+  validator rejects. The row names the session and the agent's `*_conversion.py`.
+- **`price`**: a model has no price. Refresh the price table with
+  `scripts/update_prices.py`; never edit the JSON by hand.
+- **`cli-version`**: the last row left on a healthy new release. It is the pin, described
+  under step 4.
+
+A drift row over `live` sessions only deserves one more look before you edit the allowlist:
+compare with `--source local`. The stand-in sends less than the real API does, so a key can
+be missing or null because of the stand-in, and that is fixed in the stand-in
+(`conformance/atif_conformance/live_claude/standin.py` or `live_codex/standin.py`).
+
+### An ATIF model change (point `atif`)
+
+harbor changed a model, the validator, or the spec version.
+
+- **`vendored-models`** names each file that differs. Copy upstream's file at that release
+  under the five header lines of the vendored one in
+  `packages/atif-converter/src/atif_converter/domain/atif/`, rewrite
+  `harbor.models.trajectories` to `atif_converter.domain.atif`, and move the release in the
+  header's second line. A file only upstream has is a new vendored file and an export.
+- **`json-schema`** lists the fields that moved (`$defs.<Model>.properties.<field>`). It
+  clears once the files are re-vendored. Its list is also the engine's work list: a new
+  field needs a column, or a decision that it has none.
+- **`spec-version`**: upstream accepts or writes a newer ATIF version. Re-vendoring clears
+  the model half. Whether the converters move their stamp (`SCHEMA_VERSION` in
+  `claude_code_conversion.py`, `_SCHEMA_VERSION` in `codex_conversion.py`) is a decision,
+  because the stamp tells a reader which fields to expect. When upstream rejects the stamped
+  version the row says so, and the edit is no longer optional.
+- **`validate-output`**: upstream's validator rejects what the converter writes. Re-vendor
+  first; if the row stays, fix the conversion or the enrichment that emits the field the
+  message names.
+
+Then run `mise run conformance:engine --harbor-version X`, which loads trajectories written
+by that release's own models.
+
+### An engine change (point `engine`)
+
+The trajectories are valid ATIF and the corpus, the lake, or a view does not take them.
+
+- **`materialize`**: the evidence quotes the corpus pass or names the keys that differ
+  between the stored trajectory and the converter's output.
+- **`lake`**: "did not load" carries DuckDB's error, usually a cast in the columnar
+  producer; a verify difference names the table and the session.
+- **`views-bind`** and **`examples`**: the evidence names the view or macro. Fix its DDL
+  where the row points, or the catalog entry in `atif_duck/domain/catalog.py` when the DDL
+  is right.
+- **`invariants`**: the line names the session, the fact, and both values. A count that is
+  lower in the rows points at the expression that reads that step member.
+- **`reference-load`** naming unset fields: a new harbor release added fields. Set them in
+  `full_document` in `conformance/isolated/reference_trajectories.py`, run again, and decide
+  whether a column should carry them.
+
+Run with `--workdir DIR` to keep the corpus and lake of each source under `DIR/engine/`.
+
+## 4. Move the pin
+
+`.github/conformance-pins.json` records the release of each upstream this repository was
+last verified against. Move it in the same pull request as the fixes, once a run against
+that release lists no other drift.
+
+| Upstream | Edit |
+| --- | --- |
+| Claude Code | `claude_code.verified_through` in `conformance/known_shapes.json`; `version` and `verified_on` of `claude-code` in the pins file |
+| Codex | `codex.verified_through` in `conformance/known_shapes.json`; `version`, `tag` and `verified_on` of `codex` in the pins file |
+| harbor | `UPSTREAM_VERSION` in the vendored package's `__init__.py`; `uv lock --upgrade-package harbor==X`; `version`, `tag` and `verified_on` of `harbor` in the pins file |
+
+Tests hold each pin equal to the matching `verified_through`, and the harbor pin equal to
+`UPSTREAM_VERSION`, so they move together or `mise run check` fails. Moving the harbor dev
+pin also moves the parity oracle: run the atif-converter suite and read its failures as
+`CONTRIBUTING.md` describes under "harbor and litellm are test oracles, not dependencies".
+
+Finish with `mise run conformance` and `mise run check`.
+
+## When a row is not-run
+
+`not-run` says nothing about the release; it says the check did not look.
+
+| Row | Reason says | What to do |
+| --- | --- | --- |
+| `sessions` (live) | no `claude` or `codex` on `PATH` | install it, or name one with `--claude-bin` or `--codex-bin` |
+| `sessions` (live) | the binary reports another version than the run asked for | install the version you named |
+| `sessions` (live) | the CLI exited nonzero, did not finish, or wrote no session file | rerun with `--workdir DIR` and read the CLI's output under `DIR/live/<agent>/` |
+| `sessions` (live) | the CLI made fewer or more model calls than the scenario scripts | the release changed when it calls the model, or renamed a tool: adjust the scenario under `conformance/scenarios/` |
+| `upstream-release` | `uv` is missing, or the network is | fix the environment |
+| `upstream-release` | the release is inside the `exclude-newer` window | wait: see below |
+| engine rows | DuckDB's ducklake extension is not installed, in an offline run | run `mise run conformance:engine` once with the network |
+
+One recording that fails makes that agent's whole `live` source not-run, so a missing
+scenario can never read as a pass.
+
+The stand-in's request log, `requests.jsonl` in the kept working directory, has one line per
+request the CLI made: the route, how it was answered, and the structure of the request,
+never its text. A call the CLI tried to make to another host is refused there and named in
+the report's Sessions table; find the release's switch that turns the call off and add it to
+the recorder (`standin_environment` in `live_claude/recorder.py`, `config_toml` in
+`live_codex/recorder.py`).
+
+The ATIF and engine legs build their harbor environment under this repository's
+`[tool.uv] exclude-newer = "7 days"` rule. A harbor release less than seven days old cannot
+be installed, so its rows are `not-run` and name the window, and "the newest release" means
+the newest one at least seven days old. The daily workflow tests the release again once the
+window has passed.
+
+## What the workflow does with a new release
+
+`.github/workflows/conformance.yml` runs daily and on dispatch, in three jobs:
+
+1. `watch` compares the pins with what is published (`mise run conformance:upstream`),
+   lists the release-note lines that mention the session or rollout format, and holds the
+   Codex wire enums to the allowlist.
+2. `conform` runs once per upstream that has a release newer than its pin. It installs each
+   pending Claude Code or Codex release from npm into a temporary prefix and runs the live
+   recording against it; for harbor it runs the ATIF leg and the engine leg against the
+   release. It tests up to three releases per upstream in a run: the oldest two and the
+   newest when more are pending, with the ones in between named as not run. It holds no
+   secret and no write permission.
+3. `issues` keeps one issue per upstream, titled "Conformance watch: <upstream> X is newer
+   than the verified Y". The issue carries the flagged note lines and, per tested release,
+   the tool's verdict, each drift row with its `fix here` lines, and each not-run row with
+   its reason. That issue is the work list; start at "What the conformance tool found".
+
+Pending releases, drift and not-run rows keep the workflow green: they are work for a
+person, and the issue records it. Red means the workflow could not do its job: a fetch
+failed, a Codex wire enum writes a name the allowlist lacks, a release could not be
+installed, or the tool ended without a report. The full reports of each run are in the
+`conformance-conform-<upstream>` artifact.
+
+On a pull request the workflow runs the tool's tests and `mise run conformance:offline`
+(the fixtures through every leg that needs no network), and only exit 0 passes.
+
+## Recording against a real model
+
+`--real-model` drives the CLI against the real model endpoint with the credentials in your
+environment instead of the stand-in. It spends money, it is never the default, and no test
+or workflow sets it. Use it when you suspect the stand-in is hiding a shape the real API
+produces.
+
+## What the tool does not check
+
+- Only non-interactive runs are recorded (`claude --print`, `codex exec`), so a record that
+  only an interactive session writes appears in `local` sessions and not in `live` ones.
+- The scenarios cover what the list of sources names. A Codex sub-agent, `apply_patch`, MCP calls, web
+  search and images are not scripted; a new scenario is a new JSON file under
+  `conformance/scenarios/`.
+- The analytics views and macros are not part of `views-bind` and `examples`: they read the
+  output of the analyze pipelines, which no session produces.
+- An ATIF field with no column in the lake is not compared, because there is nothing to
+  compare it with.
