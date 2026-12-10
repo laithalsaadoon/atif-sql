@@ -282,9 +282,9 @@ the recorder (`standin_environment` in `live_claude/recorder.py`, `config_toml` 
 `live_codex/recorder.py`).
 
 The ATIF and engine legs build their harbor environment under this repository's
-`[tool.uv] exclude-newer = "7 days"` rule. A harbor release less than seven days old cannot
+`[tool.uv] exclude-newer = "72 hours"` rule. A harbor release less than 72 hours old cannot
 be installed, so its rows are `not-run` and name the window, and "the newest release" means
-the newest one at least seven days old. The daily workflow tests the release again once the
+the newest one at least 72 hours old. The daily workflow tests the release again once the
 window has passed.
 
 ## What the workflow does with a new release

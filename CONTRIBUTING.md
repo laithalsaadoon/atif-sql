@@ -190,8 +190,8 @@ by harbor's own models with no transcript behind them, so the engine is held to 
 only to what the converter happens to write. The analytics views are outside it: they read
 the output of the analyze pipelines, which no session produces.
 
-The isolated environment resolves under this repository's `[tool.uv] exclude-newer = "7 days"`
-rule, so a harbor release less than seven days old cannot be installed, and its rows are
+The isolated environment resolves under this repository's `[tool.uv] exclude-newer = "72 hours"`
+rule, so a harbor release less than 72 hours old cannot be installed, and its rows are
 `not-run` and say so.
 
 Every leg reports rows of one shape: the point of the chain (`claude-code`, `codex`, `atif`

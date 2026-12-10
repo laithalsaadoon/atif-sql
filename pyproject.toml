@@ -112,16 +112,16 @@ members = ["packages/*"]
 [tool.uv]
 required-version = ">=0.11.7"
 resolution = "highest"
-# Dependency cooldown (Semgrep `uv-missing-dependency-cooldown`): the resolver ignores any
-# release younger than seven days, so a package taken over or published broken is usually
-# pulled before it can land here. The rule accepts only a relative window of at least seven
-# days. uv records the window in uv.lock, so changing it re-resolves the graph. A package
-# that must move inside the window, such as a fresh CVE fix, gets a per-package
-# exclude-newer-package exemption up to the instant it needs, never a shorter window, and
-# the exemption is deleted in the next `uv lock --upgrade` once that release is a week old.
-# No square bracket may appear in this comment: the Semgrep rule reads the table as
-# everything up to the next one.
-exclude-newer = "7 days"
+# Dependency cooldown: the resolver ignores any release younger than 72 hours, so a package
+# taken over or published broken is usually pulled before it can land here, and
+# `mise run conformance` can test a new harbor release three days after it ships. Semgrep's
+# `uv-missing-dependency-cooldown` asks for seven days and reports this window as a warning;
+# the shorter window is deliberate. uv records it in uv.lock, so changing it re-resolves the
+# graph. A package that must move inside it, such as a fresh CVE fix, gets a per-package
+# exclude-newer-package exemption up to the instant it needs, never a shorter window, deleted
+# in the next `uv lock --upgrade` once that release is 72 hours old. No square bracket may
+# appear in this comment: the Semgrep rule reads the table as everything up to the next one.
+exclude-newer = "72 hours"
 python-preference = "only-managed"
 python-downloads = "automatic"
 compile-bytecode = true
@@ -137,7 +137,7 @@ override-dependencies = ["filelock>=4.2.1"]
 # no CUDA build and none of the nvidia-* and cuda-* wheels PyPI's Linux torch requires
 # (gigabytes, under NVIDIA's own license). `explicit` keeps every other package on PyPI.
 # The index publishes PEP 700 upload times (`data-upload-time` on each file link), so the
-# seven-day cooldown above applies to it as it does to PyPI. macOS and Windows take PyPI's
+# cooldown above applies to it as it does to PyPI. macOS and Windows take PyPI's
 # builds, which are CPU-only there. A CUDA machine that wants bf16 installs its own torch.
 [tool.uv.sources]
 torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]

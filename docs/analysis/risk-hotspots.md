@@ -47,9 +47,9 @@ skips all 69 of them (each `MEDIUM` severity at `LOW` or `MEDIUM` confidence whe
 ignored). Its one open finding is a `LOW`-severity `B105` on a record-type constant at
 `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:46`, a file outside the table,
 which is why `Open findings` reads `none` on every row. The build-configuration
-rule that asks `[tool.uv]` for a dependency cooldown (`uv-missing-dependency-cooldown`) is met:
-`pyproject.toml:124` sets a seven-day `exclude-newer` window, and the comment at `:115-123` names
-the rule. The SQL sites are the ones that ruff suppresses per line (`ruff check --select S608 packages/` exits clean while the same run with
+rule that asks `[tool.uv]` for a dependency cooldown (`uv-missing-dependency-cooldown`) wants seven
+days and reports the 72-hour `exclude-newer` window at `pyproject.toml:124` as a warning; the comment
+at `:115-123` names the rule and says the shorter window is deliberate. The SQL sites are the ones that ruff suppresses per line (`ruff check --select S608 packages/` exits clean while the same run with
 `--ignore-noqa` over `packages/*/src` reports 70 sites against bandit's 69, the two sets differing
 by three statements the tools parse differently), and each `# noqa: S608` names what it
 interpolates (`pyproject.toml:212-215`). The scanner tier therefore carries no unaudited exposure,
