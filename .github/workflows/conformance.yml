@@ -215,8 +215,10 @@ jobs:
   #
   # It runs when `watch` failed as well as when it passed: an unknown Codex wire name does
   # not make the tool's result on that release less worth having.
+  # The job's name holds no expression: a job that is skipped (every pull request skips this
+  # one) is listed under its name as written, and the matrix value is in the step's name.
   conform:
-    name: run the conformance tool on new releases (${{ matrix.upstream }})
+    name: run the conformance tool on new releases
     needs: watch
     if: ${{ !cancelled() && needs.watch.outputs.conform == 'true' }}
     runs-on: ubuntu-latest
@@ -253,7 +255,7 @@ jobs:
       # leave `conform` at 0. The exit code is recorded, not acted on, so the reports are
       # uploaded before the last step decides the job's color.
       - id: conform
-        name: Run the conformance tool on the pending releases
+        name: Run the conformance tool on the pending releases of ${{ matrix.upstream }}
         env:
           UPSTREAM: ${{ matrix.upstream }}
         run: |
