@@ -25,11 +25,13 @@ source and text):
 * a step flagged ``is_compact_summary`` is ``harness`` whatever it says;
 * a step the text rules call ``human`` whose record named a machine
   ``origin`` takes that origin's label (:data:`ORIGIN_AUTHOR_RULES`, else
-  :data:`MACHINE_AUTHOR`): Claude Code says which user records a background
-  task, a coordinator or a peer session wrote, and their text has no fixed
-  opening;
+  :data:`MACHINE_AUTHOR` for a kind the table doesn't name): Claude Code says
+  which user records a background task, a coordinator or a peer session
+  wrote, and their text has no fixed opening;
 * a step the text rules call ``human`` whose record was ``is_meta`` is
-  :data:`MACHINE_AUTHOR`.
+  :data:`MACHINE_AUTHOR`, unless its text opens with one of
+  :data:`HUMAN_META_PREFIXES`: Claude Code wraps a message a person sends
+  while a turn is running in a meta record, and that turn is still theirs.
 
 The text rules go first because they name the more specific author: a Stop
 hook's feedback is an ``is_meta`` record, and it stays ``stop_hook``. A step
@@ -121,18 +123,32 @@ AUTHOR_PREFIX_RULES: tuple[tuple[str, str], ...] = (
 #: The ``origin`` Claude Code writes on a user record a person typed.
 HUMAN_ORIGIN: str = "human"
 
-#: ``(origin, author)`` for the machine origins that have a label of their
-#: own. ``origin`` is the ``steps.origin`` column: the ``kind`` of the user
-#: record's ``origin`` object, as Claude Code spells it.
+#: ``(origin, author)`` for every machine origin Claude Code is known to
+#: write. ``origin`` is the ``steps.origin`` column: the ``kind`` of the user
+#: record's ``origin`` object, as Claude Code spells it. The conformance
+#: allowlist lists the same kinds beside :data:`HUMAN_ORIGIN`
+#: (``claude_code.origin_kinds``), so a session with a kind this table lacks
+#: is reported as drift and its author is decided here.
 ORIGIN_AUTHOR_RULES: tuple[tuple[str, str], ...] = (
     # A background task or agent reporting that it finished or was stopped.
     ("task-notification", "task_notification"),
+    # A message from the session coordinating this one, or from a peer session.
+    ("coordinator", "harness"),
+    ("peer", "harness"),
 )
 
-#: The author of a user step its record marked machine-written without a
-#: label of its own: any other origin that is not :data:`HUMAN_ORIGIN` (a
-#: coordinator's or a peer session's message), and an ``is_meta`` record.
+#: The author of a user step its record marked machine-written without a rule
+#: of its own: an origin that is neither :data:`HUMAN_ORIGIN` nor named in
+#: :data:`ORIGIN_AUTHOR_RULES`, and an ``is_meta`` record.
 MACHINE_AUTHOR: str = "harness"
+
+#: Openings of an ``is_meta`` record that carries a person's own words, so the
+#: meta flag does not make it machine-written.
+HUMAN_META_PREFIXES: tuple[str, ...] = (
+    # A message sent while the agent was mid-turn: Claude Code delivers it
+    # inside the running turn under this line, with a closing note of its own.
+    "The user sent a new message while you were working:",
+)
 
 #: Prefixes that mark an interrupted turn (``session_outcomes.interrupts``).
 #: Both are also ``harness`` rules above, so an interrupt never counts as a
@@ -191,16 +207,21 @@ def _interrupt_predicate() -> SqlFragment:
 def _user_step_author_case() -> SqlFragment:
     """The ``CASE`` expression that decides ``author`` for one ``steps`` row.
 
-    Reads the row's ``source``, ``is_compact_summary``, ``origin`` and
-    ``is_meta`` columns plus ``text_author``, which the caller projects as
-    ``step_author(source, message)`` so the prefix scan runs once per row.
-    ``NULL`` for a step whose source is not ``user``. The arms are the module
-    docstring's rules in order: the compaction flag, any text label but
-    ``human``, a machine origin, the meta flag, then ``human``.
+    Reads the row's ``source``, ``message``, ``is_compact_summary``,
+    ``origin`` and ``is_meta`` columns plus ``text_author``, which the caller
+    projects as ``step_author(source, message)`` so the prefix scan runs once
+    per row. ``NULL`` for a step whose source is not ``user``. The arms are
+    the module docstring's rules in order: the compaction flag, any text label
+    but ``human``, a machine origin, a meta record that carries a person's
+    words, the meta flag, then ``human``.
     """
     origin_arms = "\n".join(
         f"    WHEN origin = {sql_literal(origin)} THEN {sql_literal(author)}"
         for origin, author in ORIGIN_AUTHOR_RULES
+    )
+    person_meta = " OR ".join(
+        f"starts_with({_COLUMN_MSG_STRIPPED}, {sql_literal(prefix)})"
+        for prefix in HUMAN_META_PREFIXES
     )
     machine = sql_literal(MACHINE_AUTHOR)
     return SqlFragment(
@@ -209,6 +230,7 @@ def _user_step_author_case() -> SqlFragment:
         "    WHEN text_author <> 'human' THEN text_author\n"
         f"{origin_arms}\n"
         f"    WHEN origin IS NOT NULL AND origin <> {sql_literal(HUMAN_ORIGIN)} THEN {machine}\n"
+        f"    WHEN is_meta AND ({person_meta}) THEN 'human'\n"
         f"    WHEN is_meta THEN {machine}\n"
         "    ELSE 'human'\nEND"
     )
@@ -225,6 +247,7 @@ __all__ = [
     "AUTHOR_PREFIX_RULES",
     "AUTHOR_STRIP_CHARS",
     "AUTHOR_VALUES",
+    "HUMAN_META_PREFIXES",
     "HUMAN_ORIGIN",
     "INTERRUPT_PREDICATE_SQL",
     "INTERRUPT_PREFIXES",

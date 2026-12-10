@@ -61,6 +61,7 @@ from atif_converter.domain.session_events import (
     is_claude_session_event,
     is_codex_session_event,
 )
+from atif_duck.domain.authorship import HUMAN_ORIGIN, ORIGIN_AUTHOR_RULES
 
 #: The section names other tools read. Renaming one is a contract change.
 _CLAUDE_SECTIONS = {
@@ -68,6 +69,7 @@ _CLAUDE_SECTIONS = {
     "record_types",
     "system_subtypes",
     "attachment_types",
+    "origin_kinds",
     "content_block_types",
     "top_level_keys",
     "usage_keys",
@@ -290,6 +292,14 @@ class TestClaudeCodeAgreesWithTheCode:
 
     def test_every_captured_attachment_type_is_listed(self) -> None:
         assert set(_CLAUDE.names["attachment_types"]) >= CLAUDE_ATTACHMENT_TYPES
+
+    def test_origin_kinds_are_exactly_the_kinds_the_author_rules_name(self) -> None:
+        """A kind the allowlist lists has an author by rule, never by the fallback."""
+        named = {HUMAN_ORIGIN, *(kind for kind, _ in ORIGIN_AUTHOR_RULES)}
+        assert set(_CLAUDE.names["origin_kinds"]) == named
+
+    def test_a_user_record_is_converted_whatever_its_origin(self) -> None:
+        assert set(_CLAUDE.names["origin_kinds"].values()) == {Disposition.CONVERTED}
 
     def test_the_hook_prefix_rule_is_listed_as_a_prefix(self) -> None:
         assert is_claude_session_event(_claude_attachment(_UNLISTED_HOOK))

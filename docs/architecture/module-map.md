@@ -112,7 +112,7 @@ it carries no layers contract (`pyproject.toml:567`).
   (`packages/atif-duck/src/atif_duck/domain/examples.py:191`).
 - `packages/atif-duck/src/atif_duck/domain/authorship.py`: the `step_author` rule table:
   prefix matches after stripping leading whitespace, first rule wins, twinned in atif-analytics
-  (`packages/atif-duck/src/atif_duck/domain/authorship.py:69`).
+  (`packages/atif-duck/src/atif_duck/domain/authorship.py:71`).
 - `packages/atif-duck/src/atif_duck/infrastructure/authorship.py`: the `step_author` macro
   and the `user_steps`, `human_turns`, and `session_outcomes` views, registered after the core macros
   and before the analytics surface

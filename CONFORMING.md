@@ -30,7 +30,7 @@ look is never a pass.
 | --- | --- | --- | --- |
 | `claude-code`, `codex` | `shapes` | `read-sessions` | never drift; `not-run` when a session file could not be read, when a line written in full is not a JSON object, or when the sidecar of a subagent is not one |
 | | | `record-types` | a record type the allowlist does not list |
-| | | `subtypes` | a system subtype, attachment type, response item, event or item type it does not list |
+| | | `subtypes` | a system subtype, attachment type, response item, event or item type it does not list, or a kind of author on a Claude Code user record (`origin.kind`) it does not list |
 | | | `content-blocks` | a content block type it does not list, or a message content that is no longer text or a list of blocks |
 | | | `keys` | a key the allowlist does not list: on a record or payload type, in an object below it that the conversion reads (a message, a token count), on a content block, or in the sidecar of a subagent |
 | | | `cli-version` | sessions from a CLI newer than the allowlist's `verified_through` |
@@ -150,7 +150,11 @@ The CLI writes something the allowlist, `conformance/known_shapes.json`, does no
   disposition. `AGENTS.md` ("Conformance") has the steps. Naming a record type changes the
   loss report, so it needs a converter schema version bump.
 - **`subtypes`** and **`content-blocks`**: the same without an enum member. The row names the
-  allowlist section and the set in the converter that decides the disposition.
+  allowlist section and the set in the converter that decides the disposition. A new
+  `origin_kinds` name is a kind of author Claude Code has started to write on user records:
+  until `ORIGIN_AUTHOR_RULES` (`atif_duck.domain.authorship`, and its twin in
+  `atif_analytics.domain.authorship`) names it, every step of that origin counts as
+  machine-written, so read a real record of that kind and decide whether a person wrote it.
 - **`keys`**: read what the key carries in a real session, decide whether the conversion
   should read it, then add it to the key list the row names. A new key the converter should
   read is conversion work; one it can ignore is one line in the allowlist. The key lists go

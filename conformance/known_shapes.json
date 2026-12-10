@@ -73,6 +73,12 @@
       "task_status": "dropped",
       "total_tokens_reminder": "dropped"
     },
+    "origin_kinds": {
+      "coordinator": "converted",
+      "human": "converted",
+      "peer": "converted",
+      "task-notification": "converted"
+    },
     "content_block_types": {
       "analysis": "converted",
       "code": "converted",

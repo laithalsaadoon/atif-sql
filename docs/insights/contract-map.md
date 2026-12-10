@@ -699,7 +699,7 @@ DEFAULT_PRICING: dict[str, tuple[float, float]] = {
 **Assumptions consumers make:**
 
 - **`prompt_tokens` is a CUMULATIVE TOTAL, per step: non-cached + cache_read + cache_creation.**
-  Stated at `packages/atif-duck/src/atif_duck/infrastructure/registry.py:73-76` and read from `metrics.prompt_tokens` at `packages/atif-duck/src/atif_duck/infrastructure/projections.py:134`. The
+  Stated at `packages/atif-duck/src/atif_duck/infrastructure/registry.py:73-76` and read from `metrics.prompt_tokens` at `packages/atif-duck/src/atif_duck/infrastructure/projections.py:138`. The
   identifier does not say so, so a consumer summing `prompt_tokens + cached_tokens` double-counts
   every cache read.
 - **`cached_tokens` is the cache-READ subset of `prompt_tokens`**, not an additional quantity
@@ -720,7 +720,7 @@ DEFAULT_PRICING: dict[str, tuple[float, float]] = {
   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2086`), so `claude-haiku-4-5-20251001` prices as `claude-haiku-4-5`.
 
 **Drift risk:** `cached_tokens` exists in two coordinate spaces under one name: atif-duck's
-per-step cache-read count (`packages/atif-duck/src/atif_duck/infrastructure/projections.py:136`) and atif-models' per-call
+per-step cache-read count (`packages/atif-duck/src/atif_duck/infrastructure/projections.py:140`) and atif-models' per-call
 `CallUsage.cached_tokens` (`packages/atif-models/src/atif_models/domain/ports.py:77`). Neither
 name states its scope, so a cross-plane join or a copied formula silently mixes them. Mitigation:
 attribute the field by module path, and read the producer docstring
@@ -930,12 +930,12 @@ rather than skipping a file that no longer contains the current version; the gua
   than a column because reading it must not require the table.
 - **The user-step authorship rule table**: `AUTHOR_VALUES`, `AUTHOR_STRIP_CHARS`,
   `AUTHOR_PREFIX_RULES`, and `INTERRUPT_PREFIXES` at
-  `packages/atif-duck/src/atif_duck/domain/authorship.py:55-142`, which the `step_author` macro and
+  `packages/atif-duck/src/atif_duck/domain/authorship.py:57-158`, which the `step_author` macro and
   the `user_steps`, `human_turns`, and `session_outcomes` views compile from. atif-analytics can't
-  import atif-duck, so `packages/atif-analytics/src/atif_analytics/domain/authorship.py:42-129`
+  import atif-duck, so `packages/atif-analytics/src/atif_analytics/domain/authorship.py:44-142`
   carries a twin that its pipelines and transcript renderer read. The twin is pinned as source
-  text by `packages/atif-duck/tests/test_authorship_twin_pin.py:75`, and
-  `packages/atif-cli/tests/test_authorship_parity.py:64` runs the SQL and the Python over the same
+  text by `packages/atif-duck/tests/test_authorship_twin_pin.py:77`, and
+  `packages/atif-cli/tests/test_authorship_parity.py:66` runs the SQL and the Python over the same
   steps.
 - **The analytics parquet layout**: the artifact names at
   `packages/atif-analytics/src/atif_analytics/domain/layout.py:25-52`, of which atif-duck pins the

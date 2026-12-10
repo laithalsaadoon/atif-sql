@@ -519,7 +519,7 @@ how to read each row, and where each kind of fix goes.
   (`claude_code`, `codex`), each with `verified_through` (the CLI version it
   was last checked against), name sections that map a name to `converted`,
   `captured` or `dropped`, and key sections. The Claude Code sections are
-  `record_types`, `system_subtypes`, `attachment_types`,
+  `record_types`, `system_subtypes`, `attachment_types`, `origin_kinds`,
   `content_block_types`, `tool_result_block_types`, `top_level_keys` and
   `usage_keys`; the Codex ones are `record_types`, `response_item_types`,
   `event_msg_types`, `item_types`, `content_block_types`, `top_level_keys` and
@@ -598,6 +598,10 @@ the code to the same names and dispositions in both directions, by asking the
 code: the convertible sets, and `is_claude_session_event` /
 `is_codex_session_event` on a probe record. That covers record types,
 subtypes, attachment types, and the Codex payload and item types. The
+`origin_kinds` section (the `origin.kind` values of Claude Code user records)
+is held equal to the kinds `atif_duck.domain.authorship` has an author rule
+for, so a kind a session carries and the allowlist lacks is a `subtypes`
+drift row and not a silent change in `human_turns`. The
 `content_block_types` and `tool_result_block_types` sections are kept by
 hand: the converters keep no set of block types to ask, so no test compares
 those dispositions with the code.

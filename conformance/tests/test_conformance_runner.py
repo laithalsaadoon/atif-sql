@@ -167,6 +167,16 @@ class TestPlantedDrift:
             ),
             (
                 {
+                    "type": "user",
+                    "origin": {"kind": "tide-gauge"},
+                    "message": {"role": "user", "content": "hi"},
+                },
+                "subtypes",
+                "claude_code.origin_kinds",
+                "ORIGIN_AUTHOR_RULES",
+            ),
+            (
+                {
                     "type": "assistant",
                     "message": {"role": "assistant", "content": [{"type": "hologram"}]},
                 },

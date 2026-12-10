@@ -40,10 +40,12 @@ from typing import TYPE_CHECKING, Final
 
 from atif_conformance.allowlist import (
     HARNESS_KEYS,
+    MISSING_KIND,
     MISSING_TYPE,
     NOT_A_BLOCK,
     NOT_AN_OBJECT,
     NOT_BLOCKS,
+    ORIGIN_KINDS_SECTION,
     diff_inventory,
 )
 from atif_conformance.model import (
@@ -107,6 +109,11 @@ _CODE_SITES: Final[dict[tuple[AgentSource, str], tuple[str, str, str]]] = {
         "CLAUDE_ATTACHMENT_TYPES",
         "add the type only if it should become a session_events row (disposition captured)",
     ),
+    (AgentSource.CLAUDE_CODE, ORIGIN_KINDS_SECTION): (
+        "packages/atif-duck/src/atif_duck/domain/authorship.py",
+        "ORIGIN_AUTHOR_RULES",
+        "name the author a user step of that origin gets, here and in the atif_analytics twin",
+    ),
     (AgentSource.CODEX, "response_item_types"): (
         f"{_DOMAIN}/codex_fidelity.py",
         "CODEX_CONVERTIBLE_ITEM_TYPES",
@@ -123,6 +130,9 @@ _CODE_SITES: Final[dict[tuple[AgentSource, str], tuple[str, str, str]]] = {
         "add the type only if it should become a tool call (disposition converted)",
     ),
 }
+
+#: Where the Claude Code conversion reads the kind of a user record's ``origin``.
+_ORIGIN_READER: Final = (f"{_DOMAIN}/enrichment.py", "_origin_kind")
 
 #: The module that turns each agent's records into a trajectory: where a value of another
 #: kind than the conversion reads has to be handled.
@@ -165,7 +175,10 @@ def _name_fixes(agent: AgentSource, names: Sequence[NewName]) -> tuple[FixHere, 
     for section in sorted({entry.section for entry in names}):
         mine = [entry.name for entry in names if entry.section == section]
         kinds = [name for name in mine if section in _BLOCK_SECTIONS and name in _KIND_FINDINGS]
-        listed = ", ".join(f"`{name}`" for name in mine if name not in kinds)
+        unnamed = section == ORIGIN_KINDS_SECTION and MISSING_KIND in mine
+        listed = ", ".join(
+            f"`{name}`" for name in mine if name not in kinds and name != MISSING_KIND
+        )
         if listed:
             fixes.append(
                 FixHere(
@@ -179,6 +192,14 @@ def _name_fixes(agent: AgentSource, names: Sequence[NewName]) -> tuple[FixHere, 
                 fixes.append(FixHere(*site))
         if kinds:
             fixes.append(_kind_fix(agent, "a message's content and its blocks"))
+        if unnamed:
+            fixes.append(
+                FixHere(
+                    *_ORIGIN_READER,
+                    "read the kind where the user record's `origin` now states it; the "
+                    "allowlist has nothing to add for it",
+                )
+            )
     return tuple(fixes)
 
 
@@ -361,7 +382,7 @@ def _rows(context: LegContext, session_set: SessionSet) -> list[Result]:
                 for entry in all_names
                 if entry.section != _RECORD_SECTION and entry.section not in _BLOCK_SECTIONS
             ],
-            "every subtype, payload type and item type is listed",
+            "every subtype, payload type, item type and origin kind is listed",
         ),
         (
             "content-blocks",

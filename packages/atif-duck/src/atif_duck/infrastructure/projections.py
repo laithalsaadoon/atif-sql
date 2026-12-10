@@ -54,10 +54,10 @@ class StepMemberAccess:
         column, root = self._locate(member)
         return SqlFragment(f"json_extract_string({column}, '{root}{path}')")
 
-    def type_of(self, member: str) -> SqlFragment:
-        """SQL for ``json_type`` of ``member``."""
+    def type_of(self, member: str, path: str = "") -> SqlFragment:
+        """SQL for ``json_type`` of ``member`` (optionally a sub-path below it)."""
         column, root = self._locate(member)
-        return SqlFragment(f"json_type({column}, '{root}')")
+        return SqlFragment(f"json_type({column}, '{root}{path}')")
 
     def _locate(self, member: str) -> tuple[str, str]:
         if self.whole_step_column is not None:
@@ -110,6 +110,10 @@ def step_columns(access: StepMemberAccess) -> tuple[tuple[str, str], ...]:
       its own author (``step.extra.origin`` / ``step.extra.is_meta``). NULL
       and false on a step whose record said nothing, which is every Codex
       step and every step converted before the converter kept them.
+      ``origin`` is read only when it is JSON text: a trajectory from another
+      writer may hold an object or a number there, and that names no origin
+      (the Python reader, ``atif_analytics.domain.transcript.step_event``,
+      draws the same line).
     """
     message_parts = access.json("message", "[*].text")
     return (
@@ -145,7 +149,13 @@ def step_columns(access: StepMemberAccess) -> tuple[tuple[str, str], ...]:
         (access.json("extra", ".source_uuids"), "source_uuids"),
         (access.string("extra", ".agent_id"), "agent_id"),
         (access.json("extra", ".images"), "images"),
-        (access.string("extra", ".origin"), "origin"),
+        (
+            (
+                f"CASE WHEN {access.type_of('extra', '.origin')} = 'VARCHAR' "
+                f"THEN {access.string('extra', '.origin')} END"
+            ),
+            "origin",
+        ),
         (f"coalesce({access.json('extra', '.is_meta')}::BOOLEAN, false)", "is_meta"),
     )
 

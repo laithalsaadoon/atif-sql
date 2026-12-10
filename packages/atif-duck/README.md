@@ -102,7 +102,10 @@ what a human typed. It reads only `steps`, so it registers on every corpus
   records. Both overrule a text that reads as a person's and never one that
   already matched a rule: a `task-notification` origin is
   `task_notification`, any other origin but `human` is `harness`, and so is
-  an `is_meta` step. They're NULL and false on a Codex step and on a session
+  an `is_meta` step, with one exception: a message a person sends while a
+  turn is running arrives in an `is_meta` record that opens "The user sent a
+  new message while you were working:", and it stays `human`. They're NULL
+  and false on a Codex step and on a session
   converted before converter schema 14, where the text decides alone.
 - `human_turns` is the main-chain rows of `user_steps` with
   `author = 'human'`: `session_id`, `step_id`, `ts`, `uuid`, `message`.
