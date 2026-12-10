@@ -223,9 +223,12 @@ class TestProbeScan:
         Every probe line but ``FROM`` is a line of ``search``'s statement, and
         every line of ``search``'s that touches the query vector ``qv`` (the
         CTE, the similarity column, the ranking) is in the probe, with the
-        ``LIMIT``.
+        ``LIMIT``. The keys ``search`` orders equal similarities by are
+        columns of ``steps``, which the probe doesn't join.
         """
-        search_sql = _SEARCH_SQL.format(dim=DIM, corpus="", corpus_join="", filters="")
+        search_sql = _SEARCH_SQL.format(
+            dim=DIM, corpus="", corpus_join="", filters="", corpus_order=""
+        )
         search_lines = [line.strip() for line in search_sql.splitlines() if line.strip()]
         probe_lines = [line.strip() for line in probe_sql(dim=DIM, table="t").splitlines()]
         probe_lines = [line for line in probe_lines if line]
@@ -235,6 +238,8 @@ class TestProbeScan:
         vector_work = [line for line in search_lines if "qv" in line or line.startswith("LIMIT")]
         assert len(vector_work) == 4
         assert [line for line in vector_work if line not in probe_lines] == []
+        only_in_search = [line for line in search_lines if line not in probe_lines]
+        assert ", s.session_id ASC, s.step_id ASC" in only_in_search
 
     def test_the_plan_is_a_full_lance_scan_under_a_top_n(self, corpus: Path) -> None:
         """No index and no pushed-down limit: every vector is read and ranked.

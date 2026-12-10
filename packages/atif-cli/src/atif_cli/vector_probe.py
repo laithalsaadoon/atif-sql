@@ -11,7 +11,8 @@ far.
 The probe runs :data:`PROBE_SQL`, which ranks the store's rows the way
 ``search`` ranks them (the same ``qv`` CTE, cosine similarity, and ``ORDER BY
 array_cosine_distance ... ASC`` with a ``LIMIT``), minus ``search``'s join back
-to ``steps``. Its query vector is the stored embedding of the smallest uuid,
+to ``steps`` and the step columns ``search`` orders equal similarities by. Its
+query vector is the stored embedding of the smallest uuid,
 read in the same single statement that picks it, so a store gives the same
 statement every night and nothing is embedded. Only the scan is timed.
 Attaching the store, counting its rows and reading the probe vector all
@@ -38,8 +39,11 @@ PROBE_K = 10
 #: The probe's kNN. Every line from the ``qv`` CTE to ``LIMIT ?`` except the
 #: ``FROM`` matches a line of ``atif_cli.app._SEARCH_SQL``, and
 #: ``tests/test_vector_probe.py`` checks that, so a change to how ``search``
-#: ranks has to change this too. ``{dim}`` is filled with ``int()`` and
-#: ``{table}`` with the store's table name, never with caller text.
+#: ranks has to change this too. ``search`` breaks a tie in similarity by
+#: session and step, which only its join supplies; the probe times the scan
+#: and reports no neighbors, so it leaves ties as they fall. ``{dim}`` is
+#: filled with ``int()`` and ``{table}`` with the store's table name, never
+#: with caller text.
 PROBE_SQL = """
     WITH qv AS (SELECT CAST(? AS FLOAT[{dim}]) AS v)
     SELECT me.uuid                                                     AS uuid,

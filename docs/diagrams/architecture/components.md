@@ -66,7 +66,7 @@ in `ModelRegistry`: `spec_for` is a method of `LlmSettings`, and `classify_struc
 method.
 `AtifCliApp`'s entries each carry an `@app.command` decorator on the line
 above; `app` is the `cyclopts.App` at `packages/atif-cli/src/atif_cli/app.py:105`
-and `main` at `packages/atif-cli/src/atif_cli/app.py:2928` is the `atif-sql`
+and `main` at `packages/atif-cli/src/atif_cli/app.py:2943` is the `atif-sql`
 console script declared at `pyproject.toml:74`.
 
 | Class | Workspace member | Method entry | Declared at |
@@ -133,7 +133,7 @@ root. Those edges are the whole of its outbound surface: an unanchored grep for
 | --- | --- | --- | --- |
 | `AtifCliApp -> AtifConverter` | converts | `packages/atif-cli/src/atif_cli/app.py:797` | `packages/atif-cli/src/atif_cli/app.py:811` |
 | `AtifCliApp -> CorpusMaterializer` | materializes | `packages/atif-cli/src/atif_cli/app.py:1016` | `packages/atif-cli/src/atif_cli/app.py:1043` |
-| `AtifCliApp -> DuckRegistry` | registers | `packages/atif-cli/src/atif_cli/app.py:1650`, `packages/atif-cli/src/atif_cli/app.py:2488-2492` | `packages/atif-cli/src/atif_cli/app.py:1677`, `packages/atif-cli/src/atif_cli/app.py:2531` |
+| `AtifCliApp -> DuckRegistry` | registers | `packages/atif-cli/src/atif_cli/app.py:1650`, `packages/atif-cli/src/atif_cli/app.py:2491-2495` | `packages/atif-cli/src/atif_cli/app.py:1677`, `packages/atif-cli/src/atif_cli/app.py:2534` |
 | `AtifCliApp -> AnalyticsPipelines` | dispatches | `packages/atif-cli/src/atif_cli/app.py:2057` | `packages/atif-cli/src/atif_cli/app.py:2078` |
 | `AtifCliApp -> EmbedBackfill` | embeds | `packages/atif-cli/src/atif_cli/app.py:2269` | `packages/atif-cli/src/atif_cli/app.py:2303` |
 | `AnalyticsPipelines -> ModelRegistry` | resolves | `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:52` | `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:55`, `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:58` |

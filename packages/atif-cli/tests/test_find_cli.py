@@ -55,6 +55,9 @@ AUDIT = "30000000-0000-0000-0000-000000000003"
 HOSTILE = "30000000-0000-0000-0000-000000000004"
 RECENT_JOB = "30000000-0000-0000-0000-000000000005"
 
+BATCH_ONE = "30000000-0000-0000-0000-000000000006"
+BATCH_TWO = "30000000-0000-0000-0000-000000000007"
+
 CORPUS_NAME = "find-corpus"
 NOW = datetime(2026, 10, 10, tzinfo=UTC)
 
@@ -81,6 +84,39 @@ def _call(call_id: str, name: str, arguments: dict[str, Any], result: str) -> di
     return {
         "tool_calls": [{"tool_call_id": call_id, "function_name": name, "arguments": arguments}],
         "observation": {"results": [{"source_call_id": call_id, "content": result}]},
+    }
+
+
+#: Four tool calls one agent step makes together, each with a result, every
+#: argument and every result holding the word ``quokka``. Session, step and
+#: surface are the same for all four, so only the tool name and the snippet
+#: tell the hits apart. Listed in the order ``find`` returns them: by tool
+#: name, then by snippet.
+BATCH_CALLS: tuple[tuple[str, str, str], ...] = (
+    ("Bash", "ls habitat/quokka", "quokka: 3 files"),
+    ("Bash", "wc -l habitat/quokka/notes.md", "quokka notes: 12 lines"),
+    ("Grep", "quokka", "habitat/quokka/notes.md:1: about the quokka"),
+    ("Read", "habitat/quokka/notes.md", "the quokka is a small wallaby"),
+)
+
+#: The order each batch session's step holds the calls in: neither is the
+#: order above, and they differ from each other.
+BATCH_ORDERS: dict[str, tuple[int, ...]] = {BATCH_ONE: (3, 1, 2, 0), BATCH_TWO: (2, 0, 3, 1)}
+
+
+def _batch(order: tuple[int, ...]) -> dict[str, Any]:
+    """The members of one step that makes :data:`BATCH_CALLS` in ``order``."""
+    calls = [(f"toolu_b{index}", *BATCH_CALLS[index]) for index in order]
+    return {
+        "tool_calls": [
+            {"tool_call_id": call_id, "function_name": name, "arguments": {"input": argument}}
+            for call_id, name, argument, _ in calls
+        ],
+        "observation": {
+            "results": [
+                {"source_call_id": call_id, "content": result} for call_id, _, _, result in calls
+            ]
+        },
     }
 
 
@@ -207,6 +243,15 @@ def _build_corpus(root: Path) -> Path:
             _step(2, "2026-10-05", "agent", "The docker daemon is fine."),
         ],
     )
+    for session_id, order in BATCH_ORDERS.items():
+        _write(
+            root,
+            session_id,
+            [
+                _step(1, "2026-10-03", "user", "Survey the habitat notes."),
+                _step(2, "2026-10-03", "agent", "", **_batch(order)),
+            ],
+        )
     return root
 
 
@@ -485,6 +530,37 @@ def test_any_ranks_by_terms_held_then_by_recency(search: Searcher) -> None:
         (1, WORK, 2, "arguments"),
     ]
     assert payload["query"]["match"] == "any"
+
+
+def test_hits_of_one_step_and_surface_come_in_tool_name_then_snippet_order(
+    search: Searcher,
+) -> None:
+    """Terms, time, session, step and surface all tie; the calls sit in two other orders."""
+    payload = search.run("quokka")
+    hits = payload["hits"]
+    assert len(hits) == 2 * 2 * len(BATCH_CALLS)
+    assert {(h["terms_matched"], h["ts"], h["step_id"]) for h in hits} == {
+        (1, "2026-10-03T10:02:00.000Z", 2)
+    }
+    for position, session_id in enumerate((BATCH_ONE, BATCH_TWO)):
+        of_session = hits[position * 8 : position * 8 + 8]
+        assert {h["session_id"] for h in of_session} == {session_id}
+        arguments, results = of_session[:4], of_session[4:]
+        assert [h["matched_in"] for h in of_session] == ["arguments"] * 4 + ["results"] * 4
+        assert [h["tool_name"] for h in arguments] == [name for name, _, _ in BATCH_CALLS]
+        assert [h["snippet"] for h in arguments] == [
+            argument.replace("quokka", f"{MATCH_START}quokka{MATCH_END}", 1)
+            for _, argument, _ in BATCH_CALLS
+        ]
+        assert [h["snippet"] for h in results] == sorted(
+            result.replace("quokka", f"{MATCH_START}quokka{MATCH_END}", 1)
+            for _, _, result in BATCH_CALLS
+        )
+    for _ in range(3):
+        assert search.run("quokka") == payload
+    # The cap cuts at the same hits whatever it is set to.
+    for k in range(1, len(hits)):
+        assert search.run("quokka", k=k)["hits"] == hits[:k]
 
 
 def test_a_regular_expression(search: Searcher) -> None:
@@ -845,6 +921,42 @@ def test_all_corpora_names_each_hits_corpus(
     ]
     assert {hit["corpus"] for hit in hits} == {CORPUS_NAME}
     assert hits[0]["ref"] == f"atif://{CORPUS_NAME}/{RECENT_JOB}#1-1"
+
+
+def test_all_corpora_lists_a_session_two_corpora_hold_in_corpus_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The same step in two corpora ties on every key of the rank but the corpus."""
+    names = ("corpus-b", "corpus-a")
+    for name in names:
+        _write(
+            tmp_path / name,
+            RECENT_JOB,
+            [
+                _step(1, "2026-10-05", "user", "Check the docker timeout settings again."),
+                _step(2, "2026-10-05", "agent", "The docker daemon is fine."),
+            ],
+        )
+    monkeypatch.setenv("ATIF_SQL_LAKE_ROOT", str(tmp_path / "lake"))
+    monkeypatch.setenv("ATIF_SQL_CORPUS_BASE", str(tmp_path / "corpus-base"))
+    monkeypatch.setattr(find_module, "_utc_now", lambda: NOW)
+    rebuild(corpus_root=[tmp_path / name for name in names], fmt=OutputFormat.JSON)
+    capsys.readouterr()
+
+    def run() -> list[dict[str, Any]]:
+        find("docker", corpus_root=tmp_path / "corpus-a", all_corpora=True, fmt=OutputFormat.JSON)
+        hits = json.loads(capsys.readouterr().out)["hits"]
+        assert isinstance(hits, list)
+        return hits
+
+    hits = run()
+    placed = [(hit["step_id"], hit["corpus"]) for hit in hits]
+    assert set(placed) == {(step, name) for step in (1, 2) for name in names}
+    # The steps are a minute apart, so the newer one leads; within a step the
+    # corpus name orders the copies.
+    assert placed == sorted(placed, key=lambda item: (-item[0], item[1]))
+    for _ in range(3):
+        assert run() == hits
 
 
 def test_all_corpora_needs_the_lake(
