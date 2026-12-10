@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 from conformance_helpers import CLAUDE_SESSION, REPO_ROOT, append_record, copy_claude_fixtures
+from loguru import logger
 
 from atif_conformance.cli import main
 from atif_conformance.report import EXIT_DRIFT, EXIT_PASS, EXIT_USAGE
@@ -72,6 +73,27 @@ def test_a_bad_argument_is_a_usage_error(arguments: list[str]) -> None:
     with pytest.raises(SystemExit) as raised:
         main(arguments)
     assert raised.value.code == EXIT_USAGE
+
+
+def _raise_over(piece: str) -> None:
+    raise ValueError(len(piece))
+
+
+def test_a_logged_traceback_does_not_print_the_values_of_local_variables(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Over real sessions a local variable of a failed load holds a piece of a trajectory.
+    assert main(["--offline", "--leg", "shapes"]) == EXIT_PASS
+    capsys.readouterr()
+    piece = "text-that-stands-for-session-content"
+    try:
+        _raise_over(piece)
+    except ValueError:
+        logger.exception("the load raised")
+    logged = capsys.readouterr().err
+    assert "the load raised" in logged
+    assert "ValueError" in logged
+    assert piece not in logged
 
 
 def test_the_entry_point_runs_by_path_from_another_directory(tmp_path: Path) -> None:

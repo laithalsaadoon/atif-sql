@@ -14,6 +14,8 @@ run, 2 usage.
 stderr carries warnings and errors only. The converter logs each step it
 could not price at debug level, and over a directory of real sessions that is
 thousands of lines beside a report that already says which model has no price.
+A logged traceback is printed without the values of local variables, which
+over real sessions would be session content.
 """
 
 from __future__ import annotations
@@ -154,7 +156,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if directory is not None and not directory.is_dir():
             parser.error(f"--{flag.replace('_', '-')} {directory} is not a directory")
     logger.remove()
-    logger.add(sys.stderr, level="WARNING")
+    # `diagnose=False`: loguru otherwise prints the value of every local variable beside a
+    # logged traceback, and when a lake load raises over real sessions those locals hold
+    # pieces of a trajectory. The row's evidence already carries the error's type and first line.
+    logger.add(sys.stderr, level="WARNING", diagnose=False)
     with tempfile.TemporaryDirectory(prefix="atif-sql-conformance-") as scratch:
         workdir = arguments.workdir if arguments.workdir is not None else Path(scratch)
         workdir.mkdir(parents=True, exist_ok=True)
