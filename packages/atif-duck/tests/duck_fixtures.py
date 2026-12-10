@@ -736,16 +736,25 @@ def codex_trajectory() -> dict[str, Any]:
 CODEX_CHILD_SESSION_ID = "ffffffff-0000-7000-8000-000000000001"
 
 
-def codex_subagent_trajectory(parent_session_id: str = CODEX_SESSION_ID) -> dict[str, Any]:
+CODEX_GRANDCHILD_SESSION_ID = "ffffffff-0000-7000-8000-000000000002"
+
+
+def codex_subagent_trajectory(
+    parent_session_id: str = CODEX_SESSION_ID,
+    *,
+    session_id: str = CODEX_CHILD_SESSION_ID,
+    spawn_depth: int = 1,
+) -> dict[str, Any]:
     """The same three steps as a spawned sub-agent's own session, naming its parent."""
     trajectory = codex_trajectory()
-    trajectory["session_id"] = CODEX_CHILD_SESSION_ID
+    trajectory["session_id"] = session_id
     trajectory["agent"]["extra"].update(
         {
             "parent_thread_id": parent_session_id,
             "agent_nickname": "Juniper",
             "agent_path": "/root/reviewer",
             "multi_agent_version": "v2",
+            "spawn_depth": spawn_depth,
         }
     )
     return trajectory

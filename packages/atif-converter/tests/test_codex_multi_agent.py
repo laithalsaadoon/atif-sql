@@ -34,6 +34,7 @@ Converted = tuple[ConversionResult, LossReport]
 
 PARENT_THREAD_ID = "01a2b3c4-0000-7000-8000-00000000000a"
 CHILD_THREAD_ID = "01a2b3c4-0000-7000-8000-00000000000b"
+OTHER_THREAD_ID = "00000000-0000-7000-8000-00000000000c"
 AGENT_PATH = "/root/reviewer"
 AGENT_NICKNAME = "Juniper"
 MODEL = "openai/gpt-5.1-codex"
@@ -397,6 +398,7 @@ class TestParentage:
         assert extra["agent_nickname"] == AGENT_NICKNAME
         assert extra["agent_path"] == AGENT_PATH
         assert extra["multi_agent_version"] == "v2"
+        assert extra["spawn_depth"] == 1
 
     def test_the_ports_own_keys_are_kept(self, converted: Converted) -> None:
         result, _ = converted
@@ -422,6 +424,7 @@ class TestParentage:
             "agent_nickname": AGENT_NICKNAME,
             "agent_path": AGENT_PATH,
             "multi_agent_version": "v2",
+            "spawn_depth": 1,
         }
 
     def test_top_level_lineage_alone_is_read(self) -> None:
@@ -431,6 +434,38 @@ class TestParentage:
         enriched = enrich_codex_trajectory(trajectory, _pairs([meta]))
         assert enriched["agent"]["extra"]["parent_thread_id"] == PARENT_THREAD_ID
         assert enriched["agent"]["extra"]["agent_path"] == AGENT_PATH
+        # The depth is stated under ``thread_spawn`` alone, so this rollout names none.
+        assert "spawn_depth" not in enriched["agent"]["extra"]
+
+    def test_thread_spawn_wins_where_the_two_places_disagree(self) -> None:
+        """``thread_spawn`` is read first, key by key; the top level only fills what it lacks."""
+        meta = _session_meta()
+        spawn = meta["payload"]["source"]["subagent"]["thread_spawn"]
+        spawn["agent_path"] = "/root/from_thread_spawn"
+        spawn["parent_thread_id"] = OTHER_THREAD_ID
+        del spawn["agent_nickname"]
+        trajectory: dict[str, Any] = {"agent": {"name": "codex", "version": "0.175.0"}, "steps": []}
+        extra = enrich_codex_trajectory(trajectory, _pairs([meta]))["agent"]["extra"]
+        assert extra["agent_path"] == "/root/from_thread_spawn"
+        assert extra["parent_thread_id"] == OTHER_THREAD_ID
+        assert extra["agent_nickname"] == AGENT_NICKNAME
+
+    @pytest.mark.parametrize("depth", [2, 0])
+    def test_the_depth_is_the_one_the_rollout_states(self, depth: int) -> None:
+        meta = _session_meta()
+        meta["payload"]["source"]["subagent"]["thread_spawn"]["depth"] = depth
+        trajectory: dict[str, Any] = {"agent": {"name": "codex", "version": "0.175.0"}, "steps": []}
+        extra = enrich_codex_trajectory(trajectory, _pairs([meta]))["agent"]["extra"]
+        assert extra["spawn_depth"] == depth
+
+    @pytest.mark.parametrize("depth", [None, "1", 1.5, True, [1]])
+    def test_a_depth_that_is_not_a_whole_number_is_ignored(self, depth: Any) -> None:
+        meta = _session_meta()
+        meta["payload"]["source"]["subagent"]["thread_spawn"]["depth"] = depth
+        trajectory: dict[str, Any] = {"agent": {"name": "codex", "version": "0.175.0"}, "steps": []}
+        extra = enrich_codex_trajectory(trajectory, _pairs([meta]))["agent"]["extra"]
+        assert "spawn_depth" not in extra
+        assert extra["parent_thread_id"] == PARENT_THREAD_ID
 
     def test_a_root_session_gains_no_lineage_keys(self) -> None:
         meta = {

@@ -184,8 +184,10 @@ proofs are out of scope for the workspace.
 - One Codex rollout converts to one trajectory, by construction: the converter
   reads the one file it is given. A Codex sub-agent writes a rollout of its
   own, so it is a session of its own; the subagents view lists it under the
-  session that spawned it (session_id is the parent, agent_id the sub-agent's
-  own session id, link_source "session_meta").
+  session that spawned it (session_id is the direct parent, agent_id the
+  sub-agent's own session id, link_source is "session_meta" and spawn_depth
+  is the depth its rollout states). A sub-agent spawned by a sub-agent is
+  listed under that sub-agent's session, not under the root.
 - Codex fidelity gaps are their own enum (CodexFidelityGap), all values
   namespaced `codex_*` so one loss_report.gaps_observed array can carry both
   agents' gaps without collision.
@@ -242,7 +244,8 @@ proofs are out of scope for the workspace.
      function_name stays the bare tool name. A sub-agent's rollout is a
      session of its own, and agent.extra carries parent_thread_id (the parent
      session's id), agent_nickname, agent_path and multi_agent_version from
-     its session_meta. agent_message and additional_tools items become no
+     its session_meta, and spawn_depth (the depth its thread_spawn states, 1
+     under the root). agent_message and additional_tools items become no
      step: the named gaps codex_agent_messages_dropped and
      codex_additional_tools_dropped report them, and
      trajectory.extra.codex_agent_message_count /

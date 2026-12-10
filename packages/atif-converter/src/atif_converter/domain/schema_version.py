@@ -144,7 +144,8 @@ History:
   ``namespace`` carries it in ``tool_calls[].extra.namespace`` (the tool name
   is unchanged). A sub-agent rollout's ``agent.extra`` carries
   ``parent_thread_id``, ``agent_nickname``, ``agent_path`` and
-  ``multi_agent_version`` from its ``session_meta``. ``session_events.jsonl``
+  ``multi_agent_version`` from its ``session_meta``, and ``spawn_depth``, the
+  depth its ``thread_spawn`` states. ``session_events.jsonl``
   gains ``thread_settings_applied`` events and the ``item_completed`` events
   of ``SubAgentActivity`` and ``ContextCompaction`` items, so
   ``records_captured`` rises and ``records_dropped`` falls by as many.
