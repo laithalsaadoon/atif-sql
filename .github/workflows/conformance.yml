@@ -106,11 +106,13 @@ jobs:
       - run: mise run lock:check
       - run: mise run install:ci
       - run: mise run conformance:test
-      # The tool over the committed fixtures, with the legs that need no network. Exit 1 is
-      # drift: the change under review broke the chain on sessions that passed before it, and
-      # the report in the job summary names the file. Exit 3 means a selected leg could not
-      # run, and is accepted for now because the engine leg is not built yet; once it is,
-      # only 0 may pass here.
+      # The tool over the committed fixtures, with the legs that need no network. Only exit 0
+      # passes. Exit 1 is drift: the change under review broke the chain on sessions that
+      # passed before it, and the report in the job summary names the file. Exit 3 means a
+      # check could not look, and on fixtures that is a failure too: a pull request that
+      # stops a leg from running would otherwise pass by checking less. This step comes after
+      # the tests because the engine leg needs DuckDB's ducklake extension and never downloads
+      # it in an offline run; the engine tests install it, as the duck suite's fixture does.
       - name: Run the conformance tool over the fixtures
         run: |
           code=0
@@ -120,7 +122,7 @@ jobs:
           fi
           case "$code" in
             0) echo "The chain holds on the fixtures." ;;
-            3) echo "::warning::A leg of the conformance tool could not run; see the job summary." ;;
+            3) echo "::error::A check of the conformance tool could not run; see the job summary."; exit 1 ;;
             *) echo "::error::mise run conformance:offline exited $code; see the job summary."; exit 1 ;;
           esac
 
