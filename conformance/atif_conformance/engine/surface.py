@@ -51,8 +51,12 @@ _ANALYTICS: Final = "analytics"
 #: What an object needs when the views over sessions are enough.
 _CORE: Final = "core"
 
-#: Macros whose example takes a number of days back from today.
-_LOOKS_BACK_FROM_TODAY: Final = frozenset({"skill_rank", "skill_source_mix", "tool_rank"})
+#: Objects whose example looks back from today: three macros that take a
+#: number of days, and ``find_text``, whose example passes a window that
+#: starts 30 days ago, with the hop that opens a ``find_text`` hit.
+_LOOKS_BACK_FROM_TODAY: Final = frozenset(
+    {"find_text", "find_text_to_transcript", "skill_rank", "skill_source_mix", "tool_rank"}
+)
 
 #: The loguru name the registry logs under.
 _REGISTRY_LOGGER: Final = "atif_duck.infrastructure.registry"
@@ -261,7 +265,7 @@ def fixture_populated() -> frozenset[str]:
     """The objects whose example must return rows over the Claude Code fixtures.
 
     Every core example, since those fixtures hold a call of every tool a
-    view reads, a subagent, a compaction and an image, except the macros
+    view reads, a subagent, a compaction and an image, except the examples
     that look back from today: the fixtures are dated, so those return
     nothing on any later day whatever the views do.
     """

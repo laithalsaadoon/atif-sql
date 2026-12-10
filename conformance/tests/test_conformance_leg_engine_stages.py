@@ -56,7 +56,7 @@ from atif_duck.domain.catalog import (
     VIEW_NAMES,
     VIEW_SCHEMA,
 )
-from atif_duck.domain.examples import ExampleQuery
+from atif_duck.domain.examples import HOPS, ExampleQuery
 from atif_duck.infrastructure.lake import LakeLayout
 
 _SESSION = "00000000-0000-7000-8000-000000000003"
@@ -253,11 +253,16 @@ class TestSurface:
     def test_the_scope_is_every_object_a_corpus_alone_registers(self) -> None:
         assert set(core_views()) == set(VIEW_NAMES)
         assert not set(core_views()) & set(ANALYTICS_VIEW_NAMES)
+        # A hop reads a row of one object as steps, so it is in scope when that object is.
+        objects = set(VIEW_NAMES) | set(MACRO_NAMES)
+        hops = {hop.source: f"{hop.source}_to_transcript" for hop in HOPS}
+        core_hops = {name for source, name in hops.items() if source in objects}
+        assert core_hops == {"find_text_to_transcript"}
         names = {example.name for example in core_examples()}
-        assert names == set(VIEW_NAMES) | set(MACRO_NAMES)
+        assert names == objects | core_hops
         assert analytics_example_count() == len(ANALYTICS_VIEW_NAMES) + len(
             ANALYTICS_MACRO_SIGNATURES
-        )
+        ) + len(hops) - len(core_hops)
 
     def test_a_catalog_column_the_view_lacks_is_named(self, connection: Any) -> None:
         declared = (*VIEW_SCHEMA["steps"], ("no_such_column", "BIGINT"))

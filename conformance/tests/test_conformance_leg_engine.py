@@ -49,7 +49,7 @@ from atif_conformance.report import EXIT_DRIFT, EXIT_NOT_RUN, EXIT_PASS, Report
 from atif_conformance.runner import run
 from atif_converter.domain.agents import AgentSource
 from atif_converter.domain.atif import Trajectory
-from atif_duck.domain.examples import ExampleQuery
+from atif_duck.domain.examples import ARG_EXEMPLARS, ExampleQuery
 from atif_duck.infrastructure import authorship
 from atif_duck.infrastructure.lake import LakeMismatch, VerifyReport
 
@@ -345,17 +345,38 @@ class TestExamples:
         assert row.status is Status.PASS
         by_agent = {line.partition(": ")[0]: line for line in row.evidence}
         # The Claude Code fixtures call every tool a view reads; what is left empty are the
-        # embeddings no temporary corpus has and the macros that look back from today.
+        # embeddings no temporary corpus has and the examples that look back from today.
         assert (
-            "returned rows; 5 returned none, so they say nothing about these sessions"
+            "returned rows; 7 returned none, so they say nothing about these sessions"
             in (by_agent["claude-code"])
         )
-        for name in ("message_embeddings", "semantic_search", "tool_rank"):
+        for name in ("message_embeddings", "semantic_search", "tool_rank", "find_text"):
             assert f"`{name}`" in by_agent["claude-code"]
         for name in ("todo_events", "task_creations", "skill_invocations", "images"):
             assert f"`{name}`" not in by_agent["claude-code"]
             # A Codex rollout holds none of those tool calls, and the row says so.
             assert f"`{name}`" in by_agent["codex"]
+
+    def test_an_example_left_out_for_looking_back_from_today_does_look_back(self) -> None:
+        examples = {
+            example.name: example
+            for example in surface.core_examples()
+            if example.requires == "core"
+        }
+        assert set(examples) - surface.fixture_populated() == {
+            "find_text",
+            "find_text_to_transcript",
+            "skill_rank",
+            "skill_source_mix",
+            "tool_rank",
+        }
+        # Three are macros that take a number of days. The keyword search example passes
+        # its window in the statement and the hop repeats that call: an example without
+        # the window would have to return rows over the fixtures like any other.
+        window = ARG_EXEMPLARS["since_ts"]
+        assert window.startswith("ago(")
+        for name in ("find_text", "find_text_to_transcript"):
+            assert window in examples[name].sql
 
     def test_over_the_claude_code_fixtures_an_example_with_no_row_is_not_a_pass(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
