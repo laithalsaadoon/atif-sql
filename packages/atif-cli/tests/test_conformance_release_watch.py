@@ -274,8 +274,15 @@ def test_a_pull_request_runs_the_offline_tests_and_the_offline_tool_and_nothing_
         offline,
         flags=re.MULTILINE,
     )
-    # Drift on the fixtures fails the pull request; 0 and 3 are the codes it lets through.
-    assert re.search(r"\n\s+0\) .*\n\s+3\) .*\n\s+\*\) .*exit 1 ;;", offline)
+    # Only 0 passes: drift on the fixtures fails the pull request, and so does a check that
+    # could not look, which on fixtures means the change stopped a leg from running.
+    arms = re.findall(r"^\s+(\S+)\) (.*) ;;$", offline, flags=re.MULTILINE)
+    assert [code for code, _ in arms] == ["0", "3", "*"]
+    assert [code for code, body in arms if not body.endswith("exit 1")] == ["0"]
+    # The tests come first: they install the DuckDB extension the offline engine leg needs.
+    assert offline.index("mise run conformance:test") < offline.index(
+        "mise run conformance:offline"
+    )
     assert "conformance_release_watch.py" not in offline
     assert "GITHUB_TOKEN" not in offline
     # Nothing else runs on a pull request: `watch` is skipped, and the other two need it.
