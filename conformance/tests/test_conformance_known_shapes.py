@@ -70,6 +70,9 @@ _CLAUDE_SECTIONS = {
     "content_block_types",
     "top_level_keys",
     "usage_keys",
+    "nested_keys",
+    "content_block_keys",
+    "sidecar_keys",
 }
 _CODEX_SECTIONS = {
     "verified_through",
@@ -78,6 +81,8 @@ _CODEX_SECTIONS = {
     "event_msg_types",
     "item_types",
     "top_level_keys",
+    "nested_keys",
+    "content_block_keys",
 }
 
 #: An attachment type no release writes, to probe the ``hook_`` prefix rule.
@@ -175,6 +180,56 @@ class TestFileContract:
                 assert payload_type in _CODEX.names["event_msg_types"]
             else:
                 assert not payload_type
+
+    def test_nested_scopes_start_at_a_scope_that_has_a_key_list(self) -> None:
+        # A path is followed from a record the allowlist already lists keys for, and its
+        # first member is one of those keys: a path nothing can reach checks nothing.
+        for shapes, section in ((_CLAUDE, "top_level_keys"), (_CODEX, "payload_keys")):
+            for record_scope, paths in shapes.nested_paths().items():
+                assert record_scope in shapes.keys[section], record_scope
+                for path in paths:
+                    first = path[0].removesuffix("[]")
+                    assert first in shapes.keys[section][record_scope], (record_scope, path)
+                    if len(path) > 1:
+                        parent = ".".join((record_scope, *path[:-1]))
+                        assert path[-1].removesuffix("[]") in shapes.keys["nested_keys"][parent]
+
+    def test_block_key_lists_only_name_known_block_types(self) -> None:
+        for shapes in (_CLAUDE, _CODEX):
+            for scope in shapes.keys["content_block_keys"]:
+                outer, _, inner = scope.partition("/")
+                assert outer in shapes.names["content_block_types"], scope
+                if inner:
+                    assert outer == "tool_result"
+                    assert inner in shapes.names["tool_result_block_types"], scope
+
+    def test_the_members_the_conversions_read_have_a_key_list(self) -> None:
+        # What a rename would lose: the message and its blocks, the token counts, the sidecar.
+        assert {"content", "model", "usage", "id"} <= _CLAUDE.keys["nested_keys"][
+            "assistant.message"
+        ]
+        assert {"content", "role"} <= _CLAUDE.keys["nested_keys"]["user.message"]
+        blocks = _CLAUDE.keys["content_block_keys"]
+        assert {"text"} <= blocks["text"]
+        assert {"thinking", "signature"} <= blocks["thinking"]
+        assert {"id", "name", "input"} <= blocks["tool_use"]
+        assert {"tool_use_id", "content", "is_error"} <= blocks["tool_result"]
+        assert {"agentType", "description"} <= _CLAUDE.keys["sidecar_keys"]["agent_meta"]
+        usage = {"input_tokens", "output_tokens", "cached_input_tokens"}
+        nested = _CODEX.keys["nested_keys"]
+        assert {"last_token_usage", "total_token_usage"} <= nested["event_msg/token_count.info"]
+        assert usage <= nested["event_msg/token_count.info.last_token_usage"]
+        assert usage <= nested["event_msg/token_count.info.total_token_usage"]
+        assert {"text"} <= nested["response_item/reasoning.summary[]"]
+        assert {"text"} <= _CODEX.keys["content_block_keys"]["output_text"]
+        assert {"text"} <= _CODEX.keys["content_block_keys"]["input_text"]
+
+    def test_the_keys_the_pinned_claude_code_release_writes_are_listed(self) -> None:
+        # The pin says 2.1.337 is verified, so what 2.1.337 writes has to be in the list.
+        top = _CLAUDE.keys["top_level_keys"]
+        for scope in ("assistant", "attachment", "user"):
+            assert "toolLimits" in top[scope], scope
+        assert "toolResultFileRefusal" in top["user"]
 
     @pytest.mark.parametrize(
         "document",

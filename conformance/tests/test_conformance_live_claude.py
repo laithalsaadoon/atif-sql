@@ -26,6 +26,7 @@ from atif_conformance.live_claude.recorder import (
     CREDENTIAL_VARIABLES,
     MODEL,
     PLACEHOLDER_API_KEY,
+    USAGE,
     Tree,
     prompt_command,
 )
@@ -198,11 +199,64 @@ class TestRecording:
             "convert",
             "validate",
             "price",
+            "values",
         }
         assert {result.source for result in report.results} == {"live"}
         assert {result.point for result in report.results} == {Point.CLAUDE_CODE}
         assert {result.version for result in report.results} == {_VERIFIED}
         assert [result.check for result in report.results if result.status is not Status.PASS] == []
+
+    def test_the_set_says_what_each_session_must_hold(self, tmp_path: Path) -> None:
+        options = _options(tmp_path)
+        recorded = _set(live_claude.SOURCE.collect(options))
+        project = _tree(options).project
+        by_name = {entry.scenario: entry for entry in recorded.scripted}
+        assert list(by_name) == [scenario.name for scenario in _SCENARIOS]
+        assert {entry.session for entry in recorded.scripted} == set(recorded.sessions)
+        assert {entry.model for entry in recorded.scripted} == {MODEL}
+        thinking = by_name["thinking"]
+        # Only the block the API sends in clear is asked for; the other is a signature.
+        assert thinking.reasoning == (
+            "The first word is in the file, so the file has to be read first.",
+        )
+        (call,) = thinking.calls
+        assert (call.name, call.arguments) == ("Read", {"file_path": f"{project}/notes.txt"})
+        assert (call.result_holds, call.result_is_error) == ("first line", False)
+        assert [call.result_is_error for call in by_name["failing-tool"].calls] == [True, True]
+        # Two answers become agent steps, each with the stand-in's usage: prompt tokens count
+        # the cached input, as ATIF does.
+        assert thinking.agent_texts == ("The first word is first.",)
+        per_answer = USAGE["input_tokens"] + USAGE["cache_read_input_tokens"]
+        assert thinking.prompt_tokens == 2 * per_answer
+        assert thinking.completion_tokens == 2 * USAGE["output_tokens"]
+        assert thinking.cached_tokens == 2 * USAGE["cache_read_input_tokens"]
+        # The summary a compaction asks for is kept as a summary, not as an answer.
+        compaction = by_name["compaction"]
+        assert compaction.agent_texts == (
+            "This is the answer before the compaction.",
+            "This is the answer after the compaction.",
+        )
+        assert compaction.other_texts[-1].startswith("conformance compacted summary")
+        assert compaction.prompt_tokens == 2 * per_answer
+        # The sub-agent's answers are steps of the same session.
+        assert len(by_name["subagent"].agent_texts) == 2
+        assert by_name["subagent"].prompt_tokens == 4 * per_answer
+
+    def test_a_cli_that_renames_the_model_member_is_drift_at_the_keys_the_price_and_the_values(
+        self, tmp_path: Path
+    ) -> None:
+        report = run(_options(tmp_path, mode="renames-model"))
+        drift = {result.check: result for result in report.results if result.status is Status.DRIFT}
+        assert set(drift) == {"keys", "price", "values"}, report.to_markdown()
+        assert any("`model_id` on assistant.message" in line for line in drift["keys"].evidence)
+        assert "claude_code.nested_keys.assistant.message" in {
+            fix.where for fix in drift["keys"].fix_here
+        }
+        assert any("name no model" in line for line in drift["price"].evidence)
+        values = "\n".join(drift["values"].evidence)
+        assert "no agent step names a model" in values
+        assert f"do not name the scripted model `{MODEL}`" in values
+        assert drift["values"].fix_here[0].file.endswith("claude_code_conversion.py")
 
     def test_a_shape_the_new_cli_writes_is_a_drift_row_over_the_live_sessions(
         self, tmp_path: Path
@@ -389,8 +443,11 @@ class TestNotRun:
 
     def test_not_run_is_a_row_and_the_run_does_not_pass(self, tmp_path: Path) -> None:
         report = run(_options(tmp_path, mode="exit-nonzero"))
+        # The source's row says why, and each leg left with nothing to check says so too.
         assert [(row.check, row.status, row.source) for row in report.results] == [
-            ("sessions", Status.NOT_RUN, "live")
+            ("sessions", Status.NOT_RUN, "live"),
+            ("shapes", Status.NOT_RUN, None),
+            ("convert", Status.NOT_RUN, None),
         ]
         assert report.exit_code == EXIT_NOT_RUN
 
@@ -433,7 +490,7 @@ class TestCommandLine:
             ("live", _VERIFIED)
         ]
         assert document["sessions"][0]["sessions"] == len(_SCENARIOS)
-        assert document["summary"] == {"pass": 9, "drift": 0, "not_run": 0, "exit_code": 0}
+        assert document["summary"] == {"pass": 10, "drift": 0, "not_run": 0, "exit_code": 0}
         # The working directory was named, so the recording is kept for a maintainer to read.
         assert (tmp_path / "work" / "live" / "claude-code" / "requests.jsonl").is_file()
 
@@ -470,6 +527,8 @@ class TestRealModel:
         found = _set(live_claude.SOURCE.collect(options))
         assert len(found.sessions) == len(_SCENARIOS)
         assert found.description.endswith("against the real model")
+        # Nothing is scripted against a real model, so nothing is asked back of the trajectory.
+        assert found.scripted == ()
         environment = _environment(options)
         assert "ANTHROPIC_BASE_URL" not in environment
         assert environment["ANTHROPIC_API_KEY"] == "a-developer-key"

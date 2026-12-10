@@ -18,7 +18,12 @@ This is not the converter's reader
 (``atif_converter.infrastructure.raw_records``), which reads one session once,
 fingerprints it and re-checks it. This module reads many sessions and keeps
 nothing of them but names, so a file that changes mid-scan costs a partial
-last line at worst, which is counted in ``unparsed_lines``.
+last line at worst, which is counted in ``unparsed_lines`` and, because it
+does not end in a newline, in ``partial_last_lines`` too.
+
+SIDECARS. Claude Code writes ``agent-<id>.meta.json`` beside a subagent's
+``agent-<id>.jsonl``, and the conversion reads it. The scan reads the sidecar
+of every subagent transcript it is given and hands its keys to the inventory.
 
 WHAT IT COULD NOT READ is counted, never passed over: a directory the walk
 could not list, a file it could not stat or open. A caller that reports "no
@@ -32,17 +37,22 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from loguru import logger
 
 from atif_conformance.allowlist import Inventory
 from atif_converter.domain.agents import AgentSource
 
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
 _TRANSCRIPT_SUFFIX: Final = ".jsonl"
 _CODEX_ROLLOUT_PREFIX: Final = "rollout-"
+_SUBAGENT_PREFIX: Final = "agent-"
+_SIDECAR_SUFFIX: Final = ".meta.json"
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,16 +76,30 @@ class DiscoveryErrors:
 class ScanStats:
     """What a scan read, and what it could not.
 
-    ``unparsed_lines`` are lines that were not a JSON object, ``unreadable_files``
-    files that exist and could not be opened or read, and ``vanished_files``
-    files deleted between the listing and the read.
+    ``unparsed_lines`` are lines that were not a JSON object, and
+    ``partial_last_lines`` those of them that end a file without a newline:
+    what a session still being written looks like. ``unreadable_files`` are
+    files that exist and could not be opened or read, ``vanished_files``
+    files deleted between the listing and the read. ``sidecars`` are the
+    subagent sidecars read, and ``unparsed_sidecars`` those that exist and
+    were not one JSON object. ``unparsed_files`` are the files that hold an
+    unparsed line or are an unparsed sidecar, in the order they were read.
     """
 
     files: int = 0
     bytes: int = 0
     unparsed_lines: int = 0
+    partial_last_lines: int = 0
     unreadable_files: int = 0
     vanished_files: int = 0
+    sidecars: int = 0
+    unparsed_sidecars: int = 0
+    unparsed_files: list[str] = field(default_factory=list[str])
+
+    @property
+    def unparsed_whole_lines(self) -> int:
+        """Lines that were written in full and are not a JSON object."""
+        return self.unparsed_lines - self.partial_last_lines
 
 
 def _is_transcript(name: str, agent: AgentSource) -> bool:
@@ -128,18 +152,45 @@ def discover_transcripts(
     return found
 
 
+def _sidecar_of(transcript: Path, agent: AgentSource) -> Path | None:
+    """The ``agent-<id>.meta.json`` beside a Claude Code subagent transcript, when it has one."""
+    if agent is AgentSource.CODEX or not transcript.name.startswith(_SUBAGENT_PREFIX):
+        return None
+    return transcript.with_name(transcript.name.removesuffix(_TRANSCRIPT_SUFFIX) + _SIDECAR_SUFFIX)
+
+
+def _scan_sidecar(sidecar: Path, inventory: Inventory, stats: ScanStats) -> None:
+    try:
+        document = json.loads(sidecar.read_bytes())
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError, RecursionError):
+        document = None
+    if not isinstance(document, dict):
+        stats.unparsed_sidecars += 1
+        stats.unparsed_files.append(str(sidecar))
+        return
+    stats.sidecars += 1
+    inventory.observe_sidecar(cast("dict[str, Any]", document), str(sidecar))
+
+
 def scan_transcripts(
     files: list[TranscriptFile],
     agent: AgentSource,
+    *,
+    nested: Mapping[str, tuple[tuple[str, ...], ...]] | None = None,
 ) -> tuple[Inventory, ScanStats]:
     """Read every record of ``files`` into one inventory.
+
+    ``nested`` are the paths the inventory follows below a record's first
+    level (:meth:`~atif_conformance.allowlist.HarnessShapes.nested_paths`).
 
     A line that isn't a JSON object is counted, not raised: a live session's
     last line can be half written. A file that can't be opened or read is
     counted and logged, one that was deleted since the listing is counted
     apart, and the scan goes on.
     """
-    inventory = Inventory(agent=agent)
+    inventory = Inventory(agent=agent, nested=nested or {})
     stats = ScanStats()
     observe = inventory.observe
     for transcript in files:
@@ -152,12 +203,16 @@ def scan_transcripts(
                     try:
                         record = json.loads(line)
                     except (ValueError, RecursionError):
-                        stats.unparsed_lines += 1
-                        continue
+                        record = None
                     if isinstance(record, dict):
-                        observe(record, source)
-                    else:
-                        stats.unparsed_lines += 1
+                        observe(cast("dict[str, Any]", record), source)
+                        continue
+                    stats.unparsed_lines += 1
+                    if not stats.unparsed_files or stats.unparsed_files[-1] != source:
+                        stats.unparsed_files.append(source)
+                    # Only a file's last line can lack its newline.
+                    if not line.endswith(b"\n"):
+                        stats.partial_last_lines += 1
         except FileNotFoundError:
             stats.vanished_files += 1
             continue
@@ -167,6 +222,9 @@ def scan_transcripts(
             continue
         stats.files += 1
         stats.bytes += transcript.size
+        sidecar = _sidecar_of(transcript.path, agent)
+        if sidecar is not None:
+            _scan_sidecar(sidecar, inventory, stats)
     return inventory, stats
 
 

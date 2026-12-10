@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from atif_converter.domain.agents import AgentSource
 
@@ -44,6 +44,9 @@ class Point(StrEnum):
     ATIF = "atif"
     ENGINE = "engine"
 
+
+#: The name of the source that reads a developer's own sessions, which hold real content.
+REAL_SESSIONS_SOURCE: Final = "local"
 
 #: The point a session set of each agent is reported under.
 AGENT_POINTS: dict[AgentSource, Point] = {
@@ -116,6 +119,54 @@ class Result:
 
 
 @dataclass(frozen=True, slots=True)
+class ScriptedCall:
+    """A tool call a recording's script made, and what its result has to show.
+
+    ``name`` is the tool's name as the script sent it, or ``None`` when the
+    stand-in picks the name the installed CLI offers. ``arguments`` are
+    members the call's arguments must hold with these values, and
+    ``argument_text`` is text one of its argument values must hold (a shell
+    command, whatever the argument is called in this release).
+    ``result_holds`` is text the call's result must contain, when the script
+    says, and ``result_is_error`` whether the result must be marked failed.
+    """
+
+    name: str | None = None
+    arguments: Mapping[str, Any] = field(default_factory=dict[str, Any])
+    argument_text: str | None = None
+    result_holds: str | None = None
+    result_is_error: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Scripted:
+    """What a recording's script put into one session, so a leg can ask for it back.
+
+    A session recorded against the stand-in holds exactly what the scenario
+    scripted: the prompts, the answers, the reasoning, the tool calls, the
+    model name, and the token counts the stand-in reported. The trajectory
+    converted from that session has to carry each of them, and this is the
+    list. ``agent_texts`` are answers that become agent steps, ``other_texts``
+    text the session keeps in a step of another source (a prompt, the summary
+    a compaction keeps), ``reasoning`` the reasoning text the CLI was given
+    in clear. The three token counts are the session's sums over its agent
+    steps, in ATIF's terms (prompt tokens include the cached ones).
+    """
+
+    scenario: str
+    file: str
+    session: Path
+    model: str
+    agent_texts: tuple[str, ...] = ()
+    other_texts: tuple[str, ...] = ()
+    reasoning: tuple[str, ...] = ()
+    calls: tuple[ScriptedCall, ...] = ()
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cached_tokens: int = 0
+
+
+@dataclass(frozen=True, slots=True)
 class SessionSet:
     """One agent's sessions from one source.
 
@@ -131,6 +182,8 @@ class SessionSet:
     ``version`` is set by a source that knows which CLI wrote the files (a
     recording); otherwise the version is read from the records
     (:meth:`LegContext.version`). ``description`` says how the set was chosen.
+    ``scripted`` is set by a source that knows what its sessions must hold (a
+    recording against the stand-in), one entry per scripted session.
     """
 
     agent: AgentSource
@@ -140,6 +193,7 @@ class SessionSet:
     files: tuple[TranscriptFile, ...]
     description: str
     version: str | None = None
+    scripted: tuple[Scripted, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,6 +217,11 @@ class Options:
     wants tested: an installed CLI must report it, and the ATIF leg installs
     that harbor release. ``real_model`` lets a recording talk to the real
     model instead of the local stand-in; it is never set by default.
+    ``named_sources`` are the sources the caller asked for by name, as
+    opposed to getting every source by default: a named source that has
+    nothing to deliver is reported, a default one that does not apply is
+    not. ``quote_errors`` puts the message of an error raised over the
+    developer's own sessions into the report; by default only its type is.
     """
 
     repo_root: Path
@@ -178,6 +237,8 @@ class Options:
     codex_bin: str | None = None
     expected_versions: Mapping[str, str] = field(default_factory=dict)
     real_model: bool = False
+    named_sources: tuple[str, ...] = ()
+    quote_errors: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,7 +288,9 @@ class LegContext:
         cached = self._inventories.get(key)
         if cached is None:
             cached = self._inventories[key] = scan_transcripts(
-                list(session_set.files), session_set.agent
+                list(session_set.files),
+                session_set.agent,
+                nested=self.known_shapes.for_agent(session_set.agent).nested_paths(),
             )
         return cached
 
@@ -246,16 +309,26 @@ class LegContext:
     def conversions(self, session_set: SessionSet) -> tuple[Conversion, ...]:
         """Every session of a set converted to ATIF, one :class:`Conversion` each."""
         from atif_conformance.conversion import convert_session
+        from atif_conformance.evidence import session_errors_withheld
 
         key = (session_set.source, session_set.agent.value)
         cached = self._conversions.get(key)
         if cached is None:
             out_root = self.scratch("converted") / session_set.source / session_set.agent.value
-            cached = self._conversions[key] = tuple(
-                convert_session(session, session_set.agent, out_root / f"{index:04d}")
-                for index, session in enumerate(session_set.sessions)
-            )
+            with session_errors_withheld(self.withholds_errors(session_set)):
+                cached = self._conversions[key] = tuple(
+                    convert_session(session, session_set.agent, out_root / f"{index:04d}")
+                    for index, session in enumerate(session_set.sessions)
+                )
         return cached
+
+    def withholds_errors(self, session_set: SessionSet) -> bool:
+        """Whether an error raised over this set keeps its message out of the report.
+
+        True for the developer's own sessions unless the run asked for the
+        messages: an error message can quote the value it failed on.
+        """
+        return session_set.source == REAL_SESSIONS_SOURCE and not self.options.quote_errors
 
     def shown(self, path: Path | str) -> str:
         """``path`` as evidence prints it: relative to the repository when it is inside it."""
@@ -288,6 +361,7 @@ class Leg:
 
 __all__ = [
     "AGENT_POINTS",
+    "REAL_SESSIONS_SOURCE",
     "FixHere",
     "Leg",
     "LegContext",
@@ -295,6 +369,8 @@ __all__ = [
     "Options",
     "Point",
     "Result",
+    "Scripted",
+    "ScriptedCall",
     "SessionSet",
     "Source",
     "Status",

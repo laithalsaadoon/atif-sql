@@ -154,7 +154,9 @@ Sessions come from three sources behind one interface. `fixtures` are synthetic 
 committed under `conformance/fixtures/`, in each agent's own directory layout. `local` is a
 directory of real sessions read in place, by default your own `~/.claude/projects` and
 `~/.codex/sessions` when they exist (`--claude-dir`, `--codex-dir`, and `--newest` to bound
-how many it takes); nothing from it is copied into the repository. `live` records fresh
+how many it takes); nothing from it is copied into the repository. A default directory that
+is absent leaves no row unless the run names the source (`--source local`), which makes it
+`not-run`. `live` records fresh
 sessions by driving the installed `claude` and `codex` through the scripted scenarios under
 `conformance/scenarios/`, in a throwaway configuration directory, against a stand-in for the
 model endpoint on `127.0.0.1` that replays scripted responses. The real CLI then writes a
@@ -162,18 +164,28 @@ real session file at its real version, no model is called, and no credential is 
 CLI's proxy variables point at the stand-in too, so a call it tries to make to another host
 is refused and named in the report. `--claude-bin`, `--codex-bin`, `--claude-code-version`
 and `--codex-version` choose the binary and the version it must report; `--real-model`
-records against the real model with your own credentials, and is never the default.
+records against the real model with your own credentials, and is never the default. A
+recording against the stand-in also knows what each session must hold, since the stand-in
+scripted every answer, and hands that to the legs with the sessions.
 
 A leg is a group of checks. `shapes` compares the record types, subtypes, content block
 types, keys and CLI versions in the sessions with the allowlist, `conformance/known_shapes.json`.
+The keys go below a record's first level where the conversion reads: the message of a
+Claude Code record, the token counts of a Codex event, each content block, and the
+sidecar file of a subagent. A renamed member there is a new key, and without those lists it would pass.
 `convert` puts each session through the converter, the vendored ATIF validator, and the price
-table. `atif` installs a harbor release into a throwaway environment (`uv run --isolated`,
+table, and then asks whether the trajectory still carries what the session held (the
+`values` row): over any source that no kind of value is missing from the whole set, and
+over a recording that each session carries every value its scenario scripted. `atif` installs a harbor release into a throwaway environment (`uv run --isolated`,
 so the workspace and `uv.lock` stay as they are) and holds the vendored model and validator
 files, the `Trajectory` JSON Schema, the accepted spec versions, and the converter's output
 to it: the newest release `uv` resolves, or the one `--harbor-version` names. `engine` runs
 the path after conversion in a temporary corpus and lake: the `materialize` use case, `lake
-rebuild` and `lake verify`, every catalog view and macro, every derived example query, and a
-comparison of each trajectory with its rows. It then does the same for trajectories written
+rebuild` and `lake verify`, every catalog view and macro, every derived example query (the row
+names the ones that returned no row), and a comparison of each trajectory with its rows, in
+counts and in values: every message, model name, tool name, call id, and text result is
+compared as a digest, so a column that reads the wrong member is seen and no session text
+reaches the report. It then does the same for trajectories written
 by harbor's own models with no transcript behind them, so the engine is held to ATIF and not
 only to what the converter happens to write. The analytics views are outside it: they read
 the output of the analyze pipelines, which no session produces.
@@ -196,8 +208,12 @@ writes the same rows as JSON.
 | --- | --- |
 | 0 | every row passed |
 | 1 | at least one row is drift |
-| 3 | no drift, and at least one row could not run |
-| 2 | usage error |
+| 3 | no drift, and at least one row could not run, or the report has no row |
+| 2 | usage error, which includes a selection that leaves no leg or no source to run |
+
+Evidence holds names, counts, digests, and paths. The one thing that can quote a session is
+an error message, so over the `local` source the report gives an error's type and withholds
+its message; `--quote-errors` prints it.
 
 A full run reads your own sessions, drives an installed Claude Code and Codex, and reaches
 the network, so it stays out of `check`. Its tests run under `check`, and one of them is the offline run over

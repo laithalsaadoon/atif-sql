@@ -32,8 +32,8 @@ def test_the_fixtures_source_hands_over_both_agents(tmp_path: Path) -> None:
     claude = _set(fixtures.CLAUDE_CODE.collect(options))
     codex = _set(fixtures.CODEX.collect(options))
     assert (claude.agent, claude.source) == (AgentSource.CLAUDE_CODE, "fixtures")
-    assert len(claude.sessions) == 2
-    assert len(claude.files) == 3, "two sessions and one subagent side file"
+    assert len(claude.sessions) == 3
+    assert len(claude.files) == 4, "three sessions and one subagent side file"
     assert (codex.agent, len(codex.sessions), len(codex.files)) == (AgentSource.CODEX, 2, 2)
     assert claude.description.endswith("under conformance/fixtures/claude-code/projects")
     assert fixtures.CLAUDE_CODE.offline
@@ -51,14 +51,14 @@ def test_a_side_file_belongs_to_its_session_and_is_not_one(tmp_path: Path) -> No
 def test_newest_keeps_the_most_recent_sessions_and_only_their_side_files(tmp_path: Path) -> None:
     root = copy_claude_fixtures(tmp_path / "projects")
     project = root / "-home-dev-example"
-    older = project / "00000000-0000-7000-8000-000000000001.jsonl"
     newer = project / "00000000-0000-7000-8000-000000000002.jsonl"
-    os.utime(older, (1_000, 1_000))
+    for session in project.glob("*.jsonl"):
+        os.utime(session, (1_000, 1_000))
     os.utime(newer, (2_000, 2_000))
     found = _set(session_set_from_root(AgentSource.CLAUDE_CODE, "local", root, newest=1))
     assert found.sessions == (newer,)
     assert [transcript.path for transcript in found.files] == [newer]
-    assert "the 1 newest of 2" in found.description
+    assert "the 1 newest of 3" in found.description
 
 
 def test_every_codex_rollout_is_a_session(tmp_path: Path) -> None:
@@ -111,6 +111,21 @@ def test_a_default_local_directory_that_does_not_exist_is_not_a_finding(
     options = make_options(tmp_path / "work")
     assert local.CLAUDE_CODE.collect(options) is None
     assert local.CODEX.collect(options) is None
+
+
+def test_a_local_source_asked_for_by_name_says_when_it_has_no_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "no-claude"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex"))
+    options = make_options(tmp_path / "work", named_sources=("local",))
+    claude = local.CLAUDE_CODE.collect(options)
+    codex = local.CODEX.collect(options)
+    assert isinstance(claude, NotRun)
+    assert isinstance(codex, NotRun)
+    assert f"{tmp_path / 'no-claude' / 'projects'} is not a directory" in claude.reason
+    assert "--claude-dir" in claude.reason
+    assert "--codex-dir" in codex.reason
 
 
 def test_the_default_local_directories_follow_the_agents_own_variables(

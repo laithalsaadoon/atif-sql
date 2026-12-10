@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import json
 import tomllib
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -23,11 +24,9 @@ from atif_conformance.live_codex.scenarios import (
     Usage,
     load_scenario,
     load_scenarios,
+    scripted_session,
 )
 from atif_converter.domain.pricing import priced_cost_per_token
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def _kinds(scenario: Scenario) -> list[str]:
@@ -98,6 +97,64 @@ def test_a_scenario_file_is_read_with_its_defaults(tmp_path: Path) -> None:
     assert scenario.model_calls == 1
 
 
+def test_a_shell_entry_may_say_what_its_command_prints_and_whether_it_fails(
+    tmp_path: Path,
+) -> None:
+    document = _valid()
+    _first_response(document)["output"] = [
+        {"shell": "cat notes.txt", "result_holds": "alpha", "result_is_error": True}
+    ]
+    path = tmp_path / "08-result.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    (output,) = load_scenario(path).turns[0].responses[0].outputs
+    assert (output.kind, output.text) == ("shell", "cat notes.txt")
+    assert (output.result_holds, output.result_is_error) == ("alpha", True)
+
+
+def test_the_rollout_a_scenario_wrote_must_hold_what_it_scripted(tmp_path: Path) -> None:
+    document = _valid()
+    responses = document["turns"][0]["responses"]
+    responses[0]["output"].insert(0, {"reasoning": "read it first"})
+    responses[0]["usage"] = {"input_tokens": 50, "cached_input_tokens": 20, "output_tokens": 4}
+    responses[1]["usage"] = {"input_tokens": 60, "cached_input_tokens": 50, "output_tokens": 2}
+    path = tmp_path / "08-scripted.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    scripted = scripted_session(
+        load_scenario(path), Path("rollout.jsonl"), model="a-model", file="scenarios/08.json"
+    )
+    assert (scripted.scenario, scripted.file, scripted.session, scripted.model) == (
+        "08-scripted",
+        "scenarios/08.json",
+        Path("rollout.jsonl"),
+        "a-model",
+    )
+    assert scripted.agent_texts == ("Done.",)
+    assert scripted.other_texts == ("Read the notes.",)
+    assert scripted.reasoning == ("read it first",)
+    (call,) = scripted.calls
+    # The script does not name the tool: each release has its own name for its shell.
+    assert (call.name, call.argument_text, call.result_is_error) == (None, "cat notes.txt", False)
+    assert (scripted.prompt_tokens, scripted.completion_tokens, scripted.cached_tokens) == (
+        110,
+        6,
+        70,
+    )
+
+
+def test_the_committed_scenarios_say_what_each_command_prints() -> None:
+    commands = [
+        output
+        for scenario in load_scenarios()
+        for turn in scenario.turns
+        for response in turn.responses
+        for output in response.outputs
+        if output.kind == "shell"
+    ]
+    assert commands
+    assert all(command.result_holds for command in commands)
+    assert [command.text for command in commands if command.result_is_error] == ["cat missing.txt"]
+
+
 def _valid() -> dict[str, Any]:
     return {
         "summary": "A command and the answer.",
@@ -154,6 +211,10 @@ def _planted(change: str) -> dict[str, Any]:
         document["files"] = {"notes.txt": 3}
     elif change == "config value that is a table":
         document["config"] = {"features": {"plugins": True}}
+    elif change == "a result described on a message":
+        document["turns"][0]["responses"][1]["output"] = [{"message": "Done.", "result_holds": "x"}]
+    elif change == "a failed flag that is not a boolean":
+        _first_response(document)["output"] = [{"shell": "ls", "result_is_error": "yes"}]
     else:
         raise AssertionError(change)
     return document
@@ -178,6 +239,8 @@ def _planted(change: str) -> dict[str, Any]:
         ("absolute file", "`/etc/outside.txt`, which is not a path inside the project"),
         ("file that is not text", "`files.notes.txt` must be text"),
         ("config value that is a table", "`config.features` must be a string"),
+        ("a result described on a message", "only a `shell` entry has a result to describe"),
+        ("a failed flag that is not a boolean", "`result_is_error` true or false"),
     ],
 )
 def test_a_scenario_that_cannot_be_run_as_written_is_refused_with_the_file_and_the_problem(

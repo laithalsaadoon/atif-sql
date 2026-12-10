@@ -3,7 +3,7 @@
 """The convert leg: each session through the converter, the validator and the price table.
 
 For each session set it converts every session the way ``materialize`` does
-and reports three rows:
+and reports four rows:
 
 * ``convert``: no session made the converter raise. A session with nothing
   to convert, or one still being written, is skipped and counted; a set where
@@ -13,14 +13,26 @@ and reports three rows:
   validator at the pinned harbor release; the ATIF leg holds the same output
   to upstream's latest.
 * ``price``: every model that used tokens has an entry in the price table,
-  so no session's cost is NULL for want of a price.
+  so no session's cost is NULL for want of a price. A step that used tokens
+  and names no model is drift here too: nothing can price it.
+* ``values``: the trajectories still carry what the sessions held. Over any
+  source, no kind of value is missing from the whole set: answer text, a
+  model name, token counts, timestamps, tool names, tool results. Over a
+  recording against the stand-in, each session also carries every value its
+  scenario scripted: the prompts and answers, the reasoning, each tool call
+  with its arguments and its result, the model, and the token counts the
+  stand-in reported. A conversion that reads a renamed member converts and
+  validates, and this row is where it shows.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final
+import json
+from typing import TYPE_CHECKING, Any, Final, cast
 
+from atif_conformance.evidence import WITHHELD
 from atif_conformance.model import AGENT_POINTS, FixHere, Leg, Point, Result, Status
+from atif_conformance.values import Carried, missing_kinds, scripted_problems
 from atif_converter.domain.agents import AgentSource
 
 if TYPE_CHECKING:
@@ -35,6 +47,12 @@ _DOMAIN: Final = "packages/atif-converter/src/atif_converter/domain"
 _CONVERSION_MODULES: Final[dict[AgentSource, str]] = {
     AgentSource.CLAUDE_CODE: f"{_DOMAIN}/claude_code_conversion.py",
     AgentSource.CODEX: f"{_DOMAIN}/codex_conversion.py",
+}
+
+#: Where each agent's sessions name the model of an answer.
+_MODEL_MEMBERS: Final[dict[AgentSource, str]] = {
+    AgentSource.CLAUDE_CODE: "Claude Code writes it as `message.model` on an assistant record",
+    AgentSource.CODEX: "Codex writes it as `model` in a `turn_context` payload",
 }
 
 #: How many sessions a row lists before it says how many more there are.
@@ -67,7 +85,17 @@ def _convert_row(
             Status.DRIFT,
             (
                 counts,
-                *_clipped([f"{context.shown(entry.session)}: {entry.error}" for entry in failed]),
+                *_clipped(
+                    [
+                        f"{context.shown(entry.session)}: "
+                        + (
+                            f"{entry.error_type} {WITHHELD}"
+                            if context.withholds_errors(session_set)
+                            else str(entry.error)
+                        )
+                        for entry in failed
+                    ]
+                ),
             ),
             (
                 FixHere(
@@ -109,7 +137,11 @@ def _validate_row(
         _clipped(
             [
                 f"{context.shown(entry.session)}: {len(entry.validation_errors)} error(s), "
-                f"first: {entry.validation_errors[0]}"
+                + (
+                    WITHHELD
+                    if context.withholds_errors(session_set)
+                    else f"first: {entry.validation_errors[0]}"
+                )
                 for entry in invalid
             ]
         ),
@@ -129,36 +161,150 @@ def _price_row(context: LegContext, session_set: SessionSet, converted: list[Con
     point = AGENT_POINTS[session_set.agent]
     version = context.version(session_set)
     models = sorted({model for entry in converted for model in entry.unpriced_models})
-    if not models:
+    unattributed = [entry for entry in converted if entry.unattributed_steps]
+    if not models and not unattributed:
         return Result(
             point,
             version,
             "price",
             Status.PASS,
-            ("every model that used tokens has a price",),
+            ("every step that used tokens names a model, and every such model has a price",),
             source=session_set.source,
         )
     first = {
         model: next(entry.session for entry in converted if model in entry.unpriced_models)
         for model in models
     }
-    return Result(
-        point,
-        version,
-        "price",
-        Status.DRIFT,
-        tuple(
-            f"`{model}` has no price, first in {context.shown(first[model])}" for model in models
-        ),
-        (
+    evidence = [
+        f"`{model}` has no price, first in {context.shown(first[model])}" for model in models
+    ]
+    fixes: list[FixHere] = []
+    if models:
+        fixes.append(
             FixHere(
                 f"{_DOMAIN}/model_prices.json",
                 None,
                 "regenerate with `uv run scripts/update_prices.py --ref <litellm tag>`; a model "
                 "litellm doesn't price yet goes in that script's overrides, with its source",
+            )
+        )
+    if unattributed:
+        evidence += _clipped(
+            [
+                f"{context.shown(entry.session)}: {entry.unattributed_steps} step(s) used "
+                "tokens and name no model, so nothing prices them"
+                for entry in unattributed
+            ]
+        )
+        fixes.append(
+            FixHere(
+                _CONVERSION_MODULES[session_set.agent],
+                None,
+                f"put the model on each step: {_MODEL_MEMBERS[session_set.agent]}; when the "
+                "`keys` row of these sessions shows a new key there, the member was renamed",
+            )
+        )
+    return Result(
+        point, version, "price", Status.DRIFT, tuple(evidence), tuple(fixes), session_set.source
+    )
+
+
+def _trajectory(entry: Conversion) -> dict[str, Any]:
+    if entry.trajectory_path is None:
+        return {}
+    document = json.loads(entry.trajectory_path.read_text(encoding="utf-8"))
+    return cast("dict[str, Any]", document) if isinstance(document, dict) else {}
+
+
+def _scripted_findings(
+    context: LegContext, session_set: SessionSet, conversions: tuple[Conversion, ...]
+) -> tuple[list[str], list[str], list[FixHere]]:
+    """What the scripted sessions of a recording do not carry: problems, unlooked, and fixes."""
+    by_session = {entry.session: entry for entry in conversions}
+    problems: list[str] = []
+    unlooked: list[str] = []
+    fixes: list[FixHere] = []
+    for scripted in session_set.scripted:
+        entry = by_session.get(scripted.session)
+        if entry is None or entry.trajectory_path is None:
+            unlooked.append(
+                f"scenario {scripted.scenario}: its session "
+                f"({context.shown(scripted.session)}) did not convert, so its scripted values "
+                "were compared with nothing"
+            )
+            continue
+        found = scripted_problems(_trajectory(entry), scripted)
+        problems.extend(f"scenario {scripted.scenario}: {problem}" for problem in found)
+        if found:
+            fixes.append(
+                FixHere(
+                    scripted.file,
+                    None,
+                    "or the scenario, when the CLI now stores this answer another way and the "
+                    "trajectory is right",
+                )
+            )
+    return problems, unlooked, fixes
+
+
+def _values_row(
+    context: LegContext,
+    session_set: SessionSet,
+    conversions: tuple[Conversion, ...],
+    converted: list[Conversion],
+) -> Result:
+    """Whether the trajectories of a set still carry what its sessions held."""
+    point = AGENT_POINTS[session_set.agent]
+    version = context.version(session_set)
+    total = Carried()
+    for entry in converted:
+        total += entry.carried
+    missing = missing_kinds(total)
+    problems, unlooked, script_fixes = _scripted_findings(context, session_set, conversions)
+    counts = (
+        f"over {len(converted)} trajectory(ies): {total.agent_steps_with_text} of "
+        f"{total.agent_steps} agent step(s) carry text, {total.agent_steps_with_model} a model "
+        f"and {total.agent_steps_with_tokens} token counts; {total.tool_calls_with_result} of "
+        f"{total.tool_calls} tool call(s) have a result"
+    )
+    if missing or problems:
+        return Result(
+            point,
+            version,
+            "values",
+            Status.DRIFT,
+            (*missing, *_clipped(problems), *unlooked, counts),
+            (
+                FixHere(
+                    _CONVERSION_MODULES[session_set.agent],
+                    None,
+                    "read the member the sessions now carry the value in; the `keys` row of "
+                    "these sessions names a renamed or new member, and "
+                    "`atif-sql convert <session>` shows the step",
+                ),
+                *dict.fromkeys(script_fixes),
             ),
-        ),
-        session_set.source,
+            session_set.source,
+        )
+    if unlooked:
+        return Result(
+            point, version, "values", Status.NOT_RUN, (*unlooked, counts), source=session_set.source
+        )
+    evidence = [f"no kind of value is missing {counts}"]
+    if session_set.scripted:
+        evidence.insert(
+            0,
+            f"each of the {len(session_set.scripted)} scripted session(s) carries its "
+            "scenario's prompts, answers, reasoning, tool calls and results, model and token "
+            "counts",
+        )
+    return Result(
+        point,
+        version,
+        "values",
+        Status.PASS,
+        tuple(evidence),
+        source=session_set.source,
     )
 
 
@@ -171,12 +317,16 @@ def _run(context: LegContext) -> list[Result]:
         if converted:
             rows.append(_validate_row(context, session_set, converted))
             rows.append(_price_row(context, session_set, converted))
+            rows.append(_values_row(context, session_set, conversions, converted))
     return rows
 
 
 LEG: Final = Leg(
     name=NAME,
-    summary="each session through the converter, the vendored ATIF validator and the price table",
+    summary=(
+        "each session through the converter, the vendored ATIF validator and the price table, "
+        "and whether the trajectory carries the session's values"
+    ),
     points=(Point.CLAUDE_CODE, Point.CODEX),
     run=_run,
     offline=True,

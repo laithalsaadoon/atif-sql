@@ -34,7 +34,6 @@ from atif_conformance.engine.corpus import (
     link_source_root,
     session_id_of,
 )
-from atif_conformance.engine.evidence import EVIDENCE_LIMIT, clipped, first_line, raised
 from atif_conformance.engine.lake import LakeLoad
 from atif_conformance.engine.surface import (
     SurfaceError,
@@ -45,6 +44,7 @@ from atif_conformance.engine.surface import (
     example_failures,
     open_surface,
 )
+from atif_conformance.evidence import EVIDENCE_LIMIT, clipped, first_line, raised
 from atif_conformance.legs import engine as engine_leg
 from atif_conformance.model import SessionSet
 from atif_conformance.sessions import session_set_from_root
@@ -116,6 +116,50 @@ def _change_the_cost(trajectory: dict[str, Any]) -> None:
     trajectory["final_metrics"] = {"total_cost_usd": 99.0}
 
 
+def _change_the_model(trajectory: dict[str, Any]) -> None:
+    trajectory["agent"]["model_name"] = "another-model"
+
+
+def _reverse_a_message(trajectory: dict[str, Any]) -> None:
+    # The same step count, the same number of messages, the same length: only the text moved.
+    step = next(step for step in trajectory["steps"] if isinstance(step.get("message"), str))
+    assert step["message"] != step["message"][::-1]
+    step["message"] = step["message"][::-1]
+
+
+def _rename_a_step_model(trajectory: dict[str, Any]) -> None:
+    next(step for step in trajectory["steps"] if step.get("model_name"))["model_name"] = "other"
+
+
+def _rename_a_tool(trajectory: dict[str, Any]) -> None:
+    _acting_step(trajectory)["tool_calls"][0]["function_name"] = "another_tool"
+
+
+def _empty_the_arguments(trajectory: dict[str, Any]) -> None:
+    _acting_step(trajectory)["tool_calls"][0]["arguments"] = {}
+
+
+def _reverse_a_result(trajectory: dict[str, Any]) -> None:
+    result = _acting_step(trajectory)["observation"]["results"][0]
+    assert isinstance(result["content"], str)
+    assert result["content"] != result["content"][::-1]
+    result["content"] = result["content"][::-1]
+
+
+def _flip_a_failed_flag(trajectory: dict[str, Any]) -> None:
+    extra = _acting_step(trajectory)["observation"]["results"][0].setdefault("extra", {})
+    extra["is_error"] = not extra.get("is_error")
+
+
+def _shadow(connection: Any, view: str, column: str, expression: str) -> None:
+    """Put a view in front of ``view`` whose ``column`` is ``expression``: a planted projection."""
+    connection.execute(f"ALTER VIEW {view} RENAME TO {view}_as_registered")
+    connection.execute(
+        f"CREATE VIEW {view} AS "
+        f"SELECT * REPLACE ({expression} AS {column}) FROM {view}_as_registered"
+    )
+
+
 def _session_set(agent: AgentSource, root: Path) -> SessionSet:
     session_set = session_set_from_root(agent, "local", root)
     assert isinstance(session_set, SessionSet)
@@ -153,6 +197,7 @@ class TestSourceRoot:
             "00000000-0000-7000-8000-000000000001",
             "00000000-0000-7000-8000-000000000001.jsonl",
             "00000000-0000-7000-8000-000000000002.jsonl",
+            "00000000-0000-7000-8000-000000000005.jsonl",
         ]
 
     def test_two_sessions_that_map_to_one_place_are_refused(self, tmp_path: Path) -> None:
@@ -171,7 +216,7 @@ class TestSourceRoot:
     def test_a_session_written_to_after_it_was_listed_is_noticed(self, tmp_path: Path) -> None:
         sessions = copy_claude_fixtures(tmp_path / "projects")
         session_set = _session_set(AgentSource.CLAUDE_CODE, sessions)
-        first, second = session_set.sessions
+        first, second, _third = session_set.sessions
         assert not engine_leg._written_since_listed(first, session_set)
         append_record(first.with_suffix("") / "subagents" / "agent-a1.jsonl", {"type": "summary"})
         assert engine_leg._written_since_listed(first, session_set)
@@ -284,12 +329,40 @@ class TestInvariants:
                     "step_id": 2,
                     "source": "agent",
                     "metrics": {"prompt_tokens": 10, "completion_tokens": 2, "cached_tokens": None},
-                    "tool_calls": [{}, {}],
-                    "observation": {"results": [{}]},
+                    "model_name": "m",
+                    "message": "ok",
+                    "tool_calls": [
+                        {"tool_call_id": "c1", "function_name": "run", "arguments": {"a": 1}},
+                        {},
+                    ],
+                    "observation": {
+                        "results": [
+                            {"source_call_id": "c1", "content": "done", "extra": {"exit_code": 3}}
+                        ]
+                    },
                 },
             ],
         }
+        ok, model, run, call_id, done = (
+            invariants.digest([value]) for value in ("ok", "m", "run", "c1", "done")
+        )
         assert invariants.trajectory_facts(trajectory) == {
+            "steps with a message": 1,
+            "message digest": ok,
+            "steps with a model": 1,
+            "model name digest": model,
+            "tool calls with a name": 1,
+            "tool name digest": run,
+            "tool call id digest": call_id,
+            "tool calls with arguments": 1,
+            "argument members": 1,
+            "tool results with content": 1,
+            "text result digest": done,
+            "result call id digest": call_id,
+            "results marked failed": 0,
+            "results marked not failed": 0,
+            "results with an exit code": 1,
+            "exit code sum": 3,
             "steps": 2,
             "distinct step ids": 2,
             "agent steps": 1,
@@ -319,6 +392,13 @@ class TestInvariants:
             (_change_the_agent_version, "session", "agent version: '9.9.9' in"),
             (_change_the_agent_name, "session", "agent: 'other' in"),
             (_change_the_cost, "session", "cost: 99.0 in"),
+            (_change_the_model, "session", "model: 'another-model' in"),
+            (_reverse_a_message, "steps", "message digest: "),
+            (_rename_a_step_model, "steps", "model name digest: "),
+            (_rename_a_tool, "tool calls", "tool name digest: "),
+            (_empty_the_arguments, "tool calls", "argument members: "),
+            (_reverse_a_result, "tool results", "text result digest: "),
+            (_flip_a_failed_flag, "tool results", "results marked "),
         ],
     )
     def test_each_fact_that_differs_is_reported_under_its_kind(
@@ -329,6 +409,66 @@ class TestInvariants:
         found = invariants.disagreements(connection, trajectories)
         assert {item.session_id for item in found} == {_SESSION}
         assert any(item.kind == kind and item.message.startswith(said) for item in found), found
+
+    @pytest.mark.parametrize(
+        ("view", "column", "expression", "kind", "said"),
+        [
+            # A column that comes out NULL: the counts see it.
+            ("steps", "message", "CAST(NULL AS VARCHAR)", "steps", "steps with a message: "),
+            ("steps", "model_name", "CAST(NULL AS VARCHAR)", "steps", "steps with a model: "),
+            ("tool_calls", "tool_name", "CAST(NULL AS VARCHAR)", "tool calls", "tool calls with"),
+            ("tool_calls", "tool_input", "CAST(NULL AS JSON)", "tool calls", "tool calls with"),
+            ("tool_results", "content", "CAST(NULL AS JSON)", "tool results", "tool results with"),
+            ("tool_results", "is_error", "CAST(NULL AS BOOLEAN)", "tool results", "results marked"),
+            # A column that reads the wrong member: as many values, of the same length, and
+            # only the digest sees it.
+            ("steps", "message", "reverse(message)", "steps", "message digest: "),
+            ("tool_calls", "tool_name", "reverse(tool_name)", "tool calls", "tool name digest: "),
+            ("tool_calls", "tool_use_id", "tool_name", "tool calls", "tool call id digest: "),
+        ],
+    )
+    def test_a_view_column_that_loses_or_misreads_a_value_is_reported(
+        self,
+        loaded: LoadedLake,
+        connection: Any,
+        view: str,
+        column: str,
+        expression: str,
+        kind: str,
+        said: str,
+    ) -> None:
+        _shadow(connection, view, column, expression)
+        found = invariants.disagreements(connection, loaded.trajectories)
+        assert any(item.kind == kind and item.message.startswith(said) for item in found), found
+        # A finding says which fact differs and gives two counts or two digests, never a value.
+        texts = [
+            step["message"]
+            for trajectory in loaded.trajectories.values()
+            for step in trajectory["steps"]
+            if isinstance(step.get("message"), str) and step["message"]
+        ]
+        assert texts
+        assert not any(text in item.message for item in found for text in texts)
+
+    def test_a_string_the_two_sides_encode_differently_is_left_out_and_counted(self) -> None:
+        plain = {"steps": [{"step_id": 1, "source": "user", "message": "plain"}]}
+        odd = {"steps": [{"step_id": 1, "source": "user", "message": "nul \x00 inside"}]}
+        lone = {"steps": [{"step_id": 1, "source": "user", "message": "lone \ud83d surrogate"}]}
+        assert invariants.digest(["plain"]) is not None
+        assert invariants.trajectory_facts(odd)["message digest"] is None
+        assert invariants.trajectory_facts(lone)["message digest"] is None
+        assert invariants.uncompared({"a": plain, "b": odd, "c": lone}) == 2
+
+    def test_a_message_of_parts_is_compared_as_the_view_flattens_it(self) -> None:
+        parts = [
+            {"type": "text", "text": "one"},
+            {"type": "image"},
+            {"type": "text", "text": "two"},
+        ]
+        trajectory = {"steps": [{"step_id": 1, "source": "user", "message": parts}]}
+        assert invariants.trajectory_facts(trajectory)["message digest"] == invariants.digest(
+            ["one\n\ntwo"]
+        )
 
     def test_a_session_on_one_side_only_is_reported(
         self, loaded: LoadedLake, connection: Any

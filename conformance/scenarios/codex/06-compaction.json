@@ -8,7 +8,7 @@
       "prompt": "Read notes.txt and say what it holds.",
       "responses": [
         {
-          "output": [{"shell": "cat notes.txt"}],
+          "output": [{"shell": "cat notes.txt", "result_holds": "alpha"}],
           "usage": {"input_tokens": 9000, "cached_input_tokens": 0, "output_tokens": 18}
         },
         {

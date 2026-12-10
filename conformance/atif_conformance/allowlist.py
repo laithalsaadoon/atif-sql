@@ -35,6 +35,28 @@ the converter captures by that prefix. Key sections are only compared for a
 scope the allowlist lists, so a record type with no key list isn't checked
 for new keys.
 
+KEYS BELOW THE FIRST LEVEL. A release that renames a member the conversion
+reads leaves every record type and every top-level key as it was, so three
+key sections look further down:
+
+* ``nested_keys`` lists the keys of an object inside a record. Its scopes are
+  paths: the record's scope (a Claude Code record type, or a Codex payload
+  scope such as ``event_msg/token_count``), then the members to follow, joined
+  by dots (``assistant.message``, ``event_msg/token_count.info.last_token_usage``).
+  A member written ``name[]`` is a list, and the keys are those of every
+  object in it. The inventory walks exactly the paths the allowlist lists, so
+  a free-form object (a tool's input, a tool's structured result) is never
+  walked.
+* ``content_block_keys`` lists the keys of a content block, by block type. A
+  block inside a Claude Code tool result is scoped ``tool_result/<type>``.
+* ``sidecar_keys`` lists the keys of a file that sits beside a transcript:
+  ``agent_meta`` is a subagent's ``agent-<id>.meta.json``.
+
+A value that is not the kind the conversion reads is a finding of its own. A
+path that should lead to an object and leads to something else adds the key
+:data:`NOT_AN_OBJECT` to its scope, and a message ``content`` that is neither
+text nor a list of blocks is counted as the block type :data:`NOT_BLOCKS`.
+
 ``conformance/tests/test_conformance_known_shapes.py`` holds the allowlist
 and the converter's code to the same names and dispositions, in both
 directions, for record types and the kinds inside them. The content block
@@ -82,6 +104,24 @@ MISSING_TYPE: Final = "(no type)"
 
 #: The scope of a key section that is one flat list (``usage_keys``).
 FLAT_SCOPE: Final = ""
+
+#: The key section whose scopes are paths into a record, and how a path is written.
+NESTED_SECTION: Final = "nested_keys"
+PATH_SEPARATOR: Final = "."
+LIST_MARK: Final = "[]"
+
+#: The key section of content blocks, by block type, and of the files beside a transcript.
+BLOCK_KEYS_SECTION: Final = "content_block_keys"
+SIDECAR_SECTION: Final = "sidecar_keys"
+#: The scope of a subagent's ``agent-<id>.meta.json`` under :data:`SIDECAR_SECTION`.
+AGENT_META_SCOPE: Final = "agent_meta"
+
+#: The key a nested scope gets when its path leads to a value that is not an object.
+NOT_AN_OBJECT: Final = "(not an object)"
+#: The block type a message ``content`` is counted under when it is neither text nor a list,
+#: and the one a list member is counted under when it is not an object.
+NOT_BLOCKS: Final = "(not text or a list of blocks)"
+NOT_A_BLOCK: Final = "(not an object)"
 
 _VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 _PREFIX_MARK: Final = "*"
@@ -131,6 +171,18 @@ class HarnessShapes:
             if pattern.endswith(_PREFIX_MARK) and name.startswith(pattern[: -len(_PREFIX_MARK)]):
                 return disposition
         return None
+
+    def nested_paths(self) -> dict[str, tuple[tuple[str, ...], ...]]:
+        """The paths ``nested_keys`` lists, by the record scope each starts at.
+
+        ``{"assistant": (("message",),)}`` for the scope ``assistant.message``.
+        """
+        paths: dict[str, list[tuple[str, ...]]] = {}
+        for scope in self.keys.get(NESTED_SECTION, {}):
+            record_scope, *members = scope.split(PATH_SEPARATOR)
+            if members:
+                paths.setdefault(record_scope, []).append(tuple(members))
+        return {scope: tuple(found) for scope, found in paths.items()}
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,10 +299,16 @@ class Inventory:
     Feed it with :meth:`observe`, one parsed record at a time, each with the
     path it came from. It keeps no record and no value: only names, counts
     and paths. ``version_sources`` lists every source a CLI version was
-    stamped in, in the order the sources arrived.
+    stamped in, in the order the sources arrived. ``nested`` are the paths to
+    follow below a record's first level (:meth:`HarnessShapes.nested_paths`);
+    without it only the first level, the content blocks and the usage block
+    are read.
     """
 
     agent: AgentSource
+    nested: Mapping[str, tuple[tuple[str, ...], ...]] = field(
+        default_factory=dict[str, tuple[tuple[str, ...], ...]]
+    )
     records: int = 0
     names: dict[str, dict[str, Sighting]] = field(default_factory=dict)
     keys: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
@@ -296,24 +354,60 @@ class Inventory:
         elif sources[-1] != source:
             sources.append(source)
 
-    def _blocks(self, section: str, content: Any, source: str) -> None:
+    def observe_sidecar(self, document: dict[str, Any], source: str) -> None:
+        """Note the keys of a subagent's ``agent-<id>.meta.json``."""
+        self._keys(SIDECAR_SECTION, AGENT_META_SCOPE, document, source)
+
+    def _nested(self, record_scope: str, root: dict[str, Any], source: str) -> None:
+        """Note the keys of every object the allowlist's paths lead to under ``root``."""
+        for path in self.nested.get(record_scope, ()):
+            scope = PATH_SEPARATOR.join((record_scope, *path))
+            found: list[Any] = [root]
+            for member in path:
+                name = member.removesuffix(LIST_MARK)
+                values = [holder.get(name) for holder in found if isinstance(holder, dict)]
+                if member.endswith(LIST_MARK):
+                    # A member that should be a list and is not stays in `found` as it is, so
+                    # the kind check below reports it.
+                    values = [
+                        item
+                        for value in values
+                        for item in (value if isinstance(value, list) else [value])
+                    ]
+                found = [value for value in values if value is not None]
+            for value in found:
+                if isinstance(value, dict):
+                    self._keys(NESTED_SECTION, scope, value, source)
+                else:
+                    self._keys(NESTED_SECTION, scope, {NOT_AN_OBJECT: None}, source)
+
+    def _blocks(self, section: str, content: Any, source: str, key_prefix: str = "") -> None:
+        if content is None or isinstance(content, str):
+            return
         if not isinstance(content, list):
+            self._name(section, NOT_BLOCKS, source)
             return
         for block in content:
             if not isinstance(block, dict):
+                self._name(section, NOT_A_BLOCK, source)
                 continue
             block_type = block.get("type")
             if not isinstance(block_type, str):
+                self._name(section, MISSING_TYPE, source)
                 continue
             self._name(section, block_type, source)
+            self._keys(BLOCK_KEYS_SECTION, key_prefix + block_type, block, source)
             if block_type == "tool_result" and section == "content_block_types":
-                self._blocks("tool_result_block_types", block.get("content"), source)
+                self._blocks(
+                    "tool_result_block_types", block.get("content"), source, "tool_result/"
+                )
 
     def _observe_claude_code(self, record: dict[str, Any], source: str) -> None:
         raw_type = record.get("type")
         record_type = raw_type if isinstance(raw_type, str) else MISSING_TYPE
         self._name("record_types", record_type, source)
         self._keys("top_level_keys", record_type, record, source)
+        self._nested(record_type, record, source)
         version = record.get("version")
         if isinstance(version, str):
             self._version(version, source)
@@ -349,11 +443,13 @@ class Inventory:
                 self._version(version, source)
         if record_type not in {"response_item", "event_msg"}:
             self._keys("payload_keys", record_type, payload, source)
+            self._nested(record_type, payload, source)
             return
         payload_type = payload.get("type")
         if not isinstance(payload_type, str):
             return
         self._keys("payload_keys", f"{record_type}/{payload_type}", payload, source)
+        self._nested(f"{record_type}/{payload_type}", payload, source)
         if record_type == "response_item":
             self._name("response_item_types", payload_type, source)
             if payload_type == "message":
@@ -491,12 +587,21 @@ def diff_inventory(inventory: Inventory, shapes: HarnessShapes) -> ConformanceDi
 
 
 __all__ = [
+    "AGENT_META_SCOPE",
+    "BLOCK_KEYS_SECTION",
     "FLAT_SCOPE",
     "HARNESS_KEYS",
     "KNOWN_SHAPES_FILENAME",
     "KNOWN_SHAPES_PATH",
     "KNOWN_SHAPES_SCHEMA",
+    "LIST_MARK",
     "MISSING_TYPE",
+    "NESTED_SECTION",
+    "NOT_AN_OBJECT",
+    "NOT_A_BLOCK",
+    "NOT_BLOCKS",
+    "PATH_SEPARATOR",
+    "SIDECAR_SECTION",
     "TYPE_SECTIONS",
     "ConformanceDiff",
     "Disposition",

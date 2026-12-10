@@ -9,13 +9,19 @@ also write the JSON and the Markdown to files, which is what the release
 workflow reads.
 
 Exit codes: 0 every row passed, 1 drift, 3 no drift and something could not
-run, 2 usage.
+run, 2 usage. A selection that leaves no source or no leg to run is a usage
+error: ``--offline`` keeps only the fixtures and the legs that need no
+network, so ``--offline --leg atif`` or ``--offline --source live`` asks for
+nothing, and a run of nothing must not read as a pass.
 
 stderr carries warnings and errors only. The converter logs each step it
 could not price at debug level, and over a directory of real sessions that is
 thousands of lines beside a report that already says which model has no price.
 A logged traceback is printed without the values of local variables, which
-over real sessions would be session content.
+over real sessions would be session content. For the same reason the message
+of an error raised over the local source's sessions stays out of the report
+and off stderr unless ``--quote-errors`` is given: a converter, a validator
+and DuckDB all quote the value they failed on.
 """
 
 from __future__ import annotations
@@ -30,7 +36,7 @@ from loguru import logger
 
 from atif_conformance.model import Options
 from atif_conformance.registry import leg_names, source_names
-from atif_conformance.runner import run
+from atif_conformance.runner import run, selected_legs, selected_sources
 from atif_converter.domain.agents import AgentSource
 
 if TYPE_CHECKING:
@@ -108,6 +114,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="let a live recording call the real model instead of the local stand-in; "
         "spends money and needs credentials, never the default",
     )
+    parser.add_argument(
+        "--quote-errors",
+        action="store_true",
+        help="put the message of an error raised over the local source's sessions into the "
+        "report; by default only its type is, because the message can quote the session",
+    )
     parser.add_argument("--json-out", type=Path, help="also write the JSON report here")
     parser.add_argument("--markdown-out", type=Path, help="also write the Markdown report here")
     parser.add_argument(
@@ -142,6 +154,8 @@ def _options(arguments: argparse.Namespace, workdir: Path) -> Options:
         codex_bin=arguments.codex_bin,
         expected_versions=expected,
         real_model=arguments.real_model,
+        named_sources=tuple(dict.fromkeys(arguments.source or ())),
+        quote_errors=arguments.quote_errors,
     )
 
 
@@ -155,6 +169,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         directory = getattr(arguments, flag)
         if directory is not None and not directory.is_dir():
             parser.error(f"--{flag.replace('_', '-')} {directory} is not a directory")
+    options = _options(arguments, Path())
+    if not selected_legs(options):
+        parser.error(
+            f"no leg is left to run: --offline keeps the legs that need no network, and "
+            f"the selection is {', '.join(options.legs)}"
+        )
+    if not selected_sources(options):
+        parser.error(
+            f"no session source is left to run: --offline keeps the fixtures, and the "
+            f"selection is {', '.join(options.sources)}"
+        )
     logger.remove()
     # `diagnose=False`: loguru otherwise prints the value of every local variable beside a
     # logged traceback, and when a lake load raises over real sessions those locals hold

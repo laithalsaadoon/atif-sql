@@ -11,7 +11,11 @@ only DuckDB's message.
 :func:`catalog_problems` then asks, for every view and macro the static
 catalog lists for a corpus alone, whether it is on the connection and
 whether a view's columns are the ones the catalog declares.
-:func:`example_failures` runs the derived, test-executed example queries.
+:func:`run_examples` runs the derived, test-executed example queries and
+says which failed and which returned no row. A query over a view that holds
+no row for these sessions has run and has shown nothing, so the leg reports
+those by name, and over the Claude Code fixtures, which call every tool a
+view reads, an empty one is not a pass (:func:`fixture_populated`).
 
 OUT OF SCOPE HERE: the analytics views and macros. They read the parquet
 files the ``analyze`` pipelines write, which no session and no ATIF document
@@ -22,12 +26,13 @@ binding is tested in ``packages/atif-duck/tests/test_analytics_views.py``.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, cast
 
 import duckdb
 from loguru import logger
 
-from atif_conformance.engine.evidence import first_line, raised
+from atif_conformance.evidence import errors_withheld, quoted, raised
 from atif_duck.domain.catalog import MACRO_NAMES, VIEW_NAMES, VIEW_SCHEMA
 from atif_duck.domain.examples import build_examples, object_requires
 from atif_duck.domain.sql_literal import sql_literal
@@ -43,6 +48,11 @@ if TYPE_CHECKING:
 
 #: What an object needs registered that a corpus of sessions never has.
 _ANALYTICS: Final = "analytics"
+#: What an object needs when the views over sessions are enough.
+_CORE: Final = "core"
+
+#: Macros whose example takes a number of days back from today.
+_LOOKS_BACK_FROM_TODAY: Final = frozenset({"skill_rank", "skill_source_mix", "tool_rank"})
 
 #: The loguru name the registry logs under.
 _REGISTRY_LOGGER: Final = "atif_duck.infrastructure.registry"
@@ -124,7 +134,9 @@ def _register(connection: duckdb.DuckDBPyConnection, corpus_root: Path, reader: 
         msg = f"the registration stopped at {what}: {raised(exc)}"
         raise SurfaceError(msg, created=name) from exc
     finally:
-        logger.enable(_REGISTRY_LOGGER)
+        # While error messages are withheld the shipped packages' loggers stay off as a whole.
+        if not errors_withheld():
+            logger.enable(_REGISTRY_LOGGER)
 
 
 def open_surface(
@@ -199,12 +211,28 @@ def catalog_problems(
     return problems
 
 
-def example_failures(
+@dataclass(frozen=True, slots=True)
+class ExampleRun:
+    """What running the examples came to.
+
+    ``ran`` is how many were run, ``failures`` are ``(object, what failed)``
+    for each that did not run to its last row, and ``empty`` are the objects
+    whose example ran and returned no row.
+    """
+
+    ran: int
+    failures: tuple[tuple[str, str], ...]
+    empty: tuple[str, ...]
+
+
+def run_examples(
     connection: duckdb.DuckDBPyConnection, examples: Sequence[ExampleQuery] | None = None
-) -> list[tuple[str, str]]:
-    """``(object, what failed)`` for every example that does not run to its last row."""
+) -> ExampleRun:
+    """Run every example to its last row; say which failed and which returned nothing."""
+    chosen = core_examples() if examples is None else examples
     failures: list[tuple[str, str]] = []
-    for example in core_examples() if examples is None else examples:
+    empty: list[str] = []
+    for example in chosen:
         try:
             cursor = connection.execute(example.sql)
             if not cursor.description:
@@ -213,21 +241,46 @@ def example_failures(
                 )
                 continue
             # Reading every row is what surfaces a projection that fails lazily.
-            cursor.fetchall()
+            if not cursor.fetchall():
+                empty.append(example.name)
         except duckdb.Error as exc:
             failures.append(
-                (example.name, f"the example of `{example.name}` fails: {first_line(str(exc))}")
+                (example.name, f"the example of `{example.name}` fails: {quoted(str(exc))}")
             )
-    return failures
+    return ExampleRun(len(chosen), tuple(failures), tuple(empty))
+
+
+def example_failures(
+    connection: duckdb.DuckDBPyConnection, examples: Sequence[ExampleQuery] | None = None
+) -> list[tuple[str, str]]:
+    """``(object, what failed)`` for every example that does not run to its last row."""
+    return list(run_examples(connection, examples).failures)
+
+
+def fixture_populated() -> frozenset[str]:
+    """The objects whose example must return rows over the Claude Code fixtures.
+
+    Every core example, since those fixtures hold a call of every tool a
+    view reads, a subagent, a compaction and an image, except the macros
+    that look back from today: the fixtures are dated, so those return
+    nothing on any later day whatever the views do.
+    """
+    return (
+        frozenset(example.name for example in build_examples() if example.requires == _CORE)
+        - _LOOKS_BACK_FROM_TODAY
+    )
 
 
 __all__ = [
     "Columns",
+    "ExampleRun",
     "SurfaceError",
     "analytics_example_count",
     "catalog_problems",
     "core_examples",
     "core_views",
     "example_failures",
+    "fixture_populated",
     "open_surface",
+    "run_examples",
 ]

@@ -14,10 +14,12 @@ from conformance_helpers import REPO_ROOT
 from atif_conformance.live_claude.recorder import check_scripts
 from atif_conformance.live_claude.scenarios import (
     SCENARIO_DIRECTORY,
+    ExpectedResult,
     Scenario,
     ScenarioError,
     load_scenarios,
     parse_scenario,
+    scripted_session,
 )
 
 _SCENARIOS = load_scenarios(REPO_ROOT)
@@ -147,6 +149,89 @@ class TestParsing:
         assert _blocks(scenario)[0]["input"]["file_path"] == "{project}/notes.txt"
         assert (placed.name, placed.file, placed.allowed_tools) == ("sample", "sample.json", ())
 
+    def test_what_a_result_must_show_is_kept_off_the_block_the_stand_in_sends(self) -> None:
+        document = _document()
+        block = document["scripts"][0]["turns"][0]["content"][0]
+        block.update(result_holds="at {project}", result_is_error=True)
+        scenario = parse_scenario(json.dumps(document), "sample.json")
+        turn = scenario.scripts[0].turns[0]
+        # The CLI would write an unknown key of a block it was sent into its session.
+        assert set(turn.content[0]) == {"type", "name", "input"}
+        assert turn.results == (ExpectedResult("at {project}", is_error=True),)
+        placed = scenario.in_project(Path("/work/project")).scripts[0].turns[0]
+        assert placed.results == (ExpectedResult("at /work/project", is_error=True),)
+
+    def test_a_tool_call_that_says_nothing_about_its_result_must_not_fail(self) -> None:
+        turn = parse_scenario(json.dumps(_document()), "sample.json").scripts[0].turns[0]
+        assert turn.results == (ExpectedResult(None, is_error=False),)
+
+    def test_the_session_a_scenario_wrote_must_hold_what_its_scripts_said(self) -> None:
+        document = _document()
+        turns = document["scripts"][0]["turns"]
+        turns[0]["content"].insert(
+            0, {"type": "thinking", "thinking": "in clear", "signature": "s", "shown": True}
+        )
+        turns[0]["content"].insert(
+            0, {"type": "thinking", "thinking": "withheld", "signature": "s"}
+        )
+        turns.append(
+            {
+                "content": [{"type": "text", "text": "<summary>kept</summary>"}],
+                "kept_as_summary": "kept",
+            }
+        )
+        scenario = parse_scenario(json.dumps(document), "dir/sample.json").in_project(Path("/p"))
+        usage = {
+            "input_tokens": 7,
+            "cache_read_input_tokens": 100,
+            "cache_creation_input_tokens": 20,
+            "output_tokens": 3,
+        }
+        scripted = scripted_session(scenario, Path("s.jsonl"), model="a-model", usage=usage)
+        assert (scripted.scenario, scripted.file, scripted.session, scripted.model) == (
+            "sample",
+            "dir/sample.json",
+            Path("s.jsonl"),
+            "a-model",
+        )
+        # The answer the CLI keeps as a summary is no agent step: its text is asked of another
+        # step, and its tokens are not counted.
+        assert scripted.agent_texts == ("Done.",)
+        assert scripted.other_texts == ("sample marker: read /p/notes.txt", "kept")
+        assert scripted.reasoning == ("in clear",)
+        (call,) = scripted.calls
+        assert (call.name, call.arguments) == ("Read", {"file_path": "/p/notes.txt", "limit": 5})
+        assert (scripted.prompt_tokens, scripted.completion_tokens, scripted.cached_tokens) == (
+            2 * 127,
+            2 * 3,
+            2 * 100,
+        )
+
+    def test_the_committed_scenarios_say_what_each_tool_result_must_show(self) -> None:
+        results = {
+            scenario.name: [
+                result
+                for script in scenario.scripts
+                for turn in script.turns
+                for result in turn.results
+            ]
+            for scenario in _SCENARIOS
+        }
+        assert [result.is_error for result in results["failing-tool"]] == [True, True]
+        assert all(not result.is_error for result in results["tool-call"])
+        assert all(
+            result.holds
+            for name in ("tool-call", "thinking", "subagent")
+            for result in results[name]
+        )
+        summaries = [
+            turn.kept_as_summary
+            for script in _BY_NAME["compaction"].scripts
+            for turn in script.turns
+            if turn.kept_as_summary
+        ]
+        assert len(summaries) == 1
+
     def test_a_turn_that_calls_a_tool_says_so(self) -> None:
         scenario = parse_scenario(json.dumps(_document()), "sample.json")
         first, second = scenario.scripts[0].turns
@@ -220,6 +305,41 @@ class TestParsing:
                     ]
                 },
                 "`text` must be a JSON string",
+            ),
+            (
+                {
+                    "scripts": [
+                        {
+                            "marker": "sample marker",
+                            "turns": [
+                                {
+                                    "content": [
+                                        {
+                                            "type": "tool_use",
+                                            "name": "Read",
+                                            "input": {},
+                                            "result_is_error": "yes",
+                                        }
+                                    ]
+                                }
+                            ],
+                        }
+                    ]
+                },
+                "`result_holds` must be a string and its `result_is_error` true or false",
+            ),
+            (
+                {
+                    "scripts": [
+                        {
+                            "marker": "sample marker",
+                            "turns": [
+                                {"content": [{"type": "text", "text": "t"}], "kept_as_summary": ""}
+                            ],
+                        }
+                    ]
+                },
+                "`kept_as_summary` must be a non-empty string",
             ),
         ],
     )

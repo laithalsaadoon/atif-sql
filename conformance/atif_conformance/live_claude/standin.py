@@ -54,8 +54,9 @@ _MESSAGES_PATH: Final = "/v1/messages"
 _COUNT_TOKENS_PATH: Final = "/v1/messages/count_tokens"
 
 #: The token usage every scripted answer reports. The numbers are made up; they are nonzero so
-#: the session's steps carry usage for the converter to price.
-_USAGE: Final[dict[str, int]] = {
+#: the session's steps carry usage for the converter to price, and the report's `values` row
+#: asks the converted trajectory for exactly these counts back.
+USAGE: Final[dict[str, int]] = {
     "input_tokens": 120,
     "cache_creation_input_tokens": 0,
     "cache_read_input_tokens": 2400,
@@ -163,7 +164,7 @@ def build_message(content: list[dict[str, Any]], *, model: str, message_id: str)
         "content": content,
         "stop_reason": "tool_use" if calls_a_tool else "end_turn",
         "stop_sequence": None,
-        "usage": dict(_USAGE),
+        "usage": dict(USAGE),
     }
 
 
@@ -512,7 +513,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._standin.record(
                 "POST", path, Kind.COUNT_TOKENS, headers=self._kept_headers(), request=request
             )
-            self._send(HTTPStatus.OK, json.dumps({"input_tokens": _USAGE["input_tokens"]}).encode())
+            self._send(HTTPStatus.OK, json.dumps({"input_tokens": USAGE["input_tokens"]}).encode())
             return
         kind, marker, turn, content = self._standin.answer(request)
         self._standin.record(
@@ -537,6 +538,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 __all__ = [
+    "USAGE",
     "Exchange",
     "Kind",
     "StandIn",

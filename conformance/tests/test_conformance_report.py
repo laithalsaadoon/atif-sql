@@ -57,7 +57,6 @@ def _report(tmp_path: Path, *results: Result) -> Report:
 
 def test_the_exit_code_is_drift_before_not_run_before_pass(tmp_path: Path) -> None:
     assert _report(tmp_path, _PASS).exit_code == EXIT_PASS == 0
-    assert _report(tmp_path).exit_code == EXIT_PASS
     assert _report(tmp_path, _PASS, _NOT_RUN).exit_code == EXIT_NOT_RUN == 3
     assert _report(tmp_path, _PASS, _NOT_RUN, _DRIFT).exit_code == EXIT_DRIFT == 1
 
@@ -126,6 +125,15 @@ def test_the_markdown_is_a_work_list_drift_first(tmp_path: Path) -> None:
     assert "Claude Code 2.1.337, Codex 0.175.0, harbor 0.24.0" in markdown
 
 
+def test_a_report_with_no_row_is_not_a_pass(tmp_path: Path) -> None:
+    empty = _report(tmp_path)
+    assert empty.exit_code == EXIT_NOT_RUN
+    assert empty.to_json()["summary"] == {"pass": 0, "drift": 0, "not_run": 0, "exit_code": 3}
+    markdown = empty.to_markdown()
+    assert "nothing was checked, so nothing is known (exit 3)" in markdown
+    assert "the chain holds" not in markdown
+
+
 def test_the_verdict_says_when_the_chain_was_not_checked_in_full(tmp_path: Path) -> None:
     assert "could not run, so the chain was not checked in full (exit 3)" in (
         _report(tmp_path, _PASS, _NOT_RUN).to_markdown()
@@ -142,7 +150,7 @@ def test_a_real_run_lists_its_sessions_with_their_versions(tmp_path: Path) -> No
         (entry["source"], entry["agent"], entry["version"], entry["sessions"], entry["files"])
         for entry in document["sessions"]
     ] == [
-        ("fixtures", "claude-code", _VERIFIED[AgentSource.CLAUDE_CODE], 2, 3),
+        ("fixtures", "claude-code", _VERIFIED[AgentSource.CLAUDE_CODE], 3, 4),
         ("fixtures", "codex", _VERIFIED[AgentSource.CODEX], 2, 2),
     ]
     assert "## Sessions" in report.to_markdown()
