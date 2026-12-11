@@ -3,8 +3,9 @@
 
     uv run --group fuzz python fuzz/run_fuzzers.py [TARGET ...]
 
-``mise run fuzz`` runs every target, and ``mise run fuzz:claude-code`` or
-``mise run fuzz:codex`` one of them. ``ATIF_SQL_FUZZ_SECONDS`` sets each
+``mise run fuzz`` runs every target, and ``mise run fuzz:claude-code``,
+``mise run fuzz:codex`` or ``mise run fuzz:codex-compressed`` one of them.
+``ATIF_SQL_FUZZ_SECONDS`` sets each
 target's ``-max_total_time`` (default 60).
 
 A target is a name in ``transcript_targets.TARGETS``. It runs as
@@ -19,7 +20,7 @@ The run fails, naming the target, when:
 
 - atheris is not importable        the ``fuzz`` group installs it on linux x86_64 only
 - a target lacks its harness, its  a deleted ``fuzz_<name>.py`` must not leave a run
-  seeds or its dictionary          that fuzzes the other target and passes
+  seeds or its dictionary          that fuzzes the other targets and passes
 - a harness names no target        a new harness must be registered, or it never runs
 - a requested target is unknown
 - no target was selected

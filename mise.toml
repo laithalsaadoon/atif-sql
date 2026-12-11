@@ -240,6 +240,10 @@ run = "uv run --group fuzz python fuzz/run_fuzzers.py claude_code"
 description = "Fuzz the Codex rollout converter with Atheris"
 run = "uv run --group fuzz python fuzz/run_fuzzers.py codex"
 
+[tasks."fuzz:codex-compressed"]
+description = "Fuzz the Codex rollout converter over zstd-compressed rollouts (.jsonl.zst) with Atheris"
+run = "uv run --group fuzz python fuzz/run_fuzzers.py codex_compressed"
+
 [tasks.check]
 description = "All gates: lint + fmt + typecheck (ty + pyright) + imports + workflows + hooks + pnpm lock + vex drift + prose + test"
 depends = [

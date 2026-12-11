@@ -21,6 +21,7 @@ from conformance_engine_helpers import LoadedLake, ensure_ducklake, load_codex_f
 from conformance_helpers import (
     CLAUDE_FIXTURES,
     CLAUDE_SESSION,
+    CODEX_COMPRESSED_ROLLOUT,
     CODEX_ROLLOUT,
     append_record,
     copy_claude_fixtures,
@@ -186,7 +187,8 @@ class TestSourceRoot:
         sessions = copy_codex_fixtures(tmp_path / "sessions")
         root = link_source_root(_session_set(AgentSource.CODEX, sessions), tmp_path / "source")
         assert (root / CODEX_ROLLOUT).is_symlink()
-        assert sorted(path.name for path in (root / "2026" / "01").iterdir()) == ["01", "02"]
+        assert sorted(path.name for path in (root / "2026" / "01").iterdir()) == ["01", "02", "03"]
+        assert (root / CODEX_COMPRESSED_ROLLOUT).is_symlink()
 
     def test_a_root_that_is_one_project_directory_is_given_the_layouts_depth(
         self, tmp_path: Path
@@ -479,11 +481,15 @@ class TestInvariants:
         self, loaded: LoadedLake, connection: Any
     ) -> None:
         one = {_SESSION: loaded.trajectories[_SESSION]}
-        other = next(session_id for session_id in loaded.trajectories if session_id != _SESSION)
+        others = sorted(session_id for session_id in loaded.trajectories if session_id != _SESSION)
+        assert len(others) == 2
         assert [
             (item.session_id, item.kind, item.message)
             for item in invariants.disagreements(connection, one)
-        ] == [(other, "session", "the views hold rows for it and the corpus no trajectory")]
+        ] == [
+            (other, "session", "the views hold rows for it and the corpus no trajectory")
+            for other in others
+        ]
         absent = {**loaded.trajectories, "not-in-the-lake": loaded.trajectories[_SESSION]}
         assert [
             (item.session_id, item.message) for item in invariants.disagreements(connection, absent)

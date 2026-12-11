@@ -77,7 +77,11 @@ def test_empty_session_is_an_expected_rejection(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("name", "use_case"),
-    [("claude_code", "convert_and_audit"), ("codex", "convert_codex_and_audit")],
+    [
+        ("claude_code", "convert_and_audit"),
+        ("codex", "convert_codex_and_audit"),
+        ("codex_compressed", "convert_codex_and_audit"),
+    ],
 )
 def test_unexpected_exception_escapes(
     name: str, use_case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -112,8 +116,81 @@ def test_claude_code_layout_splits_on_nul(tmp_path: Path) -> None:
     assert (side / "agent-fuzz.meta.json").read_bytes() == b"c"
 
 
+def test_codex_compressed_layout_is_the_file_as_stored(tmp_path: Path) -> None:
+    """The whole input is written, byte for byte, under Codex's compressed rollout name."""
+    transcript_targets.codex_compressed_one_input(b"not zstd", tmp_path)
+    (written,) = (tmp_path / "codex_compressed").iterdir()
+    assert written.name == transcript_targets.CODEX_COMPRESSED_ROLLOUT_NAME
+    assert written.name.endswith(".jsonl.zst")
+    assert written.read_bytes() == b"not zstd"
+
+
+#: Every hostile compressed rollout under ``regressions/codex_compressed/``, with the
+#: reader's reason for refusing it under the shipped bounds.
+HOSTILE_COMPRESSED_ROLLOUTS = {
+    "a-file-of-no-bytes": "holds no zstd frame",
+    "a-number-longer-than-the-parser-converts": "holds a number longer",
+    "bytes-after-the-last-frame": "is not readable zstd data",
+    "countless-tiny-records": "decodes to more than 4194304 lines",
+    "expands-far-past-its-size": "holds a line longer than 134217728 bytes",
+    "frame-cut-short": "ends inside a zstd frame",
+    "nested-deeper-than-the-parser-reads": "nests a line deeper",
+    "one-line-of-empty-containers": "holds more than 16777216 JSON values",
+    "plain-jsonl-under-the-compressed-name": "is not readable zstd data",
+}
+
+
+def test_every_hostile_compressed_rollout_has_its_reason() -> None:
+    """A file added to the directory without a reason here would be replayed for no assertion."""
+    directory = Path(__file__).resolve().parent / "regressions" / "codex_compressed"
+    assert sorted(path.name for path in directory.iterdir()) == sorted(HOSTILE_COMPRESSED_ROLLOUTS)
+
+
+@pytest.mark.parametrize(("name", "reason"), sorted(HOSTILE_COMPRESSED_ROLLOUTS.items()))
+def test_hostile_compressed_rollout_is_refused_for_its_own_reason(
+    name: str, reason: str, tmp_path: Path
+) -> None:
+    """Each hostile compressed rollout is refused by the guard it was written for.
+
+    Under the shipped bounds, and with the refusal's own words: a reader with
+    the guard removed refuses some of these files for another reason (a cut
+    frame as an empty session), and that must not pass.
+    """
+    crash = Path(__file__).resolve().parent / "regressions" / "codex_compressed" / name
+    rollout = tmp_path / transcript_targets.CODEX_COMPRESSED_ROLLOUT_NAME
+    rollout.write_bytes(crash.read_bytes())
+    with pytest.raises(ConversionError, match=reason):
+        transcript_targets.convert_codex_and_audit(rollout)
+
+
+def test_the_compressed_target_lowers_the_decode_bounds_only_while_it_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fuzz input can pass every bound it runs under, and nothing else sees those bounds."""
+    raw_records = transcript_targets.raw_records
+    names = list(transcript_targets.FUZZ_DECODE_BOUNDS)
+    shipped = {name: getattr(raw_records, name) for name in names}
+    seen: dict[str, int] = {}
+    real = transcript_targets.convert_codex_and_audit
+
+    def watching(rollout: Path) -> object:
+        seen.update({name: getattr(raw_records, name) for name in names})
+        return real(rollout)
+
+    monkeypatch.setattr(transcript_targets, "convert_codex_and_audit", watching)
+    seed = Path(__file__).resolve().parent / "corpus" / "codex_compressed" / "rollout"
+    transcript_targets.codex_compressed_one_input(seed.read_bytes(), tmp_path)
+    assert seen == transcript_targets.FUZZ_DECODE_BOUNDS
+    assert all(seen[name] < shipped[name] for name in names)
+    assert {name: getattr(raw_records, name) for name in names} == shipped
+    transcript_targets.codex_compressed_one_input(b"not zstd", tmp_path)
+    assert {name: getattr(raw_records, name) for name in names} == shipped
+
+
 #: Inputs the fuzzer crashed the converters with, kept so each fix stays fixed. They sit
 #: outside ``corpus/`` because the converter rejects them, and a seed must convert.
+#: ``regressions/codex_compressed/`` holds the hostile shapes of the compressed form instead:
+#: written by hand from the committed seeds, each one a file the reader must refuse.
 REGRESSIONS = Path(__file__).resolve().parent / "regressions"
 
 

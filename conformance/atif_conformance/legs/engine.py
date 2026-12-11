@@ -114,6 +114,19 @@ _FIX_MATERIALIZE: Final = (
         "or make the pass store the session; the evidence quotes the pass's own reason",
     ),
 )
+_FIX_DISCOVERY: Final = (
+    FixHere(
+        "packages/atif-corpus/src/atif_corpus/domain/source_layout.py",
+        "SourceLayout.is_transcript, SourceLayout.session_id",
+        "teach the corpus's discovery the file name: the converter reads this session and "
+        "`materialize` never lists it",
+    ),
+    FixHere(
+        "packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py",
+        "_transcripts",
+        "and the scan that lists a transcript directory",
+    ),
+)
 _FIX_LAKE: Final = (
     FixHere(
         f"{_DUCK}/infrastructure/columnar.py",
@@ -440,6 +453,22 @@ def _expected_sessions(
     return expected, sum(len(found) for found in by_id.values() if len(found) > 1)
 
 
+def _undiscovered(conversions: Sequence[Conversion], agent: AgentSource) -> list[Conversion]:
+    """The sessions that convert and whose file name the corpus's layout gives no session id.
+
+    ``materialize`` finds sessions by name, so such a session is never listed:
+    it is missing from every corpus with no failure recorded anywhere. A new
+    on-disk form (a new suffix, a new naming scheme) that one reader was
+    taught and the corpus was not looks exactly like this.
+    """
+    return [
+        conversion
+        for conversion in conversions
+        if conversion.trajectory_path is not None
+        and session_id_of(conversion.session, agent) is None
+    ]
+
+
 def _materialize(
     context: LegContext, session_set: SessionSet, base: Path, lake: LakeLayout
 ) -> _Corpus:
@@ -492,9 +521,16 @@ def _materialize(
                 f"{shown}: the stored trajectory is not the converter's output; they differ "
                 f"under {keys}"
             )
+    unlisted = [
+        f"{context.shown(conversion.session)} converts, and the corpus's source layout reads no "
+        "session id from its file name, so `materialize` never lists it"
+        for conversion in _undiscovered(conversions, session_set.agent)
+    ]
+    if unlisted:
+        finding.drift(clipped(unlisted), _FIX_DISCOVERY)
     if missing or altered:
         finding.drift(clipped(missing) + clipped(altered), _FIX_MATERIALIZE)
-    else:
+    if not (unlisted or missing or altered):
         finding.evidence.append(
             f"{len(expected) - moved} of {len(conversions)} session(s) are in a temporary "
             "corpus, each stored trajectory equal to the converter's output"

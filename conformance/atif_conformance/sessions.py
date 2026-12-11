@@ -11,7 +11,8 @@ fixtures, a developer's own directory, and a fresh recording.
 A Claude Code main transcript sits at ``<root>/<project>/<session>.jsonl``
 (or ``<root>/<session>.jsonl`` when the root is one project directory), and
 its side files sit under the directory named after it. Every Codex rollout is
-a session of its own.
+a session of its own, in either form Codex stores it in: ``rollout-*.jsonl``
+or the zstd-compressed ``rollout-*.jsonl.zst``.
 """
 
 from __future__ import annotations

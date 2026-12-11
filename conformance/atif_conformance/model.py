@@ -172,7 +172,8 @@ class SessionSet:
 
     ``root`` is a transcript root in the agent's own layout
     (``<root>/<project>/<session>.jsonl`` for Claude Code,
-    ``<root>/<YYYY>/<MM>/<DD>/rollout-*.jsonl`` for Codex). ``sessions`` are
+    ``<root>/<YYYY>/<MM>/<DD>/rollout-*.jsonl`` for Codex, or
+    ``rollout-*.jsonl.zst`` for a rollout Codex stored compressed). ``sessions`` are
     the main session files, the ones a conversion takes, and ``files`` are
     every transcript file of those sessions, side files included. A source
     that selects (the newest of a large directory) lists only what it
