@@ -5,8 +5,10 @@
 Two corpora are materialized once for the module and loaded into one lake:
 
 * ``corpus-one`` holds a long session (one user step, seventy steps that are
-  only a tool call and its result, one closing message) and a short session
-  whose id shares the long one's first block, so a prefix can be ambiguous;
+  only a tool call and its result, one closing message), a short session
+  whose id shares the long one's first block, so a prefix can be ambiguous,
+  and a session of Bash results that Claude Code recorded with their
+  structured copy, so the stored text holds a ``[stdout]`` block;
 * ``corpus-two`` holds one short session, so a step reference can name a
   corpus other than the selected one.
 
@@ -45,12 +47,14 @@ from atif_cli.read import (
     StepRef,
     Window,
     apply_budget,
+    collapse_stdout_repeat,
     format_ref,
     format_ts,
     parse_ref,
     plan_window,
     read,
     share_budget,
+    step_from_row,
 )
 
 pytestmark = pytest.mark.integration
@@ -69,6 +73,26 @@ BIG_RESULT = "HEAD" + "x" * 40_000 + "TAIL"
 ERROR_STEP = 6
 CLOSING = "all done, the summary is under [step 99] above"
 
+#: The session whose Bash results carry Claude Code's structured copy, and the
+#: step each case is. The stored text of each is in ``STORED``.
+REPEATS = "cccc3333-0000-4000-8000-000000000004"
+SAME_STEP = 2
+STDERR_STEP = 3
+PREVIEW_STEP = 4
+FAILED_STEP = 5
+LONG_REPEAT_STEP = 6
+STRUCTURED_STEP = 7
+LONG_OUTPUT = "HEAD" + "y" * 6_000 + "TAIL"
+PREVIEW = "<persisted-output>\nrow 1\n</persisted-output>"
+STORED = {
+    SAME_STEP: "alpha\nbeta\n\n[stdout]\nalpha\nbeta",
+    STDERR_STEP: "built\nwarning: slow\n\n[stdout]\nbuilt\n[stderr]\nwarning: slow",
+    PREVIEW_STEP: f"{PREVIEW}\n\n[stdout]\nrow 1\nrow 2\nrow 3",
+    FAILED_STEP: "1 failed\n\n[stdout]\n1 failed\n\n[error] tool reported failure",
+    LONG_REPEAT_STEP: f"{LONG_OUTPUT}\n\n[stdout]\n{LONG_OUTPUT}",
+    STRUCTURED_STEP: 'one line\n\n[metadata] {"type": "text", "file": {"content": "one line"}}',
+}
+
 _STALE_NS = 3_000 * 1_000_000_000
 _T0 = datetime(2026, 8, 22, 0, 0, 0, tzinfo=UTC)
 
@@ -77,8 +101,16 @@ def _ts(offset: int) -> str:
     return (_T0 + timedelta(seconds=offset)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _user(uuid: str, parent: str | None, sid: str, offset: int, content: Any) -> dict[str, Any]:
-    return {
+def _user(
+    uuid: str,
+    parent: str | None,
+    sid: str,
+    offset: int,
+    content: Any,
+    tool_use_result: Any = None,
+) -> dict[str, Any]:
+    """A user record; ``tool_use_result`` is the structured copy Claude Code keeps of a result."""
+    record = {
         "type": "user",
         "uuid": uuid,
         "parentUuid": parent,
@@ -90,6 +122,9 @@ def _user(uuid: str, parent: str | None, sid: str, offset: int, content: Any) ->
         "isSidechain": False,
         "message": {"role": "user", "content": content},
     }
+    if tool_use_result is not None:
+        record["toolUseResult"] = tool_use_result
+    return record
 
 
 def _assistant(
@@ -152,6 +187,42 @@ def _long_session(sid: str) -> list[dict[str, Any]]:
     return events
 
 
+def _bash_output(stdout: str, stderr: str = "") -> dict[str, Any]:
+    """The structured result Claude Code writes beside a Bash tool result."""
+    return {"stdout": stdout, "stderr": stderr, "interrupted": False, "isImage": False}
+
+
+def _repeats_session(sid: str) -> list[dict[str, Any]]:
+    """Step 1 a user turn, then one tool call a step, each result with its structured copy."""
+    results: list[tuple[str, str, Any, bool]] = [
+        ("Bash", "alpha\nbeta", _bash_output("alpha\nbeta\n"), False),
+        ("Bash", "built\nwarning: slow", _bash_output("built\n", "warning: slow\n"), False),
+        ("Bash", PREVIEW, _bash_output("row 1\nrow 2\nrow 3\n"), False),
+        ("Bash", "1 failed", _bash_output("1 failed\n"), True),
+        ("Bash", LONG_OUTPUT, _bash_output(LONG_OUTPUT), False),
+        ("Read", "one line", {"type": "text", "file": {"content": "one line"}}, False),
+    ]
+    events = [_user("r-u0", None, sid, 0, "build it and show me the output")]
+    parent = "r-u0"
+    for index, (tool, content, structured, failed) in enumerate(results, start=1):
+        call_id = f"toolu_r{index}"
+        events.append(
+            _assistant(
+                f"r-a{index}",
+                parent,
+                sid,
+                2 * index,
+                [{"type": "tool_use", "id": call_id, "name": tool, "input": {"n": index}}],
+            )
+        )
+        result: dict[str, Any] = {"type": "tool_result", "tool_use_id": call_id, "content": content}
+        if failed:
+            result["is_error"] = True
+        events.append(_user(f"r-r{index}", f"r-a{index}", sid, 2 * index + 1, [result], structured))
+        parent = f"r-r{index}"
+    return events
+
+
 def _short_session(sid: str, tag: str) -> list[dict[str, Any]]:
     return [
         _user(f"{tag}-u1", None, sid, 0, f"a short question in session {tag}"),
@@ -186,6 +257,7 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> Built:
     source_one = base / "src-one" / "projects"
     _write_session(source_one, LONG, _long_session(LONG))
     _write_session(source_one, TWIN, _short_session(TWIN, "twin"))
+    _write_session(source_one, REPEATS, _repeats_session(REPEATS))
     source_two = base / "src-two" / "projects"
     _write_session(source_two, OTHER, _short_session(OTHER, "other"))
     # The function-scoped fixture that quiets loguru hasn't run yet.
@@ -421,6 +493,104 @@ class TestBudget:
         assert len(step.message) == 90_000
 
 
+def _row(*contents: str) -> tuple[Any, ...]:
+    """A ``transcript`` row of one step holding these tool results and nothing else."""
+    results = [
+        {"tool_use_id": f"t{n}", "content": content, "is_error": None}
+        for n, content in enumerate(contents)
+    ]
+    return (1, None, "agent", None, False, None, None, [], results)
+
+
+class TestStdoutRepeat:
+    """The ``[stdout]`` block the Claude Code converter writes after a Bash result."""
+
+    def test_a_block_that_repeats_the_result_is_left_out(self) -> None:
+        assert collapse_stdout_repeat("alpha\nbeta\n\n[stdout]\nalpha\nbeta") == "alpha\nbeta"
+
+    def test_the_whitespace_the_converter_strips_from_the_result_is_no_difference(self) -> None:
+        assert collapse_stdout_repeat("12 a.txt\n\n[stdout]\n\n  12 a.txt") == "12 a.txt"
+
+    @pytest.mark.parametrize(
+        "blocks",
+        [
+            "[stderr]\nwarning: slow",
+            "[exit_code] 2",
+            "[interrupted] True",
+            '[metadata] {"noOutputExpected": false}',
+            '[stderr]\nwarning: slow\n[exit_code] 2\n[metadata] {"sandbox": true}',
+        ],
+    )
+    def test_the_blocks_that_say_something_else_stay(self, blocks: str) -> None:
+        stored = f"alpha\nbeta\n\n[stdout]\nalpha\nbeta\n{blocks}"
+        assert collapse_stdout_repeat(stored) == f"alpha\nbeta\n\n{blocks}"
+
+    def test_the_failure_line_stays(self) -> None:
+        stored = "1 failed\n\n[stdout]\n1 failed\n\n[error] tool reported failure"
+        assert collapse_stdout_repeat(stored) == "1 failed\n\n[error] tool reported failure"
+
+    def test_a_result_that_goes_on_after_stdout_keeps_the_stderr_block(self) -> None:
+        """Claude Code appends stderr to the result, so the block repeats only its opening."""
+        stored = "built\nwarning: slow\n\n[stdout]\nbuilt\n[stderr]\nwarning: slow"
+        assert collapse_stdout_repeat(stored) == "built\nwarning: slow\n\n[stderr]\nwarning: slow"
+
+    @pytest.mark.parametrize(
+        "stored",
+        [
+            pytest.param("alpha\nbeta", id="no block"),
+            pytest.param(f"{PREVIEW}\n\n[stdout]\nrow 1\nrow 2\nrow 3", id="a preview"),
+            pytest.param("alpha\n\n[stdout]\nalpha\nbeta", id="a result cut short"),
+            pytest.param("alphabet\n\n[stdout]\nalpha", id="a block cut inside a line"),
+            pytest.param("alpha\n\n[stdout]\nomega", id="another text"),
+            pytest.param(
+                "[image sha256:0a1b image/png 68 bytes]\n\n[stdout]\niVBORw0KGgo=\n[is_image] True",
+                id="an image",
+            ),
+            pytest.param(
+                'one line\n\n[metadata] {"type": "text", "file": {"content": "one line"}}',
+                id="a structured part",
+            ),
+            pytest.param("[stdout]\nalpha", id="a block and no result"),
+            pytest.param(
+                "Exit code: 0\nWall time: 0.1 seconds\nOutput:\nalpha\nbeta", id="a Codex result"
+            ),
+        ],
+    )
+    def test_a_block_that_differs_is_kept(self, stored: str) -> None:
+        assert collapse_stdout_repeat(stored) is None
+
+    def test_a_result_that_quotes_a_block_is_matched_at_its_own_block(self) -> None:
+        quoted = "see\n\n[stdout]\nabove"
+        assert collapse_stdout_repeat(f"{quoted}\n\n[stdout]\n{quoted}") == quoted
+
+    def test_a_row_keeps_the_stored_text_and_says_which_results_repeat(self) -> None:
+        same, other = "alpha\n\n[stdout]\nalpha", "alpha\n\n[stdout]\nomega"
+        step = step_from_row(_row(same, other))
+        assert [content for _, content, _ in step.tool_results] == [same, other]
+        assert step.stdout_repeats == {0}
+        assert step.chars == len(same) + len(other)
+
+    def test_a_row_read_for_text_holds_what_is_printed(self) -> None:
+        same, other = "alpha\n\n[stdout]\nalpha", "alpha\n\n[stdout]\nomega"
+        step = step_from_row(_row(same, other), collapse_repeats=True)
+        assert [content for _, content, _ in step.tool_results] == ["alpha", other]
+        assert step.stdout_repeats == {0}
+        assert step.chars == len("alpha") + len(other)
+
+    def test_the_budget_is_spent_on_one_copy(self) -> None:
+        """A repeat that fits once is printed whole where the stored text would be cut."""
+        once = "r" * 600
+        stored = f"{once}\n\n[stdout]\n{once}"
+        as_stored = step_from_row(_row(stored))
+        apply_budget([as_stored], 700)
+        assert as_stored.truncated
+        assert " chars clipped]..." in as_stored.tool_results[0][1]
+        as_text = step_from_row(_row(stored), collapse_repeats=True)
+        apply_budget([as_text], 700)
+        assert not as_text.truncated
+        assert as_text.tool_results[0][1] == once
+
+
 class TestTextRendering:
     def test_a_subagent_step_says_whose_it_is(self) -> None:
         steps = [
@@ -503,7 +673,12 @@ class TestWhichSteps:
         assert call["tool_use_id"] == "toolu_001"
         assert json.loads(call["arguments"]) == {"command": "run-check --number 1"}
         assert step["tool_results"] == [
-            {"tool_use_id": "toolu_001", "content": "check 1 passed", "is_error": False}
+            {
+                "tool_use_id": "toolu_001",
+                "content": "check 1 passed",
+                "is_error": False,
+                "stdout_repeat": False,
+            }
         ]
         assert step["chars"] == len(call["arguments"]) + len("check 1 passed")
         assert step["truncated"] is False
@@ -673,6 +848,170 @@ class TestTextFormat:
     def test_a_pipe_gets_json_by_default(self, capsys: pytest.CaptureFixture[str]) -> None:
         read(LONG, from_step=1, to_step=1)
         assert json.loads(capsys.readouterr().out)["from"] == 1
+
+
+def _result(payload: dict[str, Any], step_id: int) -> dict[str, Any]:
+    """The one tool result of step ``step_id``."""
+    (step,) = [step for step in payload["steps"] if step["step_id"] == step_id]
+    (result,) = step["tool_results"]
+    assert isinstance(result, dict)
+    return result
+
+
+class TestRepeatedResults:
+    def test_json_carries_the_stored_text_and_flags_the_repeat(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        payload = _read(capsys, REPEATS, full=True)
+        assert {step_id: _result(payload, step_id)["content"] for step_id in STORED} == STORED
+        assert {step_id: _result(payload, step_id)["stdout_repeat"] for step_id in STORED} == {
+            SAME_STEP: True,
+            STDERR_STEP: True,
+            PREVIEW_STEP: False,
+            FAILED_STEP: True,
+            LONG_REPEAT_STEP: True,
+            STRUCTURED_STEP: False,
+        }
+        (same,) = [step for step in payload["steps"] if step["step_id"] == SAME_STEP]
+        assert same["chars"] == len(same["tool_calls"][0]["arguments"]) + len(STORED[SAME_STEP])
+
+    def test_text_prints_a_repeated_result_once(self, capsys: pytest.CaptureFixture[str]) -> None:
+        lines = _text(capsys, REPEATS, from_step=SAME_STEP, to_step=STDERR_STEP).splitlines()
+        assert lines[2:-1] == [
+            f"[step {SAME_STEP}]",
+            '[tool_use:Bash 2026-08-22T00:00:02.000Z] {"n":1}',
+            "[tool_result toolu_r1 2026-08-22T00:00:02.000Z] alpha",
+            "beta",
+            f"[step {STDERR_STEP}]",
+            '[tool_use:Bash 2026-08-22T00:00:04.000Z] {"n":2}',
+            "[tool_result toolu_r2 2026-08-22T00:00:04.000Z] built",
+            "warning: slow",
+            "",
+            "[stderr]",
+            "warning: slow",
+        ]
+
+    def test_text_keeps_a_failed_results_failure_line(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        lines = _text(capsys, REPEATS, from_step=FAILED_STEP, to_step=FAILED_STEP).splitlines()
+        assert lines[2:-1] == [
+            f"[step {FAILED_STEP}]",
+            '[tool_use:Bash 2026-08-22T00:00:08.000Z] {"n":4}',
+            "[tool_result toolu_r4 2026-08-22T00:00:08.000Z error] 1 failed",
+            "",
+            "[error] tool reported failure",
+        ]
+
+    @pytest.mark.parametrize("step_id", [PREVIEW_STEP, STRUCTURED_STEP])
+    def test_text_prints_a_result_whose_blocks_differ_as_stored(
+        self, capsys: pytest.CaptureFixture[str], step_id: int
+    ) -> None:
+        text = _text(capsys, REPEATS, from_step=step_id, to_step=step_id)
+        assert f"] {STORED[step_id]}\n" in text
+
+    def test_text_spends_the_budget_on_one_copy(self, capsys: pytest.CaptureFixture[str]) -> None:
+        """The stored text is over this budget and one copy is under it."""
+        budget = len(LONG_OUTPUT) + 1_000
+        window: dict[str, Any] = {
+            "from_step": LONG_REPEAT_STEP,
+            "to_step": LONG_REPEAT_STEP,
+            "max_chars": budget,
+        }
+        text = _text(capsys, REPEATS, **window)
+        assert f"] {LONG_OUTPUT}\n" in text
+        assert "chars clipped" not in text
+        assert "truncated" not in text
+        payload = _read(capsys, REPEATS, **window)
+        assert payload["truncated"] is True
+        assert payload["chars_total"] > budget >= payload["chars"]
+        assert _result(payload, LONG_REPEAT_STEP)["stdout_repeat"] is True
+
+    def test_text_marks_a_cut_in_the_one_copy(self, capsys: pytest.CaptureFixture[str]) -> None:
+        text = _text(
+            capsys, REPEATS, from_step=LONG_REPEAT_STEP, to_step=LONG_REPEAT_STEP, max_chars=1_000
+        )
+        assert "[stdout]" not in text
+        (clipped,) = re.findall(r"\.\.\.\[(\d+) chars clipped\]\.\.\.", text)
+        assert int(clipped) < len(LONG_OUTPUT)
+        assert "truncated to 1000 chars where marked" in text.splitlines()[1]
+
+    def test_a_codex_result_reads_as_stored(
+        self,
+        capsys: pytest.CaptureFixture[str],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # A lake of its own (none exists there), so materialize leaves the module's alone.
+        monkeypatch.setenv("ATIF_SQL_LAKE_ROOT", str(tmp_path / "lake"))
+        output = "Exit code: 0\nWall time: 0.1 seconds\nOutput:\nalpha\nbeta"
+        session_id = "dddd4444-0000-4000-8000-000000000005"
+        day = tmp_path / "sessions" / "2026" / "08" / "22"
+        day.mkdir(parents=True)
+        rollout = day / f"rollout-2026-08-22T00-00-00-{session_id}.jsonl"
+        items: list[dict[str, Any]] = [
+            {
+                "type": "message",
+                "id": "msg_user_1",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "print the two words"}],
+            },
+            {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "exec_command",
+                "arguments": '{"cmd":"print-words"}',
+                "status": "completed",
+            },
+            {"type": "function_call_output", "call_id": "call_1", "output": output},
+            {
+                "type": "message",
+                "id": "msg_agent_1",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "printed"}],
+            },
+        ]
+        records: list[dict[str, Any]] = [
+            {
+                "timestamp": "2026-08-22T00:00:00.000Z",
+                "type": "session_meta",
+                "payload": {"id": session_id, "cwd": "/home/alice/proj", "cli_version": "0.154.0"},
+            },
+            {
+                "timestamp": "2026-08-22T00:00:00.200Z",
+                "type": "turn_context",
+                "payload": {"turn_id": "turn-1", "model": "gpt-6-astra"},
+            },
+            *(
+                {
+                    "timestamp": f"2026-08-22T00:00:0{second}.000Z",
+                    "type": "response_item",
+                    "payload": item,
+                }
+                for second, item in enumerate(items, start=2)
+            ),
+        ]
+        rollout.write_text(
+            "\n".join(json.dumps(record) for record in records) + "\n", encoding="utf-8"
+        )
+        stale = time.time_ns() - _STALE_NS
+        os.utime(rollout, ns=(stale, stale))
+        corpus_root = tmp_path / "codex-corpus"
+        materialize(
+            agent="codex",
+            source_root=tmp_path / "sessions",
+            corpus_root=corpus_root,
+            fmt=OutputFormat.JSON,
+        )
+        capsys.readouterr()
+        window: dict[str, Any] = {"corpus_root": corpus_root, "lake": False}
+        payload = _read(capsys, session_id, **window)
+        results = [result for step in payload["steps"] for result in step["tool_results"]]
+        assert [(result["content"], result["stdout_repeat"]) for result in results] == [
+            (output, False)
+        ]
+        assert f"] {output}\n" in _text(capsys, session_id, **window)
 
 
 class TestReferences:

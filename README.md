@@ -132,8 +132,7 @@ at least one Claude Code or Codex session on the machine.
    ```
 
 6. Read a hit word for word. Pass `read` the reference from a line of your own `find` output.
-   The second hit here is the failing test. A Bash result appears twice because Claude Code
-   records it both as the result and as the command's output.
+   The second hit here is the failing test.
 
    ```bash
    atif-sql read 'atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#2-2'
@@ -146,10 +145,6 @@ at least one Claude Code or Codex session on the machine.
    [agent 2026-12-08T17:54:19.000Z] Running the failing test first.
    [tool_use:Bash 2026-12-08T17:54:19.000Z] {"command":"pytest tests/test_checkout.py -q","description":"pytest"}
    [tool_result toolu_02 2026-12-08T17:54:19.000Z error] E   httpx.ConnectTimeout: connect timeout after 5.0s (payments.test:8443)
-   1 failed in 5.31s
-
-   [stdout]
-   E   httpx.ConnectTimeout: connect timeout after 5.0s (payments.test:8443)
    1 failed in 5.31s
 
    [error] tool reported failure
@@ -479,13 +474,19 @@ its output with some fields left out:
         {
           "tool_use_id": "toolu_02",
           "content": "E   httpx.ConnectTimeout: connect timeout after 5.0s (payments.test:8443)\n1 failed in 5.31s\n\n[stdout]\nE   httpx.ConnectTimeout: connect timeout after 5.0s (payments.test:8443)\n1 failed in 5.31s\n\n[error] tool reported failure",
-          "is_error": true
+          "is_error": true,
+          "stdout_repeat": true
         }
       ]
     }
   ]
 }
 ```
+
+`content` is the text as stored, and it holds this Bash result twice. Claude Code records a
+Bash result both as the result and as a structured copy of the command's output, and the copy
+follows the result as a `[stdout]` block. `stdout_repeat` says so. A terminal gets the text
+format, which prints such a result once.
 
 `read 3f6c --from 3` returns steps 3 to 9, the rest of the session. `3f6c` is a prefix of the
 session id that no other session shares. These are steps 4 to 6 as a terminal prints them:
@@ -495,18 +496,12 @@ session id that no other session shares. These are steps 4 to 6 as a terminal pr
 [agent 2026-12-08T17:54:41.000Z] The settings point at port 8443. Checking which port the test stub listens on.
 [tool_use:Bash 2026-12-08T17:54:41.000Z] {"command":"grep -rn 'PaymentsStub(' tests/","description":"grep"}
 [tool_result toolu_04 2026-12-08T17:54:41.000Z] tests/conftest.py:12:    stub = PaymentsStub(port=9443)
-
-[stdout]
-tests/conftest.py:12:    stub = PaymentsStub(port=9443)
 [step 5]
 [tool_use:Edit 2026-12-08T17:54:52.000Z] {"file_path":"/home/dev/shop-api/config/settings.toml","old_string":"payments.test:8443","new_string":"payments.test:9443"}
 [tool_result toolu_05 2026-12-08T17:54:52.000Z] The file config/settings.toml has been updated.
 [step 6]
 [tool_use:Bash 2026-12-08T17:55:03.000Z] {"command":"pytest tests/test_checkout.py -q","description":"pytest"}
 [tool_result toolu_06 2026-12-08T17:55:03.000Z] 1 passed in 0.42s
-
-[stdout]
-1 passed in 0.42s
 ```
 
 `query` returns the person's two turns, whole, because the result fit under the caps:

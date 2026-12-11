@@ -155,9 +155,9 @@ atif-converter, pydantic through atif-corpus) are deferred into the command bodi
   window and session-kind rule, the rank and the cap over atif-duck's `find_text` macro
   (`packages/atif-cli/src/atif_cli/find.py:353`).
 - `packages/atif-cli/src/atif_cli/read.py`: the `read` command: the window, the character budget, and the
-  two output shapes over atif-duck's `transcript` macro (`packages/atif-cli/src/atif_cli/read.py:588`).
-  It also owns the step reference every retrieval command prints (`:120`) and the
-  session-id resolver `find --session` shares (`:558`).
+  two output shapes over atif-duck's `transcript` macro (`packages/atif-cli/src/atif_cli/read.py:680`).
+  It also owns the step reference every retrieval command prints (`:144`) and the
+  session-id resolver `find --session` shares (`:650`).
 - `packages/atif-cli/src/atif_cli/sessions.py` and `packages/atif-cli/src/atif_cli/describe.py`: the session listing over
   atif-duck's `session_briefs` macro (`packages/atif-cli/src/atif_cli/sessions.py:279`) and
   the one-view report (`packages/atif-cli/src/atif_cli/describe.py:143`).

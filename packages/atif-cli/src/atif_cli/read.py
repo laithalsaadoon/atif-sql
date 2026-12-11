@@ -37,6 +37,16 @@ long texts can run over its share by that much a text. The payload reports
 every cut: ``truncated``, each step's ``truncated`` and full ``chars``,
 ``more_before`` / ``more_after`` and the flags that continue.
 
+Repeated results
+----------------
+Claude Code records a Bash result twice: as the result the model saw and as
+a structured copy with the command's ``stdout``. The converter keeps both
+in the one stored text, the result first and the copy after it as a
+``[stdout]`` block, so a reader of the stored text meets the output twice.
+The text format prints it once (:func:`collapse_stdout_repeat`) and counts
+only what it prints against the character budget. JSON carries the stored
+text unchanged and marks the result ``stdout_repeat``.
+
 The pure parts (references, the budget, rendering) import nothing heavy, so
 registering the command keeps ``atif_cli.app`` on its lean import path;
 DuckDB loads inside the command body.
@@ -92,6 +102,20 @@ _REF_RE = re.compile(
 _STEP_HEADER = "[step "
 _STEP_HEADER_ESCAPE = "(step "
 _STEP_HEADER_RE = re.compile(r"\[step ", re.IGNORECASE)
+
+
+#: What the Claude Code converter writes between a tool result and the
+#: ``[stdout]`` block it renders from the structured copy of the same result.
+_STDOUT_BLOCK = "\n\n[stdout]\n"
+
+#: Where the text of a ``[stdout]`` block can end: before the next block the
+#: converter renders from the same structured copy, before the line it adds
+#: to a failed result, or at the end of the stored text.
+_STDOUT_END_RE = re.compile(
+    r"\n\[(?:stderr\]\n|exit_code\] |interrupted\] |is_image\] |metadata\] )"
+    r"|\n\n\[error\] tool reported failure\Z"
+    r"|\Z"
+)
 
 
 class ReadFormat(StrEnum):
@@ -247,6 +271,49 @@ def share_budget(sizes: Sequence[int], budget: int, floor: int = 0) -> list[int]
     return [min(size, level) for size in sizes]
 
 
+def collapse_stdout_repeat(content: str) -> str | None:
+    """A stored tool result without the ``[stdout]`` block that repeats it, or ``None``.
+
+    The stored text of a Claude Code Bash result is the result the model
+    saw, a blank line, then the blocks the converter renders from Claude
+    Code's structured copy of it: ``[stdout]`` first, then any of
+    ``[stderr]``, ``[exit_code]``, ``[interrupted]``, ``[is_image]`` and
+    ``[metadata]``, and last ``[error] tool reported failure`` for a failed
+    call. The ``[stdout]`` block repeats the result when the result is the
+    block's text, or starts with it and goes on from the next line (Claude
+    Code appends stderr to the result it shows the model). Then the block
+    is left out and everything else stays, the other blocks included. The
+    converter strips the result's surrounding whitespace, so the whitespace
+    the block's text opens with is no difference.
+
+    ``None`` says the text is printed as stored: it holds no such block, or
+    the block's text isn't in the result (a preview of an output too long
+    to keep, an image), so each says something the other doesn't.
+
+    The test is on the text alone, whichever tool or agent wrote it. What
+    it leaves out is the block's label and text the result already opens
+    with.
+    """
+    start = 0
+    while (at := content.find(_STDOUT_BLOCK, start)) > 0:
+        result = content[:at]
+        block = content[at + len(_STDOUT_BLOCK) :].lstrip()
+        for end in _STDOUT_END_RE.finditer(block):
+            cut = end.start()
+            if cut > len(result):
+                break
+            if (
+                cut > 0
+                and (cut == len(result) or result[cut] == "\n")
+                and result.startswith(block[:cut])
+            ):
+                rest = block[cut:].lstrip("\n")
+                return f"{result}\n\n{rest}" if rest else result
+        # A result that quotes a block of its own: its real block starts later.
+        start = at + 1
+    return None
+
+
 @dataclass(slots=True)
 class ReadStep:
     """One step of the window, as read: its text, calls and results in order."""
@@ -267,6 +334,9 @@ class ReadStep:
     tool_results: list[tuple[str | None, str, bool | None]] = field(
         default_factory=list[tuple[str | None, str, bool | None]]
     )
+    #: The positions in ``tool_results`` of the results whose stored text
+    #: holds a ``[stdout]`` block that repeats the result.
+    stdout_repeats: frozenset[int] = frozenset()
     #: The step's transcript characters before any cut.
     chars: int = 0
     truncated: bool = False
@@ -280,9 +350,25 @@ class ReadStep:
         ]
 
 
-def step_from_row(row: Sequence[Any]) -> ReadStep:
-    """One ``transcript`` row (in the column order :data:`WINDOW_SQL` selects) as a :class:`ReadStep`."""
+def step_from_row(row: Sequence[Any], *, collapse_repeats: bool = False) -> ReadStep:
+    """One ``transcript`` row (in the column order :data:`WINDOW_SQL` selects) as a :class:`ReadStep`.
+
+    A result's content is the stored text. With ``collapse_repeats`` (the
+    text format) a result that :func:`collapse_stdout_repeat` shortens holds
+    the shortened text instead, and the step's ``chars`` count that. Either
+    way ``stdout_repeats`` says which results those are.
+    """
     step_id, ts, source, uuid, is_sidechain, agent_id, message, calls, results = row
+    tool_results: list[tuple[str | None, str, bool | None]] = []
+    repeats: set[int] = set()
+    for position, result in enumerate(results or ()):
+        content = str(result["content"] or "")
+        once = collapse_stdout_repeat(content)
+        if once is not None:
+            repeats.add(position)
+            if collapse_repeats:
+                content = once
+        tool_results.append((result["tool_use_id"], content, result["is_error"]))
     step = ReadStep(
         step_id=int(step_id),
         ts=format_ts(ts),
@@ -295,10 +381,8 @@ def step_from_row(row: Sequence[Any]) -> ReadStep:
             (call["tool_use_id"], call["tool_name"], str(call["tool_input"] or ""))
             for call in calls or ()
         ],
-        tool_results=[
-            (result["tool_use_id"], str(result["content"] or ""), result["is_error"])
-            for result in results or ()
-        ],
+        tool_results=tool_results,
+        stdout_repeats=frozenset(repeats),
     )
     step.chars = sum(len(text) for text in step.texts())
     return step
@@ -421,8 +505,13 @@ class ReadResult:
                         for call_id, name, arguments in step.tool_calls
                     ],
                     "tool_results": [
-                        {"tool_use_id": call_id, "content": content, "is_error": is_error}
-                        for call_id, content, is_error in step.tool_results
+                        {
+                            "tool_use_id": call_id,
+                            "content": content,
+                            "is_error": is_error,
+                            "stdout_repeat": position in step.stdout_repeats,
+                        }
+                        for position, (call_id, content, is_error) in enumerate(step.tool_results)
                     ],
                     "chars": step.chars,
                     "truncated": step.truncated,
@@ -458,6 +547,9 @@ class ReadResult:
         ``[tool_result id ts] content`` (``error`` after the timestamp when
         the transcript flagged it). The summary is repeated last when
         anything was left out, so it's the line a reader ends on.
+
+        The steps are printed as they are held: a result prints once when
+        they were built with ``collapse_repeats`` (:func:`step_from_row`).
         """
         lines = [f"# {self.ref}", f"# {self.summary()}"]
         for step in self.steps:
@@ -658,12 +750,29 @@ def read(
     ``step_id``, ``ts``, ``source``, ``uuid``, ``is_sidechain``,
     ``agent_id``, ``message``, ``tool_calls`` (``tool_use_id``, ``name``,
     ``arguments`` as JSON text), ``tool_results`` (``tool_use_id``,
-    ``content``, ``is_error``), ``chars`` and ``truncated``.
+    ``content``, ``is_error``, ``stdout_repeat``), ``chars`` and
+    ``truncated``.
     ``--format text`` (the default on a TTY) is the same window as a
     labeled transcript: a ``[step N]`` line, then ``[source ts] message``,
     ``[tool_use:name ts] arguments`` and ``[tool_result id ts] content``
     lines. In text a step's own ``[step `` is written ``(step `` so only a
     real header starts that way; JSON carries the text unchanged.
+
+    A Bash result prints once
+    -------------------------
+    Claude Code records a Bash result twice, as the result the model saw
+    and as a structured copy of the command's output, and the stored text
+    holds both: the result, then the copy as a ``[stdout]`` block. Text
+    leaves that block out when the result already holds its text (the
+    result is that text, or starts with it and goes on, as it does when
+    the command also wrote to stderr). Every other block stays
+    (``[stderr]``, ``[exit_code]``, ``[interrupted]``, ``[metadata]``, the
+    ``[error]`` line of a failed call), and a block whose text isn't in
+    the result, such as the full output behind a preview, prints as
+    stored. The character budget then counts what is printed. JSON is the
+    verbatim form: ``content`` is the stored text with both copies,
+    ``chars`` and the budget count all of it, and ``stdout_repeat`` is
+    true on a result whose ``[stdout]`` block text leaves out.
 
     Where the rows come from
     ------------------------
@@ -672,7 +781,7 @@ def read(
     is slow on a large corpus and yields a step's tool calls in no fixed
     order. The rows are the ``transcript`` table macro's, so
     ``atif-sql query "SELECT * FROM transcript('<session id>', 1, 30)"``
-    returns the same window uncapped.
+    returns the same window uncapped, as stored.
 
     Exit codes: 0 success (an empty ``steps`` when the range holds none),
     64 invalid_input (conflicting or malformed flags, a malformed
@@ -789,7 +898,8 @@ def read(
             err = classify_duckdb_error(exc)
             emit_error(err, error_fmt)
             raise SystemExit(err.exit_code) from exc
-        steps = [step_from_row(row) for row in rows]
+        as_text = fmt is ReadFormat.TEXT or (fmt is ReadFormat.AUTO and sys.stdout.isatty())
+        steps = [step_from_row(row, collapse_repeats=as_text) for row in rows]
         budget = None if full else max_chars
         apply_budget(steps, budget)
         result = ReadResult(
@@ -803,7 +913,7 @@ def read(
             max_steps=max_steps,
             max_chars=budget,
         )
-    if fmt is ReadFormat.TEXT or (fmt is ReadFormat.AUTO and sys.stdout.isatty()):
+    if as_text:
         sys.stdout.write(result.text())
     else:
         emit_json(result.payload(), OutputFormat.JSON)
@@ -821,6 +931,7 @@ __all__ = [
     "StepRef",
     "Window",
     "apply_budget",
+    "collapse_stdout_repeat",
     "format_ref",
     "format_ts",
     "is_ref",
