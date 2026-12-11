@@ -1,3 +1,19 @@
+## v0.10.0 (2026-12-11)
+
+### Feat
+
+- **conformance**: report a Codex sub-agent rollout whose trajectory holds its parent's turns
+- **converter**: convert and materialize zstd-compressed Codex rollouts
+
+### Fix
+
+- **cli**: print a Bash result once in read's text output
+- **converter**: follow harbor 0.28.0, so a Codex step names its own model and a sub-agent session holds only its own turns
+- **conformance**: verify Codex 0.177.1 and ask for a pinned release by name
+- **conformance**: read compressed Codex rollouts in the tool and fuzz the reader
+- **cli**: return search and find hits that tie in one fixed order
+- **deps**: override css-what to 8.1.0 in the docs site
+
 ## v0.9.0 (2026-12-10)
 
 ### Feat
