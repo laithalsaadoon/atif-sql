@@ -1,12 +1,12 @@
 {
-  "Google.Colons": 9,
+  "Google.Colons": 8,
   "Google.FirstPerson": 3,
   "Google.Headings": 63,
   "Google.OxfordComma": 25,
   "Google.Quotes": 15,
   "Google.Spelling": 1,
-  "Google.We": 22,
-  "Google.Will": 5,
-  "Google.WordListCase": 112,
+  "Google.We": 21,
+  "Google.Will": 4,
+  "Google.WordListCase": 111,
   "proselint.Typography": 1
 }
