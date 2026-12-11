@@ -114,7 +114,7 @@ entry.
 | `CODEX_CONVERTIBLE_RECORD_TYPES` | `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:68` | 2026-09-11 |
 | `is_claude_session_event` | `packages/atif-converter/src/atif_converter/domain/session_events.py:230` | 2026-09-27 |
 | `is_codex_session_event` | `packages/atif-converter/src/atif_converter/domain/session_events.py:324` | 2026-09-27 |
-| `convert_codex_session` | `packages/atif-converter/src/atif_converter/infrastructure/codex_adapter.py:67` | 2026-09-11 |
+| `convert_codex_session` | `packages/atif-converter/src/atif_converter/infrastructure/codex_adapter.py:75` | 2026-09-11 |
 | `LAKE_TABLE_NAMES` | `packages/atif-duck/src/atif_duck/domain/lake.py:254` | 2026-09-28 |
 
 ## Unreferenced exports
@@ -163,9 +163,9 @@ intra-module use site is named after the table.
 | `REPORTED_COST_SOURCE_KEY` | `packages/atif-converter/src/atif_converter/domain/session_events.py:370` | 2026-09-27 |
 | `REPORTED_UNKNOWN_MODEL_COST_KEY` | `packages/atif-converter/src/atif_converter/domain/session_events.py:371` | 2026-09-27 |
 | `REPORTED_COST_SOURCE_COST_STATE` | `packages/atif-converter/src/atif_converter/domain/session_events.py:373` | 2026-09-27 |
-| `read_codex_rollout` | `packages/atif-converter/src/atif_converter/infrastructure/codex_converter.py:39` | 2026-09-11 |
-| `ARCHIVE_ZSTD_LEVEL` | `packages/atif-converter/src/atif_converter/infrastructure/source_archive.py:49` | 2026-09-27 |
-| `ArchivedSourceFile` | `packages/atif-converter/src/atif_converter/infrastructure/source_archive.py:63` | 2026-09-27 |
+| `read_codex_rollout` | `packages/atif-converter/src/atif_converter/infrastructure/codex_converter.py:43` | 2026-09-11 |
+| `ARCHIVE_ZSTD_LEVEL` | `packages/atif-converter/src/atif_converter/infrastructure/source_archive.py:51` | 2026-09-27 |
+| `ArchivedSourceFile` | `packages/atif-converter/src/atif_converter/infrastructure/source_archive.py:65` | 2026-09-27 |
 | `Compressed` | `packages/atif-corpus/src/atif_corpus/infrastructure/compress_artifacts.py:57` | 2026-09-28 |
 | `Requires` | `packages/atif-duck/src/atif_duck/domain/examples.py:54` | 2026-08-28 |
 | `Category` | `packages/atif-duck/src/atif_duck/domain/examples.py:60` | 2026-08-28 |
@@ -266,10 +266,10 @@ numbers follow it as plain numbers.
   `REPORTED_COST_SOURCE_COST_STATE` make up the dict entry at `:398`, and
   `REPORTED_UNKNOWN_MODEL_COST_KEY` is the key written at `:402`.
 - `read_codex_rollout` is called at
-  `packages/atif-converter/src/atif_converter/infrastructure/codex_converter.py:66`.
+  `packages/atif-converter/src/atif_converter/infrastructure/codex_converter.py:72`.
 - `ARCHIVE_ZSTD_LEVEL` sets the compressor level at
-  `packages/atif-converter/src/atif_converter/infrastructure/source_archive.py:112`;
-  `ArchivedSourceFile` annotates `:86` and is constructed at `:121`.
+  `packages/atif-converter/src/atif_converter/infrastructure/source_archive.py:119`;
+  `ArchivedSourceFile` annotates `:93` and is constructed at `:128`.
 - `Compressed` is the return type of `measure_compressed` at
   `packages/atif-corpus/src/atif_corpus/infrastructure/compress_artifacts.py:114`
   and of `compress_in_place` on line 121, and is constructed at `:118` and
@@ -347,7 +347,7 @@ modules that declare no `__all__` at all, so they're module-internal helpers:
   (`TABLE_FILENAME`).
 - `packages/atif-converter/src/atif_converter/infrastructure/claude_code_converter.py:46`
   (`staged_side_name`) and
-  `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:58`
+  `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:62`
   (`require_transcript_file`).
 - `packages/atif-corpus/src/atif_corpus/application/materialize.py:211`
   (`MaterializationFailure`), `:322` (`DEFAULT_SINK_BATCH_SIZE`), and `:1418`
@@ -359,7 +359,7 @@ modules that declare no `__all__` at all, so they're module-internal helpers:
   (`SourceDelta`).
 - `packages/atif-corpus/src/atif_corpus/infrastructure/atomic.py:36`
   (`COMPACT_SEPARATORS`),
-  `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:60`
+  `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:62`
   (`WATCHED_SIDE_FILE_GLOBS`), and
   `packages/atif-corpus/src/atif_corpus/infrastructure/source_archive.py:51`
   (`ARCHIVE_CODEC`) with `:122` (`read_manifest`).

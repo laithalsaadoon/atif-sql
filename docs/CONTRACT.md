@@ -181,6 +181,29 @@ proofs are out of scope for the workspace.
 - Codex layout: $CODEX_HOME/sessions/<YYYY>/<MM>/<DD>/rollout-<ts>-<uuid>.jsonl,
   transcript depth 3, no side files. session_id is the trailing UUID of the
   rollout filename, so it survives the date nesting.
+- A Codex rollout has a second on-disk form, rollout-<ts>-<uuid>.jsonl.zst in
+  the same directory: the plain file's bytes as zstd (Codex writes one frame),
+  which Codex's `local_thread_store_compression` feature leaves in place of a
+  rollout not modified for 7 days, with the plain file's mtime (Codex 0.177.1:
+  the feature is under development and off by default). It is the same
+  session: the session_id, the trajectory, the loss report, and the edges
+  (source_file names the plain rollout-<ts>-<uuid>.jsonl) equal the plain
+  file's. While both files exist the plain one is the session and the
+  compressed one is not read, as in Codex; only a regular file under the
+  plain name counts, so a directory named like it hides nothing.
+  meta.source_files and meta.source_archive name the file that was read, and
+  the archive holds it as stored (its member is
+  rollout-<ts>-<uuid>.jsonl.zst.zst). A rollout that changes form has a new
+  source path, so the next pass converts it once more.
+  A compressed rollout that is not zstd, holds no bytes, ends inside a frame
+  (whether or not the frame declares its size), or decodes past a bound is a
+  per-session conversion failure. The bounds are 1 GiB in all, 128 MiB in one
+  line, 4,194,304 lines, and 16,777,216 JSON values, counted as one for each
+  line plus one for each `,`, `:`, `[`, `{` and `\u` escape in it, which
+  covers every member, element and key the line can parse to, JSON carried
+  inside its strings included. Claude
+  Code has no compressed form: a <session>.jsonl.zst there is not a
+  transcript.
 - One Codex rollout converts to one trajectory, by construction: the converter
   reads the one file it is given. A Codex sub-agent writes a rollout of its
   own, so it is a session of its own; the subagents view lists it under the

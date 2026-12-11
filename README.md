@@ -11,7 +11,8 @@
 ATIF-native analytics over agent trajectories.
 
 Claude Code sessions (`~/.claude/projects/**/*.jsonl`) and Codex CLI rollouts
-(`~/.codex/sessions/**/rollout-*.jsonl`) are converted to ATIF (Harbor's Agent
+(`~/.codex/sessions/**/rollout-*.jsonl`, or `rollout-*.jsonl.zst` once Codex has
+compressed one) are converted to ATIF (Harbor's Agent
 Trajectory Interchange Format, see the Harbor ATIF RFC: RFC-0001 in
 <https://github.com/laude-institute/harbor>), materialized as a corpus, and
 queried through DuckDB views. Converting once at the boundary (with an
@@ -154,6 +155,16 @@ defaulting to `claude-code`. Pick `codex` and both roots move with it: the sourc
 becomes `$CODEX_HOME` (default `~/.codex`) `/sessions`, and the corpus becomes
 `~/.atif-sql/corpus/codex`. An explicit `--source-root`, `--corpus-root`, or the
 matching `ATIF_SQL_*` env var still wins.
+
+Codex can store a rollout it hasn't touched for a week zstd-compressed, as
+`rollout-<ts>-<uuid>.jsonl.zst` in the same directory. That is Codex's
+`local_thread_store_compression` feature, which Codex 0.177.1 marks as under
+development and leaves off by default. `convert --agent codex` takes either file, and
+`materialize --agent codex` finds both: the session id, the trajectory, and the
+edges are the same in either form, and while both files exist the plain one is
+read, as Codex reads it. A compressed rollout that is damaged, empty, or cut
+short fails as that one session, and so does one that decodes past a bound:
+1 GiB in all, 128 MiB in one line, 4,194,304 lines, or 16,777,216 JSON values.
 
 ```bash
 atif-sql materialize --agent codex

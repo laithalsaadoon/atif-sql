@@ -3,7 +3,7 @@
 Risk here is a score over signals a command can produce, each countable and each tied to a
 line of source: `2 × T + 2 × E + 0.5 × W + 1 × C + 1 × H + U/10`. `T` counts defects a type
 checker located in the file; `E` and `W` count `error`- and `warn`-severity scanner findings from
-the scanner report tier (`mise.toml:675`); `C` counts complexity ratchets the ruff config
+the scanner report tier (`mise.toml:679`); `C` counts complexity ratchets the ruff config
 sets at a function living in this file (`pyproject.toml:334-357`); `H` counts distinct unguarded
 concurrency or IO windows, where a window whose own docstring names its recovery does not count;
 and `U` is uncovered units (missed lines plus missed branches) under the branch-coverage config

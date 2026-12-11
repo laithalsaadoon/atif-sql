@@ -2,7 +2,8 @@
 
 ATIF-native analytics over agent trajectories from Claude Code
 (`~/.claude/projects/**/*.jsonl`) and Codex CLI
-(`~/.codex/sessions/**/rollout-*.jsonl`).
+(`~/.codex/sessions/**/rollout-*.jsonl`, or `rollout-*.jsonl.zst` for a rollout
+Codex stored zstd-compressed).
 Instead of SQL views over raw JSONL, this stack converts sessions to ATIF
 (Harbor's Agent Trajectory Interchange Format), materializes a corpus of ATIF
 documents, and layers DuckDB views on top. One corpus holds one agent, and
@@ -203,6 +204,31 @@ Rules of the road:
   agents, and by `test_source_archive.py::TestArchivingCostsNoRead` with the
   source archive on. Don't add a reader that opens the session again; take the
   records from the `LoadedSession`, and take raw bytes from the re-check pass.
+- A Codex rollout has two on-disk forms: `rollout-<ts>-<uuid>.jsonl`, and the
+  same name with `.zst` appended once Codex has compressed it (one zstd frame;
+  the `local_thread_store_compression` feature, which Codex 0.177.1 marks as
+  under development and leaves off by default;
+  `codex-rs/rollout/src/compression.rs` upstream).
+  Every reader takes both: discovery (`SourceLayout.is_transcript`,
+  `plain_name` and `compressed_name` in atif-corpus, where the plain file wins
+  while both exist, as it does for Codex, and wins as a regular file only: a
+  directory under the plain name hides nothing), the converter
+  (`raw_records.open_transcript_text`, the one place the compressed form is
+  decoded), the conformance tool's scan, and the `codex_compressed` fuzz
+  target. The fingerprint and the source archive are of the file as stored
+  (the compressed bytes), names derived from the file (the session id, an
+  edge's `source_file`) are the plain name's, and decoding is bounded
+  (`MAX_DECODED_TRANSCRIPT_BYTES`, 1 GiB; `MAX_DECODED_TRANSCRIPT_LINE_BYTES`,
+  128 MiB a line; `MAX_DECODED_TRANSCRIPT_LINES`, 4,194,304;
+  `MAX_DECODED_TRANSCRIPT_VALUES`, 16,777,216 JSON values counted before each
+  line is parsed; and zstd's default window limit). Bytes alone are not enough,
+  because parsed text costs many times its size: one line is held several
+  times over while it is parsed, and text that is all structure, such as a
+  file of `{}` lines or one line of empty lists, parses to about twenty-five
+  times its size. A file that is damaged, empty, cut short, or past a bound is
+  a `ConversionError` for that one session. The bounds are for the compressed form only, and a
+  plain file is read as it always was. A new form goes through all of those
+  readers, not one.
 - loguru only, never stdlib logging (ruff banned-api enforces it).
 - SQL text is constants only. No corpus path may be spliced into a statement:
   `read_json(?)` takes globs and file lists as bound parameters, parquet file

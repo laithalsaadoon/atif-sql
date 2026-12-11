@@ -188,6 +188,30 @@ compare with `--source local`. The stand-in sends less than the real API does, s
 be missing or null because of the stand-in, and that is fixed in the stand-in
 (`conformance/atif_conformance/live_claude/standin.py` or `live_codex/standin.py`).
 
+### A new on-disk form (points `claude-code` and `codex`)
+
+The CLI stores a session somewhere else, under another name, or in another encoding. Codex's
+compressed rollout is the example: `rollout-<ts>-<uuid>.jsonl.zst`, the plain file's bytes
+as one zstd frame, written by the `local_thread_store_compression` feature (under
+development and off by default at 0.177.1) in place of a rollout a week old. No record
+changes, so no `shapes` row can see it, and a reader that was not taught the form lists
+nothing and fails nowhere. The tool's own scan (`atif_conformance/scan.py`) is taught the
+form first, and a fixture stored in it
+(`conformance/fixtures/codex/sessions/2026/01/03/`) then makes each untaught reader a row:
+
+- **`read-sessions`** `not-run`: the scan could not decode the file (not zstd, cut short,
+  or past its size bound).
+- **`convert`**: the converter refuses the file. The readers are
+  `atif_converter.infrastructure.raw_records` (`open_transcript_text`) and the suffix
+  check in `harbor_adapter.require_transcript_file`.
+- **`materialize`**, "reads no session id from its file name": the session converts and
+  the corpus's discovery never lists it. Fix `SourceLayout` in
+  `atif_corpus/domain/source_layout.py` and the scan in `infrastructure/scanner.py`.
+
+A form change also goes through the `codex_compressed` fuzz target (or a new one), the
+fixtures, and the text that names the file: `docs/CONTRACT.md`, the README, and the
+`convert` help.
+
 ### An ATIF model change (point `atif`)
 
 harbor changed a model, the validator, or the spec version.
@@ -328,6 +352,11 @@ produces.
 
 ## What the tool does not check
 
+- A recording is minutes old, and Codex compresses a rollout only after a week and only with
+  `local_thread_store_compression` on, so no `live` session is ever in the compressed form.
+  The fixture and the `codex_compressed` fuzz target hold that form; to see a release write
+  it, age a recorded rollout's mtime past 7 days in a kept `--workdir`, run that release's
+  `codex exec` once with the feature enabled, and read the result with `--source local`.
 - Only non-interactive runs are recorded (`claude --print`, `codex exec`), so a record that
   only an interactive session writes appears in `local` sessions and not in `live` ones.
 - The scenarios cover what the list of sources names. A Codex sub-agent, `apply_patch`, MCP calls, web
