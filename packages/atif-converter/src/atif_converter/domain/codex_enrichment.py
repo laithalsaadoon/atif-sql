@@ -398,8 +398,12 @@ def _attach(step: dict[str, Any], ids: list[str]) -> None:
         step["extra"] = extra
     existing = extra.get(_SOURCE_UUIDS)
     merged: list[str] = [str(value) for value in existing] if isinstance(existing, list) else []
+    # Membership through a set: one call's ids go to every step of the call, so
+    # a search of the list per id made a long call cost the cube of its length.
+    seen = set(merged)
     for value in ids:
-        if value not in merged:
+        if value not in seen:
+            seen.add(value)
             merged.append(value)
     extra[_SOURCE_UUIDS] = merged
 

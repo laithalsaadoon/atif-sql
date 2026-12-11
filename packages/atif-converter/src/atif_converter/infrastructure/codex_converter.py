@@ -33,7 +33,11 @@ from typing import Any
 
 from atif_converter.domain.atif import Trajectory
 from atif_converter.domain.codex_conversion import convert_codex_records
-from atif_converter.infrastructure.raw_records import LoadedSession, parse_jsonl_records
+from atif_converter.infrastructure.raw_records import (
+    LoadedSession,
+    open_transcript_text,
+    parse_jsonl_records,
+)
 
 
 def read_codex_rollout(rollout_jsonl: Path) -> list[dict[str, Any]]:
@@ -46,8 +50,10 @@ def read_codex_rollout(rollout_jsonl: Path) -> list[dict[str, Any]]:
     Raises
     ------
         OSError: the file cannot be opened or read.
+        ConversionError: a compressed rollout (``.jsonl.zst``) is damaged or
+            decodes past the reader's bound.
     """
-    with rollout_jsonl.open(encoding="utf-8") as handle:
+    with open_transcript_text(rollout_jsonl) as handle:
         return parse_jsonl_records(handle, rollout_jsonl)
 
 

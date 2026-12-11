@@ -27,7 +27,11 @@ from atif_converter.domain.errors import (
     EmptySessionError,
     InvalidSessionInput,
 )
-from atif_converter.infrastructure.raw_records import LoadedSession, load_session
+from atif_converter.infrastructure.raw_records import (
+    LoadedSession,
+    is_transcript_name,
+    load_session,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,8 +59,11 @@ class ConversionResult:
         return not self.validation_errors
 
 
-def require_transcript_file(path: Path) -> None:
+def require_transcript_file(path: Path, *, compressed_ok: bool = False) -> None:
     """Refuse anything that is not an existing ``.jsonl`` transcript.
+
+    ``compressed_ok`` also admits ``.jsonl.zst``, the form Codex stores a cold
+    rollout in. Claude Code writes no such file, so its use case leaves it off.
 
     Called at the TOP of each use case, before the fingerprint snapshot: the
     snapshot stats every discovered file, so a path that does not exist reached
@@ -68,8 +75,9 @@ def require_transcript_file(path: Path) -> None:
     ------
         InvalidSessionInput: the path is absent, or not a ``.jsonl`` file.
     """
-    if path.suffix != ".jsonl" or not path.is_file():
-        msg = f"not a session JSONL file: {path}"
+    if not is_transcript_name(path, compressed_ok=compressed_ok) or not path.is_file():
+        forms = " (.jsonl, or .jsonl.zst for a compressed Codex rollout)" if compressed_ok else ""
+        msg = f"not a session JSONL file{forms}: {path}"
         raise InvalidSessionInput(msg)
 
 
@@ -88,7 +96,7 @@ def validate_trajectory(trajectory: dict[str, Any]) -> tuple[str, ...]:
     return () if ok else tuple(str(e) for e in validator.errors)
 
 
-def read_session(session_jsonl: Path) -> LoadedSession:
+def read_session(session_jsonl: Path, *, compressed_ok: bool = False) -> LoadedSession:
     """Read one session's files once, fingerprinted and parsed in the same pass.
 
     The reader half of the seam: :func:`convert_loaded_session` converts what
@@ -99,10 +107,12 @@ def read_session(session_jsonl: Path) -> LoadedSession:
 
     Raises
     ------
-        InvalidSessionInput: ``session_jsonl`` is not an existing ``.jsonl`` file.
-        ConversionError: a discovered file is not UTF-8.
+        InvalidSessionInput: ``session_jsonl`` is not an existing ``.jsonl`` file
+            (or, with ``compressed_ok``, ``.jsonl.zst``).
+        ConversionError: a discovered file is not UTF-8, or a compressed one is
+            damaged or decodes past the reader's bound.
     """
-    require_transcript_file(session_jsonl)
+    require_transcript_file(session_jsonl, compressed_ok=compressed_ok)
     try:
         return load_session(session_jsonl)
     except UnicodeDecodeError as exc:

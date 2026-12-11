@@ -239,6 +239,273 @@ class TestCodexMaterialization:
         assert report.materialized_count == 1
 
 
+def compress_rollout(rollout: Path) -> Path:
+    """Replace a plain rollout with its ``.jsonl.zst`` form, as Codex does: same mtime.
+
+    The corpus reads names and mtimes only, so the bytes here need not be zstd.
+    """
+    mtime_ns = rollout.stat().st_mtime_ns
+    compressed = rollout.with_name(rollout.name + ".zst")
+    compressed.write_bytes(rollout.read_bytes())
+    os.utime(compressed, ns=(mtime_ns, mtime_ns))
+    rollout.unlink()
+    return compressed
+
+
+class TestCompressedRollouts:
+    """Codex stores a cold rollout as ``rollout-<ts>-<uuid>.jsonl.zst`` (0.177.1, flag-gated)."""
+
+    def test_a_compressed_rollout_is_discovered_under_the_same_session_id(
+        self, codex_source_root: Path
+    ) -> None:
+        compressed = compress_rollout(
+            write_rollout(codex_source_root, SESSION_A, mtime_ns=STALE_NS)
+        )
+        (session,) = scan_source_root(codex_source_root, CODEX_LAYOUT)
+        assert session.session_id == SESSION_A
+        assert session.session_jsonl == str(compressed)
+        assert dict(session.source_mtimes) == {str(compressed): STALE_NS}
+
+    def test_the_plain_file_wins_while_both_forms_exist(self, codex_source_root: Path) -> None:
+        rollout = write_rollout(codex_source_root, SESSION_A, mtime_ns=STALE_NS)
+        rollout.with_name(rollout.name + ".zst").write_bytes(b"made-up bytes")
+        (session,) = scan_source_root(codex_source_root, CODEX_LAYOUT)
+        assert session.session_jsonl == str(rollout)
+        assert list(session.source_mtimes) == [str(rollout)]
+
+    def test_names_that_only_resemble_a_compressed_rollout_are_skipped(
+        self, codex_source_root: Path
+    ) -> None:
+        day = codex_source_root / "2026" / "09" / "11"
+        day.mkdir(parents=True)
+        for name in (
+            f"rollout-2026-09-11T00-00-00-{SESSION_A}.zst",
+            f"rollout-2026-09-11T00-00-00-{SESSION_A}.jsonl.zst.tmp",
+            "rollout-compress-locked-abc123.tmp",
+            ".rollout-materialize-abc123",
+            f"notes-{SESSION_A}.jsonl.zst",
+        ):
+            (day / name).write_bytes(b"made-up bytes")
+        assert scan_source_root(codex_source_root, CODEX_LAYOUT) == ()
+
+    def test_a_directory_named_like_the_plain_file_does_not_hide_the_compressed_rollout(
+        self, codex_source_root: Path, tmp_path: Path
+    ) -> None:
+        """The plain name wins as a regular file only: a directory under it is no rollout."""
+        compressed = compress_rollout(
+            write_rollout(codex_source_root, SESSION_A, mtime_ns=STALE_NS)
+        )
+        decoy = compressed.with_name(compressed.name.removesuffix(".zst"))
+        decoy.mkdir()
+        (decoy / "inside.jsonl").write_bytes(b"{}\n")
+        (session,) = scan_source_root(codex_source_root, CODEX_LAYOUT)
+        assert session.session_jsonl == str(compressed)
+        assert list(session.source_mtimes) == [str(compressed)]
+        report = _materialize_codex(codex_source_root, tmp_path / "corpus")
+        assert (report.materialized_count, report.failures) == (1, ())
+
+    def test_a_symlink_to_a_plain_file_still_wins(self, codex_source_root: Path) -> None:
+        """A link that resolves to a regular file is read as the plain rollout, as before."""
+        rollout = write_rollout(codex_source_root, SESSION_A, mtime_ns=STALE_NS)
+        target = rollout.with_name("stored-elsewhere")
+        rollout.rename(target)
+        rollout.symlink_to(target)
+        rollout.with_name(rollout.name + ".zst").write_bytes(b"made-up bytes")
+        (session,) = scan_source_root(codex_source_root, CODEX_LAYOUT)
+        assert session.session_jsonl == str(rollout)
+
+    def test_a_plain_name_that_cannot_be_examined_still_wins(
+        self, codex_source_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A stat error is not proof of a directory: the plain file stays the session, unread."""
+        rollout = write_rollout(codex_source_root, SESSION_A, mtime_ns=STALE_NS)
+        rollout.with_name(rollout.name + ".zst").write_bytes(b"made-up bytes")
+        real = Path.stat
+
+        def failing_stat(self: Path, **kwargs: bool) -> os.stat_result:
+            if self == rollout:
+                raise PermissionError(13, "Permission denied", str(self))
+            return real(self, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", failing_stat)
+        scan = scan_sources(codex_source_root, CODEX_LAYOUT)
+        assert scan.sessions == ()
+        assert dict(scan.unreadable) == {SESSION_A: str(rollout)}
+
+    def test_a_plain_file_that_vanishes_during_the_scan_leaves_the_compressed_one(
+        self, codex_source_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Codex removes the plain file once the compressed one is published: the session stays."""
+        rollout = write_rollout(codex_source_root, SESSION_A, mtime_ns=STALE_NS)
+        compressed = rollout.with_name(rollout.name + ".zst")
+        compressed.write_bytes(b"made-up bytes")
+        os.utime(compressed, ns=(STALE_NS, STALE_NS))
+        real = Path.stat
+
+        def stat_after_removal(self: Path, **kwargs: bool) -> os.stat_result:
+            if self == rollout:
+                rollout.unlink(missing_ok=True)
+            return real(self, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", stat_after_removal)
+        (session,) = scan_source_root(codex_source_root, CODEX_LAYOUT)
+        assert session.session_jsonl == str(compressed)
+
+    def test_a_rollout_swapped_to_its_other_form_after_the_listing_is_still_found(
+        self, codex_source_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The listed file is gone by the time it is read, and the session is under the other name."""
+        rollout = write_rollout(codex_source_root, SESSION_A, mtime_ns=STALE_NS)
+        compressed = rollout.with_name(rollout.name + ".zst")
+        content = rollout.read_bytes()
+        real = Path.stat
+        stats = 0
+
+        def stat_then_compress(self: Path, **kwargs: bool) -> os.stat_result:
+            nonlocal stats
+            if self == rollout:
+                stats += 1
+                if stats == 1:
+                    compressed.write_bytes(content)
+                    os.utime(compressed, ns=(STALE_NS, STALE_NS))
+                    rollout.unlink()
+            return real(self, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", stat_then_compress)
+        (session,) = scan_source_root(codex_source_root, CODEX_LAYOUT)
+        assert (session.session_id, session.session_jsonl) == (SESSION_A, str(compressed))
+        assert dict(session.source_mtimes) == {str(compressed): STALE_NS}
+
+    def test_a_compressed_rollout_resumed_after_the_listing_is_still_found(
+        self, codex_source_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        compressed = compress_rollout(
+            write_rollout(codex_source_root, SESSION_A, mtime_ns=STALE_NS)
+        )
+        plain = compressed.with_name(compressed.name.removesuffix(".zst"))
+        content = compressed.read_bytes()
+        real = Path.stat
+        resumed = False
+
+        def stat_then_resume(self: Path, **kwargs: bool) -> os.stat_result:
+            nonlocal resumed
+            if self == compressed and not resumed:
+                resumed = True
+                plain.write_bytes(content)
+                os.utime(plain, ns=(STALE_NS, STALE_NS))
+                compressed.unlink()
+            return real(self, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", stat_then_resume)
+        (session,) = scan_source_root(codex_source_root, CODEX_LAYOUT)
+        assert (session.session_id, session.session_jsonl) == (SESSION_A, str(plain))
+
+    def test_a_rollout_gone_in_both_forms_is_simply_not_in_the_scan(
+        self, codex_source_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        rollout = write_rollout(codex_source_root, SESSION_A, mtime_ns=STALE_NS)
+        real = Path.stat
+
+        def stat_after_removal(self: Path, **kwargs: bool) -> os.stat_result:
+            if self == rollout:
+                rollout.unlink(missing_ok=True)
+            return real(self, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", stat_after_removal)
+        scan = scan_sources(codex_source_root, CODEX_LAYOUT)
+        assert (scan.sessions, dict(scan.unreadable)) == ((), {})
+
+    def test_claude_code_has_no_compressed_form(self) -> None:
+        assert not CLAUDE_CODE_LAYOUT.is_transcript(f"{SESSION_A}.jsonl.zst")
+        assert CLAUDE_CODE_LAYOUT.session_id(f"{SESSION_A}.jsonl.zst") is None
+        assert CODEX_LAYOUT.session_id(f"rollout-2026-09-11T00-00-00-{SESSION_A}.jsonl.zst") == (
+            SESSION_A
+        )
+
+    def test_a_claude_code_tree_lists_no_compressed_file(self, tmp_path: Path) -> None:
+        """Claude Code stays plain-only: a ``.jsonl.zst`` is neither a session nor a side file."""
+        root = tmp_path / "projects"
+        main = write_session(root, SESSION_A, mtime_ns=STALE_NS)
+        main.with_name(f"{SESSION_B}.jsonl.zst").write_bytes(b"made-up bytes")
+        main.with_name(main.name + ".zst").write_bytes(b"made-up bytes")
+        side = main.with_suffix("") / "subagents"
+        side.mkdir(parents=True)
+        (side / "agent-x.jsonl.zst").write_bytes(b"made-up bytes")
+        (session,) = scan_source_root(root, CLAUDE_CODE_LAYOUT)
+        assert session.session_id == SESSION_A
+        assert list(session.source_mtimes) == [str(main)]
+
+    def test_an_unlistable_day_dir_resolves_a_compressed_watermark_path(
+        self, codex_source_root: Path
+    ) -> None:
+        path = f"{codex_source_root}/2026/09/11/rollout-2026-09-11T00-00-00-{SESSION_A}.jsonl.zst"
+        assert CODEX_LAYOUT.session_from_watermark_path(str(codex_source_root), path) == (
+            SESSION_A,
+            path,
+        )
+
+    def test_a_rollout_codex_compresses_stays_one_session_and_is_not_marked_removed(
+        self, codex_source_root: Path, tmp_path: Path
+    ) -> None:
+        corpus_root = tmp_path / "corpus"
+        rollout = write_rollout(codex_source_root, SESSION_A, mtime_ns=STALE_NS)
+        _materialize_codex(codex_source_root, corpus_root)
+        compressed = compress_rollout(rollout)
+
+        second = _materialize_codex(codex_source_root, corpus_root)
+        assert second.removed_session_ids == ()
+        assert second.materialized_count == 1, "the session's source path changed"
+        layout = CorpusLayout(corpus_root=corpus_root)
+        meta = json.loads(layout.meta_path(SESSION_A).read_text(encoding="utf-8"))
+        assert meta["source_present"] is True
+        assert meta["source_files"] == [str(compressed)]
+        assert [path.name for path in layout.sessions_dir.iterdir()] == [SESSION_A]
+
+        third = _materialize_codex(codex_source_root, corpus_root)
+        assert (third.materialized_count, third.up_to_date_count) == (0, 1)
+
+    def test_a_session_marked_removed_when_codex_compressed_it_comes_back(
+        self, codex_source_root: Path, tmp_path: Path
+    ) -> None:
+        """A corpus written before this form was read: the session returns on the next pass."""
+        corpus_root = tmp_path / "corpus"
+        rollout = write_rollout(codex_source_root, SESSION_A, mtime_ns=STALE_NS)
+        write_rollout(codex_source_root, SESSION_B, mtime_ns=STALE_NS)
+        _materialize_codex(codex_source_root, corpus_root)
+        content = rollout.read_bytes()
+        rollout.unlink()
+        removed = _materialize_codex(codex_source_root, corpus_root)
+        assert removed.removed_session_ids == (SESSION_A,)
+
+        compressed = rollout.with_name(rollout.name + ".zst")
+        compressed.write_bytes(content)
+        os.utime(compressed, ns=(STALE_NS, STALE_NS))
+        back = _materialize_codex(codex_source_root, corpus_root)
+        assert (back.materialized_count, back.removed_session_ids) == (1, ())
+        meta = json.loads(
+            CorpusLayout(corpus_root=corpus_root).meta_path(SESSION_A).read_text(encoding="utf-8")
+        )
+        assert meta["source_present"] is True
+        assert meta["source_files"] == [str(compressed)]
+
+    def test_a_compressed_rollout_codex_resumes_goes_back_to_plain(
+        self, codex_source_root: Path, tmp_path: Path
+    ) -> None:
+        corpus_root = tmp_path / "corpus"
+        compressed = compress_rollout(
+            write_rollout(codex_source_root, SESSION_A, mtime_ns=STALE_NS)
+        )
+        first = _materialize_codex(codex_source_root, corpus_root)
+        assert first.materialized_count == 1
+        plain = compressed.with_name(compressed.name.removesuffix(".zst"))
+        plain.write_bytes(compressed.read_bytes())
+        os.utime(plain, ns=(STALE_NS, STALE_NS))
+        compressed.unlink()
+        second = _materialize_codex(codex_source_root, corpus_root)
+        assert second.removed_session_ids == ()
+        assert second.materialized_count == 1
+
+
 class TestOneCorpusHoldsOneAgent:
     """The corpus's own ``meta.agent`` is a discriminator, not just provenance.
 
