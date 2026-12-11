@@ -20,10 +20,12 @@ where ``str.splitlines`` also splits on U+2028 / U+2029 / form feed, which are
 legal unescaped inside a JSON string — a rollout carrying one would parse into
 different records under the two loops.
 
-What differs from harbor's read is the ``session_id`` fallback for a rollout
-with no ``session_meta``: harbor uses the directory's name, which in its own
-layout is the ``<DD>`` day directory; here that is the rollout's parent
-directory name, the same value on a real Codex tree.
+That is harbor 0.24.0's read. harbor 0.28.0 reads every rollout under the
+directory and nests each child thread in its parent; staged alone, one rollout
+is still one trajectory, which is the case this module is. Its ``session_id``
+fallback for a rollout with no usable ``session_meta`` id is the file's stem
+(0.24.0 used the directory's name), and for a compressed rollout that is the
+plain name's stem, as every other name derived from the file is.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ from atif_converter.infrastructure.raw_records import (
     LoadedSession,
     open_transcript_text,
     parse_jsonl_records,
+    plain_transcript_path,
 )
 
 
@@ -70,7 +73,9 @@ def convert_codex_rollout(rollout_jsonl: Path) -> Trajectory | None:
         OSError: the file cannot be opened or read.
     """
     raw_events = read_codex_rollout(rollout_jsonl)
-    return convert_codex_records(raw_events, fallback_session_id=rollout_jsonl.parent.name)
+    return convert_codex_records(
+        raw_events, fallback_session_id=plain_transcript_path(rollout_jsonl).stem
+    )
 
 
 def convert_loaded_codex_rollout(loaded: LoadedSession) -> Trajectory | None:
@@ -82,7 +87,9 @@ def convert_loaded_codex_rollout(loaded: LoadedSession) -> Trajectory | None:
     business, as it was before.
     """
     rollout_jsonl = loaded.snapshot.session_jsonl
-    return convert_codex_records(loaded.main_records, fallback_session_id=rollout_jsonl.parent.name)
+    return convert_codex_records(
+        loaded.main_records, fallback_session_id=plain_transcript_path(rollout_jsonl).stem
+    )
 
 
 __all__ = ["convert_codex_rollout", "convert_loaded_codex_rollout", "read_codex_rollout"]

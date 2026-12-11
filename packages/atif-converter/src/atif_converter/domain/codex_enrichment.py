@@ -56,6 +56,15 @@ Sub-agent lineage
     (each present only when nonzero). Neither becomes a step, for the reason
     its gap gives, so the count is what tells a reader how much is missing.
 
+``INHERITED_HISTORY_DROPPED``
+    A forked sub-agent's rollout opens with a copy of its parent's turns, which
+    the port drops as harbor 0.28.0 does
+    (:func:`~atif_converter.domain.codex_fidelity.inherited_record_flags`).
+    Every pass below skips those records, so no step is attributed to one and
+    none is counted, and ``trajectory.extra["codex_inherited_record_count"]``
+    says how many the rollout carried (present only when nonzero). Record ids
+    are still taken over the whole file, so they are the ids in ``edges.jsonl``.
+
 ATTRIBUTION STRATEGY: identity first, and position only where the format
 leaves no id
 -----------------------------------------------------------------------------
@@ -111,6 +120,7 @@ from typing import Any
 from loguru import logger
 
 from atif_converter.domain.codex_edges import build_codex_edges
+from atif_converter.domain.codex_fidelity import inherited_record_flags
 
 _SOURCE_UUIDS = "source_uuids"
 _TRUNCATED_AT = "enrichment_truncated_at_step"
@@ -148,6 +158,10 @@ _UNCONVERTED_ITEM_COUNTS: dict[str, str] = {
     "agent_message": "codex_agent_message_count",
     "additional_tools": "codex_additional_tools_count",
 }
+
+#: ``trajectory.extra`` count of the records a sub-agent rollout inherited from
+#: its parent thread, which are dropped (``INHERITED_HISTORY_DROPPED``).
+INHERITED_RECORD_COUNT_KEY = "codex_inherited_record_count"
 
 #: Payload types that CONSUME a pending reasoning record, mirroring harbor's
 #: normalization: each one clears ``pending_reasoning`` after reading it.
@@ -211,6 +225,8 @@ class _RolloutIndex:
     unconverted_items: dict[str, int] = field(default_factory=dict)
     #: The first ``session_meta`` record's payload, the one the port reads.
     session_meta: dict[str, Any] | None = None
+    #: Records the rollout inherited from its parent thread, which no pass reads.
+    inherited_count: int = 0
 
 
 def _index_rollout(records: list[tuple[dict[str, Any], str]]) -> _RolloutIndex:
@@ -225,6 +241,7 @@ def _index_rollout(records: list[tuple[dict[str, Any], str]]) -> _RolloutIndex:
     """
     index = _RolloutIndex()
     edges = build_codex_edges(records)
+    inherited = inherited_record_flags([record for record, _source_file in records])
     api_call_number = 1
     current_api_call = "api_call_1"
     saw_model_output = False
@@ -234,7 +251,10 @@ def _index_rollout(records: list[tuple[dict[str, Any], str]]) -> _RolloutIndex:
     #: carries the call's request id, not the one live at output time.
     pending_call_api: dict[str, str] = {}
 
-    for (record, _source_file), edge in zip(records, edges, strict=True):
+    for position, ((record, _source_file), edge) in enumerate(zip(records, edges, strict=True)):
+        if inherited is not None and inherited[position]:
+            index.inherited_count += 1
+            continue
         record_id = str(edge["uuid"])
         record_type = record.get("type")
         payload = _payload(record)
@@ -470,6 +490,8 @@ def enrich_codex_trajectory(
     _record_cache_total(trajectory, extra)
     if index.compaction_count:
         extra["codex_compaction_count"] = index.compaction_count
+    if index.inherited_count:
+        extra[INHERITED_RECORD_COUNT_KEY] = index.inherited_count
     for count_key in _UNCONVERTED_ITEM_COUNTS.values():
         if index.unconverted_items.get(count_key):
             extra[count_key] = index.unconverted_items[count_key]

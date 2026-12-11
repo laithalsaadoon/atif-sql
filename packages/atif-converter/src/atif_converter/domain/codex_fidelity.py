@@ -18,12 +18,16 @@ Gaps (8) to (10)
 came later, with Codex's multi-agent rollouts. They were read off the
 protocol source of ``openai/codex`` at ``rust-v0.175.0`` and checked against
 harbor 0.28.0's converter, which dispatches on the same six payload types and
-reads none of the three.
+reads none of the three. Gap (11) is harbor 0.28.0's own behavior, followed
+here by the maintainer's decision: a sub-agent rollout's inherited records
+are left out of its steps (:func:`inherited_record_flags`).
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from enum import Enum
+from typing import Any
 
 
 class CodexRecordType(Enum):
@@ -157,6 +161,17 @@ class CodexFidelityGap(Enum):
     #: ``record_counts`` and reaches neither a step nor a session event.
     INTER_AGENT_METADATA_DROPPED = "codex_inter_agent_metadata_dropped"
 
+    #: (11) A sub-agent spawned as a fork of a thread with paginated history
+    #: starts its rollout with a copy of the parent thread's model context, and
+    #: its ``session_meta`` states the first ordinal that is the sub-agent's own
+    #: (``subagent_history_start_ordinal``). Those copied records are the
+    #: parent's turns, already in the parent's session, so they become no step,
+    #: no session event and no attribution here, as in harbor 0.28.0
+    #: (:func:`inherited_record_flags`). They stay in ``record_counts`` and in
+    #: ``edges.jsonl``, count as dropped, and
+    #: ``trajectory.extra["codex_inherited_record_count"]`` says how many.
+    INHERITED_HISTORY_DROPPED = "codex_inherited_history_dropped"
+
 
 #: Gaps every harbor 0.22.0 Codex conversion exhibits regardless of rollout
 #: content — the structural set, mirroring the Claude Code policy's.
@@ -165,3 +180,71 @@ CODEX_STRUCTURAL_GAPS: frozenset[CodexFidelityGap] = frozenset(
         CodexFidelityGap.ITEM_IDS_NOT_PRESERVED,
     }
 )
+
+
+#: The ``session_meta`` member that names the first ordinal of a sub-agent's
+#: own history (``SessionMeta.subagent_history_start_ordinal`` in
+#: ``codex-rs/protocol/src/protocol.rs``, read at ``rust-v0.177.1``).
+HISTORY_START_KEY = "subagent_history_start_ordinal"
+#: The per-file position Codex stamps on each record of a paginated rollout.
+ORDINAL_KEY = "ordinal"
+
+
+def _history_start(records: Sequence[Any]) -> tuple[int, int] | None:
+    """The first ``session_meta`` record's index and the marker it states, if it cuts.
+
+    harbor 0.28.0's test, member for member (``_read_rollout`` and ``build``
+    in its ``codex.py``): the first ``session_meta`` record must carry an
+    object payload with a non-empty string ``id``, a
+    ``source.subagent.thread_spawn.parent_thread_id`` that is not null, and an
+    integer marker. Any other shape cuts nothing.
+    """
+    for position, record in enumerate(records):
+        if not isinstance(record, dict) or record.get("type") != "session_meta":
+            continue
+        payload = record.get("payload")
+        if not isinstance(payload, dict):
+            return None
+        thread_id = payload.get("id")
+        if not isinstance(thread_id, str) or not thread_id:
+            return None
+        source = payload.get("source")
+        subagent = source.get("subagent") if isinstance(source, dict) else None
+        spawn = subagent.get("thread_spawn") if isinstance(subagent, dict) else None
+        if not isinstance(spawn, dict) or spawn.get("parent_thread_id") is None:
+            return None
+        start = payload.get(HISTORY_START_KEY)
+        return (position, start) if isinstance(start, int) else None
+    return None
+
+
+def inherited_record_flags(records: Sequence[Any]) -> list[bool] | None:
+    """Which records a sub-agent rollout inherited from its parent thread.
+
+    ``None`` when the rollout states no cut (every record is its own), which is
+    every rollout that is not a forked sub-agent's. Otherwise one flag per
+    record, in order: ``True`` for a record harbor 0.28.0 drops before it
+    converts the rollout. harbor keeps the first ``session_meta`` record and
+    every record whose ``ordinal`` is an integer at or above
+    ``subagent_history_start_ordinal``; a record with no integer ordinal is
+    dropped with the prefix. The cut is by ordinal alone, so it does not
+    depend on where in the file a record sits.
+    """
+    found = _history_start(records)
+    if found is None:
+        return None
+    meta_position, start = found
+    flags: list[bool] = []
+    for position, record in enumerate(records):
+        ordinal = record.get(ORDINAL_KEY) if isinstance(record, dict) else None
+        own = position == meta_position or (isinstance(ordinal, int) and ordinal >= start)
+        flags.append(not own)
+    return flags
+
+
+def own_records[T](records: list[T]) -> list[T]:
+    """``records`` without the ones :func:`inherited_record_flags` marks; the same list when none is."""
+    flags = inherited_record_flags(records)
+    if flags is None or not any(flags):
+        return records
+    return [record for record, inherited in zip(records, flags, strict=True) if not inherited]

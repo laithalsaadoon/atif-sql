@@ -90,23 +90,23 @@ The catalogs (`VIEW_NAMES`, `MACRO_NAMES`, `ANALYTICS_VIEW_NAMES`,
 
 ## The vendored ATIF models, and the parity oracle behind the ported converters
 
-Defined at: `packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:1009` (Claude Code) and `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:924` (Codex)
+Defined at: `packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:1015` (Claude Code) and `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:979` (Codex)
 
-Production code builds on harbor 0.24.0's ATIF data classes (`harbor.models.trajectories`) and
+Production code builds on harbor 0.28.0's ATIF data classes (`harbor.models.trajectories`) and
 `harbor.utils.trajectory_validator`, vendored in `packages/atif-converter/src/atif_converter/domain/atif/`; harbor itself is a dev
-dependency. `packages/atif-converter/tests/test_vendored_atif.py` compares the copy to the installed harbor. The conversion is a parity port of harbor 0.24.0's
+dependency. `packages/atif-converter/tests/test_vendored_atif.py` compares the copy to the installed harbor. The conversion is a parity port of harbor 0.28.0's
 private converters, and those private methods are reachable from the tests only, as the oracle
-(`packages/atif-converter/tests/harbor_oracle.py:118`, `packages/atif-converter/tests/harbor_oracle.py:135`), frozen to goldens under `packages/atif-converter/tests/goldens/`.
+(`packages/atif-converter/tests/harbor_oracle.py:128`, `packages/atif-converter/tests/harbor_oracle.py:145`), frozen to goldens under `packages/atif-converter/tests/goldens/`.
 
 | Downstream | Type | Touch on change | Citation |
 | --- | --- | --- | --- |
 | `test_dev_only_imports_guard.py`: `ast` guard: no `harbor` or `litellm` import in any `src/` | test | yes | `packages/atif-converter/tests/test_dev_only_imports_guard.py` |
 | `test_vendored_atif.py`: vendored files equal upstream's; both models and validators agree on the goldens | test | yes | `packages/atif-converter/tests/test_vendored_atif.py` |
 | `harbor_adapter.convert_session()` / `codex_adapter.convert_codex_session()`: the seams (converter in, validated dict out) | direct import | yes | `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:167`, `packages/atif-converter/src/atif_converter/infrastructure/codex_adapter.py:75` |
-| `FidelityGap` / `CodexFidelityGap`: the losses the port inherited on purpose; fixing one is a decision to diverge from the oracle | indirect | yes | `packages/atif-converter/src/atif_converter/domain/fidelity.py:83`, `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:87` |
+| `FidelityGap` / `CodexFidelityGap`: the losses the port inherited on purpose; fixing one is a decision to diverge from the oracle | indirect | yes | `packages/atif-converter/src/atif_converter/domain/fidelity.py:83`, `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:91` |
 | `test_harbor_oracle.py`: live oracle equals frozen goldens; a harbor bump that changes conversion fails here first | test | yes | `packages/atif-converter/tests/test_harbor_oracle.py:67` |
 | `test_parity_live.py`: newest N local sessions of each agent, both converters, every diverging path | test | yes | `packages/atif-converter/tests/test_parity_live.py:102` |
-| `atif_converter.domain.enrichment` / `codex_enrichment`: re-derive step identity by replicating the converter's normalization order | indirect | yes | `packages/atif-converter/src/atif_converter/domain/enrichment.py:27-31`, `packages/atif-converter/src/atif_converter/domain/codex_enrichment.py:216` |
+| `atif_converter.domain.enrichment` / `codex_enrichment`: re-derive step identity by replicating the converter's normalization order | indirect | yes | `packages/atif-converter/src/atif_converter/domain/enrichment.py:27-31`, `packages/atif-converter/src/atif_converter/domain/codex_enrichment.py:232` |
 | `EXIT_CODES["harbor_missing"] = 127`: retired, kept so the table never renumbers | config | no | `packages/atif-cli/src/atif_cli/errors.py:67` |
 | `atif_cli.app.materialize`: stamps the vendored models' `UPSTREAM_VERSION` into every `meta.json` as `harbor_version` | direct import | likely | `packages/atif-cli/src/atif_cli/app.py:1011` and `packages/atif-cli/src/atif_cli/app.py:1051` |
 
@@ -265,7 +265,7 @@ driving the CLI reads, so the dict is the surface, not the individual numbers, a
 | `ClassifiedError.to_payload()`: the JSON error envelope on non-TTY stderr | indirect | likely | `packages/atif-cli/src/atif_cli/errors.py:83-91` |
 | `test_app.py`: asserts against the dict, never against a literal, except where the number itself is the claim | test | yes | `packages/atif-cli/tests/test_app.py:42` and `packages/atif-cli/tests/test_app.py:1554` |
 | `test_cron.py`, `test_integration.py`, `test_vss_commands.py`: more suites keyed off the dict | test | yes | `packages/atif-cli/tests/test_cron.py:41`, `packages/atif-cli/tests/test_integration.py:147`, `packages/atif-cli/tests/test_vss_commands.py:23` |
-| `docs/CONTRACT.md:350-417` §CLI: the documented command surface these codes are raised from | config | likely | `docs/CONTRACT.md:350-417` |
+| `docs/CONTRACT.md:373-440` §CLI: the documented command surface these codes are raised from | config | likely | `docs/CONTRACT.md:373-440` |
 
 ### Blast-radius notes
 

@@ -22,7 +22,7 @@ file rather than a main transcript plus a side-file tree:
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -30,6 +30,7 @@ from typing import Any
 from atif_converter.domain.codex_fidelity import (
     CODEX_CONVERTIBLE_ITEM_TYPES,
     CodexRecordType,
+    inherited_record_flags,
 )
 
 _KNOWN_TYPES: dict[str, CodexRecordType] = {
@@ -47,12 +48,18 @@ class CodexSessionCensus:
     ``item_type_counts`` is the full response-item breakdown — which is what
     makes a dropped ``tool_search_call`` visible as a number rather than as an
     absence.
+
+    ``inherited_records`` are the records a sub-agent rollout copied from its
+    parent thread. They are in ``record_counts``, because they are lines of
+    the file and of edges.jsonl, and in neither ``convertible_items`` nor
+    ``item_type_counts``, because the conversion drops them unread.
     """
 
     session_jsonl: Path
     record_counts: dict[CodexRecordType, int] = field(default_factory=dict)
     item_type_counts: dict[str, int] = field(default_factory=dict)
     convertible_items: int = 0
+    inherited_records: int = 0
 
     @property
     def response_items(self) -> int:
@@ -69,20 +76,25 @@ def _record_type(record: dict[str, Any]) -> CodexRecordType:
 
 def codex_census_from_records(
     session_jsonl: Path,
-    records: Iterable[tuple[dict[str, Any], str]],
+    records: Sequence[tuple[dict[str, Any], str]],
 ) -> CodexSessionCensus:
     """Census one rollout's parsed records.
 
-    Only each record's ``type`` and, for a response item, its payload
-    ``type`` are read, so a generator whose records are discarded as they are
-    consumed counts the same as a list.
+    Each record's ``type`` and, for a response item, its payload ``type`` are
+    read, plus the first ``session_meta`` record and each record's ``ordinal``
+    to tell a sub-agent's inherited records from its own.
     """
     counts: dict[CodexRecordType, int] = {}
     item_counts: dict[str, int] = {}
     convertible = 0
-    for record, _source_file in records:
+    flags = inherited_record_flags([record for record, _source_file in records])
+    inherited = 0
+    for position, (record, _source_file) in enumerate(records):
         record_type = _record_type(record)
         counts[record_type] = counts.get(record_type, 0) + 1
+        if flags is not None and flags[position]:
+            inherited += 1
+            continue
         if record_type is not CodexRecordType.RESPONSE_ITEM:
             continue
         payload = record.get("payload")
@@ -97,4 +109,5 @@ def codex_census_from_records(
         record_counts=counts,
         item_type_counts=item_counts,
         convertible_items=convertible,
+        inherited_records=inherited,
     )

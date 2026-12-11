@@ -298,25 +298,25 @@ forbids the import (`packages/atif-corpus/src/atif_corpus/domain/agents.py:25`).
 `convert_and_audit` returns a conversion result paired with a loss report: the trajectory plus an
 accounting of what upstream dropped
 (`packages/atif-converter/src/atif_converter/application/convert_and_audit.py:220`). The conversion is
-ours: `convert_claude_code_records`, a port of harbor 0.24.0's Claude Code converter built on the
-public ATIF data classes (`packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:1009`),
+ours: `convert_claude_code_records`, a port of harbor 0.28.0's Claude Code converter built on the
+public ATIF data classes (`packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:1015`),
 reached through `convert_loaded_claude_code_session`, which takes the records the use case already
 read (`packages/atif-converter/src/atif_converter/infrastructure/claude_code_converter.py:72`), and
 validated with the vendored copy of harbor's `TrajectoryValidator`
 (`packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:84`). The Codex path is
 the same shape one module over: `convert_codex_and_audit`
-(`packages/atif-converter/src/atif_converter/application/convert_codex.py:148`) over
-`convert_codex_records` (`packages/atif-converter/src/atif_converter/domain/codex_conversion.py:924`),
+(`packages/atif-converter/src/atif_converter/application/convert_codex.py:153`) over
+`convert_codex_records` (`packages/atif-converter/src/atif_converter/domain/codex_conversion.py:979`),
 one rollout in and one trajectory out by construction. harbor's own private converters are the
-parity ORACLE, reached from the tests only (`packages/atif-converter/tests/harbor_oracle.py:118`, `:135`),
+parity ORACLE, reached from the tests only (`packages/atif-converter/tests/harbor_oracle.py:128`, `:145`),
 frozen to goldens and diffed against the live corpus. harbor is a dev dependency only: the ATIF
-data classes and validator the converters build on are vendored from harbor 0.24.0 in
+data classes and validator the converters build on are vendored from harbor 0.28.0 in
 `packages/atif-converter/src/atif_converter/domain/atif/` and held to upstream by `packages/atif-converter/tests/test_vendored_atif.py`. The
 known conversion gaps are types rather than prose: `FidelityGap` enumerates them
 (`packages/atif-converter/src/atif_converter/domain/fidelity.py:83`) and a pure enrichment pass repairs
 some of them by re-running harbor's deterministic normalization order over the raw records
 (`packages/atif-converter/src/atif_converter/domain/enrichment.py:241`). Codex has its own set
-(`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:87`), all values namespaced
+(`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:91`), all values namespaced
 `codex_*` so one `gaps_observed` array can carry either agent's, and its own enrichment pass, which
 attributes agent steps by a re-derived `api_call_id` rather than by message text because harbor drops
 empty text parts and an empty assistant message can never be placed by matching

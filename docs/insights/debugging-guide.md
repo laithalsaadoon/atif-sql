@@ -68,7 +68,7 @@ On a pipe the envelope is the last line on stderr, in this shape:
 | A changed session never materializes | Quiescence: the newest source mtime is younger than `quiesce_seconds` (default 300) | `atif-sql status` reports it under `live`; `--force` overrides staleness but never quiescence | `packages/atif-corpus/src/atif_corpus/domain/sessions.py:85`, `packages/atif-corpus/src/atif_corpus/domain/sessions.py:268-269`, `packages/atif-corpus/src/atif_corpus/domain/sessions.py:270-271` |
 | A session stays `live` forever and warns about a FUTURE mtime | The writing host's clock is ahead, so the age is negative and never meets the threshold | Fix the clock on the host writing the transcript | `packages/atif-corpus/src/atif_corpus/domain/sessions.py:108-114` |
 | `materialize` re-converts every quiescent session after `watermark.json` is damaged | An unreadable, wrong-shaped, or non-numeric watermark degrades to empty with a WARNING, so every session reads as stale | Grep `treating corpus as unmaterialized`; the pass writes a fresh watermark, and the cost is one full re-materialization | `packages/atif-corpus/src/atif_corpus/application/materialize.py:425-452` |
-| Every session fails conversion at once, on the same `ConversionError` | The converter is a port of harbor 0.24.0's, so a systematic failure is a bug in the port or a transcript shape it never saw | Run the parity oracle: `ATIF_PARITY_LIMIT=0 uv run pytest packages/atif-converter/tests/test_parity_live.py`, and read the diff paths | `packages/atif-converter/tests/harbor_oracle.py:423` |
+| Every session fails conversion at once, on the same `ConversionError` | The converter is a port of harbor 0.28.0's, so a systematic failure is a bug in the port or a transcript shape it never saw | Run the parity oracle: `ATIF_PARITY_LIMIT=0 uv run pytest packages/atif-converter/tests/test_parity_live.py`, and read the diff paths | `packages/atif-converter/tests/harbor_oracle.py:368` |
 | One session fails with `N source file(s) changed while converting …` | The session is still being written; the snapshot re-check refused to publish inconsistent artifacts | Retry once the session goes quiet; this is self-clearing | `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:199-218`, `packages/atif-converter/src/atif_converter/domain/errors.py:57` |
 | `convert` prints a trajectory and then exits 65 | The enriched trajectory failed the `TrajectoryValidator` vendored from harbor | Read `validation_errors` in the JSON it already printed | `packages/atif-cli/src/atif_cli/app.py:830-842`, `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:84` |
 | `loss_report.json` shows `records_dropped > 0` | Fidelity gap 2: only user and assistant records become steps, and a record `session_events.jsonl` doesn't keep is dropped | Check `gaps_observed` against the named gaps; these are documented losses, not defects | `packages/atif-converter/src/atif_converter/domain/fidelity.py:99-105` |
@@ -237,12 +237,12 @@ Cheapest first. Steps 1 through 6 are free and read-only; step 10 spends money.
   tick exports both `CLAUDE_CONFIG_DIR` and `ATIF_SQL_SOURCE_ROOT` per corpus.
   `scripts/atif-sql-refresh.sh:137-144`, `scripts/atif-sql-refresh.sh:695-696`
 - **Divergence from harbor's conversion:** the converters are parity ports of harbor
-  0.24.0's private ones, and harbor keeps changing those files upstream. Signal:
+  0.28.0's private ones, and harbor keeps changing those files upstream. Signal:
   `test_harbor_oracle.py` reports a golden diff after a harbor bump, or the live
   parity test names diverging JSON paths. Mitigation: each diff is a decision to
   follow upstream or not, and a decision not to follow is named in the oracle's
   `DELIBERATE_DIVERGENCES`; re-freeze the goldens with `ATIF_FREEZE_GOLDENS=1`
-  only after it (`packages/atif-converter/tests/test_harbor_oracle.py:31`). `packages/atif-converter/tests/harbor_oracle.py:53`
+  only after it (`packages/atif-converter/tests/test_harbor_oracle.py:31`). `packages/atif-converter/tests/harbor_oracle.py:63`
 - **`SourceMutatedDuringConversion`:** a session that resumes writing
   mid-conversion would yield a census, a trajectory, and an `edges.jsonl` each
   describing different bytes. Signal: one session failing with a

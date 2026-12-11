@@ -7,7 +7,10 @@ harbor's converter; the goldens pin that path. Every test here pins one
 branch that path does not reach — compaction records, reasoning with a real
 summary, web searches and custom tool calls, the output-blob shapes, the
 ``token_count`` grouping rules, a rollout with no model, a model LiteLLM
-cannot price — and names the harbor 0.22.0 behavior it holds still.
+cannot price — and names the harbor behavior it holds still (0.22.0's, and
+since the oracle moved to harbor 0.28.0 that release's: a model per request,
+zero totals kept, the file stem as the fallback id, and a sub-agent rollout
+without the records it inherited).
 
 Each test asserts the behavior directly, so it can fail on its own after
 harbor drops the private method. While that method is still there, the
@@ -40,8 +43,14 @@ from harbor_oracle import (
     parity_diffs,
 )
 
+from atif_converter.application.convert_codex import convert_codex_and_audit
 from atif_converter.domain.blobs import BlobCollector, extract_codex_blobs
 from atif_converter.domain.codex_conversion import convert_codex_records
+from atif_converter.domain.codex_fidelity import (
+    CodexFidelityGap,
+    inherited_record_flags,
+    own_records,
+)
 from atif_converter.infrastructure.codex_converter import convert_codex_rollout
 
 #: A model LiteLLM's pricing table knows, for the cost branches.
@@ -820,7 +829,7 @@ class TestModelAndCost:
 
 class TestFinalMetricsAndIdentity:
     def test_final_metrics_come_from_the_last_token_count_with_totals(self, tmp_path: Path) -> None:
-        """The LAST ``token_count`` carrying ``total_token_usage`` wins; zero prompt -> absent."""
+        """The LAST ``token_count`` carrying ``total_token_usage`` wins; a zero stays (harbor 0.28.0)."""
         records = [
             _session_meta(),
             _turn_context(),
@@ -844,7 +853,7 @@ class TestFinalMetricsAndIdentity:
         trajectory = _convert(tmp_path, records)
         assert trajectory is not None
         final = trajectory["final_metrics"]
-        assert "total_prompt_tokens" not in final
+        assert final["total_prompt_tokens"] == 0
         assert final["total_completion_tokens"] == 5
         assert final["total_cached_tokens"] == 7
         assert final["total_steps"] == 3
@@ -881,19 +890,35 @@ class TestFinalMetricsAndIdentity:
         assert trajectory is not None
         assert trajectory["agent"]["version"] == CODEX_CLI_VERSION
 
-    def test_no_session_meta_uses_the_parent_directory_name(self, tmp_path: Path) -> None:
-        """harbor falls back to ``session_dir.name``: the ``<DD>`` day directory in its layout.
-
-        Not cross-checked: the oracle stages into a directory named ``sessions``,
-        so harbor's answer there is a staging artifact, not the behavior pinned.
-        """
+    def test_no_session_meta_uses_the_file_stem(self, tmp_path: Path) -> None:
+        """harbor 0.28.0 falls back to the rollout file's stem (0.24.0: the directory's name)."""
         records = [_turn_context(), _user("q"), _assistant("a")]
         rollout = write_codex_rollout(tmp_path / "sessions", records)
-        ours = convert_codex_rollout(rollout)
+        ours = _convert(tmp_path, records)
         assert ours is not None
-        assert ours.session_id == rollout.parent.name == "11"
-        assert ours.agent.version == "unknown"
-        assert ours.agent.extra is None
+        assert ours["session_id"] == rollout.stem
+        assert ours["agent"]["version"] == "unknown"
+        assert "extra" not in ours["agent"]
+
+    @pytest.mark.parametrize("thread_id", [None, "", 7, ["x"]])
+    def test_a_session_meta_id_that_is_no_text_uses_the_file_stem(
+        self, tmp_path: Path, thread_id: object
+    ) -> None:
+        """Only a non-empty string ``id`` names the session; the rest of the record still counts."""
+        meta = _session_meta()
+        meta["payload"]["id"] = thread_id
+        rollout = write_codex_rollout(tmp_path / "sessions", [meta, _user("q")])
+        ours = _convert(tmp_path, [meta, _user("q")])
+        assert ours is not None
+        assert ours["session_id"] == rollout.stem
+        assert ours["agent"]["version"] == CODEX_CLI_VERSION
+
+    def test_a_session_meta_payload_that_is_no_object_is_not_read(self, tmp_path: Path) -> None:
+        meta = _session_meta()
+        meta["payload"] = "not an object"
+        ours = _convert(tmp_path, [meta, _user("q")])
+        assert ours is not None
+        assert ours["agent"]["version"] == "unknown"
 
     def test_developer_role_is_system_and_missing_role_is_user(self, tmp_path: Path) -> None:
         """Any role but ``user`` / ``assistant`` -> ``system``; no role at all -> ``user``."""
@@ -903,6 +928,306 @@ class TestFinalMetricsAndIdentity:
             ("system", "rules"),
             ("user", "no role"),
         ]
+
+
+class TestModelPerRequest:
+    """harbor 0.28.0: a request is named and priced with the model in force at its first output."""
+
+    def test_each_request_takes_its_own_turns_model(self, tmp_path: Path) -> None:
+        records = [
+            _session_meta(),
+            _turn_context(model=PRICED_MODEL),
+            _user("q"),
+            _assistant("a"),
+            _token_count(1000, 20),
+            _turn_context(model=UNPRICED_MODEL, turn_id="turn-2"),
+            _assistant("b"),
+            _token_count(1000, 20),
+        ]
+        trajectory = _convert(tmp_path, records)
+        first, second = _agent_steps(trajectory)
+        assert first["model_name"] == PRICED_MODEL
+        assert first["metrics"]["cost_usd"] > 0
+        assert second["model_name"] == UNPRICED_MODEL
+        assert "cost_usd" not in second["metrics"]
+        assert trajectory is not None
+        # The session is named after the model of its first output.
+        assert trajectory["agent"]["model_name"] == PRICED_MODEL
+        assert "total_cost_usd" not in trajectory["final_metrics"]
+
+    def test_a_turn_context_inside_a_request_does_not_rename_it(self, tmp_path: Path) -> None:
+        records = [
+            _session_meta(),
+            _turn_context(model=PRICED_MODEL),
+            _user("q"),
+            _assistant("a"),
+            _turn_context(model=UNPRICED_MODEL, turn_id="turn-2"),
+            _assistant("still the first request"),
+            _token_count(1000, 20),
+            _assistant("b"),
+            _token_count(1000, 20),
+        ]
+        first, second = _agent_steps(_convert(tmp_path, records))
+        assert first["model_name"] == PRICED_MODEL
+        assert second["model_name"] == UNPRICED_MODEL
+
+    def test_a_turn_context_before_any_output_of_the_open_request_renames_it(
+        self, tmp_path: Path
+    ) -> None:
+        records = [
+            _session_meta(),
+            _turn_context(model=UNPRICED_MODEL),
+            _user("q"),
+            _turn_context(model=PRICED_MODEL, turn_id="turn-2"),
+            _assistant("a"),
+            _token_count(1000, 20),
+        ]
+        trajectory = _convert(tmp_path, records)
+        (agent,) = _agent_steps(trajectory)
+        assert agent["model_name"] == PRICED_MODEL
+        assert trajectory is not None
+        assert trajectory["agent"]["model_name"] == PRICED_MODEL
+
+    def test_output_before_any_turn_context_names_no_model(self, tmp_path: Path) -> None:
+        """Unknown stays unknown: the first request is not given a later turn's model."""
+        records = [
+            _session_meta(),
+            _user("q"),
+            _assistant("a"),
+            _token_count(1000, 20),
+            _turn_context(model=PRICED_MODEL),
+            _assistant("b"),
+            _token_count(1000, 20),
+        ]
+        trajectory = _convert(tmp_path, records)
+        first, second = _agent_steps(trajectory)
+        assert "model_name" not in first
+        assert "cost_usd" not in first["metrics"]
+        assert second["model_name"] == PRICED_MODEL
+        assert trajectory is not None
+        assert trajectory["agent"]["model_name"] == PRICED_MODEL
+        assert "total_cost_usd" not in trajectory["final_metrics"]
+
+
+def _subagent_meta(history_start: object = None, **spawn: object) -> dict[str, Any]:
+    meta = _session_meta()
+    meta["payload"]["source"] = {
+        "subagent": {"thread_spawn": {"parent_thread_id": "parent-thread", "depth": 1, **spawn}}
+    }
+    if history_start is not None:
+        meta["payload"]["subagent_history_start_ordinal"] = history_start
+    return meta
+
+
+def _numbered(meta: dict[str, Any], body: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``meta`` unnumbered, then ``body`` with ordinals 1, 2, ... as a paginated rollout has."""
+    return [meta, *({**record, "ordinal": n} for n, record in enumerate(body, start=1))]
+
+
+class TestInheritedHistory:
+    """A forked sub-agent's rollout opens with its parent's turns; harbor 0.28.0 drops them.
+
+    The port follows harbor (the maintainer's decision), so a session holds its
+    own steps only and a parent's turns are not counted again in each child.
+    """
+
+    def _rollout(self, *, prefix_context: bool) -> list[dict[str, Any]]:
+        prefix = [_user("the parent's question"), _assistant("the parent's answer")]
+        if prefix_context:
+            prefix.insert(0, _turn_context(model=UNPRICED_MODEL, turn_id="parent-turn"))
+        own = [
+            _turn_context(model=PRICED_MODEL, turn_id="child-turn"),
+            _user("the child's task"),
+            _assistant("the child's answer"),
+            _token_count(1000, 20),
+        ]
+        return _numbered(_subagent_meta(len(prefix) + 1), [*prefix, *own])
+
+    @pytest.mark.parametrize("prefix_context", [True, False])
+    def test_only_the_childs_own_records_become_steps(
+        self, tmp_path: Path, prefix_context: bool
+    ) -> None:
+        trajectory = _convert(tmp_path, self._rollout(prefix_context=prefix_context))
+        assert [(s["source"], s["message"]) for s in _steps(trajectory)] == [
+            ("user", "the child's task"),
+            ("agent", "the child's answer"),
+        ]
+
+    @pytest.mark.parametrize("prefix_context", [True, False])
+    def test_the_childs_first_request_has_the_childs_model_and_a_cost(
+        self, tmp_path: Path, prefix_context: bool
+    ) -> None:
+        """Inherited output opens no request, whether or not the prefix carries a turn context."""
+        trajectory = _convert(tmp_path, self._rollout(prefix_context=prefix_context))
+        assert trajectory is not None
+        (agent,) = _agent_steps(trajectory)
+        assert agent["model_name"] == PRICED_MODEL
+        assert agent["extra"]["api_call_id"] == "api_call_1"
+        assert agent["extra"]["codex_turn_id"] == "child-turn"
+        assert isinstance(agent["metrics"]["cost_usd"], float)
+        assert trajectory["agent"]["model_name"] == PRICED_MODEL
+        assert trajectory["final_metrics"]["total_cost_usd"] == agent["metrics"]["cost_usd"]
+        assert trajectory["final_metrics"]["total_steps"] == 2
+
+    def test_a_record_with_no_ordinal_goes_with_the_prefix(self, tmp_path: Path) -> None:
+        records = self._rollout(prefix_context=False)
+        records.append(_assistant("no ordinal"))
+        trajectory = _convert(tmp_path, records)
+        assert [s["message"] for s in _agent_steps(trajectory)] == ["the child's answer"]
+
+    def test_a_rollout_that_is_all_prefix_converts_to_nothing(self, tmp_path: Path) -> None:
+        body = [_user("the parent's question"), _assistant("the parent's answer")]
+        assert _convert(tmp_path, _numbered(_subagent_meta(3), body)) is None
+
+    @pytest.mark.parametrize(
+        "meta",
+        [
+            pytest.param(_subagent_meta(None), id="no-marker"),
+            pytest.param(_subagent_meta("3"), id="marker-is-text"),
+            pytest.param(_subagent_meta(3.0), id="marker-is-a-float"),
+            pytest.param(_subagent_meta(3, parent_thread_id=None), id="no-parent"),
+            pytest.param({**_session_meta()}, id="not-a-subagent"),
+        ],
+    )
+    def test_without_a_whole_number_marker_on_a_spawned_thread_nothing_is_cut(
+        self, tmp_path: Path, meta: dict[str, Any]
+    ) -> None:
+        if "source" not in meta["payload"] or not isinstance(meta["payload"]["source"], dict):
+            meta["payload"]["subagent_history_start_ordinal"] = 3
+        body = [_user("first"), _assistant("second"), _user("third")]
+        records = _numbered(meta, body)
+        assert inherited_record_flags(records) is None
+        assert own_records(records) is records
+        assert [s["message"] for s in _steps(_convert(tmp_path, records))] == [
+            "first",
+            "second",
+            "third",
+        ]
+
+    @pytest.mark.parametrize("hostile", [[], "x", 3, None, {"type": "session_meta", "payload": 4}])
+    def test_the_flags_take_records_of_any_kind(self, hostile: object) -> None:
+        records = [hostile, *self._rollout(prefix_context=True), hostile]
+        flags = inherited_record_flags(records)
+        if isinstance(hostile, dict):
+            assert flags is None
+        else:
+            assert flags is not None
+            assert flags[0] is True
+            assert flags[-1] is True
+            assert flags[1] is False
+
+    def test_the_audit_names_the_loss_and_keeps_the_files_ids(self, tmp_path: Path) -> None:
+        """Steps, events and attribution take the child's records; edges and the census take all."""
+        records = self._rollout(prefix_context=True)
+        compacted = {"timestamp": _TS, "type": "compacted", "payload": {"message": "made up"}}
+        # One inherited compaction (ordinal 2) and one of the child's own (ordinal 8).
+        records.insert(2, {**compacted, "ordinal": 2})
+        for record in records[3:]:
+            record["ordinal"] += 1
+        records[0]["payload"]["subagent_history_start_ordinal"] = 5
+        records.append({**compacted, "ordinal": 9})
+        rollout = write_codex_rollout(tmp_path / "sessions", records)
+
+        result, report = convert_codex_and_audit(rollout)
+
+        assert not result.validation_errors
+        trajectory = result.trajectory
+        assert [s["message"] for s in trajectory["steps"]] == [
+            "the child's task",
+            "the child's answer",
+        ]
+        assert trajectory["extra"]["codex_inherited_record_count"] == 4
+        assert trajectory["extra"]["codex_compaction_count"] == 1
+        assert "enrichment_unattributed_steps" not in trajectory["extra"]
+        assert "enrichment_leftover_messages" not in trajectory["extra"]
+
+        edges = [json.loads(line) for line in result.edges_lines]
+        assert len(edges) == len(records) == report.records_total
+        by_uuid = {edge["uuid"]: edge for edge in edges}
+        for step in trajectory["steps"]:
+            (uuid,) = step["extra"]["source_uuids"]
+            assert by_uuid[uuid]["type"] in {"user", "assistant"}
+        assert trajectory["steps"][0]["extra"]["source_uuids"] == ["response_item:6"]
+
+        events = [json.loads(line) for line in result.events_lines]
+        assert [event["uuid"] for event in events if event["event_type"] == "compacted"] == [
+            "compacted:9"
+        ]
+
+        assert CodexFidelityGap.INHERITED_HISTORY_DROPPED in report.gaps_observed
+        assert report.records_converted == 2
+        assert report.records_converted + report.records_captured + report.records_dropped == (
+            report.records_total
+        )
+
+    def test_a_rollout_with_no_prefix_reports_no_such_loss(self, tmp_path: Path) -> None:
+        rollout = write_codex_rollout(tmp_path / "sessions")
+        result, report = convert_codex_and_audit(rollout)
+        assert CodexFidelityGap.INHERITED_HISTORY_DROPPED not in report.gaps_observed
+        assert "codex_inherited_record_count" not in result.trajectory.get("extra", {})
+
+
+class TestSubagentNesting:
+    """harbor 0.28.0 nests a child thread in its parent when it is given both; the port does not.
+
+    One rollout is one session here, and the child names its parent in
+    ``agent.extra.parent_thread_id``. The oracle stages one rollout alone, so
+    this difference never reaches a parity diff; this test pins what harbor
+    does with two, so a change to it is seen.
+    """
+
+    def test_harbor_nests_the_child_and_adds_its_totals(self, tmp_path: Path) -> None:
+        if not harbor_has_private_api("codex"):
+            pytest.skip("harbor no longer exposes codex's private converter")
+        from harbor.agents.installed.codex import Codex  # type: ignore[import-untyped]
+
+        parent_records = [
+            _session_meta(),
+            _turn_context(model=PRICED_MODEL),
+            _user("q"),
+            _assistant("a"),
+            _token_count(1000, 20),
+        ]
+        child_meta = _subagent_meta()
+        child_meta["payload"]["id"] = "child-thread"
+        child_meta["payload"]["source"]["subagent"]["thread_spawn"]["parent_thread_id"] = (
+            CODEX_SESSION_ID
+        )
+        child_records = [
+            child_meta,
+            _turn_context(model=PRICED_MODEL),
+            _user("the child's task"),
+            _assistant("the child's answer"),
+            _token_count(500, 10),
+        ]
+        session_dir = tmp_path / "both"
+        session_dir.mkdir()
+        parent = session_dir / "rollout-2026-09-11T17-27-02-parent.jsonl"
+        child = session_dir / "rollout-2026-09-11T17-27-03-child.jsonl"
+        parent.write_text("\n".join(json.dumps(r) for r in parent_records) + "\n")
+        child.write_text("\n".join(json.dumps(r) for r in child_records) + "\n")
+        logs_dir = tmp_path / "logs"
+        logs_dir.mkdir()
+
+        nested = Codex(logs_dir=logs_dir)._convert_events_to_trajectory(session_dir)
+
+        assert nested is not None
+        theirs = nested.to_json_dict()
+        assert theirs["session_id"] == CODEX_SESSION_ID
+        (theirs_child,) = theirs["subagent_trajectories"]
+        assert theirs_child["trajectory_id"] == "child-thread"
+        assert theirs["final_metrics"]["total_prompt_tokens"] == 1500
+
+        ours_parent = convert_codex_rollout(parent)
+        ours_child = convert_codex_rollout(child)
+        assert ours_parent is not None
+        assert ours_child is not None
+        assert ours_parent.subagent_trajectories is None
+        assert ours_parent.final_metrics is not None
+        assert ours_parent.final_metrics.total_prompt_tokens == 1000
+        assert ours_child.session_id == "child-thread"
+        # Each rollout alone is what the oracle compares, and there the two agree.
+        assert diff_paths(harbor_codex_trajectory(child), ours_child.to_json_dict()) == []
 
 
 class TestNoneAndMalformedInput:

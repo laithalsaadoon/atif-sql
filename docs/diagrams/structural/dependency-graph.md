@@ -101,7 +101,7 @@ on import-site count, then on the member's own src line count, descending.
 
 | external node | edge drawn from | declared at | import site |
 | --- | --- | --- | --- |
-| loguru | atif-converter | `packages/atif-converter/pyproject.toml:24` | `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:70` |
+| loguru | atif-converter | `packages/atif-converter/pyproject.toml:24` | `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:85` |
 | polars | atif-analytics | `packages/atif-analytics/pyproject.toml:25` | `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:41` |
 | pydantic | atif-converter | `packages/atif-converter/pyproject.toml:23` | `packages/atif-converter/src/atif_converter/domain/atif/trajectory.py:10` |
 | duckdb | atif-duck | `packages/atif-duck/pyproject.toml:20` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:132` |
@@ -129,11 +129,11 @@ What the drawn edge deliberately compresses:
   imports `zstandard` in more files than any other member, and `zstandard` is one of the nodes the legend
   leaves off the diagram. Its own import sites are real: `packages/atif-corpus/src/atif_corpus/infrastructure/settings.py:26`
   and `packages/atif-corpus/src/atif_corpus/domain/sessions.py:30`.
-- **harbor is a dev dependency.** Production code builds on harbor 0.24.0's ATIF data classes
+- **harbor is a dev dependency.** Production code builds on harbor 0.28.0's ATIF data classes
   and validator, vendored in `packages/atif-converter/src/atif_converter/domain/atif/`, and imports nothing from harbor itself.
-  The conversions are ours: the Claude Code one is ported from harbor 0.24.0
+  The conversions are ours: the Claude Code one is ported from harbor 0.24.0, brought to 0.28.0
   (`packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:2`), and the Codex one
-  from 0.22.0, brought to 0.24.0
+  from 0.22.0, brought to 0.28.0
   (`packages/atif-converter/src/atif_converter/domain/codex_conversion.py:2-3`). An `ast` guard keeps
   `harbor` and `litellm` out of every `src/` tree (`packages/atif-converter/tests/test_dev_only_imports_guard.py`), and
   harbor's private converters are reachable from the parity oracle in the tests only

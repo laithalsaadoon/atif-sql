@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Ported from harbor 0.22.0, src/harbor/agents/installed/codex.py (Apache-2.0,
-# Copyright the Harbor authors), brought to harbor 0.24.0, onto the ATIF models vendored in
+# Copyright the Harbor authors), brought to harbor 0.28.0, onto the ATIF models vendored in
 # atif_converter.domain.atif, so atif-converter doesn't depend on harbor.
 
 """Codex rollout records -> ATIF trajectory, as one pure function.
@@ -21,7 +21,21 @@ are applied: a ``web_search_call`` keeps its item id or gets
 list of MCP content blocks or content items) becomes text rather than Python's
 ``str()`` of the list (harbor #3467). The one departure is an inline image in
 such an output, which harbor saves to a file and this pure function writes as
-its blob placeholder (:func:`_tool_output_content` says why):
+its blob placeholder (:func:`_tool_output_content` says why).
+
+harbor 0.28.0's changes to one thread's conversion are applied too (they
+arrived in harbor 0.26.0, with harbor #3435). A request is named and priced with the model of the
+``turn_context`` in force when its first output arrived, where 0.24.0 gave
+every step the rollout's first model. The session totals keep a zero where
+0.24.0 wrote nothing. A rollout with no usable ``session_meta`` id takes its
+file's stem as ``session_id``. And a sub-agent rollout's inherited records
+are dropped before anything is converted
+(:func:`~atif_converter.domain.codex_fidelity.own_records`). What is NOT
+ported is harbor 0.28.0's nesting: given a directory, harbor embeds each
+child thread in its parent's ``subagent_trajectories`` and adds the child's
+totals to the parent's. Here one rollout is one session, as before, and a
+child names its parent in ``agent.extra.parent_thread_id``. The oracle stages
+one rollout alone, where harbor nests nothing, so the two agree.
 
 =================================  =========================================
 harbor 0.22.0                       here
@@ -45,7 +59,8 @@ The three instance attributes the method read are replaced as follows:
     loguru's ``logger``; the message texts are harbor's.
 ``self.model_name``
     the ``model_name`` parameter, default ``None`` — the adapter this replaces
-    never set one, so every step's model comes from ``turn_context``.
+    never set one, so every step's model comes from a ``turn_context``, and
+    output that precedes the first one names no model.
 ``self._version``
     ``None``. harbor only consults it when ``session_meta`` carries no
     ``cli_version``, and the adapter never set it either, so ``agent.version``
@@ -83,6 +98,7 @@ from atif_converter.domain.atif import (
 )
 from atif_converter.domain.blobs import BlobCollector, codex_tool_image_ref
 from atif_converter.domain.codex_enrichment import message_text
+from atif_converter.domain.codex_fidelity import own_records
 
 #: The schema version harbor 0.22.0 stamps on a Codex trajectory.
 _SCHEMA_VERSION = "ATIF-v1.7"
@@ -363,7 +379,8 @@ def _convert_event_to_step(event: dict[str, Any], step_id: int, model_name: str 
     """Convert a normalized Codex event dictionary into an ATIF step.
 
     harbor's ``Codex._convert_event_to_step`` with ``self.model_name`` as the
-    ``model_name`` parameter. Three kinds: ``message`` (in practice only
+    ``model_name`` parameter, which only an event that carries no
+    ``model_name`` of its own falls back to (harbor 0.28.0). Three kinds: ``message`` (in practice only
     non-assistant ones reach here — every assistant event carries an
     ``api_call_id`` and is bundled first), ``tool_call`` (kept for the same
     reason harbor keeps it; unreachable through the grouping above) and
@@ -376,6 +393,11 @@ def _convert_event_to_step(event: dict[str, Any], step_id: int, model_name: str 
     """
     kind = event.get("kind")
     timestamp = event.get("timestamp")
+    # harbor: ``model_name = event.get("model_name", self.model_name)``. The
+    # event's value is a request's model, a string or ``None``.
+    if "model_name" in event:
+        event_model = event["model_name"]
+        model_name = event_model if isinstance(event_model, str) else None
 
     if kind == "message":
         role = event.get("role", "user")
@@ -397,7 +419,7 @@ def _convert_event_to_step(event: dict[str, Any], step_id: int, model_name: str 
             source=source,
             message=text,
             reasoning_content=reasoning if source == "agent" and reasoning else None,
-            model_name=model_name if source == "agent" and model_name else None,
+            model_name=model_name if source == "agent" else None,
             llm_call_count=1 if source == "agent" else None,
             extra=message_extra or None,
         )
@@ -475,7 +497,7 @@ def _tool_call_step(event: dict[str, Any], step_id: int, model_name: str | None)
         message=message,
         tool_calls=[tool_call],
         observation=observation,
-        model_name=model_name or None,
+        model_name=model_name,
         reasoning_content=reasoning or None,
         metrics=metrics,
         llm_call_count=1,
@@ -552,7 +574,7 @@ def _bundled_step(event: dict[str, Any], step_id: int, model_name: str | None) -
         timestamp=event.get("timestamp"),
         source="agent",
         message=text,
-        model_name=model_name or None,
+        model_name=model_name,
         reasoning_content=reasoning or None,
         tool_calls=tool_calls or None,
         observation=observation,
@@ -619,15 +641,53 @@ def _compute_cost_from_pricing(
     return float(input_cost + output_cost)
 
 
+def _reasoning_summary_text(summary: Any) -> str | None:
+    """The text of a ``reasoning`` item's summary, as harbor's normalize pass reads it.
+
+    Lifted out of :func:`_normalize_events` unchanged, for the function-size gate.
+    """
+    if isinstance(summary, list) and summary:
+        reasoning_parts: list[str] = []
+        for item in summary:
+            if isinstance(item, str):
+                reasoning_parts.append(item)
+            elif isinstance(item, dict):
+                text = item.get("text")
+                if isinstance(text, str):
+                    reasoning_parts.append(text)
+        return "\n".join(reasoning_parts) if reasoning_parts else None
+    return None
+
+
+def _web_search_arguments(action: Any) -> dict[str, Any]:
+    """The arguments harbor's normalize pass gives a ``web_search_call``.
+
+    Lifted out of :func:`_normalize_events` unchanged, for the function-size gate.
+    """
+    action_type = action.get("type", "")
+    arguments: dict[str, Any] = {"action_type": action_type}
+    if "query" in action:
+        arguments["query"] = action["query"]
+    if "queries" in action:
+        arguments["queries"] = action["queries"]
+    if "url" in action:
+        arguments["url"] = action["url"]
+    return arguments
+
+
 def _normalize_events(
     raw_events: list[dict[str, Any]],
-    default_model_name: str | None,
     model_name: str | None,
-) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, str | None], str | None]:
     """The "normalize events" pass of harbor's ``_convert_events_to_trajectory``.
 
-    Walks the raw records once and returns the normalized event list plus the
-    per-API-call metrics, keyed ``api_call_<n>``. The counter advances on a
+    Walks the raw records once and returns the normalized event list, the
+    per-API-call metrics and models, keyed ``api_call_<n>``, and the session's
+    default model. A request's model is the ``turn_context`` model in force at
+    its first output; a ``turn_context`` that arrives before any output of the
+    open request renames it, and one that arrives after does not (harbor
+    0.28.0). The default model is the one in force at the session's first
+    output that had one. The counter advances on a
     ``token_count`` event only when the request it closes produced model
     output (an assistant message, a web search or a tool call); a tool call's
     normalized event is emitted when its OUTPUT arrives but carries the request
@@ -640,12 +700,18 @@ def _normalize_events(
     api_call_index = 1
     current_api_call_id = f"api_call_{api_call_index}"
     api_call_metrics: dict[str, dict[str, Any]] = {}
+    api_call_models: dict[str, str | None] = {}
+    active_model_name = model_name
+    default_model_name: str | None = None
     saw_model_output_in_api_call = False
     tool_order_counter = 0
 
     def record_model_output() -> None:
-        nonlocal saw_model_output_in_api_call
+        nonlocal saw_model_output_in_api_call, default_model_name
         saw_model_output_in_api_call = True
+        api_call_models.setdefault(current_api_call_id, active_model_name)
+        if default_model_name is None:
+            default_model_name = active_model_name
 
     def finish_api_call(token_count_payload: dict[str, Any]) -> None:
         nonlocal api_call_index, current_api_call_id, saw_model_output_in_api_call
@@ -662,7 +728,7 @@ def _normalize_events(
                 completion_tokens=metrics.get("completion_tokens"),
                 cached_tokens=metrics.get("cached_tokens"),
                 cache_write_tokens=cache_write_tokens,
-                model_name=default_model_name,
+                model_name=api_call_models.get(current_api_call_id),
                 fallback_model_name=model_name,
             )
             api_call_metrics[current_api_call_id] = metrics
@@ -693,6 +759,11 @@ def _normalize_events(
             turn_id = payload.get("turn_id") if isinstance(payload, dict) else None
             if isinstance(turn_id, str) and codex_turn_id is None:
                 codex_turn_id = turn_id
+            turn_model_name = payload.get("model") if isinstance(payload, dict) else None
+            if isinstance(turn_model_name, str):
+                active_model_name = turn_model_name
+                if not saw_model_output_in_api_call:
+                    api_call_models[current_api_call_id] = turn_model_name
             continue
 
         if etype != "response_item":
@@ -700,19 +771,7 @@ def _normalize_events(
 
         payload_type = payload.get("type")
         if payload_type == "reasoning":
-            summary = payload.get("summary")
-            if isinstance(summary, list) and summary:
-                reasoning_parts: list[str] = []
-                for item in summary:
-                    if isinstance(item, str):
-                        reasoning_parts.append(item)
-                    elif isinstance(item, dict):
-                        text = item.get("text")
-                        if isinstance(text, str):
-                            reasoning_parts.append(text)
-                pending_reasoning = "\n".join(reasoning_parts) if reasoning_parts else None
-            else:
-                pending_reasoning = None
+            pending_reasoning = _reasoning_summary_text(payload.get("summary"))
             continue
 
         if payload_type == "message":
@@ -735,15 +794,7 @@ def _normalize_events(
             continue
 
         if payload_type == "web_search_call":
-            action = payload.get("action") or {}
-            action_type = action.get("type", "")
-            arguments: dict[str, Any] = {"action_type": action_type}
-            if "query" in action:
-                arguments["query"] = action["query"]
-            if "queries" in action:
-                arguments["queries"] = action["queries"]
-            if "url" in action:
-                arguments["url"] = action["url"]
+            arguments = _web_search_arguments(payload.get("action") or {})
 
             # harbor 0.24.0 (harbor #2972): the call keeps Codex's own item id,
             # or gets one unique within its request.
@@ -842,7 +893,10 @@ def _normalize_events(
             pending_reasoning = None
             continue
 
-    return normalized_events, api_call_metrics
+    if default_model_name is None:
+        default_model_name = model_name
+
+    return normalized_events, api_call_metrics, api_call_models, default_model_name
 
 
 def _attach_api_call_metrics(
@@ -910,9 +964,10 @@ def _final_metrics(
             final_extra["total_cache_write_input_tokens"] = cache_write_tokens
 
         return FinalMetrics(
-            total_prompt_tokens=prompt_tokens or None,
-            total_completion_tokens=completion_tokens or None,
-            total_cached_tokens=cached_tokens or None,
+            # harbor 0.28.0 passes the totals through: a zero stays a zero.
+            total_prompt_tokens=prompt_tokens,
+            total_completion_tokens=completion_tokens,
+            total_cached_tokens=cached_tokens,
             total_cost_usd=total_cost_usd,
             total_steps=total_steps,
             extra=final_extra,
@@ -929,9 +984,11 @@ def convert_codex_records(
 ) -> Trajectory | None:
     """Convert one rollout's parsed records into an ATIF trajectory.
 
-    harbor's ``Codex._convert_events_to_trajectory`` from the point where the
-    file has been read. Returns ``None`` exactly when harbor does: no records
-    at all, or no record that becomes a step.
+    harbor 0.28.0's ``Codex._convert_events_to_trajectory`` for one rollout
+    staged alone, from the point where the file has been read: its
+    ``_read_rollout`` identity rule, the inherited-prefix cut of its ``build``,
+    then ``_convert_session_events``. Returns ``None`` exactly when harbor
+    does: no records at all, or no record that becomes a step.
 
     Parameters
     ----------
@@ -939,29 +996,36 @@ def convert_codex_records(
         The rollout's JSON records in FILE order, malformed lines already
         dropped (see :mod:`atif_converter.infrastructure.codex_converter`).
     fallback_session_id
-        ``session_id`` when the rollout carries no ``session_meta`` record.
-        harbor uses the session DIRECTORY's name, so the reader passes the
-        rollout's parent directory name — the ``<DD>`` of Codex's
-        ``sessions/<YYYY>/<MM>/<DD>/`` layout.
+        ``session_id`` when the rollout's first ``session_meta`` record
+        carries no non-empty string ``id``. harbor uses the rollout file's
+        stem, so the reader passes that.
     model_name
-        harbor's ``self.model_name``: the fallback model when no
-        ``turn_context`` names one, and the pricing fallback. ``None`` in
+        harbor's ``self.model_name``: the model of output that no
+        ``turn_context`` precedes, and the pricing fallback. ``None`` in
         every production call, which is what the adapter this replaces did.
     """
     if not raw_events:
         return None
 
+    # A sub-agent's rollout opens with a copy of its parent's turns. harbor
+    # drops them before converting, and so does this port (the maintainer's
+    # decision): they are the parent session's steps and cost, not this one's.
+    raw_events = own_records(raw_events)
+
     session_meta = next((e for e in raw_events if e.get("type") == "session_meta"), None)
-    # harbor: ``if session_meta and isinstance(session_meta, dict)`` — the
-    # isinstance is redundant on a list of dicts and the type checkers say so.
-    session_id = session_meta.get("payload", {}).get("id") if session_meta else fallback_session_id
+    meta_payload = session_meta.get("payload", {}) if session_meta else {}
+    metadata_thread_id = meta_payload.get("id") if isinstance(meta_payload, dict) else None
+    session_id = (
+        metadata_thread_id
+        if isinstance(metadata_thread_id, str) and metadata_thread_id
+        else fallback_session_id
+    )
 
     agent_version = _UNKNOWN_VERSION
     agent_extra: dict[str, Any] | None = None
-    default_model_name: str | None = None
 
-    if session_meta:
-        payload = session_meta.get("payload", {})
+    if session_meta and isinstance(session_meta.get("payload"), dict):
+        payload = session_meta["payload"]
         agent_version = payload.get("cli_version") or agent_version
         extra: dict[str, Any] = {}
         for key in ("originator", "cwd", "git", "instructions"):
@@ -974,33 +1038,26 @@ def convert_codex_records(
     # version probed at install time. Never set in this port (see the module
     # docstring), so "unknown" stands.
 
-    for event in raw_events:
-        if event.get("type") == "turn_context":
-            turn_model_name = event.get("payload", {}).get("model")
-            if isinstance(turn_model_name, str):
-                default_model_name = turn_model_name
-                break
-
-    if default_model_name is None:
-        default_model_name = model_name
-
-    normalized_events, api_call_metrics = _normalize_events(
-        raw_events, default_model_name, model_name
+    normalized_events, api_call_metrics, api_call_models, default_model_name = _normalize_events(
+        raw_events, model_name
     )
     _attach_api_call_metrics(normalized_events, api_call_metrics)
     grouped_events = _group_events_by_api_call_id(normalized_events)
 
     steps: list[Step] = []
     for idx, norm_event in enumerate(grouped_events, start=1):
+        # harbor: ``api_call_models.get(norm_event.get("api_call_id"), default_model_name)``.
+        event_api_call_id = norm_event.get("api_call_id")
+        norm_event["model_name"] = (
+            api_call_models.get(event_api_call_id, default_model_name)
+            if isinstance(event_api_call_id, str)
+            else default_model_name
+        )
         try:
             step = _convert_event_to_step(norm_event, idx, model_name)
         except ValueError as exc:
             logger.debug("Skipping event during step conversion: {}", exc)
             continue
-
-        # Provide default model name if not set for agent steps
-        if step.source == "agent" and not step.model_name and default_model_name:
-            step.model_name = default_model_name
 
         steps.append(step)
 

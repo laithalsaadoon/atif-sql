@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Ported from harbor 0.24.0, src/harbor/agents/installed/claude_code.py
+# Ported from harbor 0.24.0, brought to harbor 0.28.0, src/harbor/agents/installed/claude_code.py
 # (Apache-2.0, Copyright the Harbor authors), onto the ATIF models vendored in
 # atif_converter.domain.atif, so atif-converter doesn't depend on harbor.
 
@@ -457,11 +457,13 @@ def _estimate_step_costs(steps: list[Step]) -> float | None:
     vendored copy of litellm's price data. A pricing failure leaves that step
     unpriced, as a litellm error did in harbor.
 
-    One part is ahead of the harbor 0.24.0 this module is ported from: the
-    step's cache writes are priced by cache lifetime from Claude's
-    ``usage.cache_creation`` split, as harbor 0.28.0 prices them (harbor #4345).
-    harbor 0.24.0 bills a 1-hour write at the 5-minute rate, which understates
-    every step that writes to the 1-hour cache.
+    The step's cache writes are priced by cache lifetime from Claude's
+    ``usage.cache_creation`` split, as harbor 0.28.0 prices them (harbor #4345);
+    harbor 0.24.0 billed a 1-hour write at the 5-minute rate. harbor 0.28.0
+    also resolves the model against a provider's catalog and can take the total
+    from the ``result`` event of a ``claude-code.txt`` in its own logs
+    directory. Neither applies here: a session on disk names no provider and
+    has no such file, so the step estimate is the total, as before.
     """
     total_cost = 0.0
     priced_any_step = False
@@ -660,7 +662,11 @@ def _normalize_assistant_event(
     text, reasoning, tool_blocks = _extract_text_reasoning_tool_uses(message.get("content"))
 
     msg_id = message.get("id")
-    if msg_id and msg_id in state.seen_message_ids:
+    # harbor 0.28.0: Claude Code writes API errors and
+    # interruptions as assistant messages from a `<synthetic>` model; they are
+    # not model calls, so they carry no metrics.
+    is_synthetic = message.get("model") == "<synthetic>"
+    if is_synthetic or (msg_id and msg_id in state.seen_message_ids):
         metrics = None
     else:
         # Claude Code accumulates usage, so the "real" usage is the last

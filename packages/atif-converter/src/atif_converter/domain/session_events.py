@@ -58,6 +58,7 @@ from collections.abc import Iterable
 from typing import Any, Final
 
 from atif_converter.domain.codex_edges import record_id
+from atif_converter.domain.codex_fidelity import inherited_record_flags
 
 #: Stable key order for one session_events.jsonl line.
 SESSION_EVENT_FIELDS: Final = (
@@ -335,11 +336,20 @@ def codex_session_events(records: Iterable[tuple[dict[str, Any], str]]) -> list[
     pointer and no sidechain, so those columns are ``None`` / ``False``. An
     ``item_completed`` row's payload keeps the whole item under ``item``,
     beside the thread and turn ids and the two millisecond timestamps.
+
+    A record a sub-agent rollout inherited from its parent thread is the
+    parent session's event, so it makes no row here
+    (:func:`~atif_converter.domain.codex_fidelity.inherited_record_flags`); it
+    still counts as a line, so the ids of the rows after it are unchanged.
     """
+    records = list(records)
+    inherited = inherited_record_flags([record for record, _source_file in records])
     rows: list[dict[str, Any]] = []
     line_numbers: dict[str, int] = {}
-    for record, source_file in records:
+    for position, (record, source_file) in enumerate(records):
         line_numbers[source_file] = line_numbers.get(source_file, 0) + 1
+        if inherited is not None and inherited[position]:
+            continue
         kind = _codex_kind(record)
         if kind is None:
             continue

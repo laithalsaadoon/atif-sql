@@ -113,15 +113,14 @@ def _write_cache_split_session(root: Path) -> Path:
 
 
 class TestOneHourCacheWrites:
-    """harbor 0.24.0 bills a 1-hour cache write at the 5-minute rate; the port does not.
+    """harbor 0.28.0 prices each cache lifetime at its own rate (harbor #4345), as the port does.
 
-    The port prices each cache lifetime at its own rate, as harbor 0.28.0 does
-    (harbor #4345). Until the pinned harbor does too, the oracle forgives the
-    cost of a step with 1-hour writes, and the total it feeds, and only when
-    harbor's figure is that step priced at the base write rate.
+    harbor 0.24.0 billed a 1-hour write at the 5-minute rate and the oracle
+    forgave that one difference. The forgiveness is gone with the cause: every
+    cost on a step with a cache-write split must now equal harbor's.
     """
 
-    def test_harbor_differs_only_in_the_one_hour_step_and_the_total(self, tmp_path: Path) -> None:
+    def test_harbor_and_the_port_agree_on_every_cost(self, tmp_path: Path) -> None:
         require_harbor_private_api("claude-code")
         session = _write_cache_split_session(tmp_path)
         theirs = harbor_claude_code_trajectory(session)
@@ -129,22 +128,15 @@ class TestOneHourCacheWrites:
         assert theirs is not None
         assert ours is not None
         ours_dict = ours.to_json_dict()
-        raw = [line.split(":", 1)[0] for line in diff_paths(theirs, ours_dict)]
-        assert raw == ["$.final_metrics.total_cost_usd", "$.steps[1].metrics.cost_usd"], (
-            "the pinned harbor prices 1-hour cache writes as the port does: delete "
-            "harbor_oracle._cache_lifetime_forgiven and this class's forgiveness tests"
-        )
+        assert diff_paths(theirs, ours_dict) == []
+        # The 1-hour step costs more than the same tokens written for 5 minutes,
+        # so the agreement is on the split and not on two base-rate prices.
         assert (
-            ours_dict["steps"][1]["metrics"]["cost_usd"] > theirs["steps"][1]["metrics"]["cost_usd"]
+            ours_dict["steps"][1]["metrics"]["cost_usd"]
+            > (ours_dict["steps"][2]["metrics"]["cost_usd"])
         )
-        # The 5-minute step is not part of the divergence at all.
-        assert (
-            ours_dict["steps"][2]["metrics"]["cost_usd"]
-            == theirs["steps"][2]["metrics"]["cost_usd"]
-        )
-        assert parity_diffs(theirs, ours_dict) == []
 
-    def test_another_cost_on_the_one_hour_step_still_fails(self, tmp_path: Path) -> None:
+    def test_another_cost_on_the_one_hour_step_fails(self, tmp_path: Path) -> None:
         require_harbor_private_api("claude-code")
         session = _write_cache_split_session(tmp_path)
         theirs = harbor_claude_code_trajectory(session)
@@ -154,11 +146,11 @@ class TestOneHourCacheWrites:
         tampered = copy.deepcopy(theirs)
         tampered["steps"][1]["metrics"]["cost_usd"] *= 1.5
         assert [line.split(":", 1)[0] for line in parity_diffs(tampered, ours.to_json_dict())] == [
-            "$.final_metrics.total_cost_usd",
-            "$.steps[1].metrics.cost_usd",
+            "$.steps[1].metrics.cost_usd"
         ]
 
-    def test_a_cost_difference_on_a_five_minute_step_still_fails(self, tmp_path: Path) -> None:
+    def test_the_base_rate_price_of_the_one_hour_step_fails(self, tmp_path: Path) -> None:
+        """What harbor 0.24.0 wrote, and the oracle used to forgive, is a diff again."""
         require_harbor_private_api("claude-code")
         session = _write_cache_split_session(tmp_path)
         theirs = harbor_claude_code_trajectory(session)
@@ -166,15 +158,17 @@ class TestOneHourCacheWrites:
         assert theirs is not None
         assert ours is not None
         tampered = copy.deepcopy(theirs)
-        tampered["steps"][2]["metrics"]["cost_usd"] *= 1.5
-        # The 1-hour step is still explained; the tampered step and a total that is no
-        # longer the sum of harbor's steps are not.
+        base_rate = tampered["steps"][2]["metrics"]["cost_usd"]
+        delta = tampered["steps"][1]["metrics"]["cost_usd"] - base_rate
+        assert delta > 0
+        tampered["steps"][1]["metrics"]["cost_usd"] = base_rate
+        tampered["final_metrics"]["total_cost_usd"] -= delta
         assert [line.split(":", 1)[0] for line in parity_diffs(tampered, ours.to_json_dict())] == [
             "$.final_metrics.total_cost_usd",
-            "$.steps[2].metrics.cost_usd",
+            "$.steps[1].metrics.cost_usd",
         ]
 
-    def test_a_total_that_is_not_the_sum_of_harbors_steps_still_fails(self, tmp_path: Path) -> None:
+    def test_another_total_fails(self, tmp_path: Path) -> None:
         require_harbor_private_api("claude-code")
         session = _write_cache_split_session(tmp_path)
         theirs = harbor_claude_code_trajectory(session)
@@ -186,3 +180,44 @@ class TestOneHourCacheWrites:
         assert [line.split(":", 1)[0] for line in parity_diffs(tampered, ours.to_json_dict())] == [
             "$.final_metrics.total_cost_usd"
         ]
+
+
+class TestSyntheticModel:
+    """harbor 0.28.0: an assistant record from the ``<synthetic>`` model is not a model call."""
+
+    def _session(self, root: Path) -> Path:
+        session = _write_cache_split_session(root)
+        records = [json.loads(line) for line in session.read_text().splitlines()]
+        notice = copy.deepcopy(records[-1])
+        notice["uuid"] = "a-3"
+        notice["timestamp"] = "2026-08-22T00:00:04Z"
+        notice["message"]["id"] = "msg_03"
+        notice["message"]["model"] = "<synthetic>"
+        notice["message"]["content"] = [{"type": "text", "text": "API Error: made up"}]
+        notice["message"]["usage"] = {"input_tokens": 7, "output_tokens": 3}
+        records.append(notice)
+        session.write_text("\n".join(json.dumps(record) for record in records) + "\n")
+        return session
+
+    def test_the_step_carries_no_metrics_and_harbor_agrees(self, tmp_path: Path) -> None:
+        require_harbor_private_api("claude-code")
+        session = self._session(tmp_path)
+        theirs = harbor_claude_code_trajectory(session)
+        ours = convert_claude_code_session(session)
+        assert theirs is not None
+        assert ours is not None
+        ours_dict = ours.to_json_dict()
+        assert parity_diffs(theirs, ours_dict) == []
+        assert ours_dict["steps"][-1]["message"] == "API Error: made up"
+        assert "metrics" not in ours_dict["steps"][-1]
+        # The two real calls still price the session.
+        assert ours_dict["final_metrics"]["total_cost_usd"] == (
+            ours_dict["steps"][1]["metrics"]["cost_usd"]
+            + ours_dict["steps"][2]["metrics"]["cost_usd"]
+        )
+
+    def test_without_harbor_the_step_carries_no_metrics(self, tmp_path: Path) -> None:
+        ours = convert_claude_code_session(self._session(tmp_path))
+        assert ours is not None
+        assert ours.steps[-1].metrics is None
+        assert ours.steps[-2].metrics is not None
