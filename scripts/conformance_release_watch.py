@@ -1151,7 +1151,12 @@ def check_npm(pin: Pin, terms: Terms, fetch: Fetch) -> UpstreamReport:
 def _stable_releases(
     pin: Pin, fetch: Fetch
 ) -> Iterator[tuple[tuple[int, int, int], dict[str, JsonValue]]]:
-    """Published stable releases, newest page first, stopping after the page with the pinned tag."""
+    """Published stable releases, newest page first, stopping after the page with the pinned tag.
+
+    The listing can omit a release that exists: on 2026-12-11 it did not hold
+    ``rust-v0.176.0``, which ``releases/tags/rust-v0.176.0`` and npm both had. So a pinned
+    tag the listing lacks is asked for by name before the pin is called unreadable.
+    """
     for page in range(1, MAX_RELEASE_PAGES + 1):
         url = (
             f"{GITHUB_API}/repos/{pin.repository}/releases?per_page={RELEASES_PER_PAGE}&page={page}"
@@ -1172,11 +1177,30 @@ def _stable_releases(
             return
         if len(listing) < RELEASES_PER_PAGE:
             break
+    if _pinned_release_exists(pin, fetch):
+        return
     msg = (
         f"the pinned tag {pin.tag} is not among the releases of {pin.repository} "
         f"(read up to {MAX_RELEASE_PAGES} pages of {RELEASES_PER_PAGE})"
     )
     raise UpstreamFormatError(msg)
+
+
+def _pinned_release_exists(pin: Pin, fetch: Fetch) -> bool:
+    """Whether the pinned tag is a published stable release, asked for by name."""
+    where = f"the release {pin.tag} of {pin.repository}"
+    try:
+        document = fetch(f"{GITHUB_API}/repos/{pin.repository}/releases/tags/{pin.tag}")
+    except FetchError as error:
+        if error.status != HTTP_NOT_FOUND:
+            raise
+        return False
+    release = _obj(_decode(document, where), where)
+    return (
+        release.get("tag_name") == pin.tag
+        and release.get("draft") is not True
+        and release.get("prerelease") is not True
+    )
 
 
 def check_structure(pin: Pin, ref: str, known_shapes: JsonValue, fetch: Fetch) -> list[EnumDiff]:

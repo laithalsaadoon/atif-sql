@@ -311,8 +311,8 @@ class TestCodexInventory:
         assert not diff.has_new_shapes
 
     def test_the_cli_version_comes_from_session_meta(self) -> None:
-        diff = _codex_diff({"type": "session_meta", "payload": {"cli_version": "0.176.0"}})
-        assert [entry.version for entry in diff.new_cli_versions] == ["0.176.0"]
+        diff = _codex_diff({"type": "session_meta", "payload": {"cli_version": "0.178.0"}})
+        assert [entry.version for entry in diff.new_cli_versions] == ["0.178.0"]
 
 
 def _write(path: Path, *lines: str) -> Path:

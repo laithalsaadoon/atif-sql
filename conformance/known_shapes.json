@@ -509,7 +509,7 @@
     }
   },
   "codex": {
-    "verified_through": "0.175.0",
+    "verified_through": "0.177.1",
     "record_types": {
       "compacted": "captured",
       "dynamic_tools_updated": "dropped",
