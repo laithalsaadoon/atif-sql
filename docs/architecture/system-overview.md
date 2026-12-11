@@ -6,10 +6,10 @@
 session transcripts Claude Code leaves at `~/.claude/projects/**/*.jsonl` and the rollouts Codex CLI
 leaves at `~/.codex/sessions/<YYYY>/<MM>/<DD>/rollout-*.jsonl` (or `rollout-*.jsonl.zst`, the form Codex can compress a cold rollout into), converts each one to
 ATIF (Harbor's Agent Trajectory Interchange Format), materializes the results as an on-disk
-corpus, and answers SQL against that corpus through DuckDB (`README.md:13-18`). The design bet is
-stated in the README itself: converting once at the boundary, with an explicit and tested fidelity
-policy for what the upstream converter drops, beats re-deriving trajectory semantics inside every
-SQL view (`README.md:18-20`). Which agent a command works on is one flag, `--agent claude-code|codex`, and it
+corpus, and answers SQL against that corpus through DuckDB (`README.md:12-15`). The design bet is
+stated in the README itself: convert once at the boundary, with an explicit and tested fidelity
+policy for what the conversion drops, so that no SQL view has to re-derive trajectory semantics
+(`README.md:565-567`). Which agent a command works on is one flag, `--agent claude-code|codex`, and it
 moves the default source and corpus roots with it
 (`packages/atif-corpus/src/atif_corpus/infrastructure/settings.py`); one corpus holds one agent, and
 the `sessions` view reports which (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1079`).
@@ -18,19 +18,19 @@ actually went: which tools ran, where tokens went, where a session turned into f
 
 Users get one installable distribution and one console script,
 `atif-sql = "atif_cli.app:main"` (`pyproject.toml:74`), installed with
-`uv tool install atif-sql` (`README.md:30`). The command surface is the commands registered
+`uv tool install atif-sql` (`README.md:97`). The command surface is the commands registered
 with `@app.command` in `packages/atif-cli/src/atif_cli/app.py` plus the `cron`, `lake`, and
 `corpus` sub-apps attached at `:119-124`. Nothing here is a server; DuckDB is embedded
 (`packages/atif-duck/pyproject.toml:20`), as are the SQLite analytics state file and the Lance
 vector store. The commands `analyze` / `embed` / `search` call Amazon Bedrock and spend money
 per invocation (`embed` and `search` run on this machine instead under
 `ATIF_SQL_EMBED_PROVIDER=gemma`): `analyze` is a dry run by default, `embed` refuses to run without
-`--limit` or `--all`, and `search` embeds one query per call (`README.md:51-55`).
+`--limit` or `--all`, and `search` embeds one query per call (`README.md:252-254`).
 
 ## How the pieces fit
 
 The directories under `packages/` are internal module boundaries, not separate installs
-(`README.md:108`); they are uv workspace members (`pyproject.toml:110`). `atif-converter` owns the
+(`README.md:634`); they are uv workspace members (`pyproject.toml:110`). `atif-converter` owns the
 conversion itself: its converters ported from Harbor under Apache-2.0 and held to parity with Harbor
 0.28.0
 (`packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py`,
