@@ -2,8 +2,10 @@
 
 ## Supported version
 
-`0.1.0` — every workspace member is at `0.1.0` and the project is pre-1.0.
-Fixes land on `main`; there are no backports and no patch branches.
+The latest release, and only that one (`atif-sql --version` prints yours).
+Every workspace member carries the same version and the project is pre-1.0.
+Fixes land on `main` and ship in the next release; there are no backports
+and no patch branches.
 
 ## Reporting a vulnerability
 
@@ -30,21 +32,24 @@ full procedure.
 ## What the security-relevant surface actually is
 
 atif-sql is a local analytics tool. It reads the operator's own Claude Code
-transcripts, writes derived artifacts to the operator's own disk, and exposes
-DuckDB over them. It listens on no port, has no users other than the person
-running it, and grants no privilege that person did not already have. Two
-properties are still worth stating plainly.
+transcripts and Codex rollouts, writes derived artifacts to the operator's own
+disk, and exposes DuckDB over them. It listens on no port, has no users other
+than the person running it, and grants no privilege that person did not
+already have. Two properties are still worth stating plainly.
 
 **1. Transcripts are sensitive, and so is everything derived from them.**
-Sources default to `${CLAUDE_CONFIG_DIR:-~/.claude}/projects` and materialized
-artifacts to `~/.atif-sql/corpus/<slug>`. Agent transcripts routinely contain
+Sources default to `${CLAUDE_CONFIG_DIR:-~/.claude}/projects` for Claude Code
+and `${CODEX_HOME:-~/.codex}/sessions` for Codex, materialized artifacts to
+`~/.atif-sql/corpus/<slug>`, and the lake every corpus is queried through to
+`~/.atif-sql/lake`. Agent transcripts routinely contain
 whatever passed through a session: pasted credentials, tokens in command output,
 environment dumps, private source, customer data. atif-sql copies that content
-into the corpus, the DuckDB views, and (with `embed`) the vector store. It does
-not scan for or redact secrets. Treat the corpus root, the Lance store, and any
-query output you export as exactly as sensitive as the raw transcripts — same
-disk encryption, same backup policy, same care before pasting a query result
-into a chat or an issue.
+into the corpus, the lake, the DuckDB views, and (with `embed`) the vector
+store. It does not scan for or redact secrets. Treat the corpus root, the lake,
+the Lance store, and any output you export as exactly as sensitive as the raw
+transcripts — same disk encryption, same backup policy, same care before
+pasting a result into a chat or an issue. `query`, `read`, `find`, `sessions`,
+`describe` and `search` all print transcript text.
 
 **2. `analyze` and `embed` send transcript text to Amazon Bedrock.**
 `atif-sql analyze` sends session content to the configured Bedrock models for
@@ -56,10 +61,18 @@ and `embed` exits 64 on an unscoped real run (no `--limit`, no `--all`).
 type — it embeds that one string, then runs the kNN locally. With
 `ATIF_SQL_EMBED_PROVIDER=gemma`, `embed` and `search` run EmbeddingGemma 2 on
 this machine instead and send no step text or query anywhere; the only network
-call is the one-time model download from Hugging Face, at a pinned revision.
+call that provider makes is the one-time model download from Hugging Face, at
+a pinned revision.
 
-Every other command — `convert`, `materialize`, `status`, `query`, `examples`,
-`schema`, `cron` — is local-only.
+Two commands download a DuckDB extension from DuckDB's extension repository
+the first time they need it, and send nothing from a transcript when they do:
+`lake rebuild` fetches `ducklake`, and a real `embed` run (or
+`embed --install-extension`) fetches `lance`, under either provider. No other
+command installs an extension.
+
+Every other command is local-only: `convert`, `materialize`, `status`,
+`query`, `read`, `find`, `sessions`, `describe`, `examples`, `schema`, `cron`,
+`corpus`, and the rest of `lake`.
 
 If your transcripts may not be sent to a third-party model provider, do not run
 `analyze` or `embed`. The rest of the tool remains fully usable without them.
@@ -69,11 +82,15 @@ DuckDB can read and write local files. The tool assumes the caller already owns
 the shell and the data; do not treat it as a sandbox, and do not wire it behind
 an interface that lets an untrusted party choose the SQL, the corpus root, or
 the environment. What the hardened connection does do is keep an injected
-statement from writing the corpus or reaching the network: file-facing
-statement kinds (`COPY`, `EXPORT`, `ATTACH`, `INSTALL`, `LOAD`, `PREPARE`,
-`EXECUTE`) are refused before execution, the only granted directory is a
-private per-process spill dir, no extension is ever installed at query time,
-and `query`, `search` and `analyze` refuse to run as root (file modes don't
-bind uid 0) unless `ATIF_SQL_ALLOW_ROOT=1` is set. Caller SQL can still read
+statement from writing the transcript artifacts or reaching the network: only
+an allowlist of statement kinds runs, so the file-facing ones (`COPY`,
+`EXPORT`, `ATTACH`, `DETACH`, `INSTALL`, `LOAD`, `PREPARE`, `EXECUTE`, and
+`PRAGMA`, which can hold one) are refused before execution, the only granted
+directory is a private per-process spill dir, no extension is ever installed
+at query time, and `query`, `read`, `find`, `sessions`, `describe`, `search`
+and `analyze` refuse to run as root (file modes don't bind uid 0) unless
+`ATIF_SQL_ALLOW_ROOT=1` is set. One write does get through: `DELETE` and
+`INSERT` reach the embeddings store, which is derived data that
+`atif-sql embed --all --no-dry-run` rebuilds. Caller SQL can still read
 `duckdb_settings()`, which lists the granted paths and so every session id;
 that's the local user's own corpus listing, not a leak across a boundary.
