@@ -14,6 +14,16 @@ subagent side files and workflow journals alike), every ``rollout-*.jsonl``
 under a Codex root. A record type that only a side file carries still has to
 be seen.
 
+COMPRESSED ROLLOUTS. Codex can store a cold rollout zstd-compressed, as
+``rollout-*.jsonl.zst`` (``codex-rs/rollout/src/compression.rs`` at
+``rust-v0.177.1``, behind the ``local_thread_store_compression`` feature). It
+is found like a plain one and its records are read by decoding it here, with a
+decoder of this module's own, so a release that changes the form shows up as a
+file this scan could not read and never as a session nobody listed. While the
+plain file sits beside it the compressed one is left out, which is Codex's
+rule. A compressed file that is not zstd, is empty or cut short, or decodes to
+more than :data:`MAX_DECODED_BYTES` counts as unreadable.
+
 This is not the converter's reader
 (``atif_converter.infrastructure.raw_records``), which reads one session once,
 fingerprints it and re-checks it. This module reads many sessions and keeps
@@ -41,15 +51,24 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, cast
 
+import zstandard
 from loguru import logger
 
 from atif_conformance.allowlist import Inventory
 from atif_converter.domain.agents import AgentSource
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterator, Mapping
 
 _TRANSCRIPT_SUFFIX: Final = ".jsonl"
+#: What Codex appends to a rollout's name when it stores it zstd-compressed.
+COMPRESSED_SUFFIX: Final = ".zst"
+#: The most a compressed rollout may decode to before the scan gives up on it,
+#: and the largest zstd window it may ask for (zstd's default decoder limit).
+MAX_DECODED_BYTES: Final = 2 * 1024 * 1024 * 1024
+_MAX_ZSTD_WINDOW_BYTES: Final = 1 << 27
+#: Compressed bytes decoded per step: keeps what one step can return bounded.
+_COMPRESSED_FEED_BYTES: Final = 4096
 _CODEX_ROLLOUT_PREFIX: Final = "rollout-"
 _SUBAGENT_PREFIX: Final = "agent-"
 _SIDECAR_SUFFIX: Final = ".meta.json"
@@ -102,10 +121,93 @@ class ScanStats:
         return self.unparsed_lines - self.partial_last_lines
 
 
+class DamagedCompressedFileError(OSError):
+    """A compressed rollout that is not zstd, is cut short, or decodes past the bound."""
+
+
+def is_compressed(name: str, agent: AgentSource) -> bool:
+    """Whether ``name`` is the compressed form of a Codex rollout (``rollout-*.jsonl.zst``)."""
+    return (
+        agent is AgentSource.CODEX
+        and name.startswith(_CODEX_ROLLOUT_PREFIX)
+        and name.endswith(_TRANSCRIPT_SUFFIX + COMPRESSED_SUFFIX)
+    )
+
+
 def _is_transcript(name: str, agent: AgentSource) -> bool:
+    if is_compressed(name, agent):
+        return True
     if not name.endswith(_TRANSCRIPT_SUFFIX):
         return False
     return agent is not AgentSource.CODEX or name.startswith(_CODEX_ROLLOUT_PREFIX)
+
+
+def _decoded_chunks(path: Path) -> Iterator[bytes]:
+    """The decoded bytes of a compressed rollout, frame after frame, bounded."""
+    decompressor = zstandard.ZstdDecompressor(max_window_size=_MAX_ZSTD_WINDOW_BYTES)
+    frame = decompressor.decompressobj()
+    in_frame = False
+    seen_frame = False
+    decoded = 0
+    with path.open("rb") as handle:
+        while data := handle.read(_COMPRESSED_FEED_BYTES):
+            while data:
+                in_frame = True
+                seen_frame = True
+                try:
+                    chunk = frame.decompress(data)
+                except zstandard.ZstdError as exc:
+                    msg = f"{path.name} is not readable zstd data"
+                    raise DamagedCompressedFileError(msg) from exc
+                decoded += len(chunk)
+                if decoded > MAX_DECODED_BYTES:
+                    msg = f"{path.name} decodes to more than {MAX_DECODED_BYTES} bytes"
+                    raise DamagedCompressedFileError(msg)
+                if chunk:
+                    yield chunk
+                if not frame.eof:
+                    break
+                data = frame.unused_data
+                frame = decompressor.decompressobj()
+                in_frame = False
+    if in_frame:
+        msg = f"{path.name} ends inside a zstd frame"
+        raise DamagedCompressedFileError(msg)
+    if not seen_frame:
+        # Codex compresses even an empty rollout to a frame, so no bytes at all is a cut-off copy.
+        msg = f"{path.name} holds no zstd frame"
+        raise DamagedCompressedFileError(msg)
+
+
+def _lines(path: Path, agent: AgentSource) -> Iterator[bytes]:
+    """The lines of a transcript, each with its newline when it has one, in either form."""
+    if not is_compressed(path.name, agent):
+        with path.open("rb") as handle:
+            yield from handle
+        return
+    # The pieces of the line being read: joined once at its newline, so a long
+    # line costs its length and not its length per decoded chunk.
+    pending: list[bytes] = []
+    for chunk in _decoded_chunks(path):
+        pieces = chunk.split(b"\n")
+        if len(pieces) == 1:
+            pending.append(chunk)
+            continue
+        yield b"".join((*pending, pieces[0])) + b"\n"
+        for piece in pieces[1:-1]:
+            yield piece + b"\n"
+        pending = [pieces[-1]]
+    rest = b"".join(pending)
+    if rest:
+        yield rest
+
+
+def _is_file(path: Path) -> bool:
+    """Whether ``path`` is a regular file or a link to one; true when that cannot be told."""
+    try:
+        return path.is_file()
+    except OSError:
+        return True
 
 
 def discover_transcripts(
@@ -132,8 +234,14 @@ def discover_transcripts(
             errors.directories += 1
 
     for directory, _subdirectories, names in os.walk(source_root, onerror=unlisted):
+        present = set(names)
         for name in names:
             if not _is_transcript(name, agent):
+                continue
+            plain = name.removesuffix(COMPRESSED_SUFFIX)
+            if is_compressed(name, agent) and plain in present and _is_file(Path(directory, plain)):
+                # Codex reads the plain file while both forms exist. Only a file
+                # counts: a broken link under the plain name hides nothing.
                 continue
             path = Path(directory, name)
             try:
@@ -196,23 +304,22 @@ def scan_transcripts(
     for transcript in files:
         source = str(transcript.path)
         try:
-            with transcript.path.open("rb") as handle:
-                for line in handle:
-                    if line.isspace():
-                        continue
-                    try:
-                        record = json.loads(line)
-                    except (ValueError, RecursionError):
-                        record = None
-                    if isinstance(record, dict):
-                        observe(cast("dict[str, Any]", record), source)
-                        continue
-                    stats.unparsed_lines += 1
-                    if not stats.unparsed_files or stats.unparsed_files[-1] != source:
-                        stats.unparsed_files.append(source)
-                    # Only a file's last line can lack its newline.
-                    if not line.endswith(b"\n"):
-                        stats.partial_last_lines += 1
+            for line in _lines(transcript.path, agent):
+                if line.isspace():
+                    continue
+                try:
+                    record = json.loads(line)
+                except (ValueError, RecursionError):
+                    record = None
+                if isinstance(record, dict):
+                    observe(cast("dict[str, Any]", record), source)
+                    continue
+                stats.unparsed_lines += 1
+                if not stats.unparsed_files or stats.unparsed_files[-1] != source:
+                    stats.unparsed_files.append(source)
+                # Only a file's last line can lack its newline.
+                if not line.endswith(b"\n"):
+                    stats.partial_last_lines += 1
         except FileNotFoundError:
             stats.vanished_files += 1
             continue
@@ -229,9 +336,13 @@ def scan_transcripts(
 
 
 __all__ = [
+    "COMPRESSED_SUFFIX",
+    "MAX_DECODED_BYTES",
+    "DamagedCompressedFileError",
     "DiscoveryErrors",
     "ScanStats",
     "TranscriptFile",
     "discover_transcripts",
+    "is_compressed",
     "scan_transcripts",
 ]

@@ -11,7 +11,13 @@ from __future__ import annotations
 
 import re
 
-from conformance_helpers import CLAUDE_FIXTURES, CODEX_FIXTURES, read_records
+from conformance_helpers import (
+    CLAUDE_FIXTURES,
+    CODEX_FIXTURES,
+    CODEX_ROLLOUT_GLOB,
+    read_records,
+    read_session_text,
+)
 
 from atif_conformance.allowlist import load_known_shapes
 from atif_converter.domain.agents import AgentSource
@@ -25,7 +31,7 @@ def test_every_session_id_is_a_placeholder() -> None:
         for path in sorted(root.rglob("*")):
             text = str(path.relative_to(root))
             if path.is_file():
-                text += path.read_text(encoding="utf-8")
+                text += read_session_text(path)
             for found in _ANY_UUID.findall(text):
                 assert _PLACEHOLDER_ID.fullmatch(found), f"{path}: {found}"
 
@@ -40,10 +46,11 @@ def test_the_fixtures_are_stamped_with_the_verified_cli_versions() -> None:
     }
     codex = {
         record["payload"]["cli_version"]
-        for path in CODEX_FIXTURES.rglob("rollout-*.jsonl")
+        for path in CODEX_FIXTURES.rglob(CODEX_ROLLOUT_GLOB)
         for record in read_records(path)
         if record["type"] == "session_meta"
     }
+    assert len(list(CODEX_FIXTURES.rglob(CODEX_ROLLOUT_GLOB))) == 3
     assert claude == {shapes.for_agent(AgentSource.CLAUDE_CODE).verified_through}
     assert codex == {shapes.for_agent(AgentSource.CODEX).verified_through}
 
@@ -72,7 +79,7 @@ def test_the_claude_code_fixtures_cover_what_a_session_carries() -> None:
 
 def test_the_codex_fixtures_cover_what_a_rollout_carries() -> None:
     records = [
-        record for path in CODEX_FIXTURES.rglob("rollout-*.jsonl") for record in read_records(path)
+        record for path in CODEX_FIXTURES.rglob(CODEX_ROLLOUT_GLOB) for record in read_records(path)
     ]
     items = {record["payload"]["type"] for record in records if record["type"] == "response_item"}
     assert {"message", "reasoning", "function_call", "function_call_output"} <= items

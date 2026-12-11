@@ -502,7 +502,7 @@ class TestSelection:
         assert seen
         assert all(first == second for first, second in seen)
         converted = sorted(path.name for path in (tmp_path / "converted").rglob("*.json"))
-        assert converted.count("trajectory.json") == 5, "under the working directory, not the repo"
+        assert converted.count("trajectory.json") == 6, "under the working directory, not the repo"
 
 
 def test_evidence_names_a_file_in_the_repository_by_its_relative_path(tmp_path: Path) -> None:

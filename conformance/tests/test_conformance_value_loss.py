@@ -21,6 +21,7 @@ import pytest
 from conformance_helpers import (
     CLAUDE_SESSION,
     CODEX_ROLLOUT,
+    CODEX_ROLLOUT_GLOB,
     copy_claude_fixtures,
     copy_codex_fixtures,
     make_options,
@@ -117,7 +118,7 @@ def test_a_renamed_text_member_of_a_codex_message_block(tmp_path: Path) -> None:
             for block in payload["content"]:
                 block["value"] = block.pop("text")
 
-    _rewrite(root, "rollout-*.jsonl", rename)
+    _rewrite(root, CODEX_ROLLOUT_GLOB, rename)
     report = _run(tmp_path, AgentSource.CODEX, root)
     rows = _by_check(report)
     assert {"keys", "values"} <= _drift(report), report.to_markdown()
@@ -142,7 +143,7 @@ def test_renamed_members_of_a_codex_token_count(tmp_path: Path) -> None:
                 "last_usage": info["last_token_usage"],
             }
 
-    _rewrite(root, "rollout-*.jsonl", rename)
+    _rewrite(root, CODEX_ROLLOUT_GLOB, rename)
     report = _run(tmp_path, AgentSource.CODEX, root)
     rows = _by_check(report)
     assert {"keys", "values"} <= _drift(report), report.to_markdown()
@@ -164,7 +165,7 @@ def test_a_renamed_member_two_levels_down_in_a_codex_token_count(tmp_path: Path)
             last = payload["info"]["last_token_usage"]
             last["prompt_tokens"] = last.pop("input_tokens")
 
-    _rewrite(root, "rollout-*.jsonl", rename)
+    _rewrite(root, CODEX_ROLLOUT_GLOB, rename)
     rows = _by_check(_run(tmp_path, AgentSource.CODEX, root))
     assert rows["keys"].status is Status.DRIFT
     assert any(

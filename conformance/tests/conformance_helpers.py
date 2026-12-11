@@ -9,6 +9,8 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+import zstandard
+
 from atif_conformance.model import Options
 from atif_conformance.registry import leg_names, source_names
 from atif_converter.domain.agents import AgentSource
@@ -21,17 +23,38 @@ CODEX_FIXTURES = REPO_ROOT / "conformance" / "fixtures" / "codex" / "sessions"
 #: The fixture session each agent's helper below reads and rewrites.
 CLAUDE_SESSION = "-home-dev-example/00000000-0000-7000-8000-000000000001.jsonl"
 CODEX_ROLLOUT = "2026/01/01/rollout-2026-01-01T00-00-01-00000000-0000-7000-8000-000000000003.jsonl"
+#: The Codex fixture rollout stored the way Codex stores a cold one: zstd-compressed.
+CODEX_COMPRESSED_ROLLOUT = (
+    "2026/01/03/rollout-2026-01-03T00-00-01-00000000-0000-7000-8000-000000000005.jsonl.zst"
+)
+#: Every Codex fixture rollout, in either form.
+CODEX_ROLLOUT_GLOB = "rollout-*.jsonl*"
+_COMPRESSED_SUFFIX = ".jsonl.zst"
+
+
+def codex_frame(data: bytes) -> bytes:
+    """``data`` as Codex stores a compressed rollout: one zstd frame, level 3, size pledged."""
+    return zstandard.ZstdCompressor(level=3, write_content_size=True).compress(data)
+
+
+def read_session_text(path: Path) -> str:
+    """A session file's text, decoded first when it is a compressed rollout."""
+    data = path.read_bytes()
+    if path.name.endswith(_COMPRESSED_SUFFIX):
+        data = zstandard.ZstdDecompressor().decompressobj().decompress(data)
+    return data.decode("utf-8")
 
 
 def read_records(path: Path) -> list[dict[str, Any]]:
-    """Every record of a JSONL file."""
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+    """Every record of a JSONL file, plain or a compressed rollout."""
+    return [json.loads(line) for line in read_session_text(path).splitlines() if line]
 
 
 def write_records(path: Path, records: list[dict[str, Any]]) -> Path:
-    """Write ``records`` as a JSONL file, creating its directory."""
+    """Write ``records`` as a JSONL file (a compressed one under ``.jsonl.zst``), creating its directory."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+    data = "".join(json.dumps(record) + "\n" for record in records).encode("utf-8")
+    path.write_bytes(codex_frame(data) if path.name.endswith(_COMPRESSED_SUFFIX) else data)
     return path
 
 

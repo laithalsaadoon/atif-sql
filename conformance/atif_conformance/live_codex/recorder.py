@@ -158,7 +158,10 @@ class _Tree:
         return self.codex_home / "sessions"
 
     def rollouts(self) -> set[Path]:
-        return set(self.sessions.rglob("rollout-*.jsonl"))
+        return {
+            *self.sessions.rglob("rollout-*.jsonl"),
+            *self.sessions.rglob("rollout-*.jsonl.zst"),
+        }
 
 
 def make_tree(root: Path) -> None:
