@@ -18,12 +18,12 @@ record of one agent session: every message, tool call, tool result, and token co
 agent then ask that history questions in SQL, by keyword, by meaning, or by reading a passage
 word for word.
 
-- [Why atif-sql](#why-atif-sql)
-- [Who it is for](#who-it-is-for)
 - [Quick start](#quick-start)
   - [Codex sessions](#codex-sessions)
   - [What costs money](#what-costs-money)
   - [Search by meaning](#search-by-meaning)
+- [Why atif-sql](#why-atif-sql)
+- [Who it is for](#who-it-is-for)
 - [Use it with your agent](#use-it-with-your-agent)
   - [Give your agent the guide](#give-your-agent-the-guide)
   - [The commands your agent runs](#the-commands-your-agent-runs)
@@ -40,54 +40,13 @@ word for word.
 - [Security](#security)
 - [License](#license)
 
-## Why atif-sql
-
-Your agent sessions hold what you asked for, what the agent tried, what failed, and what it cost.
-As files on disk, that record is hard to use:
-
-- **Each agent writes its own format.** Claude Code writes one JSONL file per session under
-  `~/.claude/projects`, and Codex writes rollouts under `~/.codex/sessions`. The two share no
-  schema, and both change from release to release.
-- **The files don't last.** Old session files get deleted (Claude Code removes them after 30
-  days unless you change its cleanup setting), and their history goes with them.
-- **Nothing searches them.** A session is nested JSON, one record per line. Finding the command
-  that fixed a test last week means knowing which file to open.
-
-atif-sql keeps that record as one log. `atif-sql materialize` converts every session to an ATIF
-trajectory and keeps it in a corpus, a directory of converted sessions that outlives the source
-files. A lake, a set of DuckDB tables you build once, puts every session behind the same views:
-sessions, steps, tool calls, and costs. All of that runs on your machine, calls no model, and
-costs nothing.
-
-The corpus keeps every byte, and it counts what conversion leaves out. Beside each trajectory
-sits a compressed, byte-for-byte copy of every source file. The trajectory holds less than the
-file does. Records of what you and the agent said and did are converted to steps. Some others,
-such as API errors and the output of hooks, are captured as session events. The rest are dropped
-from the trajectory, though never from the copy. Each session's `loss_report.json` counts the
-records converted, captured, and dropped, and names each known gap, such as the branches of a
-conversation you rewound being flattened into one timeline.
-
-## Who it is for
-
-| You are | You want to know | Start with |
-| --- | --- | --- |
-| A developer who works with a coding agent | What you asked for last week, what the agent ran, and what came back | [Quick start](#quick-start) |
-| A lead who reviews how agents are used | What sessions cost, which tools they lean on, and where people had to correct the agent | The cost and tool rows of [What you can do](#what-you-can-do), and its friction row once paid analysis has run |
-| A builder of agents or evaluations | Real sessions in a standard format, checked by ATIF's validator, each with a count of what conversion dropped | The `convert` row of [What you can do](#what-you-can-do), and the trajectory files in [Where data lives](#where-data-lives) |
-| A coding agent | What was decided, what a command printed, and what was already tried in earlier sessions | [Use it with your agent](#use-it-with-your-agent) |
-
-atif-sql is local and single-user. It isn't a hosted service, a team dashboard, or a live
-monitor. It has no server and no accounts, it reads the session files on the machine where it
-runs, and it converts a session when you run `materialize`, once the agent has stopped writing
-to that session for five minutes.
-
 ## Quick start
 
 You need Python 3.13 or newer, [uv](https://docs.astral.sh/uv/getting-started/installation/), and
 at least one Claude Code or Codex session on the machine.
 
 > [!TIP]
-> Every step in this quick start is free, and your sessions stay on your machine. No step calls a
+> Each of the seven steps here is free, and your sessions stay on your machine. No step calls a
 > model or needs a credential. The three commands that can spend money are listed in
 > [What costs money](#what-costs-money).
 
@@ -99,13 +58,15 @@ at least one Claude Code or Codex session on the machine.
 
    To try a command without installing anything, run `uvx atif-sql schema`.
 
-2. Convert your sessions. This reads `~/.claude/projects`, writes the corpus under
-   `~/.atif-sql/corpus/`, and never changes a source file. Run it again at any time and it
-   converts only what changed. `materialized` counts the sessions converted, and a session
-   written to in the last five minutes is counted as `skipped-live` and converts on a later run.
+2. Convert your sessions. This reads `~/.claude/projects` and writes each session, converted to
+   ATIF, into a corpus: a directory of converted sessions under `~/.atif-sql/corpus/`, one per
+   agent, that outlives the source files. It never changes a source file. Run it again at any
+   time and it converts only what changed. `materialized` counts the sessions converted, and a
+   session written to in the last five minutes counts as `skipped-live` and converts on a later
+   run.
    The [CLI reference](docs/reference/cli.md#materialize) explains the other counters. If you
-   use only Codex, add `--agent codex` here and to the commands in steps 4 to 7
-   (see [Codex sessions](#codex-sessions)).
+   use only Codex, add `--agent codex` to this command and to every later one in this list
+   except `lake rebuild` (see [Codex sessions](#codex-sessions)).
 
    ```bash
    atif-sql materialize
@@ -115,11 +76,11 @@ at least one Claude Code or Codex session on the machine.
    materialized: 3  up-to-date: 0  skipped-live: 0  failed: 0  empty: 0  removed: 0  retained: 0  from-archive: 0  unreadable: 0  rejected: 0
    ```
 
-3. Build the lake, the DuckDB store that makes questions fast. You do this once, and later
-   `materialize` runs keep it current. Without a lake the commands in the next steps still work,
-   but they parse every session file on each run. The first run downloads DuckDB's `ducklake`
-   extension. `projects-cd23c3e6` is the name of the Claude Code corpus in this example, and
-   yours ends in a different suffix.
+3. Build the lake: a set of DuckDB tables that holds every converted session, so each question
+   reads one store. You do this once, and later `materialize` runs keep it current. Without a
+   lake the later steps still work, but they parse every session file on each run.
+   The first run downloads DuckDB's `ducklake` extension. `projects-cd23c3e6` is the name of the
+   Claude Code corpus in this example, and yours ends in a different suffix.
 
    ```bash
    atif-sql lake rebuild
@@ -130,10 +91,11 @@ at least one Claude Code or Codex session on the machine.
    ```
 
 4. Ask what happened. Each line is one session, newest first, with the first thing you typed.
-   `kind` is `interactive` for a conversation, `one_shot_job` for a session with at most one
-   turn from a person, and `turn_audit` for an automated review of another session. `cost_usd`
-   is an estimate of what the session's model calls cost, priced from its token counts. `story`
-   stays empty until `analyze --narrate` has run.
+   A step is one turn of the session: a message from you, or one from the agent with its tool
+   calls and their results. `kind` is `interactive` for a conversation, `one_shot_job` for a
+   session with at most one turn from a person, and `turn_audit` for an automated review of
+   another session. `cost_usd` is an estimate of what the session's model calls cost, priced
+   from its token counts. `story` is empty unless you have run the paid `analyze --narrate`.
 
    ```bash
    atif-sql sessions --since 7d
@@ -148,7 +110,8 @@ at least one Claude Code or Codex session on the machine.
    (3 rows)
    ```
 
-5. Find a moment by its words. `find` searches messages, tool arguments, and tool results. Each
+5. Find a moment by its words. `find` searches messages, tool arguments, and tool results, and
+   looks back 30 days unless you pass `--since`. Each
    hit shows its time, where it matched, who wrote the step, the session's kind, how many of
    your terms it holds, and a reference of the form `atif://<corpus>/<session>#<from>-<to>`,
    which names a range of steps. The line under it is a snippet with the first match marked.
@@ -169,7 +132,8 @@ at least one Claude Code or Codex session on the machine.
    ```
 
 6. Read a hit word for word. Pass `read` the reference from a line of your own `find` output.
-   The second hit here is the failing test.
+   The second hit here is the failing test. A Bash result appears twice because Claude Code
+   records it both as the result and as the command's output.
 
    ```bash
    atif-sql read 'atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#2-2'
@@ -183,6 +147,13 @@ at least one Claude Code or Codex session on the machine.
    [tool_use:Bash 2026-12-08T17:54:19.000Z] {"command":"pytest tests/test_checkout.py -q","description":"pytest"}
    [tool_result toolu_02 2026-12-08T17:54:19.000Z error] E   httpx.ConnectTimeout: connect timeout after 5.0s (payments.test:8443)
    1 failed in 5.31s
+
+   [stdout]
+   E   httpx.ConnectTimeout: connect timeout after 5.0s (payments.test:8443)
+   1 failed in 5.31s
+
+   [error] tool reported failure
+   # steps 2-2 of 1-9 | more before: --to 1 | more after: --from 3
    ```
 
 7. Ask anything else in SQL. This query ranks tools by calls over the last 30 days.
@@ -274,8 +245,8 @@ atif-sql search 'wrong port in the test configuration' -k 2    # costs one query
 ```
 
 Each hit carries the step's opening text, `sim` (cosine similarity, higher is closer), and a
-`ref` that `read` opens. This output came from the local provider described under it, which
-prints the same columns as the Bedrock one.
+`ref` that `read` opens. This output came from the local provider, which the collapsed block
+after it describes and which prints the same columns as the Bedrock one.
 
 ```text
 uuid     | session_id                           | snippet                                                                                                                  | sim                | step_id | ts                       | source | kind        | ref
@@ -312,6 +283,45 @@ atif-sql search 'wrong port in the test configuration'
 
 </details>
 
+## Why atif-sql
+
+Your agent sessions hold what you asked for, what the agent tried, what failed, and what it cost.
+As files on disk, that record is hard to use:
+
+- **Each agent writes its own format.** Claude Code writes one JSONL file per session under
+  `~/.claude/projects`, and Codex writes rollouts under `~/.codex/sessions`. The two share no
+  schema, and both change from release to release.
+- **The files don't last.** Old session files get deleted (Claude Code removes them after 30
+  days unless you change its cleanup setting), and their history goes with them.
+- **Nothing searches them.** A session is nested JSON, one record per line. Finding the command
+  that fixed a test last week means knowing which file to open.
+
+atif-sql keeps that record as one log. Every session, from either agent, becomes an ATIF
+trajectory in the corpus, where it stays after the source file is gone. The lake puts all of
+them behind the same views: sessions, steps, tool calls, and costs. All of that runs on your
+machine, calls no model, and costs nothing.
+
+The corpus keeps every byte, and it counts what conversion leaves out. Beside each trajectory
+sits a compressed, byte-for-byte copy of every source file. The trajectory holds less than the
+file does. Records of what you and the agent said and did are converted to steps. Some others,
+such as API errors and the output of hooks, are captured as session events. The rest are dropped
+from the trajectory, though never from the copy. Each session's `loss_report.json` counts the
+records converted, captured, and dropped, and names each known gap, such as the branches of a
+conversation you rewound being flattened into one timeline.
+
+## Who it is for
+
+| You are | You want to know | Start with |
+| --- | --- | --- |
+| A developer who works with a coding agent | What you asked for last week, what the agent ran, and what came back | Steps 4 to 6 of the [quick start](#quick-start) |
+| A lead who reviews how agents are used | What sessions cost, which tools they lean on, and where people had to correct the agent | The cost and tool rows of [What you can do](#what-you-can-do), and its friction row once paid analysis has run |
+| A builder of agents or evaluations | Real sessions in a standard format, checked by ATIF's validator, each with a count of what conversion dropped | The `convert` row of [What you can do](#what-you-can-do), and the trajectory files in [Where data lives](#where-data-lives) |
+| A coding agent | What was decided, what a command printed, and what was already tried in earlier sessions | [Use it with your agent](#use-it-with-your-agent) |
+
+atif-sql is local and single-user. It isn't a hosted service, a team dashboard, or a live
+monitor. It has no server and no accounts, it reads the session files on the machine where it
+runs, and it converts a session only when you run `materialize`.
+
 ## Use it with your agent
 
 Your coding agent can run the CLI itself. Install atif-sql where the agent runs, run
@@ -335,8 +345,12 @@ question is about earlier work: what was asked, what was decided, what a command
 - `atif-sql sessions --since 7d`: list sessions, newest first, one line each.
 - `atif-sql find '<terms>' --since 14d`: find where words, a path, or an error came up. Free.
   `-k N` sets how many hits come back.
+- `atif-sql search '<text>'`: find by meaning when the words are unknown. It needs embeddings
+  and can cost money, so ask first.
 - `atif-sql read '<ref>'`: read a passage word for word. Every `sessions` line and every `find`
-  hit carries a `ref` to pass here.
+  or `search` hit carries a `ref` to pass here.
+- Codex sessions are a second corpus. Add `--agent codex` to `sessions`, `find`, `read`, or
+  `query` to read it.
 - `atif-sql query --max-rows 50 --max-cell-chars 2000 '<sql>'`: anything else. Run
   `atif-sql schema` and `atif-sql examples` before writing SQL.
 
@@ -354,7 +368,7 @@ Rules:
 
 ### The commands your agent runs
 
-The agent works with four verbs, and one hop takes it from each to the next.
+The agent works with four verbs, and a reference carries it from one to the next.
 
 | Verb | The agent runs | To answer | What comes back |
 | --- | --- | --- | --- |
@@ -401,7 +415,8 @@ The last question needs `search`, because it's about meaning and not words, and 
 
 ### One question, end to end
 
-Take the second question in that list. An agent with the guide answers it in four moves:
+Take the second question in that list. An agent with the guide answers it in four moves, the
+second of them two commands:
 
 ```bash
 # 1. Where did the words come up? Bounded by date, at most 3 hits, free.
@@ -473,9 +488,7 @@ its output with some fields left out:
 ```
 
 `read 3f6c --from 3` returns steps 3 to 9, the rest of the session. `3f6c` is a prefix of the
-session id that no other session shares. These are steps 4 to 6 as a terminal prints them. A
-Bash result appears twice because Claude Code records it both as the result and as the
-command's output:
+session id that no other session shares. These are steps 4 to 6 as a terminal prints them:
 
 ```text
 [step 4]
@@ -620,7 +633,7 @@ Code.
 | Session files | `~/.claude/projects`, `~/.codex/sessions` | What the agents wrote | Claude Code, Codex | `materialize`, `convert`, `status` |
 | Corpus | `<corpus>/sessions/<id>/` | `trajectory.json.zst` (the ATIF document), `loss_report.json`, `meta.json`, the edges between source records, the session events, and the source archive under `source/` | `materialize` | `lake rebuild`, `lake verify`, `status`, and the query commands when no lake exists |
 | Lake | `~/.atif-sql/lake/` | One table per kind of row: sessions, steps, tool calls, tool results, session events, edges, loss reports, and session metadata | `materialize`, `lake rebuild`, `lake compact` | `query`, `sessions`, `find`, `read`, `describe`, `search`, `analyze`, `embed` |
-| Embeddings | `<corpus>/embeddings_lance` | One vector per step message | `embed` | `search` |
+| Embeddings | `<corpus>/embeddings_lance` | One vector per step message | `embed` | `search`, and `query` for its `semantic_search` macro |
 | Analysis | `<corpus>/analytics/` | Classifications, conflicts, friction, perceived errors, narrations, stories, and findings | `analyze` | `query`, and `sessions` for the story column |
 
 The corpus is the source of truth, and the lake is rebuilt from it. The corpus never deletes a
