@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import pytest
 from codex_fixtures import (
@@ -28,6 +28,7 @@ from codex_fixtures import (
 )
 
 from atif_converter.application.convert_codex import convert_codex_and_audit
+from atif_converter.domain import codex_enrichment
 from atif_converter.domain.agents import DEFAULT_AGENT, AgentSource
 from atif_converter.domain.codex_edges import (
     build_codex_edges,
@@ -441,6 +442,27 @@ class TestEnrichment:
         enriched = enrich_codex_trajectory(trajectory, [], copy_input=True)
         assert enriched is not trajectory
         assert "extra" not in trajectory["steps"][0]
+
+    def test_attaching_ids_to_a_step_costs_no_search_of_the_ids_it_has(self) -> None:
+        """One call's ids go to every step of the call, so a search per id made it cubic."""
+
+        class CountedId(str):
+            __slots__ = ()
+            comparisons = 0
+
+            @override
+            def __eq__(self, other: object) -> bool:
+                CountedId.comparisons += 1
+                return str.__eq__(self, other)
+
+            __hash__ = str.__hash__
+
+        held = [f"held-{n}" for n in range(300)]
+        step: dict[str, Any] = {"step_id": 1, "extra": {"source_uuids": list(held)}}
+        added = [CountedId(f"new-{n}") for n in range(300)]
+        codex_enrichment._attach(step, [*added, CountedId("held-7"), CountedId("new-3")])
+        assert step["extra"]["source_uuids"] == [*held, *(str(value) for value in added)]
+        assert CountedId.comparisons <= 2 * len(added), "an id is compared with its own hash bucket"
 
     def test_edges_and_attribution_agree_on_every_id(self, converted_codex: Converted) -> None:
         """An attributed id that is not an edge id would join to nothing in SQL."""

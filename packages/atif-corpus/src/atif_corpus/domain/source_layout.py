@@ -26,6 +26,13 @@ from atif_corpus.domain.agents import AgentSource
 _ROLLOUT_PREFIX = "rollout-"
 _UUID_GROUPS = 5
 
+#: A transcript's suffix, and what Codex appends to it for a rollout it stores
+#: zstd-compressed: ``rollout-<ts>-<uuid>.jsonl.zst`` (upstream
+#: ``codex-rs/rollout/src/compression.rs``; behind the
+#: ``local_thread_store_compression`` feature, off by default at 0.177.1).
+_TRANSCRIPT_SUFFIX = ".jsonl"
+_COMPRESSED_SUFFIX = ".zst"
+
 
 @dataclass(frozen=True, slots=True)
 class SourceLayout:
@@ -33,7 +40,8 @@ class SourceLayout:
 
     ``transcript_depth`` is how many directory levels sit between the source
     root and a transcript file: 1 for Claude Code (``<project>/<session>.jsonl``)
-    and 3 for Codex (``<YYYY>/<MM>/<DD>/rollout-*.jsonl``). The scanner descends
+    and 3 for Codex (``<YYYY>/<MM>/<DD>/rollout-*.jsonl``, or
+    ``rollout-*.jsonl.zst`` for a rollout Codex compressed). The scanner descends
     exactly that many levels, listing each one explicitly, which is what keeps a
     directory it could not OPEN distinguishable from an empty one at every level
     rather than only at the first.
@@ -48,13 +56,45 @@ class SourceLayout:
     transcript_depth: int
     has_side_files: bool
 
+    def plain_name(self, name: str) -> str:
+        """The plain ``.jsonl`` name of a transcript filename, whichever form it has.
+
+        Only Codex stores a transcript compressed, so only its layout strips
+        the ``.zst``; a Claude Code ``<session>.jsonl.zst`` is not a transcript.
+        """
+        if self.agent is AgentSource.CODEX and name.endswith(
+            _TRANSCRIPT_SUFFIX + _COMPRESSED_SUFFIX
+        ):
+            return name.removesuffix(_COMPRESSED_SUFFIX)
+        return name
+
+    def is_compressed(self, name: str) -> bool:
+        """Whether a filename is the compressed form of one of this agent's transcripts."""
+        return self.plain_name(name) != name and self.is_transcript(name)
+
     def is_transcript(self, name: str) -> bool:
-        """Whether a filename in a transcript directory is one of this agent's."""
-        if not name.endswith(".jsonl"):
+        """Whether a filename in a transcript directory is one of this agent's.
+
+        A Codex rollout is one in either form: ``rollout-*.jsonl`` or the
+        compressed ``rollout-*.jsonl.zst``.
+        """
+        name = self.plain_name(name)
+        if not name.endswith(_TRANSCRIPT_SUFFIX):
             return False
         if self.agent is AgentSource.CODEX:
             return name.startswith(_ROLLOUT_PREFIX)
         return True
+
+    def compressed_name(self, name: str) -> str | None:
+        """The name a plain transcript filename has once compressed, or ``None``.
+
+        ``None`` for a name that is not this agent's plain transcript, which is
+        every name for an agent that stores none compressed.
+        """
+        if self.is_transcript(name) and not self.is_compressed(name):
+            compressed = name + _COMPRESSED_SUFFIX
+            return compressed if self.is_compressed(compressed) else None
+        return None
 
     def session_id(self, name: str) -> str | None:
         """The session id a transcript filename carries, or ``None`` if it carries none.
@@ -66,7 +106,7 @@ class SourceLayout:
         """
         if not self.is_transcript(name):
             return None
-        stem = name.removesuffix(".jsonl")
+        stem = self.plain_name(name).removesuffix(_TRANSCRIPT_SUFFIX)
         if self.agent is not AgentSource.CODEX:
             return stem or None
         parts = stem.split("-")
@@ -114,8 +154,9 @@ CLAUDE_CODE_LAYOUT = SourceLayout(
     has_side_files=True,
 )
 
-#: Codex CLI: `<source_root>/<YYYY>/<MM>/<DD>/rollout-<ts>-<uuid>.jsonl`, one
-#: file per session and no side-files.
+#: Codex CLI: `<source_root>/<YYYY>/<MM>/<DD>/rollout-<ts>-<uuid>.jsonl`, or
+#: the same name with `.zst` appended once Codex has compressed it; one file
+#: per session and no side-files.
 CODEX_LAYOUT = SourceLayout(
     agent=AgentSource.CODEX,
     transcript_depth=3,

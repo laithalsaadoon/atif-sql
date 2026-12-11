@@ -27,7 +27,11 @@ from atif_converter.infrastructure.harbor_adapter import (
     ConversionResult,
     validate_trajectory,
 )
-from atif_converter.infrastructure.raw_records import LoadedSession
+from atif_converter.infrastructure.raw_records import (
+    LoadedSession,
+    is_transcript_name,
+    plain_transcript_path,
+)
 
 if TYPE_CHECKING:
     from atif_converter.domain.atif import Trajectory
@@ -42,8 +46,9 @@ _ROLLOUT_PREFIX = "rollout-"
 def codex_session_id(rollout_jsonl: Path) -> str:
     """The session id a rollout filename carries.
 
-    ``rollout-<ISO-ish timestamp>-<uuid>.jsonl`` — the uuid is the last five
-    hyphen-separated groups of the stem, and it equals the ``id`` inside the
+    ``rollout-<ISO-ish timestamp>-<uuid>.jsonl``, or the same name with ``.zst``
+    appended when Codex stored the rollout compressed — the uuid is the last five
+    hyphen-separated groups of the plain name's stem, and it equals the ``id`` inside the
     file's ``session_meta`` record (verified 2026-09-11 over the local
     rollouts). Read from the NAME rather than the contents because discovery
     needs a session id before anything parses the file.
@@ -52,9 +57,12 @@ def codex_session_id(rollout_jsonl: Path) -> str:
     ------
         InvalidSessionInput: the name is not a rollout filename.
     """
-    stem = rollout_jsonl.stem
+    stem = plain_transcript_path(rollout_jsonl).stem
     if not stem.startswith(_ROLLOUT_PREFIX):
-        msg = f"not a Codex rollout filename (expected rollout-<ts>-<uuid>.jsonl): {rollout_jsonl}"
+        msg = (
+            "not a Codex rollout filename (expected rollout-<ts>-<uuid>.jsonl, "
+            f"or that name with .zst appended): {rollout_jsonl}"
+        )
         raise InvalidSessionInput(msg)
     parts = stem.split("-")
     uuid_groups = 5
@@ -69,13 +77,13 @@ def convert_codex_session(rollout_jsonl: Path) -> ConversionResult:
 
     Raises
     ------
-        InvalidSessionInput: not an existing ``.jsonl`` file.
+        InvalidSessionInput: not an existing ``.jsonl`` or ``.jsonl.zst`` file.
         EmptySessionError: the converter found no convertible events.
         ConversionError: any unexpected failure inside the converter.
     """
     from atif_converter.infrastructure.codex_converter import convert_codex_rollout
 
-    if rollout_jsonl.suffix != ".jsonl" or not rollout_jsonl.is_file():
+    if not is_transcript_name(rollout_jsonl, compressed_ok=True) or not rollout_jsonl.is_file():
         msg = f"not a rollout JSONL file: {rollout_jsonl}"
         raise InvalidSessionInput(msg)
 

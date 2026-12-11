@@ -777,8 +777,8 @@ def convert(
     ----------
     session_jsonl
         Path to the transcript: a Claude Code session
-        (``~/.claude/projects/<proj>/<session>.jsonl``) or a Codex rollout
-        (``~/.codex/sessions/<YYYY>/<MM>/<DD>/rollout-<ts>-<uuid>.jsonl``).
+        (``~/.claude/projects/<proj>/<session>.jsonl``) or a Codex rollout, plain or
+        compressed (``~/.codex/sessions/<YYYY>/<MM>/<DD>/rollout-<ts>-<uuid>.jsonl[.zst]``).
     agent
         Which agent wrote it: ``claude-code`` (default) or ``codex``. It
         selects the harbor adapter, the record taxonomy and the fidelity

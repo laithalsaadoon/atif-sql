@@ -9,7 +9,8 @@ shape. Discovery follows CONTRACT.md exactly:
 
 * transcripts sit ``layout.transcript_depth`` directory levels under the source
   root: ``<source_root>/<project>/<session>.jsonl`` for Claude Code,
-  ``<source_root>/<YYYY>/<MM>/<DD>/rollout-<ts>-<uuid>.jsonl`` for Codex;
+  ``<source_root>/<YYYY>/<MM>/<DD>/rollout-<ts>-<uuid>.jsonl`` for Codex, or
+  that name with ``.zst`` appended for a rollout Codex stored compressed;
 * the session id comes from the FILENAME via ``layout.session_id`` — the whole
   stem for Claude Code, the trailing uuid for a Codex rollout — and must pass
   :func:`~atif_corpus.domain.session_id.session_id_rejection` before it is
@@ -40,6 +41,7 @@ separate fields so a caller cannot accidentally treat one as the other.
 
 from __future__ import annotations
 
+import stat
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING
@@ -195,12 +197,90 @@ def _transcript_dirs(source_root: Path, layout: SourceLayout) -> tuple[list[Path
     return level, unlistable
 
 
+def _is_regular_file(path: Path) -> bool:
+    """Whether ``path`` is a regular file, or a link to one; ``True`` when that cannot be told.
+
+    Absence is the one answer that is safely "no". Any other ``stat`` failure
+    says nothing about what the entry is, so it is not taken for a directory:
+    the caller keeps the entry, and the scan then reports the session as
+    unreadable instead of reading another file in its place.
+    """
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return stat.S_ISREG(mode)
+
+
+def _other_form(transcript: Path, layout: SourceLayout) -> Path | None:
+    """The regular file holding ``transcript`` in its other on-disk form, or ``None``.
+
+    Codex swaps a rollout's form in place: it publishes the compressed file and
+    removes the plain one, and the reverse when a session is resumed. A scan
+    that listed one form can find it gone by the time it stats it, with the
+    session still on disk under the other name.
+    """
+    name = transcript.name
+    other = layout.plain_name(name) if layout.is_compressed(name) else layout.compressed_name(name)
+    if other is None or other == name:
+        return None
+    path = transcript.with_name(other)
+    return path if _is_regular_file(path) else None
+
+
+def _locate(listed: Path, layout: SourceLayout) -> tuple[Path, dict[str, int] | None]:
+    """A session's main file and its mtimes; the mtimes are ``None`` when the session is gone.
+
+    The main file is ``listed``, or the session's other form when ``listed``
+    vanished after the listing: leaving the session out of the scan would mark
+    a session that is still on disk as source-removed. Raises ``OSError`` when
+    a source could not be stat'd.
+    """
+    mtimes = _session_mtimes(listed, layout)
+    if mtimes is not None:
+        return listed, mtimes
+    other = _other_form(listed, layout)
+    if other is None:
+        return listed, None
+    return other, _session_mtimes(other, layout)
+
+
 def _transcripts(transcript_dir: Path, layout: SourceLayout) -> list[Path] | None:
-    """List one dir's transcript files for this agent, or ``None`` if unlistable."""
+    """List one dir's transcript files for this agent, or ``None`` if unlistable.
+
+    A Codex rollout stored compressed (``rollout-*.jsonl.zst``) is listed like
+    a plain one, except while its plain FILE is beside it: then the plain file
+    is the session and the compressed one is not read. That is Codex's rule
+    (``should_skip_compressed_sibling``) for the time both exist, during
+    compression and while a resumed session is written back to plain. The
+    plain name wins as a regular file only. A directory under that name is no
+    rollout, so it does not hide the compressed one and is left out itself.
+    Only a name present in both forms is examined, so a directory of plain
+    transcripts costs no ``stat`` here.
+    """
     entries = _list_dir(transcript_dir)
     if entries is None:
         return None
-    return [entry for entry in entries if layout.is_transcript(entry.name)]
+    names = {entry.name for entry in entries}
+    # Each plain name whose compressed form is also listed, and whether it is a file.
+    plain_is_file = {
+        entry.name: _is_regular_file(entry)
+        for entry in entries
+        if layout.compressed_name(entry.name) in names
+    }
+    listed: list[Path] = []
+    for entry in entries:
+        if not layout.is_transcript(entry.name):
+            continue
+        if layout.is_compressed(entry.name):
+            if plain_is_file.get(layout.plain_name(entry.name), False):
+                continue
+        elif not plain_is_file.get(entry.name, True):
+            continue
+        listed.append(entry)
+    return listed
 
 
 def scan_sources(
@@ -262,7 +342,7 @@ def scan_sources(
                 rejected.append(session_id)
                 continue
             try:
-                mtimes = _session_mtimes(main_jsonl, layout)
+                source, mtimes = _locate(main_jsonl, layout)
             except OSError as error:
                 logger.warning(
                     "scan: cannot stat sources of session {} ({}); skipping this pass "
@@ -277,7 +357,7 @@ def scan_sources(
             sessions.append(
                 SessionSource(
                     session_id=session_id,
-                    session_jsonl=str(main_jsonl),
+                    session_jsonl=str(source),
                     source_mtimes=mtimes,
                 )
             )

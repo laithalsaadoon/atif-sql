@@ -11,15 +11,19 @@ roots — actually move together.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
 import pytest
+import zstandard
+from cli_fixtures import read_artifact_bytes
 
 from atif_cli.app import convert, embed, materialize, query, search, status
 from atif_cli.converter_adapter import RealConverter
 from atif_cli.errors import EXIT_CODES
 from atif_cli.output import OutputFormat
+from atif_converter.domain import schema_version as schema_version_module
 from atif_converter.domain.agents import AgentSource
 from atif_converter.domain.fidelity import LossReport
 from atif_converter.infrastructure.harbor_adapter import ConversionResult
@@ -322,6 +326,70 @@ class TestCodexEndToEnd:
             "generation_stale": 0,
             "from_archive": 0,
         }
+
+    def test_a_rollout_codex_compresses_reconverts_alike_and_again_from_its_archive(
+        self,
+        codex_corpus: tuple[Path, Path],
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The real converter over a form change, then over the archive of the compressed file."""
+        source_root, corpus_root = codex_corpus
+        monkeypatch.delenv("ATIF_SQL_CORPUS_ROOT", raising=False)
+        # A second session, so that a scan never comes back empty over a corpus that holds one.
+        write_rollout(source_root, "00000000-0000-7000-8000-000000000002")
+
+        def run() -> dict[str, Any]:
+            materialize(
+                agent="codex",
+                source_root=source_root,
+                corpus_root=corpus_root,
+                workers=1,
+                fmt=OutputFormat.JSON,
+            )
+            report = json.loads(capsys.readouterr().out)
+            assert isinstance(report, dict)
+            return report
+
+        def artifacts() -> dict[str, bytes]:
+            session = corpus_root / "sessions" / _SESSION_ID
+            return {
+                path.name: read_artifact_bytes(path)
+                for path in sorted(session.iterdir())
+                if path.is_file() and path.name != "meta.json"
+            }
+
+        assert run()["materialized"] == 2
+        plain_artifacts = artifacts()
+        assert plain_artifacts
+
+        # Codex stores the rollout compressed: one frame, the plain file's mtime, the plain file gone.
+        rollout = source_root / "2026" / "09" / "11" / _ROLLOUT_NAME
+        stat = rollout.stat()
+        compressed = rollout.with_name(rollout.name + ".zst")
+        compressed.write_bytes(
+            zstandard.ZstdCompressor(level=3, write_content_size=True).compress(
+                rollout.read_bytes()
+            )
+        )
+        os.utime(compressed, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        rollout.unlink()
+
+        changed = run()
+        assert (changed["materialized"], changed["failed"], changed["removed"]) == (1, 0, 0)
+        assert artifacts() == plain_artifacts
+        meta = json.loads((corpus_root / "sessions" / _SESSION_ID / "meta.json").read_text())
+        assert meta["source_present"] is True
+        assert meta["source_files"] == [str(compressed)]
+
+        # The compressed file expires, and a new converter generation re-converts from the archive.
+        compressed.unlink()
+        assert run()["removed_session_ids"] == [_SESSION_ID]
+        monkeypatch.setattr(schema_version_module, "CONVERTER_SCHEMA_VERSION", 99)
+        restored = run()
+        assert (restored["materialized"], restored["failed"]) == (2, 0)
+        assert restored["from_archive_session_ids"] == [_SESSION_ID]
+        assert artifacts() == plain_artifacts
 
     def test_source_uuids_join_the_steps_to_the_edges(
         self,

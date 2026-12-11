@@ -41,6 +41,8 @@ from typing import TYPE_CHECKING, BinaryIO
 
 import zstandard
 
+from atif_converter.infrastructure.raw_records import session_side_dir
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Generator
     from pathlib import Path
@@ -61,7 +63,12 @@ _CHUNK_BYTES = 1024 * 1024
 
 @dataclass(frozen=True, slots=True)
 class ArchivedSourceFile:
-    """One archived file: where it came from, and what its uncompressed bytes were."""
+    """One archived file: where it came from, and what its bytes were before archiving.
+
+    "Uncompressed" below is about the archive's own zstd layer. A Codex
+    rollout that was already stored compressed is archived as stored, so its
+    size and digest are of the ``.jsonl.zst`` file on disk.
+    """
 
     #: POSIX path relative to the main transcript's parent directory.
     relative_path: str
@@ -129,7 +136,7 @@ class SourceArchiveWriter:
         transcripts and the parsed sidecars); they are skipped. Symlinks are skipped too: following one would copy bytes from
         outside the session into its archive.
         """
-        side_dir = session_jsonl.parent / session_jsonl.stem
+        side_dir = session_side_dir(session_jsonl)
         if not side_dir.is_dir() or side_dir.is_symlink():
             return
         skip = set(already)
