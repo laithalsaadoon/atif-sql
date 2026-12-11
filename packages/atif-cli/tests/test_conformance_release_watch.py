@@ -913,6 +913,64 @@ def test_releases_are_read_page_by_page_until_the_pinned_tag(
     assert "read up to 1 pages" in reports["codex"].errors[0]
 
 
+def test_a_pinned_release_the_listing_omits_is_asked_for_by_name() -> None:
+    """GitHub's listing lacked rust-v0.176.0 on 2026-12-11 while the release existed."""
+    routes = _routes()
+    raw = "https://raw.githubusercontent.com"
+    for path, fixture in (
+        (MODELS_PATH, "codex_models.rs"),
+        (PAYLOAD_PATH, "codex_rollout_payload.rs"),
+    ):
+        routes[f"{raw}/openai/codex/rust-v0.176.0/{path}"] = _fixture(fixture)
+    by_name = "https://api.github.com/repos/openai/codex/releases/tags/rust-v0.176.0"
+
+    # Not in the listing and not a release: the pin is unreadable, as before.
+    reports, code = _run(_pins(codex="0.176.0"), routes)
+    assert code == watch.EXIT_BROKEN
+    assert "the pinned tag rust-v0.176.0 is not among the releases" in reports["codex"].errors[0]
+
+    # A pre-release or a draft under that tag is not the pinned release either.
+    for flag in ("prerelease", "draft"):
+        routes[by_name] = json.dumps({"tag_name": "rust-v0.176.0", flag: True}).encode("utf-8")
+        reports, code = _run(_pins(codex="0.176.0"), routes)
+        assert code == watch.EXIT_BROKEN, flag
+
+    # A published stable release under that tag: the pin is current and its enums are read.
+    routes[by_name] = json.dumps(
+        {"tag_name": "rust-v0.176.0", "draft": False, "prerelease": False}
+    ).encode("utf-8")
+    reports, _ = _run(_pins(codex="0.176.0"), routes)
+    assert reports["codex"].errors == []
+    assert reports["codex"].pending == []
+    assert reports["codex"].status() == "current"
+    assert [diff.ref for diff in reports["codex"].structure] == ["rust-v0.176.0"] * 2
+
+    # Any other failure of that lookup is a failed fetch, not "no such release".
+    routes[by_name] = watch.FetchError(f"{by_name}: HTTP 503", status=503)
+    reports, code = _run(_pins(codex="0.176.0"), routes)
+    assert code == watch.EXIT_BROKEN
+    assert reports["codex"].errors == [f"{by_name}: HTTP 503"]
+
+
+def test_a_release_newer_than_an_omitted_pin_is_still_pending() -> None:
+    """Asking for the pin by name changes nothing about what the listing does hold."""
+    routes = _routes()
+    raw = "https://raw.githubusercontent.com"
+    for path, fixture in (
+        (MODELS_PATH, "codex_models.rs"),
+        (PAYLOAD_PATH, "codex_rollout_payload.rs"),
+    ):
+        routes[f"{raw}/openai/codex/rust-v0.175.0/{path}"] = _fixture(fixture)
+    by_name = "https://api.github.com/repos/openai/codex/releases/tags/rust-v0.174.5"
+    routes[by_name] = json.dumps(
+        {"tag_name": "rust-v0.174.5", "draft": False, "prerelease": False}
+    ).encode("utf-8")
+    reports, code = _run(_pins(codex="0.174.5"), routes)
+    assert code == watch.EXIT_PENDING
+    assert reports["codex"].errors == []
+    assert [release.version for release in reports["codex"].pending] == ["0.175.0"]
+
+
 def test_a_draft_and_a_foreign_tag_are_not_releases() -> None:
     routes = _routes()
     listing = json.loads(_fixture("harbor_releases.json"))
