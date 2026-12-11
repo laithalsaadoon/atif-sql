@@ -539,7 +539,10 @@ SQL over the views. Recall comes first here because it's the common one.
    `--from N --to M` or `--uuid U` pick the steps. A call returns at most
    60 steps and 32,000 characters and says what it left out (`truncated`,
    `more_before`, `more_after`, `prev_to`, `next_from`); `--max-chars` and
-   `--full` lift the budget.
+   `--full` lift the budget. JSON holds each tool result as stored, and a
+   Claude Code Bash result is stored twice (the result, then a `[stdout]`
+   block with the same output): `stdout_repeat` marks those, and
+   `--format text` prints them once.
 4. `atif-sql query '<sql>'`: whatever the first three don't answer, such as
    counts, joins, and the analytics views. `session_briefs`, `find_text`
    and `transcript` are the table macros behind `sessions`, `find` and

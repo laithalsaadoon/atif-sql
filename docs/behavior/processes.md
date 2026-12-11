@@ -3,7 +3,7 @@
 Every process in this system starts as a CLI invocation. There is one console
 script, `atif-sql = "atif_cli.app:main"`
 (`pyproject.toml:74`), and its commands are the complete
-initiator set: the nine `@app.command` sites, `read` (`packages/atif-cli/src/atif_cli/read.py:588`), `find` (`packages/atif-cli/src/atif_cli/find.py:353`), `sessions` (`packages/atif-cli/src/atif_cli/sessions.py:279`), `describe` (`packages/atif-cli/src/atif_cli/describe.py:143`), and the
+initiator set: the nine `@app.command` sites, `read` (`packages/atif-cli/src/atif_cli/read.py:680`), `find` (`packages/atif-cli/src/atif_cli/find.py:353`), `sessions` (`packages/atif-cli/src/atif_cli/sessions.py:279`), `describe` (`packages/atif-cli/src/atif_cli/describe.py:143`), and the
 `cron`, `lake`, and `corpus` sub-apps, registered at `packages/atif-cli/src/atif_cli/app.py:119-131`. No HTTP route, RPC tool, message
 handler, or job queue exists to initiate anything else; the only scheduled
 initiators are the crontab lines, one per lane, into `scripts/atif-sql-refresh.sh`. Long-running
@@ -414,11 +414,11 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:2394`
 
 ## `read`: one session's steps in one call
 
-Entry point: `packages/atif-cli/src/atif_cli/read.py:588`
+Entry point: `packages/atif-cli/src/atif_cli/read.py:680`
 
 1. Parse the session argument. A step reference names its corpus and may
-   carry the step range (`:133`); a malformed reference, or flags that pick
-   the steps twice, exit 64 before DuckDB loads (`:695-730`).
+   carry the step range (`:157`); a malformed reference, or flags that pick
+   the steps twice, exit 64 before DuckDB loads (`:804-839`).
 2. Open a connection with the corpus's views and macros and no embeddings
    surface: resources sized to the host, the lake when it holds the corpus,
    the per-session files otherwise (`packages/atif-cli/src/atif_cli/app.py:1867`),
@@ -427,22 +427,25 @@ Entry point: `packages/atif-cli/src/atif_cli/read.py:588`
    through the lake's list of corpora (`:1822`).
 3. Resolve the id or prefix against `steps`, reading the session's first and
    last step id and its step count in the same statement
-   (`packages/atif-cli/src/atif_cli/read.py:497`, `:558`). No match exits 65,
+   (`packages/atif-cli/src/atif_cli/read.py:589`, `:650`). No match exits 65,
    and more than one exits 64 naming the candidates. `find --session` resolves
    its value with the same function.
 4. Plan the window: clamp the requested range to the session and to
-   `--max-steps`, around an anchor step for `--around` and `--uuid` (`:190`).
+   `--max-steps`, around an anchor step for `--around` and `--uuid` (`:214`).
 5. Read the window through the `transcript` table macro with the session id
    and the bounds bound as parameters, so each filter reaches the stored rows
-   before the join (`:519`,
+   before the join (`:611`,
    `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2232`).
-6. Share the character budget across the steps, then across each step's
+6. For the text format, leave out of each tool result the `[stdout]` block
+   that repeats it (`packages/atif-cli/src/atif_cli/read.py:274`, `:353`);
+   JSON keeps the stored text and marks the result `stdout_repeat`.
+7. Share the character budget across the steps, then across each step's
    texts, and cut a text over its share in the middle with the helper every
    command clips with
    (`packages/atif-cli/src/atif_cli/output.py:186`,
-   `packages/atif-cli/src/atif_cli/read.py:307`, `:228`).
-7. Emit JSON or the labeled transcript, with the reference of the returned
-   window, what was cut, and the flags that continue (`:384`, `:452`).
+   `packages/atif-cli/src/atif_cli/read.py:391`, `:252`).
+8. Emit JSON or the labeled transcript, with the reference of the returned
+   window, what was cut, and the flags that continue (`:468`, `:541`).
 
 ### Related
 
@@ -540,7 +543,7 @@ Entry point: `scripts/atif-sql-refresh.sh:229`
 - sessions: entry at `packages/atif-cli/src/atif_cli/sessions.py:279`. Parses the window and
   the kinds the same way, selects one page of session ids, newest first, and reads the lines for
   those ids through the `session_briefs` macro (`:184`). Each line's `ref` is
-  the step reference `read` opens (`packages/atif-cli/src/atif_cli/read.py:120`).
+  the step reference `read` opens (`packages/atif-cli/src/atif_cli/read.py:144`).
 - describe: entry at `packages/atif-cli/src/atif_cli/describe.py:143`. Checks the name
   against the static catalog, then reads the view's columns, row count, time range, and two sample
   rows whose long cells are clipped (`:71`).
