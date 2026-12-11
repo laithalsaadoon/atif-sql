@@ -45,7 +45,7 @@ as uncovered, because `exclude_also` drops a Protocol's `...` body while still m
 Every `B608` hardcoded-SQL site carries a `# nosec B608` that names its reason, so bandit
 skips all 69 of them (each `MEDIUM` severity at `LOW` or `MEDIUM` confidence when the markers are
 ignored). Its one open finding is a `LOW`-severity `B105` on a record-type constant at
-`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:52`, a file outside the table,
+`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:56`, a file outside the table,
 which is why `Open findings` reads `none` on every row. The build-configuration
 rule that asks `[tool.uv]` for a dependency cooldown (`uv-missing-dependency-cooldown`) wants seven
 days and reports the 72-hour `exclude-newer` window at `pyproject.toml:124` as a warning; the comment

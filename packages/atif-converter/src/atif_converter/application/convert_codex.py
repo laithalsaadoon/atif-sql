@@ -30,6 +30,7 @@ from atif_converter.domain.codex_fidelity import (
     CODEX_STRUCTURAL_GAPS,
     CodexFidelityGap,
     CodexRecordType,
+    inherited_record_flags,
 )
 from atif_converter.domain.errors import SourceMutatedDuringConversion
 from atif_converter.domain.fidelity import AnyRecordType, LossReport
@@ -71,7 +72,9 @@ def _loss_report(
     response item and not every record: ``event_msg`` and ``turn_context``
     records are read for token counts and turn ids while producing no step of
     their own, so counting them as converted would claim the trajectory
-    carries content it does not.
+    carries content it does not. The records a sub-agent rollout inherited
+    from its parent thread are in the total and convert to nothing, so they
+    count as dropped, under a gap of their own.
     """
     total = sum(census.record_counts.values())
     converted = census.convertible_items
@@ -84,6 +87,8 @@ def _loss_report(
         gaps.add(CodexFidelityGap.COMPACTION_UNHANDLED)
     if census.record_counts.get(CodexRecordType.INTER_AGENT_COMMUNICATION_METADATA):
         gaps.add(CodexFidelityGap.INTER_AGENT_METADATA_DROPPED)
+    if census.inherited_records:
+        gaps.add(CodexFidelityGap.INHERITED_HISTORY_DROPPED)
     if developer_messages:
         gaps.add(CodexFidelityGap.DEVELOPER_ROLE_FLATTENED_TO_SYSTEM)
     for item_type, gap in _ITEM_TYPE_GAPS.items():
@@ -183,9 +188,20 @@ def convert_codex_and_audit(
     # the record's ids and position, never on the content being rewritten).
     records = loaded.record_pairs()
     record_keys = [str(edge["uuid"]) for edge in build_codex_edges(records)]
+    # A sub-agent's rollout opens with a copy of its parent's turns, which the
+    # conversion drops (the maintainer's decision, following harbor 0.28.0).
+    # Every pass that reads content takes the rollout's own records, each under
+    # the id it has in the whole file; the census and the edges take them all.
+    inherited = inherited_record_flags([record for record, _src in records])
+    own = (
+        list(range(len(records)))
+        if inherited is None
+        else [position for position, flag in enumerate(inherited) if not flag]
+    )
+    own_records = [records[position][0] for position in own]
     collector = BlobCollector()
     blob_index = extract_codex_blobs(
-        [record for record, _src in records], collector, record_keys=record_keys
+        own_records, collector, record_keys=[record_keys[position] for position in own]
     )
     result = convert_loaded_codex_session(loaded)
 
@@ -193,7 +209,7 @@ def convert_codex_and_audit(
     events = codex_session_events(records)
     report = _loss_report(
         census,
-        developer_messages=_developer_message_count(records),
+        developer_messages=_developer_message_count([records[position] for position in own]),
         captured=len(events),
     )
     edges_lines = tuple(codex_edges_jsonl_lines(records))
@@ -201,8 +217,8 @@ def convert_codex_and_audit(
     # The harbor trajectory has no other consumer, so enrich in place rather
     # than deep-copying a whole rollout's worth of steps.
     enriched = enrich_codex_trajectory(result.trajectory, records, copy_input=False)
-    annotate_codex_trajectory(enriched, [record for record, _src in records], blob_index)
-    del records, loaded, events
+    annotate_codex_trajectory(enriched, own_records, blob_index)
+    del records, own_records, loaded, events
     _refuse_if_mutated(snapshot, archive)
 
     return (

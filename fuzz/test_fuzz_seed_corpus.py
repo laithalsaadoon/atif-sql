@@ -191,6 +191,9 @@ def test_the_compressed_target_lowers_the_decode_bounds_only_while_it_runs(
 #: outside ``corpus/`` because the converter rejects them, and a seed must convert.
 #: ``regressions/codex_compressed/`` holds the hostile shapes of the compressed form instead:
 #: written by hand from the committed seeds, each one a file the reader must refuse.
+#: ``regressions/codex/subagent-history-*`` are hand-written too: a sub-agent rollout that is
+#: all inherited history, one whose records are not objects, and one whose last token count
+#: carries totals of the wrong kind, each a rollout the converter must reject as a ``DomainError``.
 REGRESSIONS = Path(__file__).resolve().parent / "regressions"
 
 

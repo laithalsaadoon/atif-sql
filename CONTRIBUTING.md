@@ -432,14 +432,18 @@ member's `src/` imports either one.
 
 **The ATIF models are vendored.** The data classes from `harbor.models.trajectories`
 (RFC 0001) and `harbor.utils.trajectory_validator` live in
-`atif_converter.domain.atif`, copied from harbor 0.24.0 under Apache-2.0. Each file
+`atif_converter.domain.atif`, copied from harbor 0.28.0 under Apache-2.0. Each file
 carries an attribution header and is otherwise upstream's file byte for byte, with
 the import path rewritten; ruff and ty skip the directory so no formatter rewrites
 it into ours. `UPSTREAM_VERSION` in its `__init__` records the release, and `meta.json`
 stamps it as `harbor_version`. The conversion from a Claude Code session or a Codex
 rollout to a `Trajectory` is ours, in `atif_converter.domain.claude_code_conversion`
 and `atif_converter.domain.codex_conversion`, ported from harbor and held to parity
-with harbor 0.24.0.
+with harbor 0.28.0. One thing harbor 0.28.0 does is not ported: given a directory that holds a
+Codex thread and the sub-agent threads it spawned, harbor nests each child's trajectory in its
+parent's and adds the child's totals to the parent's. Here one rollout is one session. The
+oracle stages one rollout alone, where harbor nests nothing, so the two agree, and
+`TestSubagentNesting` in `tests/test_codex_conversion_port.py` pins what harbor does with two.
 
 harbor itself is used in two places, both tests:
 

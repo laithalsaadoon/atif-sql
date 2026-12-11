@@ -28,8 +28,8 @@ from atif_converter.domain.schema_version import CONVERTER_SCHEMA_VERSION
 
 #: The reviewed pair. Update BOTH in the commit that changes converter code:
 #: the version only when output can change, the digest always.
-PINNED_VERSION = 14
-PINNED_SOURCE_DIGEST = "6b119a8874fe56ecda18e597462681e7cb40de3016a54dd6d50bbbfddbc075de"
+PINNED_VERSION = 15
+PINNED_SOURCE_DIGEST = "986578f4c752becf17089846802215116b691d7e218236182bc798e9d54327ae"
 
 _SRC = Path(__file__).resolve().parents[1] / "src" / "atif_converter"
 

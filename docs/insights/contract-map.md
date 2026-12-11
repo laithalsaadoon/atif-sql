@@ -128,7 +128,7 @@ whatever keys an `ArtifactProducer` returns into `meta.json`.
   `VARCHAR` (`packages/atif-duck/src/atif_duck/domain/raw_readers.py:105`); the CLI supplies it (`packages/atif-cli/src/atif_cli/app.py:1048`).
 
 **The hand-written contract and the manifests split the job.** Its CLI heading
-(`docs/CONTRACT.md:350`) names atif-cli the package that composes the others. The atif-cli
+(`docs/CONTRACT.md:373`) names atif-cli the package that composes the others. The atif-cli
 manifest declares five siblings (`packages/atif-cli/pyproject.toml:32-36`) and the CLI imports
 every one of them; atif-models reaches it through atif-analytics, which imports atif-models
 (`packages/atif-analytics/pyproject.toml:23`) as the import-linter contracts permit.
@@ -799,18 +799,18 @@ the same commit, which is what both docstrings instruct.
 ## harbor's ATIF models, vendored and consumed by our ported converters
 
 **Producer:** upstream `harbor.models.trajectories` (RFC 0001 data classes) and
-`harbor.utils.trajectory_validator` at harbor 0.24.0, vendored as `packages/atif-converter/src/atif_converter/domain/atif/`
+`harbor.utils.trajectory_validator` at harbor 0.28.0, vendored as `packages/atif-converter/src/atif_converter/domain/atif/`
 (`UPSTREAM_VERSION` in its `__init__`); harbor itself is a dev dependency
 
 **Consumers:**
 
-- `packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:1009`: `convert_claude_code_records`, our Claude Code converter, a parity port of harbor
-  0.24.0's, building `Trajectory` / `Step` / `ToolCall` / `Metrics` from the public models.
-- `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:924`: `convert_codex_records`, the Codex counterpart.
+- `packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:1015`: `convert_claude_code_records`, our Claude Code converter, a parity port of harbor
+  0.28.0's, building `Trajectory` / `Step` / `ToolCall` / `Metrics` from the public models.
+- `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:979`: `convert_codex_records`, the Codex counterpart.
 - `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py`: `validate_trajectory`, the only call into the vendored validator.
 - `packages/atif-converter/tests/test_dev_only_imports_guard.py`: the `ast` guard that keeps `harbor` and `litellm` out of every `src/` tree.
 - `packages/atif-converter/tests/test_vendored_atif.py`: the conformance test (the vendored files equal the installed harbor's, and both agree on the goldens).
-- `packages/atif-converter/tests/harbor_oracle.py:118` and `:135`: the parity ORACLE (harbor's private converters, reached from the tests
+- `packages/atif-converter/tests/harbor_oracle.py:128` and `:145`: the parity ORACLE (harbor's private converters, reached from the tests
   only), with frozen goldens and a live-corpus diff.
 
 **Shape:**
@@ -823,11 +823,11 @@ DEV_ONLY: frozenset[str] = frozenset({"harbor", "litellm"})
 **Assumptions consumers make:**
 
 - **The data classes are the contract, and they are versioned by ATIF.** Our converters write
-  `schema_version` explicitly (`packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:1095`, `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:1023`), so a harbor release that adds a newer
+  `schema_version` explicitly (`packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:1101`, `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:1080`), so a harbor release that adds a newer
   default still validates what we emit; a release that changes a field fails the drift tests.
 - **Parity is measured, not assumed.** `test_harbor_oracle.py` asserts the live oracle equals the
   frozen goldens, and `test_parity_*` asserts our output equals both. A harbor bump that changes
-  conversion behavior surfaces as a named JSON-path diff (`packages/atif-converter/tests/harbor_oracle.py:166`), which is a decision to
+  conversion behavior surfaces as a named JSON-path diff (`packages/atif-converter/tests/harbor_oracle.py:176`), which is a decision to
   record in the fidelity policy before any re-freeze.
 - **Side-file discovery is ours.** Every `*.jsonl` under a session's side directory is read,
   workflow-nested ones included, with nested path parts joined by `__`

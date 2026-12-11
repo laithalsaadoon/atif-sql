@@ -218,10 +218,10 @@ proofs are out of scope for the workspace.
 ## Converter (atif-converter owns the conversion; harbor's ATIF models are the contract)
 0. src/ imports nothing from harbor (or litellm); both are dev dependencies.
    The ATIF data classes (harbor.models.trajectories, RFC 0001) and
-   harbor.utils.trajectory_validator are vendored from harbor 0.24.0
+   harbor.utils.trajectory_validator are vendored from harbor 0.28.0
    (Apache-2.0) as atif_converter.domain.atif and held to upstream by a
    conformance test. The raw-JSONL -> Trajectory conversion for both agents is
-   ours, ported from harbor and held to PARITY with harbor 0.24.0 by an oracle in
+   ours, ported from harbor and held to PARITY with harbor 0.28.0 by an oracle in
    atif-converter's tests: frozen goldens per synthetic fixture, plus a
    live-corpus diff.
 1. Side-file discovery: every *.jsonl under <session-stem>/ (including
@@ -276,7 +276,30 @@ proofs are out of scope for the workspace.
      inter_agent_communication_metadata record is counted under its own name
      in loss_report.record_counts and reported as
      codex_inter_agent_metadata_dropped. The harbor port writes none of this.
-   - atif_converter.domain.schema_version.CONVERTER_SCHEMA_VERSION (currently 14) is
+   - Codex sub-agent history (domain.codex_fidelity.inherited_record_flags): a
+     sub-agent forked from a thread with paginated history opens its rollout
+     with a copy of the parent's turns, and its session_meta states the first
+     ordinal that is its own (subagent_history_start_ordinal). The records
+     below it, and any record with no whole-number ordinal, become no step,
+     no session_events row, no attachment, and no source_uuids entry, as in
+     harbor 0.28.0: they are the parent session's turns and cost. They stay
+     in edges.jsonl and in loss_report.record_counts, count as dropped, and
+     are reported as codex_inherited_history_dropped, with
+     trajectory.extra.codex_inherited_record_count as their number. Such a
+     rollout with no record of its own is an empty session. Codex 0.177.1
+     writes the marker only for a forked spawn in a thread whose history_mode
+     is paginated; legacy is the default mode.
+   - Codex models and totals (harbor 0.28.0): an agent step's model_name, and
+     the model its cost_usd is priced with, is the turn_context model in
+     force when its request's first output arrived, and agent.model_name is
+     that of the session's first output. Output no turn_context precedes
+     names no model and has no cost. final_metrics keeps a zero total. A
+     rollout whose session_meta has no usable id takes the file's stem
+     (the plain name's, for a compressed rollout) as the trajectory's
+     session_id.
+   - A Claude Code assistant record from the <synthetic> model (an API error
+     or an interruption notice) carries no metrics (harbor 0.28.0).
+   - atif_converter.domain.schema_version.CONVERTER_SCHEMA_VERSION (currently 15) is
      bumped with any change to the converter's output for the same input.
 3. Census + edges + session events are derived from RAW jsonl (never from the
    trajectory). session_events keeps, as rows and NOT as steps: Claude Code

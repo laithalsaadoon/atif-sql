@@ -54,9 +54,9 @@
       "kind": "github-releases",
       "repository": "harbor-framework/harbor",
       "tag_prefix": "v",
-      "version": "0.24.0",
-      "tag": "v0.24.0",
-      "verified_on": "2026-10-08",
+      "version": "0.28.0",
+      "tag": "v0.28.0",
+      "verified_on": "2026-12-11",
       "checklist": [
         "Read the flagged note lines above: changes to the ATIF models, the trajectory validator, and harbor's Claude Code and Codex converters are the ones the port follows.",
         "Fix what the conformance tool lists above as drift, at the file each row names: re-vendor a changed model file, move `UPSTREAM_VERSION` and the dev `harbor` pin. To see a fix take, run `mise run conformance:atif --harbor-version <version>` and `mise run conformance:engine --harbor-version <version>` until neither report lists anything under Drift.",

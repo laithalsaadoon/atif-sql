@@ -32,7 +32,7 @@ per invocation (`embed` and `search` run on this machine instead under
 The directories under `packages/` are internal module boundaries, not separate installs
 (`README.md:108`); they are uv workspace members (`pyproject.toml:110`). `atif-converter` owns the
 conversion itself: its converters ported from Harbor under Apache-2.0 and held to parity with Harbor
-0.24.0
+0.28.0
 (`packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py`,
 `packages/atif-converter/src/atif_converter/domain/codex_conversion.py`), built on Harbor's ATIF
 data classes and validator, vendored in `packages/atif-converter/src/atif_converter/domain/atif/`. harbor itself is a dev dependency:
@@ -43,14 +43,14 @@ owns the fidelity policy as types: `FidelityGap` enumerates the
 known upstream conversion gaps
 (`packages/atif-converter/src/atif_converter/domain/fidelity.py:83`), and `CodexFidelityGap`
 enumerates the ones that are Codex's
-(`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:87`). `atif-corpus`
+(`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:91`). `atif-corpus`
 drives materialization, writing per-session artifacts plus a corpus watermark
 (`docs/CONTRACT.md:22`). Its `ConverterPort` Protocol lets an implementation raise anything: the
 materialize use case records the failure against that session and continues, so one broken
 transcript never aborts a sync (`packages/atif-corpus/src/atif_corpus/domain/ports.py:104-106`).
 
 `atif-duck` reads the corpus root and never imports the packages that wrote it
-(`docs/CONTRACT.md:297`). Its `register` entry point registers raw readers, views, vector search,
+(`docs/CONTRACT.md:320`). Its `register` entry point registers raw readers, views, vector search,
 macros, the authorship views, and the analytics surface in that order, because views bind against
 the raw TEMP tables at CREATE time
 (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2316`); the per-session raw readers
@@ -102,7 +102,7 @@ process exit codes at the CLI edge (`packages/atif-cli/src/atif_cli/errors.py:30
 | CLI framework | `cyclopts>=5.1.1` | `packages/atif-cli/pyproject.toml:37` |
 | Query engine | `duckdb>=2.0.0,<3` | `packages/atif-duck/pyproject.toml:20` |
 | Lake | DuckLake, through DuckDB's `ducklake` extension, with a DuckDB-file catalog | `packages/atif-duck/src/atif_duck/infrastructure/lake.py` |
-| Trajectory models | vendored from harbor 0.24.0 (`pydantic>=2.13.2`) | `packages/atif-converter/src/atif_converter/domain/atif/__init__.py` |
+| Trajectory models | vendored from harbor 0.28.0 (`pydantic>=2.13.2`) | `packages/atif-converter/src/atif_converter/domain/atif/__init__.py` |
 | Vector store | Lance files written and read through DuckDB's `lance` extension (`duckdb>=2.0.0,<3`) | `packages/atif-embed/pyproject.toml:21` |
 | Model access | `boto3>=1.42.91` for Bedrock | `packages/atif-models/pyproject.toml:28` |
 | Dataframes | `polars>=1.40.0` | `packages/atif-embed/pyproject.toml:23` |

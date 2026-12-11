@@ -154,12 +154,37 @@ History:
   ``codex_inter_agent_metadata_dropped``; ``trajectory.extra`` counts the
   first two as ``codex_agent_message_count`` and
   ``codex_additional_tools_count``.
+* 15: the conversion follows harbor 0.28.0, and ``meta.json`` records it as
+  ``harbor_version``. Codex: a step is named and priced with the model of the
+  ``turn_context`` in force when its request's first output arrived, where
+  every step took the rollout's first model, so ``model_name`` and
+  ``metrics.cost_usd`` change for a session that switched models, and
+  ``agent.model_name`` is the model of the session's first output. Output that
+  no ``turn_context`` precedes names no model and has no cost, which leaves
+  ``total_cost_usd`` absent for that session. ``final_metrics`` keeps a zero
+  ``total_prompt_tokens``, ``total_completion_tokens`` or
+  ``total_cached_tokens`` where it wrote nothing. A rollout whose
+  ``session_meta`` carries no usable ``id`` takes its file's stem as the
+  trajectory's ``session_id``, not its day directory's name. A sub-agent
+  rollout that states ``subagent_history_start_ordinal`` loses the records
+  below it, which are a copy of its parent's turns (harbor 0.26.0, #3435; the
+  maintainer's decision to follow it): they make no step, no
+  ``session_events`` row, no attachment and no ``source_uuids`` entry, the
+  session's metrics are its own requests', and such a rollout with nothing of
+  its own is reported empty. ``edges.jsonl`` and ``record_counts`` still cover
+  every record of the file; the inherited ones count in ``records_dropped``,
+  ``gaps_observed`` names ``codex_inherited_history_dropped`` and
+  ``trajectory.extra.codex_inherited_record_count`` says how many.
+  ``codex_compaction_count`` and the two item counts beside it count the
+  rollout's own records. Claude Code: an assistant record from the
+  ``<synthetic>`` model (an API error or an interruption notice) carries no
+  ``metrics`` (harbor 0.28.0), so its tokens leave the step.
 """
 
 from __future__ import annotations
 
 from typing import Final
 
-CONVERTER_SCHEMA_VERSION: Final = 14
+CONVERTER_SCHEMA_VERSION: Final = 15
 
 __all__ = ["CONVERTER_SCHEMA_VERSION"]
