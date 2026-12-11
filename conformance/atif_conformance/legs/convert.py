@@ -22,7 +22,10 @@ and reports four rows:
   scenario scripted: the prompts and answers, the reasoning, each tool call
   with its arguments and its result, the model, and the token counts the
   stand-in reported. A conversion that reads a renamed member converts and
-  validates, and this row is where it shows.
+  validates, and this row is where it shows. A Codex sub-agent rollout that
+  states where its own history starts is also held to it: the trajectory's
+  user and system steps are the rollout's own prompts, no more and no fewer
+  (:func:`_inherited_findings`).
 """
 
 from __future__ import annotations
@@ -247,6 +250,29 @@ def _scripted_findings(
     return problems, unlooked, fixes
 
 
+def _inherited_findings(context: LegContext, converted: list[Conversion]) -> list[str]:
+    """Sub-agent rollouts whose trajectory does not hold exactly their own prompts.
+
+    A forked Codex sub-agent's rollout opens with a copy of its parent's turns
+    and says where its own begin. The conversion drops the copy, so the
+    trajectory's user and system steps are the rollout's own non-assistant
+    messages, one each: more means the parent's turns were converted again,
+    fewer means some of the sub-agent's own were lost.
+    """
+    lines: list[str] = []
+    for entry in converted:
+        history = entry.own_history
+        if history is None or entry.carried.other_steps == history.own_prompts:
+            continue
+        lines.append(
+            f"{context.shown(entry.session)}: {entry.carried.other_steps} user and system "
+            f"step(s), and the rollout's own records hold {history.own_prompts} such "
+            f"message(s); its `session_meta` says its own history starts at ordinal "
+            f"{history.start}, and {history.inherited} record(s) below it are its parent's"
+        )
+    return lines
+
+
 def _values_row(
     context: LegContext,
     session_set: SessionSet,
@@ -261,6 +287,18 @@ def _values_row(
         total += entry.carried
     missing = missing_kinds(total)
     problems, unlooked, script_fixes = _scripted_findings(context, session_set, conversions)
+    inherited = _inherited_findings(context, converted)
+    if inherited:
+        script_fixes.append(
+            FixHere(
+                f"{_DOMAIN}/codex_fidelity.py",
+                "inherited_record_flags",
+                "the cut between a sub-agent's inherited records and its own, which the "
+                "conversion, the enrichment pass and the session events all take from here",
+            )
+        )
+    problems = [*inherited, *problems]
+    own = sum(1 for entry in converted if entry.own_history is not None)
     counts = (
         f"over {len(converted)} trajectory(ies): {total.agent_steps_with_text} of "
         f"{total.agent_steps} agent step(s) carry text, {total.agent_steps_with_model} a model "
@@ -291,6 +329,11 @@ def _values_row(
             point, version, "values", Status.NOT_RUN, (*unlooked, counts), source=session_set.source
         )
     evidence = [f"no kind of value is missing {counts}"]
+    if own:
+        evidence.append(
+            f"{own} sub-agent rollout(s) state where their own history starts, and each "
+            "trajectory holds the rollout's own prompts and none of its parent's"
+        )
     if session_set.scripted:
         evidence.insert(
             0,

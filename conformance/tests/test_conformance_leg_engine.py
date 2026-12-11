@@ -656,7 +656,7 @@ class TestMaterialize:
         assert "the adapter refused this session" in line
         assert row.fix_here[0].file == "packages/atif-cli/src/atif_cli/converter_adapter.py"
         assert _statuses(report)["invariants"] is Status.PASS
-        assert by_check(report)["invariants"].evidence[0].startswith("codex: 2 session(s): ")
+        assert by_check(report)["invariants"].evidence[0].startswith("codex: 3 session(s): ")
 
     def test_a_stored_trajectory_that_is_not_the_converters_is_drift_naming_what_differs(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -672,7 +672,7 @@ class TestMaterialize:
         without_reference(monkeypatch)
         row = by_check(run_engine(tmp_path))["materialize"]
         assert row.status is Status.DRIFT
-        assert len(row.evidence) == 3
+        assert len(row.evidence) == 4
         assert row.evidence[0] == (
             f"codex: {_CODEX_SESSION_FILE}: the stored trajectory is not the converter's "
             "output; they differ under `notes`"
