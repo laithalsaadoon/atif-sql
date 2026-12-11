@@ -24,7 +24,7 @@ Protocol only in its docstring, and the Protocol can't name it back, because ati
 import atif-converter. The Protocol name appears at only these import sites in the whole workspace:
 `packages/atif-corpus/src/atif_corpus/application/materialize.py:173` (the module that CALLS it),
 `packages/atif-cli/tests/test_converter_adapter.py:17`, and
-`packages/atif-cli/tests/test_codex_cli.py:26` (the tests that bind the two together in an
+`packages/atif-cli/tests/test_codex_cli.py:30` (the tests that bind the two together in an
 annotation). So each Protocol row below has a producer of the shape and an implementer that never
 imports it; the type system meets the two only at a typed site (an annotated test binding, a
 factory's annotated return, a call into a port-typed parameter), and the answer to "who finds out
@@ -128,7 +128,7 @@ whatever keys an `ArtifactProducer` returns into `meta.json`.
   `VARCHAR` (`packages/atif-duck/src/atif_duck/domain/raw_readers.py:105`); the CLI supplies it (`packages/atif-cli/src/atif_cli/app.py:1048`).
 
 **The hand-written contract and the manifests split the job.** Its CLI heading
-(`docs/CONTRACT.md:327`) names atif-cli the package that composes the others. The atif-cli
+(`docs/CONTRACT.md:350`) names atif-cli the package that composes the others. The atif-cli
 manifest declares five siblings (`packages/atif-cli/pyproject.toml:32-36`) and the CLI imports
 every one of them; atif-models reaches it through atif-analytics, which imports atif-models
 (`packages/atif-analytics/pyproject.toml:23`) as the import-linter contracts permit.
@@ -230,7 +230,7 @@ drift test against a store built at a non-default `output_dimension` before chan
 
 **Consumers:**
 
-- `mise.toml:250`: `lint:imports` is one of the `mise run check` gates, so the build is
+- `mise.toml:254`: `lint:imports` is one of the `mise run check` gates, so the build is
   the consumer.
 - `packages/atif-corpus/src/atif_corpus/domain/ports.py:5-7`: the ports module docstring cites
   the independence contract as the reason its Protocols are typed to the contract's shapes.
@@ -592,7 +592,7 @@ construction from settings: `packages/atif-embed/src/atif_embed/infrastructure/c
   that ships in `src/`, not in `tests/`.
 - `packages/atif-cli/tests/test_converter_adapter.py:17`: asserts the mapping and binds
   `RealConverter` to the port annotation at `packages/atif-cli/tests/test_converter_adapter.py:95`;
-  `packages/atif-cli/tests/test_codex_cli.py:165` binds the Codex-configured adapter the same way.
+  `packages/atif-cli/tests/test_codex_cli.py:169` binds the Codex-configured adapter the same way.
 - `packages/atif-cli/src/atif_cli/app.py:1046`: wires `RealConverter(agent=settings.agent)` into the
   use case.
 
@@ -632,7 +632,7 @@ class ConverterPort(Protocol):
   `converter: ConverterPort = RealConverter()` at
   `packages/atif-cli/tests/test_converter_adapter.py:95`, whose own comment
   (`packages/atif-cli/tests/test_converter_adapter.py:93-94`) states that the assignment is what ty
-  verifies, and its Codex twin at `packages/atif-cli/tests/test_codex_cli.py:165`, plus the CLI's
+  verifies, and its Codex twin at `packages/atif-cli/tests/test_codex_cli.py:169`, plus the CLI's
   call at `packages/atif-cli/src/atif_cli/app.py:1046`, which hands the adapter to materialize's
   `converter: ConverterPort` parameter. A signature change on either side fails the typecheck gate
   at those sites, not at materialize time.

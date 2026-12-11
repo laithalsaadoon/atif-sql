@@ -7,7 +7,7 @@ the uv workspace members declared by `[tool.uv.workspace] members = ["packages/*
 
 The internal direction is enforced rather than conventional. `pyproject.toml:570` declares
 `[tool.importlinter]` over every root package (`:571`), and `mise run lint:imports`
-(`mise.toml:172`) is one of the gates `mise run check` depends on (`mise.toml:245-265`). Some of
+(`mise.toml:172`) is one of the gates `mise run check` depends on (`mise.toml:249-269`). Some of
 those contracts fix the shape drawn here: the `independence` contract at `pyproject.toml:622-625`
 forbids any import edge among atif_converter, atif_corpus, atif_duck, atif_models, and atif_embed, and
 the `forbidden` contract at `:627-631` allows atif_analytics to import atif_models and nothing else

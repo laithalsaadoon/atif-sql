@@ -29,7 +29,7 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:948`
 4. Scan the source root for main transcripts and every side-file, then fold
    sessions living under a directory that would not list into the unreadable
    set using the watermark as the only record of what lived there:
-   `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:206`,
+   `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:286`,
    `packages/atif-corpus/src/atif_corpus/application/materialize.py:1096`.
 5. Guard, then retain sourceless sessions: a corpus whose `meta.json` names
    another agent raises `CorpusAgentMismatchError` before anything is touched,
@@ -81,7 +81,7 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:760`
 
 1. Reject a path that is not an existing `.jsonl` file before the fingerprint
    snapshot reads anything, which the CLI maps to exit 64:
-   `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:71-73`.
+   `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:78-81`.
 2. Read every source file once: the main transcript and each discovered
    side-file under `<stem>/`, workflow-nested ones included. Each file is
    stat'ed, then streamed through a sha256 digest into the JSON parser, so the
@@ -127,7 +127,7 @@ the audit never read the session separately.
 ### Related
 
 - `packages/atif-converter/src/atif_converter/infrastructure/census.py:57`
-- `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:76`
+- `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:84`
 - `packages/atif-converter/src/atif_converter/domain/errors.py:47`
 - `packages/atif-converter/src/atif_converter/domain/fidelity.py:83`
 - `packages/atif-cli/src/atif_cli/errors.py:30`

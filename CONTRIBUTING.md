@@ -89,15 +89,19 @@ internal link that does not answer 200.
 
 The two transcript converters read files nobody here wrote, so both are fuzzed with
 [Atheris](https://github.com/google/atheris). `fuzz/transcript_targets.py` holds the targets: each
-writes one input to disk as a Claude Code session or a Codex rollout and runs the use case
-materialize runs (`convert_and_audit`, `convert_codex_and_audit`). A `DomainError` is the
+writes one input to disk as a Claude Code session, a Codex rollout, or a zstd-compressed Codex
+rollout (`codex_compressed`, whose input is the `.jsonl.zst` file's bytes) and runs the use case
+materialize runs (`convert_and_audit`, `convert_codex_and_audit`). The compressed target runs
+with the reader's decode bounds lowered (8 MiB, 1 MiB a line, 20,000 lines, 100,000 JSON values),
+so that an input of fuzzing size can land on either side of each one; the hostile inputs under
+`fuzz/regressions/codex_compressed/` hold the shipped bounds. A `DomainError` is the
 converter's documented rejection of bad input; any other exception is a finding, and so is a
 successful conversion whose artifacts the corpus writer could not store.
 
 | Task | Command | What fails you |
 | --- | --- | --- |
-| `fuzz` | `uv run --group fuzz python fuzz/run_fuzzers.py` | a crash, a timeout or an out-of-memory input in either target; a target missing its harness, seeds or dictionary; atheris absent; or a run that executed no input |
-| `fuzz:claude-code`, `fuzz:codex` | the same, for one target | the same, for that target |
+| `fuzz` | `uv run --group fuzz python fuzz/run_fuzzers.py` | a crash, a timeout or an out-of-memory input in any target; a target missing its harness, seeds or dictionary; atheris absent; or a run that executed no input |
+| `fuzz:claude-code`, `fuzz:codex`, `fuzz:codex-compressed` | the same, for one target | the same, for that target |
 
 `ATIF_SQL_FUZZ_SECONDS` sets each target's time bound (default 60). atheris sits in the optional
 `fuzz` dependency group, which only installs on Linux x86_64 (it publishes no other wheel), so
