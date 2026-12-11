@@ -335,14 +335,89 @@ def scan_transcripts(
     return inventory, stats
 
 
+@dataclass(frozen=True, slots=True)
+class OwnHistory:
+    """What a Codex sub-agent rollout says is its own, read by the tool and not the converter.
+
+    ``start`` is the ``subagent_history_start_ordinal`` of the rollout's first
+    ``session_meta``: the records below it are a copy of the parent thread's
+    turns. ``inherited`` counts those records, and ``own_prompts`` the
+    rollout's own ``message`` items that an assistant did not write, each of
+    which the conversion turns into exactly one user or system step.
+    """
+
+    start: int
+    inherited: int
+    own_prompts: int
+
+
+def _whole(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def own_history(path: Path, agent: AgentSource) -> OwnHistory | None:
+    """The own-history boundary a Codex rollout states, or ``None`` when it states none.
+
+    ``None`` too for a Claude Code session, and for a file that cannot be
+    read: the ``read-sessions`` row reports that one. Only types, roles and
+    ordinals are read.
+    """
+    if agent is not AgentSource.CODEX:
+        return None
+    records: list[dict[str, Any]] = []
+    try:
+        for line in _lines(path, agent):
+            if line.isspace():
+                continue
+            try:
+                record = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(record, dict):
+                records.append(cast("dict[str, Any]", record))
+    except OSError:
+        return None
+    meta_at = next(
+        (at for at, record in enumerate(records) if record.get("type") == "session_meta"), None
+    )
+    if meta_at is None:
+        return None
+    payload = records[meta_at].get("payload")
+    start = (
+        _whole(payload.get("subagent_history_start_ordinal")) if isinstance(payload, dict) else None
+    )
+    if start is None:
+        return None
+    inherited = 0
+    own_prompts = 0
+    for at, record in enumerate(records):
+        if at == meta_at:
+            continue
+        ordinal = _whole(record.get("ordinal"))
+        if ordinal is None or ordinal < start:
+            inherited += 1
+            continue
+        item = record.get("payload")
+        if (
+            record.get("type") == "response_item"
+            and isinstance(item, dict)
+            and item.get("type") == "message"
+            and item.get("role") != "assistant"
+        ):
+            own_prompts += 1
+    return OwnHistory(start=start, inherited=inherited, own_prompts=own_prompts)
+
+
 __all__ = [
     "COMPRESSED_SUFFIX",
     "MAX_DECODED_BYTES",
     "DamagedCompressedFileError",
     "DiscoveryErrors",
+    "OwnHistory",
     "ScanStats",
     "TranscriptFile",
     "discover_transcripts",
     "is_compressed",
+    "own_history",
     "scan_transcripts",
 ]

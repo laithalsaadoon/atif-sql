@@ -38,7 +38,7 @@ look is never a pass.
 | | `convert` | `convert` | the converter raised on a session |
 | | | `validate` | the vendored ATIF validator rejects a trajectory the converter wrote |
 | | | `price` | a model that used tokens has no price, or a step that used tokens names no model |
-| | | `values` | the trajectories do not carry what the sessions held: a kind of value (answer text, a model, token counts, tool names, tool results) is missing from the whole set, or a recorded session lacks a value its scenario scripted |
+| | | `values` | the trajectories do not carry what the sessions held: a kind of value (answer text, a model, token counts, tool names, tool results) is missing from the whole set, a recorded session lacks a value its scenario scripted, or a Codex sub-agent rollout's trajectory holds its parent's turns or lacks its own |
 | `atif` | `atif` | `upstream-release` | never drift; `not-run` when harbor could not be installed |
 | | | `vendored-models` | a vendored model or validator file differs from that harbor release, or the files match and the recorded release is older |
 | | | `json-schema` | the `Trajectory` JSON Schema differs from upstream's |
@@ -180,6 +180,12 @@ The CLI writes something the allowlist, `conformance/known_shapes.json`, does no
   result of tool call 1 (`Read`) is not marked failed"). Fix the conversion, or the scenario
   file the row lists when the CLI now stores that answer differently and the trajectory is
   right. The row prints counts and scenario names, never the text.
+  A line that counts "user and system step(s)" against a rollout's own records is a Codex
+  sub-agent rollout: it opens with a copy of its parent's turns, its `session_meta` says at
+  which ordinal its own history starts (`subagent_history_start_ordinal`), and the tool
+  read that boundary itself. More steps than the rollout's own prompts means the parent's
+  turns were converted again; fewer means the cut took some of the sub-agent's own. The
+  cut is `inherited_record_flags` in `domain/codex_fidelity.py`.
 - **`cli-version`**: the last row left on a healthy new release. It is the pin, described
   under step 4.
 
@@ -367,6 +373,11 @@ produces.
 - An ATIF field with no column in the lake is not compared, because there is nothing to
   compare it with. A step's reasoning is one: the convert leg checks that the trajectory
   carries it, and no view has a column for it.
+- The members of `session_meta.source.subagent.thread_spawn` (`parent_thread_id`, which the
+  inherited-history cut reads, among them) have no key list: `source` is plain text in an
+  ordinary session and an object in a sub-agent's, and a nested scope reports a value that
+  is not an object. A rename there shows in the `values` row over `local` sub-agent
+  rollouts, not in `keys`.
 - Keys are compared at a record's first level and in the objects listed under
   `nested_keys`, `content_block_keys` and `sidecar_keys`. A tool's input and a tool's
   structured result are free-form and are not walked.

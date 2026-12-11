@@ -8,8 +8,10 @@ for a Codex rollout), so a conversion here is the conversion the corpus gets.
 The outcome is a :class:`Conversion`: the trajectory written to a scratch
 directory (never beside the session, never in the repository), the loss
 report, the vendored validator's errors, the models the price table has no
-entry for, how many steps used tokens and name no model at all, and what the
-trajectory carries in counts (:mod:`atif_conformance.values`).
+entry for, how many steps used tokens and name no model at all, what the
+trajectory carries in counts (:mod:`atif_conformance.values`), and, for a Codex
+sub-agent rollout that says where its own history starts, what the tool's own
+reader found on each side of that line (:func:`atif_conformance.scan.own_history`).
 
 A session with nothing to convert, and one that was written to while it was
 read, are not failures of the format: they are ``skipped`` with the reason.
@@ -23,6 +25,7 @@ import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, cast
 
+from atif_conformance.scan import OwnHistory, own_history
 from atif_conformance.values import Carried, carried
 from atif_converter.application.convert_and_audit import convert_and_audit
 from atif_converter.application.convert_codex import convert_codex_and_audit
@@ -62,6 +65,7 @@ class Conversion:
     unpriced_models: tuple[str, ...] = ()
     unattributed_steps: int = 0
     carried: Carried = field(default_factory=Carried)
+    own_history: OwnHistory | None = None
     skipped: str | None = None
     error: str | None = None
     error_type: str | None = None
@@ -148,6 +152,7 @@ def convert_session(session: Path, agent: AgentSource, out_dir: Path) -> Convers
         unpriced_models=unpriced_models(steps),
         unattributed_steps=unattributed_steps(steps),
         carried=carried(result.trajectory),
+        own_history=own_history(session, agent),
     )
 
 

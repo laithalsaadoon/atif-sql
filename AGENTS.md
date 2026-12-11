@@ -167,12 +167,21 @@ Rules of the road:
   `src/` imports nothing from either, and
   `packages/atif-converter/tests/test_dev_only_imports_guard.py` fails on any
   import, in any member. The ATIF data classes and the validator are harbor
-  0.24.0's, vendored under Apache-2.0 in `atif_converter.domain.atif` (each
+  0.28.0's, vendored under Apache-2.0 in `atif_converter.domain.atif` (each
   file byte for byte upstream apart from its header and import path; ruff and
   ty skip the directory so it stays that way). The raw-JSONL → `Trajectory`
   conversion is ours (`atif_converter.domain.claude_code_conversion`,
   `domain.codex_conversion`, ported from harbor and held to parity with
-  0.24.0). harbor survives in the tests
+  0.28.0). harbor 0.28.0 also nests a Codex child thread's trajectory in its
+  parent's when it is given both rollouts; here one rollout stays one session.
+  A forked Codex sub-agent's rollout opens with a copy of its parent's turns
+  (the records below `session_meta.subagent_history_start_ordinal`), and the
+  conversion drops them as harbor does, so a parent's turns aren't counted
+  again in each child. `codex_fidelity.inherited_record_flags` is the one cut:
+  the conversion, the enrichment pass, the attachment lifting, and the session
+  events take the rollout's own records, while `edges.jsonl` and
+  `record_counts` still cover the whole file and the loss report names
+  `codex_inherited_history_dropped`. harbor survives in the tests
   as two oracles: its private converters in
   `packages/atif-converter/tests/harbor_oracle.py` (frozen goldens under
   `tests/goldens/`, plus a live-corpus parity test), and
@@ -193,8 +202,8 @@ Rules of the road:
   A Claude Code step's cache writes bill by cache lifetime: the step's
   `usage.cache_creation` split reaches pricing as a `CacheCreationSplit`, and
   1-hour writes take the entry's 1-hour rate where it has one. That is harbor
-  0.28.0's behavior (harbor #4345), ahead of the pinned 0.24.0, and
-  `harbor_oracle._cache_lifetime_forgiven` forgives exactly that difference.
+  0.28.0's behavior too (harbor #4345), so the parity oracle forgives no
+  difference in such a step's cost.
 - The converter reads each transcript file ONCE. `raw_records.load_session`
   fingerprints and parses a file in the same pass, and the converter, the
   census, the edges emitter and the enrichment pass all consume that one list
@@ -736,7 +745,10 @@ how to read each row, and where each kind of fix goes.
   row checks that the trajectories carry what the sessions held
   (`atif_conformance/values.py`): over any source no kind of value is missing
   from the whole set, and over a recording each session carries every value
-  its scenario scripted. `atif` holds the vendored models and validator, and
+  its scenario scripted. For a Codex sub-agent rollout that states where its
+  own history starts, the row also holds the trajectory's user and system
+  steps to the rollout's own prompts, counted by the tool's own reader
+  (`scan.own_history`). `atif` holds the vendored models and validator, and
   the converter's output, to a harbor release installed in a throwaway
   environment. `engine` loads the trajectories into a temporary corpus and
   lake, binds every catalog view and macro, runs the derived examples and

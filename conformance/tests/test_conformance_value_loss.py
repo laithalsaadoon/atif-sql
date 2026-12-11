@@ -32,7 +32,10 @@ from conformance_helpers import (
 from atif_conformance.model import Point, Result, Status
 from atif_conformance.report import EXIT_DRIFT, EXIT_NOT_RUN, EXIT_PASS, Report
 from atif_conformance.runner import run
+from atif_conformance.scan import OwnHistory, own_history
+from atif_converter.domain import codex_conversion
 from atif_converter.domain.agents import AgentSource
+from atif_converter.domain.codex_fidelity import own_records
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -292,3 +295,98 @@ class TestLinesThatWereNotRead:
         row = _by_check(_run(tmp_path, AgentSource.CLAUDE_CODE, root))["read-sessions"]
         assert row.status is Status.NOT_RUN
         assert "1 subagent sidecar(s) (`agent-*.meta.json`) are not a JSON object" in row.evidence
+
+
+_SUBAGENT_ROLLOUT = (
+    "2026/01/04/rollout-2026-01-04T00-00-01-00000000-0000-7000-8000-000000000006.jsonl"
+)
+
+
+class TestASubagentRolloutHoldsItsOwnTurnsOnly:
+    """A forked Codex sub-agent's rollout opens with its parent's turns, which convert to nothing.
+
+    The fixture states where its own history starts. The tool reads that
+    boundary with its own reader, so a conversion that stops cutting there, or
+    cuts somewhere else, is a ``values`` row and not a pass.
+    """
+
+    def test_the_tools_reader_finds_the_boundary_and_both_sides_of_it(self, tmp_path: Path) -> None:
+        root = copy_codex_fixtures(tmp_path / "sessions")
+        found = own_history(root / _SUBAGENT_ROLLOUT, AgentSource.CODEX)
+        assert found == OwnHistory(start=4, inherited=3, own_prompts=1)
+        assert own_history(root / CODEX_ROLLOUT, AgentSource.CODEX) is None
+        assert own_history(root / _SUBAGENT_ROLLOUT, AgentSource.CLAUDE_CODE) is None
+        assert own_history(root / "absent.jsonl", AgentSource.CODEX) is None
+
+    @pytest.mark.parametrize("marker", ["4", 4.0, True, None, [4], {"at": 4}])
+    def test_a_marker_that_is_no_whole_number_is_no_boundary(
+        self, tmp_path: Path, marker: object
+    ) -> None:
+        root = copy_codex_fixtures(tmp_path / "sessions")
+        path = root / _SUBAGENT_ROLLOUT
+        records = read_records(path)
+        records[0]["payload"]["subagent_history_start_ordinal"] = marker
+        write_records(path, records)
+        assert own_history(path, AgentSource.CODEX) is None
+
+    def test_records_of_the_wrong_kind_are_counted_and_never_raise(self, tmp_path: Path) -> None:
+        root = copy_codex_fixtures(tmp_path / "sessions")
+        path = root / _SUBAGENT_ROLLOUT
+        records = read_records(path)
+        records.append({"type": "response_item", "ordinal": "9", "payload": "made up"})
+        records.append({"type": "response_item", "ordinal": 12, "payload": ["made up"]})
+        write_records(path, records)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write('[1, 2]\n"text"\n{"type": "response_item", "ordinal": 13, "payl')
+        assert own_history(path, AgentSource.CODEX) == OwnHistory(
+            start=4, inherited=4, own_prompts=1
+        )
+
+    def test_a_conversion_that_keeps_the_parents_turns_is_drift(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def keeps_everything(records: list[Any]) -> list[Any]:
+            return records
+
+        monkeypatch.setattr(codex_conversion, "own_records", keeps_everything)
+        root = copy_codex_fixtures(tmp_path / "sessions")
+        report = _run(tmp_path, AgentSource.CODEX, root)
+        rows = _by_check(report)
+        assert _drift(report) == {"values"}, report.to_markdown()
+        (line,) = [text for text in rows["values"].evidence if _SUBAGENT_ROLLOUT in text]
+        assert "2 user and system step(s)" in line
+        assert "hold 1 such message(s)" in line
+        assert "starts at ordinal 4, and 3 record(s) below it" in line
+        assert f"{_DOMAIN}/codex_fidelity.py" in {fix.file for fix in rows["values"].fix_here}
+        assert "inherited_record_flags" in _wheres(rows["values"])
+
+    def test_a_conversion_that_cuts_too_much_is_drift(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def keeps_only_the_first(records: list[Any]) -> list[Any]:
+            """Cuts the sub-agent's own prompt with the prefix: only its answer is left."""
+            kept = own_records(records)
+            if kept is records:
+                return records
+            return [record for record in kept if record.get("ordinal") != 6]
+
+        monkeypatch.setattr(codex_conversion, "own_records", keeps_only_the_first)
+        root = copy_codex_fixtures(tmp_path / "sessions")
+        report = _run(tmp_path, AgentSource.CODEX, root)
+        assert "values" in _drift(report), report.to_markdown()
+        (line,) = [
+            text for text in _by_check(report)["values"].evidence if _SUBAGENT_ROLLOUT in text
+        ]
+        assert "0 user and system step(s)" in line
+        assert "hold 1 such message(s)" in line
+
+    def test_the_fixture_as_it_is_passes_and_the_row_says_what_it_checked(
+        self, tmp_path: Path
+    ) -> None:
+        root = copy_codex_fixtures(tmp_path / "sessions")
+        report = _run(tmp_path, AgentSource.CODEX, root)
+        assert report.exit_code == EXIT_PASS, report.to_markdown()
+        assert any(
+            line.startswith("1 sub-agent rollout(s) state where their own history starts")
+            for line in _by_check(report)["values"].evidence
+        )

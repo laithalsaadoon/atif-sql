@@ -857,6 +857,7 @@
         "runtime_workspace_roots",
         "session_id",
         "source",
+        "subagent_history_start_ordinal",
         "thread_source",
         "timestamp"
       ],

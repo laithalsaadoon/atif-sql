@@ -187,7 +187,12 @@ class TestSourceRoot:
         sessions = copy_codex_fixtures(tmp_path / "sessions")
         root = link_source_root(_session_set(AgentSource.CODEX, sessions), tmp_path / "source")
         assert (root / CODEX_ROLLOUT).is_symlink()
-        assert sorted(path.name for path in (root / "2026" / "01").iterdir()) == ["01", "02", "03"]
+        assert sorted(path.name for path in (root / "2026" / "01").iterdir()) == [
+            "01",
+            "02",
+            "03",
+            "04",
+        ]
         assert (root / CODEX_COMPRESSED_ROLLOUT).is_symlink()
 
     def test_a_root_that_is_one_project_directory_is_given_the_layouts_depth(
@@ -482,7 +487,7 @@ class TestInvariants:
     ) -> None:
         one = {_SESSION: loaded.trajectories[_SESSION]}
         others = sorted(session_id for session_id in loaded.trajectories if session_id != _SESSION)
-        assert len(others) == 2
+        assert len(others) == 3
         assert [
             (item.session_id, item.kind, item.message)
             for item in invariants.disagreements(connection, one)

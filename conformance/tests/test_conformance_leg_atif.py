@@ -221,7 +221,7 @@ class TestAnUpstreamThatIsTheVendoredCopy:
             for entry in context.conversions(session_set)
         ]
         assert listed == converted
-        assert len(listed) == 6
+        assert len(listed) == 7
         assert list_file.is_relative_to(tmp_path / "work")
         assert all(Path(path).is_relative_to(tmp_path / "work") for path in listed)
 
@@ -616,7 +616,7 @@ class TestValidateOutput:
         assert row.source == "fixtures"
         assert row.evidence == (
             f"claude-code: harbor {_RECORDED}'s validator accepts all 3 trajectory(ies)",
-            f"codex: harbor {_RECORDED}'s validator rejects 1 of 3 trajectory(ies)",
+            f"codex: harbor {_RECORDED}'s validator rejects 1 of 4 trajectory(ies)",
             (
                 f"codex: {context.shown(session)}: 1 error(s), first: trajectory.agent: required "
                 "field is missing"
