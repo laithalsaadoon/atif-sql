@@ -675,8 +675,9 @@ values.
    sessions whose last step is inside `--since-days` (30), the newest
    `--max-sessions` of them a stage (50), and `--max-cost-usd` across the
    stages (25.0). A view whose stage has never run doesn't bind, and a query
-   that names it exits 65. `requires: vss` needs `atif-sql embed --all --no-dry-run` (a bare `embed`
-   exits 64: a real run needs an explicit scope). For semantic search over TEXT,
+   that names it exits 65. `requires: vss` needs an `atif-sql embed` run, which is paid under the
+   default provider: `atif-sql embed --all --dry-run` previews it, and `--limit N` or `--all` runs
+   it (a bare `embed` exits 64: a real run needs an explicit scope). For semantic search over TEXT,
    prefer `atif-sql search 'query'`, which embeds the text first, then runs
    its own cosine kNN over `message_embeddings` (the ranking `semantic_search`
    uses); the macro takes a vector, not text. `find_text` scans, so
