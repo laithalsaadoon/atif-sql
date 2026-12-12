@@ -6,14 +6,13 @@ sidebar:
 ---
 
 **atif-sql turns the session files your coding agents write into one history you can search and
-query on your own machine.** It reads Claude Code sessions and Codex CLI rollouts (the session
-files Codex writes), converts each one to the
+query on your own machine.** You or your agent ask that history questions in SQL, by keyword, by
+meaning, or by reading a passage word for word. It reads Claude Code sessions and Codex CLI
+rollouts (the session files Codex writes), converts each one to the
 [Agent Trajectory Interchange Format](https://github.com/harbor-framework/harbor/blob/main/rfcs/0001-trajectory-format.md)
 (ATIF), keeps the converted sessions on disk, and answers questions through DuckDB views. ATIF
 is a JSON format specified by Harbor, an open source project. In it, a trajectory is the ordered
-record of one agent session: every message, tool call, tool result, and token count. You or your
-agent then ask that history questions in SQL, by keyword, by meaning, or by reading a passage
-word for word.
+record of one agent session: every message, tool call, tool result, and token count.
 
 ```bash
 uv tool install atif-sql          # install the CLI
@@ -56,13 +55,23 @@ flowchart LR
 
 ## Who it is for
 
-GENERATED-README-SECTION who-it-is-for
+| You are | You want to know | Start with |
+| --- | --- | --- |
+| A developer who works with a coding agent | What you asked for last week, what the agent ran, and what came back | Steps 4 to 6 of the [quick start](quickstart.md) |
+| A lead who reviews how agents are used | What sessions cost, which tools they lean on, and where people had to correct the agent | The cost and tool rows under [Write a query](what-you-can-do.md#write-a-query), and [Analyze with a model](what-you-can-do.md#analyze-with-a-model) for the corrections |
+| A builder of agents or evaluations | Real sessions in a standard format, checked by ATIF's validator, each with a count of what conversion dropped | [Work with one session file](what-you-can-do.md#work-with-one-session-file), and the trajectory files in [Where data lives](how-it-works.md#where-data-lives) |
+| A coding agent | What was decided, what a command printed, and what was already tried in earlier sessions | [Use it with your agent](with-your-agent.md) |
+
+atif-sql is local and single-user. It isn't a hosted service, a team dashboard, or a live
+monitor. It has no server and no accounts, it reads the session files on the machine where it
+runs, and it converts a session only when you run `materialize`.
 
 ## Where to go next
 
 - [Quick start](quickstart.md) takes you from an install to an answer, with the output of each
   step.
-- [What you can do](what-you-can-do.md) lists each task, the command for it, and what comes back.
+- [What you can do](what-you-can-do.md) lists every task by job, with its command, what it
+  costs, and what it needs.
 - [Use it with your agent](with-your-agent.md) has the guide to paste into your agent's
   instructions, and one question worked from start to finish.
 - [How it works](how-it-works.md) follows a session file to an answer and shows where each layer

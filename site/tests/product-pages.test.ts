@@ -203,7 +203,8 @@ describe("the landing page", () => {
   })
 
   it("names every command the README lists under What costs money", () => {
-    const table = /\n### What costs money\n([\s\S]*?)\n### /.exec(readme)?.[1] ?? ""
+    // The subsection runs to the next heading of its level or above: it closes the quick start.
+    const table = /\n### What costs money\n([\s\S]*?)\n#{2,3} /.exec(readme)?.[1] ?? ""
     const paid = [...table.matchAll(/^\| `atif-sql (\w+)` \|/gm)].map((match) => match[1] ?? "")
     expect(paid.length).toBeGreaterThan(0)
     const costs = landing.split(/\n{2,}/).find((block) => block.includes("#what-costs-money")) ?? ""
