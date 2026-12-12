@@ -1,0 +1,273 @@
+# atif-sql · Configuration
+
+This page lists every environment variable the `atif-sql` command reads. Each row gives the default
+and the commands that read the variable. Every exit code follows, with what clears it. The flags
+are in the [CLI reference](cli.md).
+
+## How a setting is resolved
+
+A flag wins over an environment variable, an environment variable wins over a line in a `.env`
+file, and that line wins over the default.
+
+- **A `.env` file in the working directory is read.** The five settings classes each set
+  `env_file=".env"` (`packages/atif-corpus/src/atif_corpus/infrastructure/settings.py:93`,
+  `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:38`,
+  `packages/atif-embed/src/atif_embed/infrastructure/settings.py:51`,
+  `packages/atif-models/src/atif_models/infrastructure/settings.py:42`,
+  `packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:73`). A project whose
+  `.env` holds an `ATIF_SQL_` line therefore changes which corpus a command reads or which provider
+  it calls when `atif-sql` runs from that directory. Run `atif-sql status` there to see the roots in
+  force.
+- **The variables under [The command line](#the-command-line) come from the process environment
+  only.** The CLI reads them itself, so a `.env` line doesn't set them.
+- **An unknown `ATIF_SQL_` name is ignored**, in the environment and in `.env` alike. A misspelled
+  variable changes nothing and prints nothing. `ATIF_SQL_HNSW_METRIC` is one such name: no command
+  reads it (`packages/atif-embed/src/atif_embed/infrastructure/settings.py:88-94`).
+
+## Which corpus a command reads
+
+Three variables decide it, and they aren't interchangeable.
+
+- `ATIF_SQL_AGENT` picks the agent, `claude-code` or `codex`, and with it a pair of defaults: where
+  session files are read from and which corpus they're written to. It is what `analyze`, `embed` and
+  `search` read to reach the Codex corpus, because those three take no `--agent` flag:
+  `ATIF_SQL_AGENT=codex atif-sql search 'flaky test'`.
+- `ATIF_SQL_CORPUS_ROOT` names one corpus, the directory that holds `sessions/`. It wins over the
+  agent's default (`packages/atif-corpus/src/atif_corpus/infrastructure/settings.py:110-130`).
+- `ATIF_SQL_CORPUS_BASE` names the directory that holds every corpus. Only `lake rebuild` and
+  `corpus slim` read it, to find corpora when no `--corpus-root` is given
+  (`packages/atif-cli/src/atif_cli/lake.py:58-76`). It doesn't move where `materialize` writes.
+
+Don't pin `ATIF_SQL_CORPUS_ROOT` when you keep both agents' history. A pinned root is one corpus,
+and one corpus holds one agent. With it set, `--agent codex` and `ATIF_SQL_AGENT=codex` still
+resolve to the pinned corpus: `materialize --agent codex` exits `78` because that corpus holds
+Claude Code sessions (`packages/atif-cli/src/atif_cli/app.py:1083-1096`), the reading commands
+answer from the Claude Code corpus, and the scheduled refresh skips its Codex pass
+(`scripts/atif-sql-refresh.sh:672-676`). Leave it unset and each agent takes its own default, or
+pass `--corpus-root` on the one call that needs another corpus.
+
+## Corpus and sources
+
+Fields of `CorpusSettings`, `packages/atif-corpus/src/atif_corpus/infrastructure/settings.py:88-108`.
+
+| Variable | Default | What it controls | Read by |
+| --- | --- | --- | --- |
+| `ATIF_SQL_AGENT` | `claude-code` | The agent whose history a command works on: `claude-code` or `codex`. `--agent` overrides it where a command has the flag. | Every command that opens a corpus. `convert` reads it from the process environment only. |
+| `ATIF_SQL_SOURCE_ROOT` | `~/.claude/projects`, or `projects` under `CLAUDE_CONFIG_DIR`. For Codex, `~/.codex/sessions`, or `sessions` under `CODEX_HOME`. | Where session files are read from. For Claude Code it doesn't move the default corpus root, which follows `CLAUDE_CONFIG_DIR`. For Codex it does: the default corpus root is named from the source root, so the variable also moves the corpus that every command reads (`packages/atif-corpus/src/atif_corpus/infrastructure/settings.py:124-130`). The `--source-root` flag moves both for either agent. | `materialize`, `status`. For Codex, every command that opens a corpus. |
+| `ATIF_SQL_CORPUS_ROOT` | `~/.atif-sql/corpus/projects-<suffix>` for Claude Code, where the suffix is eight hex digits of a hash of the source root. `~/.atif-sql/corpus/codex` for Codex with the default `CODEX_HOME`, and `sessions-<suffix>` with another. | The one corpus a command reads or writes. `--corpus-root` overrides it. | Every command that opens a corpus |
+| `ATIF_SQL_QUIESCE_SECONDS` | `300` | How long a session's files must sit unchanged before the session is converted. `--quiesce-seconds` overrides it. | `materialize`, `status` |
+| `ATIF_SQL_MATERIALIZE_WORKERS` | The CPU count, at most `8` | Processes that convert sessions. `1` converts in the calling process. `--workers` overrides it. | `materialize` |
+
+## The lake
+
+Fields of `LakeSettings`, `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:35-60`.
+The defaults for the batch sizes, the workers and the lock are at
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:122-137`.
+
+| Variable | Default | What it controls | Read by |
+| --- | --- | --- | --- |
+| `ATIF_SQL_LAKE_ROOT` | `~/.atif-sql/lake` | The lake directory. One lake holds every corpus. `--lake-root` overrides it on the `lake` commands and `corpus slim`. | Every command that reads or writes the lake |
+| `ATIF_SQL_CORPUS_BASE` | `~/.atif-sql/corpus` | The directory searched for corpora when no `--corpus-root` is given. Each child that holds `sessions/` is a corpus. | `lake rebuild`, `corpus slim` |
+| `ATIF_SQL_LAKE_SYNC_BATCH_SIZE` | `64` | Sessions per lake transaction when `materialize` writes what it converted. | `materialize` |
+| `ATIF_SQL_LAKE_LOAD_BATCH_SIZE` | `512` | Sessions per lake transaction when a whole corpus is loaded or compared. | `lake rebuild`, `lake verify`, `corpus slim`, `materialize` |
+| `ATIF_SQL_LAKE_STAGE_WORKERS` | The CPU count, at most `4` | Processes that prepare a batch of sessions while the lake loads it. `1` prepares in the loading process. | `lake rebuild`, `lake verify`, `corpus slim`, `materialize` |
+| `ATIF_SQL_LAKE_LOCK_TIMEOUT_SECONDS` | `600` | Seconds a lake writer waits for another writer before it gives up. | `materialize`, `lake rebuild`, `lake compact` |
+| `ATIF_SQL_LAKE_EXPIRE_DAYS` | `30` | Age in days past which `lake compact` expires a snapshot. `--expire-older-than-days` overrides it. | `lake compact` |
+
+## Embeddings
+
+Fields of `EmbedSettings`, `packages/atif-embed/src/atif_embed/infrastructure/settings.py:46-94`.
+`embed` writes with them, `search` embeds its query with them, and `query` and `status` use them to
+find the store.
+
+| Variable | Default | What it controls | Read by |
+| --- | --- | --- | --- |
+| `ATIF_SQL_EMBED_PROVIDER` | `cohere` | Which embedder runs. `cohere` calls Cohere Embed v4 on Amazon Bedrock and bills the AWS account. `gemma` runs EmbeddingGemma 2 on this machine and needs the `local` extra. Each provider has its own store. | `embed`, `search`, `query`, `status` |
+| `ATIF_SQL_REGION` | `us-east-1` | The AWS Region of the Bedrock endpoint that `embed` and `search` call. The account needs access to the embedding model there. The default model id is a `global.` inference profile, so Bedrock may run the request in another Region. | `embed`, `search` under `cohere` |
+| `ATIF_SQL_EMBED_MODEL_ID` | `global.cohere.embed-v4:0` | The Bedrock model the `cohere` provider calls. A store records the model that wrote it and refuses another's vectors. | `embed`, `search`, `query` |
+| `ATIF_SQL_OUTPUT_DIMENSION` | `1024` for `cohere`, `768` for `gemma` | The vector width. `cohere` takes 256, 512, 1024, or 1536. `gemma` takes 768, 512, 256, or 128. Another value exits `64`. | `embed`, `search`, `query`, `status` |
+| `ATIF_SQL_EMBEDDING_TYPE` | `int8` | How Cohere returns document vectors: `int8`, `float`, `uint8`, `binary`, or `ubinary`. A query is always embedded as `float`. | `embed` under `cohere` |
+| `ATIF_SQL_BATCH_SIZE` | `96` | Texts per Bedrock call, where 96 is the Cohere limit. The same variable also sets how often `analyze` writes its rows; see [Analysis stages](#analysis-stages). | `embed` under `cohere`, `analyze` |
+| `ATIF_SQL_EMBED_CONCURRENCY` | `8` | Bedrock calls in flight at once. | `embed` under `cohere` |
+| `ATIF_SQL_GEMMA_MODEL_ID` | `google/embeddinggemma-2` | The Hugging Face repository of the local model. | `embed`, `search`, `query` under `gemma` |
+| `ATIF_SQL_GEMMA_REVISION` | A pinned commit of that repository | The revision the local model loads, pinned so a later upload can't change the vectors of an existing store. | `embed`, `search` under `gemma` |
+| `ATIF_SQL_GEMMA_DEVICE` | `auto` | Where the local model runs: `auto`, `cpu`, `cuda`, or `mps`. `auto` takes CUDA, then Apple MPS, then the CPU. | `embed`, `search` under `gemma` |
+| `ATIF_SQL_GEMMA_BATCH_SIZE` | `32` | Texts per local forward pass. Memory grows with it. | `embed` under `gemma` |
+| `ATIF_SQL_LANCE_URI` | `embeddings_lance` under the corpus root for `cohere`, `embeddings_lance_gemma` for `gemma` | One store directory for every corpus and both providers. Set it only when one corpus and one provider are in use. | `embed`, `search`, `query`, `status` |
+
+## Models for analysis
+
+Fields of `LlmSettings`, `packages/atif-models/src/atif_models/infrastructure/settings.py:37-96`.
+Only `analyze` reads them. A size is `small`, `medium`, or `large`, and the family decides which
+model a size means (`packages/atif-models/src/atif_models/domain/registry.py:113-183`). For `openai`
+the three are `gpt-6-luna`, `gpt-6.1-sol`, and `gpt-6-astra`. For `anthropic` they are
+`claude-haiku-5-5`, `claude-sonnet-5-5`, and `claude-opus-5-5`. The AWS account needs access to
+each model a run calls.
+
+| Variable | Default | What it controls |
+| --- | --- | --- |
+| `ATIF_SQL_LLM_FAMILY` | `openai` | The model family of every stage that names a size: `openai` or `anthropic`. |
+| `ATIF_SQL_LLM_REGION` | `us-east-1` | The AWS Region of the Bedrock endpoint the stages call. The model ids are `global.` inference profiles, so Bedrock may run a request in another Region. |
+| `ATIF_SQL_LLM_CONCURRENCY` | `16` | Model calls in flight at once. |
+| `ATIF_SQL_LLM_SIZE_CLASSIFY` | `small` | The size the classify stage runs on. |
+| `ATIF_SQL_LLM_SIZE_CONFLICTS` | `large` | The size the conflicts stage runs on. |
+| `ATIF_SQL_LLM_SIZE_FRICTION` | `small` | The size the friction stage runs on. |
+| `ATIF_SQL_LLM_SIZE_PERCEIVED` | `medium` | The size the perceived stage runs on. |
+| `ATIF_SQL_LLM_SIZE_NARRATE` | `small` | The size the narrate stage runs on. |
+| `ATIF_SQL_LLM_MODEL_NARRATE` | Unset | One model by name for the narrate stage, such as `gpt-6.1-terra`. It wins over the size and brings its own family. |
+| `ATIF_SQL_LLM_EFFORT_NARRATE` | Unset, so the model's `high` | The reasoning effort of narrate calls: `none`, `low`, `medium`, `high`, `xhigh`, or `max`. |
+| `ATIF_SQL_LLM_MODEL_REVIEW` | `claude-sonnet-5-5` | The model the review stage calls, whatever the family. An empty value falls back to the size. |
+| `ATIF_SQL_LLM_SIZE_REVIEW` | `medium` | The size the review stage runs on when no model is named. |
+| `ATIF_SQL_LLM_EFFORT_REVIEW` | Unset, so the model's `high` | The reasoning effort of review calls, with the same values as for narrate. |
+
+## Analysis stages
+
+Fields of `AnalyticsSettings`,
+`packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:68-175`. Only `analyze` reads
+them. `ATIF_SQL_CORPUS_ROOT` is a field of this class too, and its row is under
+[Corpus and sources](#corpus-and-sources).
+
+| Variable | Default | What it controls |
+| --- | --- | --- |
+| `ATIF_SQL_LLM_MAX_SESSIONS_PER_RUN` | `50` | The most sessions each stage takes in one run, newest first. `--max-sessions` overrides it, and the scheduled `llm` lane passes that flag, so the variable doesn't bound the lane. |
+| `ATIF_SQL_LLM_MAX_COST_USD_PER_RUN` | `25.0` | The dollar ceiling of one run across every stage, checked against what the run has spent. `--max-cost-usd` overrides it, and the scheduled `llm` lane passes that flag, so the variable doesn't bound the lane. |
+| `ATIF_SQL_FRICTION_MAX_CHARS` | `300` | The friction stage skips a human message longer than this many characters. |
+| `ATIF_SQL_BATCH_SIZE` | `96` | Rows are written every four times this many, and at least every 256. `embed` reads the same variable as its Bedrock batch size. |
+| `ATIF_SQL_SESSION_TEXT_TOTAL_MAX_CHARS` | `800000` | The most characters of one session a classify, conflicts or perceived call is sent. |
+| `ATIF_SQL_SESSION_TEXT_TOOL_RESULT_BODIES` | `false` | Whether classify, conflicts and perceived are sent the text of tool results. When off, a result is sent as its size. |
+| `ATIF_SQL_SESSION_TEXT_TOOL_RESULT_MAX_CHARS` | `50000` | The most characters of one tool result those stages are sent when bodies are on. |
+| `ATIF_SQL_NARRATE_WINDOW_MAX_CHARS` | `30000` | The most rendered characters in one narration window. |
+| `ATIF_SQL_NARRATE_WINDOW_MIN_CHARS` | `2000` | A window smaller than this runs on past a boundary. |
+| `ATIF_SQL_NARRATE_CARRY_STEPS` | `6` | Steps of the previous window each narrate call is shown again. |
+| `ATIF_SQL_NARRATE_CARRY_MAX_CHARS` | `4000` | The most characters of those carried steps. |
+| `ATIF_SQL_NARRATE_TOOL_INPUT_CHARS` | `1200` | Characters of each tool call's arguments a narrate call is sent. |
+| `ATIF_SQL_NARRATE_TOOL_RESULT_HEAD_CHARS` | `300` | Opening characters of each tool result a narrate call is sent. `0` sends the size only. |
+| `ATIF_SQL_NARRATE_TOOL_RESULT_TAIL_CHARS` | `200` | Closing characters of each tool result a narrate call is sent. |
+| `ATIF_SQL_NARRATE_TOOL_RESULT_FAILED_TAIL_CHARS` | `300` | Closing characters of a failed tool result, sent in place of the usual tail. |
+| `ATIF_SQL_REVIEW_ROUTE` | `narration` | What a review reads first. `narration` reads the narrations and opens the windows a triage call names. `steps` reads every step and needs no narration. |
+| `ATIF_SQL_REVIEW_MAX_WINDOWS` | `8` | The most windows one session's review opens on the `narration` route. |
+| `ATIF_SQL_REVIEW_ALWAYS_LAST_WINDOW` | `true` | Whether the last main-chain window is opened even when triage didn't name it. |
+| `ATIF_SQL_REVIEW_CALL_MAX_CHARS` | `40000` | The most rendered characters of steps in one review call. |
+| `ATIF_SQL_REVIEW_TOOL_INPUT_CHARS` | `2000` | Characters of each tool call's arguments a review call is sent. |
+| `ATIF_SQL_REVIEW_TOOL_RESULT_HEAD_CHARS` | `1500` | Opening characters of each tool result a review call is sent. |
+| `ATIF_SQL_REVIEW_TOOL_RESULT_TAIL_CHARS` | `1500` | Closing characters of each tool result a review call is sent. |
+| `ATIF_SQL_REVIEW_GOAL_FILE` | Unset | A plain-text file that says what you want from the agent. Its first 8,000 characters go into every review prompt. A path that is set and unreadable stops the run. |
+| `ATIF_SQL_REVIEW_SKIP_KINDS` | `turn_audit` | Session kinds the review stage leaves out, separated by commas. |
+
+Narrate and review send the opening and closing characters of every tool result to the model,
+whatever `ATIF_SQL_SESSION_TEXT_TOOL_RESULT_BODIES` says. That setting governs the other three
+stages that read transcripts.
+
+## The command line
+
+Read by the CLI from the process environment
+(`packages/atif-cli/src/atif_cli/app.py:164-178`, `packages/atif-cli/src/atif_cli/app.py:2930-2940`).
+
+| Variable | Default | What it controls | Read by |
+| --- | --- | --- | --- |
+| `ATIF_SQL_LOG_LEVEL` | `WARNING` | The lowest log level written to stderr, such as `INFO` or `DEBUG`. A value that isn't a level falls back to `WARNING` with a warning. | Every command |
+| `ATIF_SQL_ALLOW_ROOT` | Unset | `1` lets the commands that refuse to run as root run anyway, with a logged warning. | `query`, `search`, `analyze`, `read`, `find`, `sessions`, `describe` |
+| `ATIF_SQL_QUERY_MEMORY_LIMIT` | Derived from the host's memory | DuckDB's memory limit, as a size such as `6GB`. A malformed value exits `64`. | `query`, `read`, `find`, `sessions`, `describe` |
+| `ATIF_SQL_QUERY_THREADS` | Derived from the memory limit | DuckDB's thread count. A malformed value exits `64`. | `query`, `read`, `find`, `sessions`, `describe` |
+| `ATIF_SQL_QUERY_MAX_ROWS` | Unset, so no cap | The most rows a query writes. `--max-rows` overrides it, and `--max-rows 0` lifts it. | `query` |
+| `ATIF_SQL_QUERY_MAX_CELL_CHARS` | Unset, so no cap | The longest cell a query writes before the middle is clipped. `--max-cell-chars` overrides it, and `--max-cell-chars 0` lifts it. | `query` |
+| `ATIF_SQL_REFRESH_RUN_DIR` | `.run/` beside the refresh script | Where `cron status` looks for the lane locks and the log. Set it to the value the crontab sets. | `cron status` |
+
+## The scheduled refresh
+
+Read by `scripts/atif-sql-refresh.sh`, the script behind the crontab block that
+[`cron install`](cli.md#cron-install) prints. Set them in the crontab. The CLI reads none of them
+except `ATIF_SQL_REFRESH_RUN_DIR`.
+
+| Variable | Default | What it controls |
+| --- | --- | --- |
+| `ATIF_SQL_EXTRA_CONFIG_DIRS` | Unset | More Claude Code configuration directories, separated by colons. Each one is refreshed as a corpus of its own. |
+| `ATIF_SQL_CODEX_CORPUS_ROOT` | Unset | Where the Codex pass writes when `ATIF_SQL_CORPUS_ROOT` is pinned. Without it, a pinned root makes the script skip Codex. |
+| `ATIF_SQL_BEDROCK_TOKEN_FILE` | `~/.cache/bedrock-keys/current.token` | A file holding a Bedrock bearer token, read on every run. With no file, the AWS default credential chain is used. |
+| `ATIF_SQL_HOME` | The home directory of the invoking user | The home directory every lane resolves paths from. |
+| `ATIF_SQL_USER` | The invoking user | The user name the lanes export. |
+| `ATIF_SQL_REFRESH_RUN_DIR` | `.run/` beside the script | Where the lane locks and the log are kept. |
+| `ATIF_SQL_REFRESH_LOG_MAX_SIZE` | `10M` | The log size past which the script rotates it. `off` never rotates. |
+| `ATIF_SQL_REFRESH_LOG_KEEP` | `3` | Rotated log files kept, from 1 to 999. |
+| `ATIF_SQL_REFRESH_MEMORY_MAX_<LANE>` | `24G` for `MATERIALIZE`, `8G` for `LLM`, `4G` for `COMPACT` | The memory ceiling of one lane, with the lane's name in capitals. `off` runs the lane without one. |
+| `ATIF_SQL_REFRESH_COMPACT_MEMORY_LIMIT` | `2GiB` | The `--memory-limit` the `compact` lane passes to `lake compact`. |
+| `ATIF_SQL_REFRESH_COMPACT_WAIT_SECONDS` | `1800` | How long the `compact` lane waits for a running `materialize` lane before it skips the night. |
+
+The lanes pass their environment on to the CLI, so most variables on this page can be set in the
+crontab. These are the exceptions:
+
+- **A ceiling set in the crontab doesn't bound the `llm` lane.** `ATIF_SQL_LLM_MAX_SESSIONS_PER_RUN`
+  and `ATIF_SQL_LLM_MAX_COST_USD_PER_RUN` change nothing there. The script passes
+  `--max-sessions 1000000 --max-cost-usd 1000000` (`scripts/atif-sql-refresh.sh:648`), and a flag
+  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:2071-2074`). The script has no
+  setting for either number. To bound the lane, change the two numbers on that line in your copy of
+  the script, or leave the `llm` line out of the crontab and schedule `analyze` yourself with the
+  ceiling on the line. The [`cron`](cli.md#cron) section shows such a line.
+- Each lane sets `CLAUDE_CONFIG_DIR` and `ATIF_SQL_SOURCE_ROOT` for the corpus it is refreshing
+  (`scripts/atif-sql-refresh.sh:701-702`).
+- The Codex pass sets `ATIF_SQL_CORPUS_ROOT` to the value of `ATIF_SQL_CODEX_CORPUS_ROOT`, and
+  clears it when that variable is unset (`scripts/atif-sql-refresh.sh:681-687`).
+- Every lane clears `AWS_PROFILE` (`scripts/atif-sql-refresh.sh:216`). When the token file isn't
+  empty, the lane exports `AWS_BEARER_TOKEN_BEDROCK` from it, over a value set in the crontab
+  (`scripts/atif-sql-refresh.sh:307-310`).
+
+## Variables this page leaves out
+
+Two names are the refresh script's own: it sets `ATIF_SQL_REFRESH_IN_SCOPE` for itself when it
+restarts under a memory ceiling, and `ATIF_SQL_CLI` is the hook its self-test uses to swap the
+command. Three more belong to the contributor tasks in `mise.toml`: `ATIF_SQL_CITATIONS_BASE`,
+`ATIF_SQL_DOCS_COMMIT`, and `ATIF_SQL_FUZZ_SECONDS`.
+
+## Variables from other tools
+
+| Variable | Whose | What `atif-sql` does with it |
+| --- | --- | --- |
+| `CLAUDE_CONFIG_DIR` | Claude Code | Its `projects` directory is the default source root, and the default corpus root is named from it. |
+| `CODEX_HOME` | Codex | Its `sessions` directory is the default source root under `codex`. |
+| `HF_HUB_OFFLINE` | Hugging Face | `1` keeps the `gemma` provider off the network once the model is downloaded. |
+| `AWS_PROFILE` and the other AWS credential variables | The AWS SDK | Credentials for Bedrock come from the default chain of the SDK. The Region doesn't come from `AWS_REGION`: it is `ATIF_SQL_REGION` for embeddings and `ATIF_SQL_LLM_REGION` for analysis. |
+
+## Exit codes
+
+One table serves every command: `EXIT_CODES` at `packages/atif-cli/src/atif_cli/errors.py:30-71`.
+A number is a contract: a kind can be added, and a number is never reassigned. On a terminal an
+error prints as `[kind] message` and a `hint:` line. On a pipe, or with `--format json`, it prints
+on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
+(`packages/atif-cli/src/atif_cli/output.py:564-578`).
+
+| Code | Kind | What happened | What clears it |
+| --- | --- | --- | --- |
+| `0` | `ok` | The command did what was asked. An empty result is still `0`. | Nothing to clear. |
+| `2` | `empty_session` | `convert` read a session with nothing to convert. | Nothing to clear. The session holds no step. |
+| `2` | `no_embeddings` | `search` or `status --vector-probe` found no stored vector. | Run `atif-sql embed --limit 500`, or `atif-sql embed --all` for everything. Both bill under the `cohere` provider. |
+| `64` | `invalid_input` | A flag, a path, a value or an `ATIF_SQL_QUERY_` override that can't be used, or an option the command doesn't have. | Correct the call. `atif-sql COMMAND --help` lists the flags. |
+| `64` | `parse_error` | `query` was given SQL that doesn't parse. | Correct the statement. |
+| `64` | `ambiguous_session` | A session id prefix starts more than one id. The message lists them. | Give more of the id. |
+| `65` | `catalog_error` | A view, macro or column the corpus doesn't have. | Run `atif-sql schema` for the names. For an `analytics` view, run `atif-sql analyze --no-dry-run` first. The `vss` view never gives this error: it is empty until `embed` has run. |
+| `65` | `validation_error` | `convert` produced a trajectory that fails ATIF validation. | Report it. The `validation_errors` list on stdout names what failed. |
+| `65` | `embedding_mismatch` | The embeddings store was written by another provider or model. | Set the provider, the model and the width back to what wrote the store, or delete the store and embed again. |
+| `65` | `lake_mismatch` | `lake verify` or `corpus slim` found a session whose lake rows differ from its files. | Run `atif-sql materialize` to retry pending lake writes, then `atif-sql lake rebuild` if it persists. |
+| `65` | `session_not_found` | No session id in the corpus starts with the text given. | Run `atif-sql sessions` for the ids, and check `--agent`. |
+| `65` | `step_not_found` | `read --around` or `read --uuid` names no step of the session. | Read the session without the flag to see its step range. |
+| `70` | `runtime_error` | DuckDB, Bedrock, the local model, or a file operation failed. | Retry. For a query that ran out of memory, run `atif-sql lake rebuild` or raise `ATIF_SQL_QUERY_MEMORY_LIMIT`. |
+| `70` | `sandbox_refused` | `query` was given a statement kind it never runs, such as `COPY` or `ATTACH`. | Rewrite the statement as a read. |
+| `77` | `root_refused` | A command that runs SQL was started as root. | Run it as another user, or set `ATIF_SQL_ALLOW_ROOT=1`. |
+| `78` | `terminal_state` | The embeddings store or its configuration needs a person: the `gemma` provider without the `local` extra, or a store the extension can't open. `materialize` also uses it for a corpus that holds the other agent's sessions. | Follow the message: install the extra, restore the store or move it aside, or point the command at the agent's own corpus. A retry alone can't succeed. |
+| `78` | `extension_missing` | A store exists and DuckDB's `lance` extension isn't installed. | Run `atif-sql embed --install-extension`. |
+| `78` | `suspicious_scan` | `materialize` found no session files while the corpus holds sessions, and changed nothing. | Check `--source-root` and `ATIF_SQL_SOURCE_ROOT`. |
+| `78` | `lake_unavailable` | The lake is missing, its schema is out of date, or DuckDB's `ducklake` extension isn't installed. | Run `atif-sql lake rebuild`. |
+| `127` | `harbor_missing` | Retired. No command exits with it, and the number stays reserved. | Nothing to clear. |
+
+Two exits come from outside the table. A usage error that cyclopts refuses, such as an unknown
+option, prints the cyclopts error panel and exits `64`
+(`packages/atif-cli/src/atif_cli/app.py:2970-2976`). Exit `1` is an uncaught Python exception with a
+traceback. A setting that fails validation exits this way, such as `ATIF_SQL_AGENT=claude` or an
+unknown `ATIF_SQL_LLM_FAMILY`; the last lines of the traceback name the field and the values it
+takes. The embedding settings are the exception and exit `64`. Any other traceback is a defect to
+report.
+
+## See also
+
+- [CLI](cli.md)
+- [Views and macros](views-and-macros.md)
+- [Debugging guide](../insights/debugging-guide.md)
