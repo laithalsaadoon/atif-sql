@@ -9,10 +9,15 @@
 allowBuilds:
   esbuild: true
 
-# `minimumReleaseAge` holds a fresh release out of the resolution set entirely rather than falling
-# back to an older one, so a pinned version younger than the cooldown has no installable candidate
-# and the install fails outright. Such a pin goes under `minimumReleaseAgeExclude` until it ages
-# out; every pin in `package.json` is past the cooldown today, so the list is gone.
+# `minimumReleaseAge` is in minutes: 10080 is seven days, the cooldown `.github/dependabot.yml`
+# gives each of its entries, for the reason stated there. pnpm holds every package it resolves to
+# it, the transitive ones included, and checks the whole lockfile against it at every install,
+# frozen or not: an entry published inside the window fails `mise run docs:install` with
+# ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION and the list of entries. So an update made by hand, a
+# Dependabot pull request and a transitive package pnpm re-resolves all wait the same week. A
+# release that has to land sooner, such as a security fix, goes under `minimumReleaseAgeExclude`
+# by name until it ages out. This file sets no exclusion.
+minimumReleaseAge: 10080
 
 # pnpm 12 reads `packageManager` in package.json and, with the default `pmOnFail: download`, writes
 # the pinned pnpm into the lockfile as a separate first YAML document (`packageManagerDependencies`).
