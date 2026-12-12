@@ -3,10 +3,9 @@ import type { MdastPluginDefinition } from "satteri"
 /**
  * The `:::agent` container directive: an inline note addressed to an agent rather than to a human.
  *
- * Copy to `src/lib/agent-note.ts` and register `agentNotePlugin()` in the Sätteri `mdastPlugins`
- * array. Three values are the adopter's own: `AGENT_NOTE_LABEL`, the `docs-` class prefix — which the
- * site's CSS has to match — and the plugin's `name`. The directive name is the authored syntax, so
- * changing it changes every page.
+ * `astro.config.ts` registers `agentNotePlugin()` in the Sätteri `mdastPlugins` array. The `docs-`
+ * class prefix is the one `src/styles/page-actions.css` matches. The directive name is the authored
+ * syntax, so changing it changes every page.
  *
  * **Why a directive and not a component.** `starlight-md-txt` builds each raw `.md` route from the
  * entry's *source* body. It serves a `.md` page's body as written, so `:::agent` passes through
@@ -39,12 +38,12 @@ import type { MdastPluginDefinition } from "satteri"
 /**
  * The literal label every `:::agent` block opens with, on every surface.
  *
- * The wording is the adopter's vocabulary. The constant is not: every authored block repeats this
- * string by hand, so a gate asserts it rather than trusting ninety pages to agree.
+ * Every authored block repeats this string by hand, so a gate asserts it rather than trusting
+ * every page to agree.
  */
 export const AGENT_NOTE_LABEL = "For an agent"
 
-/** The class the note is styled through. The `docs-` prefix is the adopter's; the CSS matches it. */
+/** The class the note is styled through, in `src/styles/page-actions.css`. */
 export const AGENT_NOTE_CLASS = "docs-agent-note"
 
 /** The directive name, which is authored syntax on every page that carries a note. */
@@ -69,7 +68,7 @@ type ParagraphNode = Extract<Awaited<ReturnType<DirectiveVisitor>>, { type: "par
 /**
  * Claims the `agent` container directive.
  *
- * Registration order matters and is in the adopter's favor: Starlight *pushes* its own mdast plugins
+ * Registration order matters and works in this plugin's favor: Starlight *pushes* its own mdast plugins
  * after the ones configured here, and its `starlight-directives-restoration` pass — which would
  * otherwise turn an unclaimed directive into an unstyled bare `<div>` — skips any node another plugin
  * has already claimed. Returning a replacement node is that claim.

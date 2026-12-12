@@ -3,9 +3,8 @@
  * The page-action control group: copy this page's Markdown, open its raw route, or open it prefilled
  * in an external assistant.
  *
- * Copy to `src/components/PageActions.astro`; `PageTitle.astro` mounts it as `./PageActions.astro`.
- * The `docs-` prefix is the adopter's and appears in three places that must agree — the markup below,
- * the `dataset` keys in the inline script, and the site's CSS. The icon set is the adopter's too.
+ * `PageTitle.astro` mounts it. The `docs-` prefix appears in three places that must agree: the markup
+ * below, the `dataset` keys in the inline script, and `src/styles/page-actions.css`.
  *
  * This is a local component rather than a plugin. `starlight-page-context-action` is the better of
  * the two candidates and is still declined: its MDX cleaner is regex-based, and it emits its own

@@ -136,7 +136,7 @@ describe("the raw Markdown routes", () => {
     expect(missing).toEqual([])
   })
 
-  it("links twins to twins, so an agent following a link stays on the Markdown surface", () => {
+  it("links at least one twin to another, so the Markdown surface can be reached from itself", () => {
     /*
      * A twin whose links all point at rendered pages walks the agent back into the HTML on the first
      * hop, which spends the tokens the twin was fetched to avoid. A link to a page route is not a defect

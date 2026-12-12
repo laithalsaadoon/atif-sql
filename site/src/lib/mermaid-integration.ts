@@ -340,8 +340,8 @@ export const attachMermaidPlugin = (processor: unknown, options: MermaidOptions)
  * Adds `mermaid` to the syntax highlighter's exclude list, preserving whatever is configured.
  *
  * Without this the highlighter reaches the fence first. The default exclude list is `["math"]` and
- * nothing else (verified in `@astrojs/internal-helpers@0.10.2`, where `defaultExcludeLanguages =
- * ["math"]`), so a mermaid fence is highlighted as an unknown language before this plugin sees it.
+ * nothing else (`defaultExcludeLanguages = ["math"]` in `dist/markdown.js` of
+ * `@astrojs/internal-helpers`), so a mermaid fence is highlighted as an unknown language before this plugin sees it.
  *
  * Two behaviours of the surrounding machinery make the merge below safe, both verified 2026-08-26:
  *

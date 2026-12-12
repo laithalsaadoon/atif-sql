@@ -11,7 +11,7 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["tests/**/*.test.ts"],
-    /* Each gate walks `dist/` independently; a shared pool buys nothing and hides which file failed. */
+    /* A run that finds no test file means the `include` pattern broke, which must not read as a pass. */
     passWithNoTests: false
   }
 })

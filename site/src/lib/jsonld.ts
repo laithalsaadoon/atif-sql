@@ -17,37 +17,22 @@
  * being expressible. One `@graph` with `@id`-addressed nodes is what makes the reference join.
  *
  * **Why `TechArticle` and not `Article`.** `TechArticle` is schema.org's subtype for technical
- * documentation and it carries the two properties a docs page can honestly fill — `proficiencyLevel` and
- * `dependencies`. `Article` is shaped for editorial and news, where the expected properties are
- * `author`, `datePublished` and `publisher`; a docs page usually has no single author and no publication
- * date distinct from its last edit, so filling those to satisfy a validator invents facts. An empty
- * optional beats a fabricated value: a consumer treats an absent property as unknown and a present one
- * as asserted.
+ * documentation. `Article` is shaped for editorial and news, where the expected properties are
+ * `author`, `datePublished` and `publisher`; a docs page here has no single author and no publication
+ * date the build knows, since every page is a copy made at build time, so filling those to satisfy a
+ * validator invents facts. An absent property beats a fabricated value: a consumer treats an absent
+ * property as unknown and a present one as asserted. For the same reason the site node carries no
+ * `SearchAction`: search here is Pagefind, which runs in the browser, so no URL returns results.
  */
 
 import { rawMarkdownUrl, siteUrl, type SiteContext } from "./agent-surface.js"
 
-/**
- * The site node, described once.
- *
- * `searchEndpoint` is the URL template for a `SearchAction`, and it is optional because the honest
- * default is to omit it. A `SearchAction` is a promise that a GET against the template returns results,
- * and a docs site whose search runs entirely in the browser — Pagefind, and every other client-side
- * index — has no such endpoint. Declaring one anyway ships a machine-readable claim that 404s on the
- * first consumer that follows it. Supply this only when a real route answers it.
- */
+/** The site node, described once. */
 export interface SiteDescription {
   readonly name: string
   readonly description: string
   /** A BCP 47 tag. Written out rather than defaulted, because a wrong language tag is worse than none. */
   readonly inLanguage: string
-  /** The organization or person the site belongs to, omitted when there is no honest answer. */
-  readonly publisher?: { readonly name: string; readonly url?: string } | undefined
-  /**
-   * A URL template containing the literal `SEARCH_TERM_STRING`, for example
-   * `https://example.com/search/?q=SEARCH_TERM_STRING`. Omit unless that URL really returns results.
-   */
-  readonly searchEndpoint?: string | undefined
 }
 
 /** One page, as the graph describes it. */
@@ -64,16 +49,6 @@ export interface PageDescription {
    * optional beats a borrowed value.
    */
   readonly description?: string | undefined
-  /**
-   * ISO 8601. Omitted when the build does not know it. A docs page's `dateModified` is honest when it
-   * comes from git; a `datePublished` invented to fill a required-looking field is not.
-   */
-  readonly datePublished?: string | undefined
-  readonly dateModified?: string | undefined
-  /** `TechArticle.proficiencyLevel`: schema.org's enumerated values are `Beginner` and `Expert`. */
-  readonly proficiencyLevel?: "Beginner" | "Expert" | undefined
-  /** `TechArticle.dependencies`: prose naming what a reader needs before this page is useful. */
-  readonly dependencies?: string | undefined
 }
 
 /** A node with an `@id` other nodes reference. */
@@ -116,28 +91,7 @@ export const websiteNode = (site: SiteDescription, context: SiteContext) => {
     url: root,
     name: site.name,
     description: site.description,
-    inLanguage: site.inLanguage,
-    ...(site.publisher === undefined
-      ? {}
-      : {
-          publisher: {
-            "@type": "Organization" as const,
-            name: site.publisher.name,
-            ...(site.publisher.url === undefined ? {} : { url: site.publisher.url })
-          }
-        }),
-    ...(site.searchEndpoint === undefined
-      ? {}
-      : {
-          potentialAction: {
-            "@type": "SearchAction" as const,
-            target: {
-              "@type": "EntryPoint" as const,
-              urlTemplate: site.searchEndpoint
-            },
-            "query-input": "required name=search_term_string"
-          }
-        })
+    inLanguage: site.inLanguage
   }
 }
 
@@ -164,11 +118,7 @@ export const articleNode = (
     inLanguage: site.inLanguage,
     isPartOf,
     mainEntityOfPage: { "@type": "WebPage" as const, "@id": url },
-    encoding: markdownEncoding(page.entryId, context),
-    ...(page.datePublished === undefined ? {} : { datePublished: page.datePublished }),
-    ...(page.dateModified === undefined ? {} : { dateModified: page.dateModified }),
-    ...(page.proficiencyLevel === undefined ? {} : { proficiencyLevel: page.proficiencyLevel }),
-    ...(page.dependencies === undefined ? {} : { dependencies: page.dependencies })
+    encoding: markdownEncoding(page.entryId, context)
   }
 }
 
