@@ -116,7 +116,7 @@ console script declared at `pyproject.toml:74`.
 | `AtifCliApp` | atif-cli | `search` | `packages/atif-cli/src/atif_cli/app.py:2398` |
 | `AtifCliApp` | atif-cli | `examples` | `packages/atif-cli/src/atif_cli/app.py:2772` |
 | `AtifCliApp` | atif-cli | `schema` | `packages/atif-cli/src/atif_cli/app.py:2866` |
-| `AtifCliApp` | atif-cli | `cron` | `packages/atif-cli/src/atif_cli/cron.py:411` (`install`), `:432` (`status`) |
+| `AtifCliApp` | atif-cli | `cron` | `packages/atif-cli/src/atif_cli/cron.py:443` (`install`), `:465` (`status`) |
 | `AtifCliApp` | atif-cli | `lake` | `packages/atif-cli/src/atif_cli/lake.py:89` (`rebuild`), `:161` (`verify`), `:252` (`status`), `:295` (`compact`) |
 | `AtifCliApp` | atif-cli | `corpus` | `packages/atif-cli/src/atif_cli/corpus.py:315` (`slim`) |
 | `AtifConverter` | atif-converter | `convert_and_audit` | `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:220` |

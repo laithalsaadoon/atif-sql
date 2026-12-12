@@ -113,9 +113,9 @@ atif-converter 11, atif-corpus 1, atif-models 1.
 | `MAX_ATTEMPTS_DEFAULT` | `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/retry_queue.py:42` | `:150` |
 | `RegisteredConnection` | `packages/atif-cli/src/atif_cli/app.py:1861` | `:1881` |
 | `StorageLayout` | `packages/atif-cli/src/atif_cli/corpus.py:85` | `:127` |
-| `REFRESH_SCRIPT_NAME` | `packages/atif-cli/src/atif_cli/cron.py:75` | `:228` |
-| `REFRESH_LOG_NAME` | `packages/atif-cli/src/atif_cli/cron.py:83` | `:156` |
-| `LaneStatus` | `packages/atif-cli/src/atif_cli/cron.py:107` | `:471` |
+| `REFRESH_SCRIPT_NAME` | `packages/atif-cli/src/atif_cli/cron.py:82` | `:260` |
+| `REFRESH_LOG_NAME` | `packages/atif-cli/src/atif_cli/cron.py:90` | `:188` |
+| `LaneStatus` | `packages/atif-cli/src/atif_cli/cron.py:114` | `:504` |
 | `SAMPLE_ROWS` | `packages/atif-cli/src/atif_cli/describe.py:32` | `:92` |
 | `describe_view` | `packages/atif-cli/src/atif_cli/describe.py:71` | `:237` |
 | `DuckLakeSteps` | `packages/atif-cli/src/atif_cli/embed_lake.py:70` | `:89` |

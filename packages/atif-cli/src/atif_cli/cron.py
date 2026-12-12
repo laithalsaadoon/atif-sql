@@ -56,6 +56,13 @@ LANES: tuple[tuple[str, str], ...] = (
     ("compact", "40 3 * * *"),
 )
 
+#: What the refresh script runs, after ``atif-sql``, in the two lanes that call
+#: a paid model. ``cron install`` prints them, and ``tests/test_cron.py`` holds
+#: each to the script's own line, so the printed cost note can't drift from
+#: what the schedule does.
+EMBED_LANE_COMMAND = "embed --limit 500"
+LLM_LANE_COMMAND = "analyze --no-dry-run --llm-only --max-sessions 1000000 --max-cost-usd 1000000"
+
 #: Lanes cut from the refresh script, with the date. The script still accepts
 #: each name and exits 0 with a one-line "lane removed" log, so a crontab
 #: line nobody deleted yet stays quiet; ``cron install`` names them so the
@@ -125,6 +132,31 @@ def crontab_block(script: Path, log: Path) -> str:
     width = max(len(schedule) for _, schedule in LANES)
     lines = [f"{schedule:<{width}} {script} {lane} >> {log} 2>&1" for lane, schedule in LANES]
     return "\n".join(lines)
+
+
+def cost_note() -> str:
+    """The comment lines ``cron install`` prints above the crontab block: what each lane spends.
+
+    Pure. The block is what a reader copies into a crontab, so the cost sits
+    in it: which lanes call a paid model, the command each runs, and that the
+    ``analyze`` ceilings on the ``llm`` line are set above what a corpus
+    reaches and so bound nothing.
+    """
+    return "\n".join(
+        (
+            "#",
+            "# Cost: two of these lanes call a paid model on Amazon Bedrock, unattended.",
+            "#   materialize  After each pass over a Claude Code corpus it runs",
+            f"#                `atif-sql {EMBED_LANE_COMMAND}`",
+            "#                (no charge when ATIF_SQL_EMBED_PROVIDER=gemma).",
+            "#   llm          Once a day, for each Claude Code corpus, it runs",
+            f"#                `atif-sql {LLM_LANE_COMMAND}`.",
+            "#                Both ceilings are far above what a corpus reaches, so",
+            "#                neither bounds what this lane spends.",
+            "#   compact      Calls no model.",
+            "#",
+        )
+    )
 
 
 def parse_last_runs(lines: Iterable[str]) -> dict[str, dict[str, LaneRun | str]]:
@@ -422,7 +454,8 @@ def install(*, script: Path | None = None) -> None:
     """
     resolved = _resolve_script(script)
     log = resolved.parent / ".run" / "atif-sql-refresh.cron.log"
-    print("# atif-sql refresh lanes — paste into `crontab -e` (check `crontab -l` first)")
+    print("# atif-sql refresh lanes: paste into `crontab -e` (check `crontab -l` first)")
+    print(cost_note())
     for lane, removed_on in REMOVED_LANES:
         print(f"# the {lane} lane was removed {removed_on}: delete any `{lane}` line")
     print(crontab_block(resolved, log))
@@ -534,13 +567,16 @@ def status(
 
 
 __all__ = [
+    "EMBED_LANE_COMMAND",
     "LANES",
     "LANE_ALIASES",
+    "LLM_LANE_COMMAND",
     "REFRESH_LOG_NAME",
     "REFRESH_SCRIPT_NAME",
     "REMOVED_LANES",
     "LaneRun",
     "LaneStatus",
+    "cost_note",
     "cron_app",
     "crontab_block",
     "install",
