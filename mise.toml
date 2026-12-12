@@ -207,7 +207,7 @@ run = "python3 scripts/verify_single_yaml_document.py site/pnpm-lock.yaml lint:p
 
 [tasks.test]
 description = "Run the full pytest suite across all members"
-sources = ["packages/*/src/**/*.py", "packages/*/tests/**/*.py", "fuzz/**/*.py", "fuzz/corpus/**", "fuzz/regressions/**", "fuzz/*.dict", "conformance/**", "scripts/conformance_release_watch.py", ".github/conformance-*.json", ".github/workflows/conformance.yml", "packages/atif-cli/tests/fixtures/conformance_watch/**", "mise.toml", "pyproject.toml", "packages/*/pyproject.toml"]
+sources = ["packages/*/src/**/*.py", "packages/*/tests/**/*.py", "fuzz/**/*.py", "fuzz/corpus/**", "fuzz/regressions/**", "fuzz/*.dict", "conformance/**", "scripts/conformance_release_watch.py", ".github/conformance-*.json", ".github/workflows/conformance.yml", "packages/atif-cli/tests/fixtures/conformance_watch/**", "mise.toml", "pyproject.toml", "packages/*/pyproject.toml", "README.md", "docs/reference/**", "scripts/docs_views_reference.py", "scripts/atif-sql-refresh.sh"]
 run = "uv run pytest --no-header -q"
 
 [tasks."test:cov"]
@@ -934,3 +934,24 @@ run = "python3 scripts/conformance_release_watch.py check"
 [tasks."conformance:test"]
 description = "The offline tests of the conformance tool and of the release watch alone, as conformance.yml runs them on a pull request"
 run = "uv run pytest --no-header -q conformance/tests packages/atif-cli/tests/test_conformance_release_watch.py"
+
+# ---------------------------------------------------------------------------
+# Reference pages held to the code.
+#
+# Three pages under docs/reference/ are pinned by tests that run under `test` (so under
+# `check`): cli.md to the cyclopts app's flags (test_cli_reference.py), configuration.md to the
+# variables the code reads, their defaults and EXIT_CODES (test_configuration_reference.py), and
+# views-and-macros.md to the static catalog (test_views_reference.py). The first two are written
+# by hand and the tests name what is missing. The third is generated: the task below rewrites
+# it, and its test fails on a committed page that differs from what the script emits.
+# `[tasks.test] sources` lists README.md, docs/reference/, the script and the refresh script for
+# these tests and for test_task_page.py, so an edit to a page is not served a cached pass.
+# Appended here, like the conformance tasks, so that no line a doc cites moves.
+# ---------------------------------------------------------------------------
+
+[tasks."docs:reference"]
+description = "Regenerate docs/reference/views-and-macros.md from the static atif-duck catalog"
+# `uv run python`: the script imports atif_duck.domain, the same modules `atif-sql schema` and
+# `atif-sql examples` print, so it needs the workspace installed. `--check` (exit 1 on a stale
+# page) is what test_views_reference.py asserts through the script's own render().
+run = "uv run python scripts/docs_views_reference.py"
