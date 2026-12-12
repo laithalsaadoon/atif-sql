@@ -69,11 +69,13 @@ exclude = [
   "^https?://0\\.0\\.0\\.0",
   "^https?://\\[::1\\]",
 
-  # The seven PyPI project pages do not exist until the first release publishes
-  # them (`.github/workflows/publish.yml`). Until then a 404 here reports the
-  # release schedule, not a broken link. Remove this entry once v0.2.0 is on
-  # PyPI — at that point these become the most valuable links in the README.
-  "^https://pypi\\.org/project/atif-",
+  # PyPI answers a non-browser client with status 200 and a "Client Challenge" page, for a
+  # project that does not exist as for one that does: probed 2026-12-12 with curl, the page
+  # for `atif-sql` and the page for a made-up name were the same 3,038 bytes. A check that
+  # passes for any path proves nothing, which is the shields.io case below. PyPI's JSON API
+  # does tell them apart (`https://pypi.org/pypi/<name>/json` answers 404 for a missing
+  # project).
+  "^https://pypi\\.org/project/",
 
   # Codecov's badge and report URLs 404 until a coverage report has been
   # uploaded, and Codecov rate-limits unauthenticated badge fetches. Checking a
