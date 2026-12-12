@@ -6,7 +6,7 @@
 """Pydantic models for Agent Trajectory Interchange Format (ATIF).
 
 The ATIF data classes and the trajectory validator, vendored from harbor
-(https://github.com/laude-institute/harbor) at :data:`UPSTREAM_VERSION` under
+(https://github.com/harbor-framework/harbor) at :data:`UPSTREAM_VERSION` under
 its Apache-2.0 license, so atif-sql converts and validates trajectories
 without installing harbor and the dependency tree harbor's agent runtime
 carries. Every sibling module is upstream's file byte for byte apart from its
