@@ -292,6 +292,7 @@ class LegContext:
                 list(session_set.files),
                 session_set.agent,
                 nested=self.known_shapes.for_agent(session_set.agent).nested_paths(),
+                sessions=session_set.sessions,
             )
         return cached
 

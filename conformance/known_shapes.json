@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "claude_code": {
-    "verified_through": "2.1.337",
+    "verified_through": "2.1.346",
     "record_types": {
       "agent-name": "dropped",
       "api-request": "dropped",
@@ -351,6 +351,7 @@
       ],
       "user": [
         "agentId",
+        "brief",
         "cwd",
         "entrypoint",
         "gitBranch",
@@ -506,6 +507,12 @@
         "toolUseId",
         "workflowPhase"
       ]
+    },
+    "side_files": {
+      "subagents/*.jsonl": "converted",
+      "subagents/*.jsonl.record": "dropped",
+      "subagents/*.meta.json": "converted",
+      "tool-results/*.txt": "dropped"
     }
   },
   "codex": {

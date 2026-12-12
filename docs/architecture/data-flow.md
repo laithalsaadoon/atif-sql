@@ -36,11 +36,11 @@ print a schedule and read a log. [Processes](../behavior/processes.md) has the s
 2. One pass through the corpus use case runs scan, plan, convert, and write in that order and
    returns a `MaterializationReport` (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1501`).
 3. The scanner discovers every session under the source root and separates unreadable
-   sessions from absent ones, so a `stat` failure is never mistaken for a deletion (`packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:286`). It walks whichever layout the
+   sessions from absent ones, so a `stat` failure is never mistaken for a deletion (`packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:291`). It walks whichever layout the
    agent selects, descending exactly `transcript_depth` directories and reporting an unlistable one at
-   any level (`packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:178`). Under the Codex
+   any level (`packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:183`). Under the Codex
    layout a rollout counts as `rollout-*.jsonl` or as `rollout-*.jsonl.zst`, and the plain file is
-   taken when both exist (`:271-278`).
+   taken when both exist (`:276-283`).
 4. The pure planner partitions the scan into to-materialize, up-to-date, and skipped-live using
    the previous watermark and the quiescence policy; `force` overrides staleness but never
    liveness (`packages/atif-corpus/src/atif_corpus/domain/sessions.py:218`).
@@ -57,7 +57,7 @@ print a schedule and read a log. [Processes](../behavior/processes.md) has the s
    `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py`
    (`convert_loaded_session`, validated by the `TrajectoryValidator` vendored from harbor), then builds
    the loss report and edges from the same records, enriches the trajectory, and refuses the result
-   if any source moved since the read (`packages/atif-converter/src/atif_converter/application/convert_and_audit.py:220`).
+   if any source moved since the read (`packages/atif-converter/src/atif_converter/application/convert_and_audit.py:222`).
    The side files of a subagent are read with the session, and its steps land in the session's
    own step list.
 8. For Codex, `convert_codex_and_audit` reads the one rollout it is given, plain or

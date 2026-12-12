@@ -190,12 +190,19 @@ History:
   model's rate changes. The model's Amazon Bedrock ids
   (``openai.gpt-6.3-astra`` and its ``us.`` and ``global.`` forms) stay
   unpriced.
+* 17: Claude Code: ``loss_report.json`` names ``model_call_records_unread``
+  under ``gaps_observed`` for a session whose side directory holds a
+  ``*.jsonl.record`` file (Claude Code 2.1.339 on writes
+  ``subagents/model-calls/calls.jsonl.record``: the request and token usage
+  of a model call made outside the main thread, such as a compaction's
+  summary request). The file is not read, so no other artifact changes; the
+  source archive already kept it.
 """
 
 from __future__ import annotations
 
 from typing import Final
 
-CONVERTER_SCHEMA_VERSION: Final = 16
+CONVERTER_SCHEMA_VERSION: Final = 17
 
 __all__ = ["CONVERTER_SCHEMA_VERSION"]

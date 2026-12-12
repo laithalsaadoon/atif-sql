@@ -35,6 +35,15 @@ SIDECARS. Claude Code writes ``agent-<id>.meta.json`` beside a subagent's
 ``agent-<id>.jsonl``, and the conversion reads it. The scan reads the sidecar
 of every subagent transcript it is given and hands its keys to the inventory.
 
+SIDE FILES. A Claude Code session keeps more than transcripts under the
+directory named after it: tool results spilled to a file and, from 2.1.339,
+a record of the model calls made outside the main thread
+(``subagents/model-calls/calls.jsonl.record``). A file the readers were never
+taught is listed by nobody and fails nowhere, so the scan lists every file
+under the side directory of each session it is given and hands its form
+(:func:`side_file_form`) to the inventory. Only names are read: no side file
+is opened here unless it is a transcript or a sidecar.
+
 WHAT IT COULD NOT READ is counted, never passed over: a directory the walk
 could not list, a file it could not stat or open. A caller that reports "no
 unknown shape" has to know whether the scan looked at everything, and a
@@ -58,7 +67,7 @@ from atif_conformance.allowlist import Inventory
 from atif_converter.domain.agents import AgentSource
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Iterator, Mapping, Sequence
 
 _TRANSCRIPT_SUFFIX: Final = ".jsonl"
 #: What Codex appends to a rollout's name when it stores it zstd-compressed.
@@ -72,6 +81,8 @@ _COMPRESSED_FEED_BYTES: Final = 4096
 _CODEX_ROLLOUT_PREFIX: Final = "rollout-"
 _SUBAGENT_PREFIX: Final = "agent-"
 _SIDECAR_SUFFIX: Final = ".meta.json"
+#: What :func:`side_file_form` writes for a file name with no dot after its first character.
+NO_SUFFIX: Final = "(no suffix)"
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,7 +112,8 @@ class ScanStats:
     files that exist and could not be opened or read, ``vanished_files``
     files deleted between the listing and the read. ``sidecars`` are the
     subagent sidecars read, and ``unparsed_sidecars`` those that exist and
-    were not one JSON object. ``unparsed_files`` are the files that hold an
+    were not one JSON object. ``side_files`` are the files listed under the
+    sessions' side directories, of any name. ``unparsed_files`` are the files that hold an
     unparsed line or are an unparsed sidecar, in the order they were read.
     """
 
@@ -113,6 +125,7 @@ class ScanStats:
     vanished_files: int = 0
     sidecars: int = 0
     unparsed_sidecars: int = 0
+    side_files: int = 0
     unparsed_files: list[str] = field(default_factory=list[str])
 
     @property
@@ -282,16 +295,56 @@ def _scan_sidecar(sidecar: Path, inventory: Inventory, stats: ScanStats) -> None
     inventory.observe_sidecar(cast("dict[str, Any]", document), str(sidecar))
 
 
+def side_file_form(relative: Path) -> str:
+    """The form of a side file: the first directory it sits under, ``*``, and its suffix.
+
+    ``relative`` is the file's path under its session's side directory. The
+    suffix is the file name from its first dot (``.jsonl``, ``.meta.json``,
+    ``.jsonl.record``), which is what every reader here selects a side file
+    by, at any depth. Directories below the first carry ids
+    (``workflows/wf_<id>``) and are left out, so
+    ``subagents/workflows/wf_1/agent-a.jsonl`` and ``subagents/agent-a.jsonl``
+    are both ``subagents/*.jsonl``.
+    """
+    name = relative.name
+    dot = name.find(".", 1)
+    suffix = name[dot:] if dot > 0 else NO_SUFFIX
+    top = f"{relative.parts[0]}/" if len(relative.parts) > 1 else ""
+    return f"{top}*{suffix}"
+
+
+def _scan_side_files(main: Path, inventory: Inventory, stats: ScanStats) -> None:
+    """Hand the form of every file under one session's side directory to the inventory."""
+    side_directory = Path(str(main).removesuffix(_TRANSCRIPT_SUFFIX))
+
+    def unlisted(exc: OSError) -> None:
+        if isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+            return
+        logger.warning("Cannot list directory {} ({}); skipped", exc.filename, exc)
+        stats.unreadable_files += 1
+
+    for directory, _subdirectories, names in os.walk(side_directory, onerror=unlisted):
+        for name in sorted(names):
+            path = Path(directory, name)
+            stats.side_files += 1
+            inventory.observe_side_file(side_file_form(path.relative_to(side_directory)), str(path))
+
+
 def scan_transcripts(
     files: list[TranscriptFile],
     agent: AgentSource,
     *,
     nested: Mapping[str, tuple[tuple[str, ...], ...]] | None = None,
+    sessions: Sequence[Path] = (),
 ) -> tuple[Inventory, ScanStats]:
     """Read every record of ``files`` into one inventory.
 
     ``nested`` are the paths the inventory follows below a record's first
     level (:meth:`~atif_conformance.allowlist.HarnessShapes.nested_paths`).
+    ``sessions`` are Claude Code main session files: every file under the
+    side directory of each is listed by name, whatever it is called, and its
+    form goes to the inventory. A side directory that cannot be listed counts
+    as an unreadable file.
 
     A line that isn't a JSON object is counted, not raised: a live session's
     last line can be half written. A file that can't be opened or read is
@@ -332,6 +385,9 @@ def scan_transcripts(
         sidecar = _sidecar_of(transcript.path, agent)
         if sidecar is not None:
             _scan_sidecar(sidecar, inventory, stats)
+    if agent is not AgentSource.CODEX:
+        for main in sessions:
+            _scan_side_files(main, inventory, stats)
     return inventory, stats
 
 
@@ -411,6 +467,7 @@ def own_history(path: Path, agent: AgentSource) -> OwnHistory | None:
 __all__ = [
     "COMPRESSED_SUFFIX",
     "MAX_DECODED_BYTES",
+    "NO_SUFFIX",
     "DamagedCompressedFileError",
     "DiscoveryErrors",
     "OwnHistory",
@@ -420,4 +477,5 @@ __all__ = [
     "is_compressed",
     "own_history",
     "scan_transcripts",
+    "side_file_form",
 ]

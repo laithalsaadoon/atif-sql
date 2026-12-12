@@ -79,6 +79,7 @@ class TestSnapshotIsReadOnce:
             "session_jsonl",
             "fingerprints",
             "sidecar_fingerprints",
+            "model_call_files",
         }
 
     def test_reading_the_snapshot_ignores_files_added_afterwards(

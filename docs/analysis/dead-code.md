@@ -214,7 +214,7 @@ narrow. They are listed so that a later measurement can tell a new one from an o
 | `HISTORY_START_KEY` | `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:188` | `:216` | none |
 | `ORDINAL_KEY` | `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:190` | `:239` | none |
 | `edge_from_record` | `packages/atif-converter/src/atif_converter/domain/edges.py:60` | `:88` | none |
-| `AnyFidelityGap` | `packages/atif-converter/src/atif_converter/domain/fidelity.py:138` | `:165` | none |
+| `AnyFidelityGap` | `packages/atif-converter/src/atif_converter/domain/fidelity.py:156` | `:183` | none |
 | `staged_side_name` | `packages/atif-converter/src/atif_converter/infrastructure/claude_code_converter.py:46` | `:68` | none |
 | `require_transcript_file` | `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:62` | `:115` | none |
 | `TRANSCRIPT_SUFFIX` | `packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:77` | `:79` | none |
@@ -229,7 +229,7 @@ narrow. They are listed so that a later measurement can tell a new one from an o
 | `SINK_PENDING_FILENAME` | `packages/atif-corpus/src/atif_corpus/domain/layout.py:30` | `:116` | none |
 | `SourceDelta` | `packages/atif-corpus/src/atif_corpus/domain/watermark.py:26` | `:60` | none |
 | `COMPACT_SEPARATORS` | `packages/atif-corpus/src/atif_corpus/infrastructure/atomic.py:36` | `:92` | none |
-| `WATCHED_SIDE_FILE_GLOBS` | `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:62` | `:147` | none |
+| `WATCHED_SIDE_FILE_GLOBS` | `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:67` | `:152` | none |
 | `ARCHIVE_CODEC` | `packages/atif-corpus/src/atif_corpus/infrastructure/source_archive.py:51` | `:109` | none |
 | `read_manifest` | `packages/atif-corpus/src/atif_corpus/infrastructure/source_archive.py:122` | `:172` | none |
 | `DEFAULT_AGENT` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:128` | `:251` | leaves it out |

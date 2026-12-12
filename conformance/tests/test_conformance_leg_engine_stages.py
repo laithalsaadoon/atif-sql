@@ -179,9 +179,15 @@ class TestSourceRoot:
         assert side.is_symlink()
         # The sidecar a conversion reads is reachable, and it is not a transcript.
         assert (side / "subagents" / "agent-a1.meta.json").is_file()
+        # A file no reader opens is linked with the rest of its side directory.
         second = main.with_name("00000000-0000-7000-8000-000000000002.jsonl")
         assert second.is_symlink()
-        assert not second.with_suffix("").exists()
+        assert (
+            second.with_suffix("") / "subagents" / "model-calls" / "calls.jsonl.record"
+        ).is_file()
+        third = main.with_name("00000000-0000-7000-8000-000000000005.jsonl")
+        assert third.is_symlink()
+        assert not third.with_suffix("").exists()
 
     def test_a_codex_set_keeps_its_date_directories(self, tmp_path: Path) -> None:
         sessions = copy_codex_fixtures(tmp_path / "sessions")
@@ -203,6 +209,7 @@ class TestSourceRoot:
         assert sorted(path.name for path in (root / "sessions").iterdir()) == [
             "00000000-0000-7000-8000-000000000001",
             "00000000-0000-7000-8000-000000000001.jsonl",
+            "00000000-0000-7000-8000-000000000002",
             "00000000-0000-7000-8000-000000000002.jsonl",
             "00000000-0000-7000-8000-000000000005.jsonl",
         ]

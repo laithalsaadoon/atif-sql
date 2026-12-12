@@ -81,13 +81,15 @@ CONVERTIBLE_RECORD_TYPES: frozenset[RecordType] = frozenset({RecordType.USER, Re
 
 
 class FidelityGap(Enum):
-    """The known conversion gaps, inherited from harbor 0.22.0's converter.
+    """The known conversion gaps of a Claude Code session.
 
-    Each member documents one loss verified against harbor's Claude Code
-    conversion. Our converter (:mod:`atif_converter.domain.claude_code_conversion`)
-    is a parity port of it, so these losses are OURS now, by choice: the
-    parity oracle holds the port to harbor's output, and fixing a gap means
-    deciding to diverge from that oracle on purpose.
+    Members 2 to 7 are inherited from harbor 0.22.0's converter: each
+    documents one loss verified against harbor's Claude Code conversion. Our
+    converter (:mod:`atif_converter.domain.claude_code_conversion`) is a
+    parity port of it, so these losses are OURS now, by choice: the parity
+    oracle holds the port to harbor's output, and fixing a gap means deciding
+    to diverge from that oracle on purpose. Member 8 names a file neither
+    converter reads.
     """
 
     #: (1) RETIRED. ``workflow_subagents_missed`` named harbor's discovery,
@@ -125,6 +127,22 @@ class FidelityGap(Enum):
     #: (Verified 2026-08-22: step.extra carries requestId / message id /
     #: is_sidechain, never the event uuid.)
     UUID_NOT_PRESERVED = "uuid_not_preserved"
+
+    #: (8) Not harbor's: the session's side directory holds a ``*.jsonl.record``
+    #: file. Claude Code 2.1.339 on writes one,
+    #: ``subagents/model-calls/calls.jsonl.record``: the request, prompt, stop
+    #: reason and token usage of a model call made outside the main thread. In
+    #: a recording that call is a compaction's summary request; whether other
+    #: kinds of call write the file is not established. The file is not read:
+    #: its records are in no count of this report and make no step and no
+    #: ``session_events`` row. No step carries the tokens of those calls, so
+    #: the trajectory's token sums and ``total_cost_usd`` leave them out.
+    #: Claude Code's ``cost-state`` record counts them (in a 2.1.346 recording
+    #: its token totals are the assistant records' usage plus this file's), so
+    #: ``reported_cost_usd`` includes their cost, and the two cost figures of
+    #: a session that compacted differ by those calls. This file is the only
+    #: place that itemizes their usage. The source archive keeps the file.
+    MODEL_CALL_RECORDS_UNREAD = "model_call_records_unread"
 
 
 #: Either agent's raw-record taxonomy. ``LossReport.record_counts`` is keyed

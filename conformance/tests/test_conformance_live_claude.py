@@ -20,7 +20,7 @@ import pytest
 from conformance_helpers import REPO_ROOT, make_options
 from conformance_live_claude_fake import write_fake_claude
 
-from atif_conformance.allowlist import load_known_shapes
+from atif_conformance.allowlist import SIDE_FILES_SECTION, load_known_shapes
 from atif_conformance.cli import main
 from atif_conformance.live_claude.recorder import (
     CREDENTIAL_VARIABLES,
@@ -195,6 +195,7 @@ class TestRecording:
             "subtypes",
             "content-blocks",
             "keys",
+            "side-files",
             "cli-version",
             "convert",
             "validate",
@@ -205,6 +206,14 @@ class TestRecording:
         assert {result.point for result in report.results} == {Point.CLAUDE_CODE}
         assert {result.version for result in report.results} == {_VERIFIED}
         assert [result.check for result in report.results if result.status is not Status.PASS] == []
+        # The scenarios make the CLI write a file of every form the section lists: a sub-agent's
+        # transcript and sidecar, a compaction's model-call record, a saved tool result.
+        listed = load_known_shapes().for_agent(AgentSource.CLAUDE_CODE).names[SIDE_FILES_SECTION]
+        (evidence,) = rows["side-files"].evidence
+        assert evidence == (
+            "the form of each of the 4 side file(s) is listed: "
+            + ", ".join(f"`{form}`" for form in sorted(listed))
+        )
 
     def test_the_set_says_what_each_session_must_hold(self, tmp_path: Path) -> None:
         options = _options(tmp_path)
@@ -490,7 +499,7 @@ class TestCommandLine:
             ("live", _VERIFIED)
         ]
         assert document["sessions"][0]["sessions"] == len(_SCENARIOS)
-        assert document["summary"] == {"pass": 10, "drift": 0, "not_run": 0, "exit_code": 0}
+        assert document["summary"] == {"pass": 11, "drift": 0, "not_run": 0, "exit_code": 0}
         # The working directory was named, so the recording is kept for a maintainer to read.
         assert (tmp_path / "work" / "live" / "claude-code" / "requests.jsonl").is_file()
 

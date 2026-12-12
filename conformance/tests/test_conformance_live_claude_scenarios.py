@@ -68,6 +68,7 @@ class TestCommittedScenarios:
             "thinking",
             "subagent",
             "compaction",
+            "large-result",
         ]
         files = sorted(path.name for path in (REPO_ROOT / SCENARIO_DIRECTORY).glob("*.json"))
         assert [Path(scenario.file).name for scenario in _SCENARIOS] == files
@@ -89,6 +90,7 @@ class TestCommittedScenarios:
         assert tools("subagent") == ["Agent", "Read"]
         assert len(_BY_NAME["subagent"].scripts) == 2, "the session's script and the sub-agent's"
         assert "/compact" in _BY_NAME["compaction"].prompts
+        assert tools("large-result") == ["Bash"]
 
     def test_a_scenario_allows_exactly_the_tools_its_scripts_call(self) -> None:
         for scenario in _SCENARIOS:

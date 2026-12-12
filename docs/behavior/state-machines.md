@@ -78,7 +78,7 @@ stateDiagram-v2
   is why the report carries the ids at all (`:254-262`).
 - `rejected_session_ids` is the other parking state, and nothing leaves it. The scan declines a
   transcript whose session id fails the boundary a corpus path must pass
-  (`packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:330-342`), so the session is never
+  (`packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:335-347`), so the session is never
   materialized, never counted current, and never marked source-removed, and a corpus directory an
   older version wrote under that name is left for the operator
   (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1199-1205`). The report carries

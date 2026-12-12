@@ -128,7 +128,7 @@ whatever keys an `ArtifactProducer` returns into `meta.json`.
   `VARCHAR` (`packages/atif-duck/src/atif_duck/domain/raw_readers.py:105`); the CLI supplies it (`packages/atif-cli/src/atif_cli/app.py:1155`).
 
 **The hand-written contract and the manifests split the job.** Its CLI heading
-(`docs/CONTRACT.md:402`) names atif-cli the package that composes the others. The atif-cli
+(`docs/CONTRACT.md:422`) names atif-cli the package that composes the others. The atif-cli
 manifest declares five siblings (`packages/atif-cli/pyproject.toml:32-36`) and the CLI imports
 every one of them; atif-models reaches it through atif-analytics, which imports atif-models
 (`packages/atif-analytics/pyproject.toml:23`) as the import-linter contracts permit.
@@ -484,8 +484,8 @@ EDGE_FIELDS: tuple[str, ...] = (
   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:70-72`, fidelity gap 7 `UUID_NOT_PRESERVED`), which is why the `messages` view is
   reconstructed from edges rather than from steps.
 - **`records_total` in the loss report equals this file's line count.** Stated at
-  `packages/atif-converter/src/atif_converter/domain/fidelity.py:151-155` and asserted by
-  `packages/atif-converter/tests/test_snapshot_and_drift.py:133`. Both derive from the same
+  `packages/atif-converter/src/atif_converter/domain/fidelity.py:169-173` and asserted by
+  `packages/atif-converter/tests/test_snapshot_and_drift.py:134`. Both derive from the same
   raw census, so a consumer may cross-check one against the other.
 
 **Drift risk:** the keys are declared twice in packages that cannot import each other, and a
@@ -933,7 +933,7 @@ rather than skipping a file that no longer contains the current version; the gua
 ## Other contracts
 
 - **`LossReport.to_json()`**: producer
-  `packages/atif-converter/src/atif_converter/domain/fidelity.py:175`, whose docstring calls the
+  `packages/atif-converter/src/atif_converter/domain/fidelity.py:193`, whose docstring calls the
   keys wire contract; consumed by `packages/atif-duck/src/atif_duck/domain/raw_readers.py:77-90`
   as `LOSS_REPORT_COLUMNS` and by `packages/atif-cli/src/atif_cli/converter_adapter.py:133`.
   `record_counts` and `gaps_observed` stay `JSON` because they are an enum-keyed dict and a sorted
@@ -1004,7 +1004,7 @@ rather than skipping a file that no longer contains the current version; the gua
   `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:62-81`), to discovery in atif-corpus
   (`packages/atif-corpus/src/atif_corpus/domain/source_layout.py:33-34`,
   `packages/atif-corpus/src/atif_corpus/domain/source_layout.py:59-95`), and to the conformance
-  tool's scan (`conformance/atif_conformance/scan.py:65`). A new on-disk form goes through all
+  tool's scan (`conformance/atif_conformance/scan.py:74`). A new on-disk form goes through all
   three readers.
 - **The CLI exit-code taxonomy**: `EXIT_CODES` at
   `packages/atif-cli/src/atif_cli/errors.py:30-73`, consumed at many sites in

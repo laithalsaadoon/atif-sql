@@ -49,12 +49,12 @@ Sources, in dispatch order:
   `read_watermark` at `:425` called from `:1624`, `scan_sources` called at `:1626`, `build_plan` called
   at `:1700`, the sink ledger's `intend` at `:1716`, `_write_session` at `:613` called from `:778`,
   the ledger's `sync` at `:1773`, watermark advanced at `:1780-1783`, report built at `:1795`.
-- scanner: `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:286`.
+- scanner: `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:291`.
 - build_plan: `packages/atif-corpus/src/atif_corpus/domain/sessions.py:218`.
 - RealConverter: `packages/atif-cli/src/atif_cli/converter_adapter.py:80`, which calls the Codex
   use case for a Codex corpus and the Claude Code one otherwise (`:121-126`).
 - converter: for Claude Code,
-  `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:220` over the
+  `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:222` over the
   conversion at
   `packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:1015`, reached from the
   seam at `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:138`. For

@@ -402,6 +402,39 @@ def discover_sidecar_files(session_jsonl: Path) -> list[Path]:
     return sorted(side_dir.rglob("agent-*.meta.json"))
 
 
+#: The suffix of the file Claude Code (2.1.339 on) records model calls in,
+#: under a session's side directory:
+#: ``subagents/model-calls/calls.jsonl.record``.
+MODEL_CALLS_SUFFIX = ".jsonl.record"
+
+
+def discover_model_call_files(session_jsonl: Path) -> list[Path]:
+    """Every ``*.jsonl.record`` under the session's sibling dir, sorted.
+
+    Listed by name and never opened. Claude Code writes one such file,
+    ``subagents/model-calls/calls.jsonl.record``, and in a recording it holds
+    the summary request of a compaction: what was sent, the prompt, and the
+    stop reason and token usage that came back. Whether other kinds of model
+    call write it is not established. The suffix keeps the file out of
+    :func:`discover_session_files`, so its records make no step, no
+    ``session_events`` row and no ``edges.jsonl`` line. No step carries the
+    tokens of those calls, so the token sums and ``total_cost_usd`` leave
+    them out, while Claude Code's ``cost-state`` record counts them, so
+    ``reported_cost_usd`` includes their cost
+    (:attr:`~atif_converter.domain.fidelity.FidelityGap.MODEL_CALL_RECORDS_UNREAD`).
+    The loss report names the unread file as ``model_call_records_unread``;
+    the source archive keeps it.
+
+    The match is the suffix at any depth, the one the corpus scanner watches
+    (``WATCHED_SIDE_FILE_GLOBS``): a record file in another directory is as
+    unread as this one, so it is named too and never passed over.
+    """
+    side_dir = session_side_dir(session_jsonl)
+    if not side_dir.is_dir():
+        return []
+    return sorted(side_dir.rglob(f"*{MODEL_CALLS_SUFFIX}"))
+
+
 class FileFingerprint(NamedTuple):
     """Change evidence for one source file: mtime, size, and content digest.
 
@@ -589,6 +622,10 @@ class SessionSnapshot:
     #: file list every JSONL reader walks, and a sidecar holds no records.
     sidecar_fingerprints: dict[Path, FileFingerprint] = field(default_factory=dict)
 
+    #: The session's model-call record files (:func:`discover_model_call_files`),
+    #: by name only: nothing reads them, so they carry no fingerprint.
+    model_call_files: tuple[Path, ...] = ()
+
     @property
     def files(self) -> tuple[Path, ...]:
         """Every discovered file, main first then sorted side-files."""
@@ -665,6 +702,7 @@ def load_session(session_jsonl: Path) -> LoadedSession:
             session_jsonl=session_jsonl,
             fingerprints=fingerprints,
             sidecar_fingerprints=sidecar_fingerprints,
+            model_call_files=tuple(discover_model_call_files(session_jsonl)),
         ),
         records_by_file=records_by_file,
         sidecars=sidecars,
@@ -684,6 +722,7 @@ def take_session_snapshot(session_jsonl: Path) -> SessionSnapshot:
         sidecar_fingerprints={
             path: _fingerprint(path) for path in discover_sidecar_files(session_jsonl)
         },
+        model_call_files=tuple(discover_model_call_files(session_jsonl)),
     )
 
 

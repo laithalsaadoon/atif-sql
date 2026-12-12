@@ -42,10 +42,10 @@ scanner walks, and the use case the converter adapter calls.
 4. Scan the source root for main transcripts and every side-file, then fold
    sessions living under a directory that would not list into the unreadable
    set using the watermark as the only record of what lived there:
-   `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:286`,
+   `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:291`,
    `packages/atif-corpus/src/atif_corpus/application/materialize.py:1096`. A Codex rollout is
    found in either form, `rollout-*.jsonl` or `rollout-*.jsonl.zst`, and the plain file is taken
-   when both exist (`packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:271-278`).
+   when both exist (`packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:276-283`).
 5. Guard, then retain sourceless sessions: a corpus whose `meta.json` names
    another agent raises `CorpusAgentMismatchError` before anything is touched,
    and zero scanned sessions over a
@@ -118,7 +118,7 @@ what differs for Codex.
    side-file under `<stem>/`, workflow-nested ones included. Each file is
    stat'ed, then streamed through a sha256 digest into the JSON parser, so the
    fingerprint recorded is the fingerprint of the bytes parsed:
-   `packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:646`,
+   `packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:683`,
    reached through `harbor_adapter.read_session`, which
    classifies a non-UTF-8 file as `ConversionError`.
 3. Replace every inline base64 attachment with a placeholder and collect its
@@ -139,13 +139,13 @@ what differs for Codex.
 5. Build the loss report: one `FidelityGap` member, `PARENT_CHAIN_FLATTENED`,
    is structural for every conversion, and the rest are added from what the
    census found and from what enrichment didn't repair:
-   `packages/atif-converter/src/atif_converter/infrastructure/census.py:57`,
+   `packages/atif-converter/src/atif_converter/infrastructure/census.py:61`,
    `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:137`.
 6. Re-check each fingerprint's stat and digest. Any movement since the
    read raises `SourceMutatedDuringConversion` rather than publishing
    artifacts that describe bytes the session no longer holds:
-   `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:199`,
-   `packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:709`.
+   `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:201`,
+   `packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:748`.
 7. Re-validate the enriched trajectory, and write it plus `edges.jsonl`
    beside it or stream the trajectory to stdout; a validation error exits 65:
    `packages/atif-cli/src/atif_cli/app.py:869-889`.
@@ -183,7 +183,7 @@ differ:
 
 ### Related
 
-- `packages/atif-converter/src/atif_converter/infrastructure/census.py:57`
+- `packages/atif-converter/src/atif_converter/infrastructure/census.py:61`
 - `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:84`
 - `packages/atif-converter/src/atif_converter/domain/errors.py:47`
 - `packages/atif-converter/src/atif_converter/domain/fidelity.py:83`
