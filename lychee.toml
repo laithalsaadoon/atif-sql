@@ -32,6 +32,21 @@ include_verbatim = false
 # different failure mode.
 include_mail = false
 
+# What a root-relative link (`/llms.txt`) in a local file resolves against. lychee refuses
+# such a link outright when this is unset. The files that carry one are the hand-written
+# site pages under `site/authored/`, and what it names there is a route of the built site,
+# whose static root is `site/public/`. So each one resolves to a path under that
+# directory, and the first `exclude` entry below skips it: a file walk cannot tell a route
+# the build writes from a dead one, and starlight-links-validator and `mise run docs:links`
+# check every one of them against the built site during `mise run docs:gate`. Everything
+# else on those pages is checked here: an external URL is fetched, and a relative `.md`
+# link has to name a file on disk, with the one exception the second `exclude` entry
+# states. Two things are skipped that a narrower rule would check, because lychee matches
+# the resolved URL and not the file a link is written in: a root-relative link in any other
+# Markdown file (no tracked file holds one), and a relative link to a file that does sit
+# under `site/public/`.
+root_dir = "site/public"
+
 exclude_path = [
   # Generated packing artifacts: a repomix bundle inlines every source file,
   # so link-checking it re-checks the whole tree through a second path and
@@ -48,17 +63,22 @@ exclude_path = [
   # them — `mise run check` and pytest's `testpaths` both skip the directory.
   "^experiments/.*/out/",
   ".venv/",
-  # Authored Astro pages link root-relative (`/agents/`, `/llms.txt`) to routes
-  # that exist only in the built site, so a file walk cannot resolve them.
-  # starlight-links-validator checks every one of them during `mise run
-  # docs:gate`, against the real route table.
-  "site/authored/",
 ]
 
 # ---------------------------------------------------------------------------
 # Exclusions: what genuinely cannot be checked from CI
 # ---------------------------------------------------------------------------
 exclude = [
+  # A root-relative link, resolved under `root_dir` above: a route of the built docs site,
+  # which `mise run docs:gate` checks.
+  "^file://.*/site/public/",
+  # A hand-written site page may name a docs tree page by its path in the site's content
+  # collection (`reference/cli.md`, or `README.md` for the tree's landing page), where the
+  # build copies both. No such file sits beside the page under `site/authored/`: the site
+  # build resolves the link, and fails on one it cannot. The page's other relative links
+  # name files on disk and are checked here.
+  "^file://.*/site/authored/(README\\.md|(analysis|architecture|behavior|diagrams|insights|reference)/)",
+
   # Localhost and private ranges. A URL naming a developer's own machine is
   # documentation of a local workflow; from a runner it either refuses the
   # connection or, worse, reaches some unrelated service on the runner. Covered
