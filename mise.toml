@@ -773,9 +773,9 @@ run = "uv run atif-sql"
 # ---------------------------------------------------------------------------
 
 [tasks."docs:install"]
-description = "Install the docs site's node dependencies from its lockfile"
+description = "Install the docs site's node dependencies from its lockfile, and fail on an unmet peer dependency"
 dir = "site"
-run = "pnpm install --frozen-lockfile"
+run = "pnpm install --frozen-lockfile && pnpm peers check"
 
 [tasks."docs:braces"]
 description = "Scan the docs tree for a bare brace an MDX parser would reject"

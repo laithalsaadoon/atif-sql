@@ -33,8 +33,9 @@ pmOnFail: ignore
 # @astrojs/markdown-satteri ^0.5.0 as peers, while Starlight through 0.43.3 asks for
 # @astrojs/markdown-satteri ^0.4.3: once 8.2.0 is a week old, a re-resolution would bring it in
 # with peers this tree cannot meet. A direct pin is the version pnpm prefers for every dependent,
-# so the tree holds one @astrojs/mdx whose peers the pinned astro and markdown-satteri meet, and
-# `pnpm peers check` reports none unmet. It moves with astro.
+# so the tree holds one @astrojs/mdx whose peers the pinned astro and markdown-satteri meet.
+# `mise run docs:install` runs `pnpm peers check` after the install and fails on an unmet peer,
+# which pnpm itself only warns about. The pin moves with astro.
 
 overrides:
   # GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff and GHSA-4x64-245j-54h4 (css-what < 8.1.0). css-what
