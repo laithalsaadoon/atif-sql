@@ -697,8 +697,8 @@ how to read each row, and where each kind of fix goes.
   was last checked against), name sections that map a name to `converted`,
   `captured` or `dropped`, and key sections. The Claude Code sections are
   `record_types`, `system_subtypes`, `attachment_types`, `origin_kinds`,
-  `content_block_types`, `tool_result_block_types`, `top_level_keys` and
-  `usage_keys`; the Codex ones are `record_types`, `response_item_types`,
+  `content_block_types`, `tool_result_block_types`, `side_files`,
+  `top_level_keys` and `usage_keys`; the Codex ones are `record_types`, `response_item_types`,
   `event_msg_types`, `item_types`, `content_block_types`, `top_level_keys` and
   `payload_keys`. The disposition is how the loss report counts the record. A
   name ending in `*` is a prefix. It is development data: nothing under
@@ -717,6 +717,22 @@ how to read each row, and where each kind of fix goes.
   blocks was) is reported with the conversion module as the place to fix.
   When the conversion starts reading a member of an object that has no key
   list, add its path, so a rename of that member is seen.
+- Files beside a session. A Claude Code session keeps files under the
+  directory named after it, and a release can add one without changing a
+  record. The scan lists every file there by its form (the first directory,
+  `*`, and the suffix from the name's first dot: `subagents/*.jsonl`,
+  `subagents/*.meta.json`, `tool-results/*.txt`), and the `side_files`
+  section lists each form as `converted` (the converter reads it) or
+  `dropped` (only the source archive keeps it). A form it lacks is a
+  `side-files` drift row. Claude Code 2.1.339 and later write
+  `subagents/model-calls/calls.jsonl.record`. It holds each model call a
+  session made outside its main thread (the summary request of a
+  compaction): the request and the token usage. It's listed `dropped`: the converter names it by
+  listing it (`raw_records.discover_model_call_files`) and never opens it,
+  the loss report says `model_call_records_unread`, and the corpus scanner
+  watches `*.jsonl.record` so a session that gains the file converts again.
+  `conformance/tests/test_conformance_side_files.py` holds the section, the
+  converter's discovery and the scanner's watch list to each other.
 - The tool, `conformance/atif_conformance`. A session source
   (`model.Source`) hands over one agent's sessions as a `SessionSet`, a leg
   (`model.Leg`) checks them, and `registry.py` lists both. Every leg reports

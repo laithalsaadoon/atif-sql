@@ -11,8 +11,8 @@
         "ref": "main",
         "path": "CHANGELOG.md"
       },
-      "version": "2.1.337",
-      "verified_on": "2026-12-09",
+      "version": "2.1.346",
+      "verified_on": "2026-12-12",
       "checklist": [
         "Read the flagged note lines above, and the rest of the notes of each release.",
         "Fix what the conformance tool lists above as drift, at the file each row names. To see a fix take, install that release and run `mise run conformance:claude-code --source live --claude-bin <path>` until its report lists nothing under Drift.",

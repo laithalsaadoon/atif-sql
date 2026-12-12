@@ -129,6 +129,10 @@ BLOCK_KEYS_SECTION: Final = "content_block_keys"
 SIDECAR_SECTION: Final = "sidecar_keys"
 #: The scope of a subagent's ``agent-<id>.meta.json`` under :data:`SIDECAR_SECTION`.
 AGENT_META_SCOPE: Final = "agent_meta"
+#: The section that lists the forms of the files under a Claude Code session's
+#: side directory (``scan.side_file_form``): ``converted`` for a form the
+#: converter reads, ``dropped`` for one it leaves to the source archive.
+SIDE_FILES_SECTION: Final = "side_files"
 
 #: The key a nested scope gets when its path leads to a value that is not an object.
 NOT_AN_OBJECT: Final = "(not an object)"
@@ -371,6 +375,10 @@ class Inventory:
     def observe_sidecar(self, document: dict[str, Any], source: str) -> None:
         """Note the keys of a subagent's ``agent-<id>.meta.json``."""
         self._keys(SIDECAR_SECTION, AGENT_META_SCOPE, document, source)
+
+    def observe_side_file(self, form: str, source: str) -> None:
+        """Note the form of one file under a session's side directory."""
+        self._name(SIDE_FILES_SECTION, form, source)
 
     def _nested(self, record_scope: str, root: dict[str, Any], source: str) -> None:
         """Note the keys of every object the allowlist's paths lead to under ``root``."""
@@ -628,6 +636,7 @@ __all__ = [
     "ORIGIN_KINDS_SECTION",
     "PATH_SEPARATOR",
     "SIDECAR_SECTION",
+    "SIDE_FILES_SECTION",
     "TYPE_SECTIONS",
     "ConformanceDiff",
     "Disposition",

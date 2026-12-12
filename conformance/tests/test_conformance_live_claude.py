@@ -195,6 +195,7 @@ class TestRecording:
             "subtypes",
             "content-blocks",
             "keys",
+            "side-files",
             "cli-version",
             "convert",
             "validate",
@@ -490,7 +491,7 @@ class TestCommandLine:
             ("live", _VERIFIED)
         ]
         assert document["sessions"][0]["sessions"] == len(_SCENARIOS)
-        assert document["summary"] == {"pass": 10, "drift": 0, "not_run": 0, "exit_code": 0}
+        assert document["summary"] == {"pass": 11, "drift": 0, "not_run": 0, "exit_code": 0}
         # The working directory was named, so the recording is kept for a maintainer to read.
         assert (tmp_path / "work" / "live" / "claude-code" / "requests.jsonl").is_file()
 

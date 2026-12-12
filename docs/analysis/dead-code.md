@@ -341,7 +341,7 @@ modules that declare no `__all__` at all, so they're module-internal helpers:
   (`SCHEMA_VERSION`),
   `packages/atif-converter/src/atif_converter/domain/edges.py:60`
   (`edge_from_record`),
-  `packages/atif-converter/src/atif_converter/domain/fidelity.py:138`
+  `packages/atif-converter/src/atif_converter/domain/fidelity.py:148`
   (`AnyFidelityGap`), and
   `packages/atif-converter/src/atif_converter/domain/pricing.py:112`
   (`TABLE_FILENAME`).
@@ -359,7 +359,7 @@ modules that declare no `__all__` at all, so they're module-internal helpers:
   (`SourceDelta`).
 - `packages/atif-corpus/src/atif_corpus/infrastructure/atomic.py:36`
   (`COMPACT_SEPARATORS`),
-  `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:62`
+  `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:67`
   (`WATCHED_SIDE_FILE_GLOBS`), and
   `packages/atif-corpus/src/atif_corpus/infrastructure/source_archive.py:51`
   (`ARCHIVE_CODEC`) with `:122` (`read_manifest`).

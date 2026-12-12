@@ -179,12 +179,18 @@ History:
   rollout's own records. Claude Code: an assistant record from the
   ``<synthetic>`` model (an API error or an interruption notice) carries no
   ``metrics`` (harbor 0.28.0), so its tokens leave the step.
+* 16: Claude Code: ``loss_report.json`` names ``model_call_records_unread``
+  under ``gaps_observed`` for a session whose side directory holds a
+  ``model-calls/*.jsonl.record`` file (Claude Code 2.1.339 on: the requests
+  and token usage of the model calls made outside the main thread, such as a
+  compaction's summary request). The file is not read, so no other artifact
+  changes; the source archive already kept it.
 """
 
 from __future__ import annotations
 
 from typing import Final
 
-CONVERTER_SCHEMA_VERSION: Final = 15
+CONVERTER_SCHEMA_VERSION: Final = 16
 
 __all__ = ["CONVERTER_SCHEMA_VERSION"]

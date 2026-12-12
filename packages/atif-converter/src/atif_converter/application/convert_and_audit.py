@@ -153,6 +153,8 @@ def _loss_report(
         gaps.add(FidelityGap.NON_MESSAGE_RECORDS_DROPPED)
     if census.subagent_files:
         gaps.add(FidelityGap.SUBAGENTS_INLINED)
+    if census.model_call_files:
+        gaps.add(FidelityGap.MODEL_CALL_RECORDS_UNREAD)
     # Named rather than inlined: LossReport is shared by both agents, so its
     # key type is the UNION of the two record taxonomies and a same-typed dict
     # of one agent's members does not match the constructor overload without

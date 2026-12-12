@@ -58,6 +58,10 @@ class TestArchiveContents:
         (synthetic_session.parent / synthetic_session.stem / "tool-results").mkdir()
         spill = synthetic_session.parent / synthetic_session.stem / "tool-results" / "t1.txt"
         spill.write_text("a large tool result\n")
+        # The model-call record no converter reads (Claude Code 2.1.339 on) is kept too.
+        calls = sidecar / "model-calls" / "calls.jsonl.record"
+        calls.parent.mkdir()
+        calls.write_text('{"type":"attachment"}\n')
         writer = SourceArchiveWriter(tmp_path / "archive", base=synthetic_session.parent)
 
         convert_and_audit(synthetic_session, archive=writer)

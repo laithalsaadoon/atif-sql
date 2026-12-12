@@ -34,6 +34,7 @@ look is never a pass.
 | | | `subtypes` | a system subtype, attachment type, response item, event or item type it does not list, or a kind of author on a Claude Code user record (`origin.kind`) it does not list |
 | | | `content-blocks` | a content block type it does not list, or a message content that is no longer text or a list of blocks |
 | | | `keys` | a key the allowlist does not list: on a record or payload type, in an object below it that the conversion reads (a message, a token count), on a content block, or in the sidecar of a subagent |
+| | | `side-files` | Claude Code only: a file under a session's side directory whose form (the first directory, `*`, the suffix) the allowlist's `side_files` section does not list |
 | | | `cli-version` | sessions from a CLI newer than the allowlist's `verified_through` |
 | | `convert` | `convert` | the converter raised on a session |
 | | | `validate` | the vendored ATIF validator rejects a trajectory the converter wrote |
@@ -186,6 +187,17 @@ The CLI writes something the allowlist, `conformance/known_shapes.json`, does no
   read that boundary itself. More steps than the rollout's own prompts means the parent's
   turns were converted again; fewer means the cut took some of the sub-agent's own. The
   cut is `inherited_record_flags` in `domain/codex_fidelity.py`.
+- **`side-files`**: Claude Code wrote a file under a session's side directory (the
+  directory named after the session) that no reader here was taught. Read what a file of
+  that form holds, in a recording, then decide. A form the converter should read goes
+  through `discover_session_files` or `discover_sidecar_files`
+  (`atif_converter.infrastructure.raw_records`) and is listed `converted`. A form it leaves
+  to the source archive is listed `dropped`; when it holds something no transcript record
+  does, name that as a `FidelityGap` the way `model_call_records_unread` names
+  `subagents/model-calls/calls.jsonl.record`. A form the output depends on, read or named,
+  is also watched by the corpus (`WATCHED_SIDE_FILE_GLOBS` in
+  `atif_corpus.infrastructure.scanner`), and a test holds the three to each other
+  (`conformance/tests/test_conformance_side_files.py`).
 - **`cli-version`**: the last row left on a healthy new release. It is the pin, described
   under step 4.
 
@@ -213,6 +225,11 @@ form first, and a fixture stored in it
 - **`materialize`**, "reads no session id from its file name": the session converts and
   the corpus's discovery never lists it. Fix `SourceLayout` in
   `atif_corpus/domain/source_layout.py` and the scan in `infrastructure/scanner.py`.
+
+A new file beside a Claude Code session is the other kind of form change, and it has a
+row of its own: `side-files`, above. Claude Code 2.1.339 started to write
+`subagents/model-calls/calls.jsonl.record` for a session that compacted, with no note in
+the changelog and no change to any record, so no row that reads records could see it.
 
 A form change also goes through the `codex_compressed` fuzz target (or a new one), the
 fixtures, and the text that names the file: `docs/CONTRACT.md`, the README, and the
@@ -378,6 +395,10 @@ produces.
   ordinary session and an object in a sub-agent's, and a nested scope reports a value that
   is not an object. A rename there shows in the `values` row over `local` sub-agent
   rollouts, not in `keys`.
+- A side file's form is its first directory and its suffix, so a new directory of files
+  with a listed suffix (`subagents/<new>/x.jsonl`) is not a `side-files` row. A `*.jsonl`
+  there is a transcript to every reader: its records are scanned, and a new name in them
+  is a row. The records inside a `dropped` side file are not scanned at all.
 - Keys are compared at a record's first level and in the objects listed under
   `nested_keys`, `content_block_keys` and `sidecar_keys`. A tool's input and a tool's
   structured result are free-form and are not walked.
