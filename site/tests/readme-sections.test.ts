@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -673,6 +673,20 @@ describe("scripts/authored-pages.mjs", () => {
       route: "/quickstart/",
       twin: "/quickstart.md"
     })
+  })
+
+  it("removes the directory of a page that is gone, which an empty category would break the build on", () => {
+    const root = repository({ "quickstart.md": stub("Quick start", "Hand-written.") })
+    mkdirSync(join(root, "site", "authored", "guides"))
+    writeFileSync(join(root, "site", "authored", "guides", "keep-history.md"), stub("Keep history", "Hand-written."))
+    expect(run(root).status).toBe(0)
+    expect(readdirSync(join(root, "site", "content", "guides"))).toEqual(["keep-history.md"])
+
+    rmSync(join(root, "site", "authored", "guides"), { recursive: true })
+    expect(run(root).status).toBe(0)
+    expect(readdirSync(join(root, "site", "content")).sort()).toEqual(
+      [".authored-sync.json", "agents.md", "quickstart.md"].sort()
+    )
   })
 
   it("keeps an edit link the author wrote", () => {
