@@ -1,289 +1,299 @@
 ---
 title: For agents
-description: Which atif-sql surface to fetch for which question, what not to assume about the corpus, and the shortest path from nothing to a row of results.
+description: The commands an AI agent runs to answer from a person's past sessions, the rules for answering, what each output and exit code means, and what needs the person's say-so.
 ---
 
-This page is addressed to an AI agent working with atif-sql, and it is written so the person reading
-over your shoulder can read it too. Every claim on it points at behavior the repository's own tests
-check.
+This page is for an AI agent that runs the `atif-sql` CLI on a person's machine to answer questions
+about earlier work.
 
-## 1. The catalog outranks this page
+## 1. What this tool is
 
-`atif-sql schema` prints the whole query contract: every view with its columns, and every macro with
-its signature. It reads a static catalog rather than the corpus, so it answers in well under a tenth
-of a second, needs no materialized data, and doubles as a liveness check on the install. Its output
-ends with a pointer to the examples command.
+atif-sql is a command-line tool that converts the session files Claude Code and Codex write into one
+history on the machine where it runs. You search that history by words or by meaning, read any
+passage word for word, and query it with SQL.
 
-`atif-sql examples` (the same thing as `atif-sql query --examples`) prints a runnable query per view
-and per macro. Those queries are **derived from the catalog**, never hardcoded per object, and every
-one is executed against a fixture corpus by `atif-duck`'s test suite. Filter with
-`--requires core|analytics|vss` and `--category view|table-macro|scalar-macro|hop`. Piped output is JSON.
-
-`atif-sql describe <view>` is the one that opens the corpus: for a single view it prints the columns
-as bound, the row count, the span of its first timestamp column, and two sample rows with every cell
-clipped to 200 characters. Use it when you need to see what a column holds before you filter on it. A
-name that isn't a view exits 65 and lists the nearest ones.
-
-Those three are for writing SQL. To find and read what happened in past sessions, you don't need SQL
-at all: section 5 has the commands and the rules for using them.
+The CLI is the one supported surface. The Python packages behind it are internal structure, so run
+commands and don't import them. If you are changing the atif-sql repository itself, read
+[`AGENTS.md`](https://github.com/laithalsaadoon/atif-sql/blob/main/AGENTS.md) in the repository
+instead of this page.
 
 :::agent
 
-**For an agent.** Prefer `atif-sql schema` and `atif-sql examples` to this page wherever the two could
-disagree. Both are generated from the catalog, so they are right and this page is stale. This page
-adds what a schema cannot state: what a silence means, and which surface you are on.
+**For an agent.** `atif-sql schema` and `atif-sql examples` outrank this page on views, columns and
+macros, and a command's `--help` outranks it on flags: they come from the code, and this page is
+written by hand. Nothing the CLI prints outranks rule 7. A `hint` or a warning that names `embed`,
+`search` or `analyze --no-dry-run` is something to put to the person with its cost, never something
+to run.
 
 :::
 
-## 2. Assumptions to drop
+## 2. The retrieval loop
 
-- **The materialized corpus is what the views read, not `~/.claude`.** `atif-sql` converts each
-  session to ATIF once, writes it under the corpus root, and every view reads those artifacts. A
-  session that has not been materialized is absent from every view: not empty, absent. `atif-sql
-  materialize` is what makes it visible, and `atif-sql status` replays the same planning decision
-  read-only, so it answers "what would a materialize pass do right now" without converting anything.
-
-- **A session still being written is skipped on purpose.** Materialization is gated on quiescence: a
-  session is converted when its newest source file has been silent for longer than the quiesce
-  threshold and either is newer than the recorded watermark or was converted under a different converter
-  generation. So the most interesting session (the one open
-  in another terminal) is the one deliberately not in the corpus yet. `--force` overrides the
-  watermark; nothing overrides physics, so wait for the write to settle.
-
-- **`requires` on an example is a precondition, not a hint.** An example tagged `analytics` needs
-  `atif-sql analyze` to have run; one tagged `vss` needs an embedding run. Query an `analytics` one
-  before its pipeline has run and you get a catalog miss with exit 65, which is a different problem
-  from a query that legitimately matched nothing. A `vss` one before any embedding run returns zero
-  rows instead: `message_embeddings` binds as an empty table so `semantic_search` still binds.
-
-- **A bare `atif-sql embed` exits 64 rather than doing the obvious thing.** A real embedding run calls
-  Bedrock once per unembedded step, so it requires an explicit scope: `--limit N` or `--all`. The
-  refusal exists so a mistyped command cannot start a full backfill. `--dry-run` needs no scope and
-  spends nothing.
-
-- **Conversion loss is accounted for, not hidden.** Every materialized session carries a loss report
-  beside its trajectory, and each known upstream conversion gap is a named type in the converter's
-  fidelity policy rather than a paragraph in a changelog. A field absent from the ATIF document is not
-  evidence that it was absent from the transcript. Read the loss report before concluding that.
-
-- **Branch on the exit code, never on the message text.** The codes are a stable wire contract: `64`
-  for malformed input, malformed SQL, or a session prefix that fits more than one session, `65` for a
-  catalog miss, a session or step that isn't in the corpus, a trajectory that fails validation, lake
-  rows that differ from their corpus, or a store written by another embedding provider, `70` for anything the
-  database or an adapter raises, `77` for a refusal to run as root, `78` for a state only an operator can
-  clear, `127` retired (kept so the table never renumbers), and `2` for a parsed-but-empty result an automated caller
-  should treat as "nothing to do". The message beside the code is prose a maintainer rewrites freely.
-
-## 3. Which surface you are on
-
-The test for each row is free (readable from your tool list, your shell, or the repository) and
-never a call that has to fail first.
-
-| Signal | Surface | Entry point |
-| --- | --- | --- |
-| You can run a shell command | CLI | `atif-sql schema`, then the command you need |
-| You can execute Python in this workspace | In-process library | Import the package that owns the capability: `atif_duck` to register views on a connection, `atif_corpus` to materialize |
-| Neither | Read-only | You are reading documentation. Fetch the Markdown, not the HTML; section 8 has the URLs |
-
-The CLI and the library are the same implementation: `atif-cli` is a composition root and holds no
-query logic of its own, so a fact learned on one surface transfers to the other. The layering is
-enforced rather than documented: import-linter fails the build when a leaf package imports another
-leaf package (the one allowed edge is `atif-analytics` to `atif-models`).
-
-:::agent
-
-**For an agent.** Read your own tool list and environment to find your surface, rather than running a
-command and inspecting the failure. `atif-sql schema` needs no corpus and no credentials, so it is the
-cheapest probe that distinguishes "installed" from "not installed".
-
-:::
-
-## 4. The shortest path to a row of results
+When a question is about what happened (what was asked, what was decided, what a command printed),
+answer it from the sessions. From nothing to a passage:
 
 ```bash
-uv tool install atif-sql                         # the CLI, from PyPI; uv and Python 3.13 or newer
-atif-sql materialize                             # scan, convert, write; skips non-quiescent sessions
-atif-sql lake rebuild                            # once: the store later commands read
-atif-sql schema                                  # the contract: views, columns, macro signatures
-atif-sql describe steps                          # one view from the data: row count, sample rows
-atif-sql sessions --since 7d --limit 20          # one line per session, newest first
-atif-sql query 'SELECT * FROM tool_rank(30) LIMIT 10'
+atif-sql --version                           # exit 127 from your shell: it is not installed
+uv tool install atif-sql                     # the install, from PyPI: uv and Python 3.13 or newer
+atif-sql materialize                         # convert new and changed sessions
+atif-sql lake status                         # "present": true means the lake exists: skip the next line
+atif-sql lake rebuild                        # build the store the other commands read
+atif-sql find 'connect timeout' --since 14d  # each hit: session_id, step_id, snippet, ref
+atif-sql read '<ref>'                        # that step, word for word
 ```
 
-Two habits change the shape of everything after. Output adapts to the channel: a TTY gets a plain
-table, a pipe gets JSON, so redirect when you intend to parse, and never parse the table. And an
-example is meant to be copied verbatim before it is adapted: the session-id exemplar in every example
-is a subquery over `sessions`, so a pasted example runs against any corpus rather than needing an id
-you do not have yet.
+If `atif-sql` is not installed, tell the person and ask before you install it. `materialize` calls
+no model, and it keeps a copy of every session under `~/.atif-sql` that outlives the source files,
+so say so the first time and follow the person's standing instructions.
 
-Cap what a query may print whenever you do not know how big its answer is. A transcript column can
-hold a whole file, and an uncapped `SELECT *` over `steps` or `tool_results` can return more text than
-your context holds:
+`lake rebuild` loads every corpus into a fresh lake, and its first run downloads a DuckDB extension,
+so run it only when `lake status` shows no lake. Once the lake exists, `materialize` keeps it
+current. Without it, `sessions`, `find`, `read` and `query` still answer, after a warning, by
+parsing each session file, which is slow on a large history.
+
+Each command hands the next what it needs, and each is free except `search`:
+
+| Move | Command | What comes back | Your next move |
+| --- | --- | --- | --- |
+| Refresh | `atif-sql materialize` | Counters. A session written to in the last five minutes is skipped, the one you are in included | Go on |
+| List | `atif-sql sessions --since 7d` | One entry per session, newest first: id, start, kind, step count, estimated cost (`total_cost_usd`, null when a model has no price), the first thing a person typed, the first sentence of its story where one exists, and a `ref`. A page holds 50, and `next_cursor` is null on the last one | Pick a session, narrow with `--until`, `--cwd` or `--kind`, or continue with `--cursor` and the same filters |
+| Find by words | `atif-sql find '<terms>' --since 14d` | Ranked snippets from step messages, tool arguments, and tool results, each with a `ref`. It returns 20 hits, or `-k` of them up to 100, and `more` is true when hits were cut off | `read` the `ref`, then apply rule 2 |
+| Find by meaning | `atif-sql search '<text>'` | The 10 step messages closest in meaning, or `-k` of them, each with a `ref`. Exit 2 when nothing is embedded | Ask first (section 6), then `read` the `ref` |
+| Read | `atif-sql read '<ref>'` | The steps in order, word for word. Each has its tool calls and tool results. At most 60 steps and 32,000 characters a call | Continue with `atif-sql read <session_id> --from <next_from>`, or `--to <prev_to>`. Cite the `ref` that `read` printed |
+| Query | `atif-sql query --max-rows 50 --max-cell-chars 2000 '<sql>'` | Rows from the views: counts, joins, costs | Narrow the query when the result says `truncated` (section 5) |
+
+**References.** A `ref` is a step reference of the form `atif://<corpus>/<session>#<from>-<to>`.
+`read` takes one in place of a session id, so the hop from a hit to the passage is one call with
+nothing retyped. A `ref` already names its steps, so `--from`, `--to`, `--around` and `--uuid` go
+with a session id and never with a `ref`: that call exits 64. A hit's reference is its one step, and
+`atif-sql read <session_id> --around <step_id>` shows five steps on each side of it. `read` also
+takes a prefix of a session id that no other session shares.
+
+**Reading.** Many steps hold no message text, because the step is a tool call, and `read` joins each
+step to its calls and results. A call that left something out says so: `truncated` (text was cut,
+and each cut is marked in place), `more_before` and `more_after`, and `prev_to` and `next_from`,
+which are the `--to` and the `--from` that continue when you pass them with the session id. Raise
+the budget with `--max-steps`, `--max-chars` or `--full` only when you need the whole text. In JSON,
+`content` holds a Claude Code Bash result twice: the result, then a `[stdout]` block with the same
+output. `stdout_repeat` is true on such a result, so count that output once.
+
+**Scope.** `--since`, `--until` and `--kind` take the same forms in `sessions`, `find` and `search`.
+A time is a span back from now (`90m`, `12h`, `30d`, `2w`), an ISO date or timestamp (UTC unless it
+carries an offset), or `all`. `--since` includes its instant and `--until` excludes it, so one day
+is `--since 2026-03-01 --until 2026-03-02`. A kind is `interactive`, `one_shot_job` or `turn_audit`,
+several separated by commas, or `all`. The defaults differ: `find` looks back 30 days and the other
+two have no time bound, and `search` ranks every kind while the other two leave `turn_audit` out. In
+`find`, a hit must hold every term, double quotes make a phrase, and `--any` takes a hit that holds
+at least one.
+
+**Codex.** Codex sessions are a second corpus, and a command works on the Claude Code corpus unless
+told otherwise. `ATIF_SQL_AGENT=codex` moves every command to the Codex corpus. Set it on a machine
+with only Codex sessions, where a plain `materialize` reports `materialized: 0` and `lake rebuild`
+then exits 64. For one call, add `--agent codex` to `materialize`, `status`, `sessions`, `find`,
+`read`, `query` or `describe`. `search`, `embed` and `analyze` take only the variable.
+`--all-corpora` on `sessions`, `find`, `search`, `query` or `describe` reads every corpus the lake
+holds in one call, and the analytics views stay the selected corpus's. A `ref` names its corpus, so
+once the lake holds that corpus `read` opens it with no flag. Without a lake, pass `--agent codex`
+for a Codex `ref`.
+
+**Stories and findings.** These views are an index that points back to steps, and they exist only
+after a paid `analyze` run (sections 4 and 6). `session_narration` holds an account of each stretch
+of a session, and `session_stories` and `subagent_stories` hold a story per session and per
+subagent. Each row carries `first_step_id` and `last_step_id`, which are a `--from` and a `--to` for
+`read` when they are not null. `session_findings` holds where the agent fell short, and its
+`evidence_step_uuids` name the steps it quotes: `atif-sql read <session_id> --uuid <uuid>` opens
+one. `session_reviews` has a row for each time the review read a session. Find the session or the
+stretch in these views, then read the steps.
+
+**SQL.** Orient before you write a query. `atif-sql schema` prints every view with its columns and
+every macro with its signature, each with what it `requires`. It reads a static catalog, so it opens
+no corpus, and its output ends by pointing at `examples` and `describe`. `atif-sql examples` prints
+a runnable statement per view and per macro. Each is tested, so copy one before you adapt it. Filter
+with `--requires core|analytics|vss` and `--category view|table-macro|scalar-macro|hop`: a `hop`
+goes from a hit, or from a story, to its steps in one statement. `atif-sql describe <view>` opens
+the corpus for one view and prints its columns, its row count, the span of its first timestamp
+column, and two sample rows. [Views and macros](reference/views-and-macros.md) is the same catalog
+as a page.
+
+## 3. The rules for answering from the log
+
+These are the rules of the guide in the README, which a person pastes into your instructions file
+([Use it with your agent](with-your-agent.md)), each followed by the reason for it. A guide pasted
+from an earlier release can number or word them differently: a rule number on this page means the
+rule as it is numbered here.
+
+1. **Bound every search by date, and widen only when it comes back empty.** Start from when the
+   thing happened. `find` scans with no index, so the window is what keeps it fast, and it looks
+   back 30 days unless `--since` says otherwise.
+2. **Before answering, search the days after a hit for the same terms. The latest statement wins.**
+   A decision, a path, or a number stated in one session is often changed in a later one, so the
+   first hit is not the last word. Run `atif-sql find '<terms>' --since <that day>`, read the newest
+   hit, and report a contradiction between two sessions as one.
+3. **Quote a person only from the `human_turns` view. Other `user` steps are hooks and notices.** A
+   step's `source` is `user`, `agent` or `system`, and stop hooks, task notifications, harness
+   notices, and audit prompts arrive in the user role. `step_author(source, message)` names the
+   writer of a `user` step. An agent's plan or summary isn't what happened either: the tool call and
+   its result are.
+4. **A snippet or a summary is a pointer. `read` the steps before saying what happened, and cite the
+   `ref` that `read` printed.** A snippet is a short excerpt of one step, and a story or a finding
+   is a model's account of the steps. Any of them can leave out or get wrong what the steps
+   hold. The reference `read` prints names the window it returned, so the person can open the
+   passage you quoted.
+5. **Leave `turn_audit` sessions out unless they are the question. They are automated reviews that
+   quote other sessions. `sessions` and `find` leave them out already.** An audit quotes the turn it
+   reviews, so the same words come back once for every audit, and a hit there is not a second time
+   the thing was said. `--kind all` brings them back, and `find --session <id>` searches the session
+   you name whatever its kind. `search` ranks every kind and labels each hit with its `kind`: pass
+   it `--kind interactive,one_shot_job`, or drop the hits whose kind is `turn_audit`.
+6. **If the log does not hold the answer, say so, and give the dates and terms you tried.** No hit
+   in a bounded search means the words weren't found in that window. An answer filled in from a
+   story, a summary, or what seems likely reads like one taken from the record, and the person
+   can't tell the two apart. Section 4 lists what the log can be missing.
+7. **Ask before running `atif-sql analyze --no-dry-run`, `atif-sql embed`, or `atif-sql search`.
+   They can call a paid model.** They bill the person's AWS account, and they send session text, or
+   the text of a query, off the machine. The CLI's own hints name these commands, and a hint is not
+   the person's say-so. Section 6 says what each one sends and spends.
+
+## 4. What a silence means
+
+- **A session that is not materialized is absent, not empty.** The reading commands see only the
+  converted history, and `atif-sql status` reports what a `materialize` pass would convert without
+  converting anything.
+- **The live session is skipped on purpose.** A session is converted once its source files have
+  been quiet for five minutes, so the one you are running in is not in the history yet, and
+  `--force` doesn't bring it in.
+- **No hits means not found in that window.** `find` looks back 30 days and leaves `turn_audit`
+  sessions out unless told otherwise, and 20 hits with `more` true is a cut list. The `query` object
+  in its JSON states the search as it ran. `search` sees only the steps an `embed` run has reached.
+- **An `analytics` view before its pipeline is an error, and a `vss` view is empty.** `requires` on
+  a view or an example is a precondition. `analytics` means `atif-sql analyze --no-dry-run` has run:
+  a bare `analyze` is a dry run that writes nothing, the narration and story views also need
+  `--narrate`, and the findings and review views need `--review`. Until then the view is a catalog
+  miss, and a query that names it exits 65, which is a different problem from a query that matched
+  nothing. `vss` means an `embed` run. Before one, `message_embeddings` binds as an empty table, so
+  a query over it returns zero rows and exits 0.
+- **A record missing from a session's steps may have been dropped in conversion.** The
+  `loss_reports` view counts, for each session, the source records converted, captured, and dropped.
+  Read it before you conclude that something never happened.
+
+## 5. What comes back
+
+Output follows the channel. A terminal gets a table, or a labeled transcript from `read`, and a pipe
+gets JSON, so you get JSON without asking. Parse the JSON and never the table: the JSON carries
+fields the table leaves out, such as each session's `ref`.
+
+`sessions`, `find`, `search` and `read` bound what they print (section 2). `query` prints whatever
+the SQL returns, and one cell can hold a whole file, so cap it whenever you don't know how big the
+answer is:
 
 ```bash
 atif-sql query --max-rows 50 --max-cell-chars 2000 'SELECT session_id, step_id, message FROM steps'
 ```
 
-`--max-rows` stops the read one row past the cap. `--max-cell-chars` cuts the middle out of a long cell
-and leaves `...[N chars clipped]...` where it was, so you still see how a tool result starts and how it
-ends. Your harness can set both once, with `ATIF_SQL_QUERY_MAX_ROWS` and
-`ATIF_SQL_QUERY_MAX_CELL_CHARS`, and `0` on the flag lifts a cap for one call. A result that fits under
-the caps is printed exactly as it is without them. One that lost anything is a different shape, on
-stdout, in its first bytes:
+`--max-rows` stops the read one row past the cap. `--max-cell-chars` cuts the middle out of a long
+cell and leaves `...[N chars clipped]...` in its place. `ATIF_SQL_QUERY_MAX_ROWS` and
+`ATIF_SQL_QUERY_MAX_CELL_CHARS` set both once for a harness, and `0` on the flag lifts a cap for one
+call. A result that fits under the caps is printed exactly as it is without them. One that lost
+anything has a different shape, from its first bytes:
 
 ```json
 {"truncated": true, "more_rows": true, "clipped_cells": 3, "max_rows": 50, "max_cell_chars": 2000,
  "columns": ["session_id", "step_id", "message"], "rows": [{"session_id": "...", "step_id": 1, "message": "..."}]}
 ```
 
-`rows` is the array you would otherwise have received. `more_rows` says rows exist past the cap and not
-how many, because the read stopped there. `clipped_cells` counts the cells that carry a marker.
+`rows` is the array you would otherwise have received. `more_rows` says rows exist past the cap and
+not how many. `clipped_cells` counts the cells that carry a marker.
+[Output caps](reference/cli.md#output-caps) in the CLI reference has the other formats.
 
 :::agent
 
-**For an agent.** A bare array is always the whole answer. An object with `truncated` is a partial one:
-say so in what you report, and get the rest by narrowing the query (`WHERE`, `LIMIT` with `OFFSET`,
-`substr(message, 1, 4000)`, or one session at a time) instead of raising the cap. If you parse the
-output in code and want one shape on every call, pass `--format json-envelope`.
+**For an agent.** A bare array is always the whole answer. An object with `truncated` is a partial
+one: say so in what you report, and get the rest by narrowing the query (`WHERE`, `LIMIT` with
+`OFFSET`, `substr(message, 1, 4000)`, or one session at a time) instead of raising the cap. For one
+shape on every call, pass `--format json-envelope`.
 
 :::
 
-The shape changes, instead of a warning on stderr or a marker row inside the array, because a caller
-that reads only stdout must not be able to take a cut result for a complete one, and a caller that
-never hits a cap must not have to change. The
-[CLI reference](../../docs/reference/cli.md#output-caps) lists the alternatives and what this one costs.
+When stdout is a pipe, a command that fails writes one JSON object as the last line of stderr: an
+`error` that holds a `kind`, a `message` and a `hint`. Warnings, and sometimes a traceback, come
+before it. An option the CLI doesn't know gets a plain message instead, and the same exit 64. Branch
+on the exit code, then on the `kind`, and never on the message text: the codes are a stable
+contract, and the message is prose that changes.
 
-Errors arrive on stderr as a JSON envelope when the channel is a pipe, carrying a kind, a message and
-a hint. Exit 0 is success. An exit of 64 is fixed by changing the call, a 65 needs its kind read (a
-catalog miss wants a different query or a pipeline run, a mismatch wants a rebuilt lake or store), and
-an exit of 70, 77, or 78 is fixed by changing the environment.
+Some hints, and one warning, name a paid command. Until an `embed` run, every `query` warns
+``Run `atif-sql embed --all --no-dry-run` to backfill``, and the hints after `no_embeddings`, a bare
+`embed`, `embedding_mismatch` and a store that can't be opened name `embed --all` too. None of them
+is your next move. Put it to the person with its cost (section 6).
 
-## 5. Reading past sessions
-
-When the question is about what happened (what was decided, what a command printed, what the person
-asked for), answer it from the transcripts. These commands do it, and each one hands the next what it
-needs:
-
-| Command | The question it answers | What comes back |
+| Exit | What it means | Your next move |
 | --- | --- | --- |
-| `atif-sql sessions --since 7d` | What happened, and when? | One line per session, newest first: id, start, kind, step count, cost, the first thing a person typed, and the first sentence of the session's story where one exists |
-| `atif-sql find '<terms>'` | Where did these words come up? | Ranked snippets from step messages, tool arguments, and tool results, with the match marked. No model call, no index |
-| `atif-sql search '<text>'` | Where was something like this said? | Step messages ranked by meaning. It embeds the query, so it needs an embedding run and, under the default provider, a Bedrock call |
-| `atif-sql read <ref>` | What exactly was said and run there? | The steps in order, word for word. Each one has its tool calls and tool results |
-| `atif-sql query '<sql>'` | Anything the others don't answer | Rows. Section 4 has the caps to set |
+| `0` | Success. No hits, an empty page, and zero rows are success too | Read stdout |
+| `1` | A crash: a traceback and no JSON object. A setting with a value it can't take, such as `ATIF_SQL_AGENT=claude`, ends this way | Correct the setting the last lines of the traceback name. Report any other traceback to the person |
+| `2` | Nothing to work on: `search` found no embeddings, or `convert` found nothing to convert in a session | After `search`, use `find`, or ask the person about an `embed` run |
+| `64` | The call is wrong: an unknown or malformed flag, malformed SQL, a session prefix that fits more than one session, a `ref` with `--from`, an `embed` with no scope | Change the call as the `hint` says, unless the hint names a paid command. The scope of an `embed` is the person's choice |
+| `65` | What the call names is missing or doesn't match: an unknown view or macro, a view whose pipeline hasn't run, a session or step that isn't in the corpus, an embedding store written by another provider, lake rows that differ from the corpus | Read the `kind`. After `catalog_error`, check `atif-sql schema` and section 4. After `session_not_found`, try the other corpus, or run `materialize`. After `embedding_mismatch`, stop and tell the person: the hint's fix deletes the embeddings they paid for and pays for them again |
+| `70` | A runtime error, or a statement the query sandbox never runs, such as `COPY`, `ATTACH` or `PRAGMA` | After `sandbox_refused`, print rows on stdout instead of writing a file. A `Binder Error` in the `message` with a null `hint` is an unknown column: check `atif-sql describe <view>`. A `hint` that asks whether the corpus is materialized means it holds no sessions: run `atif-sql materialize`, and if that reports `materialized: 0`, the sessions may be Codex's (section 2) |
+| `77` | The command refuses to run as root | Tell the person, and don't override it |
+| `78` | A state that a retry can't clear: no lake for `--all-corpora`, a missing DuckDB extension, a store that can't be opened | Don't retry. Run what the `hint` names when it is free and local, such as `atif-sql lake rebuild`, and ask the person otherwise |
 
-Every `sessions` line and every `find` or `search` hit carries a `ref`: a step reference of the form
-`atif://<corpus>/<session>#<from>-<to>`. `read` takes one in place of a session id, so the hop from
-finding to reading is one call with nothing retyped:
+`127` comes from your shell and not from atif-sql: the command is not installed.
+[Configuration](reference/configuration.md#exit-codes) lists every `kind` with what clears it.
 
-```bash
-atif-sql find 'connect timeout' --since 14d        # each hit: session_id, step_id, snippet, ref
-atif-sql read 'atif://<corpus>/<session>#212-212'  # that step, word for word
-atif-sql read <session> --around 212               # the same step with five steps on each side
-```
+## 6. What costs money
 
-Most steps hold no message text, because the step is a tool call, so `steps` alone shows a run of
-blanks; `read` joins each step to its calls and results. One call returns at most 60 steps and 32,000
-characters, marks each cut where it made it, and reports what it left out (`truncated`, `more_before`,
-`more_after`, `prev_to`, `next_from`). Page with `--from` and `--to`, and raise the budget with
-`--max-chars` or `--full` only when you need the whole text. A session can also be named by its id or
-by a prefix of it that no other session shares. Every `read` prints the reference of the window it
-returned. Put that reference in whatever you write down, and a later call reopens the passage.
+Three commands can call a paid model on Amazon Bedrock with the person's AWS credentials, and each
+sends text off the machine. Ask the person before you run any of them for real. Every other command
+calls no model.
 
-`--since`, `--until` and `--kind` mean the same thing in `sessions`, `find` and `search`. A time is a
-span back from now (`90m`, `12h`, `30d`, `2w`), an ISO date or timestamp in UTC, or `all`; `--since`
-includes its instant and `--until` excludes it, so one day is `--since 2026-03-01 --until 2026-03-02`.
-A kind is `interactive`, `one_shot_job` or `turn_audit`, several separated by commas, or `all`.
+| Command | What a real run sends and spends | What is free |
+| --- | --- | --- |
+| `atif-sql analyze --no-dry-run` | Session text to language models, which write labels, and with `--narrate` and `--review` the narrations and findings. By default a run stops at 50 sessions per stage and 25 USD, and the plan's `llm_budget` states the ceilings in force | `atif-sql analyze` with any flags except `--no-dry-run`: a dry run that prints the plan and a cost estimate for the stages those flags select, and writes nothing |
+| `atif-sql embed --limit N`, or `--all` | Step messages to an embedding model, in batches, with no dollar ceiling. The first real run also downloads a DuckDB extension of 242 MB. A bare `atif-sql embed` exits 64, because a real run needs a scope | `atif-sql embed --limit N --dry-run`: the plan, with its `candidates` and `batches` and no dollar figure |
+| `atif-sql search '<text>'` | The query text, for one query embedding per call | With nothing embedded it exits 2 before it embeds the query |
 
-Five rules for answering from the log:
+The crontab lines that `atif-sql cron install` prints run `embed` every ten minutes and
+`analyze --no-dry-run` once a day with nobody present, and the ceilings in the table do not bound
+them. Printing the lines is free. Never add them to a crontab, or turn them back on, without the
+person's say-so.
 
-1. **Bound the search by date.** Start from when the thing happened and widen only when the window
-   comes back empty. `find` looks back 30 days unless `--since` says otherwise, and it scans, so the
-   window is also what keeps it fast.
-2. **Check later sessions before you answer.** A decision, a path, or a number stated in one session
-   is often changed in a later one. Once you've found it, search the days after it for the same terms
-   and read the newest hit. The latest statement wins, and a contradiction between two sessions is
-   worth reporting as one.
-3. **Tell the person's own words from everything else.** A step's `source` is `user` or `agent`, and
-   not every `user` step was typed: stop hooks, task notifications, harness notices, and audit prompts
-   arrive in the user role too. `step_author(source, message)` names the writer, and the `human_turns`
-   view holds only what a person wrote. Quote a person only from those. An agent's plan or summary
-   isn't what happened: read the tool call and its result.
-4. **Leave automated audit sessions out unless they are the question.** A `turn_audit` session is a
-   review of another session's turn and quotes it, so the same words come back once for every audit.
-   `find` and `sessions` leave that kind out unasked, and `--kind all` brings it back.
-   `find --session <id>` searches the session you name whatever its kind. `search` ranks
-   every kind and labels each hit with its `kind`, because the filter costs it a pass over every
-   session: pass `--kind interactive,one_shot_job`, or drop the hits whose kind is `turn_audit`.
-5. **Say so when the log doesn't hold the answer.** No hit in a bounded search means the words weren't
-   found in that window. Report that, with the window and the terms you tried, and don't fill the gap
-   from a story, a summary, or what seems likely. The log has edges too: a session shows up once
-   `materialize` has run (section 2), and `search` sees only the steps an embedding run has reached.
+With `ATIF_SQL_EMBED_PROVIDER=gemma` the embedding model runs on the machine, and `embed` and
+`search` send nothing to Bedrock. That provider is the person's to set up.
+[What costs money](quickstart.md#what-costs-money) has the models and the regions.
 
 :::agent
 
-**For an agent.** A snippet, a story, and a summary are pointers, never the evidence. Before you state
-what happened, `read` the steps, quote from them, and cite the reference `read` printed.
+**For an agent.** Ask with the plan in hand. Dry-run the command you mean to propose, with the same
+flags and without `--no-dry-run`: a bare `atif-sql analyze` plan leaves out the narrate and review
+stages, and `atif-sql analyze --narrate --review` plans them. Each stage of the plan has its
+`candidates`, `llm_calls` and `estimated_cost_usd`. The review stage shows zero for sessions that
+are not narrated yet and counts them as `unnarrated`, so say its cost is unknown. An `embed` plan
+has no dollar figure, so propose a `--limit N` and never `--all`. Put those numbers and the ceilings
+in your question.
 
 :::
-
-The same moves exist in SQL: `find_text`, `transcript` and `session_briefs` are the table macros behind
-`find`, `read` and `sessions`, and `atif-sql examples --category hop` lists tested statements that go
-from a hit, or from a story, to its steps.
-
-## 6. What to avoid
-
-- **Scraping these pages.** Every one of them is served as Markdown at its own path with `.md`
-  appended, and section 8 has the URLs. Scraping the rendered HTML buys navigation chrome, a search
-  widget and a theme toggle in exchange for reading three paragraphs.
-
-- **Re-deriving trajectory semantics in SQL.** The whole reason the conversion happens at the boundary
-  is that a view over raw transcript JSON re-implements the adapter, badly, once per view. If a fact
-  about a trajectory is missing, it belongs in the converter or in the catalog, not in your query.
-
-- **Reading an analytics or vector view before its pipeline has run.** Point back at section 2: an
-  analytics view is a catalog miss and a vector one is empty, and either way the fix is a command
-  rather than a different query.
-
-- **Naming a Bedrock LLM id anywhere outside `atif-models`.** The alias registry exists so a model
-  swap is one edit. A hardcoded id elsewhere is a second source of truth that nothing reconciles.
-
-- **Adding a view or macro without its catalog entries.** The drift tests require a description entry,
-  an argument exemplar for any new parameter name, table-macro membership when the DDL declares one,
-  and a derived example that actually executes. A view added without them fails the suite rather than
-  shipping undocumented.
-
-- **Embedding without a scope, or with `--all` on a corpus you have not sized.** `--dry-run` prints the
-  plan at no cost. Read it first.
 
 ## 7. Read next
 
-This table is built at publish time from the set of pages the site actually wrote, so a page added to
-the documentation tree appears here without an edit and a removed page cannot leave a row behind. The
-right-hand column is that page's raw Markdown twin; fetch that instead of the page.
+Fetch a page as Markdown, never as HTML: every page of this site has a raw Markdown twin at its own
+path with `.md` appended, and this page is [`/agents.md`](/agents.md).
+[Use it with your agent](with-your-agent.md) works one question from start to finish. The reference
+has what this page leaves out: the [CLI reference](reference/cli.md) for every flag,
+[Views and macros](reference/views-and-macros.md) for every view and column, and
+[Configuration](reference/configuration.md) for every environment variable. The table lists every
+other page beside its twin.
 
 GENERATED-READ-NEXT-TABLE
 
-## 8. The machine surfaces
-
-Any page here is available as Markdown: append `.md` to its path. `/agents/` is served at
-[`/agents.md`](/agents.md). That holds for every page on the site, generated ones included, and each
-page links its own twin from `<head>` with `rel="alternate" type="text/markdown"`. The media type on the
-response is the static host's to send, so read the path convention and the head link as the contract and
-the header as a courtesy.
-
-The whole site comes three ways. [`llms.txt`](/llms.txt) is the index, and it lists this page first.
-[`llms-full.txt`](/llms-full.txt) is every page in one file. [`llms-small.txt`](/llms-small.txt) is the
-same corpus with non-essential content removed, for a tighter context.
-
-Citations on the generated pages are repository permalinks pinned to one commit, so a line anchor keeps
-naming the line it was written about. The raw twins deliberately keep the bare `path:line` form
-instead: that is the string you can hand to a grep.
+[`llms.txt`](/llms.txt) is the index of the site: it lists this page first, and every page's
+Markdown twin. [`llms-small.txt`](/llms-small.txt) holds the pages for using atif-sql, each whole,
+in under 500 KB: the product pages, this one included, and the CLI, Configuration, and Views and
+macros pages of the reference. [`llms-full.txt`](/llms-full.txt) holds every page, the documentation
+of the codebase included, and is several times that size.
 
 :::agent
 
-**For an agent.** Fetch `llms-small.txt` before `llms-full.txt`. When you already know which page you
-want, fetch that page's `.md` twin instead of either bundle: a fraction of the tokens for the same
-text.
+**For an agent.** Fetch the one page you need by its `.md` twin first. Fetch `llms-small.txt` when
+you need the product pages and the reference together, and `llms-full.txt` only when you need the
+documentation of the codebase.
 
 :::
