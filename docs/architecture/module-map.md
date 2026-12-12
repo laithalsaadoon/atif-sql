@@ -218,9 +218,9 @@ The composition root: it declares five of its six siblings as `==`-pinned depend
 (`packages/atif-cli/pyproject.toml:32-36`) and wires every cross-package seam: the `ConverterPort`
 adapter, the clock, version pins, the DuckDB connection (`packages/atif-cli/src/atif_cli/app.py:7-9`).
 The commands hang off one cyclopts `App`: nine `@app.command` functions from `convert`
-(`packages/atif-cli/src/atif_cli/app.py:788`) to `schema` (`:3045`); `read`, `find`, `sessions`,
+(`packages/atif-cli/src/atif_cli/app.py:788`) to `schema` (`:3054`); `read`, `find`, `sessions`,
 and `describe`, each registered from its own module; and the `cron`, `lake`, and `corpus` sub-apps
-(`:144-156`), with `main` (`:3230`) exposed as the single console script named `atif-sql`
+(`:144-156`), with `main` (`:3239`) exposed as the single console script named `atif-sql`
 (`pyproject.toml:74`). Heavy imports (duckdb, the ATIF models through
 atif-converter, pydantic through atif-corpus) are deferred into the command bodies that use them so
 `schema`, `--help`, and `--version` stay on a lean import graph that a fresh-interpreter test pins
@@ -231,7 +231,7 @@ atif-converter, pydantic through atif-corpus) are deferred into the command bodi
 private spill area, and the individual files the views read, turns external access off, and locks
 the configuration. `_refused_statement_kinds` (`:583`) then holds the statement to an allowlist of
 kinds (`:561`), so a kind outside it, or one the Python binding has no name for, is refused before
-anything runs. `registered_connection` (`:1957`) is the same connection without the sandbox, for
+anything runs. `registered_connection` (`:1964`) is the same connection without the sandbox, for
 the commands that run statements the CLI wrote. Every command that opens the catalog, and
 `analyze`, first refuses to run as uid 0 (`:507`).
 

@@ -41,7 +41,7 @@ Three variables decide it, and they aren't interchangeable.
 Don't pin `ATIF_SQL_CORPUS_ROOT` when you keep both agents' history. A pinned root is one corpus,
 and one corpus holds one agent. With it set, `--agent codex` and `ATIF_SQL_AGENT=codex` still
 resolve to the pinned corpus: `materialize --agent codex` exits `78` because that corpus holds
-Claude Code sessions (`packages/atif-cli/src/atif_cli/app.py:1146-1159`), the reading commands
+Claude Code sessions (`packages/atif-cli/src/atif_cli/app.py:1147-1160`), the reading commands
 answer from the Claude Code corpus, and the scheduled refresh skips its Codex pass
 (`scripts/atif-sql-refresh.sh:672-676`). Leave it unset and each agent takes its own default, or
 pass `--corpus-root` on the one call that needs another corpus.
@@ -161,7 +161,7 @@ stages that read transcripts.
 ## The command line
 
 Read by the CLI from the process environment
-(`packages/atif-cli/src/atif_cli/app.py:189-203`, `packages/atif-cli/src/atif_cli/app.py:3115-3125`).
+(`packages/atif-cli/src/atif_cli/app.py:189-203`, `packages/atif-cli/src/atif_cli/app.py:3124-3134`).
 
 | Variable | Default | What it controls | Read by |
 | --- | --- | --- | --- |
@@ -199,7 +199,7 @@ crontab. These are the exceptions:
 - **A ceiling set in the crontab doesn't bound the `llm` lane.** `ATIF_SQL_LLM_MAX_SESSIONS_PER_RUN`
   and `ATIF_SQL_LLM_MAX_COST_USD_PER_RUN` change nothing there. The script passes
   `--max-sessions 1000000 --max-cost-usd 1000000` (`scripts/atif-sql-refresh.sh:648`), and a flag
-  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:2190-2193`). The script has no
+  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:2198-2201`). The script has no
   setting for either number. To bound the lane, change the two numbers on that line in your copy of
   the script, or leave the `llm` line out of the crontab and schedule `analyze` yourself with the
   ceiling on the line. The [`cron`](cli.md#cron) section shows such a line.
@@ -260,9 +260,9 @@ on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
 
 One exit comes from cyclopts and not from a command: a usage error it refuses, such as an unknown
 option, prints the cyclopts error panel and exits `64`
-(`packages/atif-cli/src/atif_cli/app.py:3269-3273`). A setting that fails validation exits `64` too, as `invalid_input` on one line
+(`packages/atif-cli/src/atif_cli/app.py:3278-3282`). A setting that fails validation exits `64` too, as `invalid_input` on one line
 that names the variable and the values it takes, such as `ATIF_SQL_AGENT=claude` or an unknown
-`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:3156-3205`, `:3274-3279`). The line gives the length of the value it
+`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:3165-3214`, `:3283-3288`). The line gives the length of the value it
 refused and never the value, because a variable can hold a secret by mistake and the refresh
 script appends stderr to a log file. Exit `1` is an uncaught Python exception with a traceback,
 and a defect to report.

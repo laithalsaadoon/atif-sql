@@ -43,8 +43,8 @@ sequenceDiagram
 
 Sources, in dispatch order:
 
-- CLI materialize: `packages/atif-cli/src/atif_cli/app.py:992`; the use case called at `:1105`
-  with the converter (`:1108`) and the lake sink (`:1132-1133`); report rendered at `:1175`.
+- CLI materialize: `packages/atif-cli/src/atif_cli/app.py:993`; the use case called at `:1106`
+  with the converter (`:1109`) and the lake sink (`:1133-1134`); report rendered at `:1176`.
 - materialize UC: `packages/atif-corpus/src/atif_corpus/application/materialize.py:1501`;
   `read_watermark` at `:425` called from `:1624`, `scan_sources` called at `:1626`, `build_plan` called
   at `:1700`, the sink ledger's `intend` at `:1716`, `_write_session` at `:613` called from `:778`,
@@ -119,11 +119,11 @@ sequenceDiagram
 
 Sources, in dispatch order:
 
-- CLI query: `packages/atif-cli/src/atif_cli/app.py:1550`; `_refuse_root` at `:1710`, the output
-  caps resolved at `:1724`, `duckdb.connect()` at `:1757`, `_configure_query_resources` at `:1761`,
-  the lake attached at `:1763`, `register` called at `:1767`,
-  `_harden_query_connection` at `:632` called from `:1776`, the statement kinds checked at `:1783`
-  against the allowlist at `:561`, caller SQL executed at `:1798`, emit at `:1804`.
+- CLI query: `packages/atif-cli/src/atif_cli/app.py:1556`; `_refuse_root` at `:1717`, the output
+  caps resolved at `:1731`, `duckdb.connect()` at `:1764`, `_configure_query_resources` at `:1768`,
+  the lake attached at `:1770`, `register` called at `:1774`,
+  `_harden_query_connection` at `:632` called from `:1783`, the statement kinds checked at `:1790`
+  against the allowlist at `:561`, caller SQL executed at `:1805`, emit at `:1811`.
 - atif_duck lake: `attach_lake_for_query` at
   `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1026`, which loads the extension without
   installing it and attaches the published catalog copy read-only (`:1046-1047`), and returns the
@@ -196,8 +196,8 @@ Sources, in dispatch order:
   the connection opened at `:875`, `resolve_session` at `:650` called from `:887`, `plan_window` at
   `:214` called from `:910`, the window read with `WINDOW_SQL` (`:611`) at `:923`, and
   `apply_budget` at `:391` called from `:933`.
-- registered_connection: `packages/atif-cli/src/atif_cli/app.py:1957`; it refuses root at `:1992`,
-  attaches the lake at `:2034`, and registers without the embeddings surface at `:2051`. It applies
+- registered_connection: `packages/atif-cli/src/atif_cli/app.py:1964`; it refuses root at `:1999`,
+  attaches the lake at `:2041`, and registers without the embeddings surface at `:2058`. It applies
   no sandbox, because the statements are the CLI's own with every value bound; `describe` binds
   none and names only a view the static catalog lists.
 - DuckDB in-process: the `find_text` macro at
@@ -235,8 +235,8 @@ sequenceDiagram
 
 Sources, in dispatch order:
 
-- CLI analyze: `packages/atif-cli/src/atif_cli/app.py:2067`; settings resolved at `:2179-2187`,
-  the lake's session source opened at `:2195`, `run_analyze` called at `:2197`.
+- CLI analyze: `packages/atif-cli/src/atif_cli/app.py:2074`; settings resolved at `:2187-2195`,
+  the lake's session source opened at `:2203`, `run_analyze` called at `:2205`.
 - run_analyze: `packages/atif-analytics/src/atif_analytics/application/analyze.py:45`; the
   `stages` list at `:117-124`, each stage invoked at `:145`.
 - CorpusReader: `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:471`,

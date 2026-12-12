@@ -814,10 +814,11 @@ def convert(
     Parameters
     ----------
     session_jsonl
-        The transcript: a Claude Code session
-        (``~/.claude/projects/<project>/<session>.jsonl``) or a Codex rollout,
-        plain or compressed
-        (``~/.codex/sessions/<YYYY>/<MM>/<DD>/rollout-<ts>-<uuid>.jsonl[.zst]``).
+        The transcript. A Claude Code session is a ``<session>.jsonl`` under
+        ``~/.claude/projects/<project>/``. A Codex rollout is a
+        ``rollout-<ts>-<uuid>.jsonl`` under
+        ``~/.codex/sessions/<YYYY>/<MM>/<DD>/``, plain or with ``.zst`` added
+        once Codex has compressed it.
     agent
         Which agent wrote it: ``claude-code`` or ``codex``. Default:
         ``ATIF_SQL_AGENT``, else ``claude-code``. It selects the converter, and
@@ -1232,7 +1233,10 @@ def _vector_surface(corpus_root: Path, fmt: OutputFormat) -> dict[str, Any]:
             "run `atif-sql embed --install-extension`"
         )
     else:
-        state, note = "no_store", f"no embeddings store; {EMBED_HINT}"
+        state, note = (
+            "no_store",
+            "no embeddings store; `atif-sql embed --help` says how to fill one and what a run costs",
+        )
     return {
         "embed_provider": embed_settings.embed_provider,
         "embeddings_store": str(store),
@@ -1397,6 +1401,8 @@ def status(
     - 0: the report, or the timing, was printed
     - 2 ``no_embeddings``: ``--vector-probe`` found no store, or one with no
       rows
+    - 64 ``invalid_input``: an ``--agent`` that names no agent, or an embedding
+      setting the provider can't take
     - 70 ``runtime_error``: a DuckDB error during the probe's scan, classified
       as ``query`` classifies one
     - 78 ``extension_missing``: ``--vector-probe`` without the lance extension,
@@ -1641,9 +1647,10 @@ def query(
 
     - 0: the rows were printed
     - 64 ``parse_error``: malformed SQL, or no SQL and no ``--examples``
-    - 64 ``invalid_input``: a malformed ``ATIF_SQL_QUERY_MEMORY_LIMIT`` or
-      ``ATIF_SQL_QUERY_THREADS``, an output cap that is negative or too small to
-      hold the clip marker, or ``--all-corpora`` with ``--no-lake``
+    - 64 ``invalid_input``: an ``--agent`` that names no agent, a malformed
+      ``ATIF_SQL_QUERY_MEMORY_LIMIT`` or ``ATIF_SQL_QUERY_THREADS``, an output
+      cap that is negative or too small to hold the clip marker, or
+      ``--all-corpora`` with ``--no-lake``
     - 65 ``catalog_error``: an unknown view, macro or column (``atif-sql
       schema`` lists them)
     - 65 ``embedding_mismatch``: the embeddings store was written by another
@@ -2167,7 +2174,8 @@ def analyze(
         per-session files.
     fmt
         The summary is one JSON document in every format. The flag sets how an
-        error is printed: a line on a terminal under ``auto``, JSON otherwise.
+        error is printed: a line under ``table``, or under ``auto`` on a
+        terminal, and JSON otherwise.
     """
     _refuse_root("analyze", fmt)
     # A no-op since the structural stages were cut (2026-09-27): every stage is an LLM stage.
@@ -2394,7 +2402,8 @@ def embed(
         else the corpus of the agent ``ATIF_SQL_AGENT`` names.
     fmt
         Every result is one JSON document in every format. The flag sets how an
-        error is printed: a line on a terminal under ``auto``, JSON otherwise.
+        error is printed: a line under ``table``, or under ``auto`` on a
+        terminal, and JSON otherwise.
     """
     if install_extension:
         _install_lance_extension(fmt)

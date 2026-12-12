@@ -174,7 +174,7 @@ def describe(
 
     ```sh
     atif-sql describe steps
-    atif-sql describe session_stories --format json
+    atif-sql describe tool_calls --format json
     ```
 
     ## Exit codes
