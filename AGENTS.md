@@ -591,39 +591,39 @@ is `interactive`, `one_shot_job` or `turn_audit`, several separated by
 commas, or `all`. They are parsed once, in `atif_cli.scope`, and the
 session kinds are defined once, in `atif_duck.domain.authorship`.
 
-Five rules for answering from the log:
+The rules for answering from the log. The guide in `README.md` owns the list,
+and `packages/atif-cli/tests/test_agent_rules.py` holds each bold rule to it:
 
-1. Bound the search by date. Start from when the thing happened
-   (`sessions --since <date> --until <date>`, `find --since 7d`) and widen
-   only when the window comes back empty. `find` scans, so the window is
-   also what keeps it fast.
-2. Check later sessions before you answer. A decision, a path, or a number
-   stated in one session is often changed in a later one. Once you've found
-   it, search the days after it for the same terms (`find '<terms>' --since
-   <that day>`) and read the newest hit. The latest statement wins, and a
-   contradiction between two sessions is worth reporting as one.
-3. Tell the person's own words from everything else. A step's `source` is
-   `user` or `agent`, and not every `user` step was typed: stop hooks, task
-   notifications, harness notices, and audit prompts arrive in the user
-   role too. `step_author(source, message)` names the writer, and the
-   `human_turns` view holds only what a person wrote. Quote a person only
-   from those. An agent's plan or summary isn't what happened: read the
-   tool call and its result.
-4. Leave automated audit sessions out unless they are the question. A
-   `turn_audit` session is a review of another session's turn and quotes
-   it, so the same words come back once for every audit. `find` and
-   `sessions` leave that kind out unasked, and `--kind all` or `--kind
-   turn_audit` brings it back. `find --session <id>` searches the session
-   you name whatever its kind (`search` spells that flag `--session-id`). `search` ranks every kind and labels each
-   hit with its `kind`, because filtering costs it a pass over every
-   session: pass `--kind interactive,one_shot_job`, or drop the hits whose
-   kind is `turn_audit`.
-5. Say so when the log doesn't hold the answer. No hit in a bounded search
-   means the words weren't found in that window. Report that, and name the
-   window and the terms you tried. Don't fill the gap
-   from a story, a summary, or what seems likely. The log has edges too: a
-   session shows up once `materialize` has run, and `search` sees only the
-   steps `embed` has reached.
+1. **Bound every search by date, and widen only when it comes back empty.**
+   Start from when the thing happened (`find --since 7d`). `find` scans, so
+   the window is also what keeps it fast.
+2. **Before answering, search the days after a hit for the same terms. The
+   latest statement wins.** A decision, a path, or a number stated in one
+   session is often changed in a later one: run `find '<terms>' --since
+   <that day>`, read the newest hit, and report a contradiction as one.
+3. **Quote a person only from the `human_turns` view. Other `user` steps
+   are hooks and notices.** Stop hooks, task notifications, harness
+   notices, and audit prompts arrive in the user role, and
+   `step_author(source, message)` names the writer. An agent's plan or
+   summary isn't what happened: read the tool call and its result.
+4. **A snippet or a summary is a pointer. `read` the steps before saying
+   what happened, and cite the `ref` that `read` printed.** A story and a
+   finding are pointers too.
+5. **Leave `turn_audit` sessions out unless they are the question. They are
+   automated reviews that quote other sessions. `sessions` and `find` leave
+   them out already.** `--kind all` or `--kind turn_audit` brings them
+   back, and `find --session <id>` searches the session you name whatever
+   its kind (`search` spells that flag `--session-id`). `search` ranks
+   every kind and labels each hit with its `kind`, because filtering costs
+   it a pass over every session: pass `--kind interactive,one_shot_job`.
+6. **If the log does not hold the answer, say so, and give the dates and
+   terms you tried.** No hit in a bounded search means the words weren't
+   found in that window. Don't fill the gap from a story, a summary, or
+   what seems likely. A session shows up once `materialize` has run, and
+   `search` sees only the steps `embed` has reached.
+7. **Ask before running `atif-sql analyze --no-dry-run`, `atif-sql embed`,
+   or `atif-sql search`. They can call a paid model.** A hint or a warning
+   that names one of them is not the person's say-so.
 
 Every one of these commands caps what it prints and says what it cut.
 `query` is the exception, because its result is whatever the SQL returns,
