@@ -1,0 +1,12 @@
+{
+  "promote": ["agents", "index*", "quickstart", "why", "what-you-can-do", "with-your-agent", "how-it-works"],
+  "exclude": [
+    "readme",
+    "reference/public-api",
+    "architecture/**",
+    "behavior/**",
+    "analysis/**",
+    "diagrams/**",
+    "insights/**"
+  ]
+}

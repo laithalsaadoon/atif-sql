@@ -3,6 +3,8 @@ import { join } from "node:path"
 
 import type { StarlightUserConfig } from "@astrojs/starlight/types"
 
+import patterns from "./llms-patterns.json"
+
 /**
  * What the content directory currently holds, read at config load.
  *
@@ -111,6 +113,12 @@ const INSIGHTS: Category = { directory: "insights", label: "Insights" }
 /** The tree's own landing page, published at `/readme/`. */
 const TREE_LANDING = "README.md"
 
+/**
+ * What the sidebar and `llms.txt` call the tree's landing page. Its own title, "Documentation",
+ * says nothing beside a whole site of it; its index of the generated pages is what it is here.
+ */
+const TREE_LANDING_LABEL = "Codebase docs"
+
 const isDirectory = (path: string): boolean => {
   try {
     return statSync(path).isDirectory()
@@ -198,6 +206,96 @@ export const productPages = (projectRoot: string): ReadonlyArray<AuthoredPage> =
   })
 }
 
+/**
+ * The page-id patterns `astro.config.ts` hands `starlight-llms-txt`, from
+ * `src/lib/llms-patterns.json`.
+ *
+ * They sit in a JSON file because two readers hold them to each other: the OpenVEX statement
+ * for `braces` in `security/atif-sql.openvex.json` quotes both lists as the only patterns that
+ * reach `micromatch`, and `packages/atif-cli/tests/test_vex_drift_gate.py` fails when the
+ * statement and the file disagree.
+ */
+
+/**
+ * The pages that lead both bundles, in order: the agent page, then the product pages in the
+ * sidebar's reading order. A page no pattern names sorts by id, which puts a product page
+ * between two pages of the generated tree. `tests/product-pages.test.ts` holds the bundles to
+ * this order.
+ */
+export const BUNDLE_PROMOTE: ReadonlyArray<string> = patterns.promote
+
+/**
+ * The pages `llms-small.txt` leaves out: the tree's landing page, every category written for
+ * someone changing the code (architecture, behavior, analysis, diagrams, insights), and the
+ * reference page for the internal modules.
+ *
+ * The bundle is for an agent that loads one file to use atif-sql. So it holds the authored
+ * pages and the reference a user needs (the CLI, views and macros, configuration), each whole,
+ * and nothing about how the tool is built: that is in `llms-full.txt` and in each page's twin,
+ * which `llms.txt` lists. `tests/llms-bundles.test.ts` holds the bundle to this split and to a
+ * size.
+ */
+export const SMALL_BUNDLE_EXCLUDE: ReadonlyArray<string> = patterns.exclude
+
+/**
+ * Whether `llms-small.txt` holds a page, by its id: `reference/cli`, `quickstart`, `index`.
+ *
+ * The two shapes `SMALL_BUNDLE_EXCLUDE` uses, read the way `micromatch` reads them: `name/**`
+ * is every page under a directory, and any other entry is one page id.
+ */
+export const inSmallBundle = (pageId: string): boolean =>
+  !SMALL_BUNDLE_EXCLUDE.some((pattern) =>
+    pattern.endsWith("/**") ? pageId.startsWith(pattern.slice(0, -"**".length)) : pageId === pattern
+  )
+
+/** One published page of the docs tree: its title and its path in the collection. */
+export interface TreePage {
+  readonly title: string
+  /** Collection-relative: `reference/cli.md`. */
+  readonly path: string
+}
+
+/** The title `sync-ccu.mjs` stamped on a synced page, or `undefined` when the copy has none. */
+const stampedTitle = (file: string): string | undefined => {
+  try {
+    const stamped = /^title: (".*")$/m.exec(readFileSync(file, "utf8"))?.[1]
+    const title: unknown = stamped === undefined ? undefined : JSON.parse(stamped)
+    return typeof title === "string" ? title : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The docs tree's published pages by sidebar label, in the sidebar's order: Reference, the two
+ * categories under "How it works", then the Internals group. `llms.txt` lists them after the
+ * product pages, so an agent can fetch one page's twin where a bundle is more than it needs.
+ *
+ * Read from the sync manifest, like the sidebar: a category the last sync did not write is left
+ * out, and a page it added is listed without an edit here.
+ */
+export const treeIndex = (
+  projectRoot: string
+): ReadonlyArray<{ readonly label: string; readonly pages: ReadonlyArray<TreePage> }> => {
+  const root = join(projectRoot, COLLECTION_ROOT)
+  const synced = [...syncedTreePaths(projectRoot)].sort()
+  const pagesUnder = (prefix: string): ReadonlyArray<TreePage> =>
+    synced.flatMap((path) => {
+      if (!(path === prefix || path.startsWith(`${prefix}/`))) return []
+      const title = stampedTitle(join(root, path))
+      return title === undefined ? [] : [{ title, path }]
+    })
+  return [
+    { label: REFERENCE.label, pages: pagesUnder(REFERENCE.directory) },
+    { label: ARCHITECTURE.label, pages: pagesUnder(ARCHITECTURE.directory) },
+    { label: BEHAVIOR.label, pages: pagesUnder(BEHAVIOR.directory) },
+    { label: TREE_LANDING_LABEL, pages: pagesUnder(TREE_LANDING) },
+    { label: ANALYSIS.label, pages: pagesUnder(ANALYSIS.directory) },
+    { label: DIAGRAMS.label, pages: pagesUnder(DIAGRAMS.directory) },
+    { label: INSIGHTS.label, pages: pagesUnder(INSIGHTS.directory) }
+  ].filter((group) => group.pages.length > 0)
+}
+
 type SidebarItems = NonNullable<StarlightUserConfig["sidebar"]>
 
 /** One docs tree category as a sidebar group, or nothing when the last sync wrote none of it. */
@@ -276,9 +374,7 @@ export const sidebar = (projectRoot: string): StarlightUserConfig["sidebar"] => 
     ...group(
       "Internals",
       [
-        // The tree's landing page is titled "Documentation", which says nothing beside a whole
-        // site of it. Its index of the generated pages is what it is here.
-        ...(treeLanding ? [{ label: "Codebase docs", link: "/readme/" }] : []),
+        ...(treeLanding ? [{ label: TREE_LANDING_LABEL, link: "/readme/" }] : []),
         ...categoryGroup(root, ANALYSIS, true),
         ...categoryGroup(root, DIAGRAMS, true),
         ...categoryGroup(root, INSIGHTS, true)
