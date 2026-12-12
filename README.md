@@ -246,7 +246,7 @@ Rules:
    the `ref` that `read` printed.
 5. Leave `turn_audit` sessions out unless they are the question. They are automated reviews
    that quote other sessions. `sessions` and `find` leave them out already.
-6. If the log does not hold the answer, say so, with the dates and terms you tried.
+6. If the log does not hold the answer, say so, and give the dates and terms you tried.
 7. Ask before running `atif-sql analyze --no-dry-run`, `atif-sql embed`, or `atif-sql search`.
    They can call a paid model.
 ```
