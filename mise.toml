@@ -778,10 +778,10 @@ dir = "site"
 run = "pnpm install --frozen-lockfile"
 
 [tasks."docs:braces"]
-description = "Scan the docs tree for a bare brace the raw-twin MDX parser would reject"
-# A bare `{` outside a fence reaches the twin builder's MDX parser as a JSX expression and
-# fails the build with a message naming neither the page nor the field. A REST path written as
-# a heading is the usual source.
+description = "Scan the docs tree for a bare brace an MDX parser would reject"
+# A bare `{` outside a fence is a JSX expression to an MDX parser. The twin builder parses only
+# a `.mdx` page that way and serves a `.md` page as written, so for the `.md` pages the tree
+# holds this keeps them valid as MDX too. A REST path written as a heading is the usual source.
 dir = "site"
 run = "pnpm run gate:braces:tree"
 

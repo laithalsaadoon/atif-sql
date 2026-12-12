@@ -113,7 +113,7 @@ const ALERT_MARKER = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*$/i
 /** The two comments that open and close a README-only span. */
 const README_ONLY_MARKER = /<!--\s*readme-only:(start|end)\s*-->/g
 
-/** An HTML tag with no content, written without the closing slash the raw-twin builder needs. */
+/** An HTML tag with no content, written without the closing slash an MDX parser needs. */
 const UNCLOSED_VOID_TAG =
   /<(area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)\b[^>]*(?<!\/)>/i
 
@@ -509,15 +509,17 @@ const spanEdit = (source, span) => {
 /**
  * Refuses raw HTML the page cannot carry, naming what to write in its place.
  *
- * The raw-twin builder parses every page as MDX. There a comment is a parse error, and so is a
- * tag with no content that lacks its closing slash, and both are reported at a line of the
- * expanded page that the README does not have. A link or an image inside a tag is not a node this
- * can rewrite, so a path of the repository there would reach the site as a broken relative link.
+ * The raw twin serves the page's body as written, so a comment in a section would reach an agent
+ * as text of the page. A tag with no content that lacks its closing slash is refused to keep the
+ * section valid as MDX as well as Markdown: `starlight-md-txt` parses a `.mdx` page that way, and
+ * a `.md` page, which is every page today, it serves as written. A link or an image inside a tag
+ * is not a node this can rewrite, so a path of the repository there would reach the site as a
+ * broken relative link.
  */
 const refuseHtml = (html) => {
   if (html.includes("<!--")) {
     throw new Error(
-      "the section holds an HTML comment, which the raw-twin builder's MDX parser rejects. The " +
+      "the section holds an HTML comment, which the page's raw Markdown twin would show. The " +
         "comments it may hold are the pair that bounds a README-only span, readme-only:start and " +
         "readme-only:end."
     )
@@ -525,7 +527,7 @@ const refuseHtml = (html) => {
   const tag = UNCLOSED_VOID_TAG.exec(html)
   if (tag !== null) {
     throw new Error(
-      `the HTML tag <${tag[1]}> is not closed, which the raw-twin builder's MDX parser rejects. ` +
+      `the HTML tag <${tag[1]}> is not closed, which an MDX parser rejects. ` +
         `Write it as <${tag[1]} ... />.`
     )
   }

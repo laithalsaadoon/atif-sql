@@ -75,9 +75,9 @@ const ROOT_ORDER = 8
  * The tree root files this site publishes, beyond the landing page.
  *
  * Named one path at a time, never globbed. A ccu tree holds hand-authored siblings beside the
- * generated documents — `CONTRACT.md` and `parity/` in this repo — which carry no H1 contract, hold
- * bare braces the raw-twin builder's MDX parser reads as JSX expressions, and are addressed to a
- * maintainer rather than to a reader of the site. Publishing one is a decision, so it is spelled.
+ * generated documents (`CONTRACT.md` and `parity/` in this repo), which carry no H1 contract and
+ * are addressed to a maintainer rather than to a reader of the site. Publishing one is a decision,
+ * so it is spelled.
  */
 const PUBLISHED_ROOT_FILES = new Set()
 

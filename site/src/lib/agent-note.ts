@@ -8,12 +8,12 @@ import type { MdastPluginDefinition } from "satteri"
  * site's CSS has to match — and the plugin's `name`. The directive name is the authored syntax, so
  * changing it changes every page.
  *
- * **Why a directive and not a component.** Measured 2026-08-12 against this stack: `starlight-md-txt`
- * builds each raw `.md` route from the entry's *source* body and deletes every custom component from
- * it — a self-closing one becomes empty — while `:::agent` passes through byte-for-byte. A
- * component-based note would therefore render in HTML and vanish from the surface it exists to
- * address, leaving the agent-facing text contradicting the human-facing one on exactly the point
- * being made, to the reader least able to notice.
+ * **Why a directive and not a component.** `starlight-md-txt` builds each raw `.md` route from the
+ * entry's *source* body. It serves a `.md` page's body as written, so `:::agent` passes through
+ * byte for byte, and it deletes every custom component from a `.mdx` page's body. A component-based
+ * note would therefore render in HTML and vanish from the surface it exists to address, leaving
+ * the agent-facing text contradicting the human-facing one on exactly the point being made, to the
+ * reader least able to notice.
  *
  * **Why the label is authored in the body and not injected here.** `starlight-llms-txt` renders the
  * page and flattens it back to Markdown, so only visible text survives into the bundle — a class name
@@ -22,17 +22,18 @@ import type { MdastPluginDefinition } from "satteri"
  * One authored line reaches all three surfaces as the same bytes, and `AGENT_NOTE_LABEL` is what a
  * test asserts so the convention cannot quietly rot.
  *
- * **Why no directive attributes.** `:::agent{class="x"}` would carry a brace into the raw Markdown,
- * and that route parses every body through `remark-mdx`, where a brace opens a JSX expression. One
- * occurrence fails the whole route.
+ * **Why no directive attributes.** The raw route serves the authored line as written, so
+ * `:::agent{class="x"}` would put styling syntax in front of the reader the note addresses. The
+ * class comes from this plugin instead.
  *
  * **Why a plain `div` and not an `aside`.** An `<aside>` needs an accessible name to be a landmark,
  * and a page carrying several identically-named complementary landmarks is an axe `landmark-unique`
  * violation. The authored label already carries the semantics as text.
  *
- * **Why the label is not written with a directive label.** `:::agent[For an agent]` reaches the HTML,
- * but remark-stringify escapes the bracket on the way to the raw route, which then reads
- * `:::agent\[For an agent]` — a backslash injected into the agent-facing surface. Measured 2026-08-12.
+ * **Why the label is not written with a directive label.** The label has to be the same visible
+ * sentence on the page, in the llms bundles and on the raw route. `:::agent[For an agent]` reaches
+ * the raw route as directive syntax, while a bold first sentence in the body reads the same on all
+ * three.
  */
 
 /**

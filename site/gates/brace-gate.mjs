@@ -3,11 +3,12 @@
  * The brace gate: refuses a Markdown corpus that carries a bare `{` where an MDX parser reads a JSX
  * expression.
  *
- * The raw-twin builder parses every page's body through `remark-mdx` unconditionally — authored and
- * generated alike, `.md` as well as `.mdx` — so a brace in flow or text position is handed to acorn as
- * the start of an expression. `## GET /v1/exec/{id}` is not one, and the build fails with
- * `Could not parse expression with acorn`: a message that names neither the page nor the field it came
- * from, on a build whose Markdown looked correct in every editor and every renderer.
+ * `starlight-md-txt` builds the raw twin of a `.mdx` page by parsing its body through `remark-mdx`,
+ * where a brace in flow or text position is handed to acorn as the start of an expression.
+ * `## GET /v1/exec/{id}` is not one, and that build fails with `Could not parse expression with
+ * acorn`: a message that names neither the page nor the field it came from. A `.md` page is served
+ * as written, and every page this site publishes is `.md`, so no build fails on a brace today: the
+ * gate holds the corpus to Markdown that is also valid MDX.
  *
  * The fix is always the same and always local: wrap the braced span in backticks. Inside a code span or
  * a fence the brace is leaf content the MDX parser never enters, so the page keeps reading the way its
@@ -23,7 +24,7 @@
  *
  * SCOPE IT TO WHAT THE SITE PUBLISHES. Only a page the site serves reaches the twin builder, so a scan
  * over a whole source tree reports braces in files nobody publishes — and a gate that fires on findings
- * the build does not care about is a gate that gets ignored. Several roots are accepted for exactly that
+ * nobody acts on is a gate that gets ignored. Several roots are accepted for exactly that
  * reason: an absent root is reported and skipped, so a pre-flight over the generated categories stays
  * clean while the generator has written only some of them.
  *
@@ -38,7 +39,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs"
 import { join, relative, resolve } from "node:path"
 
-/** Extensions handed to the MDX parser. A `.txt` beside them is not. */
+/** The extensions a page is published from. A `.txt` beside them is not scanned. */
 const EXTENSIONS = [".md", ".mdx"]
 
 /**

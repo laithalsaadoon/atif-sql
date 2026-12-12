@@ -553,7 +553,7 @@ describe("the agent note survives into every surface", () => {
       for (const block of blocks) {
         expect(block.trimStart().startsWith(`**${AGENT_NOTE_LABEL}.**`), page).toBe(true)
       }
-      // A directive label would be escaped into `:::agent\[…]` on the raw route.
+      // A directive label would reach the raw route as directive syntax, not as a sentence.
       expect(source).not.toMatch(/:::agent\[/)
     }
   })
@@ -731,9 +731,9 @@ describe("the agent page's own entry points", () => {
   it("carries no unexpanded generator token, which would ship as visible nonsense", () => {
     /*
      * The read-next table is substituted into a copy of the authored page by `scripts/authored-pages.mjs`.
-     * The placeholder is a bare token rather than an HTML comment, because the raw-twin builder parses
-     * every body through `remark-mdx`, where `<!--` is a parse error. So a substitution that did not run
-     * ships as readable text on the page instead of failing the build, and this is what catches it.
+     * The placeholder is a bare token rather than an HTML comment, which the rendered page would hide.
+     * So a substitution that did not run ships as readable text on the page, and this is what
+     * catches it.
      */
     expect(authoredSource(CONFIG.agentPage)).not.toMatch(/GENERATED-[A-Z-]+/)
     expect(readDist(join(CONFIG.agentPage, "index.html"))).not.toMatch(/GENERATED-[A-Z-]+/)
@@ -746,7 +746,7 @@ describe("the agent page's own entry points", () => {
     expect(source).not.toMatch(counted)
   })
 
-  it("writes no brace anchor, which would break its own raw route", () => {
+  it("writes no brace anchor, which its raw route would show as text", () => {
     const source = authoredSource(CONFIG.agentPage)
     expect(source).not.toMatch(/\{\s*#[a-z0-9-]+\s*\}/)
   })
@@ -754,9 +754,8 @@ describe("the agent page's own entry points", () => {
   it("numbers its sections from one, contiguously, in the heading text", () => {
     /*
      * The number lives in the heading TEXT so that every surface agrees on it: the rendered page, the
-     * table of contents, the search index, `llms.txt`, and the raw Markdown. The alternative — an
-     * explicit `{ #anchor }` — carries a brace into the raw route, where the MDX parser reads it as an
-     * expression and one occurrence fails the whole route.
+     * table of contents, the search index, `llms.txt`, and the raw Markdown. The alternative, an
+     * explicit `{ #anchor }`, reaches the raw route as written, where it is text in the heading.
      */
     const headings = authoredSource(CONFIG.agentPage)
       .split("\n")

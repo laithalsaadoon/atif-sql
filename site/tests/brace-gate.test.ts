@@ -25,7 +25,7 @@ const scanner = braceOffenders as (markdown: string) => ReadonlyArray<{
 }>
 const mask = maskedBody as (markdown: string) => string
 
-/** The published content corpus: exactly the pages that reach the raw-twin builder's MDX parser. */
+/** The published content corpus: exactly the pages that reach the raw-twin builder. */
 const content = join(dirname(dirname(fileURLToPath(import.meta.url))), "src", "content", "docs")
 
 const markdownUnder = (root: string): ReadonlyArray<string> =>
