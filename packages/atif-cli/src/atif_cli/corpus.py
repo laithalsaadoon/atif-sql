@@ -47,6 +47,8 @@ from atif_cli.errors import EXIT_CODES, ClassifiedError
 from atif_cli.output import OutputFormat, emit_error, emit_json, resolve_format
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from atif_duck.infrastructure.lake import LakeCorpus, LakeLayout
 
 corpus_app = cyclopts.App(
@@ -225,6 +227,7 @@ def _slim_corpus(
     dry_run: bool,
     batch_size: int,
     stage_workers: int,
+    stage_worker_setup: Callable[[], None],
     memory_limit_bytes: int,
 ) -> CorpusSlimReport:
     from atif_corpus.infrastructure.compress_artifacts import (
@@ -279,6 +282,7 @@ def _slim_corpus(
             use_session_parquet=False,
             batch_size=batch_size,
             stage_workers=stage_workers,
+            stage_worker_setup=stage_worker_setup,
         )
         if verified.clean:
             for path in parquet:
@@ -343,7 +347,12 @@ def slim(
     fmt
         ``auto`` = human lines on a TTY, JSON on a pipe.
     """
-    from atif_cli.lake import discover_corpora, lake_layout, writer_memory_limit
+    from atif_cli.lake import (
+        discover_corpora,
+        lake_layout,
+        stage_worker_setup,
+        writer_memory_limit,
+    )
 
     layout, settings = lake_layout(lake_root)
     corpora = discover_corpora(layout, settings, corpus_root)
@@ -364,6 +373,7 @@ def slim(
             dry_run=dry_run,
             batch_size=settings.lake_load_batch_size,
             stage_workers=settings.lake_stage_workers,
+            stage_worker_setup=stage_worker_setup(),
             memory_limit_bytes=memory_limit,
         )
         for corpus in corpora

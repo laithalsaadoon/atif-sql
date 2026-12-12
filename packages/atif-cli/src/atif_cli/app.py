@@ -926,14 +926,17 @@ def _print_report(report: MaterializationReport, fmt: OutputFormat) -> None:
         emit_json(payload, fmt)
 
 
-def _materialize_worker_setup() -> None:
-    """Give a materialize pool worker the stderr sink :func:`main` gives the parent.
+def worker_log_setup() -> None:
+    """Give a spawned pool worker the stderr sink :func:`main` gives the parent.
 
-    A spawned worker starts with loguru's default DEBUG sink, so without this
-    every debug line the converter or the atomic writer emits in a worker
-    would land on the CLI's stderr in a format the parent never uses. Reads
-    :data:`LOG_LEVEL_ENV` the same way, because the environment is what a
-    spawned child inherits. Module-level so the executor can pickle it.
+    A spawned worker is a new interpreter that never runs :func:`main`, so it
+    starts with loguru's default DEBUG sink: without this every debug line
+    emitted in a worker lands on the CLI's stderr. Both pools take it as their
+    initializer: materialize's convert pool, and the pool the lake loader
+    stages parquet on (``lake rebuild``, ``lake verify``, ``corpus slim``, and
+    materialize's lake sync). Reads :data:`LOG_LEVEL_ENV` the way ``main``
+    does, because the environment is what a spawned child inherits.
+    Module-level so the executor can pickle it.
     """
     from loguru import logger
 
@@ -1066,7 +1069,7 @@ def materialize(
             force=force,
             session_ids=session_filter,
             workers=worker_count,
-            worker_setup=_materialize_worker_setup,
+            worker_setup=worker_log_setup,
             session_sink=(
                 DuckLakeSessionSink(
                     LakeLayout(lake_settings.lake_root),
@@ -1074,6 +1077,7 @@ def materialize(
                     load_batch_size=lake_settings.lake_load_batch_size,
                     memory_limit_bytes=_query_memory_limit_bytes(),
                     stage_workers=lake_settings.lake_stage_workers,
+                    stage_worker_setup=worker_log_setup,
                 )
                 if lake
                 else None

@@ -24,6 +24,8 @@ from atif_cli.errors import EXIT_CODES, ClassifiedError
 from atif_cli.output import OutputFormat, emit_error, emit_json, resolve_format
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from atif_duck.infrastructure.lake import LakeCorpus, LakeLayout
     from atif_duck.infrastructure.lake_settings import LakeSettings
 
@@ -47,6 +49,13 @@ def writer_memory_limit() -> int:
     from atif_cli.app import query_memory_limit_bytes
 
     return query_memory_limit_bytes()
+
+
+def stage_worker_setup() -> Callable[[], None]:
+    """The hook each staging worker runs first: the stderr sink ``main`` gives this process."""
+    from atif_cli.app import worker_log_setup
+
+    return worker_log_setup
 
 
 def _fail(kind: str, message: str, hint: str, fmt: OutputFormat) -> None:
@@ -126,6 +135,7 @@ def rebuild(
             lock_timeout_seconds=settings.lake_lock_timeout_seconds,
             memory_limit_bytes=writer_memory_limit(),
             stage_workers=settings.lake_stage_workers,
+            stage_worker_setup=stage_worker_setup(),
         )
     except LakeCorpusConflictError as exc:
         _fail("invalid_input", str(exc), "give each corpus a distinct directory name", fmt)
@@ -193,6 +203,7 @@ def verify(
             memory_limit_bytes=writer_memory_limit(),
             batch_size=settings.lake_load_batch_size,
             stage_workers=settings.lake_stage_workers,
+            stage_worker_setup=stage_worker_setup(),
         )
     except LakeError as exc:
         _fail("lake_unavailable", str(exc), "run `atif-sql lake rebuild`", fmt)
