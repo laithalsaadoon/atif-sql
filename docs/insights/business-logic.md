@@ -464,7 +464,7 @@ perceived pipeline admits a session only at 2 or more pairs
   how to keep the free lanes alone.
   `packages/atif-cli/src/atif_cli/cron.py:49-57`, `scripts/atif-sql-refresh.sh:594`.
 - **`cron install` never writes a crontab:** it prints the block for a human to paste,
-  after checking `crontab -l`. `packages/atif-cli/src/atif_cli/cron.py:411-428`.
+  after checking `crontab -l`. `packages/atif-cli/src/atif_cli/cron.py:443-461`.
 
 ## See also
 

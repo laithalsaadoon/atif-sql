@@ -823,16 +823,16 @@ models, the first through its `embed` step under the default provider and the se
   core and analytics view schemas and macro signatures, each with its
   `requires` value, from the static catalog with no DuckDB import and no
   connection (`packages/atif-duck/src/atif_duck/domain/catalog.py:59`).
-- cron install: entry at `packages/atif-cli/src/atif_cli/cron.py:411`. Renders
+- cron install: entry at `packages/atif-cli/src/atif_cli/cron.py:443`. Renders
   the crontab block, plus one comment per removed lane, for a human to paste. It never writes the
-  crontab itself (`:118`).
-- cron status: entry at `packages/atif-cli/src/atif_cli/cron.py:432`. Finds
+  crontab itself (`:125`).
+- cron status: entry at `packages/atif-cli/src/atif_cli/cron.py:465`. Finds
   the refresh script from `--script`, else from the lane lines of the user's
   crontab (listed with `crontab -l`, never written), else from the checkout
-  the CLI is installed from (`:369-399`, `:187`). Probes
+  the CLI is installed from (`:401-431`, `:219`). Probes
   each lane's flock nonblocking, so the probe perturbs nothing, and parses the
   last completion and last skip per lane out of the refresh log and the files
-  it was rotated into, oldest first (`:333`, `:130`, `:148`).
+  it was rotated into, oldest first (`:365`, `:162`, `:180`).
 - main: entry at `packages/atif-cli/src/atif_cli/app.py:2998`. Replaces
   loguru's default DEBUG sink with WARNING-and-up (`ATIF_SQL_LOG_LEVEL` widens
   it) so routine reads keep stderr quiet, then hands control to cyclopts.

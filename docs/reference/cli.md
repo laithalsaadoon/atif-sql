@@ -875,7 +875,7 @@ That line stops at 5 USD a night and at the default 50 sessions for each stage. 
 
 The lanes clear `AWS_PROFILE` and authenticate with the bearer token in the file `ATIF_SQL_BEDROCK_TOKEN_FILE` names, or with the AWS default credential chain when there's no such file (`scripts/atif-sql-refresh.sh:211-216`, `scripts/atif-sql-refresh.sh:301-313`). The variables the script reads are in [Configuration](configuration.md#the-scheduled-refresh).
 
-The group is attached to the root router by `app.command(cron_app)` at `packages/atif-cli/src/atif_cli/app.py:119`, and its lanes (`materialize` on `*/10 * * * *`, `llm` on `20 10 * * *`, and `compact` on `40 3 * * *`) are declared once in `LANES` at `packages/atif-cli/src/atif_cli/cron.py:53`. The `structural` lane was removed on 2026-09-27 and is listed in `REMOVED_LANES` (`:63`). `scripts/atif-sql-refresh.sh` still accepts `structural` (and `struct`) and exits 0 after logging `[structural] lane removed 2026-09-27 ...`, so a crontab line nobody has deleted yet stays quiet.
+The group is attached to the root router by `app.command(cron_app)` at `packages/atif-cli/src/atif_cli/app.py:119`, and its lanes (`materialize` on `*/10 * * * *`, `llm` on `20 10 * * *`, and `compact` on `40 3 * * *`) are declared once in `LANES` at `packages/atif-cli/src/atif_cli/cron.py:53`. The `structural` lane was removed on 2026-09-27 and is listed in `REMOVED_LANES` (`:70`). `scripts/atif-sql-refresh.sh` still accepts `structural` (and `struct`) and exits 0 after logging `[structural] lane removed 2026-09-27 ...`, so a crontab line nobody has deleted yet stays quiet.
 
 ### `cron install`
 
@@ -883,14 +883,14 @@ The group is attached to the root router by `app.command(cron_app)` at `packages
 atif-sql cron install [OPTIONS]
 ```
 
-Print the crontab block for the refresh lanes and never write it. The block includes one comment per removed lane asking you to delete its line. It carries no word about cost: read the [`cron`](#cron) section before pasting it.
-`packages/atif-cli/src/atif_cli/cron.py:411`
+Print the crontab block for the refresh lanes and never write it. The block opens with comment lines that say which two lanes call a paid model on Amazon Bedrock, the command each of them runs, and that the ceilings on the `llm` lane's `analyze` line don't bound what it spends; the [`cron`](#cron) section has the detail. The block also includes one comment per removed lane asking you to delete its line.
+`packages/atif-cli/src/atif_cli/cron.py:443`
 
 Flags:
 
-- `--script`: path to `atif-sql-refresh.sh`. `packages/atif-cli/src/atif_cli/cron.py:411`
+- `--script`: path to `atif-sql-refresh.sh`. `packages/atif-cli/src/atif_cli/cron.py:443`
 
-Without the flag the script is located by walking up from this module (`:362-365`); a tree where `scripts/atif-sql-refresh.sh` is unreachable, such as a `uv tool install`, exits `64` demanding `--script` (`packages/atif-cli/src/atif_cli/cron.py:391-398`). The script isn't in the wheel, so an installed tool needs a clone of the repository for it.
+Without the flag the script is located by walking up from this module (`:394-397`); a tree where `scripts/atif-sql-refresh.sh` is unreachable, such as a `uv tool install`, exits `64` demanding `--script` (`packages/atif-cli/src/atif_cli/cron.py:423-430`). The script isn't in the wheel, so an installed tool needs a clone of the repository for it.
 
 ### `cron status`
 
@@ -899,26 +899,26 @@ atif-sql cron status [OPTIONS]
 ```
 
 Report each lane's lock holder plus the last run and skip parsed from the refresh log.
-`packages/atif-cli/src/atif_cli/cron.py:432`
+`packages/atif-cli/src/atif_cli/cron.py:465`
 
 Flags:
 
-- `--script`: path to `atif-sql-refresh.sh`, whose `.run/` sibling holds the locks and the log. Optional when your crontab runs the lanes. `packages/atif-cli/src/atif_cli/cron.py:434`
-- `--tail`: how many trailing log lines to include; `0` disables, default `10`. The lines continue into the newest rotated file when the live log is shorter. `:435`
-- `--format`: human lines on a TTY, JSON on a pipe. `:436`
+- `--script`: path to `atif-sql-refresh.sh`, whose `.run/` sibling holds the locks and the log. Optional when your crontab runs the lanes. `packages/atif-cli/src/atif_cli/cron.py:467`
+- `--tail`: how many trailing log lines to include; `0` disables, default `10`. The lines continue into the newest rotated file when the live log is shorter. `:468`
+- `--format`: human lines on a TTY, JSON on a pipe. `:469`
 
-The lock probe acquires and releases nonblocking, so the command perturbs no running lane. `:346-349`
+The lock probe acquires and releases nonblocking, so the command perturbs no running lane. `:378-381`
 
-Without `--script` the command looks for the script in this order (`packages/atif-cli/src/atif_cli/cron.py:377-399`):
+Without `--script` the command looks for the script in this order (`packages/atif-cli/src/atif_cli/cron.py:409-431`):
 
-1. The lane lines of your crontab, listed with `crontab -l` and never written. A lane line is a line, not commented out, where a path ending in `atif-sql-refresh.sh` is followed by a lane name, as in the block `cron install` prints, or by one of the other spellings the script accepts (`mat`, `lake-compact`, or `atif-sql-refresh.sh --llm`) (`packages/atif-cli/src/atif_cli/cron.py:187-209`). The line is split the way the shell splits it. The lane counts when it's written against `>>` or `;`, and when the command sits in quotes after `bash -c`. A relative path resolves under the directory a `cd` earlier on the line names, else under your home directory, where cron starts a job (`packages/atif-cli/src/atif_cli/cron.py:212-258`). This step needs no checkout, so it works from a `uv tool install`. A line whose script no longer exists is ignored. A user with no crontab, or a host with no `crontab` command, moves on to the next step (`packages/atif-cli/src/atif_cli/cron.py:287-312`).
+1. The lane lines of your crontab, listed with `crontab -l` and never written. A lane line is a line, not commented out, where a path ending in `atif-sql-refresh.sh` is followed by a lane name, as in the block `cron install` prints, or by one of the other spellings the script accepts (`mat`, `lake-compact`, or `atif-sql-refresh.sh --llm`) (`packages/atif-cli/src/atif_cli/cron.py:219-241`). The line is split the way the shell splits it. The lane counts when it's written against `>>` or `;`, and when the command sits in quotes after `bash -c`. A relative path resolves under the directory a `cd` earlier on the line names, else under your home directory, where cron starts a job (`packages/atif-cli/src/atif_cli/cron.py:244-290`). This step needs no checkout, so it works from a `uv tool install`. A line whose script no longer exists is ignored. A user with no crontab, or a host with no `crontab` command, moves on to the next step (`packages/atif-cli/src/atif_cli/cron.py:319-344`).
 2. The checkout the CLI is installed from, found by walking up from the module.
 
-When neither names a script, or the crontab runs lanes from scripts in two different directories, the command exits `64` and asks for `--script`. One script named two ways, through a symlinked checkout or with `..` in the path, counts once (`packages/atif-cli/src/atif_cli/cron.py:261-273`).
+When neither names a script, or the crontab runs lanes from scripts in two different directories, the command exits `64` and asks for `--script`. One script named two ways, through a symlinked checkout or with `..` in the path, counts once (`packages/atif-cli/src/atif_cli/cron.py:293-305`).
 
-The locks and the log are read from the `.run/` directory beside the script. When `ATIF_SQL_REFRESH_RUN_DIR` is set in the environment `cron status` runs in, they're read from the directory it names, because the script reads the same variable (`packages/atif-cli/src/atif_cli/cron.py:276-284`, `scripts/atif-sql-refresh.sh:220`). An assignment to that variable inside the crontab isn't read. When your crontab sets it, set the same value for `cron status`; without it the command looks beside the script and reports every lane as `never`.
+The locks and the log are read from the `.run/` directory beside the script. When `ATIF_SQL_REFRESH_RUN_DIR` is set in the environment `cron status` runs in, they're read from the directory it names, because the script reads the same variable (`packages/atif-cli/src/atif_cli/cron.py:308-316`, `scripts/atif-sql-refresh.sh:220`). An assignment to that variable inside the crontab isn't read. When your crontab sets it, set the same value for `cron status`; without it the command looks beside the script and reports every lane as `never`.
 
-The refresh script rotates its log (see `ATIF_SQL_REFRESH_LOG_MAX_SIZE` in the script's header, `scripts/atif-sql-refresh.sh:66-98`). `cron status` reads the rotated files `atif-sql-refresh.log.<n>` with the live log, oldest first, so a lane whose last run was written before the latest rotation still reports it (`packages/atif-cli/src/atif_cli/cron.py:148-165`, `packages/atif-cli/src/atif_cli/cron.py:457-468`). `<n>` is a number from 1 to 999, the only names the script rotates and deletes. A copy of the log kept under another name, such as `atif-sql-refresh.log.bak`, is read by neither. A lane last heard from in a file that rotation has since deleted reports `never`.
+The refresh script rotates its log (see `ATIF_SQL_REFRESH_LOG_MAX_SIZE` in the script's header, `scripts/atif-sql-refresh.sh:66-98`). `cron status` reads the rotated files `atif-sql-refresh.log.<n>` with the live log, oldest first, so a lane whose last run was written before the latest rotation still reports it (`packages/atif-cli/src/atif_cli/cron.py:180-197`, `packages/atif-cli/src/atif_cli/cron.py:490-501`). `<n>` is a number from 1 to 999, the only names the script rotates and deletes. A copy of the log kept under another name, such as `atif-sql-refresh.log.bak`, is read by neither. A lane last heard from in a file that rotation has since deleted reports `never`.
 
 ## Design notes
 

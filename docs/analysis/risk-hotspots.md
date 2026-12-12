@@ -63,7 +63,7 @@ Notes on the inputs:
   Scorecard, which grades the repository and names no source line. bandit's two warnings are the
   `B608` findings in `atif_cli.find`, described under that file below. Its other three are
   `LOW`-severity notes: the `subprocess` import and call that read the crontab
-  (`packages/atif-cli/src/atif_cli/cron.py:296`, `:302`) and a record-type constant it takes for a
+  (`packages/atif-cli/src/atif_cli/cron.py:328`, `:334`) and a record-type constant it takes for a
   password (`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:56`). `semgrep`
   reports three MD5 uses in `conformance/`, outside the scored tree, and the 72-hour dependency
   cooldown at `pyproject.toml:125`, which the comment at `:116-124` says is deliberate.

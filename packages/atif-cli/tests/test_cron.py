@@ -26,10 +26,13 @@ import pytest
 import atif_cli.cron as cron_mod
 from atif_cli.app import app
 from atif_cli.cron import (
+    EMBED_LANE_COMMAND,
     LANE_ALIASES,
     LANES,
+    LLM_LANE_COMMAND,
     REMOVED_LANES,
     LaneRun,
+    cost_note,
     crontab_block,
     install,
     lock_state,
@@ -197,6 +200,40 @@ class TestInstallCommand:
         assert "crontab -l" in out  # points the human at the check-first step
         assert "structural lane was removed 2026-09-27" in out
         assert "atif-sql-refresh.sh structural" not in out
+
+    def test_the_block_says_which_lanes_spend_above_the_lines(
+        self, scripts_tree: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The cost is in what a reader copies, before the first crontab line, as comments."""
+        install(script=scripts_tree)
+        lines = capsys.readouterr().out.splitlines()
+        first_lane_line = next(i for i, line in enumerate(lines) if not line.startswith("#"))
+        note = "\n".join(lines[:first_lane_line])
+        assert "call a paid model on Amazon Bedrock, unattended" in note
+        assert f"`atif-sql {EMBED_LANE_COMMAND}`" in note
+        assert f"`atif-sql {LLM_LANE_COMMAND}`" in note
+        assert "neither bounds what this lane spends" in note
+        assert "compact      Calls no model." in note
+        assert all(line.startswith("#") for line in cost_note().splitlines())
+        # Nothing but comments and the lane lines: the block still pastes as a crontab.
+        assert [line.split()[-4] for line in lines[first_lane_line:]] == [lane for lane, _ in LANES]
+
+    def test_the_cost_note_names_what_the_refresh_script_runs(self) -> None:
+        """Each command the note prints is a line of the real script, in the lane it names."""
+        script = REFRESH_SCRIPT.read_text()
+        embed_line = f'"$ATIF_SQL" {EMBED_LANE_COMMAND} '
+        llm_line = f'"$ATIF_SQL" {LLM_LANE_COMMAND} '
+        assert script.count(embed_line) == 1
+        assert script.count(llm_line) == 1
+        materialize_lane = script[script.index("run_materialize() {") : script.index("run_llm() {")]
+        assert "run_embed_piggyback" in materialize_lane
+        llm_lane = script[script.index("run_llm() {") : script.index("run_codex_materialize() {")]
+        assert llm_line in llm_lane
+        # The Codex pass does not embed, which is why the note says "a Claude Code corpus".
+        codex_pass = script[script.index("run_codex_materialize() {") :]
+        assert '"$ATIF_SQL" embed' not in codex_pass
+        # The ceilings the note calls out of reach are the ones on the line.
+        assert "--max-sessions 1000000 --max-cost-usd 1000000" in LLM_LANE_COMMAND
 
     def test_discovers_repo_script_by_default(self, capsys: pytest.CaptureFixture[str]) -> None:
         # The editable install resolves back into this worktree, whose
