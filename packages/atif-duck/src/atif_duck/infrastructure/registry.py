@@ -1788,16 +1788,18 @@ def register_vss(
             logger.warning(
                 "Lance store at {} holds a dataset the {} extension can't open (its newest "
                 "manifest may be damaged or partly written), so message_embeddings binds "
-                "empty. Restore the store from a backup, or move it aside and re-embed with "
-                "`atif-sql embed --all --no-dry-run`.",
+                "empty. Restore the store from a backup, or move it aside and embed again: "
+                "`atif-sql embed --all --dry-run` previews the run, which calls a paid model "
+                "under the default provider.",
                 lance_uri,
                 LANCE_EXTENSION,
             )
         else:
             logger.warning(
                 "No Lance embeddings table at {}; creating empty message_embeddings "
-                "table so semantic_search binds. Run `atif-sql embed --all --no-dry-run` "
-                "to backfill.",
+                "table so semantic_search binds. `atif-sql embed --all --dry-run` previews the "
+                "run that fills it; embedding calls a paid model on Amazon Bedrock under the "
+                "default provider and is free with ATIF_SQL_EMBED_PROVIDER=gemma.",
                 lance_uri,
             )
         con.execute(

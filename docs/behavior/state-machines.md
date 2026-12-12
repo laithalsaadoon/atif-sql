@@ -133,9 +133,9 @@ stateDiagram-v2
   loads every session when it creates the lake
   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:925-927`).
 - Readers see the state. `query` warns how many sessions of the corpus are pending and reads the
-  lake's older rows for them (`packages/atif-cli/src/atif_cli/app.py:1901-1909`), `status` counts
+  lake's older rows for them (`packages/atif-cli/src/atif_cli/app.py:1902-1910`), `status` counts
   them (`:1283`), and a real `embed --prune-orphans` refuses while any are pending, because their
-  vectors would look orphaned (`:2484-2496`).
+  vectors would look orphaned (`:2486-2498`).
 
 Defined at: `packages/atif-corpus/src/atif_corpus/application/materialize.py:356`
 
@@ -208,20 +208,20 @@ stateDiagram-v2
 - `v1` and `unrecorded` have no incoming edge on purpose. This code never writes either state; it
   discriminates a store it finds on disk. `v1` is the five-column shape lacking `text_hash` and
   `truncated`; `unrecorded` is a store whose columns are already current but whose sidecar is absent,
-  which `read_schema_version` reports as `None` (`:342-355`).
+  which `read_schema_version` reports as `None` (`:343-356`).
 - `v1 --> v2` is online and leaves the vectors alone. `migrate_pre_stamp_table` adds the two
   columns with `ALTER TABLE ... ADD COLUMN ... DEFAULT` and a literal default, then marks each NOT
-  NULL: no rows dropped, no vectors re-embedded, and readers keep working throughout (`:365-401`). `text_hash` backfills to `_PRE_STAMP_SENTINEL`, the
+  NULL: no rows dropped, no vectors re-embedded, and readers keep working throughout (`:366-402`). `text_hash` backfills to `_PRE_STAMP_SENTINEL`, the
   literal `<pre-stamp>` (`:130`), whose angle brackets make it impossible to equal a real blake2b
   digest; every migrated row therefore mismatches its corpus hash in the discovery anti-join and
   re-embeds incrementally through the ordinary staleness path (`:126-129`).
 - `v2 --> v2: has_table` is idempotent reopening. `migrate_pre_stamp_table` returns early when
-  nothing is missing (`:392-393`) and the sidecar stamp is left alone.
+  nothing is missing (`:393-394`) and the sidecar stamp is left alone.
 - The machine has no terminal state in source. `v2` is absorbing; the store is never dropped here.
   A breaking change (a provider or dimension switch) is refused rather than migrated, and stays
   fail-loud through `embedding_guard` (`:33-35`).
 
-Defined at: `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:421`
+Defined at: `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:422`
 
 ## Narrated session
 

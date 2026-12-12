@@ -706,7 +706,8 @@ DESCRIPTIONS: dict[str, str] = {
     "semantic_search": (
         "Top-k nearest steps by cosine over message_embeddings; sim and distance are "
         "the two halves of one metric (distance = 1 - sim). Two-step for text queries: "
-        "embed the query text first (atif-sql search does both steps), then pass the "
+        "embed the query text first (atif-sql search does both steps, and its embedding "
+        "call is paid under the default provider), then pass the "
         "dim-wide vector. Probes must be UNIT-NORM — stored vectors are un-normalized, "
         "so a raw-magnitude probe ranks by length instead of meaning."
     ),

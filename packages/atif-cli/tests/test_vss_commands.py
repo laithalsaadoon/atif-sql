@@ -20,7 +20,7 @@ from cli_fixtures import truncate_newest_manifest
 from loguru import logger
 
 from atif_cli.app import embed, query, search
-from atif_cli.errors import EXIT_CODES
+from atif_cli.errors import EMBED_COST, EMBED_HINT, EXIT_CODES
 from atif_cli.output import OutputFormat
 from atif_embed.infrastructure.gemma_local import load_sentence_transformer
 
@@ -156,8 +156,10 @@ class TestEmbedCommand:
         assert excinfo.value.code == EXIT_CODES["invalid_input"]
         err = json.loads(capsys.readouterr().err)
         assert err["error"]["kind"] == "invalid_input"
-        assert "--limit" in err["error"]["hint"]
-        assert "--all" in err["error"]["hint"]
+        hint = err["error"]["hint"]
+        # The free preview comes first, then the two scopes, then what a real run costs.
+        assert hint.index("--dry-run") < hint.index("--limit N") < hint.index("--all")
+        assert EMBED_COST in hint
         assert not (corpus / "embeddings_lance").is_dir()
 
     def test_dry_run_needs_no_scope(self, corpus: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -246,6 +248,7 @@ class TestSearchCommand:
         assert excinfo.value.code == EXIT_CODES["no_embeddings"]
         err = json.loads(capsys.readouterr().err)
         assert err["error"]["kind"] == "no_embeddings"
+        assert err["error"]["hint"] == f"embed first: {EMBED_HINT}"
 
     @pytest.mark.usefixtures("_fake_cohere")
     def test_search_returns_hit_with_snippet(
@@ -358,7 +361,7 @@ class TestUnreadableStore:
         assert json.loads(capsys.readouterr().out) == [{"n": 0}]
         store_lines = [line for line in lines if "embeddings_lance" in line]
         assert any("can't open" in line for line in store_lines)
-        assert not any("--all --no-dry-run` to backfill" in line for line in store_lines)
+        assert not any("the run that fills it" in line for line in store_lines)
 
 
 class _FakeGemmaModel:

@@ -25,7 +25,7 @@ from typing import Annotated, Any, NoReturn
 
 import cyclopts
 
-from atif_cli.errors import EXIT_CODES, ClassifiedError
+from atif_cli.errors import EMBED_HINT, EXIT_CODES, ClassifiedError
 from atif_cli.output import OutputFormat, clip_cell, emit_error, emit_json, resolve_format
 
 #: Sample rows shown.
@@ -42,8 +42,9 @@ _NEAREST = 3
 #: What each ``requires`` value needs before its views bind.
 _REQUIRES_HINT: dict[str, str] = {
     "analytics": "it binds once `atif-sql analyze --no-dry-run` has written its parquet "
-    "(the narration views need --narrate, the review views --review)",
-    "vss": "it needs the embeddings store: run `atif-sql embed --all --no-dry-run`",
+    "(the narration views need --narrate, the review views --review); that run calls paid "
+    "models on Amazon Bedrock, and a bare `atif-sql analyze` previews it at no cost",
+    "vss": f"it needs the embeddings store: {EMBED_HINT}",
     "core": "is the corpus materialized? run `atif-sql materialize`",
 }
 

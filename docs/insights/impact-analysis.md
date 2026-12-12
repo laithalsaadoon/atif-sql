@@ -29,7 +29,7 @@ than pedantic:
   finds only those four. The census behind this file allowed leading whitespace and then read each
   enclosing scope.
 - **Names collide across packages.** `DomainError` is declared independently in several packages and
-  `EmbeddingProviderMismatch` in more than one: `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:33`
+  `EmbeddingProviderMismatch` in more than one: `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:34`
   derives from bare `Exception`, `packages/atif-embed/src/atif_embed/domain/errors.py:29` from
   atif-embed's own `DomainError`. Near-names compound it:
   `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:44` imports
@@ -65,10 +65,10 @@ The catalogs (`VIEW_NAMES`, `MACRO_NAMES`, `ANALYTICS_VIEW_NAMES`,
 | `atif_duck.infrastructure.registry`: owns the real DDL and imports `DEFAULT_PRICING` | direct import | yes | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:87` |
 | `atif_duck.infrastructure.analytics`: `register_analytics` and `register_analytics_macros` own the DDL the analytics catalogs describe | indirect | yes | `packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191` and `packages/atif-duck/src/atif_duck/infrastructure/analytics.py:316` |
 | `atif_duck.infrastructure.authorship`: `register_authorship` owns the DDL for `step_author`, `user_steps`, `human_turns`, and `session_outcomes` | indirect | yes | `packages/atif-duck/src/atif_duck/infrastructure/authorship.py:121` |
-| `atif_cli.app.schema`: deferred import of `VIEW_SCHEMA`, `MACRO_SIGNATURES`, `ANALYTICS_VIEW_SCHEMA`, and `ANALYTICS_MACRO_SIGNATURES` | direct import | no | `packages/atif-cli/src/atif_cli/app.py:3064-3069` |
-| `atif_cli.app.examples`: deferred import of `build_examples` + the two value tuples | direct import | no | `packages/atif-cli/src/atif_cli/app.py:2974-2978` |
+| `atif_cli.app.schema`: deferred import of `VIEW_SCHEMA`, `MACRO_SIGNATURES`, `ANALYTICS_VIEW_SCHEMA`, and `ANALYTICS_MACRO_SIGNATURES` | direct import | no | `packages/atif-cli/src/atif_cli/app.py:3068-3073` |
+| `atif_cli.app.examples`: deferred import of `build_examples` + the two value tuples | direct import | no | `packages/atif-cli/src/atif_cli/app.py:2978-2982` |
 | `atif_cli.read`, `atif_cli.find`, `atif_cli.sessions`: each binds a table macro by POSITION (`transcript(?, ?, ?)`, `find_text` with seven arguments, `session_briefs`), so a parameter added to or reordered in one of those macros breaks a command; the hop examples build their `transcript` call from `MACRO_SIGNATURES` | indirect | yes | `packages/atif-cli/src/atif_cli/read.py:613`, `packages/atif-cli/src/atif_cli/find.py:73`, `packages/atif-cli/src/atif_cli/sessions.py:82`, `packages/atif-duck/src/atif_duck/domain/examples.py:284-287` |
-| `atif_cli.describe`: reads the four schema dicts and `DESCRIPTIONS` to describe one view | direct import | no | `packages/atif-cli/src/atif_cli/describe.py:208-215` |
+| `atif_cli.describe`: reads the four schema dicts and `DESCRIPTIONS` to describe one view | direct import | no | `packages/atif-cli/src/atif_cli/describe.py:209-216` |
 | `test_examples.py::test_every_example_executes`: parametrized over every derived example, `fetchall()` forces materialization | test | yes | `packages/atif-duck/tests/test_examples.py:109-116` |
 | `test_examples.py` drift catchers: description coverage, exemplar coverage, `AS TABLE` set equality, example-or-exclusion coverage | test | yes | `packages/atif-duck/tests/test_examples.py:265-328` |
 | `test_duck_views.py::test_view_schema_matches_describe`: `DESCRIBE` output equals `VIEW_SCHEMA` column-for-column | test | yes | `packages/atif-duck/tests/test_duck_views.py:52-60` |
@@ -85,7 +85,7 @@ The catalogs (`VIEW_NAMES`, `MACRO_NAMES`, `ANALYTICS_VIEW_NAMES`,
   emits an example) fails `test_exclusions_reference_real_catalog_objects`
   (`packages/atif-duck/tests/test_examples.py:284`).
 - **`atif-sql schema` prints every catalog, each object tagged with its `requires` value.** It
-  reads the core and analytics schema and signature dicts (`packages/atif-cli/src/atif_cli/app.py:3064-3069`)
+  reads the core and analytics schema and signature dicts (`packages/atif-cli/src/atif_cli/app.py:3068-3073`)
   and labels every name through `object_requires`, so a new view or macro lands in both
   `atif-sql schema` and `atif-sql examples` output. `packages/atif-cli/tests/test_app.py:150`
   asserts set equality against the union of `VIEW_SCHEMA` and `ANALYTICS_VIEW_SCHEMA`, and
@@ -133,7 +133,7 @@ places with no import edge between them.
 | `atif_embed.infrastructure.corpus_text_rows`: its own `sessions/` walk, gated on `meta.json` | indirect | yes | `packages/atif-embed/src/atif_embed/infrastructure/corpus_text_rows.py:166-184` |
 | `atif_analytics.infrastructure.corpus_reader`: re-declares the filename constants | indirect | yes | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:74-77` and `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:212-225` |
 | `atif_cli.app.convert`: writes `edges.jsonl` beside a `--trajectory-out` trajectory on the one-shot path | indirect | likely | `packages/atif-cli/src/atif_cli/app.py:862-863` |
-| `atif_cli.app.status`: reads the watermark through the producer's public `read_watermark` | direct import | likely | `packages/atif-cli/src/atif_cli/app.py:1437` |
+| `atif_cli.app.status`: reads the watermark through the producer's public `read_watermark` | direct import | likely | `packages/atif-cli/src/atif_cli/app.py:1438` |
 | `atif_cli.corpus` (`corpus slim`): reads each session's stored files by name to compress the plain ones and delete the parquet | indirect | yes | `packages/atif-cli/src/atif_cli/corpus.py:85-145` |
 | `test_artifact_names_twin_pin.py`: holds the artifact names and the `.zst` suffix equal across atif-corpus, atif-duck, atif-analytics, and atif-embed | test | yes | `packages/atif-cli/tests/test_artifact_names_twin_pin.py:19-44` |
 | `docs/CONTRACT.md:22-60`: the specification; the file declares itself orchestrator-owned and changeable only via itself | config | yes | `docs/CONTRACT.md:3` |
@@ -194,7 +194,7 @@ import-graph query reaches it.
 | `FakeConverter`: shipped in `src/` rather than `tests/`; same shape, same non-import | indirect | yes | `packages/atif-corpus/src/atif_corpus/infrastructure/fake_converter.py:21` and `packages/atif-corpus/src/atif_corpus/infrastructure/fake_converter.py:72` |
 | `ConversionOutput`: the frozen dataclass that DOES cross the boundary as an import | direct import | yes | `packages/atif-corpus/src/atif_corpus/domain/ports.py:65-66` |
 | `EmbeddingProvider` / `VectorStorePort` / `TextRowsPort` ← the one embed use case, under `if TYPE_CHECKING:` | direct import | yes | `packages/atif-embed/src/atif_embed/application/embed.py:37`, `packages/atif-embed/src/atif_embed/application/embed.py:48-49`, `packages/atif-embed/src/atif_embed/application/embed.py:67-69` |
-| The production adapters (two embedding providers, the Lance store, and the corpus text-rows reader), none importing its Protocol | indirect | yes | `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:285`, `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:193`, `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:597`, `packages/atif-embed/src/atif_embed/infrastructure/corpus_text_rows.py:229` |
+| The production adapters (two embedding providers, the Lance store, and the corpus text-rows reader), none importing its Protocol | indirect | yes | `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:285`, `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:193`, `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:598`, `packages/atif-embed/src/atif_embed/infrastructure/corpus_text_rows.py:229` |
 | `test_converter_adapter.py`: imports `ConverterPort` and binds `RealConverter` to it by annotation; `test_embed_ports.py` and `test_models_ports.py` do the same for the embed and model ports | test | yes | `packages/atif-cli/tests/test_converter_adapter.py:17` and `packages/atif-cli/tests/test_converter_adapter.py:92`, `packages/atif-embed/tests/test_embed_ports.py:27` |
 | `[tool.coverage.report] exclude_also`: a bare `...` line is excluded because a Protocol body is a signature | config | no | `pyproject.toml:670-673` |
 
@@ -236,8 +236,8 @@ surfaces above exist as duplicated strings and Protocols instead of imports.
 | `atif_cli`: the composition root, absent from `independence.modules` and listed in `forbidden_modules`; it declares its siblings and NOT atif-models, so the comment granting it that permission describes an unused allowance | indirect | likely | `pyproject.toml:626`, `pyproject.toml:632`, `packages/atif-cli/pyproject.toml:32-36` |
 | `ConverterPort`: exists because atif-corpus may not import atif-converter | indirect | yes | `packages/atif-corpus/src/atif_corpus/domain/ports.py:5-9` |
 | `TextRowsPort`: exists because atif-embed may not import atif-duck | indirect | yes | `packages/atif-embed/src/atif_embed/domain/ports.py:11-15` |
-| The `embedding_guard` twins: one rule, copied into atif-duck and atif-embed | direct import | yes | `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:51` and `packages/atif-embed/src/atif_embed/domain/embedding_guard.py:38` |
-| `test_guard_twin_pin.py`: reads the atif-duck copy as SOURCE TEXT via `ast`, never importing it | test | yes | `packages/atif-embed/tests/test_guard_twin_pin.py:41` and `packages/atif-embed/tests/test_guard_twin_pin.py:55-72` |
+| The `embedding_guard` twins: one rule, copied into atif-duck and atif-embed | direct import | yes | `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:52` and `packages/atif-embed/src/atif_embed/domain/embedding_guard.py:39` |
+| `test_guard_twin_pin.py`: reads the atif-duck copy as SOURCE TEXT via `ast`, never importing it | test | yes | `packages/atif-embed/tests/test_guard_twin_pin.py:44` and `packages/atif-embed/tests/test_guard_twin_pin.py:58-75` |
 | The independent corpus readers | indirect | yes | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:637`, `packages/atif-embed/src/atif_embed/infrastructure/corpus_text_rows.py:166`, `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:212` |
 | `[tool.coverage.run] source`: the same import packages, named rather than pathed | config | likely | `pyproject.toml:646-654` |
 
@@ -269,7 +269,7 @@ local to a view's raw reader, or to the columnar schema, changes what the lake m
 | `test_lake.py`: pins `LAKE_SCHEMA_VERSION` and the digest together, so any change to a shape the lake derives from fails until someone decides whether it needs a version bump and re-pins | test | yes | `packages/atif-duck/tests/test_lake.py:142` |
 | `DuckLakeSessionSink`, `rebuild_lake`, `verify_lake`, `compact_lake`: the writer and its maintenance, all built from `LAKE_TABLES` | direct import | yes | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:895`, `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1136` |
 | `atif_cli.lake` and `atif_cli.corpus`: the `lake` and `corpus slim` commands, importing the lake module inside their command bodies | direct import | likely | `packages/atif-cli/src/atif_cli/lake.py:289`, `packages/atif-cli/src/atif_cli/corpus.py:238` |
-| `atif_cli.app`: attaches the lake for every reading command and wires the sink into `materialize` | direct import | likely | `packages/atif-cli/src/atif_cli/app.py:1878-1879`, `packages/atif-cli/src/atif_cli/app.py:1133` |
+| `atif_cli.app`: attaches the lake for every reading command and wires the sink into `materialize` | direct import | likely | `packages/atif-cli/src/atif_cli/app.py:1879-1880`, `packages/atif-cli/src/atif_cli/app.py:1133` |
 | `atif_cli.lake_sessions` and `atif_cli.embed_lake`: the adapters that let `analyze` and `embed` read sessions and steps from the lake | direct import | likely | `packages/atif-cli/src/atif_cli/lake_sessions.py:53`, `packages/atif-cli/src/atif_cli/embed_lake.py:70` |
 | The conformance tool's engine leg: loads fixtures into a temporary lake and verifies it | direct import | likely | `conformance/atif_conformance/engine/lake.py:32-41` |
 
@@ -293,17 +293,17 @@ driving the CLI reads, so the dict is the surface, not the individual numbers, a
 | --- | --- | --- | --- |
 | `atif_cli.app`: the module-scope import; the dict is on the lean path | direct import | yes | `packages/atif-cli/src/atif_cli/app.py:80` |
 | `atif_cli.app.convert`: exits `invalid_input`, `empty_session`, `runtime_error`, `validation_error` | direct import | yes | `packages/atif-cli/src/atif_cli/app.py:849-879` |
-| `atif_cli.app.query`: `parse_error`, raised after the classified envelope is emitted | direct import | yes | `packages/atif-cli/src/atif_cli/app.py:1698-1709` |
-| `atif_cli.app.embed`: `invalid_input` plus a `EXIT_CODES[kind]` dispatch over the classifier's verdict | direct import | yes | `packages/atif-cli/src/atif_cli/app.py:2414-2465` |
-| `atif_cli.app.search`: `no_embeddings`, the exit that tells an operator to run `embed` | direct import | yes | `packages/atif-cli/src/atif_cli/app.py:2731-2758` |
-| `atif_cli.app.examples`: `invalid_input` on an unknown `--category` / `--requires` value | direct import | yes | `packages/atif-cli/src/atif_cli/app.py:2984-2994` |
+| `atif_cli.app.query`: `parse_error`, raised after the classified envelope is emitted | direct import | yes | `packages/atif-cli/src/atif_cli/app.py:1699-1710` |
+| `atif_cli.app.embed`: `invalid_input` plus a `EXIT_CODES[kind]` dispatch over the classifier's verdict | direct import | yes | `packages/atif-cli/src/atif_cli/app.py:2415-2467` |
+| `atif_cli.app.search`: `no_embeddings`, the exit that tells an operator to run `embed` | direct import | yes | `packages/atif-cli/src/atif_cli/app.py:2735-2762` |
+| `atif_cli.app.examples`: `invalid_input` on an unknown `--category` / `--requires` value | direct import | yes | `packages/atif-cli/src/atif_cli/app.py:2988-2998` |
 | `atif_cli.read`: `invalid_input`, and `session_not_found`, `ambiguous_session`, and `step_not_found` through one `EXIT_CODES[kind]` lookup | direct import | yes | `packages/atif-cli/src/atif_cli/read.py:70`, `packages/atif-cli/src/atif_cli/read.py:623`, `packages/atif-cli/src/atif_cli/read.py:650-676` |
-| `atif_cli.find`, `atif_cli.sessions`, `atif_cli.describe`: `invalid_input` for a flag value, the session lookup kinds in `find --session`, `catalog_error` for an unknown view | direct import | yes | `packages/atif-cli/src/atif_cli/find.py:493-499`, `packages/atif-cli/src/atif_cli/find.py:534`, `packages/atif-cli/src/atif_cli/sessions.py:103`, `packages/atif-cli/src/atif_cli/describe.py:53` |
+| `atif_cli.find`, `atif_cli.sessions`, `atif_cli.describe`: `invalid_input` for a flag value, the session lookup kinds in `find --session`, `catalog_error` for an unknown view | direct import | yes | `packages/atif-cli/src/atif_cli/find.py:493-499`, `packages/atif-cli/src/atif_cli/find.py:534`, `packages/atif-cli/src/atif_cli/sessions.py:103`, `packages/atif-cli/src/atif_cli/describe.py:54` |
 | `atif_cli.lake`, `atif_cli.corpus`: `lake_unavailable` and `lake_mismatch`, plus `runtime_error` when a file could not be compressed | direct import | yes | `packages/atif-cli/src/atif_cli/lake.py:62`, `packages/atif-cli/src/atif_cli/lake.py:268`, `packages/atif-cli/src/atif_cli/corpus.py:421-427` |
-| `atif_cli.app.registered_connection`: the connection `read`, `find`, `sessions`, and `describe` share, which exits `root_refused`, `invalid_input`, and `lake_unavailable` on their behalf | direct import | yes | `packages/atif-cli/src/atif_cli/app.py:1958-2059` |
+| `atif_cli.app.registered_connection`: the connection `read`, `find`, `sessions`, and `describe` share, which exits `root_refused`, `invalid_input`, and `lake_unavailable` on their behalf | direct import | yes | `packages/atif-cli/src/atif_cli/app.py:1959-2060` |
 | `atif_cli.duck_errors`: classifies `duckdb.Error` into parse / catalog / runtime plus `embedding_mismatch` | direct import | yes | `packages/atif-cli/src/atif_cli/duck_errors.py:26` and `packages/atif-cli/src/atif_cli/duck_errors.py:35-90` |
 | `atif_cli.cron`: the `install` / `status` companion to the cron lanes, which exits `invalid_input` when it can't find the refresh script; the lane itself, `scripts/atif-sql-refresh.sh`, suppresses retries on code 78 | direct import | likely | `packages/atif-cli/src/atif_cli/cron.py:38` and `packages/atif-cli/src/atif_cli/cron.py:439`, `scripts/atif-sql-refresh.sh:592` |
-| `ClassifiedError.to_payload()`: the JSON error envelope on non-TTY stderr | indirect | likely | `packages/atif-cli/src/atif_cli/errors.py:83-91` |
+| `ClassifiedError.to_payload()`: the JSON error envelope on non-TTY stderr | indirect | likely | `packages/atif-cli/src/atif_cli/errors.py:101-109` |
 | `test_app.py`: asserts against the dict, never against a literal, except where the number itself is the claim | test | yes | `packages/atif-cli/tests/test_app.py:42` and `packages/atif-cli/tests/test_app.py:1554` |
 | `test_cron.py`, `test_integration.py`, `test_vss_commands.py`: more suites keyed off the dict | test | yes | `packages/atif-cli/tests/test_cron.py:44`, `packages/atif-cli/tests/test_integration.py:147`, `packages/atif-cli/tests/test_vss_commands.py:23` |
 | `docs/CONTRACT.md:402-502` §CLI: the documented command surface these codes are raised from | config | likely | `docs/CONTRACT.md:402-502` |
@@ -380,7 +380,7 @@ it.
 | `atif_cli.errors`: kept `atif_*`-free and duckdb-free so it stays on the lean path | direct import | yes | `packages/atif-cli/src/atif_cli/errors.py:19-21` |
 | `atif_cli.duck_errors`: the concrete `duckdb.Error` classifier, split out for exactly that reason | direct import | yes | `packages/atif-cli/src/atif_cli/duck_errors.py:26` and `packages/atif-cli/src/atif_cli/duck_errors.py:35` |
 | `atif_duck.domain.examples`: a pure domain module with no duckdb import, safe on the lean path | direct import | yes | `packages/atif-duck/src/atif_duck/domain/examples.py:31-32` |
-| Deferred imports inside the bodies of the nine commands `atif_cli.app` defines (`convert`, `materialize`, `status`, `query`, `analyze`, `embed`, `search`, `examples`, `schema`) | runtime dispatch | likely | `packages/atif-cli/src/atif_cli/app.py:834`, `packages/atif-cli/src/atif_cli/app.py:1738`, `packages/atif-cli/src/atif_cli/app.py:3064` |
+| Deferred imports inside the bodies of the nine commands `atif_cli.app` defines (`convert`, `materialize`, `status`, `query`, `analyze`, `embed`, `search`, `examples`, `schema`) | runtime dispatch | likely | `packages/atif-cli/src/atif_cli/app.py:834`, `packages/atif-cli/src/atif_cli/app.py:1739`, `packages/atif-cli/src/atif_cli/app.py:3068` |
 | `atif_cli.corpus`, `cron`, `describe`, `find`, `lake`, `read`, `scope`, and `sessions`: each imported at module scope, so each must itself stay lean and defer its own heavy imports into its command bodies | direct import | yes | `packages/atif-cli/src/atif_cli/app.py:77-95` |
 | `if TYPE_CHECKING:` blocks: the only way to name a heavy type in an annotation on this path | direct import | likely | `packages/atif-cli/src/atif_cli/app.py:97` |
 
@@ -401,7 +401,7 @@ it.
 
 ## Other notable surfaces
 
-- **`DEFAULT_PRICING`** (`packages/atif-duck/src/atif_duck/domain/catalog.py:841`): models with
+- **`DEFAULT_PRICING`** (`packages/atif-duck/src/atif_duck/domain/catalog.py:842`): models with
   published list rates. A model absent here lands in `cost_estimate`'s `unpriced_steps` rather than
   being dropped, and tests pin the table: an exact oracle
   (`packages/atif-duck/tests/test_duck_views.py:525`) and a corpus-coverage gate
@@ -425,7 +425,7 @@ it.
 - **`RECOVERY_HINT`** (`packages/atif-embed/src/atif_embed/domain/embedding_guard.py:30` and its
   atif-duck twin): one operator instruction, pinned by assertions including one that forbids naming a
   home directory and one that forbids inlining the path at the raise site
-  (`packages/atif-embed/tests/test_guard_twin_pin.py:85-100`).
+  (`packages/atif-embed/tests/test_guard_twin_pin.py:88-103`).
 - **The `# noqa: S608` sites**: `S608` is enforced, and each suppression carries its
   static-catalog reason inline; some of them are in the examples generator, where the interpolated
   name comes from the catalog rather than from user input
@@ -433,7 +433,7 @@ it.
   `packages/atif-duck/src/atif_duck/domain/examples.py:262`, `pyproject.toml:213-216`).
 - **Watermark and quiescence** (`packages/atif-corpus/src/atif_corpus/domain/watermark.py:57`): the
   freshness rule that decides what `materialize` re-converts, surfaced to `status` through the
-  producer's public `read_watermark` (`packages/atif-cli/src/atif_cli/app.py:1447`) rather than a
+  producer's public `read_watermark` (`packages/atif-cli/src/atif_cli/app.py:1448`) rather than a
   private reader.
 
 ## See also

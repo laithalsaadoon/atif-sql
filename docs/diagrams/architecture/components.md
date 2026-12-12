@@ -98,7 +98,7 @@ three: `sync_sessions` is the method of `DuckLakeSessionSink`, `spec_for` is a m
 and `describe` live in their own modules and are registered by `app.command(...)` calls, as are
 the `cron`, `lake`, and `corpus` sub-apps (`packages/atif-cli/src/atif_cli/app.py:144-156`). `app`
 is the `cyclopts.App` at `packages/atif-cli/src/atif_cli/app.py:130`
-and `main` at `packages/atif-cli/src/atif_cli/app.py:3177` is the `atif-sql`
+and `main` at `packages/atif-cli/src/atif_cli/app.py:3181` is the `atif-sql`
 console script declared at `pyproject.toml:74`.
 
 | Class | Workspace member | Method entry | Declared at |
@@ -106,16 +106,16 @@ console script declared at `pyproject.toml:74`.
 | `AtifCliApp` | atif-cli | `convert` | `packages/atif-cli/src/atif_cli/app.py:788` |
 | `AtifCliApp` | atif-cli | `materialize` | `packages/atif-cli/src/atif_cli/app.py:992` |
 | `AtifCliApp` | atif-cli | `status` | `packages/atif-cli/src/atif_cli/app.py:1344` |
-| `AtifCliApp` | atif-cli | `query` | `packages/atif-cli/src/atif_cli/app.py:1551` |
+| `AtifCliApp` | atif-cli | `query` | `packages/atif-cli/src/atif_cli/app.py:1552` |
 | `AtifCliApp` | atif-cli | `sessions` | `packages/atif-cli/src/atif_cli/sessions.py:279` |
 | `AtifCliApp` | atif-cli | `find` | `packages/atif-cli/src/atif_cli/find.py:353` |
 | `AtifCliApp` | atif-cli | `read` | `packages/atif-cli/src/atif_cli/read.py:680` |
-| `AtifCliApp` | atif-cli | `describe` | `packages/atif-cli/src/atif_cli/describe.py:143` |
-| `AtifCliApp` | atif-cli | `analyze` | `packages/atif-cli/src/atif_cli/app.py:2068` |
-| `AtifCliApp` | atif-cli | `embed` | `packages/atif-cli/src/atif_cli/app.py:2284` |
-| `AtifCliApp` | atif-cli | `search` | `packages/atif-cli/src/atif_cli/app.py:2541` |
-| `AtifCliApp` | atif-cli | `examples` | `packages/atif-cli/src/atif_cli/app.py:2938` |
-| `AtifCliApp` | atif-cli | `schema` | `packages/atif-cli/src/atif_cli/app.py:3043` |
+| `AtifCliApp` | atif-cli | `describe` | `packages/atif-cli/src/atif_cli/describe.py:144` |
+| `AtifCliApp` | atif-cli | `analyze` | `packages/atif-cli/src/atif_cli/app.py:2069` |
+| `AtifCliApp` | atif-cli | `embed` | `packages/atif-cli/src/atif_cli/app.py:2285` |
+| `AtifCliApp` | atif-cli | `search` | `packages/atif-cli/src/atif_cli/app.py:2543` |
+| `AtifCliApp` | atif-cli | `examples` | `packages/atif-cli/src/atif_cli/app.py:2942` |
+| `AtifCliApp` | atif-cli | `schema` | `packages/atif-cli/src/atif_cli/app.py:3047` |
 | `AtifCliApp` | atif-cli | `cron` | `packages/atif-cli/src/atif_cli/cron.py:444` (`install`), `:480` (`status`) |
 | `AtifCliApp` | atif-cli | `lake` | `packages/atif-cli/src/atif_cli/lake.py:89` (`rebuild`), `:172` (`verify`), `:272` (`status`), `:316` (`compact`) |
 | `AtifCliApp` | atif-cli | `corpus` | `packages/atif-cli/src/atif_cli/corpus.py:315` (`slim`) |
@@ -128,11 +128,11 @@ console script declared at `pyproject.toml:74`.
 | `CorpusMaterializer` | atif-corpus | `read_watermark` | `packages/atif-corpus/src/atif_corpus/application/materialize.py:425` |
 | `CorpusMaterializer` | atif-corpus | `scan_source_root` | `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:382` |
 | `CorpusMaterializer` | atif-corpus | `build_plan` | `packages/atif-corpus/src/atif_corpus/domain/sessions.py:218` |
-| `DuckRegistry` | atif-duck | `register` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2316` |
+| `DuckRegistry` | atif-duck | `register` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2318` |
 | `DuckRegistry` | atif-duck | `register_lake_raw` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1072` |
 | `DuckRegistry` | atif-duck | `register_views` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1024` |
 | `DuckRegistry` | atif-duck | `register_vss` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1695` |
-| `DuckRegistry` | atif-duck | `register_macros` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1999` |
+| `DuckRegistry` | atif-duck | `register_macros` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2001` |
 | `DuckRegistry` | atif-duck | `register_authorship` | `packages/atif-duck/src/atif_duck/infrastructure/authorship.py:121` |
 | `DuckRegistry` | atif-duck | `register_find_text` | `packages/atif-duck/src/atif_duck/infrastructure/find_text.py:208` |
 | `DuckRegistry` | atif-duck | `register_analytics` | `packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191` |
@@ -162,7 +162,7 @@ console script declared at `pyproject.toml:74`.
 `register` binds the raw relations (through `register_lake_raw` when a lake is attached), then
 calls the other registrars in binding order: the views, the embeddings surface, the macros, the
 authorship surface, `find_text`, and the analytics pair
-(`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2395-2417`).
+(`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2397-2419`).
 `run_analyze` dispatches all six model stages from one table at
 `packages/atif-analytics/src/atif_analytics/application/analyze.py:117-124`.
 
@@ -190,9 +190,9 @@ root. Those edges are the whole of its outbound surface: an unanchored grep for
 | --- | --- | --- | --- |
 | `AtifCliApp -> AtifConverter` | converts | `packages/atif-cli/src/atif_cli/app.py:834-835` | `packages/atif-cli/src/atif_cli/app.py:846`, `:848` |
 | `AtifCliApp -> CorpusMaterializer` | materializes | `packages/atif-cli/src/atif_cli/app.py:1075` | `packages/atif-cli/src/atif_cli/app.py:1105` |
-| `AtifCliApp -> DuckRegistry` | registers | `packages/atif-cli/src/atif_cli/app.py:1741`, `:2019`, `:2658-2662` | `packages/atif-cli/src/atif_cli/app.py:1768` for `query`, `:2052` for `sessions`, `find`, `read`, and `describe`, `:2701` for `search` |
-| `AtifCliApp -> AnalyticsPipelines` | dispatches | `packages/atif-cli/src/atif_cli/app.py:2177` | `packages/atif-cli/src/atif_cli/app.py:2198` |
-| `AtifCliApp -> EmbedBackfill` | embeds | `packages/atif-cli/src/atif_cli/app.py:2409` | `packages/atif-cli/src/atif_cli/app.py:2443` |
+| `AtifCliApp -> DuckRegistry` | registers | `packages/atif-cli/src/atif_cli/app.py:1742`, `:2020`, `:2662-2666` | `packages/atif-cli/src/atif_cli/app.py:1769` for `query`, `:2053` for `sessions`, `find`, `read`, and `describe`, `:2705` for `search` |
+| `AtifCliApp -> AnalyticsPipelines` | dispatches | `packages/atif-cli/src/atif_cli/app.py:2178` | `packages/atif-cli/src/atif_cli/app.py:2199` |
+| `AtifCliApp -> EmbedBackfill` | embeds | `packages/atif-cli/src/atif_cli/app.py:2410` | `packages/atif-cli/src/atif_cli/app.py:2445` |
 | `AnalyticsPipelines -> ModelRegistry` | resolves | `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:52` | `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:55`, `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:58` |
 
 ### Relationships the import contracts forbid

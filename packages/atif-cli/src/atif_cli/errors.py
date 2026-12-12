@@ -30,7 +30,7 @@ from typing import Any
 EXIT_CODES: dict[str, int] = {
     "ok": 0,
     "empty_session": 2,  # convert: session parsed but produced no trajectory
-    "no_embeddings": 2,  # search: store empty — run `atif-sql embed --all --no-dry-run`
+    "no_embeddings": 2,  # search: the store is empty; the hint is EMBED_HINT
     "invalid_input": 64,  # malformed user-supplied flags / paths
     "parse_error": 64,  # malformed SQL
     "catalog_error": 65,  # unknown view/macro/column
@@ -71,6 +71,24 @@ EXIT_CODES: dict[str, int] = {
 }
 
 
+#: What an embedding run costs, in the words every hint uses.
+EMBED_COST = (
+    "embedding calls a paid model on Amazon Bedrock under the default provider and is free "
+    "with ATIF_SQL_EMBED_PROVIDER=gemma"
+)
+
+#: How a hint tells a reader to fill the embeddings store: the free preview
+#: first, then a run with an explicit scope, then what the run costs. A hint is
+#: often followed to the letter by a coding agent, so none names a full paid
+#: backfill as the one thing to run. ``tests/test_paid_hints.py`` holds every
+#: message in the workspace that names such a run to these three parts.
+EMBED_HINT = (
+    "preview with `atif-sql embed --all --dry-run`, then embed with `atif-sql embed --limit N` "
+    "or `--all`; embedding calls a paid model on Amazon Bedrock under the default provider and "
+    "is free with ATIF_SQL_EMBED_PROVIDER=gemma"
+)
+
+
 @dataclass(frozen=True, slots=True)
 class ClassifiedError:
     """The structured shape of a CLI error after classification."""
@@ -91,4 +109,4 @@ class ClassifiedError:
         }
 
 
-__all__ = ["EXIT_CODES", "ClassifiedError"]
+__all__ = ["EMBED_COST", "EMBED_HINT", "EXIT_CODES", "ClassifiedError"]

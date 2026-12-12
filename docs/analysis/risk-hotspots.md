@@ -111,12 +111,12 @@ missing cost, not as an error.
 
 The composition root, and the only module that imports the other members together
 (`packages/atif-cli/src/atif_cli/app.py:3-9`). It has more commits than any other source file: 34,
-ten of them in the window. Its uncovered units sit in `status` (`:1344-1536`, the table rendering at
-`:1483-1509`), in `registered_connection` (`:1958-2059`), which every reading command opens the
+ten of them in the window. Its uncovered units sit in `status` (`:1344-1537`, the table rendering at
+`:1484-1510`), in `registered_connection` (`:1959-2060`), which every reading command opens the
 catalog through, and in `materialize` (`:992-1175`). Two of those gaps are error paths a user meets:
 the exit 78 refusal when a pass is aimed at the other agent's corpus (`:1150-1159`), and the exit 64
-for a malformed `ATIF_SQL_QUERY_MEMORY_LIMIT` or `ATIF_SQL_QUERY_THREADS` (`:2005-2014`). It builds
-no SQL text of its own: `search_rows` (`:2849`) binds its values as parameters.
+for a malformed `ATIF_SQL_QUERY_MEMORY_LIMIT` or `ATIF_SQL_QUERY_THREADS` (`:2006-2015`). It builds
+no SQL text of its own: `search_rows` (`:2853`) binds its values as parameters.
 
 ### `atif_analytics.application.use_cases.friction`
 

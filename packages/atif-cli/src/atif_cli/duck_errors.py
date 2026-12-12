@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import duckdb
 
-from atif_cli.errors import EXIT_CODES, ClassifiedError
+from atif_cli.errors import EMBED_HINT, EXIT_CODES, ClassifiedError
 from atif_duck.domain.embedding_guard import EmbeddingProviderMismatch
 
 #: What ``register`` can raise: DuckDB DDL failures plus the embedding-store
@@ -77,8 +77,8 @@ def classify_registration_error(exc: Exception) -> ClassifiedError:
             kind="embedding_mismatch",
             exit_code=EXIT_CODES["embedding_mismatch"],
             message=str(exc),
-            hint="delete the Lance store and re-run `atif-sql embed --all --no-dry-run`, "
-            "or point ATIF_SQL_EMBED_MODEL_ID at the model that wrote it",
+            hint="point ATIF_SQL_EMBED_MODEL_ID at the model that wrote the store, or delete "
+            f"the store and embed again: {EMBED_HINT}",
         )
     if isinstance(exc, duckdb.Error):
         return classify_duckdb_error(exc)

@@ -148,7 +148,7 @@ class TestUnreadableStore:
         assert bound is False
         assert con.execute("SELECT count(*) FROM message_embeddings").fetchone() == (0,)
         assert any("can't open" in line and str(lance_uri) in line for line in lines)
-        assert not any("to backfill" in line for line in lines)
+        assert not any("the run that fills it" in line for line in lines)
 
     def test_a_store_without_a_dataset_still_asks_for_an_embed(
         self, con: duckdb.DuckDBPyConnection, tmp_path: Path
@@ -161,7 +161,7 @@ class TestUnreadableStore:
             assert register_vss(con, lance_uri=store) is False
         finally:
             logger.remove(sink)
-        assert any("to backfill" in line for line in lines)
+        assert any("the run that fills it" in line for line in lines)
         assert not any("can't open" in line for line in lines)
 
     def test_lance_store_unreadable_tells_damaged_from_healthy_and_absent(

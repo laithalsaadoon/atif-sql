@@ -23,10 +23,11 @@ from __future__ import annotations
 #: directory — naming a path the store isn't at makes the operator delete
 #: nothing and stay broken. Kept identical to atif-embed's twin copy.
 RECOVERY_HINT = (
-    "Re-embed under the new provider: rm -rf the Lance store directory "
-    "(ATIF_SQL_LANCE_URI, or <corpus-root>/embeddings_lance by default) "
-    "and re-run `atif-sql embed --all --no-dry-run` (a bare `atif-sql embed` "
-    "exits 64: a real run needs an explicit scope)."
+    "To embed again under the new provider, remove the Lance store directory "
+    "(ATIF_SQL_LANCE_URI, or <corpus-root>/embeddings_lance by default), preview with "
+    "`atif-sql embed --all --dry-run`, then run `atif-sql embed --all` (a bare `atif-sql embed` "
+    "exits 64: a real run needs an explicit scope). Embedding calls a paid model on Amazon "
+    "Bedrock under the default provider and is free with ATIF_SQL_EMBED_PROVIDER=gemma."
 )
 
 
