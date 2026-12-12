@@ -474,10 +474,10 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  # WHAT A MAINTAINER CONFIGURES ON PYPI, BEFORE THE FIRST RUN
-  # ---------------------------------------------------------
-  # At <https://pypi.org/manage/account/publishing/> (the ACCOUNT-level "Publishing" page, not a
-  # project page — the project does not exist yet), add ONE GitHub "pending publisher":
+  # THE TRUSTED PUBLISHER THIS JOB PUBLISHES THROUGH
+  # ------------------------------------------------
+  # `atif-sql` is a project on PyPI with ONE trusted publisher, and PyPI accepts an upload only
+  # when this run's OIDC claims match every field of it:
   #
   #     PyPI project name:  atif-sql
   #     Owner:              laithalsaadoon
@@ -485,23 +485,23 @@ jobs:
   #     Workflow name:      publish.yml        <- this file's name, not its `name:` field
   #     Environment name:   pypi               <- must match `environment.name` below
   #
-  # One publisher, because one distribution. The six module boundaries under packages/* are not
+  # One publisher, because one distribution. The seven module trees under packages/* are not
   # published and need no registration: they ship inside this wheel, and nothing resolves them
   # from an index.
   #
-  # Two properties of that form decide whether a release succeeds:
+  # Two properties of that registration decide whether a release succeeds:
   #
   #   * The environment name is optional to PyPI and mandatory here. It is the claim that ties a
   #     publish to the reviewer-gated environment; omitted, any workflow run in this repository
   #     could publish, and PyPI emails the owners to say so.
-  #   * A pending publisher does NOT reserve the name. It is valid only until somebody else
-  #     registers that project, at which point it is silently invalidated. `atif-sql` was
-  #     unclaimed on PyPI and TestPyPI when probed on 2026-08-28.
+  #   * The match is exact. Renaming this file or the `pypi` environment, or moving the
+  #     repository to another owner, needs the publisher edited on the project's Publishing
+  #     page first.
   #
-  # On the first successful upload the pending publisher becomes a normal one and needs no
-  # further configuration. Until then this job fails with a 403 and a PyPI response naming the
-  # publisher it could not find — that pair means "the bootstrap has not happened yet", not
-  # "the workflow is wrong".
+  # A 403 with a PyPI response naming the publisher it could not find means this run's claims
+  # do not match that registration: check the workflow filename, the environment name and the
+  # owner. A project that is not on PyPI yet (a fork publishing under its own name) starts from
+  # a pending publisher instead; RELEASING.md, "The PyPI trusted publisher", has both cases.
   #
   # NO TESTPYPI REHEARSAL, deliberately
   # -----------------------------------

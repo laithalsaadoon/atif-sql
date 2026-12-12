@@ -1,5 +1,7 @@
-# Dependabot version updates for the two dependency sets this repository actually has: the
-# uv-resolved Python closure, and the actions its own workflows pin.
+# Dependabot version updates for two of this repository's three dependency sets: the
+# uv-resolved Python closure, and the actions its own workflows pin. The third, the docs
+# site's pnpm closure (site/pnpm-lock.yaml), has no entry here, so Dependabot opens no
+# version-update pull request for it.
 #
 # `# yaml-language-server:` gives an editor and `check-jsonschema` the same schema GitHub
 # validates against. That schema lags GitHub in three known places (it caps `cooldown.include`

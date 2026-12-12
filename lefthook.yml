@@ -134,9 +134,9 @@ pre-push:
       run: mise run lint
 
     - name: typecheck
-      # ty only. pyright's strict baseline is non-zero on purpose (see
-      # `mise run typecheck:pyright`), so gating a push on it would gate on work nobody has
-      # done yet.
+      # ty only. pyright strict is held at zero errors too, by `mise run check` and CI (see
+      # `mise run typecheck:pyright`); that task declares no `sources`, so here it would
+      # run in full on every push.
       run: mise run typecheck
       skip:
         - merge
