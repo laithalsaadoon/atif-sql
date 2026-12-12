@@ -74,7 +74,7 @@ _FIND_SQL = f"""
      {{where}}
      ORDER BY {_RANK}
      LIMIT ?
-"""  # noqa: S608 - module constants only
+"""  # noqa: S608  # nosec B608 - module constants only; every value is bound
 
 #: Under ``--all-corpora`` each hit also names its corpus, looked up for the
 #: returned hits only. The corpus is the last sort key: a session id two
@@ -84,7 +84,7 @@ _FIND_ALL_CORPORA_SQL = f"""
       FROM ({{inner}}) f
       LEFT JOIN sessions c ON c.session_id = f.session_id
      ORDER BY {_RANK}, corpus
-"""  # noqa: S608 - module constants only
+"""  # noqa: S608  # nosec B608 - module constants only; every value is bound
 
 _WHERE_SOURCE = "source = ?"
 _WHERE_KIND_IN = "list_contains(CAST(? AS VARCHAR[]), kind)"

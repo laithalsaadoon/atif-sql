@@ -25,7 +25,7 @@ Four files outside the ten carry a signal a reader may be looking for:
 | 14 | `atif_analytics.application.use_cases.narrate` | 3.5 | The other stage that runs on request and bills one call per window; `U` is 35. |
 | 16 | `atif_analytics.infrastructure.parquet_cache` | 2.5 | The one unguarded IO window in the tree (`H` is 1); every analysis stage writes through it. |
 | 21 | `atif_duck.infrastructure.registry` | 2.3 | Holds 27 of the 91 SQL statements built as text (ruff's count), more than any other file; `U` is 23. |
-| 26 | `atif_cli.find` | 1.4 | The only file with open scanner warnings (`W` is 2). |
+| 26 | `atif_cli.find` | 1.4 | The only file with scanner warnings at the measured commit (`W` is 2). Both sites carry bandit's marker now, which takes 1.0 off this score. |
 
 ## The score and where each input came from
 
@@ -70,8 +70,8 @@ Notes on the inputs:
 - **SQL built as text is audited, not scanned.** ruff counts 91 statements under `packages/*/src`
   that interpolate (`ruff check --select S608 --ignore-noqa`), in 16 files, 27 of them in the
   registry. bandit, which splits statements differently, counts 90 with `--ignore-nosec`, 28 of them
-  in the registry. Each carries a marker that names what it interpolates, and all but
-  the two in `atif_cli.find` carry bandit's marker as well. [Tech debt](../insights/tech-debt.md)
+  in the registry. Each carries ruff's marker and bandit's, naming what it interpolates
+  (the two in `atif_cli.find` gained bandit's after this measurement). [Tech debt](../insights/tech-debt.md)
   has the row and names the test that audits them.
 
 Churn is not an input. One person wrote 195 of the 220 commits and every one of the 93 that change
@@ -200,11 +200,12 @@ their rows through the same call
 
 ### `atif_cli.find`
 
-Rank 26, with the tree's two open scanner warnings. `_FIND_SQL` and `_FIND_ALL_CORPORA_SQL`
-(`packages/atif-cli/src/atif_cli/find.py:71-77`, `:82-87`) are f-strings over module constants, and
-each carries `# noqa: S608` without `# nosec B608`, so ruff is satisfied and bandit reports both as
-`B608` at `MEDIUM` severity. Every value in them is a bound parameter (`:68-70`). The gap is the
-missing marker, and the file sits outside the AST audit that reads the other SQL builders.
+Rank 26 at the measured commit, on the tree's two scanner warnings. `_FIND_SQL` and
+`_FIND_ALL_CORPORA_SQL` (`packages/atif-cli/src/atif_cli/find.py:71-77`, `:82-87`) are f-strings
+over module constants. At that commit each carried `# noqa: S608` without `# nosec B608`, so ruff
+was satisfied and bandit reported both as `B608` at `MEDIUM` severity. Each carries both markers
+now, naming what it interpolates, and every value in them is a bound parameter (`:68-70`). The
+file still sits outside the AST audit that reads the other SQL builders.
 
 ## See also
 
