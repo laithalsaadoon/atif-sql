@@ -152,7 +152,7 @@ Merges small files, rewrites delete-heavy ones, expires snapshots older than
 is an hour old, so a reader holding the previous published catalog keeps every file it names.
 `atif-sql lake compact` calls it.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1299-1344`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1339-1384`
 
 ### `ConversionOutput`
 
@@ -273,15 +273,18 @@ class DuckLakeSessionSink:
     load_batch_size: int = DEFAULT_LOAD_BATCH_SIZE
     memory_limit_bytes: int | None = None
     stage_workers: int = 1
+    stage_worker_setup: Callable[[], None] | None = None
 ```
 
 The atif-duck implementation of the atif-corpus `SessionSink` port, satisfied structurally because
 the two members may not import each other. `sync_sessions` makes the lake's rows for a batch of
 session ids equal their published artifacts under the writer lock. It returns without writing when
 no lake exists, and raises on anything else, which makes materialize record the sessions as
-pending.
+pending. `stage_worker_setup` runs once in each staging worker when `stage_workers` is more than one:
+a spawned worker never ran the caller's process setup, and atif-cli passes the function that
+installs its stderr log sink.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:867-948`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:894-983`
 
 ### `EmbeddingProviderMismatch`
 
@@ -372,7 +375,7 @@ Reads the published reader catalog and reports the schema identity, the corpora,
 file counts, and the last write. It takes no lock, so it never waits on a writer.
 `atif-sql lake status` and `atif-sql status` call it.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1222-1273`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1262-1313`
 
 ### `LakeCorpus`
 
@@ -419,7 +422,7 @@ A lake attached to a query connection, and what the sandbox must grant for it: t
 views are scoped to (`None` for every corpus), every data and delete file of the attached snapshot,
 the corpora the lake holds, and their roots. `register` takes one as `lake`.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:956-968`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:991-1003`
 
 ### `LakeSettings`
 
@@ -520,7 +523,7 @@ The console-script entry point behind the `atif-sql` command; it replaces loguru
 with WARNING-and-up (`ATIF_SQL_LOG_LEVEL` widens it) so routine reads keep stderr quiet, then hands
 off to the cyclopts app and turns a cyclopts usage error into exit `64`.
 
-`packages/atif-cli/src/atif_cli/app.py:2943-2976`
+`packages/atif-cli/src/atif_cli/app.py:2947-2980`
 
 ### `MaterializationReport`
 
@@ -716,14 +719,16 @@ def rebuild_lake(
     lock_timeout_seconds: float = DEFAULT_LOCK_TIMEOUT_SECONDS,
     memory_limit_bytes: int | None = None,
     stage_workers: int = 1,
+    stage_worker_setup: Callable[[], None] | None = None,
 ) -> RebuildReport:
 ```
 
 Loads every corpus's per-session artifacts into a fresh lake built beside the old one, then
 renames it into place. The writer lock is held throughout, so no materialize pass writes to the
 lake being replaced, and a reader sees the whole old lake or the whole new one.
+`stage_worker_setup` is the hook `DuckLakeSessionSink` takes.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:835-859`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:857-886`
 
 ### `RefusalError`
 
@@ -820,7 +825,7 @@ def registered_corpora(layout: LakeLayout) -> dict[str, LakeCorpus]:
 The corpora the published lake holds, by name. It is empty when there is no lake or the lake
 can't be read.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:817-832`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:839-854`
 
 ### `review_prompt`
 
@@ -977,6 +982,7 @@ def verify_lake(
     use_session_parquet: bool = True,
     batch_size: int = DEFAULT_LOAD_BATCH_SIZE,
     stage_workers: int = 1,
+    stage_worker_setup: Callable[[], None] | None = None,
 ) -> VerifyReport:
 ```
 
@@ -984,8 +990,9 @@ Compares every session's rows, table by table, between the lake and its artifact
 and an order-free content hash. It reads the published catalog, so it needs no lock and can run
 beside a writer. `use_session_parquet=False` reads every session from its trajectory and ignores
 the parquet artifacts, which is how `corpus slim` checks a corpus before it deletes them.
+`stage_worker_setup` is the hook `DuckLakeSessionSink` takes.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1101-1175`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1136-1215`
 
 ### `VIEW_NAMES`
 

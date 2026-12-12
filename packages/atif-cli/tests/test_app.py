@@ -1988,13 +1988,13 @@ class TestMaterializeWorkers:
     def test_flag_reaches_the_use_case_with_the_worker_setup_hook(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        from atif_cli.app import _materialize_worker_setup
+        from atif_cli.app import worker_log_setup
 
         calls = self._run(tmp_path, monkeypatch, workers=3)
 
         assert len(calls) == 1
         assert calls[0]["workers"] == 3
-        assert calls[0]["worker_setup"] is _materialize_worker_setup
+        assert calls[0]["worker_setup"] is worker_log_setup
         assert json.loads(capsys.readouterr().out)["workers"] == 3
 
     def test_env_supplies_the_default(
@@ -2039,10 +2039,10 @@ class TestMaterializeWorkers:
         """Run the hook in-process: DEBUG must vanish and WARNING must stay."""
         from loguru import logger
 
-        from atif_cli.app import _materialize_worker_setup
+        from atif_cli.app import worker_log_setup
 
         monkeypatch.delenv(LOG_LEVEL_ENV, raising=False)
-        _materialize_worker_setup()
+        worker_log_setup()
         logger.debug("worker-debug-line")
         logger.warning("worker-warning-line")
         err = capsys.readouterr().err

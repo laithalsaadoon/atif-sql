@@ -511,11 +511,27 @@ class Staging:
     #: The process pool staging runs on, opened by :func:`_stage_pool` for a
     #: whole load (``None``: stage in this process).
     pool: Executor | None = None
+    #: Run once in each pool worker before it stages anything. A spawned
+    #: worker is a new interpreter that never ran the caller's process setup,
+    #: so it starts with loguru's default DEBUG sink on stderr; the
+    #: composition root passes the hook that installs its own sink. Pickled
+    #: into the worker, so it has to be a module-level callable.
+    worker_setup: Callable[[], None] | None = None
 
     @classmethod
-    def beside(cls, layout: LakeLayout, *, workers: int = 1) -> Staging:
+    def beside(
+        cls,
+        layout: LakeLayout,
+        *,
+        workers: int = 1,
+        worker_setup: Callable[[], None] | None = None,
+    ) -> Staging:
         """``<root>.load-<pid>``, a sibling of the lake root (swept if a dead process left it)."""
-        return cls(layout.root.with_name(f"{layout.root.name}.load-{os.getpid()}"), workers)
+        return cls(
+            layout.root.with_name(f"{layout.root.name}.load-{os.getpid()}"),
+            workers,
+            worker_setup=worker_setup,
+        )
 
 
 @contextlib.contextmanager
@@ -523,7 +539,8 @@ def _stage_pool(staging: Staging) -> Generator[Staging]:
     """``staging`` with a spawn-context process pool of ``staging.workers``, for a whole load.
 
     One pool for every batch of a load, so workers start once rather than
-    once per batch. With one worker, staging runs in this process.
+    once per batch. With one worker, staging runs in this process. Each
+    worker runs ``staging.worker_setup`` first, when one is given.
     """
     if staging.workers <= 1 or staging.pool is not None:
         yield staging
@@ -532,7 +549,9 @@ def _stage_pool(staging: Staging) -> Generator[Staging]:
     from concurrent.futures import ProcessPoolExecutor
 
     with ProcessPoolExecutor(
-        max_workers=staging.workers, mp_context=multiprocessing.get_context("spawn")
+        max_workers=staging.workers,
+        mp_context=multiprocessing.get_context("spawn"),
+        initializer=staging.worker_setup,
     ) as pool:
         yield dataclasses.replace(staging, pool=pool)
 
@@ -763,6 +782,7 @@ def _rebuild_locked(
     batch_size: int,
     memory_limit_bytes: int | None,
     stage_workers: int = 1,
+    stage_worker_setup: Callable[[], None] | None = None,
 ) -> RebuildReport:
     """Build a fresh lake beside the old one, then swap it in. Caller holds the lock."""
     started = time.perf_counter()
@@ -783,7 +803,9 @@ def _rebuild_locked(
                     con,
                     corpus,
                     batch_size=batch_size,
-                    staging=Staging.beside(layout, workers=stage_workers),
+                    staging=Staging.beside(
+                        layout, workers=stage_workers, worker_setup=stage_worker_setup
+                    ),
                 )
                 loaded.append((corpus.name, corpus.agent, count))
             # A load in batches leaves several small files per partition.
@@ -840,6 +862,7 @@ def rebuild_lake(
     lock_timeout_seconds: float = DEFAULT_LOCK_TIMEOUT_SECONDS,
     memory_limit_bytes: int | None = None,
     stage_workers: int = 1,
+    stage_worker_setup: Callable[[], None] | None = None,
 ) -> RebuildReport:
     """Load every corpus's per-session artifacts into a fresh lake and swap it into place.
 
@@ -848,6 +871,9 @@ def rebuild_lake(
     new one (or, for the instant between the two renames, none, and falls
     back to the per-session path). The writer lock is held throughout, so no
     materialize pass writes to the lake being replaced.
+
+    ``stage_worker_setup`` runs once in each staging worker when
+    ``stage_workers`` is above one (see :class:`Staging`).
     """
     with writer_lock(layout, timeout_seconds=lock_timeout_seconds):
         return _rebuild_locked(
@@ -856,6 +882,7 @@ def rebuild_lake(
             batch_size=batch_size,
             memory_limit_bytes=memory_limit_bytes,
             stage_workers=stage_workers,
+            stage_worker_setup=stage_worker_setup,
         )
 
 
@@ -869,8 +896,9 @@ class DuckLakeSessionSink:
     """Replace published sessions' rows in the lake: atif-corpus's ``SessionSink``.
 
     Satisfies the port structurally (the two packages may not import each
-    other). Runs in materialize's parent process only; nothing here is
-    pickled into a pool worker.
+    other). Runs in materialize's parent process only; the sink itself is
+    never pickled into a pool worker (``stage_worker_setup`` is, into the
+    staging workers this process starts).
     """
 
     layout: LakeLayout
@@ -879,6 +907,8 @@ class DuckLakeSessionSink:
     memory_limit_bytes: int | None = None
     #: Processes that stage a batch's parquet from its trajectories.
     stage_workers: int = 1
+    #: Run once in each staging worker (see :class:`Staging`).
+    stage_worker_setup: Callable[[], None] | None = None
     #: How many sync calls wrote rows (for tests and the report).
     writes: int = field(default=0)
 
@@ -908,12 +938,17 @@ class DuckLakeSessionSink:
                     batch_size=self.load_batch_size,
                     memory_limit_bytes=self.memory_limit_bytes,
                     stage_workers=self.stage_workers,
+                    stage_worker_setup=self.stage_worker_setup,
                 )
                 self.writes += 1
                 return
             with _writer_connection(self.memory_limit_bytes) as con:
                 _attach(con, self.layout.catalog_path, self.layout.data_dir, read_only=False)
-                staging = Staging.beside(self.layout, workers=self.stage_workers)
+                staging = Staging.beside(
+                    self.layout,
+                    workers=self.stage_workers,
+                    worker_setup=self.stage_worker_setup,
+                )
                 if action == "load_corpus":
                     _load_corpus(con, corpus, batch_size=self.load_batch_size, staging=staging)
                 else:
@@ -1106,6 +1141,7 @@ def verify_lake(
     use_session_parquet: bool = True,
     batch_size: int = DEFAULT_LOAD_BATCH_SIZE,
     stage_workers: int = 1,
+    stage_worker_setup: Callable[[], None] | None = None,
 ) -> VerifyReport:
     """Compare every session's rows, table by table, between the lake and its artifacts.
 
@@ -1135,7 +1171,11 @@ def verify_lake(
         targets = list(corpora) if corpora is not None else list(known.values())
         if stale:
             return VerifyReport(stale=stale, corpora=(), mismatches=())
-        staging = stack.enter_context(_stage_pool(Staging.beside(layout, workers=stage_workers)))
+        staging = stack.enter_context(
+            _stage_pool(
+                Staging.beside(layout, workers=stage_workers, worker_setup=stage_worker_setup)
+            )
+        )
         for corpus in sorted(targets, key=lambda c: c.name):
             ids = corpus_session_ids(corpus.root)
             batches = [ids[i : i + batch_size] for i in range(0, len(ids), batch_size)] or [[]]

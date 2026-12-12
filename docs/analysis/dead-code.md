@@ -111,8 +111,8 @@ atif-converter 11, atif-corpus 1, atif-models 1.
 | `write_part` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:90` | `:162` |
 | `read_all` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:114` | `:166` |
 | `MAX_ATTEMPTS_DEFAULT` | `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/retry_queue.py:42` | `:150` |
-| `RegisteredConnection` | `packages/atif-cli/src/atif_cli/app.py:1857` | `:1877` |
-| `StorageLayout` | `packages/atif-cli/src/atif_cli/corpus.py:83` | `:125` |
+| `RegisteredConnection` | `packages/atif-cli/src/atif_cli/app.py:1861` | `:1881` |
+| `StorageLayout` | `packages/atif-cli/src/atif_cli/corpus.py:85` | `:127` |
 | `REFRESH_SCRIPT_NAME` | `packages/atif-cli/src/atif_cli/cron.py:75` | `:228` |
 | `REFRESH_LOG_NAME` | `packages/atif-cli/src/atif_cli/cron.py:83` | `:156` |
 | `LaneStatus` | `packages/atif-cli/src/atif_cli/cron.py:107` | `:471` |
@@ -158,11 +158,11 @@ atif-converter 11, atif-corpus 1, atif-models 1.
 | `CORPORA_COLUMNS` | `packages/atif-duck/src/atif_duck/domain/lake.py:122` | `:272` |
 | `FIND_TEXT_DDL` | `packages/atif-duck/src/atif_duck/infrastructure/find_text.py:134` | `:217` |
 | `DUCKLAKE_EXTENSION` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:113` | `:294` |
-| `CLEANUP_GRACE_HOURS` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:142` | `:1330` |
+| `CLEANUP_GRACE_HOURS` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:142` | `:1370` |
 | `LakeExtensionMissingError` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:169` | `:319` |
-| `RebuildReport` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:710` | `:766` |
-| `LakeStatus` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1184` | `:1222` |
-| `CompactReport` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1282` | `:1305` |
+| `RebuildReport` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:729` | `:786` |
+| `LakeStatus` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1224` | `:1262` |
+| `CompactReport` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1322` | `:1345` |
 | `DEFAULT_READER_MEMORY_BYTES` | `packages/atif-duck/src/atif_duck/infrastructure/lake_sessions.py:59` | `:105` |
 | `STEPS_TABLE` | `packages/atif-duck/src/atif_duck/infrastructure/lake_steps.py:52` | `:60` |
 | `STEP_TEXTS_SQL` | `packages/atif-duck/src/atif_duck/infrastructure/lake_steps.py:67` | `:128` |
@@ -205,9 +205,9 @@ narrow. They are listed so that a later measurement can tell a new one from an o
 | --- | --- | --- | --- |
 | `QUERY_MAX_ROWS_ENV` | `packages/atif-cli/src/atif_cli/app.py:171` | `:438` | leaves it out |
 | `QUERY_MAX_CELL_CHARS_ENV` | `packages/atif-cli/src/atif_cli/app.py:175` | `:440` | leaves it out |
-| `search_rows` | `packages/atif-cli/src/atif_cli/app.py:2682` | `:2602` | leaves it out |
-| `SessionLayout` | `packages/atif-cli/src/atif_cli/corpus.py:71` | `:86` | leaves it out |
-| `CorpusSlimReport` | `packages/atif-cli/src/atif_cli/corpus.py:158` | `:229` | leaves it out |
+| `search_rows` | `packages/atif-cli/src/atif_cli/app.py:2686` | `:2606` | leaves it out |
+| `SessionLayout` | `packages/atif-cli/src/atif_cli/corpus.py:73` | `:88` | leaves it out |
+| `CorpusSlimReport` | `packages/atif-cli/src/atif_cli/corpus.py:160` | `:232` | leaves it out |
 | `REF_SCHEME` | `packages/atif-cli/src/atif_cli/read.py:93` | `:146` | leaves it out |
 | `STEP_BY_UUID_SQL` | `packages/atif-cli/src/atif_cli/read.py:601` | `:863` | leaves it out |
 | `WINDOW_SQL` | `packages/atif-cli/src/atif_cli/read.py:611` | `:894` | leaves it out |
@@ -289,7 +289,7 @@ Python file:
   `conformance/tests/test_conformance_leg_engine.py:53`.
 
 Every consumer imports from the module that defines the name, as
-`packages/atif-cli/src/atif_cli/app.py:1650` does for `register`. The package docstring presents
+`packages/atif-cli/src/atif_cli/app.py:1654` does for `register`. The package docstring presents
 the facade as the entry point (`packages/atif-duck/src/atif_duck/__init__.py:6`), so its one
 possible consumer is code outside the repository that imports the installed wheel.
 

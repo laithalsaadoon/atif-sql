@@ -14,7 +14,9 @@ the same with a pool).
 
 from __future__ import annotations
 
+import functools
 import json
+import os
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -201,6 +203,11 @@ class TestPerSessionPath:
 # ---------------------------------------------------------------------------
 
 
+def _touch_pid_file(directory: str) -> None:
+    """A picklable ``worker_setup``: leave one file named by the process that ran it."""
+    Path(directory, str(os.getpid())).touch()
+
+
 @contextmanager
 def _no_staging(
     staging: lake_mod.Staging, corpus_root: Path
@@ -255,6 +262,47 @@ class TestStagedLoad:
         pooled = LakeLayout(tmp_path / "pooled")
         rebuild_lake(pooled, [corpus], stage_workers=2)
         assert _lake_rows(pooled) == _lake_rows(inline)
+
+    def test_a_pool_runs_the_worker_setup_in_its_workers_only(self, tmp_path: Path) -> None:
+        """The hook a composition root passes runs in the spawned stagers, on a load and on a verify."""
+        root = _write_three_sessions(tmp_path / "corpus")
+        compress_artifacts(root)
+        corpus = LakeCorpus(root, "claude-code")
+        layout = LakeLayout(tmp_path / "lake")
+        load_marks, verify_marks = tmp_path / "load-marks", tmp_path / "verify-marks"
+        load_marks.mkdir()
+        verify_marks.mkdir()
+
+        rebuild_lake(
+            layout,
+            [corpus],
+            stage_workers=2,
+            stage_worker_setup=functools.partial(_touch_pid_file, str(load_marks)),
+        )
+        report = verify_lake(
+            layout,
+            stage_workers=2,
+            stage_worker_setup=functools.partial(_touch_pid_file, str(verify_marks)),
+        )
+
+        assert report.clean
+        for marks in (load_marks, verify_marks):
+            pids = {int(mark.name) for mark in marks.iterdir()}
+            assert pids
+            assert os.getpid() not in pids
+
+    def test_one_worker_stages_inline_and_never_runs_the_setup(self, tmp_path: Path) -> None:
+        root = _write_three_sessions(tmp_path / "corpus")
+        compress_artifacts(root)
+        marks = tmp_path / "marks"
+        marks.mkdir()
+        rebuild_lake(
+            LakeLayout(tmp_path / "lake"),
+            [LakeCorpus(root, "claude-code")],
+            stage_workers=1,
+            stage_worker_setup=functools.partial(_touch_pid_file, str(marks)),
+        )
+        assert list(marks.iterdir()) == []
 
     def test_own_parquet_is_used_and_verify_can_ignore_it(self, tmp_path: Path) -> None:
         """An old-layout session loads from its parquet; slim's verify reads its trajectory instead."""
