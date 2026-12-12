@@ -19,11 +19,22 @@ import { citationLinks } from "./src/lib/citation-links.js"
 import {
   agentPage,
   COLLECTION_ROOT,
+  BUNDLE_PROMOTE,
+  inSmallBundle,
   productPages,
+  SMALL_BUNDLE_EXCLUDE,
   sidebar,
-  syncedTreePaths
+  syncedTreePaths,
+  treeIndex
 } from "./src/lib/content-tree.js"
-import { type MarkdownLinksOptions, markdownLinks, rawTwinLinks } from "./src/lib/markdown-links.js"
+import { llmsDescriptions } from "./src/lib/llms-descriptions.js"
+import {
+  type MarkdownLinksOptions,
+  markdownLinks,
+  pageSlug,
+  rawTwinLinks,
+  twinOf
+} from "./src/lib/markdown-links.js"
 import mermaid, { beautifulMermaid } from "./src/lib/mermaid-integration.js"
 import {
   PERMALINK_COMMIT,
@@ -55,6 +66,40 @@ const llmsPageList = [agentPage(projectRoot), ...productPages(projectRoot)].flat
           (page.description === undefined ? "" : `: ${page.description}`)
       ]
 )
+
+/**
+ * The rest of the index: every published page of the docs tree by its raw Markdown twin, one line
+ * per category. Neither bundle is the right fetch for one page, and `llms-small.txt` leaves most
+ * of these pages out, so the index is where an agent finds the one it wants.
+ */
+const llmsTreeList = treeIndex(projectRoot).map(
+  ({ label, pages }) =>
+    `- ${label}: ` +
+    pages
+      .flatMap(({ title, path }) => {
+        const slug = pageSlug(path)
+        return slug === undefined
+          ? []
+          : [`[${title}](${SITE_ORIGIN}${twinOf(routePrefix, slug)})`]
+      })
+      .join(", ")
+)
+
+/**
+ * What `llms-small.txt` holds, for the two places that describe it: the product pages, and the
+ * reference pages it keeps, by title. Derived from the same split the bundle is built from, so
+ * the description follows a page added to or left out of the bundle.
+ */
+const smallBundleReference = treeIndex(projectRoot)
+  .flatMap(({ pages }) => pages)
+  .flatMap(({ title, path }) => {
+    const slug = pageSlug(path)
+    return slug !== undefined && slug !== "" && inSmallBundle(slug) ? [title] : []
+  })
+  .join(", ")
+const smallBundleHolds =
+  `the pages for using atif-sql, each whole: the product pages and, from the reference, ` +
+  `${smallBundleReference}. It holds no page about how atif-sql is built`
 
 /**
  * What the relative `.md` link rewrite needs, shared by its mdast pass (the rendered page and the
@@ -150,6 +195,17 @@ export default defineConfig({
     /* The twin half of the relative `.md` link rewrite. */
     rawTwinLinks(markdownLinkOptions),
     /*
+     * `starlight-llms-txt` describes `llms-small.txt` with fixed text and has no option for it.
+     * This states what the bundle holds, in `llms.txt` and in the line the bundle opens with.
+     */
+    llmsDescriptions({
+      smallEntry: smallBundleHolds,
+      smallHead:
+        `This is the abridged documentation for atif-sql: ${smallBundleHolds}. ` +
+        `${SITE_ORIGIN}${routePrefix}/llms-full.txt holds every page, and ` +
+        `${SITE_ORIGIN}${routePrefix}/llms.txt lists each page's Markdown.`
+    }),
+    /*
      * Diagrams render at BUILD time. A client-rendered diagram is absent from the raw twin, from all
      * three llms bundles, and from any fetch that runs no JavaScript — which withholds the densest
      * thing on the page from the only audience that cannot re-derive it. The renderer throws on a
@@ -225,24 +281,27 @@ export default defineConfig({
             `- [Repository](${REPO_URL}): the source every citation on these pages links into, pinned to a commit.`,
             "",
             "Every page is also served as Markdown at its own path with `.md` appended.",
-            "Fetch that instead of the HTML: it is the same text without the navigation chrome."
+            "Fetch that instead of the HTML: it is the same text without the navigation chrome.",
+            "",
+            "The reference and the pages about how atif-sql is built, each as Markdown:",
+            "",
+            ...llmsTreeList
           ].join("\n"),
           /*
            * The agent page leads both bundles for the same reason it leads the index, and the
-           * product pages follow it in the sidebar's reading order: a page no pattern names sorts
-           * by id, which puts a product page between two pages of the generated tree.
-           * `tests/product-pages.test.ts` holds the bundles to this order. These literals are
-           * quoted in `security/atif-sql.openvex.json`: change both together.
+           * product pages follow it. Both pattern lists come from `src/lib/llms-patterns.json`
+           * through `src/lib/content-tree.ts`, which says what each is for.
            */
-          promote: [
-            "agents",
-            "index*",
-            "quickstart",
-            "why",
-            "what-you-can-do",
-            "with-your-agent",
-            "how-it-works"
-          ]
+          promote: [...BUNDLE_PROMOTE],
+          /*
+           * `llms-small.txt` is small by holding fewer pages, never less of a page: it leaves out
+           * the pages about how atif-sql is built, and every `minify` step is off, so a page it
+           * holds reads as it does in `llms-full.txt`. The plugin's defaults drop every
+           * `<details>` body, tip and note from the small bundle and run each page's Markdown
+           * onto one line. `tests/llms-bundles.test.ts` holds the bundle to a size.
+           */
+          exclude: [...SMALL_BUNDLE_EXCLUDE],
+          minify: { note: false, tip: false, details: false, whitespace: false }
         }),
         /*
          * Lets content author a root-relative `/x/` under a path-prefixed site: it appends an mdast

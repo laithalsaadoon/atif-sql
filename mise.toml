@@ -207,7 +207,7 @@ run = "python3 scripts/verify_single_yaml_document.py site/pnpm-lock.yaml lint:p
 
 [tasks.test]
 description = "Run the full pytest suite across all members"
-sources = ["packages/*/src/**/*.py", "packages/*/tests/**/*.py", "fuzz/**/*.py", "fuzz/corpus/**", "fuzz/regressions/**", "fuzz/*.dict", "conformance/**", "scripts/conformance_release_watch.py", ".github/conformance-*.json", ".github/workflows/conformance.yml", "packages/atif-cli/tests/fixtures/conformance_watch/**", "mise.toml", "pyproject.toml", "packages/*/pyproject.toml", "README.md", "docs/reference/**", "scripts/docs_views_reference.py", "scripts/atif-sql-refresh.sh"]
+sources = ["packages/*/src/**/*.py", "packages/*/tests/**/*.py", "fuzz/**/*.py", "fuzz/corpus/**", "fuzz/regressions/**", "fuzz/*.dict", "conformance/**", "scripts/conformance_release_watch.py", ".github/conformance-*.json", ".github/workflows/conformance.yml", "packages/atif-cli/tests/fixtures/conformance_watch/**", "mise.toml", "pyproject.toml", "packages/*/pyproject.toml", "README.md", "docs/reference/**", "scripts/docs_views_reference.py", "scripts/atif-sql-refresh.sh", "security/atif-sql.openvex.json", "site/src/lib/llms-patterns.json", "site/src/lib/content-tree.ts", "site/astro.config.ts"]
 run = "uv run pytest --no-header -q"
 
 [tasks."test:cov"]

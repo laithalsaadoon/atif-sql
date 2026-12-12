@@ -3,13 +3,14 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 
+import { inSmallBundle } from "../src/lib/content-tree.js"
 import { DEFAULT_CLASS_NAME, MERMAID_LANG } from "../src/lib/mermaid-integration.js"
 import { SITE_BASE } from "../src/lib/repo.js"
 
 /**
  * Diagrams are rendered at BUILD time, and this suite reads the built bytes to prove it.
  *
- * A client-rendered diagram is absent from the raw `.md` twin, absent from all three llms bundles, and
+ * A client-rendered diagram is absent from the raw `.md` twin, absent from both llms bundles, and
  * absent from any fetch that runs no JavaScript. It ships the densest thing on the page to the audience
  * that already has the prose and withholds it from the audience that cannot re-derive it. So the
  * assertions here are about what a client receives without running anything.
@@ -22,8 +23,8 @@ import { SITE_BASE } from "../src/lib/repo.js"
  *   llms bundles  the figure's caption, because they are built by flattening rendered HTML back to
  *                 Markdown and an inline `<svg>` survives that round trip as nothing at all
  *
- * Every quantity is derived from the build. The corpus carries a diagram today and will carry more when
- * the generated tree lands, so a written-down count would report the growth as a defect.
+ * Every quantity is derived from the build: the tree adds and drops diagrams, so a written-down count
+ * would report the growth as a defect.
  */
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -118,15 +119,23 @@ describe("build-time Mermaid", () => {
     }
   })
 
-  it("carries every caption into both llms bundles, the only part of a diagram that reaches them", () => {
-    const captions = pages.flatMap(({ twin }) =>
-      [...readDist(twin).matchAll(captionPattern)].map((match) => match[1] ?? "")
+  it("carries every caption into each llms bundle that holds its page, the only part of a diagram that reaches one", () => {
+    const captioned = pages.flatMap(({ twin }) =>
+      [...readDist(twin).matchAll(captionPattern)].map((match) => ({
+        caption: match[1] ?? "",
+        // A page's id is its twin's path without the extension: `diagrams/behavioral/sequences`.
+        inSmall: inSmallBundle(twin.slice(0, -".md".length))
+      }))
     )
-    expect(captions.length, "no diagram carries a caption, so the bundles describe none").toBeGreaterThan(0)
-    for (const surface of ["llms-full.txt", "llms-small.txt"]) {
-      const bundle = readDist(surface)
-      for (const caption of captions) {
-        expect(bundle.includes(caption), `${surface} lost the caption "${caption}"`).toBe(true)
+    expect(captioned.length, "no diagram carries a caption, so the bundles describe none").toBeGreaterThan(0)
+    // `llms-small.txt` leaves pages out, so a case over it is vacuous unless one it holds has a diagram.
+    expect(captioned.some(({ inSmall }) => inSmall), "no page of llms-small.txt carries a caption").toBe(true)
+    const full = readDist("llms-full.txt")
+    const small = readDist("llms-small.txt")
+    for (const { caption, inSmall } of captioned) {
+      expect(full.includes(caption), `llms-full.txt lost the caption "${caption}"`).toBe(true)
+      if (inSmall) {
+        expect(small.includes(caption), `llms-small.txt lost the caption "${caption}"`).toBe(true)
       }
     }
     // The twin carries it as the fence's info string, which is where it was authored.

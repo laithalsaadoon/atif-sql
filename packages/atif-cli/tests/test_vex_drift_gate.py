@@ -223,3 +223,63 @@ def test_site_copy_that_is_missing_is_red(tmp_path: Path) -> None:
     result = _run_both(tmp_path / "osv-scanner.toml")
     assert result.returncode == 1
     assert "does not exist but" in result.stderr
+
+
+#: The page-id patterns the docs site hands `starlight-llms-txt`. They are the only input that
+#: reaches `micromatch`, and through it `braces`, so the `braces` statement argues from them by
+#: quoting both lists. The renderer reads the ledger and never the site, so nothing else notices
+#: a pattern that changed on one side only.
+LLMS_PATTERNS = Path("site/src/lib/llms-patterns.json")
+SITE_CONFIG = Path("site/astro.config.ts")
+_PATTERN_OPTIONS = ("promote", "exclude")
+
+
+def _braces_statement() -> str:
+    document = json.loads((ROOT / LEDGER).read_text(encoding="utf-8"))
+    statements = [
+        statement["impact_statement"]
+        for statement in document["statements"]
+        if any("pkg:npm/braces@" in product["@id"] for product in statement["products"])
+    ]
+    assert len(statements) == 1, "the ledger holds one statement about braces"
+    statement = statements[0]
+    assert isinstance(statement, str)
+    return statement
+
+
+def _options_the_statement_misquotes(statement: str, patterns: dict[str, list[str]]) -> list[str]:
+    """The options whose list the statement does not quote exactly, as the JSON file writes it."""
+    return [
+        option
+        for option in _PATTERN_OPTIONS
+        if f"`{json.dumps(patterns[option])}` as `{option}`" not in statement
+    ]
+
+
+def test_braces_statement_quotes_the_patterns_the_site_passes() -> None:
+    patterns = json.loads((ROOT / LLMS_PATTERNS).read_text(encoding="utf-8"))
+    assert sorted(patterns) == sorted(_PATTERN_OPTIONS)
+    assert all(patterns[option] for option in _PATTERN_OPTIONS)
+    assert _options_the_statement_misquotes(_braces_statement(), patterns) == []
+
+
+def test_pattern_changed_on_one_side_only_is_red() -> None:
+    patterns = json.loads((ROOT / LLMS_PATTERNS).read_text(encoding="utf-8"))
+    statement = _braces_statement()
+    added = {**patterns, "exclude": [*patterns["exclude"], "reference/**"]}
+    assert _options_the_statement_misquotes(statement, added) == ["exclude"]
+    dropped = {**patterns, "promote": patterns["promote"][1:]}
+    assert _options_the_statement_misquotes(statement, dropped) == ["promote"]
+
+
+def test_site_config_passes_those_lists_and_no_other_pattern() -> None:
+    # The statement says `demote` and `customSets` are unset, and that the two lists are what
+    # the config passes. The config spreads each list from the module that reads the JSON file.
+    config = (ROOT / SITE_CONFIG).read_text(encoding="utf-8")
+    assert "promote: [...BUNDLE_PROMOTE]," in config
+    assert "exclude: [...SMALL_BUNDLE_EXCLUDE]," in config
+    assert re.search(r"\b(demote|customSets|include)\s*:", config) is None
+    tree = (ROOT / "site/src/lib/content-tree.ts").read_text(encoding="utf-8")
+    assert "export const BUNDLE_PROMOTE: ReadonlyArray<string> = patterns.promote" in tree
+    assert "export const SMALL_BUNDLE_EXCLUDE: ReadonlyArray<string> = patterns.exclude" in tree
+    assert 'import patterns from "./llms-patterns.json"' in tree
