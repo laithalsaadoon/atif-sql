@@ -126,6 +126,16 @@ class FidelityGap(Enum):
     #: is_sidechain, never the event uuid.)
     UUID_NOT_PRESERVED = "uuid_not_preserved"
 
+    #: (8) The session's side directory holds a model-call record file
+    #: (``subagents/model-calls/calls.jsonl.record``, Claude Code 2.1.339 on):
+    #: the request, prompt, stop reason and token usage of each model call made
+    #: outside the main thread, such as a compaction's summary request. The
+    #: file is not read: its records are in no count of this report, make no
+    #: step and no ``session_events`` row, and the tokens of those calls are in
+    #: no metric (no main-transcript record ever carried them). The source
+    #: archive keeps the file.
+    MODEL_CALL_RECORDS_UNREAD = "model_call_records_unread"
+
 
 #: Either agent's raw-record taxonomy. ``LossReport.record_counts`` is keyed
 #: by one of these, and ``to_json()`` reads only ``.value``, so a report built

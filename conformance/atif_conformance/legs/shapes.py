@@ -4,7 +4,8 @@
 
 For each session set it reads every record's type, the kind inside it, its
 content block types, its keys and the CLI version stamped on it, and compares
-them with the allowlist half for that agent. It reports six rows per set:
+them with the allowlist half for that agent. It reports six rows per set,
+and a seventh for a Claude Code set:
 
 * ``read-sessions``: every file of the set was read, line by line. A file
   that could not be opened makes this ``not-run``, since a scan that skipped
@@ -25,6 +26,11 @@ them with the allowlist half for that agent. It reports six rows per set:
   A value that is not the kind the conversion reads (an object where a list
   of blocks was, text where an object was) is reported here and under
   ``content-blocks`` with the conversion module as the place to fix.
+* ``side-files`` (Claude Code): the form of every file under a session's
+  side directory (``scan.side_file_form``: the first directory, ``*``, the
+  suffix) is listed under ``side_files``. A form nobody listed is a file no
+  reader here was taught: discovery does not watch it, the converter does not
+  read it, and no record-level row can see it.
 * ``cli-version``: no session was written by a CLI newer than the allowlist's
   ``verified_through``.
 
@@ -46,6 +52,7 @@ from atif_conformance.allowlist import (
     NOT_AN_OBJECT,
     NOT_BLOCKS,
     ORIGIN_KINDS_SECTION,
+    SIDE_FILES_SECTION,
     diff_inventory,
 )
 from atif_conformance.model import (
@@ -130,6 +137,21 @@ _CODE_SITES: Final[dict[tuple[AgentSource, str], tuple[str, str, str]]] = {
         "add the type only if it should become a tool call (disposition converted)",
     ),
 }
+
+#: The readers a new Claude Code side-file form goes through, in the order a
+#: session meets them.
+_SIDE_FILE_READERS: Final = (
+    FixHere(
+        "packages/atif-converter/src/atif_converter/infrastructure/raw_records.py",
+        "discover_session_files, discover_sidecar_files, discover_model_call_files",
+        "read the form, or name what is lost by not reading it as a FidelityGap",
+    ),
+    FixHere(
+        "packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py",
+        "WATCHED_SIDE_FILE_GLOBS",
+        "watch the form when the converter's output depends on it",
+    ),
+)
 
 #: Where the Claude Code conversion reads the kind of a user record's ``origin``.
 _ORIGIN_READER: Final = (f"{_DOMAIN}/enrichment.py", "_origin_kind")
@@ -357,6 +379,48 @@ def _version_row(
     )
 
 
+def _side_files_row(
+    context: LegContext,
+    session_set: SessionSet,
+    version: str | None,
+    unknown: Sequence[NewName],
+) -> Result:
+    """Whether every file under the sessions' side directories has a listed form."""
+    point = AGENT_POINTS[session_set.agent]
+    _inventory, stats = context.inventory(session_set)
+    if not unknown:
+        return Result(
+            point,
+            version,
+            "side-files",
+            Status.PASS,
+            (f"the form of each of the {stats.side_files} side file(s) is listed",),
+            source=session_set.source,
+        )
+    listed = ", ".join(f"`{entry.name}`" for entry in unknown)
+    return Result(
+        point,
+        version,
+        "side-files",
+        Status.DRIFT,
+        tuple(
+            f"{SIDE_FILES_SECTION}: `{entry.name}` is the form of {entry.count} file(s), "
+            f"first {context.shown(entry.example)}"
+            for entry in unknown
+        ),
+        (
+            FixHere(
+                ALLOWLIST_FILE,
+                f"{HARNESS_KEYS[session_set.agent]}.{SIDE_FILES_SECTION}",
+                f"add {listed} as converted (the converter reads it) or dropped (it is left "
+                "to the source archive), after reading what a file of that form holds",
+            ),
+            *_SIDE_FILE_READERS,
+        ),
+        session_set.source,
+    )
+
+
 def _rows(context: LegContext, session_set: SessionSet) -> list[Result]:
     agent = session_set.agent
     point = AGENT_POINTS[agent]
@@ -380,7 +444,7 @@ def _rows(context: LegContext, session_set: SessionSet) -> list[Result]:
             [
                 entry
                 for entry in all_names
-                if entry.section != _RECORD_SECTION and entry.section not in _BLOCK_SECTIONS
+                if entry.section not in {_RECORD_SECTION, SIDE_FILES_SECTION, *_BLOCK_SECTIONS}
             ],
             "every subtype, payload type, item type and origin kind is listed",
         ),
@@ -429,6 +493,15 @@ def _rows(context: LegContext, session_set: SessionSet) -> list[Result]:
                 source=source,
             )
         )
+    if agent is AgentSource.CLAUDE_CODE:
+        rows.append(
+            _side_files_row(
+                context,
+                session_set,
+                version,
+                [entry for entry in all_names if entry.section == SIDE_FILES_SECTION],
+            )
+        )
     rows.append(
         _version_row(context, session_set, version, shapes.verified_through, diff.new_cli_versions)
     )
@@ -444,7 +517,10 @@ def _run(context: LegContext) -> list[Result]:
 
 LEG: Final = Leg(
     name=NAME,
-    summary="record types, subtypes, content blocks, keys and CLI versions against the allowlist",
+    summary=(
+        "record types, subtypes, content blocks, keys, side files and CLI versions against "
+        "the allowlist"
+    ),
     points=(Point.CLAUDE_CODE, Point.CODEX),
     run=_run,
     offline=True,

@@ -37,6 +37,24 @@ class TestScanner:
         assert "agent-aaaa.meta.json" in names
         assert session.newest_mtime_ns == STALE_NS
 
+    def test_a_model_call_record_file_is_part_of_the_watermark(self, source_root: Path) -> None:
+        # Claude Code 2.1.339 on. The loss report says whether a session has one,
+        # so a session that gains it has to become stale.
+        write_session(source_root, SESSION_A, mtime_ns=STALE_NS)
+        main = next(source_root.rglob(f"{SESSION_A}.jsonl"))
+        record_file = main.parent / SESSION_A / "subagents" / "model-calls" / "calls.jsonl.record"
+        record_file.parent.mkdir(parents=True)
+        record_file.write_text("{}\n", encoding="utf-8")
+        # A spilled tool result beside it stays out: nothing in the output depends on it.
+        spill = main.parent / SESSION_A / "tool-results" / "b0.txt"
+        spill.parent.mkdir(parents=True)
+        spill.write_text("output\n", encoding="utf-8")
+
+        (session,) = scan_source_root(source_root)
+
+        assert str(record_file) in session.source_files
+        assert str(spill) not in session.source_files
+
     def test_missing_root_yields_empty(self, tmp_path: Path) -> None:
         assert scan_source_root(tmp_path / "nope") == ()
 

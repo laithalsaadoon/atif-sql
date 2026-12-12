@@ -235,11 +235,11 @@ class TestClaudeCodeInventory:
         inventory.observe({"type": "user", "version": "2.1.400"}, "b.jsonl")
         inventory.observe({"type": "user", "version": "2.1.400"}, "b.jsonl")
         inventory.observe({"type": "user", "version": "2.1.400"}, "c.jsonl")
-        inventory.observe({"type": "user", "version": "2.1.338"}, "c.jsonl")
+        inventory.observe({"type": "user", "version": "2.1.347"}, "c.jsonl")
         inventory.observe({"type": "user", "version": _CLAUDE.verified_through}, "d.jsonl")
         diff = diff_inventory(inventory, _CLAUDE)
         assert [entry.to_json() for entry in diff.new_cli_versions] == [
-            {"version": "2.1.338", "files": 1, "example": "c.jsonl"},
+            {"version": "2.1.347", "files": 1, "example": "c.jsonl"},
             {"version": "2.1.400", "files": 2, "example": "b.jsonl"},
         ]
         assert diff.new_cli_versions[1].sources == ("b.jsonl", "c.jsonl")
@@ -353,7 +353,7 @@ class TestScanner:
         root = tmp_path / "projects"
         session = _write(
             root / "-proj" / "s1.jsonl",
-            json.dumps({"type": "user", "version": "2.1.338"}),
+            json.dumps({"type": "user", "version": "2.1.347"}),
             "",
             "[1, 2]",
             '{"type": "holo-fra',
@@ -373,7 +373,7 @@ class TestScanner:
         diff = diff_inventory(inventory, _CLAUDE)
         assert _names(diff.new_types) == [("record_types", "holo-frame")]
         assert diff.new_types[0].example == str(session)
-        assert [entry.version for entry in diff.new_cli_versions] == ["2.1.338"]
+        assert [entry.version for entry in diff.new_cli_versions] == ["2.1.347"]
 
     def test_a_file_that_vanished_is_counted_apart_and_the_scan_goes_on(
         self, tmp_path: Path

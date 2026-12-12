@@ -38,13 +38,16 @@ class SessionCensus:
     side-files harbor 0.22.0's ``rglob("subagents/*.jsonl")`` can discover;
     ``workflow_subagent_files`` are the ones it cannot — those nested deeper
     (``subagents/workflows/wf_*/agent-*.jsonl``) plus any other ``*.jsonl``
-    elsewhere in the side directory — fidelity gap 1.
+    elsewhere in the side directory — fidelity gap 1. ``model_call_files`` are
+    the ``model-calls/*.jsonl.record`` files the snapshot lists and no reader
+    opens; their records are in no count here.
     """
 
     session_jsonl: Path
     record_counts: dict[RecordType, int] = field(default_factory=dict)
     subagent_files: tuple[Path, ...] = ()
     workflow_subagent_files: tuple[Path, ...] = ()
+    model_call_files: tuple[Path, ...] = ()
 
 
 def _record_type(record: dict[str, Any]) -> RecordType:
@@ -86,4 +89,5 @@ def census_from_snapshot(
         record_counts=counts,
         subagent_files=tuple(subagent_files),
         workflow_subagent_files=tuple(workflow_files),
+        model_call_files=snapshot.model_call_files,
     )

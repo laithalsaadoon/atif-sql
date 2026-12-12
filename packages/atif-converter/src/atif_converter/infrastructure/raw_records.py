@@ -402,6 +402,32 @@ def discover_sidecar_files(session_jsonl: Path) -> list[Path]:
     return sorted(side_dir.rglob("agent-*.meta.json"))
 
 
+#: Where Claude Code (2.1.339 on) records the model calls a session made
+#: outside its main thread, under the session's side directory: one
+#: ``<name>.jsonl.record`` file in a ``model-calls`` directory
+#: (``subagents/model-calls/calls.jsonl.record``).
+MODEL_CALLS_DIR = "model-calls"
+MODEL_CALLS_SUFFIX = ".jsonl.record"
+
+
+def discover_model_call_files(session_jsonl: Path) -> list[Path]:
+    """Every ``model-calls/*.jsonl.record`` under the session's sibling dir, sorted.
+
+    Listed by name and never opened. The file records each model call the
+    session made outside its main thread (a compaction's summary request):
+    what was sent, the prompt, and the stop reason and token usage that came
+    back. Its suffix keeps it out of :func:`discover_session_files`, so its
+    records make no step, no ``session_events`` row and no ``edges.jsonl``
+    line, and the tokens of those calls are in no metric. The loss report
+    names that as ``model_call_records_unread``; the source archive keeps the
+    file.
+    """
+    side_dir = session_side_dir(session_jsonl)
+    if not side_dir.is_dir():
+        return []
+    return sorted(side_dir.rglob(f"{MODEL_CALLS_DIR}/*{MODEL_CALLS_SUFFIX}"))
+
+
 class FileFingerprint(NamedTuple):
     """Change evidence for one source file: mtime, size, and content digest.
 
@@ -589,6 +615,10 @@ class SessionSnapshot:
     #: file list every JSONL reader walks, and a sidecar holds no records.
     sidecar_fingerprints: dict[Path, FileFingerprint] = field(default_factory=dict)
 
+    #: The session's model-call record files (:func:`discover_model_call_files`),
+    #: by name only: nothing reads them, so they carry no fingerprint.
+    model_call_files: tuple[Path, ...] = ()
+
     @property
     def files(self) -> tuple[Path, ...]:
         """Every discovered file, main first then sorted side-files."""
@@ -665,6 +695,7 @@ def load_session(session_jsonl: Path) -> LoadedSession:
             session_jsonl=session_jsonl,
             fingerprints=fingerprints,
             sidecar_fingerprints=sidecar_fingerprints,
+            model_call_files=tuple(discover_model_call_files(session_jsonl)),
         ),
         records_by_file=records_by_file,
         sidecars=sidecars,
@@ -684,6 +715,7 @@ def take_session_snapshot(session_jsonl: Path) -> SessionSnapshot:
         sidecar_fingerprints={
             path: _fingerprint(path) for path in discover_sidecar_files(session_jsonl)
         },
+        model_call_files=tuple(discover_model_call_files(session_jsonl)),
     )
 
 

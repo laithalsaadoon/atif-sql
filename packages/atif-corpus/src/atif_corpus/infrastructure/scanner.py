@@ -19,12 +19,15 @@ shape. Discovery follows CONTRACT.md exactly:
   skipped this pass, logged with the reason, and reported in
   :attr:`SourceScan.rejected_session_ids` so the skip is visible;
 * side-files are found by ``rglob`` over the session dir (the directory
-  named after the session stem) filtered to ``*.jsonl`` and ``*.meta.json``
+  named after the session stem) filtered to ``*.jsonl``, ``*.meta.json`` and
+  ``*.jsonl.record``
   — the rglob deliberately does NOT hardcode ``subagents/`` vs
   ``subagents/workflows/wf_*/`` so any deeper future nesting is still
   watermarked. The ``agent-*.meta.json`` sidecars are watched because the
   converter reads them (subagent type and description), so a sidecar that
-  changes on its own has to make the session stale; the other files under the
+  changes on its own has to make the session stale. A ``*.jsonl.record``
+  file (Claude Code's model-call record) is watched because the loss report
+  says whether the session has one. The other files under the
   side dir (``tool-results/`` spills) are archived but not watched. Only layouts that HAVE side-files are walked for them: a Codex
   sub-agent writes its own rollout under its own session id, so a rollout is
   always alone and looking for siblings would be a stat per session for a
@@ -57,9 +60,11 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 #: The side-dir files whose mtimes are part of a session's watermark: the
-#: side-file transcripts, and the ``agent-*.meta.json`` sidecars the converter
-#: reads beside them.
-WATCHED_SIDE_FILE_GLOBS: tuple[str, ...] = ("*.jsonl", "*.meta.json")
+#: side-file transcripts, the ``agent-*.meta.json`` sidecars the converter
+#: reads beside them, and the model-call record files
+#: (``subagents/model-calls/calls.jsonl.record``, Claude Code 2.1.339 on),
+#: whose presence the loss report names (``model_call_records_unread``).
+WATCHED_SIDE_FILE_GLOBS: tuple[str, ...] = ("*.jsonl", "*.meta.json", "*.jsonl.record")
 
 #: Shared empty default; a frozen dataclass must not hand out a mutable dict.
 _NO_UNREADABLE: Mapping[str, str] = MappingProxyType[str, str]({})
@@ -130,8 +135,8 @@ def _mtime_ns(path: Path) -> int | None:
 def _session_mtimes(main_jsonl: Path, layout: SourceLayout) -> dict[str, int] | None:
     """``{path: mtime_ns}`` for one session, or ``None`` when its main file vanished.
 
-    Side-files are the transcripts and ``*.meta.json`` sidecars under the
-    session dir (:data:`WATCHED_SIDE_FILE_GLOBS`). A vanished SIDE-file is
+    Side-files are the transcripts, ``*.meta.json`` sidecars and
+    ``*.jsonl.record`` files under the session dir (:data:`WATCHED_SIDE_FILE_GLOBS`). A vanished SIDE-file is
     simply omitted: the session is still part of the scan, and the missing entry is exactly the staleness signal that makes it
     re-materialize. Raises ``OSError`` when any source could not be stat'd.
     """

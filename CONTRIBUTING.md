@@ -177,6 +177,9 @@ types, keys and CLI versions in the sessions with the allowlist, `conformance/kn
 The keys go below a record's first level where the conversion reads: the message of a
 Claude Code record, the token counts of a Codex event, each content block, and the
 sidecar file of a subagent. A renamed member there is a new key, and without those lists it would pass.
+For Claude Code it also lists every file under a session's side directory by form and holds
+the forms to the `side_files` section (the `side-files` row), because a release can add a
+file there without changing a record: 2.1.339 added `subagents/model-calls/calls.jsonl.record`.
 `convert` puts each session through the converter, the vendored ATIF validator, and the price
 table, and then asks whether the trajectory still carries what the session held (the
 `values` row): over any source that no kind of value is missing from the whole set, and
