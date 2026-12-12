@@ -29,7 +29,7 @@ wheel bundles every member; members under `packages/*`):
   quiescence, atomic artifact writes (the bulk JSON artifacts zstd-compressed),
   in-place compression of an old-layout session for `corpus slim`, the
   `ArtifactProducer` port that lets a composition root add per-session files
-  to the same atomic swap (atif-cli wires none now), and the `SessionSink` port that hands
+  to the same atomic swap (atif-cli wires none), and the `SessionSink` port that hands
   every published session to a store kept beside the corpus (atif-duck's
   DuckLake writer). Per-agent discovery lives in
   `domain.source_layout` (`transcript_depth` 1 for Claude Code, 3 for
@@ -55,7 +55,9 @@ wheel bundles every member; members under `packages/*`):
   session still has current ones and its stored trajectory otherwise. And the
   DuckLake every corpus is queried through (`domain.lake` declares the tables,
   `infrastructure.lake` writes, reads, verifies and compacts it; see
-  "Storage" below). Layered: `infrastructure` > `domain`.
+  "Storage" below). Split into `infrastructure` and `domain` by convention:
+  no import-linter contract holds the direction, as one does for the five
+  packages this list calls layered.
 - `packages/atif-models`: model alias registry + structured-output LLM
   clients, one adapter per family (`openai_bedrock` for GPT-6,
   `anthropic_bedrock` for Claude 5.5, picked by
@@ -131,9 +133,9 @@ wheel bundles every member; members under `packages/*`):
   `trajectory.json` and `edges.jsonl`, and atif-cli plugs in the lake's
   (`atif_cli.lake_sessions`). Both build steps through
   `domain.transcript.step_event`, so the projection rules are written once.
-  The trajectory pipeline and the structural
-  cluster/terms/community pipelines were cut on 2026-09-27; outcome is the
-  deterministic `session_outcomes` view now. Layered: `application` >
+  No pipeline judges how a session ended, and there is no trajectory,
+  cluster, terms or community pipeline: outcome is the deterministic
+  `session_outcomes` view in atif-duck. Layered: `application` >
   `infrastructure` > `domain`.
 - `packages/atif-embed`: Cohere Embed v4 on Bedrock (the default) or
   EmbeddingGemma 2 on this machine (`ATIF_SQL_EMBED_PROVIDER=gemma`, the
@@ -148,7 +150,11 @@ wheel bundles every member; members under `packages/*`):
 - `packages/atif-cli`: cyclopts CLI composing the rest into commands
   (`convert`, `materialize`, `status`, `query`, `analyze`, `embed`,
   `search`, `find`, `read`, `sessions`, `describe`, `examples`, `schema`,
-  `cron`, `lake`, `corpus`). `read`, `find`, `sessions` and `describe` live
+  `cron`, `lake`, `corpus`). `convert <file>` is the one-shot path: it
+  converts one transcript (`--agent codex` for a rollout, `--no-subagents`
+  to leave a Claude Code session's side files out) and prints the
+  trajectory JSON, or writes it and `edges.jsonl` where `--trajectory-out`
+  says. `read`, `find`, `sessions` and `describe` live
   in their own modules (`atif_cli.read`, `atif_cli.find`, `atif_cli.sessions`,
   `atif_cli.describe`) and open the catalog through
   `atif_cli.app.registered_connection`: the connection `query` prepares,
@@ -238,6 +244,20 @@ Rules of the road:
   a `ConversionError` for that one session. The bounds are for the compressed form only, and a
   plain file is read as it always was. A new form goes through all of those
   readers, not one.
+- The refresh schedule spends unattended. `atif-sql cron install` prints
+  three crontab lines for `scripts/atif-sql-refresh.sh` and writes nothing;
+  `cron status` reads the lanes' locks and log. The `materialize` lane (every
+  10 minutes) converts what moved, which calls no model, and then runs
+  `atif-sql embed --limit 500` for each Claude Code corpus, a Bedrock call
+  under the default provider. The `llm` lane (daily) runs `atif-sql analyze --no-dry-run
+  --llm-only` with `--max-sessions` and `--max-cost-usd` at 1,000,000 each,
+  past anything a corpus reaches: the four default stages, never narrate or
+  review. The `compact` lane (nightly) runs `lake compact` and the vector
+  probe, and calls no model. `--no-dry-run` appears once in the script's
+  executable code, and `scripts/atif-sql-refresh-selftest.sh` counts it and
+  holds every flag the script passes to the installed CLI's `--help`, so run
+  the selftest after a change to the script or to a flag it passes.
+  SECURITY.md says what each paid call sends.
 - loguru only, never stdlib logging (ruff banned-api enforces it).
 - SQL text is constants only. No corpus path may be spliced into a statement:
   `read_json(?)` takes globs and file lists as bound parameters, parquet file
@@ -286,8 +306,8 @@ Rules of the road:
   is stale too. `converter_schema`
   is `atif_converter.domain.schema_version.CONVERTER_SCHEMA_VERSION`;
   `meta.converter_version` is the `atif-sql` release and is provenance only
-  (the bundled wheel has no `atif-converter` distribution, so the old lookup
-  answered `"unknown"`). THE RULE: bump `CONVERTER_SCHEMA_VERSION` in the same
+  (the bundled wheel has no `atif-converter` distribution to look a version
+  up from). THE RULE: bump `CONVERTER_SCHEMA_VERSION` in the same
   commit as any change that can alter a byte of any artifact for any input, and
   a bump re-converts the whole corpus (source-removed sessions from their
   archive). `packages/atif-converter/tests/test_converter_schema_version.py`
@@ -295,7 +315,7 @@ Rules of the road:
   beside the version, so any converter code change fails until you decide: bump
   if output can change, then re-pin the digest either way. A harbor or litellm
   bump can change output with no converter code change, so it needs the same
-  decision by hand. atif-duck's `COLUMNAR_SCHEMA_VERSION` no longer makes a
+  decision by hand. atif-duck's `COLUMNAR_SCHEMA_VERSION` doesn't make a
   session stale, because materialize writes no per-session parquet: a bump
   changes the lake's recorded identity, so the next materialize rebuilds the
   lake, and an old-layout session whose `meta.columnar_schema` no longer
@@ -309,7 +329,7 @@ Rules of the road:
   still the rule for which entries a session owns, and
   `test_domain.py::TestWatermarkIndex` holds the index to it. Filtering the
   whole watermark for each session costs sessions x entries, which on a
-  corpus of tens of thousands of sessions took most of a pass and of a
+  corpus of tens of thousands of sessions is most of a pass and of a
   `status` call. The cost tests count two things through
   `corpus_fixtures.CountingWatermark`: entries taken from the mapping, and
   comparisons and prefix checks made on its paths, which follow the paths
@@ -344,7 +364,7 @@ copy of the queryable rows:
   `edges.jsonl.zst`, `session_events.jsonl.zst`, a plain `loss_report.json`
   and `meta.json`, and the raw source archive under `source/`. Each `.zst` is
   one zstd frame whose content size is in its header; decompressed, it's byte
-  for byte the plain file materialize used to write
+  for byte the plain file an old-layout session holds
   (`atif_corpus.infrastructure.atomic.write_json_zstd_atomic`, which
   serializes twice so a large document is never held as one string). The
   names live in `atif_corpus.domain.layout` and are twinned in
@@ -352,7 +372,7 @@ copy of the queryable rows:
   and `atif_embed.infrastructure.corpus_text_rows`, pinned by
   `packages/atif-cli/tests/test_artifact_names_twin_pin.py`. Every reader
   resolves a session's stored file per session, compressed first
-  (`stored_names`), so a corpus written before this (plain JSON plus five
+  (`stored_names`), so an old-layout corpus (plain JSON plus five
   per-session parquet files) keeps working unchanged. Path columns
   (`sessions.trajectory_path`, the edges reader's `edges_path`) name the
   logical `trajectory.json` / `edges.jsonl` either way, so a lake row doesn't
@@ -531,15 +551,17 @@ SQL over the views. Recall comes first here because it's the common one.
    says `"more": true` when it cut some off. `atif-sql search '<text>'` is
    the other finder: by meaning, over step messages only. It embeds the
    query first (a Bedrock call under the default provider) and needs the
-   store `atif-sql embed` fills.
+   store `atif-sql embed` fills: with no store, or an empty one, it exits 2
+   (`no_embeddings`).
 3. `atif-sql read <ref>`: the passage, word for word, each step with its
    message, tool calls, and tool results (most steps hold no message text
    because the step is a tool call). It takes a step reference, a session
    id, or a prefix of an id that no other session shares; `--around N`,
-   `--from N --to M` or `--uuid U` pick the steps. A call returns at most
-   60 steps and 32,000 characters and says what it left out (`truncated`,
-   `more_before`, `more_after`, `prev_to`, `next_from`); `--max-chars` and
-   `--full` lift the budget. JSON holds each tool result as stored, and a
+   `--from N --to M` or `--uuid U` pick the steps, and `--context K` sets
+   how many `--around` and `--uuid` show on each side (5). A call returns at
+   most 60 steps and 32,000 characters and says what it left out
+   (`truncated`, `more_before`, `more_after`, `prev_to`, `next_from`);
+   `--max-steps`, `--max-chars` and `--full` move the budget. JSON holds each tool result as stored, and a
    Claude Code Bash result is stored twice (the result, then a `[stdout]`
    block with the same output): `stdout_repeat` marks those, and
    `--format text` prints them once.
@@ -592,7 +614,7 @@ Five rules for answering from the log:
    it, so the same words come back once for every audit. `find` and
    `sessions` leave that kind out unasked, and `--kind all` or `--kind
    turn_audit` brings it back. `find --session <id>` searches the session
-   you name whatever its kind. `search` ranks every kind and labels each
+   you name whatever its kind (`search` spells that flag `--session-id`). `search` ranks every kind and labels each
    hit with its `kind`, because filtering costs it a pass over every
    session: pass `--kind interactive,one_shot_job`, or drop the hits whose
    kind is `turn_audit`.
@@ -643,8 +665,17 @@ values.
    corpus without spelling the path, and `--all-corpora` runs it over every
    corpus the lake holds (`sessions.corpus` names each row's corpus). Copy an example verbatim (the `sid`
    exemplar is a subquery over `sessions`, so it works on any corpus) or
-   adapt it. `requires: analytics` needs `atif-sql analyze` to have run;
-   `requires: vss` needs `atif-sql embed --all --no-dry-run` (a bare `embed`
+   adapt it. `requires: analytics` needs the stage that writes the view to
+   have run for real. A bare `atif-sql analyze` is a dry run that prints a
+   plan and writes nothing. `atif-sql analyze --no-dry-run` writes the
+   classification, conflict, friction and perceived-error views; add
+   `--narrate` for `session_narration`, `session_stories` and
+   `subagent_stories`, and `--review` for `session_findings` and
+   `session_reviews`. Each real run spends at Bedrock, within three bounds:
+   sessions whose last step is inside `--since-days` (30), the newest
+   `--max-sessions` of them a stage (50), and `--max-cost-usd` across the
+   stages (25.0). A view whose stage has never run doesn't bind, and a query
+   that names it exits 65. `requires: vss` needs `atif-sql embed --all --no-dry-run` (a bare `embed`
    exits 64: a real run needs an explicit scope). For semantic search over TEXT,
    prefer `atif-sql search 'query'`, which embeds the text first, then runs
    its own cosine kNN over `message_embeddings` (the ranking `semantic_search`
@@ -810,7 +841,9 @@ a run over sessions that the new CLI version wrote lists no other drift.
 ## Definition of done
 
 `mise run check` fully green (lint + fmt + typecheck + typecheck:pyright + lint:imports + lint:workflows +
-lint:hooks + lint:pnpm-lock + security:vex:check + docs:prose + test). `docs:prose` is Vale over
+lint:hooks + lint:pnpm-lock + security:vex:check + docs:prose + test), and `mise run test:cov` green
+beside it: the same suite under branch coverage, held to the floor in `[tool.coverage.report]
+fail_under`. CI requires it as the `coverage` job, and `check` doesn't run it. `docs:prose` is Vale over
 the published prose (docs/, site/authored/, README.md, AGENTS.md, CONTRIBUTING.md) at error level,
 with a file floor per glob so a shrunken scope is red, and a per-rule warning ratchet against `.vale-baseline.json`: reword the sentence it flags, or add a real term to `.vale/styles/config/vocabularies/atif-sql/accept.txt`. When a count falls, run `mise run docs:prose:baseline` and commit the lower file; never raise it. A spaced dash is an error (`Google.EmDash`), not a warning: write a colon, comma, period, or parentheses instead. `mise run security` is the report-only tier beside it: findings do not fail
 it, a scanner that produced no usable report does.
@@ -852,13 +885,14 @@ for a finding.
 ## Experiments
 
 `experiments/` is where numbered experiment protocols go (README per
-experiment); the tree holds none. Outputs go to `experiments/**/out/`
+experiment); the directory comes with the first one. Outputs go to `experiments/**/out/`
 (gitignored). No experiment is wired into a gate: no `check` task runs one,
 and pytest's `testpaths` skip the directory.
 
-Migration parity oracles are not part of this repo. Parity is not a standing
-gate: re-running one would need a reference implementation this workspace does
-not depend on.
+The parity oracles of the move from `claude-sql`, the tool atif-sql replaces,
+are not part of this repo, and that parity is not a standing gate: re-running
+one would need `claude-sql`, which this workspace does not depend on. The
+parity `check` does hold is with harbor (the oracle tests in atif-converter).
 
 ## Agents
 
