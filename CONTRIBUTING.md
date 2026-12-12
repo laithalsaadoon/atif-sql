@@ -16,7 +16,8 @@ mise trust && mise install && mise run install
 ```
 
 `mise install` provisions the toolchain pinned in `mise.toml` (`[tools]`:
-Python 3.13, the latest `uv`, the security scanners, `node` and `pnpm` for the docs site, and Vale,
+Python 3.13, the latest `uv`, pyright, `actionlint` and the `shellcheck` it calls, the security
+scanners, `node` and `pnpm` for the docs site, and Vale,
 each resolved through `mise.lock`; `min_version = "2026.8.1"`). `mise run install`
 is `uv sync --all-packages` and depends on `hooks:install`, so it also installs
 the lefthook git hooks in the same step.
@@ -30,11 +31,13 @@ Drive every command through `mise run <task>` rather than calling `uv`, `ruff`,
 or `ty` directly. The mise `[env]` block sets `PYTHONDONTWRITEBYTECODE=1` and
 `UV_LINK_MODE=copy`, and `[settings] python.uv_venv_auto = "create|source"`
 creates and sources the workspace venv; a bare tool invocation can miss all of
-that.
+that. `mise tasks` lists the tasks with their descriptions, and `mise run hooks:uninstall`
+removes the git hooks that `install` put in.
 
 ## Definition of done: `mise run check`
 
-`[tasks.check]` in `mise.toml` depends on the eleven gates below, and all of them must pass:
+`[tasks.check]` in `mise.toml` names its gates in `depends`, and all of them must pass. This
+table follows that list, one row a gate:
 
 | Task | Command | What fails you |
 | --- | --- | --- |
@@ -53,6 +56,28 @@ that.
 Most gates declare `sources`, so mise skips one whose inputs have not moved by
 mtime (`typecheck:pyright`, `lint:pnpm-lock`, and `docs:prose` run every time). Run `mise run --force check` when you want them all to execute anyway.
 
+## Beside the gate: coverage and the other required checks
+
+`mise run check` is what to run before a push. A pull request then has to pass the jobs that
+the branch rules on `main` require (RELEASING.md lists them under `main checks`), and four of
+them run a task that `check` leaves out. The two `check.yml` jobs install with
+`mise run install:ci`, which is `uv sync --locked --all-packages` with no hooks, so a stale
+`uv.lock` fails there too:
+
+| Required job | Workflow | What it runs |
+| --- | --- | --- |
+| `quality gates` | `check.yml` | `mise run lock:check`, then `mise run check` |
+| `coverage` | `check.yml` | `mise run test:cov`: the suite under branch coverage, failing below the floor that `[tool.coverage.report] fail_under` sets in `pyproject.toml` |
+| `build and gate the docs site` | `docs.yml` | `mise run docs:prose`, then `mise run docs:gate` (the next section) |
+| `scanners` | `security.yml` | `mise run security`: every `security:*` scanner that `[tasks.security] depends` lists, each reporting to GitHub code scanning (`mise run security:<name>` runs one alone). A finding doesn't fail the task; a scanner that wrote no usable report does |
+| `codeql analysis` | `codeql.yml` | CodeQL over the Python source |
+| `dependency diff review` | `dependency-review.yml` | the dependencies the pull request adds: one with a known vulnerability of high or critical severity, or one under a GPL, AGPL, or SSPL license, fails it |
+
+Run `mise run test:cov` before pushing a change that adds code: `check` runs the same suite
+without measuring it, so `check` can pass on a tree that falls below the floor. The floor
+was set just under the suite's measured coverage. Raise it when the suite climbs, and treat
+lowering it like relaxing any other gate.
+
 The Vale warnings are a ratchet, not a free pass. `.vale-baseline.json` holds each rule's warning
 count over the scope in the table, and `docs:prose` names any rule that rose. Reword the sentence that
 added the warning; `vale <file>` lists them. When a change lowers a count, the gate passes and
@@ -63,6 +88,9 @@ same scrutiny as a widened `ignore` list.
 `Google.EmDash` is an error, not a ratchet: a dash with a space on each side (a line break counts as
 a space) fails `docs:prose` on its own. Write a colon, comma, period, or parentheses in its place,
 whichever keeps the sentence's sense; `.vale.ini` says why the rule sits at error.
+`SECURITY.md`, `RELEASING.md` and `CONFORMING.md` are outside the gate's scope, so nothing fails
+on a dash there: they follow the same rule by hand, and `mise exec -- vale <file>` lists one
+file's alerts.
 
 ## The docs site: `mise run docs:gate`
 
@@ -407,6 +435,11 @@ The other hooks in `lefthook.yml` run a subset of the gate early, so a clean
 The pre-push `typecheck`, `lint:imports`, docs link crawl, and `test` jobs are skipped during a
 merge or rebase (`skip: [merge, rebase]`); `mise run check` is what covers those.
 
+Two more pre-push jobs run on every push. `docs-citations` runs `mise run docs:citations`,
+because code that moves can leave a citation naming the wrong lines with no docs file touched.
+`forbid-local-only` refuses a push that carries a branch under `local-only/`: that prefix is
+for private working state, and the job is what keeps a `git push --all` from publishing it.
+
 Work on a branch, and open a pull request against `main`.
 
 ## The import contracts you will trip
@@ -443,7 +476,12 @@ Other rules live in ruff rather than import-linter:
 `uv add --dev <dep>` for the shared dev group in the root `pyproject.toml`) so
 `pyproject.toml` and `uv.lock` move together. Commit both: `uv lock --check`
 runs in the pre-commit hook and as `mise run lock:check`, and a stale lock is a
-failure.
+failure. Two rules decide which releases can come in. `[tool.uv] exclude-newer = "72 hours"`
+keeps the resolver from seeing a release until it is 72 hours old, and the
+`dependency diff review` job fails a pull request that adds a dependency under a GPL, AGPL, or
+SSPL license. `mise run upgrade` re-resolves every dependency to its newest allowed version
+(`uv lock --upgrade`, then a sync), and `mise run tools:bump` does the same for the tools
+`mise.lock` pins at `latest`; read either diff as the list of what the repository runs next.
 
 **A dependency on a sibling package.** Declare it in the member's
 `[project.dependencies]` *and* add `[tool.uv.sources] <pkg> = { workspace = true }`
@@ -454,8 +492,13 @@ places in the root `pyproject.toml` list packages explicitly and will not pick
 it up on their own: `[tool.hatch.build.targets.wheel] packages`, `[tool.ruff] src`,
 `[tool.ruff.lint.isort] known-first-party`, `[tool.ty.environment] root` plus
 `[tool.ty.src] include`, `[tool.pyright] include` plus `extraPaths`,
-`[tool.coverage.run] source`, `[tool.bandit] exclude_dirs`, and
-`[tool.importlinter] root_packages` (with its layers contract).
+`[tool.coverage.run] source`, `[tool.bandit] exclude_dirs`,
+`[tool.importlinter] root_packages` (with its layers contract), and a
+`[[tool.pyright.executionEnvironments]]` entry for its `tests` tree. Its third-party
+requirements also go into the root `[project] dependencies`, the list the published wheel
+carries: `packages/atif-cli/tests/test_distribution.py` holds that list equal to the union of
+the members'. Outside `pyproject.toml`, the `MODULES` set in the preflight of
+`.github/workflows/publish.yml` names every module tree the wheel must hold.
 
 The new member also needs the license wiring every existing member has:
 `license = "Apache-2.0"` with `license-files = ["LICENSE"]` in `[project]`, and
@@ -565,7 +608,7 @@ change.
 ## Experiments
 
 An experiment goes under `experiments/` as a numbered protocol with a README (and, once run, a
-REPORT); the tree holds none. Nothing there is wired into a gate: pytest's `testpaths` only
+REPORT); the directory comes with the first one. Nothing there is wired into a gate: pytest's `testpaths` only
 collects `packages/*/tests`, `fuzz` and `conformance/tests`, and outputs are written to `experiments/**/out/`,
 which `.gitignore` excludes. An experiment's recorded numbers are measurements;
 if you re-run one, add your measurement rather than editing the one already recorded.
