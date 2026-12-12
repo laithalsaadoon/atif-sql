@@ -168,10 +168,12 @@ export default defineConfig({
       customCss: ["./src/styles/page-actions.css"],
       social: [{ icon: "github", label: "GitHub", href: REPO_URL }],
       /*
-       * Only the site's own authored pages have a file to edit. Every synced page carries
-       * `editUrl: false` from the stamp, because its file is a copy the next sync overwrites.
+       * No `editLink.baseUrl`: Starlight appends a page's path in the collection to it, and every
+       * file there is a copy git ignores. Each copy carries its own `editUrl` instead. An authored
+       * page's names its source under `authored/`, or `README.md` when its body is README sections
+       * (`scripts/authored-pages.mjs`), and a synced page's is `false`, because the next sync
+       * overwrites it.
        */
-      editLink: { baseUrl: `${REPO_URL}/edit/main/site/` },
       plugins: [
         /*
          * ROUTE OWNERSHIP. Exactly one dependency may own a route pattern; two producers for one path
