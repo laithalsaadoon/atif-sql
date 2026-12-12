@@ -789,7 +789,7 @@ run = "pnpm run gate:braces:tree"
 description = "Vale over the published prose: fail on an error-level alert, a shrunken scope or a rule's warnings above .vale-baseline.json"
 # Scope: docs/**/*.md, site/authored/**/*.md, README.md, AGENTS.md and CONTRIBUTING.md, the
 # manuals and the text the site, llms.txt and the raw Markdown twins publish; scripts/vale_gate.py
-# holds the globs with a floor each (docs/ at least 15 files, site/authored/ 6, each root file 1),
+# holds the globs with a floor each (docs/ at least 15 files, site/authored/ 7, each root file 1),
 # and .vale.ini the rules and why each one below error sits there. The script fails naming any
 # glob below its floor, counts the scope itself, and fails unless Vale's own summary says it read
 # every one of those files, so a broken glob, a moved tree or an emptied directory is a red gate

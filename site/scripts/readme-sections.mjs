@@ -77,8 +77,8 @@ export const REPO_BRANCH = "main"
 export const README_ONLY_SECTIONS = new Map([
   [
     "why-atif-sql",
-    "The site has no page for the reasons atif-sql exists. A page at `authored/why.md` takes this " +
-      "section, or tells the same story at more length, and removes this entry."
+    "The site's `authored/why.md` tells the same story at more length, with the outside evidence " +
+      "for it and what the tool leaves to the reader. The README keeps the short form."
   ],
   [
     "contributing",

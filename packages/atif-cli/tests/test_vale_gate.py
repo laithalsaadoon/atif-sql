@@ -159,7 +159,7 @@ def test_every_glob_has_a_floor_of_at_least_one() -> None:
     }
     assert all(floor >= 1 for floor in scope.values()), scope
     assert scope["docs/**/*.md"] == 15
-    assert scope["site/authored/**/*.md"] == 6
+    assert scope["site/authored/**/*.md"] == 7
 
 
 def _real_scope_without(gate: ModuleType, pattern: str, keep: int) -> dict[str, list[Path]]:
@@ -215,7 +215,7 @@ def test_site_authored_emptied_fails_naming_its_glob(
     gate = _load_gate()
     assert _main_with(monkeypatch, gate, _real_scope_without(gate, "site/authored/**/*.md", 0)) == 1
     err = capsys.readouterr().err
-    assert "site/authored/**/*.md matched 0 files, below its floor of 6" in err
+    assert "site/authored/**/*.md matched 0 files, below its floor of 7" in err
     assert "docs/**/*.md" not in err
 
 
@@ -223,8 +223,8 @@ def test_site_authored_one_page_short_fails(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     gate = _load_gate()
-    assert _main_with(monkeypatch, gate, _real_scope_without(gate, "site/authored/**/*.md", 5)) == 1
-    assert "site/authored/**/*.md matched 5 files, below its floor of 6" in capsys.readouterr().err
+    assert _main_with(monkeypatch, gate, _real_scope_without(gate, "site/authored/**/*.md", 6)) == 1
+    assert "site/authored/**/*.md matched 6 files, below its floor of 7" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("name", ["README.md", "AGENTS.md", "CONTRIBUTING.md"])
@@ -308,6 +308,7 @@ def test_real_tree_is_clean_and_fully_checked() -> None:
         "site/authored/index.md",
         "site/authored/agents.md",
         "site/authored/quickstart.md",
+        "site/authored/why.md",
         "site/authored/what-you-can-do.md",
         "site/authored/with-your-agent.md",
         "site/authored/how-it-works.md",
