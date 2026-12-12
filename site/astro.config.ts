@@ -229,8 +229,7 @@ export default defineConfig({
           /*
            * The agent page leads both bundles for the same reason it leads the index, and the
            * product pages follow it in the sidebar's reading order: a page no pattern names sorts
-           * by id, which puts a product page between two pages of the generated tree. A pattern
-           * that matches no page does nothing, so `why` waits here for `authored/why.md`.
+           * by id, which puts a product page between two pages of the generated tree.
            * `tests/product-pages.test.ts` holds the bundles to this order. These literals are
            * quoted in `security/atif-sql.openvex.json`: change both together.
            */
