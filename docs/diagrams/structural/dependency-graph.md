@@ -194,13 +194,13 @@ downloads.
 | --- | --- | --- |
 | Calls to Amazon Bedrock through boto3 | `packages/atif-models/src/atif_models/infrastructure/bedrock_common.py:14`, where both atif-models adapters build their client, and `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:136` | `analyze --no-dry-run`, and `embed` and `search` under the default Cohere provider |
 | The `ducklake` extension, from DuckDB's extension repository | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:299-307` | `lake rebuild`, when the extension is missing (`packages/atif-cli/src/atif_cli/lake.py:140`) |
-| The `lance` extension, from the same repository, 242 MB | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1679-1687` (the size is stated at `:1670`) and `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:66` | A real `embed` run, a real `embed --prune-orphans`, or `embed --install-extension` (`packages/atif-cli/src/atif_cli/app.py:2400-2402`, `:2429`, `:2502`) |
+| The `lance` extension, from the same repository, 242 MB | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1679-1687` (the size is stated at `:1670`) and `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:66` | A real `embed` run, a real `embed --prune-orphans`, or `embed --install-extension` (`packages/atif-cli/src/atif_cli/app.py:2401-2403`, `:2431`, `:2504`) |
 | The EmbeddingGemma 2 model, about 1.5 GB, from Hugging Face | `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:163-165`, at a pinned revision | The first `embed` or `search` under `ATIF_SQL_EMBED_PROVIDER=gemma` (`:23-25`) |
 
 No reading command asks for an install. `query` and the retrieval commands switch DuckDB's
 extension auto-install and auto-load off before anything registers
-(`packages/atif-cli/src/atif_cli/app.py:485-486`, called at `:1762` and `:2033`). `search` opens
-its own connection and does not apply those settings (`:2690`). All of them, `search` included,
+(`packages/atif-cli/src/atif_cli/app.py:485-486`, called at `:1763` and `:2034`). `search` opens
+its own connection and does not apply those settings (`:2694`). All of them, `search` included,
 load `ducklake` and `lance` only after checking that the extension is already installed
 (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1043-1044`,
 `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1664-1675`). The anthropic

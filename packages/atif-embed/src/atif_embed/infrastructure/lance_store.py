@@ -322,8 +322,9 @@ def has_table(conn: StoreConnection) -> bool:
         msg = (
             f"the embeddings store at {conn.uri} holds a Lance dataset the lance extension "
             f"can't open ({dataset}); its newest manifest may be damaged or partly written. "
-            "Restore the store from a backup, or move it aside and re-embed with "
-            "`atif-sql embed --all --no-dry-run`"
+            "Restore the store from a backup, or move it aside and embed again: "
+            "`atif-sql embed --all --dry-run` previews the run, which calls a paid model under "
+            "the default provider"
         )
         raise EmbeddingStoreUnreadable(msg)
     return False

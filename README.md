@@ -150,10 +150,10 @@ supported.
    ```
 
 The output shown here comes from a small synthetic set of sessions. On a terminal the commands
-print tables and text, and on a pipe they print JSON. Until you have run `embed`, `query` also
-prints one warning that no embeddings store exists, and the query still runs. The warning
-suggests `atif-sql embed --all --no-dry-run`, and that is a paid run over your whole history:
-read [What costs money](#what-costs-money) first.
+print tables and text, and on a pipe they print JSON. Until you have run `embed`, every `query`
+also prints one warning that no embeddings store exists, and the query still runs. The warning
+names `atif-sql embed --all --dry-run`, the free preview of the run that fills the store. The
+run itself is paid under the default provider: read [What costs money](#what-costs-money) first.
 
 With both agents, `atif-sql materialize --agent codex` adds your Codex rollouts as a corpus of
 their own ([Codex sessions](https://laithalsaadoon.github.io/atif-sql/quickstart/#codex-sessions)).

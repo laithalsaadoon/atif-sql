@@ -250,7 +250,7 @@ output tokens for each Claude model it knows, at base rates, with cache reads ch
 it is counted in the macro's `unpriced_steps`. `sessions.total_cost_usd` doesn't read this table; it
 comes from the converter's vendored prices.
 
-`packages/atif-duck/src/atif_duck/domain/catalog.py:841-855`
+`packages/atif-duck/src/atif_duck/domain/catalog.py:842-856`
 
 ### `DomainError`
 
@@ -296,7 +296,7 @@ Raised on a stamped-versus-active `(model, dim)` mismatch, and terminal by desig
 embedding models occupy incompatible spaces, so the store must be dropped and re-embedded rather than
 queried across the switch.
 
-`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:33-48`
+`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:34-49`
 
 ### `EmbedSettings`
 
@@ -523,7 +523,7 @@ The console-script entry point behind the `atif-sql` command; it replaces loguru
 with WARNING-and-up (`ATIF_SQL_LOG_LEVEL` widens it) so routine reads keep stderr quiet, then hands
 off to the cyclopts app and turns a cyclopts usage error into exit `64`.
 
-`packages/atif-cli/src/atif_cli/app.py:3177-3213`
+`packages/atif-cli/src/atif_cli/app.py:3181-3217`
 
 ### `MaterializationReport`
 
@@ -767,7 +767,7 @@ parquet, so on a corpus it wrote that is every session: the cost is O(sessions)
 per connection and a caller should reuse one connection per process. With `lake`, a `LakeReader`,
 the raw relations are views over the lake's tables and nothing loads eagerly.
 
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2316-2418`
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2318-2420`
 
 ### `register_macros`
 
@@ -784,7 +784,7 @@ Creates the macros the static catalog declares. It runs after `register_views`, 
 binds a macro body when the macro is created. `skip_vss=True` leaves out `semantic_search` for a
 connection with no embeddings surface.
 
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1999-2296`
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2001-2298`
 
 ### `register_raw`
 

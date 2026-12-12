@@ -26,14 +26,17 @@ if TYPE_CHECKING:
 
 from atif_embed.domain.embedding_guard import RECOVERY_HINT
 
-#: The one recovery instruction both twins must carry, verbatim. The embed
-#: command carries the full explicit scope — a bare ``atif-sql embed`` exits
-#: 64, so a hint prescribing it hands the operator a command that fails.
+#: The one recovery instruction both twins must carry, verbatim. It names the
+#: free preview before the run and says what the run costs, because an agent
+#: that follows it to the letter would otherwise start a paid backfill. The
+#: run carries an explicit scope: a bare ``atif-sql embed`` exits 64, so a hint
+#: prescribing it hands the operator a command that fails.
 EXPECTED_RECOVERY_HINT = (
-    "Re-embed under the new provider: rm -rf the Lance store directory "
-    "(ATIF_SQL_LANCE_URI, or <corpus-root>/embeddings_lance by default) "
-    "and re-run `atif-sql embed --all --no-dry-run` (a bare `atif-sql embed` "
-    "exits 64: a real run needs an explicit scope)."
+    "To embed again under the new provider, remove the Lance store directory "
+    "(ATIF_SQL_LANCE_URI, or <corpus-root>/embeddings_lance by default), preview with "
+    "`atif-sql embed --all --dry-run`, then run `atif-sql embed --all` (a bare `atif-sql embed` "
+    "exits 64: a real run needs an explicit scope). Embedding calls a paid model on Amazon "
+    "Bedrock under the default provider and is free with ATIF_SQL_EMBED_PROVIDER=gemma."
 )
 
 #: packages/atif-embed/tests/ -> packages/

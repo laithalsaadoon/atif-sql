@@ -1,0 +1,149 @@
+# SPDX-License-Identifier: Apache-2.0
+
+"""A message that points at a paid run names the free preview and says the run is paid.
+
+A hint is read by people and followed to the letter by coding agents. One that says only
+"run `atif-sql embed --all --no-dry-run`" starts a full embedding backfill on Amazon Bedrock,
+billed to whoever owns the credentials, and `query` printed such a line on every call against
+a corpus with no embeddings store. So every message the workspace prints that names an
+embedding run names the preview (`--dry-run`) with it and says what the run costs, and every
+one that names `analyze --no-dry-run` says it is paid.
+
+The messages live in three packages that may not import each other, so the rule is checked
+on the source: every string the code holds (f-strings by their literal parts), in every
+module under `packages/*/src`. Docstrings are exempt from the two "must also say" rules,
+because a help page states its costs under its own heading, but nothing at all may name the
+full backfill as written before. Anti-vacuity: the scan must find the messages, and each rule
+is proved on planted text. `test_vss_commands.py` reads the hints of a bare `embed` and of a
+`search` with nothing embedded as the commands print them.
+"""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+import pytest
+
+from atif_cli.errors import EMBED_COST, EMBED_HINT
+
+#: Repository root: `packages/atif-cli/tests/` -> three parents up.
+ROOT = Path(__file__).resolve().parents[3]
+
+#: The full backfill as the hints used to name it, alone.
+OLD_REMEDY = "embed --all --no-dry-run"
+EMBED_RUN = "atif-sql embed --all"
+ANALYZE_RUN = "atif-sql analyze --no-dry-run"
+
+
+def source_files() -> list[Path]:
+    """Every module the published wheel carries."""
+    return sorted((ROOT / "packages").glob("*/src/**/*.py"))
+
+
+def strings(source: str) -> list[tuple[int, str, bool]]:
+    """`(line, text, is_docstring)` for each string in `source`, an f-string as its literal parts."""
+    tree = ast.parse(source)
+    docstrings: set[int] = set()
+    inside_fstring: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+            first = node.body[0] if node.body else None
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                docstrings.add(id(first.value))
+        if isinstance(node, ast.JoinedStr):
+            inside_fstring.update(id(part) for part in node.values)
+    found: list[tuple[int, str, bool]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.JoinedStr):
+            parts = [
+                part.value
+                for part in node.values
+                if isinstance(part, ast.Constant) and isinstance(part.value, str)
+            ]
+            found.append((node.lineno, "".join(parts), False))
+        elif (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in inside_fstring
+        ):
+            found.append((node.lineno, node.value, id(node) in docstrings))
+    return found
+
+
+def problems(source: str) -> list[str]:
+    """What breaks the rule in `source`, each with its line."""
+    found: list[str] = []
+    for line, text, is_docstring in strings(source):
+        flat = " ".join(text.split())
+        if OLD_REMEDY in flat:
+            found.append(f"line {line} names the full backfill alone: `{OLD_REMEDY}`")
+        if is_docstring:
+            continue
+        if EMBED_RUN in flat:
+            if "--dry-run" not in flat:
+                found.append(f"line {line} names an embedding run without its `--dry-run` preview")
+            if "paid" not in flat:
+                found.append(f"line {line} names an embedding run and does not say it is paid")
+        if ANALYZE_RUN in flat and "paid" not in flat:
+            found.append(f"line {line} names `{ANALYZE_RUN}` and does not say it is paid")
+    return found
+
+
+def test_no_message_points_at_a_paid_run_without_saying_so() -> None:
+    found = [
+        f"{path.relative_to(ROOT)}: {problem}"
+        for path in source_files()
+        for problem in problems(path.read_text())
+    ]
+    assert found == [], "\n" + "\n".join(found)
+
+
+def test_the_scan_reads_the_messages_it_is_about() -> None:
+    """The rule is held by something: the scan finds embedding runs named in three packages."""
+    naming = {
+        path.parts[len(ROOT.parts) + 1]
+        for path in source_files()
+        for _, text, is_docstring in strings(path.read_text())
+        if EMBED_RUN in " ".join(text.split()) and not is_docstring
+    }
+    assert {"atif-cli", "atif-duck", "atif-embed"} <= naming
+
+
+def test_the_shared_hint_names_the_preview_first_and_the_cost() -> None:
+    assert EMBED_HINT.index("--dry-run") < EMBED_HINT.index("--limit N")
+    assert EMBED_HINT.index("--limit N") < EMBED_HINT.index("--all`;")
+    assert EMBED_COST in EMBED_HINT
+    assert "paid model on Amazon Bedrock under the default provider" in EMBED_COST
+    assert "free with ATIF_SQL_EMBED_PROVIDER=gemma" in EMBED_COST
+    assert "--no-dry-run" not in EMBED_HINT
+
+
+@pytest.mark.parametrize(
+    ("planted", "expected"),
+    [
+        ('hint = "Run: atif-sql embed --all --no-dry-run (or --limit N)"\n', "full backfill alone"),
+        (
+            'hint = "run `atif-sql embed --all` to backfill; it is paid"\n',
+            "without its `--dry-run`",
+        ),
+        ('hint = "`atif-sql embed --all --dry-run` previews the run"\n', "does not say it is paid"),
+        ('hint = "it binds once `atif-sql analyze --no-dry-run` has run"\n', "does not say it is"),
+        (
+            'def f(store):\n    return f"no store at {store}; run atif-sql embed --all"\n',
+            "without its `--dry-run`",
+        ),
+        ('def f():\n    """Run ``atif-sql embed --all --no-dry-run``."""\n', "full backfill alone"),
+    ],
+)
+def test_each_rule_catches_planted_text(planted: str, expected: str) -> None:
+    assert any(expected in problem for problem in problems(planted)), problems(planted)
+
+
+def test_a_message_that_follows_the_rule_passes() -> None:
+    clean = (
+        'hint = "preview with `atif-sql embed --all --dry-run`, then embed; the run is paid"\n'
+        'note = "`atif-sql analyze --no-dry-run` calls paid models"\n'
+        'def f():\n    """``atif-sql embed --all`` embeds every step."""\n'
+    )
+    assert problems(clean) == []

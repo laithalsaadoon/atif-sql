@@ -77,7 +77,7 @@ import cyclopts
 from atif_cli.corpus import corpus_app
 from atif_cli.cron import cron_app
 from atif_cli.describe import describe as describe_command
-from atif_cli.errors import EXIT_CODES, ClassifiedError
+from atif_cli.errors import EMBED_COST, EMBED_HINT, EXIT_CODES, ClassifiedError
 from atif_cli.find import find
 from atif_cli.lake import lake_app
 from atif_cli.output import (
@@ -1234,7 +1234,7 @@ def _vector_surface(corpus_root: Path, fmt: OutputFormat) -> dict[str, Any]:
             "run `atif-sql embed --install-extension`"
         )
     else:
-        state, note = "no_store", "no embeddings store; run `atif-sql embed --all --no-dry-run`"
+        state, note = "no_store", f"no embeddings store; {EMBED_HINT}"
     return {
         "embed_provider": embed_settings.embed_provider,
         "embeddings_store": str(store),
@@ -1320,7 +1320,7 @@ def _emit_vector_probe(corpus_root: Path, fmt: OutputFormat) -> None:
             kind="no_embeddings",
             exit_code=EXIT_CODES["no_embeddings"],
             message=f"no embeddings to scan at {store}",
-            hint="Run: atif-sql embed --all --no-dry-run (or --limit N)",
+            hint=f"embed first: {EMBED_HINT}",
         )
         emit_error(err, fmt)
         raise SystemExit(err.exit_code)
@@ -1373,10 +1373,11 @@ def status(
       lake: ``columnar`` when every complete session still carries its parquet,
       ``json`` when none does, ``mixed`` in between.
     - ``vector search``: whether ``search`` and the ``semantic_search`` macro
-      can reach an embeddings store: ``ready``, ``no_store`` (run ``atif-sql
-      embed``), or ``extension_missing`` (a store exists and DuckDB's lance
-      extension is not installed: run ``atif-sql embed --install-extension``).
-      ``status`` reads DuckDB's local extension listing and installs nothing.
+      can reach an embeddings store: ``ready``, ``no_store`` (nothing is
+      embedded yet; ``atif-sql embed --help`` says what a run costs), or
+      ``extension_missing`` (a store exists and DuckDB's lance extension is not
+      installed: run ``atif-sql embed --install-extension``). ``status`` reads
+      DuckDB's local extension listing and installs nothing.
     - ``lake``: ``ready`` when ``query`` reads this corpus from the lake, else
       ``absent``, ``stale``, ``extension_missing`` or ``corpus_missing``. The
       JSON form adds ``pending``, the sessions of this corpus waiting for a lake
@@ -1622,8 +1623,8 @@ def query(
     empty with a warning, and ``atif-sql status`` says so.
 
     Two things the sandbox does not stop. ``DELETE`` and ``INSERT`` against
-    ``lance_store.main.embeddings`` reach the embeddings store, which ``atif-sql
-    embed --all --no-dry-run`` rebuilds. And ``duckdb_settings()`` shows the
+    ``lance_store.main.embeddings`` reach the embeddings store, which only a
+    paid ``atif-sql embed`` run rebuilds. And ``duckdb_settings()`` shows the
     sandbox's own configuration, which names the corpus root and every session's
     files: ``query`` is not a privilege boundary (see SECURITY.md), so don't
     expose it to a caller who may not know the session ids.
@@ -2417,7 +2418,8 @@ def embed(
                 kind="invalid_input",
                 exit_code=EXIT_CODES["invalid_input"],
                 message="a real embed run needs an explicit scope",
-                hint="pass --limit N (bounded) or --all (full backfill), or preview with --dry-run",
+                hint="preview with --dry-run, then pass --limit N (bounded) or --all (full "
+                f"backfill); {EMBED_COST}",
             ),
             fmt,
         )
@@ -2569,10 +2571,12 @@ def search(
 
     ## Before the first search
 
-    The embeddings store must hold rows: run ``atif-sql embed --all
-    --no-dry-run``, or a bounded ``--limit``. With no store or an empty one,
-    ``search`` exits 2 with a hint. ``search`` takes no ``--agent``: for the
-    Codex corpus, set ``ATIF_SQL_AGENT=codex`` or pass ``--corpus-root``.
+    The embeddings store must hold rows. ``atif-sql embed --all --dry-run``
+    previews the run that fills it at no cost, and ``atif-sql embed --limit N``
+    or ``--all`` runs it, which is paid under the default provider (``atif-sql
+    embed --help`` has the detail). With no store or an empty one, ``search``
+    exits 2 with a hint. ``search`` takes no ``--agent``: for the Codex corpus,
+    set ``ATIF_SQL_AGENT=codex`` or pass ``--corpus-root``.
 
     ## Where the steps come from
 
@@ -2740,8 +2744,8 @@ def search(
                         message=f"the embeddings store at {unreadable[0]} holds a Lance dataset "
                         "the lance extension can't open; its newest manifest may be damaged "
                         "or partly written",
-                        hint="restore the store from a backup, or move it aside and re-embed "
-                        "with `atif-sql embed --all --no-dry-run`",
+                        hint="restore the store from a backup, or move it aside and embed "
+                        f"again: {EMBED_HINT}",
                     ),
                     fmt,
                 )
@@ -2751,7 +2755,7 @@ def search(
                     kind="no_embeddings",
                     exit_code=EXIT_CODES["no_embeddings"],
                     message="No embeddings yet.",
-                    hint="Run: atif-sql embed --all --no-dry-run (or --limit N)",
+                    hint=f"embed first: {EMBED_HINT}",
                 ),
                 fmt,
             )
