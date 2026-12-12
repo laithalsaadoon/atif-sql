@@ -838,9 +838,9 @@ run = "python3 scripts/docs_links.py dist"
 description = "Crawl the deployed docs site from its sitemap: fail on any internal link that does not answer 200"
 # The same crawl over HTTP, run by docs.yml after every deploy and weekly. External links are
 # lychee's (links.yml); the ChatGPT, Claude and Cursor deep links are never fetched, since they
-# answer 403 to a crawler. The floor is three quarters of the 20 pages published on 2026-10-09,
-# the rule scripts/vale_gate.py states for its docs/ floor.
-run = "python3 scripts/docs_links.py live --min-pages 15"
+# answer 403 to a crawler. The floor is three quarters of the 27 pages published on 2026-12-12,
+# rounded down, the rule scripts/vale_gate.py states for its docs/ floor.
+run = "python3 scripts/docs_links.py live --min-pages 20"
 
 [tasks."docs:citations"]
 description = "Fail on a docs citation whose lines don't exist, or whose cited code moved since the base commit"
