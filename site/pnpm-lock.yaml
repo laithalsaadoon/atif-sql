@@ -22,8 +22,8 @@ importers:
         specifier: 0.42.6
         version: 0.42.6(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(astro@7.4.7(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(@types/node@24.19.0)(esbuild@0.28.2)(yaml@2.9.1))(supports-color@10.2.2)(typescript@6.0.3)
       '@tabler/icons-astro':
-        specifier: 3.49.0
-        version: 3.49.0(astro@7.4.7(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(@types/node@24.19.0)(esbuild@0.28.2)(yaml@2.9.1))
+        specifier: 3.55.0
+        version: 3.55.0(astro@7.4.7(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(@types/node@24.19.0)(esbuild@0.28.2)(yaml@2.9.1))
       astro:
         specifier: 7.4.7
         version: 7.4.7(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(@types/node@24.19.0)(esbuild@0.28.2)(yaml@2.9.1)
@@ -946,13 +946,13 @@ packages:
   '@shikijs/vscode-textmate@10.1.0':
     resolution: {integrity: sha512-cVBuhDQjBZaNMTwBquYfPydrUP+E3hE6oYGasx8h6ZrODIM7/r+gxLDXdd66oszbrggZHEntdE6j+5gYIVyMWQ==}
 
-  '@tabler/icons-astro@3.49.0':
-    resolution: {integrity: sha512-eRVSiRjNyDQlfWQmtkNgSCOqmCNg486a2C9TM/3xFAO78ifg+WMJFP3rq0lu46gXFL3ZBPdSpPdA5xBA6z7D0A==}
+  '@tabler/icons-astro@3.55.0':
+    resolution: {integrity: sha512-XNNK1BpC8hmb5fK05Bdc1cF5VQD3PhyY4U2omqBPJ7tGHZg6vCkGgMFqESpi7y8wgAciLEqhtoM87EchVlX+Vw==}
     peerDependencies:
       astro: '>=4.0.0'
 
-  '@tabler/icons@3.49.0':
-    resolution: {integrity: sha512-l+GnSkFETx0U26icxv1VUFnxxiTqXfCcVRiRAnyMwibupM2S2L/hSaZ9gmSgz01rkrsH/93NvLsxykqdanc6lw==}
+  '@tabler/icons@3.55.0':
+    resolution: {integrity: sha512-ngGMQcduaI9os/6YY7tcWaJamGBNSwZXdpPtfuqw+zV42//tb1JFMZNqJoFeXnLQU9EwHqX9UfR9vxUodNKZkg==}
 
   '@tybys/wasm-util@0.10.4':
     resolution: {integrity: sha512-W3c4gRigFS0T/Ma4qIYF3GDAc5AQdHb1yL5znJT1Zv1YaD9Kitx656wBjvr19qbiosmZT8lWDM5BEMynUqX65A==}
@@ -3485,12 +3485,12 @@ snapshots:
 
   '@shikijs/vscode-textmate@10.1.0': {}
 
-  '@tabler/icons-astro@3.49.0(astro@7.4.7(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(@types/node@24.19.0)(esbuild@0.28.2)(yaml@2.9.1))':
+  '@tabler/icons-astro@3.55.0(astro@7.4.7(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(@types/node@24.19.0)(esbuild@0.28.2)(yaml@2.9.1))':
     dependencies:
-      '@tabler/icons': 3.49.0
+      '@tabler/icons': 3.55.0
       astro: 7.4.7(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(@types/node@24.19.0)(esbuild@0.28.2)(yaml@2.9.1)
 
-  '@tabler/icons@3.49.0': {}
+  '@tabler/icons@3.55.0': {}
 
   '@tybys/wasm-util@0.10.4':
     dependencies:
