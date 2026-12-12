@@ -1,5 +1,5 @@
 import { existsSync, readdirSync } from "node:fs"
-import { readFile, rename, writeFile } from "node:fs/promises"
+import { readFile, writeFile } from "node:fs/promises"
 import { join, posix } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -109,9 +109,8 @@ export const routeOf = (siteBase: string, slug: string): string =>
   slug === "" ? `${siteBase}/` : `${siteBase}/${slug}/`
 
 /**
- * The raw twin of a slug under a base with no trailing slash. The root page's twin is `index.md`:
- * `starlight-md-txt` writes it as the dotfile `.md`, which `actions/upload-pages-artifact` leaves
- * out of the deployed site (it excludes every hidden file), so `rawTwinLinks` renames it.
+ * The raw twin of a slug under a base with no trailing slash. The root page's twin is `index.md`,
+ * the name `starlight-md-txt` writes it under.
  */
 export const twinOf = (siteBase: string, slug: string): string =>
   `${siteBase}/${slug === "" ? "index" : slug}.md`
@@ -279,8 +278,8 @@ export const rewriteTwin = (
 }
 
 /**
- * The twin half, at `astro:build:done`: renames the root twin `.md` to `index.md`, then rewrites the
- * relative Markdown links of every page's twin that would not resolve from where the twin is served.
+ * The twin half, at `astro:build:done`: rewrites the relative Markdown links of every page's twin
+ * that would not resolve from where the twin is served.
  *
  * Listed after `baseRawLinks`, whose root-relative rewrite it leaves alone: a root-relative link is
  * not a relative one, so the two never touch the same target.
@@ -290,7 +289,6 @@ export const rawTwinLinks = (options: MarkdownLinksOptions): AstroIntegration =>
   hooks: {
     "astro:build:done": async ({ dir, logger }) => {
       const out = fileURLToPath(dir)
-      if (existsSync(join(out, ".md"))) await rename(join(out, ".md"), join(out, "index.md"))
       const siteBase = options.siteBase.replace(/\/$/, "")
       let files = 0
       let links = 0
@@ -307,9 +305,7 @@ export const rawTwinLinks = (options: MarkdownLinksOptions): AstroIntegration =>
         files += 1
         links += next.rewritten
       }
-      logger.info(
-        `moved the root twin to index.md; rewrote ${links} relative .md links across ${files} raw routes`
-      )
+      logger.info(`rewrote ${links} relative .md links across ${files} raw routes`)
     }
   }
 })
