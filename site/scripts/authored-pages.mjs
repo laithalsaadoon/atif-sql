@@ -54,12 +54,12 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
-  rmSync,
   statSync,
   writeFileSync
 } from "node:fs"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 
+import { pruneStale } from "./prune.mjs"
 import {
   expandSection,
   includeSites,
@@ -467,7 +467,7 @@ const main = () => {
   const stale = [...owned].filter((path) => !generated.has(path)).sort()
 
   if (!options.dryRun) {
-    for (const path of stale) rmSync(join(target, path), { force: true })
+    pruneStale(target, stale)
     mkdirSync(target, { recursive: true })
     // `pages` is what `src/lib/content-tree.ts` builds the sidebar and the llms.txt index from, so
     // neither parses frontmatter a second time.

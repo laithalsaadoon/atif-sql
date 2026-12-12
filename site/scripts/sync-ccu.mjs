@@ -38,10 +38,11 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
-  rmSync,
   writeFileSync
 } from "node:fs"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+
+import { pruneStale } from "./prune.mjs"
 
 /**
  * The site's reading order for the six category directories, and where everything else lands.
@@ -362,7 +363,7 @@ const main = () => {
   const stale = [...owned].filter((treePath) => !generated.has(treePath)).sort()
 
   if (!options.dryRun) {
-    for (const treePath of stale) rmSync(join(target, treePath), { force: true })
+    pruneStale(target, stale)
     mkdirSync(target, { recursive: true })
     const manifest = { source: relative(process.cwd(), source), files: [...generated].sort() }
     writeFileSync(join(target, MANIFEST), `${JSON.stringify(manifest, undefined, 2)}\n`)
