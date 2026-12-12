@@ -27,6 +27,15 @@ minimumReleaseAge: 10080
 # switching adds nothing; `lint:pnpm-lock` fails the build if the second document comes back.
 pmOnFail: ignore
 
+# `package.json` names `@astrojs/mdx`, which no file here imports. Starlight, starlight-llms-txt and
+# starlight-md-txt each ask for it, and pnpm gives each the newest release in its range that the
+# release age admits. The newest, @astrojs/mdx 8.2.0, has astro ^7.5.0 and
+# @astrojs/markdown-satteri ^0.5.0 as peers, while Starlight through 0.43.3 asks for
+# @astrojs/markdown-satteri ^0.4.3: once 8.2.0 is a week old, a re-resolution would bring it in
+# with peers this tree cannot meet. A direct pin is the version pnpm prefers for every dependent,
+# so the tree holds one @astrojs/mdx whose peers the pinned astro and markdown-satteri meet, and
+# `pnpm peers check` reports none unmet. It moves with astro.
+
 # GHSA-rj75-hqrm-r3gf (postcss-selector-parser < 7.1.6). @expressive-code/core 0.44.2, the newest
 # release, depends on postcss-nested ^6, which pins postcss-selector-parser ^6.1.1 and so resolves
 # 6.1.4. postcss-nested 7 takes postcss-selector-parser ^7.0.0 (7.1.6 today). expressive-code only
