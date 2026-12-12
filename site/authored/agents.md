@@ -220,17 +220,20 @@ before it. An option the CLI doesn't know gets a plain message instead, and the 
 on the exit code, then on the `kind`, and never on the message text: the codes are a stable
 contract, and the message is prose that changes.
 
-Some hints, and one warning, name a paid command. Until an `embed` run, every `query` warns
-``Run `atif-sql embed --all --no-dry-run` to backfill``, and the hints after `no_embeddings`, a bare
-`embed`, `embedding_mismatch` and a store that can't be opened name `embed --all` too. None of them
-is your next move. Put it to the person with its cost (section 6).
+Some hints, and one warning, name a paid command. Until an `embed` run, every `query` warns that
+no embeddings table exists and that
+`` `atif-sql embed --all --dry-run` previews the run that fills it ``. The hints after
+`no_embeddings`, a bare `embed`, `embedding_mismatch` and a store that can't be opened name the same
+preview, then `embed --limit N` or `--all`. Each one says that embedding calls a paid model under
+the default provider. None of them is your next move. Put it to the person with its cost
+(section 6).
 
 | Exit | What it means | Your next move |
 | --- | --- | --- |
 | `0` | Success. No hits, an empty page, and zero rows are success too | Read stdout |
-| `1` | A crash: a traceback and no JSON object. A setting with a value it can't take, such as `ATIF_SQL_AGENT=claude`, ends this way | Correct the setting the last lines of the traceback name. Report any other traceback to the person |
+| `1` | A crash: a traceback and no JSON object | Report the traceback to the person |
 | `2` | Nothing to work on: `search` found no embeddings, or `convert` found nothing to convert in a session | After `search`, use `find`, or ask the person about an `embed` run |
-| `64` | The call is wrong: an unknown or malformed flag, malformed SQL, a session prefix that fits more than one session, a `ref` with `--from`, an `embed` with no scope | Change the call as the `hint` says, unless the hint names a paid command. The scope of an `embed` is the person's choice |
+| `64` | The call is wrong: an unknown or malformed flag, malformed SQL, a session prefix that fits more than one session, a `ref` with `--from`, an `embed` with no scope, or a setting with a value it can't take, such as `ATIF_SQL_AGENT=claude` | Change the call as the `hint` says, unless the hint names a paid command. The scope of an `embed` is the person's choice. For a setting, the `message` names the variable and what it takes, and never the value it was given |
 | `65` | What the call names is missing or doesn't match: an unknown view or macro, a view whose pipeline hasn't run, a session or step that isn't in the corpus, an embedding store written by another provider, lake rows that differ from the corpus | Read the `kind`. After `catalog_error`, check `atif-sql schema` and section 4. After `session_not_found`, try the other corpus, or run `materialize`. After `embedding_mismatch`, stop and tell the person: the hint's fix deletes the embeddings they paid for and pays for them again |
 | `70` | A runtime error, or a statement the query sandbox never runs, such as `COPY`, `ATTACH` or `PRAGMA` | After `sandbox_refused`, print rows on stdout instead of writing a file. A `Binder Error` in the `message` with a null `hint` is an unknown column: check `atif-sql describe <view>`. A `hint` that asks whether the corpus is materialized means it holds no sessions: run `atif-sql materialize`, and if that reports `materialized: 0`, the sessions may be Codex's (section 2) |
 | `77` | The command refuses to run as root | Tell the person, and don't override it |

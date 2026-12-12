@@ -145,7 +145,7 @@ directory is a private per-process spill dir, no extension is ever installed
 at query time, and `query`, `read`, `find`, `sessions`, `describe`, `search`
 and `analyze` refuse to run as root (file modes don't bind uid 0) unless
 `ATIF_SQL_ALLOW_ROOT=1` is set. One write does get through: `DELETE` and
-`INSERT` reach the embeddings store, which is derived data that
-`atif-sql embed --all --no-dry-run` rebuilds. Caller SQL can still read
+`INSERT` reach the embeddings store, which is derived data that a paid
+`atif-sql embed` run rebuilds (`atif-sql embed --all --dry-run` previews it). Caller SQL can still read
 `duckdb_settings()`, which lists the granted paths and so every session id;
 that's the local user's own corpus listing, not a leak across a boundary.
