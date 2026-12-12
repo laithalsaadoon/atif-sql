@@ -5,4 +5,157 @@ sidebar:
   order: -2
 ---
 
-GENERATED-README-SECTION architecture
+GENERATED-README-SECTION how-it-works
+
+## The pipeline in full
+
+This diagram adds what the first one leaves out: the converter for each agent, the files in a
+session's directory, the six pipelines that `analyze` runs, and the two stores they and `embed`
+write.
+
+```mermaid The pipeline in full: the converter for each agent writes one directory per session into the corpus, the lake holds every corpus, embed and analyze add the embeddings and the analysis tables, and the views that the commands read sit over all three.
+flowchart TD
+    cc["Claude Code sessions<br/>~/.claude/projects"]
+    cx["Codex CLI rollouts<br/>~/.codex/sessions"]
+    conv["Converter<br/>one per agent, with a fidelity policy"]
+
+    subgraph corpus["Corpus: one directory per session"]
+        traj["ATIF trajectory"]
+        arch["Raw source archive"]
+        loss["Loss report"]
+        side["Edges and session events"]
+    end
+
+    lake[("Lake<br/>DuckDB tables over Parquet")]
+    views["Views and macros<br/>sessions, steps, tool_calls, human_turns, and more"]
+    vec[("Embeddings<br/>Lance store, through DuckDB's lance extension")]
+    ana["Analysis pipelines<br/>classify, conflicts, friction, perceived, narrate, review"]
+    out[("Analysis tables<br/>Parquet")]
+    ask["sessions, find, read, query, describe"]
+    sem["search"]
+
+    cc --> conv
+    cx --> conv
+    conv -->|"materialize, convert"| corpus
+    corpus -->|"materialize, lake rebuild"| lake
+    lake --> views
+    lake -->|embed| vec
+    lake -->|analyze| ana
+    ana --> out
+    vec --> views
+    out --> views
+    views --> ask
+    vec --> sem
+```
+
+## Where data lives
+
+`<corpus>` is one agent's corpus directory: `~/.atif-sql/corpus/codex` for Codex, and
+`~/.atif-sql/corpus/projects-<suffix>` for Claude Code, where the suffix is eight hex digits of
+a hash of the source directory's path.
+
+| Layer | Path | Holds | Written by | Read by |
+| --- | --- | --- | --- | --- |
+| Session files | `~/.claude/projects` (`$CLAUDE_CONFIG_DIR/projects` when that variable is set), and `~/.codex/sessions` (`$CODEX_HOME/sessions`) | What the agents wrote | Claude Code, Codex | `materialize`, `convert`, `status` |
+| Corpus | `<corpus>/sessions/<id>/` | `trajectory.json.zst` (the ATIF document), `loss_report.json`, `meta.json`, the edges between source records, the session events, and the source archive under `source/` | `materialize` | `lake rebuild`, `lake verify`, `status`, and the query commands when no lake exists |
+| Lake | `~/.atif-sql/lake/` | One table per kind of row: sessions, steps, tool calls, tool results, session events, edges, loss reports, and session metadata | `materialize`, `lake rebuild`, `lake compact` | `query`, `sessions`, `find`, `read`, `describe`, `search`, `analyze`, `embed` |
+| Embeddings | `<corpus>/embeddings_lance` for the Cohere provider, `<corpus>/embeddings_lance_gemma` for the local one | One vector per step message | `embed` | `search`, and `query` for its `semantic_search` macro |
+| Analysis | `<corpus>/analytics/` | Classifications, conflicts, friction, perceived errors, narrations, stories, and findings | `analyze` | `query`, and `sessions` for the story column |
+
+The corpus never deletes a session. When a source file disappears, the session stays and its
+`meta.json` records that the source is gone. The `removed` counter of a `materialize` report
+counts sessions newly marked that way, never sessions deleted. `zstd -dc trajectory.json.zst`
+prints the plain ATIF document, and its `schema_version` field names the version of ATIF it
+follows: `ATIF-v1.7` at this release.
+
+:::caution
+Session files often hold secrets, private source, and command output. atif-sql copies them into
+the corpus, the lake, the embeddings store, and the analysis tables without redacting anything.
+Treat those directories, and any query result you share, as you treat the session files
+themselves.
+:::
+
+### What conversion keeps
+
+The trajectory holds less than the source file does. Records of what you and the agent said and
+did are converted to steps. Some others, such as API errors and the output of hooks, are
+captured as session events. The rest are dropped from the trajectory, though never from the
+byte-for-byte copy. Besides its three counts, each session's `loss_report.json` names each known
+gap, such as the branches of a conversation you rewound being flattened into one timeline. The
+`loss_reports` view holds the counts for `query`.
+
+### Moving the directories
+
+Three variables move the three roots. On the commands that take them, the flags
+`--source-root`, `--corpus-root`, and `--lake-root` do the same for one call.
+
+| Variable | Default | Moves |
+| --- | --- | --- |
+| `ATIF_SQL_SOURCE_ROOT` | The agent's session directory | Where `materialize` and `status` look for session files |
+| `ATIF_SQL_CORPUS_ROOT` | The agent's corpus under `~/.atif-sql/corpus/` | The one corpus a command reads or writes |
+| `ATIF_SQL_LAKE_ROOT` | `~/.atif-sql/lake` | The lake |
+
+Leave `ATIF_SQL_CORPUS_ROOT` unset when you keep both agents' history. It names one corpus, and
+one corpus holds one agent. With it set, `--agent codex` still resolves to the pinned corpus, so
+`atif-sql materialize --agent codex` refuses to run and exits 78, because that corpus holds
+Claude Code sessions. Unset, each agent takes its own default. To read another corpus on one
+call, pass `--corpus-root`.
+
+`ATIF_SQL_CORPUS_BASE` is a fourth variable, and it does less than its name suggests. It names
+the directory that `lake rebuild` and `corpus slim` search for corpora when you pass no
+`--corpus-root`, `~/.atif-sql/corpus` by default. It doesn't move where `materialize` writes.
+
+## Packages
+
+The directories under `packages/` are internal structure, and none is a separate install. The
+one installable thing is the `atif-sql` CLI, and one wheel carries every package.
+
+| Package | Owns | May import, among these packages |
+| --- | --- | --- |
+| `atif-converter` | The Claude Code and Codex converters, the ATIF models and validator vendored from Harbor, the fidelity policy behind each loss report, and step pricing from a vendored price table | None |
+| `atif-corpus` | Materialization: discovery, watermarks, the five-minute quiet rule, atomic writes, and the source archive | None |
+| `atif-duck` | The catalog of DuckDB views and macros, and the lake | None |
+| `atif-models` | The model alias registry and the structured-output clients for the language models on Bedrock | None |
+| `atif-embed` | The embedding providers, the Lance store written through DuckDB's lance extension, and the embedding backfill | None |
+| `atif-analytics` | The pipelines `analyze` runs: classify, conflicts, friction, perceived, narrate, and review | `atif-models` only |
+| `atif-cli` | The `atif-sql` command, which wires the others together | All of them |
+
+A gate enforces the layer rule: `import-linter` fails `mise run check` when one of the first
+five imports another, or when `atif-analytics` imports anything but `atif-models`.
+
+## What is deterministic and what calls a model
+
+Conversion, the corpus, the lake, and the core views are deterministic. The same session files
+give the same rows, and no model is in the path. That includes the facts people ask about most:
+which steps a person wrote (`human_turns`), each session's kind, tool use, token counts, and
+cost estimates. The views and macros that `query` exposes are declared in one static catalog,
+which is what `schema` prints and what the tested `examples` are derived from.
+
+The cost estimates come from two price tables shipped in the package, and the two disagree for
+the same session. `sessions.total_cost_usd`, the figure the `sessions` command prints as
+`cost_usd`, is priced when a session is converted, and it charges cache reads and cache writes
+at their own rates. It is empty when a step's model has no price. The `cost_estimate` macro
+prices a session when you query it, from a second table. It bills cache writes at the plain
+input rate, leaves cache reads uncharged, and counts the steps it could not price. A third
+figure, `sessions.reported_cost_usd`, is the cost Claude Code itself recorded. It is empty for
+Codex and for a session with no such record.
+
+A model is called in three places, each behind its own command: `analyze` for the analysis
+tables, `embed` for the vectors, and `search` for one query vector.
+[What costs money](quickstart.md#what-costs-money) says what each one spends and sends.
+
+## Staying in step with upstream formats
+
+The session formats and ATIF belong to other projects and change without notice. A development
+tool in the repository, `mise run conformance`, checks that the chain still holds end to end.
+It records fresh sessions by driving the installed `claude` and `codex` against a local stand-in
+for the model endpoint, so no model is called and no credential is needed. It then runs them through
+conversion, ATIF validation, the lake, and every view, and reports each point that no longer
+holds with the file to fix. A daily workflow runs it against each new upstream release.
+[CONFORMING.md](https://github.com/laithalsaadoon/atif-sql/blob/main/CONFORMING.md) is the
+runbook.
+
+The pages after this one go deeper: the
+[system overview](../../docs/architecture/system-overview.md), the
+[data flow of each command](../../docs/architecture/data-flow.md), and the
+[CLI reference](../../docs/reference/cli.md).

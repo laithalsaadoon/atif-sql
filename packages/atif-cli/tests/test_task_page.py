@@ -9,6 +9,10 @@ the page, and checks both directions: a command with no row, and a row naming a 
 lacks, each fail by name. Each row's link must also land on the heading of that command in
 `docs/reference/cli.md`, which the page links by its path on disk.
 
+The README carries a short table of the same shape for a reader on GitHub or PyPI. It is held to
+less: every row names a real command and links that command's heading on the documentation site
+by absolute URL, the one form that works on PyPI.
+
 Anti-vacuity: a page with no table, and a table with no rows, fail rather than pass on nothing,
 and the comparison itself is proved on planted drift in both directions.
 """
@@ -27,12 +31,16 @@ from atif_cli.app import app
 
 #: Repository root: `packages/atif-cli/tests/` -> three parents up.
 ROOT = Path(__file__).resolve().parents[3]
+README = ROOT / "README.md"
 TASK_PAGE = ROOT / "site" / "authored" / "what-you-can-do.md"
 CLI_REFERENCE = ROOT / "docs" / "reference" / "cli.md"
+#: The CLI reference as the README links it: the page's route on the documentation site.
+CLI_REFERENCE_URL = "https://laithalsaadoon.github.io/atif-sql/reference/cli/"
 README_SECTION = "## What you can do"
 PROGRAM = "atif-sql"
 LINK = re.compile(r"\[`([^`]+)`\]\(([^)]+)\)")
-#: The first two column titles of a task table. The third says what the row's last cell holds.
+#: The first two column titles of a task table. The third says what the row's last cell holds,
+#: and the page and the README word it differently.
 COLUMNS = ["Your goal", "Command"]
 
 
@@ -195,6 +203,21 @@ def test_each_page_row_links_to_its_command_heading_in_the_cli_reference() -> No
         )
         assert fragment in anchors, (
             f"page line {row.line}: docs/reference/cli.md has no #{fragment}"
+        )
+
+
+def test_each_readme_row_names_a_command_and_links_its_heading_on_the_site() -> None:
+    anchors = headings(CLI_REFERENCE.read_text(encoding="utf-8"))
+    rows = parse_tables(README.read_text(encoding="utf-8"), README_SECTION)
+    assert {row.path for row in rows} <= registered_commands(app)
+    for row in rows:
+        page, _, fragment = row.target.partition("#")
+        assert page == CLI_REFERENCE_URL, f"README line {row.line}: links to {row.target}"
+        assert fragment == "-".join(row.path), (
+            f"README line {row.line}: `{fragment}` is not the anchor of {' '.join(row.path)}"
+        )
+        assert fragment in anchors, (
+            f"README line {row.line}: docs/reference/cli.md has no #{fragment}"
         )
 
 

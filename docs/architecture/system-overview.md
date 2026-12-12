@@ -4,14 +4,14 @@
 history that a person or their agent can search and query on the same machine. It reads Claude
 Code sessions and Codex CLI rollouts, converts each one once to ATIF (the Agent Trajectory
 Interchange Format, a JSON format specified by the open source Harbor project), and keeps the
-converted sessions on disk as a corpus (`README.md:11-19`). It loads the corpus into one lake of
+converted sessions on disk as a corpus (`README.md:9-16`). It loads the corpus into one lake of
 DuckDB tables and answers through views over that lake
 (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:3-15`). Nothing here is a server. One console script, `atif-sql = "atif_cli.app:main"` (`pyproject.toml:74`), runs every
 command in its own process, and every store is a file under the home directory.
 
 The design bet is to convert once, at the boundary, under a fidelity policy that is explicit
 and tested, so that no SQL view has to work out again what a session means from raw JSON
-(`README.md:573-575`).
+(`README.md:297-299`).
 
 ## From session file to answer
 
@@ -172,7 +172,7 @@ source is gone (`packages/atif-corpus/src/atif_corpus/application/materialize.py
 ## How the packages fit
 
 The directories under `packages/` are uv workspace members (`pyproject.toml:111`) and internal
-structure, not separate installs: one wheel carries all seven (`README.md:642-643`).
+structure, not separate installs: one wheel carries all seven (`site/authored/how-it-works.md:110-111`).
 
 | Package | Owns |
 | --- | --- |

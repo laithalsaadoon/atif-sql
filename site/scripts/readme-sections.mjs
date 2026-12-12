@@ -88,6 +88,12 @@ export const README_ONLY_SECTIONS = new Map([
       "for it and what the tool leaves to the reader. The README keeps the short form."
   ],
   [
+    "documentation",
+    "A map of this site for a reader who is not on it: one line per sidebar group, each link an " +
+      "absolute URL. On the site the sidebar is that map, and the landing page's \"Where to go " +
+      "next\" names the same pages."
+  ],
+  [
     "contributing",
     "It points a contributor at CONTRIBUTING.md and RELEASING.md, which are files of the " +
       "repository. A reader of the site is using atif-sql, and the site's footer links the repository."
