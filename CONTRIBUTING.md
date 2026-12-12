@@ -116,13 +116,14 @@ internal link that does not answer 200.
 
 ### Where each page's text lives
 
-The site publishes three kinds of page, and each is edited in a different place. Every authored
-page has an "Edit page" link that opens the file named here.
+The site publishes three kinds of text, and each is edited in a different place. Every authored
+page has an "Edit page" link that opens its file under `site/authored/`, where a token marks
+the text that comes from the README.
 
 | Pages | Edit | How the text reaches the site |
 | --- | --- | --- |
-| Quick start, What you can do, Use it with your agent, How it works | `README.md` | Each is a stub under `site/authored/` that holds `GENERATED-README-SECTION` and the GitHub anchor of one `##` section of the README. `site/scripts/authored-pages.mjs` writes that section's body in its place, so the README and the site hold one text. |
-| The landing page and For agents | `site/authored/index.md`, `site/authored/agents.md` | Copied as written. A page can mix its own prose with README sections, as the landing page does. |
+| The opening of Quick start, Use it with your agent, and How it works | `README.md` | Each page under `site/authored/` holds `GENERATED-README-SECTION` and the GitHub anchor of one `##` section of the README. `site/scripts/authored-pages.mjs` writes that section's body in its place, so the README and the site hold one text. |
+| The rest of those three pages, What you can do, Why it exists, the landing page, and For agents | The page's file under `site/authored/` | Copied as written. Below its token, a page holds the depth the README leaves out. `packages/atif-cli/tests/test_task_page.py` fails unless What you can do has a row for every command the CLI registers. |
 | Architecture, Behavior, Reference, and the Internals group | `docs/` | Copied by `site/scripts/sync-ccu.mjs`, which adds each page's title. |
 
 An included section is edited for the site as it is copied, and `site/scripts/readme-sections.mjs`
