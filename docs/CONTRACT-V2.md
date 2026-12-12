@@ -1,20 +1,50 @@
 # atif-sql wave-2 contract: analytics, VSS, cron (addendum to CONTRACT.md)
 
-Status: EXECUTED. Every item below is built and shipped: atif-models,
-atif-analytics, atif-embed, the VSS stack, and the cron lanes all exist. The
-imperative phrasing ("port X", "use Y") is the original build instruction,
-kept because it records WHICH shape was chosen and why. When it disagrees
-with the code, the code is authoritative: read this file for design intent,
-not as a description of current behavior.
+**This file is history.** It is the build instruction that atif-models,
+atif-analytics, atif-embed, the vector search stack, and the cron lanes were
+first written from. It is kept because it records which shape was chosen and
+why. It binds nothing, and where it disagrees with the code the code is right.
 
-Note (2026-09-27): the trajectory pipeline and the structural
-pipelines (cluster, terms, community) were removed, along with their views,
-macros, and the structural cron lane. atif-analytics now runs the LLM
-pipelines classify, conflicts, friction, and perceived. classify labels only
-work category and goal (autonomy tier and success were dropped as
-unreliable) and runs on small (luna). The cron lanes are materialize, llm,
-and compact. The trajectory, autonomy-tier, and structural lines below
-describe the original build.
+For what atif-sql does, read these instead:
+
+- [`CONTRACT.md`](CONTRACT.md) is the living specification: the corpus layout,
+  the converter, the views and macros, the analytics output layout, and every
+  CLI command.
+- [The CLI reference](reference/cli.md) has every command and flag, and
+  [Configuration](reference/configuration.md) every environment variable and exit code.
+- [Business logic](insights/business-logic.md) has the rules each analysis
+  stage follows, each with the code that makes it true.
+
+## What the text below does not say
+
+The imperative phrasing ("port X", "use Y") is the original instruction, left
+as written apart from a few lines patched in place. These are the places where
+atif-sql 0.10.0 differs from it:
+
+- **Pipelines.** The trajectory pipeline and the structural pipelines
+  (cluster, terms, community) were removed on 2026-09-27 with their views,
+  macros, and the structural cron lane, and classify labels only work category
+  and goal. Two stages were added after this file was written: narrate
+  (0.7.0) and review (0.8.0). `atif-sql analyze` runs classify, conflicts,
+  friction, and perceived, and runs narrate and review only when asked with
+  `--narrate` and `--review`.
+- **Sizes and models.** Narrate runs on small and review on medium.
+  Review names a model of its own, `claude-sonnet-5-5` by default, whatever
+  the family. `ATIF_SQL_LLM_MODEL_NARRATE`, `ATIF_SQL_LLM_MODEL_REVIEW`,
+  `ATIF_SQL_LLM_EFFORT_NARRATE`, and `ATIF_SQL_LLM_EFFORT_REVIEW` pick a named
+  model and a reasoning effort for those two stages.
+- **What a prompt holds.** "Each tool result renders as a size stub, so tool
+  output stays on disk" is true of classify, conflicts, and perceived.
+  Narrate sends the first 300 and last 200 characters of each tool result and
+  1,200 characters of each tool call's arguments. Review sends 1,500 and 1,500,
+  and 2,000 of the arguments.
+- **Cron.** There are three lanes: materialize, llm, and compact. The refresh
+  script still accepts `structural` and does nothing for it. The llm lane
+  passes `--max-sessions 1000000 --max-cost-usd 1000000`, so neither ceiling
+  binds in the scheduled run, and it passes neither `--narrate` nor `--review`.
+- **Vector search.** The Gemma store is `<corpus-root>/embeddings_lance_gemma`.
+  `atif-sql embed --install-extension`, `atif-sql embed --prune-orphans`, and
+  `atif-sql status --vector-probe` exist and are not described below.
 
 ## New packages
 - atif-models: model alias registry + structured-output LLM client. NO other

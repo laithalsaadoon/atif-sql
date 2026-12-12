@@ -128,12 +128,12 @@ whatever keys an `ArtifactProducer` returns into `meta.json`.
   `VARCHAR` (`packages/atif-duck/src/atif_duck/domain/raw_readers.py:105`); the CLI supplies it (`packages/atif-cli/src/atif_cli/app.py:1048`).
 
 **The hand-written contract and the manifests split the job.** Its CLI heading
-(`docs/CONTRACT.md:373`) names atif-cli the package that composes the others. The atif-cli
+(`docs/CONTRACT.md:402`) names atif-cli the package that composes the others. The atif-cli
 manifest declares five siblings (`packages/atif-cli/pyproject.toml:32-36`) and the CLI imports
 every one of them; atif-models reaches it through atif-analytics, which imports atif-models
 (`packages/atif-analytics/pyproject.toml:23`) as the import-linter contracts permit.
-`docs/CONTRACT.md:17-19` leaves VSS/`semantic_search` and the analytics pipelines to
-`docs/CONTRACT-V2.md` rather than ruling them out; both are shipped commands (the `atif-analytics`
+`docs/CONTRACT.md:17-20` leaves VSS and `semantic_search` to the code and the CLI reference, and
+binds the analytics pipelines only by the files they write; both are shipped commands (the `atif-analytics`
 and `atif-embed` pins at `packages/atif-cli/pyproject.toml:32` and `:36`, plus the `analyze`,
 `embed`, and `search` commands at `packages/atif-cli/src/atif_cli/app.py:1977`, `:2164`, and
 `:2394`). Read `docs/CONTRACT.md:22-60` as authoritative for the layout (that's the part the

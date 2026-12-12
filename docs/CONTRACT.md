@@ -3,20 +3,20 @@
 Binding for all packages. Orchestrator-owned; change only via this file.
 
 This file binds the corpus layout, the enrichment pass, the
-transcript-derived view/macro surface, and the CLI shapes below. What sits on
-top of them (the analytics pipelines, VSS, the model registry, the cron
-lanes) is bound by `docs/CONTRACT-V2.md`.
+transcript-derived view/macro surface, the analytics output layout, and the CLI
+shapes below (the cron lanes' names included). The model registry, the prompts, and the lanes' schedule and script have no binding
+file: `docs/CONTRACT-V2.md` is the instruction they were first built from, kept as history.
 
 ## Scope: the transcript-derived surface
-The views
-sessions, messages(→steps), tool_calls, tool_results, todo_events,
-todo_state_current, subagent views (subagent_spawns, subagent_steps, subagents), images,
-task_creations/task_updates/tasks_state_current,
-skill_invocations + macros ago, model_used, cost_estimate, tool_rank,
-todo_velocity, subagent_fanout, skill_rank, skill_source_mix; CLI query/schema/status.
-VSS/semantic_search and the analytics pipelines are shipped commands, bound
-by CONTRACT-V2 rather than by this file; their absence from the list above
-divides labour between the two contracts and does not deny they exist. Lean
+The 21 core views (VIEW_NAMES in atif_duck.domain.catalog, less message_embeddings): sessions, steps,
+messages, tool_calls, tool_results, todo_events, todo_state_current, subagent_spawns, subagent_steps,
+subagents, images, task_creations, task_updates, tasks_state_current, skill_invocations, skill_usage,
+loss_reports, session_events, user_steps, human_turns, session_outcomes + the 12 core macros (MACRO_NAMES,
+less semantic_search): ago, model_used, cost_estimate, tool_rank, todo_velocity, subagent_fanout,
+skill_rank, skill_source_mix, step_author, transcript, find_text, session_briefs; every CLI command below.
+message_embeddings and semantic_search are VSS: shipped, listed by `atif-sql schema`, and specified by
+the code and the pages under docs/reference/, not here. The analytics pipelines are bound only as far as the
+"Analytics outputs" section goes: the files they write and the views over them. Lean
 proofs are out of scope for the workspace.
 
 ## Materialized corpus layout (atif-corpus writes, atif-duck reads)
@@ -370,6 +370,35 @@ proofs are out of scope for the workspace.
   The lake is attached READ_ONLY from catalog.reader.duckdb before the sandbox
   locks the connection, and the grants name each live lake file.
 
+## Analytics outputs (atif-analytics writes, atif-duck reads)
+- `atif-sql analyze` runs up to six stages, each checkpointed per session in
+  <corpus_root>/analytics/state.db (one sqlite WAL file per corpus): classify,
+  conflicts, friction (checkpoint name user_friction) and perceived by default,
+  narrate only under --narrate, review only under --review. It is a dry run
+  unless --no-dry-run.
+- Each stage appends parquet shards (part-<time_ns>.parquet) under
+  <corpus_root>/analytics/<name>/, and <name> is the view atif-duck binds over
+  the directory: session_classifications (classify), session_conflicts
+  (conflicts), user_friction (friction), perceived_errors (perceived),
+  session_narration, session_stories and subagent_stories (narrate),
+  session_findings and session_reviews (review). refusals/ holds refusal
+  records and has no view.
+- Derived views: session_goals over session_classifications,
+  conflicts_summary over session_conflicts, perceived_summary over
+  perceived_errors. A view whose directory holds no shard is not registered.
+- The three narrate views add first_step_id and last_step_id, resolved against
+  steps when the view is read; the stored rows carry first_step_uuid and
+  last_step_uuid.
+- The caches are append-only. They are per corpus and carry no corpus column,
+  and they are not lake tables.
+- The analytics macros (work_mix, friction_counts, friction_rate,
+  friction_examples, conflicts_over_time, perceived_counts, perceived_rate,
+  perceived_examples) register with the views they read.
+- The directory names are declared once per package
+  (atif_analytics.domain.layout, atif_duck.infrastructure.analytics); the
+  columns of each view are ANALYTICS_VIEW_SCHEMA in atif_duck.domain.catalog,
+  held to DESCRIBE by a drift test.
+
 ## CLI (atif-cli composes the other packages)
 ```text
 atif-sql convert <session.jsonl> [--agent claude-code|codex]
@@ -378,6 +407,9 @@ atif-sql materialize [--force] [--quiesce-seconds N] [--agent ...] [--workers N]
                                        # report adds rejected / rejected_session_ids,
                                        # lake_synced / lake_pending / lake_error
 atif-sql status [--agent ...]          # corpus freshness, counts, watermark age
+atif-sql status --vector-probe         # times search's top-10 scan over the store instead
+                                       # of reporting; no model call; 2 no_embeddings,
+                                       # 78 extension_missing
 atif-sql query 'SQL' [--format auto|table|json|json-envelope|csv] [--max-rows N] [--max-cell-chars N]
                                        # caps are opt-in; a result they cut says so
                                        # on stdout (an object with `truncated` in
@@ -386,7 +418,10 @@ atif-sql query 'SQL' [--format auto|table|json|json-envelope|csv] [--max-rows N]
                                        # (ATIF_SQL_QUERY_MEMORY_LIMIT / _THREADS
                                        # override); private mkdtemp spill dir;
                                        # refuses uid 0 unless ATIF_SQL_ALLOW_ROOT=1;
-                                       # COPY/EXPORT/ATTACH/DETACH/INSTALL/LOAD/PREPARE/EXECUTE/PRAGMA
+                                       # statement kinds are an allowlist: COPY, EXPORT,
+                                       # ATTACH, DETACH, INSTALL, LOAD, PREPARE, EXECUTE,
+                                       # PRAGMA, a PIVOT with no IN list (MULTI) and any
+                                       # kind not on the list
                                        # exit 70 sandbox_refused before execution;
                                        # never installs an extension;
                                        # --all-corpora (lake only, exit 78 without one),
@@ -409,20 +444,27 @@ atif-sql embed --prune-orphans [--no-dry-run]  # stored rows no lake step names;
                                        # dry run by default, exit 78 without a lake
 atif-sql search 'text' [--since W] [--until W] [--kind K] [--all-corpora] [--no-lake]
                                        # kNN joined to the lake's steps; a hit carries
-                                       # step_id, ts, source, kind and ref
+                                       # step_id, ts, source, kind and ref; hits that
+                                       # tie come back in one fixed order
 atif-sql sessions [--since W] [--until W] [--kind K] [--cwd TEXT] [--limit N] [--cursor C]
+                  [--all-corpora]
                                        # one line per session, newest first, paged;
                                        # each line carries ref
 atif-sql find 'terms' [--any] [--regex] [-k N] [--since W] [--until W] [--session ID]
               [--source user|agent] [--in message,arguments,results] [--kind K]
+              [--all-corpora]
                                        # keyword scan of messages, tool arguments and
                                        # tool results, 30 days back by default; a hit
-                                       # carries step_id, ts, kind, snippet and ref
+                                       # carries step_id, ts, kind, snippet and ref;
+                                       # hits that tie come back in one fixed order
 atif-sql read <session|ref> [--from N] [--to M] [--around N] [--uuid U] [--context K]
               [--max-steps N] [--max-chars N] [--full] [--format auto|json|text]
                                        # one session's steps verbatim, each with its
                                        # tool calls and results; capped (60 steps,
-                                       # 32,000 characters) and says what it cut
+                                       # 32,000 characters) and says what it cut;
+                                       # JSON marks a Claude Code Bash result whose
+                                       # [stdout] block repeats it (stdout_repeat),
+                                       # and text prints such a result once
                                        # W: 90m | 12h | 30d | 2w, an ISO date or
                                        #    timestamp (UTC), or all; --since is
                                        #    inclusive, --until exclusive
@@ -434,9 +476,29 @@ atif-sql read <session|ref> [--from N] [--to M] [--around N] [--uuid U] [--conte
                                        #    read; read takes it for <session>
                                        # <session> / ID: an id or a unique prefix;
                                        #    64 ambiguous_session, 65 session_not_found
-atif-sql describe <view>               # columns, row count, time range and two
+atif-sql describe <view> [--all-corpora]
+                                       # columns, row count, time range and two
                                        # clipped sample rows; 65 for an unknown name
 atif-sql schema                        # static, <50ms, no duckdb bind
+atif-sql examples [--requires core|analytics|vss] [--category view|table-macro|scalar-macro|hop]
+                                       # tested example queries derived from the catalog;
+                                       # static like schema
+atif-sql analyze [--since-days N] [--limit N] [--max-sessions N] [--max-cost-usd X]
+                 [--skip-classify] [--skip-conflicts] [--skip-friction] [--skip-perceived]
+                 [--narrate] [--review] [--no-dry-run] [--no-lake]
+                                       # the stages of "Analytics outputs"; a dry run
+                                       # (plans and cost estimates, no model call)
+                                       # unless --no-dry-run; refuses uid 0
+atif-sql cron install [--script P]     # prints the crontab block for the refresh
+                                       # lanes (materialize, llm, compact); never
+                                       # writes a crontab
+atif-sql cron status [--script P] [--tail N]
+                                       # each lane's lock holder and last run, read
+                                       # from the refresh log; read-only
+                                       # --agent: convert, materialize, status, query,
+                                       #    read, find, sessions and describe take it;
+                                       #    analyze, embed and search read
+                                       #    ATIF_SQL_AGENT or --corpus-root
 ```
 
 ## Parity oracle (satisfied and retired)
@@ -461,7 +523,8 @@ quiesce_seconds=300, agent=claude-code (every --agent command reads it),
 materialize_workers=min(8, cpu_count) (materialize's pool size; 1 = single process).
 ATIF_SQL_QUERY_MEMORY_LIMIT (DuckDB size literal, for example `6GB`) and ATIF_SQL_QUERY_THREADS
 override query's host-derived cap and thread count; ATIF_SQL_ALLOW_ROOT=1 lets
-query/search/analyze run as uid 0 (a warning is logged).
+query/search/analyze/read/find/sessions/describe run as uid 0 (a warning is logged).
+ATIF_SQL_LOG_LEVEL sets the stderr log level (default WARNING).
 ATIF_SQL_QUERY_MAX_ROWS and ATIF_SQL_QUERY_MAX_CELL_CHARS (integers; unset or 0 = no cap,
 a cell cap is at least 40) default query's --max-rows and --max-cell-chars. A result they
 cut reports it on stdout: an object with `truncated` in place of the JSON array, a final
