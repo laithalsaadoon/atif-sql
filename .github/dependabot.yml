@@ -1,7 +1,6 @@
-# Dependabot version updates for two of this repository's three dependency sets: the
-# uv-resolved Python closure, and the actions its own workflows pin. The third, the docs
-# site's pnpm closure (site/pnpm-lock.yaml), has no entry here, so Dependabot opens no
-# version-update pull request for it.
+# Dependabot version updates for this repository's three dependency sets: the uv-resolved
+# Python closure, the actions its own workflows pin, and the docs site's pnpm closure
+# (site/pnpm-lock.yaml).
 #
 # `# yaml-language-server:` gives an editor and `check-jsonschema` the same schema GitHub
 # validates against. That schema lags GitHub in three known places (it caps `cooldown.include`
@@ -141,3 +140,85 @@ updates:
     # and scorecard.yml's upload-sarif) MUST stay on one version — mixing them is unsupported
     # and fails at analyze time. Dependabot moves them in a single grouped pull request; if a
     # review ever shows it moving only some of them, split the group rather than un-pinning.
+
+  # --- the docs site's npm packages ----------------------------------------
+  - package-ecosystem: "npm"
+    # `npm` is the value for pnpm as well: GitHub lists pnpm v7 through v12 under it, and
+    # dependabot-core's `npm_and_yarn/lib/dependabot/npm_and_yarn/file_fetcher.rb` fetches
+    # `pnpm-lock.yaml` and `pnpm-workspace.yaml` beside the manifest (read 2026-12-12). So an
+    # update here is resolved by pnpm under the `overrides` and `pmOnFail: ignore` that
+    # `site/pnpm-workspace.yaml` sets, and the lockfile it commits is one YAML document, which
+    # `mise run lint:pnpm-lock` holds on the pull request.
+    #
+    # `/site`, not `/`: the site is its own pnpm workspace root, and the repository root holds no
+    # `package.json`. Only the packages `site/package.json` names get a version update. A
+    # transitive package moves when a parent's range moves it, or through a security update,
+    # which needs no entry here and ignores the cooldown, the groups and the limit below.
+    directory: "/site"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "07:00"
+      timezone: "Etc/UTC"
+    # The same seven-day soak as the two entries above, for the same two reasons: a compromised
+    # release reaches a build through the npm registry as it does through PyPI, and the semgrep
+    # rule audits this entry on its own. It is the week `site/pnpm-workspace.yaml` sets as
+    # `minimumReleaseAge`, which pnpm holds every package in the lockfile to at install, the
+    # transitive ones included, so a version proposed here is one the site's own install accepts.
+    # A security update ignores this cooldown and not pnpm's rule: a fix younger than a week
+    # fails `mise run docs:install` until `minimumReleaseAgeExclude` in that file names it.
+    cooldown:
+      default-days: 7
+    groups:
+      # Two groups, and a package joins the first one it matches. A major lands as its own pull
+      # request, outside both.
+      #
+      # `astro-core` is astro and everything that states a range on it: the `@astrojs/*`
+      # packages, Starlight's plugins, and `satteri`, which `@astrojs/markdown-satteri` wraps.
+      # They do not move alone. `astro` states the `@astrojs/markdown-satteri` range it needs,
+      # `@astrojs/mdx` states both as peers, `site/package.json` pins all three, and Starlight
+      # and its plugins state the astro and `@astrojs/*` ranges they accept. So they share one
+      # pull request, and that pull request is the one that can be red for weeks: when astro
+      # moves ahead of the range a Starlight release accepts, `mise run docs:install` fails on
+      # the unmet peer until Starlight follows. Most of these packages are below 1.0, where a
+      # minor release may break, and `mise run docs:gate` on the pull request is what says so.
+      astro-core:
+        applies-to: version-updates
+        patterns:
+          - "astro"
+          - "@astrojs/*"
+          - "starlight-*"
+          - "satteri"
+        update-types:
+          - "minor"
+          - "patch"
+      # Everything else (the test runner, the icons, the diagram renderer, TypeScript within its
+      # major) in one pull request, which can merge while `astro-core` waits.
+      site-minor-patch:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "astro"
+          - "@astrojs/*"
+          - "starlight-*"
+          - "satteri"
+        update-types:
+          - "minor"
+          - "patch"
+    # `chore`, for the commitizen constraint the first entry states. With `include: scope` the
+    # subject reads `chore(deps): ...` for a package the build uses and `chore(deps-dev): ...`
+    # for `@astrojs/check`, `typescript` and `vitest`.
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+    open-pull-requests-limit: 5
+    ignore:
+      # `astro check` refuses TypeScript 7 ("astro check does not currently support TypeScript
+      # 7.0", read 2026-10-08), and `@astrojs/check` 0.9.12 declares the peer range
+      # `^5.0.0 || ^6.0.0`. A pull request for the major would fail `docs:gate` every week until
+      # that range admits it, so the major is silenced and minor and patch stay in scope. Remove
+      # this entry once an `@astrojs/check` release admits TypeScript 7.
+      - dependency-name: "typescript"
+        update-types:
+          - "version-update:semver-major"
