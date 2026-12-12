@@ -161,7 +161,7 @@ stages that read transcripts.
 ## The command line
 
 Read by the CLI from the process environment
-(`packages/atif-cli/src/atif_cli/app.py:189-203`, `packages/atif-cli/src/atif_cli/app.py:3117-3127`).
+(`packages/atif-cli/src/atif_cli/app.py:189-203`, `packages/atif-cli/src/atif_cli/app.py:3115-3125`).
 
 | Variable | Default | What it controls | Read by |
 | --- | --- | --- | --- |
@@ -199,7 +199,7 @@ crontab. These are the exceptions:
 - **A ceiling set in the crontab doesn't bound the `llm` lane.** `ATIF_SQL_LLM_MAX_SESSIONS_PER_RUN`
   and `ATIF_SQL_LLM_MAX_COST_USD_PER_RUN` change nothing there. The script passes
   `--max-sessions 1000000 --max-cost-usd 1000000` (`scripts/atif-sql-refresh.sh:648`), and a flag
-  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:2192-2195`). The script has no
+  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:2190-2193`). The script has no
   setting for either number. To bound the lane, change the two numbers on that line in your copy of
   the script, or leave the `llm` line out of the crontab and schedule `analyze` yourself with the
   ceiling on the line. The [`cron`](cli.md#cron) section shows such a line.
@@ -260,10 +260,12 @@ on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
 
 One exit comes from cyclopts and not from a command: a usage error it refuses, such as an unknown
 option, prints the cyclopts error panel and exits `64`
-(`packages/atif-cli/src/atif_cli/app.py:3213-3217`). A setting that fails validation exits `64` too, as `invalid_input` on one line
+(`packages/atif-cli/src/atif_cli/app.py:3269-3273`). A setting that fails validation exits `64` too, as `invalid_input` on one line
 that names the variable and the values it takes, such as `ATIF_SQL_AGENT=claude` or an unknown
-`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:3134-3178`, `:3218-3223`). Exit `1` is an uncaught Python exception with
-a traceback, and a defect to report.
+`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:3156-3205`, `:3274-3279`). The line gives the length of the value it
+refused and never the value, because a variable can hold a secret by mistake and the refresh
+script appends stderr to a log file. Exit `1` is an uncaught Python exception with a traceback,
+and a defect to report.
 
 ## See also
 

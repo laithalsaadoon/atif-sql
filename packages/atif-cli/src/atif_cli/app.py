@@ -1185,6 +1185,8 @@ def _embed_settings(fmt: OutputFormat) -> EmbedSettings:
 
     A width the selected provider cannot emit (``ATIF_SQL_OUTPUT_DIMENSION=1024``
     with ``ATIF_SQL_EMBED_PROVIDER=gemma``) is malformed input, not a traceback.
+    The error is the one :func:`_invalid_setting` builds for every settings
+    class, written here in the format the command was given.
     """
     from pydantic import ValidationError
 
@@ -1193,13 +1195,9 @@ def _embed_settings(fmt: OutputFormat) -> EmbedSettings:
     try:
         return EmbedSettings()
     except ValidationError as exc:
-        reasons = "; ".join(str(e["msg"]).removeprefix("Value error, ") for e in exc.errors())
-        err = ClassifiedError(
-            kind="invalid_input",
-            exit_code=EXIT_CODES["invalid_input"],
-            message=f"invalid embedding settings: {reasons}",
-            hint="check the ATIF_SQL_EMBED_PROVIDER and ATIF_SQL_OUTPUT_DIMENSION variables",
-        )
+        err = _invalid_setting(exc)
+        if err is None:
+            raise
         emit_error(err, fmt)
         raise SystemExit(err.exit_code) from exc
 
@@ -3127,8 +3125,32 @@ def _stderr_log_level() -> str:
     return os.environ.get(LOG_LEVEL_ENV, DEFAULT_LOG_LEVEL).strip().upper() or DEFAULT_LOG_LEVEL
 
 
-#: The most of a refused setting's value an error message repeats.
-_SETTING_VALUE_CHARS = 80
+#: A refused value at least this long is cut from a reason wherever it appears,
+#: quoted or not. Shorter ones are cut only where they are quoted: "1" or "a"
+#: is also part of the words around it.
+_BARE_VALUE_CHARS = 8
+
+
+def _without_value(reason: str, value: object) -> str:
+    """``reason`` with the refused value taken out of it.
+
+    pydantic's own reasons say what a field takes and never repeat what it was
+    given. A validator of ours can (``no model named 'x'``), so the value is
+    cut from the reason in both spellings such a message uses: quoted, and
+    bare when it is long enough that it cannot be a word of the sentence.
+    """
+    if not isinstance(value, str) or not value:
+        return reason
+    cleaned = reason.replace(repr(value), "that name")
+    if len(value) >= _BARE_VALUE_CHARS:
+        cleaned = cleaned.replace(value, "that value")
+    return cleaned
+
+
+def _length_note(value: str) -> str:
+    """How long a refused value is, which is all of it a message gives."""
+    count = len(value)
+    return f" (the value given has {count} character{'' if count == 1 else 's'})"
 
 
 def _invalid_setting(exc: Exception) -> ClassifiedError | None:
@@ -3139,12 +3161,17 @@ def _invalid_setting(exc: Exception) -> ClassifiedError | None:
     ``.env`` file in the working directory. A value one of them refuses
     (``ATIF_SQL_AGENT=bogus``) raises pydantic's ``ValidationError``, whose
     title is the class name and whose locations are field names, so the
-    message can name the variable. It exits 64 like every other malformed
-    setting (``ATIF_SQL_QUERY_MEMORY_LIMIT``, the embedding settings), and
-    never 78, which tells an unattended lane to stop retrying until an
-    operator changes the store. Any other exception, a ``ValidationError``
-    of a model that is not a settings class included, is not this function's
-    to explain: ``None``.
+    message names the variable and says what it takes. It exits 64 like every
+    other malformed setting (``ATIF_SQL_QUERY_MEMORY_LIMIT``), and never 78,
+    which tells an unattended lane to stop retrying until an operator changes
+    the store. Any other exception, a ``ValidationError`` of a model that is
+    not a settings class included, is not this function's to explain:
+    ``None``.
+
+    The message never repeats the value. A variable can hold a secret by
+    mistake (two swapped lines in ``.env``), and the refresh script appends
+    this line to a log file on every tick. The length is given in its place,
+    which is enough to tell an empty value from a pasted one.
 
     pydantic is imported here, on the error path only, so ``main`` keeps the
     lean import graph.
@@ -3160,15 +3187,15 @@ def _invalid_setting(exc: Exception) -> ClassifiedError | None:
     prefix = str(owner.model_config.get("env_prefix") or "")
     problems: list[str] = []
     for error in exc.errors():
-        reason = str(error["msg"]).removeprefix("Value error, ")
+        value = error["input"]
+        reason = _without_value(str(error["msg"]).removeprefix("Value error, "), value)
         field = "_".join(str(part) for part in error["loc"])
         if not field:
+            # A rule over several fields: its reason names the variables itself.
             problems.append(reason)
             continue
-        value = repr(error["input"])
-        if len(value) > _SETTING_VALUE_CHARS:
-            value = value[:_SETTING_VALUE_CHARS] + "..."
-        problems.append(f"{prefix}{field}".upper() + f"={value}: {reason}")
+        given = _length_note(value) if isinstance(value, str) else ""
+        problems.append(f"{prefix}{field}".upper() + f": {reason}{given}")
     return ClassifiedError(
         kind="invalid_input",
         exit_code=EXIT_CODES["invalid_input"],
@@ -3176,6 +3203,28 @@ def _invalid_setting(exc: Exception) -> ClassifiedError | None:
         hint="fix or unset the variable, in the environment or in a .env file "
         "in the working directory",
     )
+
+
+def _argv_format(argv: Sequence[str]) -> OutputFormat:
+    """The ``--format`` a command line names, for an error raised before a command reads it.
+
+    ``main`` reports an invalid setting itself, so it reads the flag the way
+    the command would have: ``--format X`` or ``--format=X``, the last one
+    given. ``text`` is ``read``'s name for readable lines. Anything else it
+    can't place is ``auto``, a line on a terminal and JSON on a pipe.
+    """
+    value = ""
+    for index, word in enumerate(argv):
+        if word == "--format" and index + 1 < len(argv):
+            value = argv[index + 1]
+        elif word.startswith("--format="):
+            value = word.partition("=")[2]
+    if value == "text":
+        return OutputFormat.TABLE
+    try:
+        return OutputFormat(value)
+    except ValueError:
+        return OutputFormat.AUTO
 
 
 def main() -> None:
@@ -3195,7 +3244,11 @@ def main() -> None:
     error panel, never cyclopts' own 2, which the table gives to ``empty_session``.
 
     A setting a settings class refuses exits 64 too, with one line naming the
-    variable (:func:`_invalid_setting`) in place of pydantic's traceback.
+    variable (:func:`_invalid_setting`) in place of pydantic's traceback, in
+    the ``--format`` the command line asked for.
+
+    Neither message repeats the value of a variable: a setting can hold a
+    secret by mistake, and under the refresh schedule stderr is a log file.
     """
     from loguru import logger
 
@@ -3206,7 +3259,10 @@ def main() -> None:
     except ValueError:
         logger.add(sys.stderr, level=DEFAULT_LOG_LEVEL)
         logger.warning(
-            "{}={!r} is not a loguru level; using {}", LOG_LEVEL_ENV, level, DEFAULT_LOG_LEVEL
+            "{} is not a loguru level{}; using {}",
+            LOG_LEVEL_ENV,
+            _length_note(level),
+            DEFAULT_LOG_LEVEL,
         )
     try:
         app(sys.argv[1:], exit_on_error=False)
@@ -3219,7 +3275,7 @@ def main() -> None:
         err = _invalid_setting(exc)
         if err is None:
             raise
-        emit_error(err)
+        emit_error(err, _argv_format(sys.argv[1:]))
         raise SystemExit(err.exit_code) from None
 
 

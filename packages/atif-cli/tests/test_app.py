@@ -2119,7 +2119,8 @@ class TestStderrLogLevel:
         """A bad log level is not a reason to refuse to run the command."""
         monkeypatch.setenv(LOG_LEVEL_ENV, "CHATTY")
         err = self._emit_through_main(monkeypatch, capsys)
-        assert "is not a loguru level" in err
+        assert f"{LOG_LEVEL_ENV} is not a loguru level" in err
+        assert "CHATTY" not in err, "the value of a variable is never repeated"
         assert "an info line" not in err
         assert "a warning line" in err
 
@@ -2161,7 +2162,14 @@ class TestInvalidSettingExitCode:
     one place that sees all of them fail. 64, not 78: the refresh script
     stops retrying ``embed`` on 78 until the store changes, and a mistyped
     variable is fixed in the environment.
+
+    The line names the variable and what it takes, and never the value it was
+    given: a variable can hold a secret by mistake, and under the refresh
+    schedule stderr is appended to a log file.
     """
+
+    #: What a token pasted into the wrong variable looks like.
+    SECRET = "Bearer sk-live-" + "9f3a" * 16
 
     @staticmethod
     def _run_main(
@@ -2202,11 +2210,69 @@ class TestInvalidSettingExitCode:
         code, err = self._run_main(argv, monkeypatch, capsys)
         assert code == EXIT_CODES["invalid_input"] == 64
         assert err["kind"] == "invalid_input"
-        assert err["message"].startswith(f"invalid setting {variable}={value!r}: ")
+        assert err["message"].startswith(f"invalid setting {variable}: Input should be ")
+        plural = "" if len(value) == 1 else "s"
+        assert err["message"].endswith(f"(the value given has {len(value)} character{plural})")
+        assert repr(value) not in err["message"]
         assert "\n" not in err["message"]
         assert ".env" in err["hint"]
 
-    def test_a_long_value_is_cut(self) -> None:
+    @pytest.mark.parametrize(
+        ("argv", "variable"),
+        [
+            # A number, a choice, a name one of our own validators checks, and
+            # an embedding setting, which `_embed_settings` reports itself.
+            (["status", "--format", "json"], "ATIF_SQL_QUIESCE_SECONDS"),
+            (["status", "--format", "json"], "ATIF_SQL_AGENT"),
+            (["analyze", "--format", "json"], "ATIF_SQL_LLM_MODEL_REVIEW"),
+            (["embed", "--dry-run", "--format", "json"], "ATIF_SQL_EMBEDDING_TYPE"),
+        ],
+    )
+    def test_a_secret_in_the_wrong_variable_is_not_printed(
+        self,
+        argv: list[str],
+        variable: str,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        monkeypatch.setenv("ATIF_SQL_CORPUS_ROOT", str(tmp_path / "corpus"))
+        monkeypatch.setenv("ATIF_SQL_SOURCE_ROOT", str(tmp_path / "projects"))
+        monkeypatch.setenv(variable, self.SECRET)
+        monkeypatch.setattr(sys, "argv", ["atif-sql", *argv])
+        try:
+            with pytest.raises(SystemExit) as stop:
+                app_module.main()
+        finally:
+            logger.remove()
+        captured = capsys.readouterr()
+        assert stop.value.code == EXIT_CODES["invalid_input"]
+        for stream in (captured.out, captured.err):
+            assert self.SECRET not in stream
+            assert "sk-live" not in stream
+            assert "9f3a9f3a" not in stream
+        err = json.loads(captured.err.strip().splitlines()[-1])["error"]
+        assert err["message"].startswith(f"invalid setting {variable}: ")
+        assert f"(the value given has {len(self.SECRET)} characters)" in err["message"]
+
+    def test_a_secret_in_the_log_level_is_not_printed(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        def _no_dispatch(*_args: object, **_kwargs: object) -> None:
+            return None
+
+        monkeypatch.setenv(LOG_LEVEL_ENV, self.SECRET)
+        monkeypatch.setattr(app_module, "app", _no_dispatch)
+        try:
+            app_module.main()
+        finally:
+            logger.remove()
+        err = capsys.readouterr().err
+        assert f"{LOG_LEVEL_ENV} is not a loguru level" in err
+        assert "sk-live" not in err.lower()
+        assert "9F3A9F3A" not in err.upper()
+
+    def test_the_value_is_never_repeated(self) -> None:
         from pydantic import ValidationError
 
         from atif_corpus.infrastructure.settings import CorpusSettings
@@ -2215,8 +2281,68 @@ class TestInvalidSettingExitCode:
             CorpusSettings.model_validate({"agent": "x" * 500})
         err = app_module._invalid_setting(caught.value)
         assert err is not None
-        assert "x" * 81 not in err.message
-        assert "..." in err.message
+        assert "xx" not in err.message
+        assert "(the value given has 500 characters)" in err.message
+
+    def test_a_reason_that_quotes_the_value_loses_it(self) -> None:
+        """One of our validators names what it was given; the message drops that."""
+        cut = app_module._without_value
+        assert cut("no model named 'gpt-9'; known names: a, b", "gpt-9") == (
+            "no model named that name; known names: a, b"
+        )
+        assert cut("unknown thing longvalue123 here", "longvalue123") == (
+            "unknown thing that value here"
+        )
+        # A short value is also part of ordinary words, so only its quoted form goes.
+        assert cut("Input should be a valid integer", "a") == "Input should be a valid integer"
+        assert cut("Input should be greater than or equal to 1", 0) == (
+            "Input should be greater than or equal to 1"
+        )
+
+    def test_an_embedding_setting_names_its_variable(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        monkeypatch.setenv("ATIF_SQL_EMBEDDING_TYPE", "bogus")
+        with pytest.raises(SystemExit) as stop:
+            app_module.embed(dry_run=True, corpus_root=tmp_path / "corpus", fmt=OutputFormat.JSON)
+        assert stop.value.code == EXIT_CODES["invalid_input"]
+        err = json.loads(capsys.readouterr().err)["error"]
+        assert err["message"].startswith(
+            "invalid setting ATIF_SQL_EMBEDDING_TYPE: Input should be "
+        )
+        assert "ATIF_SQL_OUTPUT_DIMENSION" not in err["hint"]
+
+    def test_the_error_takes_the_format_the_command_line_names(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        monkeypatch.setenv("ATIF_SQL_CORPUS_ROOT", str(tmp_path / "corpus"))
+        monkeypatch.setenv("ATIF_SQL_AGENT", "bogus")
+        monkeypatch.setattr(sys, "argv", ["atif-sql", "status", "--format", "table"])
+        try:
+            with pytest.raises(SystemExit):
+                app_module.main()
+        finally:
+            logger.remove()
+        lines = capsys.readouterr().err.splitlines()
+        assert lines[0].startswith("[invalid_input] invalid setting ATIF_SQL_AGENT: ")
+        assert lines[1].startswith("hint: ")
+
+    @pytest.mark.parametrize(
+        ("argv", "expected"),
+        [
+            (["status"], OutputFormat.AUTO),
+            (["status", "--format", "json"], OutputFormat.JSON),
+            (["status", "--format=csv"], OutputFormat.CSV),
+            (["read", "abc", "--format", "text"], OutputFormat.TABLE),
+            (["status", "--format", "json", "--format", "table"], OutputFormat.TABLE),
+            (["status", "--format", "nonsense"], OutputFormat.AUTO),
+            (["status", "--format"], OutputFormat.AUTO),
+        ],
+    )
+    def test_the_format_is_read_from_the_command_line(
+        self, argv: list[str], expected: OutputFormat
+    ) -> None:
+        assert app_module._argv_format(argv) is expected
 
     def test_another_models_validation_error_is_not_explained(self) -> None:
         from pydantic import BaseModel, ValidationError
