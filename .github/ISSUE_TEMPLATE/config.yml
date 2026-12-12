@@ -12,7 +12,7 @@ contact_links:
   # This link requires GitHub's private vulnerability reporting to be ENABLED on
   # the repository (Settings -> Advanced Security -> Private vulnerability
   # reporting). With it off, the URL 404s and the second link below is the only
-  # working path — which is why both are listed.
+  # working path, which is why both are listed.
   - name: Report a security vulnerability (private)
     url: https://github.com/laithalsaadoon/atif-sql/security/advisories/new
     about: >-
@@ -22,13 +22,13 @@ contact_links:
   - name: Security policy
     url: https://github.com/laithalsaadoon/atif-sql/blob/main/SECURITY.md
     about: >-
-      Supported versions, what counts as a vulnerability in a tool that reads
-      local transcripts, and the disclosure timeline.
+      The supported version, how to report privately, and what a tool that
+      reads local transcripts copies, sends to a model provider, and spends.
 
   - name: Contributing guide
     url: https://github.com/laithalsaadoon/atif-sql/blob/main/CONTRIBUTING.md
     about: >-
-      Setup, the five gates `mise run check` runs, the import-linter contracts,
+      Setup, the gates `mise run check` runs, the import-linter contracts,
       and the Conventional Commit rule the commit-msg hook enforces.
 
   - name: Ask a question

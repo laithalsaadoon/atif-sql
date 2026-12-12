@@ -3,8 +3,8 @@
 # required instead of hoping. The three that most often decide it are the command
 # (which package the failure entered through), whether the corpus is
 # materialized (a missing corpus and a broken view produce the same empty
-# result), and whether `analyze` / `embed` have run (the analytics and vss views
-# do not exist until they have).
+# result), and whether `analyze` / `embed` have run for real (the analytics and
+# vss views do not bind until they have; a bare `analyze` is a dry run).
 name: Bug report
 description: Something in atif-sql behaves differently from what it documents.
 title: "fix: "
@@ -19,7 +19,8 @@ body:
         Use the process in [SECURITY.md](https://github.com/laithalsaadoon/atif-sql/blob/main/SECURITY.md).
 
         **Do not paste transcript content, AWS identifiers, or secrets.**
-        atif-sql reads `~/.claude` transcripts, which contain whatever you and
+        atif-sql reads Claude Code transcripts (`~/.claude/projects`) and
+        Codex rollouts (`~/.codex/sessions`), which contain whatever you and
         the agent said. Redact before pasting, or describe the shape of the data
         instead of including it.
 
@@ -39,22 +40,28 @@ body:
     attributes:
       label: Which command
       description: >-
-        The ten commands of the `atif-sql` CLI, plus the two `cron` subcommands.
-        Pick "none — used as a library" if you imported one of the seven packages
-        directly rather than going through the CLI.
+        The top-level commands `atif-sql --help` lists. For `lake`, `corpus`
+        or `cron`, give the subcommand in the next field. Pick "none: used as
+        a library" if you imported one of the seven packages directly rather
+        than going through the CLI.
       options:
         - convert
         - materialize
         - status
+        - sessions
+        - find
+        - read
+        - search
         - query
+        - describe
+        - schema
+        - examples
         - analyze
         - embed
-        - search
-        - examples
-        - schema
-        - cron install
-        - cron status
-        - none — used as a library
+        - lake
+        - corpus
+        - cron
+        - "none: used as a library"
     validations:
       required: true
 
@@ -63,7 +70,7 @@ body:
     attributes:
       label: The exact command you ran
       description: >-
-        Verbatim, including flags. If it was a `query`, include the SQL — a
+        Verbatim, including flags. If it was a `query`, include the SQL: a
         parse error, a catalog error, and a runtime error exit 64, 65, and 70
         respectively, and the SQL is what distinguishes them.
       render: shell
@@ -77,7 +84,7 @@ body:
       label: What it printed
       description: >-
         The whole output including the exit code. On a non-TTY the CLI writes a
-        JSON error envelope, which carries the classification — paste that rather
+        JSON error envelope, which carries the classification: paste that rather
         than summarizing it. `echo $?` for the exit code.
       render: shell
     validations:
@@ -88,7 +95,7 @@ body:
     attributes:
       label: atif-sql version
       description: The output of `atif-sql --version`. If you installed from a git checkout, give the commit SHA instead.
-      placeholder: "0.1.0"
+      placeholder: "x.y.z"
     validations:
       required: true
 
@@ -123,14 +130,14 @@ body:
     attributes:
       label: Is the corpus materialized?
       description: >-
-        Every DuckDB view reads the materialized ATIF corpus, never
-        `~/.claude/projects` directly. An unmaterialized corpus and a broken view
+        Every DuckDB view reads the materialized ATIF corpus, never the
+        transcripts directly. An unmaterialized corpus and a broken view
         both return nothing, so this field is what tells them apart. `atif-sql
-        status` answers it.
+        status` answers it (`atif-sql status --agent codex` for the Codex corpus).
       options:
-        - "Yes — `atif-sql materialize` has run against this corpus"
-        - "No — I have not run `materialize`"
-        - "Unsure — I have pasted `atif-sql status` below"
+        - "Yes: `atif-sql materialize` has run against this corpus"
+        - "No: I have not run `materialize`"
+        - "Unsure: I have pasted `atif-sql status` below"
     validations:
       required: true
 
@@ -151,13 +158,16 @@ body:
     attributes:
       label: Which surfaces have been built
       description: >-
-        The catalog splits into three tiers and two of them do not exist until a
+        The catalog splits into three tiers and two of them do not bind until a
         command has built them. `atif-sql examples --requires analytics` and
-        `--requires vss` list what each tier needs.
+        `--requires vss` list what each tier needs. A bare `atif-sql analyze`
+        is a dry run and builds nothing.
       options:
-        - label: "`atif-sql analyze` has run (required by the `analytics` views and macros)"
+        - label: "`atif-sql analyze --no-dry-run` has run (required by the classification, conflict, friction and perceived-error views and their macros)"
+        - label: "`atif-sql analyze --no-dry-run --narrate` has run (required by `session_narration`, `session_stories` and `subagent_stories`)"
+        - label: "`atif-sql analyze --no-dry-run --review` has run (required by `session_findings` and `session_reviews`)"
         - label: "`atif-sql embed --all --no-dry-run` has run (required by the `vss` views; a bare `embed` exits 64 by design)"
-        - label: "Neither — the failing object is in the `core` tier"
+        - label: "None of them: the failing object is in the `core` tier"
 
   - type: textarea
     id: reproduction
@@ -165,7 +175,7 @@ body:
       label: Smallest reproduction you have
       description: >-
         Ideal: a query built from `atif-sql examples`, since every example there
-        is executed by the test suite against a fixture corpus — if a verbatim
+        is executed by the test suite against a fixture corpus. If a verbatim
         example fails on your corpus, that difference is the bug and this issue
         is already almost solved.
     validations:
