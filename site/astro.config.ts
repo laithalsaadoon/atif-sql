@@ -241,6 +241,12 @@ export default defineConfig({
       customCss: ["./src/styles/page-actions.css"],
       social: [{ icon: "github", label: "GitHub", href: REPO_URL }],
       /*
+       * Starlight's default card is `summary_large_image`, which promises an image, and the site
+       * serves none (`src/components/Head.astro` says why). `summary` is the card with no image
+       * to load. An entry here replaces the default tag of the same `name`.
+       */
+      head: [{ tag: "meta", attrs: { name: "twitter:card", content: "summary" } }],
+      /*
        * No `editLink.baseUrl`: Starlight appends a page's path in the collection to it, and every
        * file there is a copy git ignores. Each copy carries its own `editUrl` instead. An authored
        * page's names its source under `authored/`, or `README.md` when its body is README sections

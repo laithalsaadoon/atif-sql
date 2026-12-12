@@ -121,5 +121,5 @@ jobs:
           persist-credentials: false
 
       # The same task a laptop runs, without mise: the floor below is the one in `mise.toml`'s
-      # `docs:links:live`, three quarters of the 20 pages published on 2026-10-09.
-      - run: python3 scripts/docs_links.py live --min-pages 15
+      # `docs:links:live`, three quarters of the 27 pages published on 2026-12-12, rounded down.
+      - run: python3 scripts/docs_links.py live --min-pages 20

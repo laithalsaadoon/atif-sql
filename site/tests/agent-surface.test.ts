@@ -418,6 +418,22 @@ describe("the head discovery block", () => {
     expect(rels).not.toContain("describedby")
   })
 
+  it("promises a social card image on no page, since the site serves none", () => {
+    /*
+     * `summary_large_image` tells a consumer to load an image, and a page that names none shows a
+     * blank card. The site ships no card image, so every page declares the `summary` card, once,
+     * and names no image.
+     */
+    for (const path of builtPages()) {
+      const document = pageHtml(path)
+      const cards = [...document.matchAll(/<meta name="twitter:card" content="([^"]*)"/g)].map(
+        (match) => match[1]
+      )
+      expect(cards, path).toEqual(["summary"])
+      expect(document, path).not.toMatch(/<meta (?:property|name)="(?:og|twitter):image"/)
+    }
+  })
+
   it("is present on every built page, with a target that resolves on disk", () => {
     for (const path of builtPages()) {
       const document = pageHtml(path)
