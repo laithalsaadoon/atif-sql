@@ -95,6 +95,30 @@ describe("resolveMarkdownLink", () => {
     })
   })
 
+  it("keeps an authored page's on-disk link to a published tree page on the site", () => {
+    // `site/authored/agents.md` reaches the tree as GitHub renders it: two directories up.
+    expect(
+      resolveMarkdownLink("agents.md", "../../docs/insights/business-logic.md#x", options)
+    ).toEqual({ kind: "page", slug: "insights/business-logic", hash: "#x" })
+    // The tree's own landing page is published at `/readme/`.
+    expect(resolveMarkdownLink("agents.md", "../../docs/README.md", options)).toEqual({
+      kind: "page",
+      slug: "readme",
+      hash: ""
+    })
+    // A tree file the site does not publish still goes to its blob, as does the repository README.
+    expect(resolveMarkdownLink("agents.md", "../../docs/CONTRACT.md", options)).toEqual({
+      kind: "blob",
+      repoPath: "docs/CONTRACT.md",
+      hash: ""
+    })
+    expect(resolveMarkdownLink("agents.md", "../../README.md#quick-start", options)).toEqual({
+      kind: "blob",
+      repoPath: "README.md",
+      hash: "#quick-start"
+    })
+  })
+
   it("reports a link to nothing as missing rather than inventing a target", () => {
     expect(
       resolveMarkdownLink("insights/business-logic.md", "../architecture/gone.md", options)
@@ -121,6 +145,14 @@ describe("rewriteTwin", () => {
     // The twin of README.md is served lowercased, so the authored case no longer reaches it.
     expect(rewriteTwin("[t](README.md)\n", "agents.md", "/atif-sql/agents.md", options)).toEqual({
       body: "[t](/atif-sql/readme.md)\n",
+      rewritten: 1
+    })
+  })
+
+  it("sends an authored page's on-disk tree link to the tree page's twin", () => {
+    const body = "[b](../../docs/insights/business-logic.md#x)\n"
+    expect(rewriteTwin(body, "agents.md", "/atif-sql/agents.md", options)).toEqual({
+      body: "[b](/atif-sql/insights/business-logic.md#x)\n",
       rewritten: 1
     })
   })

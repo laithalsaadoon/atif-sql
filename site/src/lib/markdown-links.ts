@@ -27,7 +27,8 @@ import { slugFor, trackedAtCommit } from "./citation-links.js"
  * ## Two surfaces, two answers
  *
  * - **The rendered page**, through the mdast pass `markdownLinks`. A link to a published page gets
- *   that page's route under the base; one to an unpublished Markdown file in the repository
+ *   that page's route under the base, whether it names the page by its path in the collection or,
+ *   from an authored page, by the tree page's path on disk; one to an unpublished Markdown file in the repository
  *   (`docs/CONTRACT.md`, which `sync-ccu.mjs` leaves out on purpose) gets the GitHub blob at the
  *   permalink commit. The pass reaches the llms bundles too, which `starlight-llms-txt` flattens from
  *   the rendered page.
@@ -148,6 +149,14 @@ export const resolveMarkdownLink = (
     ? options.treeDir
     : options.authoredDir
   const repoPath = posix.normalize(posix.join(sourceDir, fromDir, decoded))
+  // An authored page links a tree page by its path on disk (`../../docs/reference/cli.md`), which
+  // is the form GitHub renders. The page it names is published, so the link stays on the site.
+  const treePrefix = `${options.treeDir}/`
+  const treePath = repoPath.startsWith(treePrefix) ? repoPath.slice(treePrefix.length) : undefined
+  if (treePath !== undefined && options.syncedPaths.has(treePath)) {
+    const slug = pageSlug(treePath)
+    if (slug !== undefined) return { kind: "page", slug, hash: link.hash }
+  }
   const exists =
     options.existsAtCommit ??
     ((path: string): boolean => trackedAtCommit(options.repoRoot, options.commit).has(path))

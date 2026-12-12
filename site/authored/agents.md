@@ -152,7 +152,6 @@ that reads only stdout must not be able to take a cut result for a complete one,
 never hits a cap must not have to change. The
 [CLI reference](../../docs/reference/cli.md#output-caps) lists the alternatives and what this one costs.
 
-
 Errors arrive on stderr as a JSON envelope when the channel is a pipe, carrying a kind, a message and
 a hint. Exit 0 is success. An exit of 64 is fixed by changing the call, a 65 needs its kind read (a
 catalog miss wants a different query or a pipeline run, a mismatch wants a rebuilt lake or store), and
