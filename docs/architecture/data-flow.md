@@ -9,7 +9,7 @@ leaves the machine. Only the last two send anything to a model.
 Every flow begins as a CLI invocation. The distribution declares one entry point, the console
 script `atif-sql = "atif_cli.app:main"` (`pyproject.toml:74`), and the `main` it names installs a
 loguru sink for warnings and worse and hands control to cyclopts
-(`packages/atif-cli/src/atif_cli/app.py:2947`). There is no HTTP, RPC, or queue surface to enter
+(`packages/atif-cli/src/atif_cli/app.py:2998`). There is no HTTP, RPC, or queue surface to enter
 through.
 
 The other commands are parts of these flows. `convert` (`packages/atif-cli/src/atif_cli/app.py:760`)

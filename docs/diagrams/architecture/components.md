@@ -98,7 +98,7 @@ three: `sync_sessions` is the method of `DuckLakeSessionSink`, `spec_for` is a m
 and `describe` live in their own modules and are registered by `app.command(...)` calls, as are
 the `cron`, `lake`, and `corpus` sub-apps (`packages/atif-cli/src/atif_cli/app.py:119-131`). `app`
 is the `cyclopts.App` at `packages/atif-cli/src/atif_cli/app.py:105`
-and `main` at `packages/atif-cli/src/atif_cli/app.py:2947` is the `atif-sql`
+and `main` at `packages/atif-cli/src/atif_cli/app.py:2998` is the `atif-sql`
 console script declared at `pyproject.toml:74`.
 
 | Class | Workspace member | Method entry | Declared at |

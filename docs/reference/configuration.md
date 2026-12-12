@@ -240,7 +240,7 @@ on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
 | `0` | `ok` | The command did what was asked. An empty result is still `0`. | Nothing to clear. |
 | `2` | `empty_session` | `convert` read a session with nothing to convert. | Nothing to clear. The session holds no step. |
 | `2` | `no_embeddings` | `search` or `status --vector-probe` found no stored vector. | Run `atif-sql embed --limit 500`, or `atif-sql embed --all` for everything. Both bill under the `cohere` provider. |
-| `64` | `invalid_input` | A flag, a path, a value or an `ATIF_SQL_QUERY_` override that can't be used, or an option the command doesn't have. | Correct the call. `atif-sql COMMAND --help` lists the flags. |
+| `64` | `invalid_input` | A flag, a path, a value or a setting that can't be used, or an option the command doesn't have. | Correct the call or the variable the message names. `atif-sql COMMAND --help` lists the flags. |
 | `64` | `parse_error` | `query` was given SQL that doesn't parse. | Correct the statement. |
 | `64` | `ambiguous_session` | A session id prefix starts more than one id. The message lists them. | Give more of the id. |
 | `65` | `catalog_error` | A view, macro or column the corpus doesn't have. | Run `atif-sql schema` for the names. For an `analytics` view, run `atif-sql analyze --no-dry-run` first. The `vss` view never gives this error: it is empty until `embed` has run. |
@@ -258,13 +258,12 @@ on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
 | `78` | `lake_unavailable` | The lake is missing, its schema is out of date, or DuckDB's `ducklake` extension isn't installed. | Run `atif-sql lake rebuild`. |
 | `127` | `harbor_missing` | Retired. No command exits with it, and the number stays reserved. | Nothing to clear. |
 
-Two exits come from outside the table. A usage error that cyclopts refuses, such as an unknown
+One exit comes from cyclopts and not from a command: a usage error it refuses, such as an unknown
 option, prints the cyclopts error panel and exits `64`
-(`packages/atif-cli/src/atif_cli/app.py:2974-2980`). Exit `1` is an uncaught Python exception with a
-traceback. A setting that fails validation exits this way, such as `ATIF_SQL_AGENT=claude` or an
-unknown `ATIF_SQL_LLM_FAMILY`; the last lines of the traceback name the field and the values it
-takes. The embedding settings are the exception and exit `64`. Any other traceback is a defect to
-report.
+(`packages/atif-cli/src/atif_cli/app.py:3030-3034`). A setting that fails validation exits `64` too, as `invalid_input` on one line
+that names the variable and the values it takes, such as `ATIF_SQL_AGENT=claude` or an unknown
+`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:2951-2995`, `:3035-3040`). Exit `1` is an uncaught Python exception with
+a traceback, and a defect to report.
 
 ## See also
 
