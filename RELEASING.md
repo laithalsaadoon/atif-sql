@@ -7,7 +7,7 @@ uv tool install atif-sql     # or: uvx atif-sql schema
 ```
 
 Versions are cut by [commitizen][cz] from Conventional Commit subjects, and published to PyPI
-with [Trusted Publishing][tp] — OIDC, with no API token in any secret and no long-lived
+with [Trusted Publishing][tp]: OIDC, with no API token in any secret and no long-lived
 credential to rotate or leak.
 
 [cz]: https://commitizen-tools.github.io/commitizen/
@@ -29,7 +29,7 @@ member manifests, and the dev pins between them from that one value.
 
 ## The release tool is commitizen, not release-please
 
-commitizen already gates every commit message — `lefthook.yml`'s `commit-msg` hook runs
+commitizen already gates every commit message: `lefthook.yml`'s `commit-msg` hook runs
 `cz check`, configured by `[tool.commitizen]`. Deriving the version bump from the same
 implementation that accepted the commit is the whole argument:
 
@@ -49,14 +49,14 @@ What release-please would add is a bot-authored release PR as a review surface. 
 is weaker than it looks: GitHub starts no workflow run from an event raised by the default
 `GITHUB_TOKEN`, so the release PR would run **no CI**, and the review would be of a diff no
 gate had seen. `release.yml` gets the same review value by running `mise run check` on the tree
-it is about to tag, and the human decision points live where they matter — dispatching the
+it is about to tag, and the human decision points live where they matter: dispatching the
 workflow, publishing the draft release, and approving the `pypi` environment.
 
 ## What actually gets published: one distribution
 
 **One distribution goes to PyPI.** `atif-sql` is a single wheel carrying every module
-tree — `atif_cli`, `atif_analytics`, `atif_converter`, `atif_corpus`, `atif_duck`,
-`atif_embed`, `atif_models` — so `uvx atif-sql` claims one name, needs one Trusted Publisher,
+tree (`atif_cli`, `atif_analytics`, `atif_converter`, `atif_corpus`, `atif_duck`,
+`atif_embed`, `atif_models`), so `uvx atif-sql` claims one name, needs one Trusted Publisher,
 and resolves no sibling from an index. The packages under `packages/*` stay workspace members
 for development: that is what keeps the layer and independence contracts enforceable and each
 package's tests where they belong. Only the publishing shape is singular.
@@ -77,13 +77,13 @@ through `uv build --force-pep517`:
 
 | Attempt | Result |
 | --- | --- |
-| `module-name = ["mod_a", "mod_b"]` with both under one `module-root` | Works — one wheel, both modules at top level. The list form is real. |
+| `module-name = ["mod_a", "mod_b"]` with both under one `module-root` | Works: one wheel, both modules at top level. The list form is real. |
 | `module-root = "packages"`, `module-name = ["atif_cli", "atif_duck"]` against the real `packages/<dist>/src/<module>` layout | `IO error for operation on .../packages/atif_cli: No such file or directory`. Every entry resolves as `<module-root>/<name>` and `module-root` is a single directory, so separate per-package `src` roots cannot be reached. |
 | `module-name = ["packages.atif-cli.src.atif_cli"]` (the documented dotted form) | Builds, and the wheel is broken: the module lands at `site-packages/packages/atif-cli/src/atif_cli/`, so `import atif_cli` fails. It fails silently, which is worse than the error above. |
 | `[tool.uv.build-backend.data] purelib = "packages/atif-duck/src"` | Gathers **one** sibling tree into `<dist>.data/purelib/`, which installers unpack into site-packages. A list is rejected: `invalid type: sequence, expected path string`. One directory cannot cover the rest. |
 
 hatchling's `[tool.hatch.build.targets.wheel] packages` takes a path per module, so one wheel
-spans every tree with **no source movement** — which is what keeps `[tool.ruff] src`,
+spans every tree with **no source movement**, which is what keeps `[tool.ruff] src`,
 `[tool.ty]`, `[tool.pyright]`, `[tool.coverage.run]`, `[tool.bandit]`, the import-linter
 contracts, and every doc citation valid. Verified 2026-08-28: the wheel carries the workspace's `.py`
 files, every top-level module, the `atif-sql` console script, and `Requires-Dist`
@@ -92,9 +92,9 @@ entries with no `atif-*` among them.
 ## What the preparation preflight asserts
 
 `publish.yml` preparation checks these properties (`release.yml` checks the third) before it attaches draft assets, and fails with a pointer to
-this file when one is missing. Each is a defect `twine check` passes over — the metadata stays
-structurally valid and the damage is semantic — and each becomes permanent the moment a first
-release goes out under the wrong name or an unpinned requirement.
+this file when one is missing. Each is a defect `twine check` passes over (the metadata stays
+structurally valid and the damage is semantic), and each is permanent once a release goes
+out under the wrong name or with an unpinned requirement.
 
 **1. The distribution name is the command name.** The console script is `atif-sql`, so the
 distribution is `atif-sql`: `uv tool install <name>` has to install a tool whose command is
@@ -113,16 +113,16 @@ installs cleanly and fails on the user's machine:
   `sys.path` whether or not the wheel would carry them, so tests, type checkers, and
   import-linter all pass on a manifest that would ship one short. The preflight reads the archive
   itself and asserts each top-level module is inside it, with its `py.typed`
-  beside it — a marker whose absence hides a package's annotations from consumers under PEP 561,
+  beside it, a marker whose absence hides a package's annotations from consumers under PEP 561,
   which is how `atif_embed` shipped `Typing :: Typed` and no marker.
 - **A sibling requirement resolves from a namespace this project does not own.** `[tool.uv.sources]
   <pkg> = { workspace = true }` is a **local** source no PyPI installer sees, so a member listed
   in `[project.dependencies]` becomes a real `Requires-Dist` naming a project that was never
   published. Measured against real PyPI on 2026-08-28, that gave: `Because atif-analytics was not
   found in the package registry and atif-cli==0.1.0 depends on atif-analytics, we can conclude
-  that atif-cli==0.1.0 cannot be used.` After a first publish it would be worse than an error —
-  a bare name binds to whatever the newest release under that name happens to be, owned by
-  whoever registered it.
+  that atif-cli==0.1.0 cannot be used.` A sibling name that somebody registers is worse than
+  that error: a bare name binds to whatever the newest release under that name happens to
+  be, owned by whoever registered it.
 
 `packages/atif-cli/tests/test_distribution.py` pins the manifest side of both in `mise run
 check`; the preflight pins the artifact side, because a manifest that is right and a wheel that
@@ -133,16 +133,16 @@ to reading `version` out of `[tool.commitizen]` itself, which stays the source o
 root's `[project] version` is what a wheel carries and moves through `version_files`. Both hold
 one string. `release.yml` asserts the commitizen key exists before it runs the gate, because
 without it `cz bump` has nothing to read and fails only after `mise run check`, with
-`[NO_VERSION_SPECIFIED]`.
+`[NO_VERSION_SPECIFIED]`. "Restoring the version wiring" at the end of this file has the block.
 
 **4. The CLI reports the distribution's version.** cyclopts resolves a default `--version` by
 looking the calling module's name up in the installed metadata. The module is `atif_cli` and the
 distribution is `atif-sql`, so `importlib.metadata.version("atif_cli")` raises
 `PackageNotFoundError` and cyclopts answers **`0.0.0`**. `atif_cli.app` therefore names the
 distribution explicitly, through a callable so `importlib.metadata` stays off the import path
-until `--version` is actually asked for. `publish.yml`
-compares the installed CLI's `--version` against the tag, so a regression here cannot reach PyPI
-quietly.
+until `--version` is actually asked for (the line is under "Restoring the version wiring").
+`publish.yml` compares the installed CLI's `--version` against the tag, so a regression here
+cannot reach PyPI quietly.
 
 The configuration implementing all of them lives in `packages/atif-cli/pyproject.toml`,
 `packages/atif-analytics/pyproject.toml`, root `pyproject.toml`, and
@@ -159,15 +159,15 @@ governs. These properties of `[tool.commitizen]` are worth knowing before editin
   requires a hit in every matched file and some members carry no intra-workspace
   pin.
 
-Verify the wiring without committing anything — `--version-files-only` rewrites the files and
+Verify the wiring without committing anything: `--version-files-only` rewrites the files and
 stops, so `git diff` shows exactly which lines the next real bump moves. Measured 2026-08-28:
 the changed lines are the `[tool.commitizen] version` key, the published
 `[project] version`, each member's `version =` line, and the dev pins.
 
 `--version-files-only` does more than rewrite those files, and undoing it needs every step below.
 Measured 2026-08-28: `pre_bump_hooks` re-resolves `uv.lock` at the new version and **stages** it,
-and `update_changelog_on_bump` writes `CHANGELOG.md`. So commit first — a dirty tree here is
-work a restore will take with it — and clean up deliberately rather than with `git restore -p`,
+and `update_changelog_on_bump` writes `CHANGELOG.md`. So commit first (a dirty tree here is
+work a restore will take with it), and clean up deliberately rather than with `git restore -p`,
 which is interactive and silently does nothing if you answer `n`.
 
 ```bash
@@ -182,17 +182,17 @@ git status --short                       # must be empty again
 
 ### The lockfile moves with the distribution name
 
-`uv.lock` records the distribution name, so renaming one invalidates it and `uv lock --check` —
-which `check.yml` runs before the gate — fails until it is re-resolved. A rename and its `uv
+`uv.lock` records the distribution name, so renaming one invalidates it and `uv lock --check`,
+which `check.yml` runs before the gate, fails until it is re-resolved. A rename and its `uv
 lock` must land in ONE commit, or CI fails on a lockfile instead of on the rename.
 
 ## Install weight is a property of the release
 
-One install carries every capability. There are no capability-gating extras, no
-`atif-sql[embed]`, and nothing to install afterwards to make a command work, so the weight
-is what every user pays, and it belongs in the release record rather than in a surprise.
-Measure it against `uv.lock` on CPython 3.13, linux x86_64, into a fresh venv (never the
-workspace one):
+The default install runs every command, so its weight is what every user pays, and it belongs
+in the release record. One extra gates a capability: `atif-sql[local]` adds torch, torchvision,
+transformers, sentence-transformers and pillow for the EmbeddingGemma provider
+(`ATIF_SQL_EMBED_PROVIDER=gemma`), and without it `embed` and `search` go to Cohere on Bedrock.
+Measure the default install against `uv.lock` on CPython 3.13, linux x86_64, into a fresh venv (never the workspace one):
 
 ```bash
 unset VIRTUAL_ENV
@@ -211,38 +211,99 @@ here, where they would go stale. The weight sits in the analytics and vector pat
 downloads it into DuckDB's own extension directory, so the recipe above doesn't count it.
 
 **Prebuilt wheel coverage is complete on every glibc target.** Every package in the closure
-that ships native code has cp313 wheels for manylinux x86_64, manylinux aarch64, macOS arm64,
-and Windows x86_64. The one gap there used to be, `hdbscan` on manylinux aarch64 (no release
-ever published an aarch64 wheel, so a first `uvx atif-sql` on Graviton compiled Cython
-extensions), left with hdbscan and the structural pipelines on 2026-09-27.
+that ships native code has a wheel CPython 3.13 installs (cp313 or abi3) for manylinux x86_64,
+manylinux aarch64, macOS arm64, and Windows x86_64, so a first `uvx atif-sql` compiles nothing
+on any of them (read off `uv.lock` on 2026-12-12: duckdb, jiter, polars-runtime-32, pyarrow,
+pydantic-core and zstandard). Check it again when a native package joins the closure.
 
-Alpine and other musl targets are not supported: `duckdb` 2.0.0 publishes no musllinux
-wheels (only an sdist, which means compiling DuckDB from source), and DuckDB's extension
+Alpine and other musl targets are not supported: `duckdb` publishes no musllinux wheel for 2.0.0
+or for 2.0.1 (only an sdist, which means compiling DuckDB from source), and DuckDB's extension
 repository has no `linux_amd64_musl` build of the `lance` extension (checked 2026-11-03), so the
 vector store could not be written or read there even after that build.
 
-**harbor and litellm are not in the closure.** harbor's agent runtime carried a web server
+**harbor and litellm are not in the closure.** harbor's agent runtime brings a web server
 (`fastapi`, `uvicorn`, `starlette`), the whole `supabase` client stack, `litellm` and through
-it `openai`, `tiktoken`, `tokenizers`, `huggingface-hub`, and `aiohttp`, all for the ATIF data
-classes, the validator, and one price lookup per step. The data classes and the validator are
-now vendored in `atif_converter.domain.atif` and the prices in
+it `openai`, `tiktoken`, `tokenizers`, `huggingface-hub`, and `aiohttp`, and atif-sql needs
+none of it: only the ATIF data classes, the validator, and one price lookup per step. The data
+classes and the validator are vendored in `atif_converter.domain.atif` and the prices in
 `atif_converter/domain/model_prices.json` (see CONTRIBUTING), so both distributions are dev
 dependencies only. `uv tree --frozen --no-dev --invert --package harbor` (and `--package
 litellm`) prints nothing, and `test_dev_only_imports_guard.py` fails if `src/` imports either.
 
 **lancedb is not in the closure.** atif-embed writes its Lance store through DuckDB's `lance`
-extension, the one atif-duck already read it with, so `lancedb` and six packages that only it
-pulled into the runtime closure (`deprecation`, `lance-namespace`,
-`lance-namespace-urllib3-client`, `numpy`, `packaging`, `tqdm`) left on 2026-11-03. `uv tree --frozen
+extension, the one atif-duck reads it with, so the closure holds neither `lancedb` nor the six
+packages only it would pull in (`deprecation`, `lance-namespace`,
+`lance-namespace-urllib3-client`, `numpy`, `packaging`, `tqdm`). `uv tree --frozen
 --invert --package lancedb` prints nothing, and `packages/atif-cli/tests/test_no_lancedb.py`
 fails if anything under `packages/` imports it or any manifest or the lock brings it back.
 
-## Rolling back to 0.5.0
+## Rolling back
 
-atif-sql 0.5.0 wrote the embeddings store with `lancedb` 0.39.0, and this tree writes it through
-DuckDB's `lance` extension. Rolling back is safe only while lancedb 0.39.0 can open what the
-extension writes, so the safety rests on one extension build. It was checked on 2026-11-03
-against:
+A rollback is `uv tool install --force atif-sql==<version>`. It installs that release's code
+with the newest dependencies its wheel allows, which is not the set the release was tested on:
+`uv.lock` isn't in the wheel, and the wheel requires ranges. For DuckDB the range is
+`duckdb>=1.5.2,<2` through 0.4.0 and `duckdb>=2.0.0,<3` from 0.5.0 on. On 2026-12-12 that
+resolves DuckDB 1.5.6 for 0.4.0 and older and 2.0.1 for every release from 0.5.0 on
+(`uv pip compile` over `atif-sql==<version>`), so a rollback to 0.5.0 through 0.9.0 runs a newer
+DuckDB than the 2.0.0 those releases locked, and any install of 0.10.0 does the same once a
+DuckDB newer than 2.0.1 and below 3 is published. To install the DuckDB a release locked, pin
+it in the same command:
+
+```bash
+uv tool install --force 'atif-sql==0.9.0' --with 'duckdb==2.0.0'
+```
+
+Checked 2026-12-12 with uv 0.13.9 into a scratch tool directory: the environment holds
+atif-sql 0.9.0 and DuckDB 2.0.0. `--with` pins one package; every other dependency still
+resolves to the newest its range allows.
+
+What a rollback costs depends on what the older release finds on disk. Each release applies
+its own rules to the corpus, the lake and the embeddings store, and these are the values those
+rules compare, with the DuckDB each release was built and tested on:
+
+| Release | `CONVERTER_SCHEMA_VERSION` | `COLUMNAR_SCHEMA_VERSION` | DuckDB in the release's `uv.lock` | DuckDB the wheel requires | Embeddings store written with |
+| --- | --- | --- | --- | --- | --- |
+| 0.2.0, 0.3.0 | 9 | 2 | 1.5.6 | `>=1.5.2,<2` | lancedb 0.39.0 |
+| 0.4.0 | 10 | 2 | 1.5.6 | `>=1.5.2,<2` | lancedb 0.39.0 |
+| 0.5.0 | 10 | 2 | 2.0.0 | `>=2.0.0,<3` | lancedb 0.39.0 |
+| 0.6.0, 0.7.0, 0.8.0 | 11 | 2 | 2.0.0 | `>=2.0.0,<3` | DuckDB's `lance` extension |
+| 0.9.0 | 14 | 3 | 2.0.0 | `>=2.0.0,<3` | DuckDB's `lance` extension |
+| 0.10.0 | 15 | 3 | 2.0.1 | `>=2.0.0,<3` | DuckDB's `lance` extension |
+
+Add a row with each release. `git show v<version>:<path>` reads any cell:
+`packages/atif-converter/src/atif_converter/domain/schema_version.py`,
+`packages/atif-duck/src/atif_duck/domain/columnar.py`, `uv.lock`, and `pyproject.toml` for the
+range. Read the row being left
+against the row being installed:
+
+- **A different converter schema re-converts the whole corpus.** A session whose
+  `meta.converter_schema` differs from the running release's is stale, so the older release's
+  next `materialize` converts every session again (a source-removed one from its archive), and
+  the newer release does the same on the way forward. No release shares 0.10.0's value, so
+  every rollback from 0.10.0 pays this, and so does the upgrade back.
+- **A different columnar schema makes the lake stale.** The lake records the
+  `COLUMNAR_SCHEMA_VERSION` it was loaded under; a release that expects another value reads
+  the per-session files until its next `materialize` rebuilds the lake. `atif-sql lake status`
+  says which state it is in, and `atif-sql lake rebuild` builds a fresh lake from the
+  per-session artifacts, which are the source of truth either way.
+- **DuckDB 1.5 can't open a lake catalog that DuckDB 2.0 has written.** A release whose wheel
+  requires `duckdb<2` (0.4.0 and older) then reads the per-session files and its lake writes
+  fail, so a rollback that far needs a `lake rebuild` on the old release before its lake is
+  usable.
+- **0.5.0 and older open the embeddings store with lancedb.** The next section is the check
+  that says whether they still can.
+
+Not checked: whether an install pinned to DuckDB 2.0.0 opens a lake catalog after 2.0.1 has
+written to it. A rollback without the pin installs 2.0.1 today and doesn't meet that case.
+Either way, run `atif-sql lake status` on the rolled-back install; the remedy for a lake it
+can't use is the same `lake rebuild`.
+
+### Rolling back to 0.5.0 or older: the embeddings store
+
+atif-sql 0.5.0 wrote the embeddings store with `lancedb` 0.39.0, and every release since
+writes it through DuckDB's `lance` extension. Rolling back that far is safe only while lancedb
+0.39.0 can open what the extension writes, so the safety rests on one extension build. The
+check passed on 2026-11-03 against:
 
 - DuckDB 2.0.0 with `lance` extension build `86118537da` (`SELECT extension_version FROM
   duckdb_extensions() WHERE extension_name = 'lance'`), which bundles lance-table 12.0.0, the
@@ -251,12 +312,18 @@ against:
   (`DATA_STORAGE_VERSION` in `atif_embed.infrastructure.lance_store`). atif-sql 0.5.0's own store
   code, under lancedb 0.39.0 and 0.40.0, read stores this tree created, searched them, appended
   to them, deleted from them, compacted them and indexed them.
-- Copies of both fleet stores, which are at data storage version 2.1: appends from this tree
-  keep them at 2.1, and 0.5.0 reads the result.
+- Copies of two long-lived stores, which are at data storage version 2.1: appends from this
+  tree keep them at 2.1, and 0.5.0 reads the result.
 
-Run the recheck whenever `duckdb` moves in `uv.lock` or the extension moves to a new build.
-`INSTALL lance` on a fresh machine fetches whatever build DuckDB's repository serves for that
-DuckDB version, and `UPDATE EXTENSIONS` moves an installed one:
+**That is the only recorded pass, and installs are past it.** `uv.lock` holds DuckDB 2.0.1 from
+release 0.10.0 on, and an install of any release from 0.5.0 on has resolved 2.0.1 since it
+reached PyPI on 2026-11-20. No run of the check on 2.0.1, or on the `lance` build DuckDB's
+repository serves for it, is recorded here. So a rollback to 0.5.0 without re-embedding is
+unproven for any store that DuckDB 2.0.1 wrote, whichever release wrote it. The release owner
+rechecks before relying on it, and whenever `duckdb` moves in `uv.lock`, a newer DuckDB below 3
+reaches PyPI, or the extension moves to a new build. The task runs the DuckDB the workspace
+locks. `INSTALL lance` on a fresh machine fetches whatever build DuckDB's repository serves for
+that DuckDB version, and `UPDATE EXTENSIONS` moves an installed one:
 
 ```bash
 mise run release:lancedb-rollback
@@ -266,13 +333,15 @@ It writes a store through the extension. Then, under `uv run --isolated --no-pro
 lancedb==0.39.0`, it reads the store, searches it by cosine, appends a row and compacts it.
 Last, it reads and extends the store through the extension again, which is rolling forward
 after a rollback. Each step prints one JSON line, and the first names the DuckDB version and
-extension build it checked: when it passes on a new build, record that build here. When it
-fails, a release on that build can't be rolled back to 0.5.0 without re-embedding.
+extension build it checked: when it passes on a new build, add that build and the date to the
+list in this section. When it fails, a release on that build can't be rolled back to 0.5.0
+without re-embedding.
 
-The task covers a fresh store at storage version 2.2 and lancedb 0.39.0 only. The fleet's
-stores are older: they're at 2.1 and carry an IVF_HNSW_SQ index that lancedb built. So when the
-build moves, also copy each fleet store to a scratch directory, write to the copy through the
-extension, and open, search, append to and compact it with lancedb 0.39.0. 0.39.0 is the
+The task covers a fresh store at storage version 2.2 and lancedb 0.39.0 only. A store that
+has lived through earlier releases can be older: the two checked on 2026-11-03 are at 2.1 and
+carry an IVF_HNSW_SQ index that lancedb built. So when the build moves, also copy each such
+store to a scratch directory, write to the copy through the extension, and open, search,
+append to and compact it with lancedb 0.39.0. 0.39.0 is the
 version a rollback installs, because atif-sql 0.5.0 pins `lancedb>=0.30,<0.40`.
 
 ## The normal path
@@ -352,7 +421,7 @@ reviewer-gated PyPI job. It builds no replacement files and uploads no GitHub as
 GitHub starts no workflow run from an event raised by the default `GITHUB_TOKEN`. A release
 that `release.yml` created *and published* would raise `release: published` into a void, and
 `publish.yml` would never fire. The usual workaround is a Personal Access Token or a GitHub
-App — a long-lived credential created to defeat a safety mechanism.
+App: a long-lived credential created to defeat a safety mechanism.
 
 Leaving the release as a draft turns the constraint into the design. The human who reviews the
 notes and presses Publish is the actor whose event starts the publish, and no token has to
@@ -360,14 +429,10 @@ exist. It also separates two decisions that deserve separating: "these are the r
 is reversible; "these bytes are on PyPI" is not, because a version can be yanked but never
 replaced or reused.
 
-## First publish: one pending publisher, no manual upload
+## The PyPI trusted publisher
 
-Unlike npm, PyPI can bootstrap a project that does not exist. A **pending publisher** is
-registered before the project, and the first successful publish creates the project and
-converts the pending publisher into a normal one with nothing further to configure.
-
-At <https://pypi.org/manage/account/publishing/> — the **account** page, not a project page,
-because the project does not exist yet — add one GitHub pending publisher:
+`atif-sql` is a project on PyPI with one trusted publisher, and a publish is accepted only
+when the run's OIDC claims match every field of it:
 
 | Field | Value |
 | --- | --- |
@@ -380,14 +445,24 @@ because the project does not exist yet — add one GitHub pending publisher:
 One, because one distribution. The module boundaries under `packages/*` are not published
 and need no registration.
 
-These properties of that form decide whether the first release works:
+These properties of the registration decide whether a release works:
 
 - **The environment name is optional to PyPI and mandatory here.** It is the claim that ties a
   publish to the reviewer-gated environment. Omitted, any workflow run in this repository
-  could publish — and PyPI emails the project owners to point that out.
-- **A pending publisher does not reserve the name.** It stays valid only until somebody else
-  registers that project, at which point it is silently invalidated. `atif-sql` was unclaimed on
-  PyPI and TestPyPI when probed on 2026-08-28.
+  could publish, and PyPI emails the project owners to point that out.
+- **The match is exact.** Renaming `publish.yml` or the `pypi` environment, or moving the
+  repository to another owner, needs the publisher edited on the project's Publishing page
+  first. A publish that does not match fails with a 403 and a PyPI response naming the
+  publisher it could not find: check the workflow filename, the environment name, and the
+  repository owner's case.
+- **A project that is not on PyPI yet starts from a pending publisher.** This is what a
+  fork that publishes under its own name does. Unlike npm, PyPI can bootstrap a project that
+  does not exist: the publisher is registered with the same five fields on the **account**
+  page, <https://pypi.org/manage/account/publishing/>, and the first successful publish
+  creates the project and converts the pending publisher into a normal one. A pending
+  publisher does not reserve the name: it stays valid only until somebody else registers
+  that project, at which point it is silently invalidated. Until it exists, the publish fails
+  with the same 403.
 
 `publish.yml` has a single publish job, and the count matters for a reason worth keeping: PyPI
 mints one macaroon per OIDC exchange, carrying a `ProjectID` caveat listing the projects
@@ -395,29 +470,24 @@ attached to the matched publisher, and warehouse reifies at most **one** pending
 exchange (read 2026-08-28 in `warehouse/oidc/views.py`). A repository publishing N projects
 therefore needs N exchanges on its first release. N is 1 here.
 
-Until the pending publisher exists, `publish.yml` fails with a 403 and a PyPI response naming
-the publisher it could not find. That pair on a first release means "the bootstrap has not
-happened yet", not "the workflow is wrong". The same pair afterwards means the publisher does
-not match — check the workflow filename, the environment name, and the repository owner's
-case.
-
 ## No TestPyPI rehearsal
 
 A TestPyPI pass would double the trusted-publisher surface, for a
 rehearsal that cannot rehearse the thing that matters.
 
-- What it would catch — invalid metadata, a malformed sdist or wheel — `publish.yml` already
+- What it would catch (invalid metadata, a malformed sdist or wheel) `publish.yml` already
   catches offline and deterministically, with `twine check` plus an actual
   `uv tool install --reinstall --find-links dist atif-sql` followed by running the installed command.
 - What it cannot catch is a resolution against PyPI's index, because TestPyPI's index holds
   different packages. An install test there resolves a different graph than a user's.
-- The remaining failure a rehearsal would find is a misconfigured publisher — and TestPyPI
+- The remaining failure a rehearsal would find is a misconfigured publisher, and TestPyPI
   would only prove that *TestPyPI's* publisher is configured.
 
 Against that, a second set of registrations is a standing chance that a drifted TestPyPI
 publisher fails a real release for a reason unrelated to the release. The argument for adding
-one would be a change that makes the artifact's shape uncertain — a build-backend switch, or
-the fat-wheel restructure above. Neither is on the table.
+one would be a change that makes the artifact's shape uncertain, such as a build-backend
+switch. The single-wheel shape this file describes is what ships, so nothing about the
+artifact is in question.
 
 ## Repository settings this depends on
 
@@ -433,7 +503,7 @@ the fat-wheel restructure above. Neither is on the table.
 | Environment `release` with secret `RELEASE_DEPLOY_KEY`, deployments from `main` only | Settings → Environments | The private half of the write deploy key `release.yml` pushes the bump commit and tag with. See below. |
 | **Immutable releases** on | Settings → General → Releases | Preparation attaches all signed assets to the draft. Publishing locks those assets and the tag before the PyPI job downloads them. |
 | Pages **Source = GitHub Actions** | Settings → Pages | `docs.yml` deploys through `actions/deploy-pages`, which needs the Actions source rather than a branch. `base: SITE_BASE` in `site/astro.config.ts` (`"/atif-sql/"`, from `site/src/lib/repo.ts`) matches the resulting project-site path. |
-| The AI-crawler policy, at the ORIGIN root | The `laithalsaadoon.github.io` user-pages repository | `robots.txt` is per-origin (RFC 9309 §2.3), so a project site served from a path segment cannot own one: Astro emits this site's copy to `/atif-sql/robots.txt`, which no crawler fetches. `site/public/robots.txt` is the decided policy and the exact text to install at `https://laithalsaadoon.github.io/robots.txt`. Until it is installed there, these pages inherit whatever that origin already serves — and absent a file, that is fully permissive. Outside this repository's reach, so no gate here can assert it. |
+| The AI-crawler policy, at the ORIGIN root | The `laithalsaadoon.github.io` user-pages repository | `robots.txt` is per-origin (RFC 9309 §2.3), so a project site served from a path segment cannot own one: Astro emits this site's copy to `/atif-sql/robots.txt`, which no crawler fetches. The file crawlers obey is the one that repository serves at `https://laithalsaadoon.github.io/robots.txt`, which covers every project site under the origin (it answered 200 on 2026-12-12, with every crawler class allowed). `site/public/robots.txt` is this site's statement of the policy and has no protocol effect; the origin's file differs from it in detail. Outside this repository's reach, so no gate here can assert it. |
 
 ### The release push and branch protection
 
@@ -545,8 +615,8 @@ gh workflow run release.yml -f dry_run=false -f increment=MINOR
 
 ## Retrying a publish
 
-A publish fails for reasons that have nothing to do with the bytes — a pending publisher that
-was never registered, a PyPI outage, a runner without a tool. Retry against the existing tag
+A publish fails for reasons that have nothing to do with the bytes: a publisher whose claims
+do not match, a PyPI outage, a runner without a tool. Retry against the existing tag
 rather than spending another version:
 
 ```bash
@@ -561,11 +631,11 @@ an existing filename either way, so this cannot replace bytes.
 
 | Symptom | Cause |
 | --- | --- |
-| `[tool.commitizen] in pyproject.toml carries no 'version' key` | The `version` key was removed from `[tool.commitizen]`. Property 3 above. |
+| `[tool.commitizen] in pyproject.toml carries no 'version' key` | The `version` key was removed from `[tool.commitizen]`. Property 3 above, and the block under "Restoring the version wiring". |
 | `<wheel>: Name is '<name>', expected 'atif-sql'` | The root `pyproject.toml` declares a `[project] name` other than `atif-sql`. Property 1 above. |
 | `<wheel>: requires unpublished sibling(s): [...]` | An `atif-*` requirement reached the root `[project.dependencies]`. Property 2 above. |
-| `Version is '0.1.0', tag says '0.2.0'` | The tag and the manifests disagree — a `cz bump` that partially applied, or a hand-moved tag. |
-| `the installed CLI reports version '0.0.0'` | `cyclopts.App` has no explicit `version=`, so it looked up the module name instead of the distribution name. |
+| `Version is '0.1.0', tag says '0.2.0'` | The tag and the manifests disagree: a `cz bump` that partially applied, or a hand-moved tag. |
+| `the installed CLI reports version '0.0.0'` | `cyclopts.App` has no explicit `version=`, so it looked up the module name instead of the distribution name. The line is under "Restoring the version wiring". |
 | `EOFError` from `cz bump`, no other output | `--get-next` without `--yes` opens a prompt and dies on a non-TTY. |
 | `mise run lock:check` fails on the release commit | `pre_bump_hooks` is missing from `[tool.commitizen]`, so `uv.lock` still records the previous versions. |
 | `commitizen found no version-bumping commit since the last tag` | Nothing to release. Land a `feat:`/`fix:`, or dispatch with an explicit `increment`. |
@@ -574,5 +644,58 @@ an existing filename either way, so this cannot replace bytes.
 | `The release environment has no RELEASE_DEPLOY_KEY secret` | The deploy key setup has not happened yet. Same section. |
 | Preparation refuses a draft with existing assets | Rerun the failed upload job to reuse its saved artifacts. A fresh build cannot replace existing assets. |
 | Immutable release verification fails | The release is still a draft, immutability is disabled, or its attestation does not verify. Publication stops before PyPI. |
-| 403 from PyPI naming a publisher it cannot find | On a first release, the pending publisher does not exist yet. Afterwards, the publisher does not match the claims. |
+| 403 from PyPI naming a publisher it cannot find | The trusted publisher does not match the run's claims (workflow filename, environment name, repository owner). For a project that is not on PyPI yet, the pending publisher does not exist. See "The PyPI trusted publisher". |
 | `expected exactly one wheel and one sdist, found <n> and <m>` | `uv build --out-dir dist` built no root distribution, or built more than the root project (an `--all-packages` build adds the seven dev manifests). |
+
+## Restoring the version wiring
+
+`release.yml` and `publish.yml` each stop with a message that sends a maintainer here for a
+piece of wiring. Both pieces live in the tree, so the first move is to read them as they last
+shipped: `git show <last release tag>:pyproject.toml` and
+`git show <last release tag>:packages/atif-cli/src/atif_cli/app.py`.
+
+**The `[tool.commitizen]` block**, in the root `pyproject.toml`. `version` is the last
+release's, without the `v`; the comments beside each key in the file say why it is there:
+
+```toml
+[tool.commitizen]
+name = "cz_conventional_commits"
+allow_abort = false
+allowed_prefixes = ["Merge", "Revert", "Pull request", "fixup!", "squash!"]
+version = "<the last release, such as 0.10.0>"
+version_scheme = "pep440"
+tag_format = "v$version"
+major_version_zero = true
+update_changelog_on_bump = true
+changelog_file = "CHANGELOG.md"
+bump_message = "chore(release): $new_version"
+pre_bump_hooks = [
+    "uv lock",
+    "git add uv.lock",
+]
+version_files = [
+    'pyproject.toml:^version',
+    'packages/*/pyproject.toml:^version',
+    'packages/atif-cli/pyproject.toml:^\s*"atif-',
+    'packages/atif-analytics/pyproject.toml:^\s*"atif-models==',
+]
+```
+
+The four `version_files` entries are what keep the published `[project] version`, the seven
+member manifests and their intra-workspace pins in step. `uv run cz bump --version-files-only
+--check-consistency --yes` on a clean tree proves the block (the cleanup steps are under
+"What the preparation preflight asserts").
+
+**The `version=` argument**, in the `cyclopts.App(...)` call of
+`packages/atif-cli/src/atif_cli/app.py`:
+
+```python
+app = cyclopts.App(
+    name="atif-sql",
+    version=lambda: _version_of("atif-sql"),
+)
+```
+
+The call carries more arguments than the two shown. `_version_of` wraps
+`importlib.metadata.version`, imported inside the function so the lookup stays off the import
+path.
