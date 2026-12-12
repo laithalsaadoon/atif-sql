@@ -1,5 +1,9 @@
 # atif-sql · Module map
 
+One section per package: what the package does, then the files in it that carry the weight, each
+with the line to open. The [system overview](system-overview.md) says how the packages fit
+together, and [data flow](data-flow.md) follows a command through them.
+
 The uv workspace members live under `packages/*`, declared at `pyproject.toml:110`. The root is
 both the workspace and the one published distribution: its `[project]` table builds a single
 `atif-sql` wheel carrying all seven module trees, its dependency list is the union of the members'
@@ -17,58 +21,115 @@ workspace-wide (`pyproject.toml:227`).
 
 ## atif-analytics
 
-`run_analyze` composes the LLM pipelines in a fixed stage order: classify, conflicts, friction,
-perceived (`packages/atif-analytics/src/atif_analytics/application/analyze.py:45`), then narrate
-and review when the caller asks for them. Every stage calls
+`run_analyze` composes the model pipelines from one table, in a fixed order: classify, conflicts,
+friction, and perceived, then narrate and review when the caller asks for them
+(`packages/atif-analytics/src/atif_analytics/application/analyze.py:117-124`). Every stage calls
 a model and honors `dry_run`, which defaults to True as a cost guard so the stages return plan dicts
-instead of spending (`:16`); each plan turns a measured prompt length into tokens at the resolved
+instead of spending (`:50`); each plan turns a measured prompt length into tokens at the resolved
 model's own `chars_per_token`
-(`packages/atif-analytics/src/atif_analytics/domain/costs.py:28`). Every classifier system prompt
-lives in one module, each assembled by joining a task body to shared sections
-(`packages/atif-analytics/src/atif_analytics/application/prompts.py:1053-1062`), and the same text goes to
-both model families. The user message comes from the same module: the transcript, or friction's one
-message, fenced in a tag pair whose id is a digest of the text, then the one-line request (`:1086`,
-`:1097`). The pydantic v2
-response schemas they bind against are pure domain models whose field descriptions are themselves
-part of the prompt surface (`packages/atif-analytics/src/atif_analytics/domain/models.py:3`). Who
-wrote a user step comes from `atif_analytics.domain.authorship`, a pinned twin of atif-duck's rule
-table (`packages/atif-analytics/src/atif_analytics/domain/authorship.py`). Apart from atif-cli, this
+(`packages/atif-analytics/src/atif_analytics/domain/costs.py:28`). The first four stages judge.
+Classify and conflicts admit only interactive sessions, and friction and perceived read only
+human turns. Narrate describes what happened and takes every
+session kind. Review reads the narrations and judges where the agent fell short.
+
+Every system prompt lives in one module, each assembled by joining a task body to shared sections
+(`packages/atif-analytics/src/atif_analytics/application/prompts.py:1053-1065`), and the same text
+goes to both model families. The pydantic v2 response schemas the calls bind against are pure
+domain models whose field descriptions are themselves part of the prompt surface
+(`packages/atif-analytics/src/atif_analytics/domain/models.py:3`). Who wrote a user step comes from
+`atif_analytics.domain.authorship`, a pinned twin of the rule table in atif-duck
+(`packages/atif-analytics/src/atif_analytics/domain/authorship.py`). Apart from atif-cli, this
 is the one member permitted to import a sibling: atif-models and nothing else (`pyproject.toml:628`).
 
-- `packages/atif-analytics/src/atif_analytics/application/prompts.py`: the task-framing
-  system prompts, public constants assembled at
-  `packages/atif-analytics/src/atif_analytics/application/prompts.py:1053-1062`, the request lines
-  (`:1068-1071`), and the two user-message builders, `transcript_prompt` (`:1086`) and `message_prompt`
-  (`:1097`).
-- `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py`: the
-  friction tiers behind a human-turn and message-length pre-filter: regex fast path, deterministic
-  stamp rules, then the LLM (`packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:5`).
-- `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py`:
-  the LangSmith Perceived Error definition on the conflicts chassis; clean sessions produce zero rows
-  (`packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:16`).
-- `packages/atif-analytics/src/atif_analytics/application/use_cases/conflicts.py`: one row
-  per detected stance-conflict pair, keyed on two turn uuids, with refusals routed to a sidecar;
-  non-interactive sessions are skipped
-  (`packages/atif-analytics/src/atif_analytics/application/use_cases/conflicts.py:11`).
+- `packages/atif-analytics/src/atif_analytics/application/prompts.py`: the system prompts, public
+  constants assembled at `packages/atif-analytics/src/atif_analytics/application/prompts.py:1053-1065`
+  for the four judgment stages and the three narrate calls and at `:1493-1498` for the two review
+  calls; the request lines
+  (`:1068-1073`); and the user-message builders. `transcript_prompt` (`:1086`) and `message_prompt`
+  (`:1097`) fence the transcript, or the one message friction sends, in a tag pair whose id is a
+  digest of the text, then add the one-line request. `narration_prompt` (`:1114`), `story_prompt`
+  (`:1286`), `review_triage_prompt` (`:1530`), and `review_prompt` (`:1552`) build the narrate and
+  review messages the same way.
 - `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py`: one row
   per interactive session carrying `work_category` and `goal`, anti-joined against the parquet cache
   and written in crash-resilient chunks
   (`packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:3`).
+- `packages/atif-analytics/src/atif_analytics/application/use_cases/conflicts.py`: one row
+  per detected stance-conflict pair, keyed on two turn uuids, with refusals routed to a sidecar;
+  non-interactive sessions are skipped
+  (`packages/atif-analytics/src/atif_analytics/application/use_cases/conflicts.py:11`).
+- `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py`: the
+  friction tiers behind a human-turn and message-length pre-filter: a fast path of regular
+  expressions, deterministic stamp rules, then the model
+  (`packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:5`).
+- `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py`:
+  the LangSmith Perceived Error definition on the conflicts chassis; clean sessions produce zero rows
+  (`packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:16`).
+- `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py`:
+  `narrate_sessions` (`packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:1157`)
+  writes one `session_narration` row per window, one `subagent_stories` row per subagent, and one
+  `session_stories` row per session. A session is narrated stream by stream, the subagents a
+  stream launched first (`:725`); each window is one call that carries the previous window's
+  narration (`:747`); the windows of a subagent fold into a story with a short digest (`:825`), and the
+  main chain's narrations and those digests fold into the session story (`:879`). The module
+  docstring states what each call is shown and that a stream's read position is its last window
+  row (`:69-77`, `:85-95`).
+- `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py`: `review_sessions`
+  (`packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:1014`) writes
+  `session_findings` and one `session_reviews` row per reviewed session. On the default route a
+  triage call reads the story and the window narrations and names the windows to open, then review
+  calls read those windows' steps (`:521`). `_verified` keeps a finding only when the citation
+  check passes and counts the rest on the review row (`:672`). The `steps` route skips narration
+  and triage and reads every step (`:34-38`).
+- `packages/atif-analytics/src/atif_analytics/domain/narration.py`: the pure half of narrate.
+  `split_streams` (`packages/atif-analytics/src/atif_analytics/domain/narration.py:366`) separates
+  the main chain from one stream per subagent, `link_subagents` (`:475`) ties each subagent to the
+  call that launched it and the step where it came back, `plan_windows` (`:713`) cuts a stream into
+  windows, `resume_position` (`:787`) finds where a stream that grew continues, and
+  `excerpt_results` (`:606`) cuts each tool result to its opening and its ending.
+- `packages/atif-analytics/src/atif_analytics/domain/review.py`: the pure half of review. The
+  checklist of nine headings (`packages/atif-analytics/src/atif_analytics/domain/review.py:62`),
+  `render_labeled` (`:163`), which puts each step under a `[step N]` line, and `check_citations`
+  (`:291`), which searches each named step for its quote, verbatim after whitespace is collapsed.
+  `finding_key` (`:333`) is a finding's identity: session, heading, and anchor step.
 - `packages/atif-analytics/src/atif_analytics/domain/transcript.py`: `render_session_text`
-  renders the transcript a stage sends, each tool result as a one-line stub with the content's
-  length, so what a tool returned stays on disk and never reaches Bedrock
-  (`packages/atif-analytics/src/atif_analytics/domain/transcript.py:309`).
+  (`packages/atif-analytics/src/atif_analytics/domain/transcript.py:309`) renders the transcript
+  that classify, conflicts, and perceived send. It writes each tool result as a one-line stub with
+  the content's length (`:396`), so for those stages what a tool returned stays on disk.
   `ATIF_SQL_SESSION_TEXT_TOOL_RESULT_BODIES=true` puts the bodies back, each clipped at 50,000
   characters (`packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:102`, `:98`).
+  Narrate and review don't go through that switch. A narration call is shown the first 300 and
+  last 200 characters of each tool result, and the last 300 of a failed one (`:125-129`); a review
+  call is shown the first 1,500 and last 1,500 (`:161-162`). `step_event`
+  (`packages/atif-analytics/src/atif_analytics/domain/transcript.py:217`) is the one projection
+  from a stored step to the pipelines' `StepEvent`, used by both session sources.
+- `packages/atif-analytics/src/atif_analytics/domain/ports.py` and
+  `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py`: `SessionSource`
+  (`packages/atif-analytics/src/atif_analytics/domain/ports.py:41`) is where session data comes
+  from. `TrajectoryFileSource` reads each session's stored trajectory and edges
+  (`packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:406`), atif-cli plugs
+  in the lake's source, and `CorpusReader` (`:471`) puts bounded memos over whichever one ran.
+- `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/checkpointer.py` and
+  `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/retry_queue.py`: the
+  per-session checkpoint and the retry queue in `state.db`. `PIPELINE_NAMES`
+  (`packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/checkpointer.py:37-44`)
+  names the six pipelines and spells friction `user_friction`.
+- `packages/atif-analytics/src/atif_analytics/infrastructure/settings.py`: `AnalyticsSettings`
+  (`packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:68`), the
+  `ATIF_SQL_`-prefixed budgets and the narrate and review bounds.
 - `packages/atif-analytics/src/atif_analytics/domain/models.py`: the response schemas, from
   `SessionClassification` (`packages/atif-analytics/src/atif_analytics/domain/models.py:24`) to
-  `PerceivedErrorsResult` (`:357`).
+  `ReviewFindings` (`:609`).
 
 ## atif-duck
 
-`register(con, corpus_root)` binds a DuckDB connection to a contract-shaped corpus tree and exposes the
-core views and macros (`packages/atif-duck/src/atif_duck/domain/catalog.py:30`,
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2316`). Those names are not introspected
+`register(con, corpus_root)` binds a DuckDB connection to one corpus and exposes the core views and
+macros (`packages/atif-duck/src/atif_duck/domain/catalog.py:30`,
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2316`). The raw relations under the
+views are views over the lake's tables when the caller attached a lake, and readers over the
+per-session files otherwise (`:2395-2400`). The rest registers over them in one order: the views,
+the embeddings surface, the macros, the authorship surface, `find_text`, then the analytics views
+and macros (`:2401-2417`). Those names are not introspected
 at runtime: a static catalog answers `atif-sql schema` in under 50 ms with no DuckDB bind, and two
 drift tests assert it column-for-column against `DESCRIBE` and signature-for-signature against the
 DDL (`packages/atif-duck/src/atif_duck/domain/catalog.py:3`). The analytics views and
@@ -80,7 +141,9 @@ it carries no layers contract (`pyproject.toml:570`).
 
 - `packages/atif-duck/src/atif_duck/infrastructure/registry.py`: the raw readers
   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:637`), most of the core views
-  (`:1024`) and macros (`:1999`), and the Lance attach path (`:1695`).
+  (`:1024`) and macros (`:1999`), and the Lance attach path (`:1695`). The `subagents` view lists
+  a Codex sub-agent session under the session that spawned it (`:1446-1451`), and the `transcript`
+  table macro returns the rows `read` prints (`:2232`).
 - `packages/atif-duck/src/atif_duck/domain/raw_readers.py`: the raw relation names and
   column shapes the registry binds and the lake stores, so neither declares them twice.
 - `packages/atif-duck/src/atif_duck/domain/lake.py`: the lake's tables, partition specs and
@@ -98,6 +161,18 @@ it carries no layers contract (`pyproject.toml:570`).
   primary uuids read from the published lake for the embedding store: the full read, the read of
   the uuids `ducklake_table_changes` names after a snapshot, and the corpus's lineage and snapshot
   range.
+- `packages/atif-duck/src/atif_duck/domain/lake_sessions.py` and
+  `packages/atif-duck/src/atif_duck/infrastructure/lake_sessions.py`: the statements that read one
+  corpus's sessions back out of the lake a batch at a time, and `LakeSessionReader`, which runs
+  them on a private connection for `analyze`
+  (`packages/atif-duck/src/atif_duck/infrastructure/lake_sessions.py:82`).
+- `packages/atif-duck/src/atif_duck/infrastructure/columnar.py`: `ColumnarArtifactProducer` types
+  one session's decoded trajectory into five Parquet files in bounded memory
+  (`packages/atif-duck/src/atif_duck/infrastructure/columnar.py:450`). The lake loader stages every
+  session through it; materialize writes no per-session Parquet.
+- `packages/atif-duck/src/atif_duck/infrastructure/projections.py`: the step-level column
+  expressions, written once for the registry's JSON readers and the columnar producer so the two
+  agree (`packages/atif-duck/src/atif_duck/infrastructure/projections.py:88`).
 - `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py`: `LakeSettings`, the
   `ATIF_SQL_`-prefixed lake root, corpus base, batch sizes, stage worker count, lock timeout and
   snapshot expiry.
@@ -109,14 +184,18 @@ it carries no layers contract (`pyproject.toml:570`).
   (`packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191`).
 - `packages/atif-duck/src/atif_duck/domain/examples.py`: `build_examples` derives one
   runnable query per catalog object from `ARG_EXEMPLARS` rather than hardcoding strings
-  (`packages/atif-duck/src/atif_duck/domain/examples.py:304`).
+  (`packages/atif-duck/src/atif_duck/domain/examples.py:304`), then the hop examples, which open a
+  row of one object as the steps it points at (`:162`, category `hop` at `:60`).
 - `packages/atif-duck/src/atif_duck/domain/authorship.py`: the `step_author` rule table:
   prefix matches after stripping leading whitespace, first rule wins, twinned in atif-analytics
-  (`packages/atif-duck/src/atif_duck/domain/authorship.py:83`).
-- `packages/atif-duck/src/atif_duck/infrastructure/authorship.py`: the `step_author` macro
-  and the `user_steps`, `human_turns`, and `session_outcomes` views, registered after the core macros
-  and before the analytics surface
-  (`packages/atif-duck/src/atif_duck/infrastructure/authorship.py:121`).
+  (`packages/atif-duck/src/atif_duck/domain/authorship.py:83`). Three rules sit outside the text,
+  on what the converter recorded about the step: a compact summary, a machine `origin`, and
+  `is_meta` (`:20-34`). `user_steps.author` applies them, and the bare `step_author` macro sees
+  only source and text. The session kinds are defined here too (`:69`).
+- `packages/atif-duck/src/atif_duck/infrastructure/authorship.py`: the `step_author` macro,
+  the `user_steps`, `human_turns`, and `session_outcomes` views, and the `session_briefs` table
+  macro behind the `sessions` command, registered after the core macros and before `find_text`
+  (`packages/atif-duck/src/atif_duck/infrastructure/authorship.py:121`, `:187`).
 - `packages/atif-duck/src/atif_duck/domain/find_text.py` and
   `packages/atif-duck/src/atif_duck/infrastructure/find_text.py`: the names and bounds of keyword
   search, and the `find_text` table macro that scans step messages, tool arguments, and tool
@@ -138,16 +217,30 @@ it carries no layers contract (`pyproject.toml:570`).
 The composition root: it declares five of its six siblings as `==`-pinned dependencies
 (`packages/atif-cli/pyproject.toml:32-36`) and wires every cross-package seam: the `ConverterPort`
 adapter, the clock, version pins, the DuckDB connection (`packages/atif-cli/src/atif_cli/app.py:7-9`).
-The commands hang off one cyclopts `App`: `@app.command` functions from `convert`
-(`packages/atif-cli/src/atif_cli/app.py:760`) to `schema` (`:2862`), plus the `cron`, `lake`, and
-`corpus` sub-apps registered at `:119-124`, with `main` (`:2943`) exposed as the single console
-script named `atif-sql` (`pyproject.toml:74`). Heavy imports (duckdb, the ATIF models through
+The commands hang off one cyclopts `App`: nine `@app.command` functions from `convert`
+(`packages/atif-cli/src/atif_cli/app.py:760`) to `schema` (`:2862`); `read`, `find`, `sessions`,
+and `describe`, each registered from its own module; and the `cron`, `lake`, and `corpus` sub-apps
+(`:119-131`), with `main` (`:2943`) exposed as the single console script named `atif-sql`
+(`pyproject.toml:74`). Heavy imports (duckdb, the ATIF models through
 atif-converter, pydantic through atif-corpus) are deferred into the command bodies that use them so
 `schema`, `--help`, and `--version` stay on a lean import graph that a fresh-interpreter test pins
-(`packages/atif-cli/src/atif_cli/app.py:56-59`). Failures resolve to stable exit codes, 64 for parse,
-65 for catalog, 70 for runtime, split between a pure taxonomy module
-(`packages/atif-cli/src/atif_cli/errors.py:30`) and a driver-dependent classifier
-(`packages/atif-cli/src/atif_cli/duck_errors.py:35`) so the lean path never imports duckdb.
+(`packages/atif-cli/src/atif_cli/app.py:56-59`).
+
+`query` is the one command that runs SQL a caller wrote, so it alone sandboxes its connection.
+`_harden_query_connection` (`packages/atif-cli/src/atif_cli/app.py:607`) grants one directory, the
+private spill area, and the individual files the views read, turns external access off, and locks
+the configuration. `_refused_statement_kinds` (`:558`) then holds the statement to an allowlist of
+kinds (`:536`), so a kind outside it, or one the Python binding has no name for, is refused before
+anything runs. `registered_connection` (`:1867`) is the same connection without the sandbox, for
+the commands that run statements the CLI wrote. Every command that opens the catalog, and
+`analyze`, first refuses to run as uid 0 (`:482`).
+
+Failures resolve to stable exit codes. 64 means the call has to change. 65 means a name or a
+datum isn't there. 70 is a runtime failure or a statement the sandbox refuses, 77 is a run as
+root, and 78 is a state an operator has to fix. 2 marks an empty session or an empty embeddings
+store (`packages/atif-cli/src/atif_cli/errors.py:30-71`). The table lives in a pure
+taxonomy module, apart from the driver-dependent classifier
+(`packages/atif-cli/src/atif_cli/duck_errors.py:35`), so the lean path never imports duckdb.
 
 - `packages/atif-cli/src/atif_cli/app.py`: the commands and every wiring decision
   between them (`packages/atif-cli/src/atif_cli/app.py:3`).
@@ -168,15 +261,28 @@ atif-converter, pydantic through atif-corpus) are deferred into the command bodi
 - `packages/atif-cli/src/atif_cli/corpus.py`: the `corpus` sub-app: `slim` converts an
   old-layout corpus to the compressed layout, and `storage_layout` is the scan `status` reports.
 - `packages/atif-cli/src/atif_cli/embed_lake.py`: `DuckLakeSteps`, atif-embed's `LakeStepsPort`
-  implemented over atif-duck's `lake_steps`, the one place the two meet.
+  implemented over atif-duck's `lake_steps`, the one place the two meet
+  (`packages/atif-cli/src/atif_cli/embed_lake.py:70`).
+- `packages/atif-cli/src/atif_cli/lake_sessions.py`: `LakeSessionSource`, atif-analytics'
+  `SessionSource` port implemented over atif-duck's `LakeSessionReader`
+  (`packages/atif-cli/src/atif_cli/lake_sessions.py:95`). It reads a session from the lake only
+  when the lake's row for it carries the stamps its `meta.json` carries now, and from its files
+  otherwise (`packages/atif-cli/src/atif_cli/lake_sessions.py:79`).
+- `packages/atif-cli/src/atif_cli/vector_probe.py`: `probe_store` times the exact scan `search`
+  runs, with a stored vector as the query so nothing is embedded
+  (`packages/atif-cli/src/atif_cli/vector_probe.py:87`). `status --vector-probe` prints it.
 - `packages/atif-cli/src/atif_cli/cron.py`: `cron install` prints a crontab block and never
   writes one; `cron status` reports per-lane lock and last-run state from injected probes
   (`packages/atif-cli/src/atif_cli/cron.py:7`).
 - `packages/atif-cli/src/atif_cli/output.py`: `--format auto` resolves to a table on a TTY
   and JSON on a pipe (`packages/atif-cli/src/atif_cli/output.py:115`); `emit_cursor` streams
   `fetchmany` batches so the client holds one batch (`:374`). `OutputCaps` (`:119`) is the
-  opt-in row and cell cap `query` exposes, and `clip_cell` (`:226`) is the middle clip `read`
-  and `describe` share with it.
+  opt-in row and cell cap `query` exposes as `--max-rows` and `--max-cell-chars`, with defaults
+  from `ATIF_SQL_QUERY_MAX_ROWS` and `ATIF_SQL_QUERY_MAX_CELL_CHARS`
+  (`packages/atif-cli/src/atif_cli/app.py:171-175`). A JSON result that was cut is an envelope
+  object in place of the bare array, and `--format json-envelope` writes the envelope on every
+  call (`packages/atif-cli/src/atif_cli/output.py:104`, `:440-447`). `clip_cell` (`:226`) is the
+  middle clip `read` and `describe` share with it.
 - `packages/atif-cli/src/atif_cli/duck_errors.py`: the duckdb exception classifier, plus a
   widened caught set for the registration path since `EmbeddingProviderMismatch` is not a
   `duckdb.Error` (`packages/atif-cli/src/atif_cli/duck_errors.py:32`).
@@ -196,15 +302,17 @@ The vector-search write path: an embedder behind `EmbeddingProvider` (Cohere Emb
 default, or EmbeddingGemma 2 on this machine), a local Lance store written through DuckDB's lance
 extension behind `VectorStorePort`, and a
 corpus reader behind `TextRowsPort`
-(`packages/atif-embed/src/atif_embed/domain/ports.py:37`). `run_backfill` anti-joins step text against
+(`packages/atif-embed/src/atif_embed/domain/ports.py:37`). Each provider writes a store of its
+own under the corpus root, `embeddings_lance` for Cohere and `embeddings_lance_gemma` for Gemma
+(`packages/atif-embed/src/atif_embed/infrastructure/settings.py:40-43`). `run_backfill` anti-joins step text against
 the store's uuid-to-text-hash map, embeds the misses, and bounds loss in layers: chunked discovery,
 mid-run checkpoints, and per-batch isolation inside a chunk
 (`packages/atif-embed/src/atif_embed/application/embed.py:63`). Stamps keep the vector space
-honest: `model_id` and `dimension` on every row, checked on both the write and the read path so a
-provider switch fails loud instead of corrupting kNN
-(`packages/atif-embed/src/atif_embed/domain/embedding_guard.py:3`), and `text_hash` of the exact text
-a row was built from, so a re-conversion under a stable uuid reads as stale
-(`packages/atif-embed/src/atif_embed/domain/text_stamp.py:3`). Additive schema columns migrate online
+honest. Every row carries `model_id` and `dimension`, and the write path and the read path both
+check them, so a provider switch fails loud instead of corrupting kNN
+(`packages/atif-embed/src/atif_embed/domain/embedding_guard.py:3`). Every row also carries the
+`text_hash` of the exact text it was built from, so a re-conversion under a stable uuid reads as
+stale (`packages/atif-embed/src/atif_embed/domain/text_stamp.py:3`). Additive schema columns migrate online
 through `ALTER TABLE ... ADD COLUMN ... DEFAULT` when a column is missing
 (`packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:365`), and the store records its
 `SCHEMA_VERSION` in a sidecar file (`:89`). Discovery reads the lake's
@@ -221,9 +329,27 @@ per-session reader otherwise.
 - `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py`: the `invoke_model`
   adapter under a tenacity retry with botocore retries off, and the document-`int8` / query-`float`
   asymmetry (`packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:285`).
+- `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py`: `EmbeddingGemmaLocalEmbedder`
+  (`packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:193`), EmbeddingGemma 2 loaded
+  text-only through sentence-transformers at a pinned revision. torch, transformers, and
+  sentence-transformers come from the optional `local` extra and are imported by name when the
+  model loads (`:17-21`), and the model downloads once, about 1.5 GB (`:23-25`).
+- `packages/atif-embed/src/atif_embed/infrastructure/providers.py`: `build_embedder`, the one
+  place that names a concrete embedder; it imports only the adapter `ATIF_SQL_EMBED_PROVIDER`
+  selects (`packages/atif-embed/src/atif_embed/infrastructure/providers.py:19`).
+- `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py`: `load_lance_extension`
+  loads DuckDB's lance extension and installs it first only when the caller allows, which a real
+  embed run does and a read never does
+  (`packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:44`).
+- `packages/atif-embed/src/atif_embed/infrastructure/lake_text_rows.py`: `LakeTextRows`, the
+  discovery reader over the lake's steps and its `lake_watermark.json`
+  (`packages/atif-embed/src/atif_embed/infrastructure/lake_text_rows.py:89`, `:56`).
 - `packages/atif-embed/src/atif_embed/application/embed.py`: `discover_unembedded`
   (`packages/atif-embed/src/atif_embed/application/embed.py:45`), `run_backfill` (`:63`), and the sync
   `embed_query` the search command calls (`:286`).
+- `packages/atif-embed/src/atif_embed/application/prune.py`: `prune_orphans`, behind
+  `embed --prune-orphans`, counts the stored rows whose uuid no lake step carries and deletes them
+  on a real run (`packages/atif-embed/src/atif_embed/application/prune.py:32`).
 - `packages/atif-embed/src/atif_embed/infrastructure/corpus_text_rows.py`: reads the
   contract corpus layout with its own DuckDB connection, since importing atif-duck is forbidden
   (`packages/atif-embed/src/atif_embed/infrastructure/corpus_text_rows.py:229`).
@@ -261,6 +387,9 @@ under the source root it sits, is one value object per agent (depth 1 for Claude
 `<project>/<session>.jsonl`, depth 3 for Codex's `<YYYY>/<MM>/<DD>` nesting;
 `packages/atif-corpus/src/atif_corpus/domain/source_layout.py:151-164`), so the scanner walks either
 layout without branching on the agent, and `layout_for` refuses an agent that has none (`:182-184`).
+A Codex rollout counts in either form, `rollout-*.jsonl` or the compressed `rollout-*.jsonl.zst`
+(`:75-86`), and the scanner takes the plain file when both exist
+(`packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:271-278`).
 The agent enum itself is an AST-pinned twin of the converter's, since the independence contract
 forbids the import (`packages/atif-corpus/src/atif_corpus/domain/agents.py:25`).
 
@@ -296,36 +425,57 @@ forbids the import (`packages/atif-corpus/src/atif_corpus/domain/agents.py:25`).
 ## atif-converter
 
 `convert_and_audit` returns a conversion result paired with a loss report: the trajectory plus an
-accounting of what upstream dropped
-(`packages/atif-converter/src/atif_converter/application/convert_and_audit.py:220`). The conversion is
-ours: `convert_claude_code_records`, a port of harbor 0.28.0's Claude Code converter built on the
-public ATIF data classes (`packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:1015`),
+accounting of what the conversion dropped
+(`packages/atif-converter/src/atif_converter/application/convert_and_audit.py:220`). The Claude
+Code conversion is `convert_claude_code_records`, a port of harbor 0.28.0's converter that lives
+in this repository and builds on the public ATIF data classes
+(`packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:1015`). It is
 reached through `convert_loaded_claude_code_session`, which takes the records the use case already
 read (`packages/atif-converter/src/atif_converter/infrastructure/claude_code_converter.py:72`), and
-validated with the vendored copy of harbor's `TrajectoryValidator`
-(`packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:84`). The Codex path is
-the same shape one module over: `convert_codex_and_audit`
+its output is validated with the vendored copy of harbor's `TrajectoryValidator`
+(`packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:84`).
+
+The Codex path is the same shape one module over: `convert_codex_and_audit`
 (`packages/atif-converter/src/atif_converter/application/convert_codex.py:153`) over
-`convert_codex_records` (`packages/atif-converter/src/atif_converter/domain/codex_conversion.py:979`),
-one rollout in and one trajectory out by construction. harbor's own private converters are the
-parity ORACLE, reached from the tests only (`packages/atif-converter/tests/harbor_oracle.py:128`, `:145`),
-frozen to goldens and diffed against the live corpus. harbor is a dev dependency only: the ATIF
-data classes and validator the converters build on are vendored from harbor 0.28.0 in
-`packages/atif-converter/src/atif_converter/domain/atif/` and held to upstream by `packages/atif-converter/tests/test_vendored_atif.py`. The
-known conversion gaps are types rather than prose: `FidelityGap` enumerates them
+`convert_codex_records` (`packages/atif-converter/src/atif_converter/domain/codex_conversion.py:979`).
+One rollout goes in and one trajectory comes out. A rollout may be plain `.jsonl` or the
+`.jsonl.zst` form Codex stores a cold rollout in, and `open_transcript_text` is the one place the
+compressed form is decoded, under bounds on decoded bytes, line length, lines, and parsed values
+(`packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:329`, `:92-121`). A
+Codex sub-agent writes a rollout of its own, which opens with a copy of its parent's turns.
+`inherited_record_flags` marks those records. The conversion and every pass that reads content
+take the rollout's own records, while the edges and the record counts still cover the whole file
+(`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:221`,
+`packages/atif-converter/src/atif_converter/application/convert_codex.py:191-201`). The loss report
+names the cut as `codex_inherited_history_dropped`
+(`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:173`), and the child's
+`agent.extra` names its parent thread, its nickname and path, and its spawn depth
+(`packages/atif-converter/src/atif_converter/domain/codex_enrichment.py:145-153`). Each request is
+named and priced with the model of the turn it belongs to
+(`packages/atif-converter/src/atif_converter/domain/codex_conversion.py:26-28`).
+
+harbor is a dev dependency only. The ATIF data classes and validator the converters build on are
+vendored from harbor 0.28.0 in `packages/atif-converter/src/atif_converter/domain/atif/` and held
+to upstream by `packages/atif-converter/tests/test_vendored_atif.py`. harbor's private converters
+are the parity oracle, reached from the tests only
+(`packages/atif-converter/tests/harbor_oracle.py:128`, `:145`): the tests freeze their output as
+goldens and compare it with the live corpus.
+
+The known conversion gaps are types rather than prose: `FidelityGap` enumerates them
 (`packages/atif-converter/src/atif_converter/domain/fidelity.py:83`) and a pure enrichment pass repairs
 some of them by re-running harbor's deterministic normalization order over the raw records
 (`packages/atif-converter/src/atif_converter/domain/enrichment.py:241`). Codex has its own set
 (`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:91`), all values namespaced
-`codex_*` so one `gaps_observed` array can carry either agent's, and its own enrichment pass, which
-attributes agent steps by a re-derived `api_call_id` rather than by message text because harbor drops
-empty text parts and an empty assistant message can never be placed by matching
-(`packages/atif-converter/src/atif_converter/domain/codex_enrichment.py`). Each source file is read
+`codex_*` so one `gaps_observed` array can carry gaps from either agent, and its own enrichment
+pass, which attributes agent steps by a re-derived `api_call_id` rather than by message text
+because harbor drops empty text parts and an empty assistant message can never be placed by matching
+(`packages/atif-converter/src/atif_converter/domain/codex_enrichment.py:431`).
+
+Each source file is read
 once, fingerprinted and parsed in the same pass, and the converter and the audit consume that one
 list of records; the fingerprints are re-checked once the artifacts are built, so a session that
 resumes writing mid-conversion fails instead of publishing artifacts for bytes it no longer holds
-(`packages/atif-converter/src/atif_converter/infrastructure/raw_records.py`, `load_session` and
-`mutated_files`). Per-step cost
+(`packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:646`, `:709`). Per-step cost
 estimates come from `pricing.priced_cost_per_token` on the Claude Code path and
 `pricing.cost_per_token` on the Codex path
 (`packages/atif-converter/src/atif_converter/domain/pricing.py`), which read the vendored
@@ -349,7 +499,45 @@ a dev dependency, for the identity test only.
   imports it (`packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:5-7`).
 - `packages/atif-converter/src/atif_converter/infrastructure/raw_records.py`: the one raw
   reader the census, edges emitter, and enrichment share, with `mutated_files` as the race check
-  (`packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:646`, `:709`).
+  (`packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:646`, `:709`), and
+  `open_transcript_text`, which reads a transcript plain or zstd-compressed (`:329`).
+- `packages/atif-converter/src/atif_converter/application/convert_codex.py`: the Codex use case
+  (`packages/atif-converter/src/atif_converter/application/convert_codex.py:153`), which composes
+  the modules in the next four bullets.
+- `packages/atif-converter/src/atif_converter/infrastructure/codex_adapter.py` and
+  `packages/atif-converter/src/atif_converter/infrastructure/codex_converter.py`: the Codex
+  conversion seam. `codex_session_id` reads a session id from a rollout's filename, plain or
+  compressed (`packages/atif-converter/src/atif_converter/infrastructure/codex_adapter.py:46`), and
+  `convert_loaded_codex_session` converts the records already read and validates the result (`:105`).
+- `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py`: `CodexRecordType`
+  (`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:33`), `CodexFidelityGap`
+  (`:91`), and the one cut of a sub-agent rollout's inherited records (`:221`, `:245`).
+- `packages/atif-converter/src/atif_converter/infrastructure/codex_census.py` and
+  `packages/atif-converter/src/atif_converter/domain/codex_edges.py`: the raw-side counts behind a
+  Codex loss report (`packages/atif-converter/src/atif_converter/infrastructure/codex_census.py:77`)
+  and one `edges.jsonl` line per rollout record
+  (`packages/atif-converter/src/atif_converter/domain/codex_edges.py:140`).
+- `packages/atif-converter/src/atif_converter/domain/codex_nested_calls.py`: the MCP calls and
+  commands a Codex code-mode script made, as tool calls on the step that holds the script's call
+  (`packages/atif-converter/src/atif_converter/domain/codex_nested_calls.py:101`).
+- `packages/atif-converter/src/atif_converter/domain/result_signals.py`: a second pass after
+  enrichment that writes typed tool outcomes (`is_error`, `exit_code`), attachment references, and
+  the declared subagent list into the trajectory, for Claude Code
+  (`packages/atif-converter/src/atif_converter/domain/result_signals.py:356`) and for Codex (`:728`).
+- `packages/atif-converter/src/atif_converter/domain/session_events.py`: the records that are not
+  messages but say what happened around the turns (hooks, queued commands, compaction, API
+  errors), one typed row each for `session_events.jsonl`
+  (`packages/atif-converter/src/atif_converter/domain/session_events.py:283`, `:330`).
+- `packages/atif-converter/src/atif_converter/domain/blobs.py`: inline base64 attachments replaced
+  by a short placeholder and collected as content-addressed blobs
+  (`packages/atif-converter/src/atif_converter/domain/blobs.py:172`, `:300`, `:445`).
+- `packages/atif-converter/src/atif_converter/infrastructure/source_archive.py`:
+  `SourceArchiveWriter` writes a zstd copy of each source file from the verifying re-read, so
+  archiving opens no file again
+  (`packages/atif-converter/src/atif_converter/infrastructure/source_archive.py:81`).
+- `packages/atif-converter/src/atif_converter/domain/schema_version.py`: `CONVERTER_SCHEMA_VERSION`,
+  the value a session's `meta.json` records and a different running value makes stale
+  (`packages/atif-converter/src/atif_converter/domain/schema_version.py:188`).
 - `packages/atif-converter/src/atif_converter/application/convert_and_audit.py`: the use
   case (`packages/atif-converter/src/atif_converter/application/convert_and_audit.py:220`) and its
   refusal on any mid-window mutation (`:199`).
@@ -371,8 +559,9 @@ a dev dependency, for the identity test only.
 A deliberately narrow seam: a system prompt, a user prompt, and a pydantic schema in; a validated
 instance of that schema out (`packages/atif-models/src/atif_models/domain/ports.py:131`). Its only
 in-repo consumer is atif-analytics, the single edge the `forbidden` contract leaves open
-(`pyproject.toml:628`), and the registry is the only place in the workspace where a Bedrock model id
-is written down, so a pipeline names a family and a size alias and lets `resolve` pick the id
+(`pyproject.toml:628`), and the registry is the only place in the workspace where a language model's Bedrock id
+is written down (the embedding model's id is a default in atif-embed's settings,
+`packages/atif-embed/src/atif_embed/infrastructure/settings.py:59`), so a pipeline names a family and a size alias and lets `resolve` pick the id
 (`packages/atif-models/src/atif_models/domain/registry.py:6`, `:239`). Small, medium, and large resolve
 to the GPT-6 models (`gpt-6-luna`, `gpt-6.1-sol`, `gpt-6-astra`) in the openai family, the default,
 and to Claude Haiku 5.5, Sonnet 5.5, and Opus 5.5 in the anthropic family (`:113`). Both families run:
@@ -384,7 +573,7 @@ posts a Messages body whose `output_config.format` carries the schema, after the
 `transform_schema` moves the constraints Claude rejects into the field descriptions
 (`packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:172`). Both dispatch the
 blocking call through `anyio.to_thread` under a capacity limiter, with tenacity owning the retry loop
-and botocore's own retries disabled in the client they build the same way
+and botocore's own retries turned off in the client they build the same way
 (`packages/atif-models/src/atif_models/infrastructure/bedrock_common.py:88`). OpenAI strict mode
 demands `additionalProperties: false` at every object level and every property listed in `required`,
 which one pure transform enforces before the schema reaches the wire
