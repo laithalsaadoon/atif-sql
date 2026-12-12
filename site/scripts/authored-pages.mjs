@@ -34,10 +34,10 @@
  * page's source under `authored/`, or `README.md` for a page whose whole body is README sections.
  * Starlight's own link would name the copy, a path git ignores and GitHub answers with a 404.
  *
- * Both placeholders are bare tokens rather than HTML comments on purpose: the raw-twin builder parses
- * every page through `remark-mdx`, where `<!--` is a parse error. An unexpanded token therefore fails
+ * Both placeholders are bare tokens rather than HTML comments on purpose. An unexpanded token fails
  * this script, or ships as visible nonsense in the middle of the page, which is the loud failure.
- * A comment marker would have failed the build with a parser position instead.
+ * An unexpanded comment marker would be invisible on the rendered page and would reach the raw
+ * twin as written.
  *
  * ## Usage
  *

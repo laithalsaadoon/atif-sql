@@ -534,8 +534,8 @@ describe("the link forms a README writes", () => {
   })
 
   it("refuses raw HTML the page cannot carry, and takes the form it can", () => {
-    // The raw-twin builder reads the page as MDX: an unclosed void tag fails there, at a line of
-    // the expanded page. A path inside a tag is not a node this rewrites.
+    // An unclosed void tag is not valid MDX, and a section is held to both syntaxes. A path inside
+    // a tag is not a node this rewrites.
     expect(() => expand('<img src="https://example.com/a.png" width="10">')).toThrow(
       /the HTML tag <img> is not closed.*Write it as <img \.\.\. \/>/
     )
