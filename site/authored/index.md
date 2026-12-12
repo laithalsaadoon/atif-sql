@@ -80,9 +80,9 @@ runs, and it converts a session only when you run `materialize`.
 
 :::agent
 
-**For an agent.** Start at [For agents](agents.md), which names which surface to fetch for which
-question and what not to assume about the corpus. Prefer `atif-sql schema` and
-`atif-sql examples` to anything on this site: both are generated from the catalog, so they are right
-and a page can be stale.
+**For an agent.** Start at [For agents](agents.md), which has the commands in the order you run
+them, the rules for answering from the log, and what each exit code means for your next move.
+Prefer `atif-sql schema` and `atif-sql examples` to anything on this site: both are generated from
+the catalog, so they are right and a page can be stale.
 
 :::
