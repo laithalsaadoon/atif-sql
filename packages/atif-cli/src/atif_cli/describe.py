@@ -154,43 +154,56 @@ def describe(
 
     The look at real data that ``schema`` can't give. Columns and types come
     from the bound view (``DESCRIBE``), the row count from ``count(*)``, the
-    time range from the view's first timestamp column when it has one, and
-    the samples from ``LIMIT 2`` with every cell clipped to 200 characters:
-    a longer one keeps its start and its end around
-    ``...[N chars clipped]...``, and a clipped list or struct becomes that
-    text. The samples are the first two rows the scan yields, in no
-    particular order.
-    Free: no model call. A view computed from every step
-    (``session_outcomes``, the story views) takes as long to count as to
-    query.
+    time range from the view's first timestamp column when it has one, and the
+    samples from ``LIMIT 2`` with every cell clipped to 200 characters: a longer
+    one keeps its start and its end around ``...[N chars clipped]...``, and a
+    clipped list or struct becomes that text. The samples are the first two rows
+    the scan yields, in no particular order. It makes no model call and costs
+    nothing. A view computed from every step (``session_outcomes``, the story
+    views) takes as long to count as to query.
 
-    Flags
-    -----
-    ::
+    ## Output
 
-        --agent, --corpus-root, --all-corpora, --no-lake
-                   Pick what is read, as for query.
+    On a terminal: a short report. On a pipe or with ``--format json``:
+    ``{"view", "requires", "description", "columns": [{column, type}],
+    "row_count", "time_range": {column, min, max} or null, "samples": [{column:
+    value}], "sample_cell_chars", "clipped_cells"}``.
 
-    Output
-    ------
-    TTY: a short report. Piped or ``--format json``: ``{"view", "requires",
-    "description", "columns": [{column, type}], "row_count", "time_range":
-    {column, min, max} or null, "samples": [{column: value}],
-    "sample_cell_chars", "clipped_cells"}``.
+    ## Examples
 
-    Exit codes: 0 ok; 65 ``catalog_error`` for a name that isn't a view (the
-    hint lists the nearest view names), for a macro, and for a catalog view
-    that isn't bound on this corpus yet (the hint says what it requires); 64
-    ``--all-corpora`` with ``--no-lake``; 70 a DuckDB runtime error; 77
-    running as uid 0 without ``ATIF_SQL_ALLOW_ROOT=1``; 78 ``--all-corpora``
-    without a usable lake.
+    ```sh
+    atif-sql describe steps
+    atif-sql describe session_stories --format json
+    ```
 
-    Examples
-    --------
-    ::
+    ## Exit codes
 
-        atif-sql describe steps
-        atif-sql describe session_stories --format json
+    - 0: success
+    - 64 ``invalid_input``: ``--all-corpora`` with ``--no-lake``
+    - 65 ``catalog_error``: a name that isn't a view (the hint lists the nearest
+      view names), a macro, or a catalog view that isn't bound on this corpus
+      yet (the hint says what it requires)
+    - 70 ``runtime_error``: a DuckDB error
+    - 77 ``root_refused``: running as uid 0 without ``ATIF_SQL_ALLOW_ROOT=1``
+    - 78 ``lake_unavailable``: ``--all-corpora`` without a usable lake
+
+    Parameters
+    ----------
+    view
+        The view to describe: a name ``atif-sql schema`` lists.
+    agent
+        Which agent's corpus to read: ``claude-code`` or ``codex``. Default:
+        ``ATIF_SQL_AGENT``, else ``claude-code``.
+    corpus_root
+        The corpus directory to read, in place of the one ``--agent`` selects.
+    all_corpora
+        Read every corpus the lake holds, in place of one. It needs the lake:
+        exit 78 without a usable one, and 64 together with ``--no-lake``.
+    lake
+        Read from the lake when it holds the corpus (the default). ``--no-lake``
+        reads the per-session files, which is slow on a large corpus.
+    fmt
+        ``auto`` is a short report on a terminal and JSON on a pipe.
     """
     from atif_duck.domain.catalog import (
         ANALYTICS_MACRO_SIGNATURES,

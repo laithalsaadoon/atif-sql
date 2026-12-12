@@ -111,27 +111,27 @@ atif-converter 11, atif-corpus 1, atif-models 1.
 | `write_part` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:90` | `:162` |
 | `read_all` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:114` | `:166` |
 | `MAX_ATTEMPTS_DEFAULT` | `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/retry_queue.py:42` | `:150` |
-| `RegisteredConnection` | `packages/atif-cli/src/atif_cli/app.py:1861` | `:1881` |
+| `RegisteredConnection` | `packages/atif-cli/src/atif_cli/app.py:1948` | `:1968` |
 | `StorageLayout` | `packages/atif-cli/src/atif_cli/corpus.py:85` | `:127` |
 | `REFRESH_SCRIPT_NAME` | `packages/atif-cli/src/atif_cli/cron.py:82` | `:260` |
 | `REFRESH_LOG_NAME` | `packages/atif-cli/src/atif_cli/cron.py:90` | `:188` |
-| `LaneStatus` | `packages/atif-cli/src/atif_cli/cron.py:114` | `:504` |
+| `LaneStatus` | `packages/atif-cli/src/atif_cli/cron.py:114` | `:528` |
 | `SAMPLE_ROWS` | `packages/atif-cli/src/atif_cli/describe.py:32` | `:92` |
-| `describe_view` | `packages/atif-cli/src/atif_cli/describe.py:71` | `:237` |
+| `describe_view` | `packages/atif-cli/src/atif_cli/describe.py:71` | `:250` |
 | `DuckLakeSteps` | `packages/atif-cli/src/atif_cli/embed_lake.py:70` | `:89` |
 | `DEFAULT_SINCE` | `packages/atif-cli/src/atif_cli/find.py:41` | `:210` |
 | `FindInputError` | `packages/atif-cli/src/atif_cli/find.py:95` | `:155` |
 | `FindRequest` | `packages/atif-cli/src/atif_cli/find.py:100` | `:172` |
-| `check_pattern` | `packages/atif-cli/src/atif_cli/find.py:227` | `:493` |
-| `find_rows` | `packages/atif-cli/src/atif_cli/find.py:246` | `:494` |
+| `check_pattern` | `packages/atif-cli/src/atif_cli/find.py:227` | `:529` |
+| `find_rows` | `packages/atif-cli/src/atif_cli/find.py:246` | `:530` |
 | `TURNS_BATCH_SIZE` | `packages/atif-cli/src/atif_cli/lake_sessions.py:68` | `:99` |
 | `STEPS_BATCH_SIZE` | `packages/atif-cli/src/atif_cli/lake_sessions.py:72` | `:100` |
 | `NO_CAPS` | `packages/atif-cli/src/atif_cli/output.py:156` | `:348` |
 | `emit_row_batches` | `packages/atif-cli/src/atif_cli/output.py:409` | `:371` |
 | `DEFAULT_CONTEXT` | `packages/atif-cli/src/atif_cli/read.py:88` | `:688` |
-| `is_ref` | `packages/atif-cli/src/atif_cli/read.py:152` | `:804` |
+| `is_ref` | `packages/atif-cli/src/atif_cli/read.py:152` | `:833` |
 | `DEFAULT_LIMIT` | `packages/atif-cli/src/atif_cli/sessions.py:50` | `:191` |
-| `list_sessions` | `packages/atif-cli/src/atif_cli/sessions.py:184` | `:392` |
+| `list_sessions` | `packages/atif-cli/src/atif_cli/sessions.py:184` | `:414` |
 | `PROBE_SQL` | `packages/atif-cli/src/atif_cli/vector_probe.py:47` | `:84` |
 | `VectorProbe` | `packages/atif-cli/src/atif_cli/vector_probe.py:58` | `:87` |
 | `CODEX_TOOL_IMAGE_MEDIA_TYPES` | `packages/atif-converter/src/atif_converter/domain/blobs.py:96` | `:344` |
@@ -203,14 +203,14 @@ narrow. They are listed so that a later measurement can tell a new one from an o
 
 | Symbol | Defined at | First use in its module | Module's `__all__` |
 | --- | --- | --- | --- |
-| `QUERY_MAX_ROWS_ENV` | `packages/atif-cli/src/atif_cli/app.py:171` | `:438` | leaves it out |
-| `QUERY_MAX_CELL_CHARS_ENV` | `packages/atif-cli/src/atif_cli/app.py:175` | `:440` | leaves it out |
-| `search_rows` | `packages/atif-cli/src/atif_cli/app.py:2686` | `:2606` | leaves it out |
+| `QUERY_MAX_ROWS_ENV` | `packages/atif-cli/src/atif_cli/app.py:196` | `:463` | leaves it out |
+| `QUERY_MAX_CELL_CHARS_ENV` | `packages/atif-cli/src/atif_cli/app.py:200` | `:465` | leaves it out |
+| `search_rows` | `packages/atif-cli/src/atif_cli/app.py:2849` | `:2769` | leaves it out |
 | `SessionLayout` | `packages/atif-cli/src/atif_cli/corpus.py:73` | `:88` | leaves it out |
 | `CorpusSlimReport` | `packages/atif-cli/src/atif_cli/corpus.py:160` | `:232` | leaves it out |
 | `REF_SCHEME` | `packages/atif-cli/src/atif_cli/read.py:93` | `:146` | leaves it out |
-| `STEP_BY_UUID_SQL` | `packages/atif-cli/src/atif_cli/read.py:601` | `:863` | leaves it out |
-| `WINDOW_SQL` | `packages/atif-cli/src/atif_cli/read.py:611` | `:894` | leaves it out |
+| `STEP_BY_UUID_SQL` | `packages/atif-cli/src/atif_cli/read.py:601` | `:892` | leaves it out |
+| `WINDOW_SQL` | `packages/atif-cli/src/atif_cli/read.py:611` | `:923` | leaves it out |
 | `STORY_CHARS` | `packages/atif-cli/src/atif_cli/sessions.py:58` | `:145` | leaves it out |
 | `AudioMediaType` | `packages/atif-converter/src/atif_converter/domain/atif/content.py:21` | `:79` | none |
 | `main` | `packages/atif-converter/src/atif_converter/domain/atif/trajectory_validator.py:238` | `:301` | none |
@@ -289,7 +289,7 @@ Python file:
   `conformance/tests/test_conformance_leg_engine.py:53`.
 
 Every consumer imports from the module that defines the name, as
-`packages/atif-cli/src/atif_cli/app.py:1654` does for `register`. The package docstring presents
+`packages/atif-cli/src/atif_cli/app.py:1741` does for `register`. The package docstring presents
 the facade as the entry point (`packages/atif-duck/src/atif_duck/__init__.py:6`), so its one
 possible consumer is code outside the repository that imports the installed wheel.
 
@@ -330,7 +330,7 @@ What the method cannot see:
   Pass 4 is what separates them.
 - **Dynamic dispatch was swept by hand.** No module under `packages/*/src` is imported by a
   computed string: the two `importlib` uses are
-  `packages/atif-cli/src/atif_cli/app.py:151`, which reads an installed distribution's version, and
+  `packages/atif-cli/src/atif_cli/app.py:176`, which reads an installed distribution's version, and
   `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:115`, which imports `torch` and
   `sentence_transformers` by name. None of the 13 `getattr` calls takes a first-party module; each
   takes an instance, `os`, or a third-party object, for example

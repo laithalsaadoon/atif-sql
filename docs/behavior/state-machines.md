@@ -133,9 +133,9 @@ stateDiagram-v2
   loads every session when it creates the lake
   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:925-927`).
 - Readers see the state. `query` warns how many sessions of the corpus are pending and reads the
-  lake's older rows for them (`packages/atif-cli/src/atif_cli/app.py:1814-1822`), `status` counts
-  them (`:1224`), and a real `embed --prune-orphans` refuses while any are pending, because their
-  vectors would look orphaned (`:2348-2360`).
+  lake's older rows for them (`packages/atif-cli/src/atif_cli/app.py:1901-1909`), `status` counts
+  them (`:1283`), and a real `embed --prune-orphans` refuses while any are pending, because their
+  vectors would look orphaned (`:2484-2496`).
 
 Defined at: `packages/atif-corpus/src/atif_corpus/application/materialize.py:356`
 
@@ -144,7 +144,7 @@ Defined at: `packages/atif-corpus/src/atif_corpus/application/materialize.py:356
 The lake is one directory for every corpus. Its state is whether the directory exists, whether
 the three values recorded in its `lake_info` table match the running code, and whether it holds
 the corpus a command asks for. The state names are the ones `status` prints
-(`packages/atif-cli/src/atif_cli/app.py:1205-1214`).
+(`packages/atif-cli/src/atif_cli/app.py:1264-1273`).
 
 ```mermaid The lake as one corpus sees it: absent until lake rebuild creates it, ready while its recorded schema matches the code, stale after a code change until the next write rebuilds it, and missing a corpus it does not hold until the first sync loads that corpus.
 stateDiagram-v2
@@ -175,17 +175,17 @@ stateDiagram-v2
   when the lake holds a corpus of that name from another root. That case does not leave by
   `_load_corpus`: the sink raises `LakeCorpusConflictError`, the sessions stay pending, and
   `lake rebuild` with the intended roots is the way out (`:977-982`,
-  `packages/atif-cli/src/atif_cli/app.py:1211-1212`).
+  `packages/atif-cli/src/atif_cli/app.py:1270-1271`).
 - `ready --> ready` is every ordinary write: one sync batch is one transaction followed by a fresh
-  published catalog copy (`:920-927`), and `lake compact` merges, expires, and publishes under the
-  same lock (`:1322-1341`).
+  published catalog copy (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:955-962`), and `lake compact` merges, expires, and publishes under the
+  same lock (`:1358-1377`).
 - A rebuild builds the new lake beside the old one and renames it into place, so a reader sees
   the whole old lake or the whole new one, or for the instant between the two renames none, and
   then reads the per-session files
   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:822-828`, `:869-872`).
 - `status` also prints `extension_missing`. That describes the host, not the lake: the `ducklake`
   extension is not installed, so nothing can attach it
-  (`packages/atif-cli/src/atif_cli/app.py:1207-1208`).
+  (`packages/atif-cli/src/atif_cli/app.py:1266-1267`).
 
 Defined at: `packages/atif-duck/src/atif_duck/infrastructure/lake.py:965`
 
