@@ -4,36 +4,53 @@
 
 A hint is read by people and followed to the letter by coding agents. One that says only
 "run `atif-sql embed --all --no-dry-run`" starts a full embedding backfill on Amazon Bedrock,
-billed to whoever owns the credentials, and `query` printed such a line on every call against
-a corpus with no embeddings store. So every message the workspace prints that names an
-embedding run names the preview (`--dry-run`) with it and says what the run costs, and every
-one that names `analyze --no-dry-run` says it is paid.
+billed to whoever owns the credentials. So every message the workspace prints that names an
+embedding run (`embed` with `--all` or `--limit`) names the preview (`--dry-run`) with it and
+says the run is paid, every one that names `analyze` with `--no-dry-run` says it is paid, and
+so does every one that names `atif-sql search`, which embeds its query.
 
 The messages live in three packages that may not import each other, so the rule is checked
-on the source: every string the code holds (f-strings by their literal parts), in every
-module under `packages/*/src`. Docstrings are exempt from the two "must also say" rules,
-because a help page states its costs under its own heading, but nothing at all may name the
-full backfill as written before. Anti-vacuity: the scan must find the messages, and each rule
-is proved on planted text. `test_vss_commands.py` reads the hints of a bare `embed` and of a
+on the source: every string the code holds (an f-string by its literal parts), in every
+module under `packages/*/src`. Docstrings are exempt from the "must also say" rules, because
+a help page states its costs under its own heading, but no string at all, docstring or not,
+may spell the full backfill as the one command to run. The two commands the refresh script
+runs are held as bare constants in `atif_cli.cron`, and `cron install` prints them under a
+line that says they are paid, which `test_cron.py` reads.
+
+Anti-vacuity: the scan must find such messages in all three packages, and each rule is
+proved on planted text. `test_vss_commands.py` reads the hints of a bare `embed` and of a
 `search` with nothing embedded as the commands print them.
 """
 
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 import pytest
 
+from atif_cli.cron import EMBED_LANE_COMMAND, LLM_LANE_COMMAND
 from atif_cli.errors import EMBED_COST, EMBED_HINT
 
 #: Repository root: `packages/atif-cli/tests/` -> three parents up.
 ROOT = Path(__file__).resolve().parents[3]
 
-#: The full backfill as the hints used to name it, alone.
-OLD_REMEDY = "embed --all --no-dry-run"
-EMBED_RUN = "atif-sql embed --all"
-ANALYZE_RUN = "atif-sql analyze --no-dry-run"
+#: The full backfill spelled as one command, which no string may hold.
+FULL_BACKFILL = "embed --all --no-dry-run"
+
+#: An embedding run: the command, then a scope flag anywhere after it in the same string.
+#: `\b` keeps `embedding`, `embeddings` and `atif_embed` out.
+EMBED_RUN = re.compile(r"\bembed\b.*--(?:all|limit)\b")
+
+#: An analysis run for real: the command and the flag that makes it spend, in either order.
+ANALYZE_RUN = re.compile(r"\banalyze\b.*--no-dry-run\b|--no-dry-run\b.*\banalyze\b")
+
+#: The command that embeds its query on every call.
+SEARCH_RUN = "atif-sql search"
+
+#: The refresh script's two paid commands, kept as data and printed by `cron install`.
+LANE_COMMANDS = frozenset({EMBED_LANE_COMMAND, LLM_LANE_COMMAND})
 
 
 def source_files() -> list[Path]:
@@ -71,22 +88,29 @@ def strings(source: str) -> list[tuple[int, str, bool]]:
     return found
 
 
+def names_an_embedding_run(text: str) -> bool:
+    """True for a message that tells its reader about an embedding run with a scope."""
+    return text not in LANE_COMMANDS and EMBED_RUN.search(text) is not None
+
+
 def problems(source: str) -> list[str]:
     """What breaks the rule in `source`, each with its line."""
     found: list[str] = []
     for line, text, is_docstring in strings(source):
         flat = " ".join(text.split())
-        if OLD_REMEDY in flat:
-            found.append(f"line {line} names the full backfill alone: `{OLD_REMEDY}`")
-        if is_docstring:
+        if FULL_BACKFILL in flat:
+            found.append(f"line {line} spells the full backfill as one command: `{FULL_BACKFILL}`")
+        if is_docstring or flat in LANE_COMMANDS:
             continue
-        if EMBED_RUN in flat:
+        if names_an_embedding_run(flat):
             if "--dry-run" not in flat:
                 found.append(f"line {line} names an embedding run without its `--dry-run` preview")
             if "paid" not in flat:
                 found.append(f"line {line} names an embedding run and does not say it is paid")
-        if ANALYZE_RUN in flat and "paid" not in flat:
-            found.append(f"line {line} names `{ANALYZE_RUN}` and does not say it is paid")
+        if ANALYZE_RUN.search(flat) and "paid" not in flat:
+            found.append(f"line {line} names `analyze --no-dry-run` and does not say it is paid")
+        if SEARCH_RUN in flat and "paid" not in flat:
+            found.append(f"line {line} names `{SEARCH_RUN}` and does not say it is paid")
     return found
 
 
@@ -105,9 +129,17 @@ def test_the_scan_reads_the_messages_it_is_about() -> None:
         path.parts[len(ROOT.parts) + 1]
         for path in source_files()
         for _, text, is_docstring in strings(path.read_text())
-        if EMBED_RUN in " ".join(text.split()) and not is_docstring
+        if not is_docstring and names_an_embedding_run(" ".join(text.split()))
     }
     assert {"atif-cli", "atif-duck", "atif-embed"} <= naming
+
+
+def test_the_lane_commands_are_the_only_strings_let_through() -> None:
+    """The exemption is two exact strings, and each would be caught as part of a sentence."""
+    assert problems(f"COMMAND = {EMBED_LANE_COMMAND!r}\n") == []
+    assert problems(f"COMMAND = {LLM_LANE_COMMAND!r}\n") == []
+    assert problems(f'hint = "run atif-sql {EMBED_LANE_COMMAND} now"\n') != []
+    assert problems(f'hint = "run atif-sql {LLM_LANE_COMMAND} now"\n') != []
 
 
 def test_the_shared_hint_names_the_preview_first_and_the_cost() -> None:
@@ -122,7 +154,7 @@ def test_the_shared_hint_names_the_preview_first_and_the_cost() -> None:
 @pytest.mark.parametrize(
     ("planted", "expected"),
     [
-        ('hint = "Run: atif-sql embed --all --no-dry-run (or --limit N)"\n', "full backfill alone"),
+        ('hint = "Run: atif-sql embed --all --no-dry-run (or --limit N)"\n', "as one command"),
         (
             'hint = "run `atif-sql embed --all` to backfill; it is paid"\n',
             "without its `--dry-run`",
@@ -133,7 +165,23 @@ def test_the_shared_hint_names_the_preview_first_and_the_cost() -> None:
             'def f(store):\n    return f"no store at {store}; run atif-sql embed --all"\n',
             "without its `--dry-run`",
         ),
-        ('def f():\n    """Run ``atif-sql embed --all --no-dry-run``."""\n', "full backfill alone"),
+        ('def f():\n    """Run ``atif-sql embed --all --no-dry-run``."""\n', "as one command"),
+        # A bounded run is the paid command the schedule runs.
+        (
+            'hint = "run `atif-sql embed --limit 500` to fill the store"\n',
+            "without its `--dry-run`",
+        ),
+        # The command without the program's name.
+        ('hint = "run `embed --all` to backfill"\n', "without its `--dry-run`"),
+        # A flag between the command and the one that makes it spend.
+        (
+            'hint = "run `atif-sql analyze --narrate --no-dry-run` to write the stories"\n',
+            "names `analyze --no-dry-run` and does not say it is paid",
+        ),
+        (
+            'hint = "try `atif-sql search <text>` to find it by meaning"\n',
+            "names `atif-sql search` and does not say it is paid",
+        ),
     ],
 )
 def test_each_rule_catches_planted_text(planted: str, expected: str) -> None:
@@ -143,7 +191,11 @@ def test_each_rule_catches_planted_text(planted: str, expected: str) -> None:
 def test_a_message_that_follows_the_rule_passes() -> None:
     clean = (
         'hint = "preview with `atif-sql embed --all --dry-run`, then embed; the run is paid"\n'
+        'bounded = "`atif-sql embed --limit 500` is paid; `--dry-run` previews it"\n'
         'note = "`atif-sql analyze --no-dry-run` calls paid models"\n'
+        'find = "`atif-sql search` embeds the query, a paid call under the default provider"\n'
         'def f():\n    """``atif-sql embed --all`` embeds every step."""\n'
+        # Words that only look like the command.
+        'other = "the embedding store holds embeddings for atif_embed --all the time"\n'
     )
     assert problems(clean) == []

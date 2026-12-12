@@ -53,9 +53,17 @@ QUIET_RUNS: dict[str, list[str]] = {
 
 
 def cli_environment(tmp: Path) -> dict[str, str]:
-    """This process's environment with every atif-sql root under ``tmp`` and both pools at two."""
-    dropped = ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "ATIF_SQL_LOG_LEVEL", "LOGURU_LEVEL")
-    env = {name: value for name, value in os.environ.items() if name not in dropped}
+    """This process's environment with every atif-sql root under ``tmp`` and both pools at two.
+
+    No ``ATIF_SQL_`` setting of the calling shell comes through, so the runs are the same
+    whatever the developer has exported: only the six set here apply.
+    """
+    dropped = ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "LOGURU_LEVEL")
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in dropped and not name.startswith("ATIF_SQL_")
+    }
     env.update(
         ATIF_SQL_SOURCE_ROOT=str(FIXTURE_SOURCE),
         ATIF_SQL_CORPUS_ROOT=str(tmp / "corpora" / "fixtures"),
@@ -137,13 +145,15 @@ def test_the_level_knob_reaches_the_staging_workers(
 
 
 def calls_missing_the_hook(source: str) -> list[int]:
-    """Line numbers of calls that pass ``stage_workers`` without ``stage_worker_setup``."""
+    """Line numbers of calls that pass ``stage_workers`` with no ``stage_worker_setup``, or ``None``."""
     missing: list[int] = []
     for node in ast.walk(ast.parse(source)):
         if not isinstance(node, ast.Call):
             continue
-        names = {keyword.arg for keyword in node.keywords}
-        if "stage_workers" in names and "stage_worker_setup" not in names:
+        given = {keyword.arg: keyword.value for keyword in node.keywords}
+        hook = given.get("stage_worker_setup")
+        unset = hook is None or (isinstance(hook, ast.Constant) and hook.value is None)
+        if "stage_workers" in given and unset:
             missing.append(node.lineno)
     return missing
 
@@ -162,7 +172,9 @@ def test_every_staging_pool_the_cli_starts_is_given_the_hook() -> None:
 def test_the_pin_catches_a_call_without_the_hook() -> None:
     planted = "rebuild_lake(layout, corpora, stage_workers=4)\n"
     wired = "rebuild_lake(layout, corpora, stage_workers=4, stage_worker_setup=hook)\n"
+    explicit_none = "rebuild_lake(layout, corpora, stage_workers=4, stage_worker_setup=None)\n"
     assert calls_missing_the_hook(planted) == [1]
+    assert calls_missing_the_hook(explicit_none) == [1]
     assert calls_missing_the_hook(wired) == []
 
 

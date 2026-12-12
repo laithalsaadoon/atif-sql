@@ -19,8 +19,14 @@ command's docstring in three steps that each lose text without an error:
 The test walks the cyclopts app the way ``test_task_page`` does (groups
 included), renders each page at 110 columns, and reports every problem with
 the command and the line. Anti-vacuity: each check is proved on a planted
-defect in a small app of its own, and a page count floor fails a walk that
-found nothing.
+defect in a small app of its own, and the walk must reach the exact number of
+pages the app has.
+
+The structure checks read the description through ``docstring_parser``, ``rich``
+and ``markdown_it``, which cyclopts brings in and this workspace does not
+declare: they are the libraries that turn the docstring into the page, so the
+test reads what they make of it. A cyclopts release that changes its renderer
+changes what this module has to import.
 
 The top-level tagline is the product's one-line description, which
 ``site/tests/description.test.ts`` holds equal across the site, the landing
@@ -63,9 +69,9 @@ SPHINX_ROLE = re.compile(r"(?<![\w:]):(?:func|mod|data|class|meth|attr|obj|exc|r
 #: What a sentence, or a parenthesis around its end, closes with.
 SENTENCE_END = (".", ")", "?", "!")
 
-#: Pages the real app must yield: sixteen top-level commands, four of them under ``lake``, two
-#: under ``cron`` and one under ``corpus``, less the three groups, plus the four group pages.
-MIN_PAGES = 20
+#: Pages the real app yields: the root, its sixteen commands (three of them groups), and the
+#: seven commands under ``lake``, ``cron`` and ``corpus``. A command added to the app raises it.
+PAGES = 24
 
 Path_ = tuple[str, ...]
 
@@ -216,7 +222,7 @@ def test_every_help_page_renders_whole() -> None:
 
 def test_the_walk_reaches_every_command_and_group() -> None:
     reached = [" ".join(path) for path, _ in pages(app)]
-    assert len(reached) >= MIN_PAGES, reached
+    assert len(reached) == PAGES, reached
     for expected in ("", "query", "read", "lake", "lake rebuild", "cron install", "corpus slim"):
         assert expected in reached
 
