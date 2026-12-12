@@ -308,7 +308,7 @@ sequenceDiagram
    and every other session from its files (`packages/atif-cli/src/atif_cli/lake_sessions.py:79`).
    Without a lake, rows are read with stdlib `json` over each session's stored trajectory;
    atif-analytics declares no DuckDB dependency, and the `forbidden` import contract puts atif-duck
-   out of its reach (`packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:272`, `pyproject.toml:631`).
+   out of its reach (`packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:272`, `pyproject.toml:632`).
    Either way the steps sit behind the reader's bounded memos
    (`packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:474`), and the
    reader labels each session's kind with the same rule `session_outcomes.kind` applies.

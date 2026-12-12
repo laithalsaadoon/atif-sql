@@ -171,7 +171,7 @@ source is gone (`packages/atif-corpus/src/atif_corpus/application/materialize.py
 
 ## How the packages fit
 
-The directories under `packages/` are uv workspace members (`pyproject.toml:110`) and internal
+The directories under `packages/` are uv workspace members (`pyproject.toml:111`) and internal
 structure, not separate installs: one wheel carries all seven (`README.md:642-643`).
 
 | Package | Owns |
@@ -184,10 +184,10 @@ structure, not separate installs: one wheel carries all seven (`README.md:642-64
 | `atif-analytics` | The pipelines `analyze` runs: classify, conflicts, friction, perceived, narrate, and review (`packages/atif-analytics/src/atif_analytics/application/analyze.py:117-124`) |
 | `atif-cli` | The `atif-sql` command, which wires the others together (`packages/atif-cli/src/atif_cli/app.py:105`) |
 
-The direction of the imports is enforced. `[tool.importlinter]` (`pyproject.toml:570`) declares
+The direction of the imports is enforced. `[tool.importlinter]` (`pyproject.toml:571`) declares
 an independence contract that forbids `atif-converter`, `atif-corpus`, `atif-duck`,
-`atif-models`, and `atif-embed` from importing each other (`:623`), and a forbidden contract
-that limits `atif-analytics` to `atif-models` alone among the members (`:628`). `atif-cli` is
+`atif-models`, and `atif-embed` from importing each other (`:624`), and a forbidden contract
+that limits `atif-analytics` to `atif-models` alone among the members (`:629`). `atif-cli` is
 the one composition root. It registers the commands (`packages/atif-cli/src/atif_cli/app.py:119-131`)
 and imports its siblings inside command bodies (`:797`, `:2057`, `:2269`), so `atif-sql schema`
 loads none of the analytics or vector stack.
@@ -229,8 +229,8 @@ flowchart LR
 | --- | --- | --- |
 | Language | Python, `requires-python = ">=3.13"` | `packages/atif-cli/pyproject.toml:14` |
 | Toolchain pin | mise, `python = "3.13"` | `mise.toml:32` |
-| Packaging | uv workspace, `members = ["packages/*"]` | `pyproject.toml:110` |
-| Build backend | `hatchling>=1.28.0` for the published wheel, `uv_build>=0.11.14,<0.14` for the member manifests | `pyproject.toml:89`, `packages/atif-cli/pyproject.toml:53` |
+| Packaging | uv workspace, `members = ["packages/*"]` | `pyproject.toml:111` |
+| Build backend | `hatchling>=1.28.0` for the published wheel, `uv_build>=0.11.14,<0.14` for the member manifests | `pyproject.toml:90`, `packages/atif-cli/pyproject.toml:53` |
 | CLI framework | `cyclopts>=5.1.1` | `packages/atif-cli/pyproject.toml:37` |
 | Query engine | `duckdb>=2.0.0,<3`, in the same process | `packages/atif-duck/pyproject.toml:20` |
 | Lake | DuckLake, through DuckDB's `ducklake` extension, with a DuckDB file as its catalog | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:113` |
@@ -243,9 +243,9 @@ flowchart LR
 | Compression | `zstandard>=0.25.0` | `packages/atif-corpus/pyproject.toml:22` |
 | Validation | `pydantic>=2.13.2` | `packages/atif-converter/pyproject.toml:23` |
 | Logging | `loguru>=0.7.3` | `packages/atif-corpus/pyproject.toml:19` |
-| Lint and format | ruff, `select = ["ALL"]` | `pyproject.toml:209` |
-| Architecture gate | import-linter contracts | `pyproject.toml:570` |
-| Tests | pytest, `testpaths = ["packages/*/tests", "fuzz", "conformance/tests"]` | `pyproject.toml:494` |
+| Lint and format | ruff, `select = ["ALL"]` | `pyproject.toml:210` |
+| Architecture gate | import-linter contracts | `pyproject.toml:571` |
+| Tests | pytest, `testpaths = ["packages/*/tests", "fuzz", "conformance/tests"]` | `pyproject.toml:495` |
 | Conformance | `mise run conformance`, a development tool that runs sessions through the whole chain and reports where an upstream format moved; no wheel carries it | `mise.toml:897`, `CONFORMING.md:1` |
 | Definition of done | `mise run check` | `mise.toml:247` |
 

@@ -49,9 +49,11 @@ export const SITE_BASE = "/atif-sql/"
 
 /**
  * The site's one-line description: the llms.txt summary, the meta description of every synced page,
- * and the JSON-LD site node. `authored/index.md` carries the same sentence in its frontmatter, since
- * an authored page's description comes from its own file.
+ * and the JSON-LD site node. It says what the README's lead says, in one sentence that names both
+ * agents. `authored/index.md` carries the same sentence in its frontmatter, since an authored
+ * page's description comes from its own file, and the root `pyproject.toml` carries it as the
+ * package summary PyPI shows. `tests/description.test.ts` fails when the three differ.
  */
 export const SITE_DESCRIPTION =
-  "ATIF-native analytics over Claude Code and Codex CLI agent trajectories: convert sessions to " +
-  "ATIF, materialize a corpus, query it through DuckDB views."
+  "atif-sql turns the session files Claude Code and Codex write into one history you can search " +
+  "and query on your own machine."

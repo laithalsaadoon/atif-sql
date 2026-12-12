@@ -6,7 +6,7 @@
 # home — none of which needs an index.
 name = "atif-cli"
 version = "0.10.0"
-description = "ATIF-native analytics over Claude Code agent trajectories: convert, materialize, and query agent sessions with DuckDB."
+description = "atif-sql turns the session files Claude Code and Codex write into one history you can search and query on your own machine."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
