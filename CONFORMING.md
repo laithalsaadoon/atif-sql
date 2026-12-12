@@ -63,7 +63,8 @@ Sessions come from three sources, and each row says which one it ran over:
   (`--source local`): then it is a `not-run` row.
 - `live`: fresh sessions, recorded by driving the installed `claude` and `codex` through
   scripted scenarios (a text turn, a tool call, a failing tool, thinking or reasoning,
-  compaction, and for Claude Code a sub-agent) in a throwaway configuration directory. The
+  compaction, for Claude Code a sub-agent, and for Codex a second turn that resumes the
+  session) in a throwaway configuration directory. The
   CLI talks to a stand-in for its model endpoint on `127.0.0.1` that replays scripted
   responses, so the real CLI writes a real session file at its real version with no model
   call and no credential. Because the stand-in scripted every answer, the tool knows what
