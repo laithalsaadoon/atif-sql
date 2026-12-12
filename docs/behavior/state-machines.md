@@ -1,17 +1,23 @@
 # atif-sql · State machines
 
-No entity in this workspace carries a `status` enum with declared transitions. The enums the workspace
-declares aren't lifecycles either. `RecordType` (`packages/atif-converter/src/atif_converter/domain/fidelity.py:26`)
+Seven lifecycles in this system keep their state on disk, where the next run picks it up: a
+corpus session through materialization, the lake write of a published session, the lake itself,
+the embed store's schema version, a narrated session, a reviewed session, and a retry-queue row.
+Each section has a diagram, the functions that move the entity, and the lines that hold its state.
+
+A lifecycle is listed here only when its state lives in a row, a sidecar file, or the presence of
+a directory, and named functions move an entity between named states. State names and transition
+labels are source names from each machine's `Defined at:` file.
+
+No entity in this workspace carries a `status` enum with declared transitions, and the enums the
+workspace declares aren't lifecycles either. `RecordType` (`packages/atif-converter/src/atif_converter/domain/fidelity.py:26`)
 and `FidelityGap` (`:83`) are closed classification vocabularies whose members never move into one
 another. `OutputFormat` (`packages/atif-cli/src/atif_cli/output.py:89`) has one resolution:
 `resolve_format` maps `AUTO` to `TABLE` on a TTY and `JSON` otherwise (`:115`), but that is an
 idempotent function evaluated per emit, a no-op for every explicit format (`:113-114`), whose result
 is never stored and never advances again. One irreversible resolution with no persisted state is not a
-lifecycle.
-
-The machines below are durable-state lifecycles instead: the state lives in a row, a sidecar
-file, or the presence of a directory, and named functions move an entity between named states. State
-names and transition labels are verbatim source text from each machine's `Defined at:` file.
+lifecycle. The four judgment stages of `analyze` have none of their own either: a session there is
+pending or checkpointed, and a failure is a retry-queue row, the last machine on this page.
 
 ## Corpus session materialization
 
@@ -23,11 +29,12 @@ and the source. The classification is the `if / elif / else` at
 counters and id tuples of `MaterializationReport`
 (`packages/atif-corpus/src/atif_corpus/application/materialize.py:221-288`).
 
-```mermaid
+```mermaid Corpus session materialization: a scanned session is skipped while it is still being written, converted once it is quiet, and then current until its source or the converter changes; a failed session is retried, an unreadable or rejected one is parked, and a session whose source disappears is kept and marked.
 stateDiagram-v2
     [*] --> skipped_live: scan_sources
     [*] --> to_materialize: scan_sources
     [*] --> unreadable_session_ids: unreadable
+    [*] --> rejected_session_ids: session_id_rejection
     skipped_live --> to_materialize: QuiescencePolicy
     to_materialize --> up_to_date: _write_session
     to_materialize --> empty_session_ids: EmptySourceError
@@ -69,6 +76,13 @@ stateDiagram-v2
   stat failure clears next pass; a permanent one (a side-file left at mode 000) leaves the session
   never materialized, never `up_to_date`, never `skipped_live`, and deliberately never marked source-removed, which
   is why the report carries the ids at all (`:254-262`).
+- `rejected_session_ids` is the other parking state, and nothing leaves it. The scan declines a
+  transcript whose session id fails the boundary a corpus path must pass
+  (`packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:330-342`), so the session is never
+  materialized, never counted current, and never marked source-removed, and a corpus directory an
+  older version wrote under that name is left for the operator
+  (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1199-1205`). The report carries
+  the ids so the skip is visible (`:263-268`).
 - No state here deletes a session. `removed_session_ids` lists the sessions whose source vanished this
   pass: `_retain_sourceless_sessions` keeps the corpus session directory and rewrites its `meta.json`
   once with `source_present: false` and `source_removed_at`
@@ -84,7 +98,96 @@ stateDiagram-v2
   `MaterializationFailure` at `:1744`; `_retain_sourceless_sessions` (it keeps and marks, never deletes); `_advance_watermark` at
   `:1782`.
 
+A session that reaches `up_to_date` through `_write_session`, or `removed_session_ids`, has been
+published to the corpus. Whether the lake holds its rows yet is the next machine.
+
 Defined at: `packages/atif-corpus/src/atif_corpus/application/materialize.py:1501`
+
+## Lake write of a published session
+
+Materialize hands every session it publishes to the lake through the `SessionSink` port, and keeps
+a ledger of what the sink still owes in `<corpus>/sink_pending.json`. The state of a session is
+whether its id is in that file. The outcome names are the report's fields
+(`packages/atif-corpus/src/atif_corpus/application/materialize.py:280-284`).
+
+```mermaid The lake write of a published session: recorded as pending before it is published, synced when the sink takes its batch, still pending when the sink raises, and pending again the next time a pass publishes it.
+stateDiagram-v2
+    [*] --> sink_pending_session_ids: intend
+    sink_pending_session_ids --> sink_synced_count: sync_sessions
+    sink_pending_session_ids --> sink_pending_session_ids: sink_error
+    sink_synced_count --> sink_pending_session_ids: intend
+```
+
+- A session enters the file before anything publishes it. `intend` runs before the first
+  source-removed mark and before the first swap (`:1693`, `:1716`), so a pass stopped between a
+  swap and the sink still leaves the session recorded.
+- `sync` hands the sink the sessions this pass published plus the ones an earlier pass left, in
+  plan order and in batches, after the swaps and in the parent process (`:385-398`, `:1773`). A
+  batch the sink takes leaves the file.
+- `sink_error` is the retry state. The first batch that raises stays pending with every batch
+  after it, the file is rewritten to hold exactly those, and the pass itself does not fail
+  (`:403-422`). The next pass reads the file and hands them over again even when their sources
+  did not change (`:362-364`, `:396`).
+- With `--no-lake` no sink is injected and the ledger does nothing (`:369`, `:394`). With a sink
+  and no lake on disk, the sink returns normally, so the session leaves the file; `lake rebuild`
+  loads every session when it creates the lake
+  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:895-897`).
+- Readers see the state. `query` warns how many sessions of the corpus are pending and reads the
+  lake's older rows for them (`packages/atif-cli/src/atif_cli/app.py:1810-1818`), `status` counts
+  them (`:1220`), and a real `embed --prune-orphans` refuses while any are pending, because their
+  vectors would look orphaned (`:2344-2356`).
+
+Defined at: `packages/atif-corpus/src/atif_corpus/application/materialize.py:356`
+
+## The lake
+
+The lake is one directory for every corpus. Its state is whether the directory exists, whether
+the three values recorded in its `lake_info` table match the running code, and whether it holds
+the corpus a command asks for. The state names are the ones `status` prints
+(`packages/atif-cli/src/atif_cli/app.py:1201-1210`).
+
+```mermaid The lake as one corpus sees it: absent until lake rebuild creates it, ready while its recorded schema matches the code, stale after a code change until the next write rebuilds it, and missing a corpus it does not hold until the first sync loads that corpus.
+stateDiagram-v2
+    [*] --> absent: LakeLayout
+    absent --> ready: rebuild_lake
+    ready --> stale: lake_info_mismatches
+    stale --> ready: _rebuild_locked
+    corpus_missing --> ready: _load_corpus
+    ready --> ready: _load_batch
+    ready --> ready: compact_lake
+```
+
+- `absent` is the state before `lake rebuild` has ever run, and only that command leaves it
+  (`packages/atif-cli/src/atif_cli/lake.py:80`). While the lake is absent the materialize sink
+  returns without writing (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:895-897`) and
+  every reader takes the per-session files (`:1006-1007`).
+- `ready --> stale` takes no write. The lake records its schema version, a digest of its table
+  definitions, and the columnar schema version it was loaded under, and any of the three differing
+  from the running code makes it stale (`packages/atif-duck/src/atif_duck/domain/lake.py:379-391`).
+  A code upgrade is what moves them.
+- `stale --> ready` is the writer's job. The first sink call that finds the lake stale rebuilds it
+  from every corpus it held plus the one being synced
+  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:900-913`, `:930-938`). A reader falls
+  back to the per-session files in the meantime and says why (`:1018-1019`).
+- `corpus_missing` has no incoming edge. It is the state of a corpus materialized after the lake
+  was built from others. Its first sink call loads the whole corpus (`:917-918`, `:939-941`), and
+  until then a reader of that corpus falls back (`:1021-1023`). `status` prints the same name
+  when the lake holds a corpus of that name from another root. That case does not leave by
+  `_load_corpus`: the sink raises `LakeCorpusConflictError`, the sessions stay pending, and
+  `lake rebuild` with the intended roots is the way out (`:942-947`,
+  `packages/atif-cli/src/atif_cli/app.py:1207-1208`).
+- `ready --> ready` is every ordinary write: one sync batch is one transaction followed by a fresh
+  published catalog copy (`:920-927`), and `lake compact` merges, expires, and publishes under the
+  same lock (`:1318-1337`).
+- A rebuild builds the new lake beside the old one and renames it into place, so a reader sees
+  the whole old lake or the whole new one, or for the instant between the two renames none, and
+  then reads the per-session files
+  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:800-806`, `:846-849`).
+- `status` also prints `extension_missing`. That describes the host, not the lake: the `ducklake`
+  extension is not installed, so nothing can attach it
+  (`packages/atif-cli/src/atif_cli/app.py:1203-1204`).
+
+Defined at: `packages/atif-duck/src/atif_duck/infrastructure/lake.py:930`
 
 ## Embed store schema version
 
@@ -94,7 +197,7 @@ the version describes the schema and reading it must not require the schema to b
 (`packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:85-89`). `SCHEMA_VERSION` is `2`
 (`:83`).
 
-```mermaid
+```mermaid The embed store's schema version: a store this code creates is version 2, and a store found on disk at version 1, or with no recorded version, is brought to version 2 in place.
 stateDiagram-v2
     [*] --> v2: _create_table
     v1 --> v2: migrate_pre_stamp_table
@@ -120,15 +223,90 @@ stateDiagram-v2
 
 Defined at: `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:421`
 
+## Narrated session
+
+`analyze --narrate` keeps two kinds of state for a session: the rows it has written, and one
+checkpoint row. The rows are the read position. Each stream's last `session_narration` row names
+the last narrated step, so the caches are append-only and a session is never narrated from the
+start twice (`packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:85-95`).
+`complete` and `error` are fields of the session's result (`:357-368`), and `pending` is what
+admission returns (`:946`).
+
+```mermaid A narrated session: pending until every stream is narrated and its stories are told, then complete; a cost ceiling leaves it pending with its windows kept, a failed call sends it to the retry queue, and a session that grows becomes pending again and continues from its last window.
+stateDiagram-v2
+    [*] --> pending: filter_unchanged
+    pending --> complete: mark_completed
+    pending --> pending: _out_of_budget
+    pending --> error: enqueue
+    error --> pending: drain
+    complete --> pending: filter_unchanged
+```
+
+- `pending --> complete` needs every window of every stream narrated and the stories covering
+  them (`:718-720`). Only then is the session checkpointed (`:1059-1063`).
+- `pending --> pending` is a run that stopped at the dollar ceiling. The ceiling is checked before
+  every call, the windows already written stay, nothing is stamped, and the next run plans each
+  stream from the step after its last row with the next `window_index` (`:768-769`, `:643-666`,
+  `packages/atif-analytics/src/atif_analytics/domain/narration.py:787`).
+- `pending --> error` is a failed call or an unreadable session. The session goes on the retry
+  queue and keeps its windows, so the retry continues from them
+  (`packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:1036-1048`).
+- `complete --> pending` is a session that grew: a resume hours later, or a background subagent
+  that finished late. Its checkpoint bounds move, it is admitted again, and every stream continues
+  from its own last row. A story is told again when the windows under it grew, and the views keep
+  the newest (`:964-968`, `:89-93`).
+- A refused window is not a session state. It is written as a row whose three fields read
+  `[refused]`, and the session goes on to the next window (`:790-799`).
+
+Defined at: `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:996`
+
+## Reviewed session
+
+`analyze --review` writes one `session_reviews` row each time it reviews a session, and that
+row's `status` is `reviewed` or `refused`
+(`packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:216-217`). Before a
+row exists the session is pending, and on the default route it can wait on narrate.
+
+```mermaid A reviewed session: pending until a review row is written as reviewed or refused; unnarrated while it has no narration or its narration is behind its steps; a failed call sends it to the retry queue; a session that grows becomes pending again.
+stateDiagram-v2
+    [*] --> pending: filter_unchanged
+    pending --> unnarrated: narrated_windows
+    unnarrated --> pending: narrate_sessions
+    pending --> reviewed: _record
+    pending --> refused: _record
+    pending --> error: enqueue
+    error --> pending: drain
+    reviewed --> pending: filter_unchanged
+    refused --> pending: filter_unchanged
+```
+
+- `unnarrated` is a waiting state with nothing written. A session with no narration row is left
+  out at admission (`:824-832`), and one whose main chain has steps past its last narrated window
+  is left out when its windows are located (`:449-454`, `:532-535`). Neither is checkpointed or
+  queued, so the first run after narrate catches up reviews it. The `steps` route reads no
+  narration and never enters this state.
+- `reviewed` and `refused` both checkpoint the session: `_record` writes the review row and marks
+  the session complete (`:730-763`, `:914-918`). A refusal from the model is terminal for the
+  session as it stands.
+- A run that stops at the dollar ceiling writes nothing for the session in flight, and the next
+  run reviews it whole (`:909-912`). Review keeps no partial position the way narrate does.
+- `pending --> error` puts the session on the retry queue (`:898-902`).
+- A session whose kind `review_skip_kinds` names never enters the machine. It is checkpointed at
+  admission without a review row, so later runs don't load it again to learn its kind
+  (`:1089-1099`).
+- A `reviewed` row with no finding rows says the session was read and nothing was found.
+
+Defined at: `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:860`
+
 ## Retry-queue row
 
 One row per `(pipeline, unit_id)` in the `retry_queue` table of the analytics `state.db`. The state is
-the triple "is `completed_at` NULL", "`attempts` against `max_attempts`", and "`next_attempt_at`
-against now". The transition table is written as source at
+three facts about the row: whether `completed_at` is NULL, how `attempts` compares with
+`max_attempts`, and how `next_attempt_at` compares with now. The transition table is written as source at
 `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/retry_queue.py:12-16`, and the
 columns holding the state are declared at `:45-56`.
 
-```mermaid
+```mermaid A retry-queue row: a failed unit waits in backoff, becomes due, and then completes or fails again; past the attempt cap it is exhausted and is never dispatched.
 stateDiagram-v2
     [*] --> backoff: enqueue
     backoff --> due: next_attempt_at <= ?
@@ -165,10 +343,11 @@ stateDiagram-v2
   immediately under the default `MAX_ATTEMPTS_DEFAULT` of 5 (`:42`). Every state name here is a row
   predicate, not a stored string; the table has no status column (`:45-56`).
 
-Every pipeline named by `PIPELINE_NAMES`
-(`packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/checkpointer.py:37-44`) fires
+All six pipelines named by `PIPELINE_NAMES`
+(`packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/checkpointer.py:37-44`) fire
 the identical call sequence (`drain`, then `blocked_units`, then `enqueue` on failure and
-`mark_done` on success):
+`mark_done` on success). The unit is a session id everywhere except friction, where it is a
+message uuid:
 
 | pipeline | `drain` | `blocked_units` | `enqueue` | `mark_done` |
 | --- | --- | --- | --- | --- |
@@ -176,6 +355,8 @@ the identical call sequence (`drain`, then `blocked_units`, then `enqueue` on fa
 | `conflicts` | `packages/atif-analytics/src/atif_analytics/application/use_cases/conflicts.py:139` | `:146` | `:268` | `:335` |
 | `user_friction` | `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:236` | `:244` | `:450` | `:470` |
 | `perceived` | `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:164` | `:171` | `:291` | `:340` |
+| `narrate` | `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:971` | `:975` | `:1036`, `:1048` | `:1063` |
+| `review` | `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:807` | `:811` | `:898`, `:902` | `:918` |
 
 Defined at: `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/retry_queue.py:12`
 
