@@ -1,203 +1,215 @@
 # atif-sql · Risk hotspots
 
-Risk here is a score over signals a command can produce, each countable and each tied to a
-line of source: `2 × T + 2 × E + 0.5 × W + 1 × C + 1 × H + U/10`. `T` counts defects a type
-checker located in the file; `E` and `W` count `error`- and `warn`-severity scanner findings from
-the scanner report tier (`mise.toml:679`); `C` counts complexity ratchets the ruff config
-sets at a function living in this file (`pyproject.toml:335-358`); `H` counts distinct unguarded
-concurrency or IO windows, where a window whose own docstring names its recovery does not count;
-and `U` is uncovered units (missed lines plus missed branches) under the branch-coverage config
-at `pyproject.toml:644`. Combined line-and-branch coverage is measured against the `fail_under = 89` floor at
-`pyproject.toml:669`, so `U/10` puts a
-file's share of the remaining uncovered units on the same scale as one located defect.
+Measured 2026-12-12 on release 0.10.0 (commit `3181bb2`). Ten files carry the most risk by the
+score below, out of the 154 first-party source files that were scored. What separates them is test
+coverage and three size ratchets, because both type checkers pass at zero and the scanners report two
+warnings in the scored files, both in one file.
 
-Churn is rejected as a signal. One author wrote 88 of the 93 commits (the other five are three
-`dependabot[bot]` and two `github-actions[bot]` commits, none touching `packages/*/src`), and the history opens
-with one commit on 2026-08-28 that added 276 files, 89 of the 154 Python files under
-`packages/*/src` among them, so commit frequency measures authoring order rather
-than defect density and ranking by it would produce confident noise. The `Trend` column below still
-runs the mechanical 30-day slope rule over those 154 files (`↑ rising` is a count of commits in
-the 30 days ending 2026-10-12 more than one standard deviation above the median: the median is 1 and the
-population standard deviation 2.27, so four commits or more), but it contributes zero weight to the
-score, and `↓ falling` is unreachable because one standard deviation below the median is less than
-zero. `Top owner` is likewise the sole author on every row and carries no bus-factor information.
-Further limits: both type checkers pass at zero (`ty check` reports no diagnostic and pyright
-strict reports 0 errors and 0 warnings), so `T` is 0 on every file; bandit's one open finding
-workspace-wide is `LOW` severity, so `E` and `W` never discriminate either, and the order rests on
-`C`, `H`, and `U`. `U` comes from a branch-coverage run of the suite rather than from the tree, so
-it's the one input here that a reading of the code, git, and the linters can't re-derive.
-`packages/atif-embed/src/atif_embed/domain/ports.py` is excluded from the ranking despite reading
-as uncovered, because `exclude_also` drops a Protocol's `...` body while still measuring its `def` line
-(`pyproject.toml:670-677`); that is a measurement artifact, not a gap.
+| Rank | File | Score | `C` | `H` | `W` | `U` | Trend | Citation |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | `atif_converter.domain.codex_conversion` | 8.5 | 0 | 0 | 0 | 85 | → flat | `packages/atif-converter/src/atif_converter/domain/codex_conversion.py` |
+| 2 | `atif_converter.domain.pricing` | 8.3 | 0 | 0 | 0 | 83 | ↑ rising | `packages/atif-converter/src/atif_converter/domain/pricing.py` |
+| 3 | `atif_cli.app` | 7.8 | 0 | 0 | 0 | 78 | ↑ rising | `packages/atif-cli/src/atif_cli/app.py` |
+| 4 | `atif_analytics.application.use_cases.friction` | 5.7 | 1 | 0 | 0 | 47 | → flat | `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py` |
+| 5 | `atif_analytics.infrastructure.corpus_reader` | 5.3 | 0 | 0 | 0 | 53 | ↑ rising | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py` |
+| 6 | `atif_converter.domain.enrichment` | 5.3 | 2 | 0 | 0 | 33 | → flat | `packages/atif-converter/src/atif_converter/domain/enrichment.py` |
+| 7 | `atif_converter.domain.claude_code_conversion` | 5.2 | 0 | 0 | 0 | 52 | ↑ rising | `packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py` |
+| 8 | `atif_converter.domain.result_signals` | 5.1 | 0 | 0 | 0 | 51 | → flat | `packages/atif-converter/src/atif_converter/domain/result_signals.py` |
+| 9 | `atif_analytics.application.use_cases.review` | 4.9 | 0 | 0 | 0 | 49 | ↑ rising | `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py` |
+| 10 | `atif_corpus.application.materialize` | 4.6 | 1 | 0 | 0 | 36 | → flat | `packages/atif-corpus/src/atif_corpus/application/materialize.py` |
 
-| File | Trend | Open findings | Top owner | Citation |
-| --- | --- | --- | --- | --- |
-| `atif_duck.infrastructure.registry` | ↑ rising | none | sole author | `packages/atif-duck/src/atif_duck/infrastructure/registry.py` |
-| `atif_analytics.infrastructure.parquet_cache` | → flat | none | sole author | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py` |
-| `atif_cli.app` | ↑ rising | none | sole author | `packages/atif-cli/src/atif_cli/app.py` |
-| `atif_converter.domain.enrichment` | → flat | none | sole author | `packages/atif-converter/src/atif_converter/domain/enrichment.py` |
-| `atif_analytics.application.use_cases.friction` | → flat | none | sole author | `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py` |
-| `atif_analytics.infrastructure.corpus_reader` | ↑ rising | none | sole author | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py` |
-| `atif_duck.domain.examples` | → flat | none | sole author | `packages/atif-duck/src/atif_duck/domain/examples.py` |
-| `atif_analytics.application.analyze` | → flat | none | sole author | `packages/atif-analytics/src/atif_analytics/application/analyze.py` |
-| `atif_cli.output` | → flat | none | sole author | `packages/atif-cli/src/atif_cli/output.py` |
+Four files outside the ten carry a signal a reader may be looking for:
 
-Every `B608` hardcoded-SQL site carries a `# nosec B608` that names its reason, so bandit
-skips all 69 of them (each `MEDIUM` severity at `LOW` or `MEDIUM` confidence when the markers are
-ignored). Its one open finding is a `LOW`-severity `B105` on a record-type constant at
-`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:56`, a file outside the table,
-which is why `Open findings` reads `none` on every row. The build-configuration
-rule that asks `[tool.uv]` for a dependency cooldown (`uv-missing-dependency-cooldown`) wants seven
-days and reports the 72-hour `exclude-newer` window at `pyproject.toml:125` as a warning; the comment
-at `:116-124` names the rule and says the shorter window is deliberate. The SQL sites are the ones that ruff suppresses per line (`ruff check --select S608 packages/` exits clean while the same run with
-`--ignore-noqa` over `packages/*/src` reports 70 sites against bandit's 69, the two sets differing
-by three statements the tools parse differently), and each `# noqa: S608` names what it
-interpolates (`pyproject.toml:213-216`). The scanner tier therefore carries no unaudited exposure,
-which is why coverage, complexity, and concurrency carry the ranking instead.
+| Rank | File | Score | Why it is named here |
+| --- | --- | --- | --- |
+| 14 | `atif_analytics.application.use_cases.narrate` | 3.5 | The other stage that runs on request and bills one call per window; `U` is 35. |
+| 16 | `atif_analytics.infrastructure.parquet_cache` | 2.5 | The one unguarded IO window in the tree (`H` is 1); every analysis stage writes through it. |
+| 21 | `atif_duck.infrastructure.registry` | 2.3 | Holds 27 of the 91 SQL statements built as text (ruff's count), more than any other file; `U` is 23. |
+| 26 | `atif_cli.find` | 1.4 | The only file with open scanner warnings (`W` is 2). |
+
+## The score and where each input came from
+
+`2 × T + 2 × E + 0.5 × W + 1 × C + 1 × H + U/10`. Every input is a count a command produces, tied
+to lines of source. `U/10` puts a file's uncovered units on the same scale as one located defect.
+
+| Input | What it counts | Value on this tree | Source, and when it ran |
+| --- | --- | --- | --- |
+| `T` | Defects a type checker located in the file | 0 in every file | `ty check` printed `All checks passed!` and pyright strict printed `0 errors, 0 warnings, 0 informations` in the `quality gates` job of the `check` workflow on `3181bb2`, 2026-12-11. Read from that job's log; not rerun. |
+| `E`, `W` | `error`- and `warn`-severity findings from the scanner tier (`mise.toml:679`) | `E` is 0; `W` is 2, both in `atif_cli.find` | The open code-scanning alerts on `main` at `3181bb2`, read 2026-12-12 with `gh api 'repos/{owner}/{repo}/code-scanning/alerts?state=open&ref=refs/heads/main'`. bandit 1.9.4 was also rerun over `packages` on 2026-12-12 and reports the same five findings. |
+| `C` | Size and complexity ratchets (`pyproject.toml:347-358`) that a function in the file sits at | 4, in three files | `ruff check packages --select C901,PLR0912,PLR0913,PLR0915` with each limit lowered by one, 2026-12-12. |
+| `H` | Unguarded concurrency or IO windows; a window whose own docstring names its recovery does not count | 1 | Read 2026-12-12: every site under `packages/*/src` that writes, renames, or removes a file. |
+| `U` | Missed lines plus missed branches under the branch-coverage config (`pyproject.toml:644`) | 1,438 in the tree, 1,238 in the scored files | The `coverage` job of the same workflow run, 2026-12-11: its `--cov-report=term-missing` table. Not rerun, because it needs the whole suite (4,889 tests, which took 17 minutes in that run's `quality gates` job). |
+
+Notes on the inputs:
+
+- **`U` is exact, though the job's table rounds.** The table gives each file's missed lines, and
+  lists a branch that was not taken only when both of its ends ran. coverage.py's own parser
+  (`coverage.python.PythonParser`) gives every branch a file holds, so a branch is counted as missed
+  when its line never ran, when its destination never ran, or when the table lists it. Summed over
+  the tree that is 886 missed lines and 552 missed branches, which is the job's own total: 92.46%
+  of 14,692 statements and 4,380 branches. The floor is `fail_under = 89` (`pyproject.toml:669`).
+- **Three kinds of file are left out of the ranking.** The twelve files of the vendored harbor
+  tree are upstream's code kept byte for byte, and 126 of their 183 uncovered units are in harbor's
+  validator module.
+  `packages/atif-analytics/src/atif_analytics/domain/ports.py` reads as 17 missed lines of 17 because
+  every import of it sits under `TYPE_CHECKING`
+  (`packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:68-72`), so the
+  module never executes; that is a measurement artifact.
+- **`C` counts four ratchets.** `max-statements = 119` is set by `_friction_async`,
+  `max-branches = 39` and `max-complexity = 38` by `enrich_trajectory`, and `max-args = 19` by
+  `materialize` (`pyproject.toml:348-351`, `:358`). `max-returns = 5` is met by fifteen functions
+  in fourteen source files, so it singles out no file and is not counted.
+- **The scanners.** Twelve alerts are open: five from bandit, four from `semgrep`, and three from
+  Scorecard, which grades the repository and names no source line. bandit's two warnings are the
+  `B608` findings in `atif_cli.find`, described under that file below. Its other three are
+  `LOW`-severity notes: the `subprocess` import and call that read the crontab
+  (`packages/atif-cli/src/atif_cli/cron.py:296`, `:302`) and a record-type constant it takes for a
+  password (`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:56`). `semgrep`
+  reports three MD5 uses in `conformance/`, outside the scored tree, and the 72-hour dependency
+  cooldown at `pyproject.toml:125`, which the comment at `:116-124` says is deliberate.
+- **SQL built as text is audited, not scanned.** ruff counts 91 statements under `packages/*/src`
+  that interpolate (`ruff check --select S608 --ignore-noqa`), in 16 files, 27 of them in the
+  registry. bandit, which splits statements differently, counts 90 with `--ignore-nosec`, 28 of them
+  in the registry. Each carries a marker that names what it interpolates, and all but
+  the two in `atif_cli.find` carry bandit's marker as well. [Tech debt](../insights/tech-debt.md)
+  has the row and names the test that audits them.
+
+Churn is not an input. One person wrote 195 of the 220 commits and every one of the 93 that change
+a file under `packages/*/src`; the other 25 are `dependabot[bot]` and `github-actions[bot]` commits. The history
+holds no merge commit and opens with one commit that added 276 files, so commit frequency measures
+the order the code was written in. The `Trend` column still reports it: `↑ rising` means two or more
+commits in the 30 days ending 2026-12-12, which is more than one standard deviation (1.59) over the
+median of 0 across the 167 source files. 88 of the 220 commits fall in that window. It adds nothing to
+the score, and `↓ falling` cannot occur.
 
 ## Per-file breakdown
 
-### `atif_duck.infrastructure.registry`
+Line ranges after a function name are the function's own lines, and the uncovered lines are from the
+coverage table in the previous section.
 
-**What's there.** The DuckDB view and macro registry that binds a connection to the materialized
-`<corpus_root>/sessions/<id>/` tree and exposes it as the stable SQL surface, with raw readers built
-as `CREATE TEMP TABLE` over `read_json` under an explicit strict-projection `columns` filter
-(`packages/atif-duck/src/atif_duck/infrastructure/registry.py:3-20`). Every registration function
-follows a register-or-fail-loud contract: log through `logger.exception` and re-raise on any DDL
-failure (`:62-63`, `:994-997`, `:1619-1622`, `:2292-2295`).
+### `atif_converter.domain.codex_conversion`
 
-**Recent activity.** 12 commits in the 30-day window against a median of 1, so `↑ rising` under the
-mechanical rule, which here measures how often the file was edited, not whether it is
-destabilizing.
+The Codex rollout conversion, ported from harbor line for line
+(`packages/atif-converter/src/atif_converter/domain/codex_conversion.py:6-12`). 55 of its 85
+uncovered units are one function, `_tool_call_step` (`:437-505`), which no test reaches and no
+rollout can: the docstring of its caller says the `tool_call` kind is "kept for the same reason
+harbor keeps it" and unreachable (`:385-386`). The score is therefore
+mostly the price of parity with upstream. What is left is small and real: the grouping of events by
+API call (`:263-336`) and the pricing fallback (`:587-641`) each have a few untested arms.
 
-**Owners.** The sole author at 100% (all 14 commits touching the path; the history has no merge
-commits).
+### `atif_converter.domain.pricing`
 
-**Findings.** More of the workspace's `B608` sites live here than in any other file (28 of 69), each
-carrying a per-line `# nosec B608` that names its interpolation: a module-constant reader or table
-with catalog columns (`:347`, `:400`), a glob or file list the statement binds as a parameter
-(`:767`, `:869`), the corpus name through `sql_literal` (`:1014`), local regex literals (`:1384`),
-an `int()`-coerced width (`:1845`), an int-derived alias (`:1934`), and the pricing rates
-(`:2097`). The file holds no type-checker defect; `_pricing_values_clause` escapes the model name
-through `sql_literal` and coerces both rates with `float()` (`:1968-1995`, specifically `:1992`),
-because the `pricing` parameter is reachable by an in-process embedding caller even though the CLI
-never passes one, and a `str` rate there would get past the type checkers (`:1985-1990`). Its
-uncovered units sit in `register_views` (`:1023-1622`), `register_macros` (`:1999-2296`),
-`register_vss` (`:1695-1851`), `_gate_session_dirs` (`:521-572`), and `_pricing_values_clause`
-itself, although tests drive each of those paths: 14 test files call `register`, which runs
-`register_views` and `register_macros`, seven call `register_vss`, and
-`packages/atif-duck/tests/test_duck_views.py:669` passes a hostile model name through the pricing
-clause. The `register_vss` gap is the one that matters most: the ATTACH-failure arm that degrades
-a Lance directory to an empty-store fallback and logs rather than raising
-(`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1776-1780`) is untested silent
-degradation: no test calls `register_vss` on a directory that fails to ATTACH.
-
-### `atif_analytics.infrastructure.parquet_cache`
-
-**What's there.** The sharded parquet cache behind the analytics pipelines: `write_part` appends a
-new shard and `read_all` unions every whole shard
-(`packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:90-111`,
-`:114-129`). `iter_part_files` is the one choke point both readers share, and it drops any shard
-too small to carry parquet framing (`:71-87`).
-
-**Recent activity.** One commit in the window, at the median, so `→ flat`. Churn adds nothing to
-its score.
-
-**Owners.** The sole author at 100% (both commits touching the path).
-
-**Findings.** No scanner findings, no complexity ratchet, and one unguarded IO window.
-`write_part`'s sharded branch drops `part-<time_ns>.parquet` straight into the live
-directory (`:102-103`) that `iter_part_files` globs (`:86`), with no tmp-then-rename; the code
-anticipates concurrency explicitly, since the nanosecond suffix exists to avoid collisions "when two
-part-writes land in the same millisecond under concurrency" (`:99-101`). The read path does apply
-the size guard: `MIN_PARQUET_BYTES`' own docstring states the size check "is what keeps a torn
-artifact from failing a pipeline that could skip it" (`:27-32`), `iter_part_files` filters every
-globbed part through it (`:87`), and the legacy single-file branch applies it too (`:107`). The
-guard catches a stub of 16 bytes or fewer, not a half-written file, so a reader that globs while
-polars is still writing a larger shard hands it to `pl.read_parquet` (`:129`) and fails there.
+litellm's cost arithmetic over a vendored price table
+(`packages/atif-converter/src/atif_converter/domain/pricing.py:3-14`). The uncovered units are
+spread over the code that loads the table and names a model's provider: `_expand_model_aliases`
+(`:379-396`), `_infer_provider` (`:431-460`), `_compile_rules` (`:351-376`), and `_coerce_rate`
+(`:523-533`). Most are arms that decline to price a model, and a model the table can't price is
+`NULL`, never a wrong number. The risk is a decline arm that should price, which would show up as a
+missing cost, not as an error.
 
 ### `atif_cli.app`
 
-**What's there.** The cyclopts composition root and the only module importing atif-converter,
-atif-corpus, and atif-duck together, wiring every cross-package seam: the `ConverterPort` adapter,
-the clock, version pins, the DuckDB connection (`packages/atif-cli/src/atif_cli/app.py:3-9`). Heavy
-imports are deferred into the command bodies so the `schema` / `--help` fast path stays lean, a
-property pinned by a fresh-interpreter test rather than by a lint (`:56-59`).
-
-**Recent activity.** The most commits of any source file (19, 16 of them in the window), so
-`↑ rising`, which is expected of a composition root that gains a wiring line whenever any member
-changes.
-
-**Owners.** The sole author at 100% (all 19 commits touching the path).
-
-**Findings.** No `B608` site: the `search` kNN statement in `search_rows` binds the vector, the
-session id, and `k` as parameters and formats only the width `len(query_vector)` and constant
-fragments into `_SEARCH_SQL` (`:2682`, `:2726-2734`). It sets no complexity ratchet: `search` takes
-seven parameters and the widest command, `analyze`, takes 13, while `max-args = 19` sits at
-`atif_corpus.application.materialize.materialize`
-(`packages/atif-corpus/src/atif_corpus/application/materialize.py:1501`). Its uncovered units
-concentrate in the commands that reach outward: `analyze`
-(`packages/atif-cli/src/atif_cli/app.py:1977-2097`), `convert` (`:760-842`), and `status`
-(`:1281-1450`), with a few in `search` (`:2394-2619`) and `main` (`:2943-2976`). `analyze` always
-calls Bedrock, and `embed` and `search` do with the default Cohere provider, so the least-covered
-command body in the tree is also the one that spends money; the uncovered region inside `analyze`
-is the settings-override chain that applies the budget ceilings a crontab line depends on
-(`:2060-2074`).
-
-### `atif_converter.domain.enrichment`
-
-**What's there.** A pure function over a trajectory dict plus raw records (no harbor import, no IO)
-that repairs some of the named fidelity gaps by re-running harbor's deterministic
-normalization order (`packages/atif-converter/src/atif_converter/domain/enrichment.py:3-42`). It
-exists because harbor 0.22.0 puts no record identity in `step.extra`: it reads `requestId` off the
-message dict and `id` off the event dict, while real transcripts carry both on the event, so nothing
-lands in extra and there is nothing to join on (`:27-32`).
-
-**Recent activity.** One commit in its history and none in the window, below the median, so
-`→ flat`.
-
-**Owners.** The sole author at 100% (the one commit touching the path).
-
-**Findings.** No scanner findings, no IO windows (this is a pure function), and two of the
-workspace's complexity ratchets set by one function: `max-branches = 39` and
-`max-complexity = 38` are both pinned at `enrich_trajectory` (`pyproject.toml:349`, `:344`,
-`:353-358`; the function at
-`packages/atif-converter/src/atif_converter/domain/enrichment.py:241`). Each branch is one named
-fidelity gap, which is why the count is a ratchet rather than a target. Its uncovered units
-sit mostly inside `enrich_trajectory` (`:241-456`) and `_visible_user_text` (`:127-160`),
-the helper that replicates harbor's rules for which user records produce a visible text message.
-Both untested regions are alignment-failure paths: the user-step mismatch arm that logs a warning
-and truncates attribution from that step onward (`:393-403`) is the behavior a reader most needs
-pinned, since it silently narrows enrichment coverage rather than failing.
+The composition root, and the only module that imports the other members together
+(`packages/atif-cli/src/atif_cli/app.py:3-9`). It has more commits than any other source file: 34,
+ten of them in the window. Its uncovered units sit in `status` (`:1281-1450`, the table rendering at
+`:1397-1423`), in `registered_connection` (`:1867-1968`), which every reading command opens the
+catalog through, and in `materialize` (`:948-1112`). Two of those gaps are error paths a user meets:
+the exit 78 refusal when a pass is aimed at the other agent's corpus (`:1087-1096`), and the exit 64
+for a malformed `ATIF_SQL_QUERY_MEMORY_LIMIT` or `ATIF_SQL_QUERY_THREADS` (`:1914-1923`). It builds
+no SQL text of its own: `search_rows` (`:2682`) binds its values as parameters.
 
 ### `atif_analytics.application.use_cases.friction`
 
-**What's there.** A tiered friction detector over short user-role messages: a pre-filter, a regex
-fast path at confidence 0.9, deterministic stamp rules, and an LLM tier for everything else
-(`packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:3-28`). The `source`
-column is the row's provenance tier rather than the engine that computed it, and downstream atif-duck
-views bind to those literal values, so the vocabulary is a fixed contract (`:34-38`).
+The tiered friction detector: a human-turn filter, a pattern-match tier, deterministic stamps, and a model
+call for the rest
+(`packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:3-28`). One function
+carries both signals. `_friction_async` (`:210-498`) sets the `max-statements = 119` ratchet and
+holds most of the file's 47 uncovered units, among them the row a pattern match writes (`:331-345`),
+the exit taken when the fast tiers answer everything (`:378-384`), and the stop at the dollar ceiling
+(`:409-419`). That last arm decides which sessions are left for the next run when the money runs out,
+and no test executes it.
 
-**Recent activity.** Two commits in the window, under the four the rule needs, so `→ flat`.
+### `atif_analytics.infrastructure.corpus_reader`
 
-**Owners.** The sole author at 100% (all three commits touching the path).
+What every pipeline reads sessions through
+(`packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:3-11`). Its uncovered
+units are the arms for files that are absent or unreadable: `read_tool_result_file` (`:303-334`),
+which fetches a persisted tool result from the session's source archive for narrate,
+`read_task_notices` (`:342-381`), and `complete_session_dirs` (`:212-225`). Each logs and returns
+nothing, so a failure here reads downstream as a shorter transcript.
 
-**Findings.** No scanner findings, and the `max-statements = 119` ratchet, set at `_friction_async`
-(`pyproject.toml:351`, `:346`; the function at
-`packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:210`). The coverage
-gap and the complexity outlier are the same region: most of the file's uncovered units sit inside
-`_friction_async` (`:210-498`), with the rest in `detect_user_friction` (`:501-606`) and
-`deterministic_stamps` (`:146-202`). This is the file where the two signals coincide most tightly:
-the function with the most statements in the workspace is also the least-exercised, and it is the
-function that decides which candidate messages cross into the billable LLM tier. The budget-guard
-posture that governs that decision assumes every candidate reaches the LLM even though roughly half
-survive the fast tiers (`:554-556`), and the third-party disclosure is explicit: short user message
-bodies leave the machine on tier 4 (`:40-41`).
+### `atif_converter.domain.enrichment`
+
+A pure pass that restores record identity and authorship marks after conversion
+(`packages/atif-converter/src/atif_converter/domain/enrichment.py:3-25`). It exists because the
+ported conversion, like harbor's, puts no record identity on a step, so the pass re-walks the
+records in harbor's order (`:27-31`). `enrich_trajectory` (`:241-456`) sets two ratchets,
+`max-branches = 39` and `max-complexity = 38`. The uncovered arm that matters is the user-step
+mismatch (`:394-403`): it logs a warning and stops attributing user steps from that step on, so it
+narrows what enrichment covers without failing.
+
+### `atif_converter.domain.claude_code_conversion`
+
+The Claude Code conversion, ported from harbor with its structure kept recognizable
+(`packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:6-18`). Its 52
+uncovered units are thinly spread over the event normalizers and `_estimate_step_costs`
+(`:447-531`), where the arm that swallows a pricing error into "unpriced" is untested
+(`:506-513`). The live parity test covers more of this file on a machine that has transcripts, and
+CI has none.
+
+### `atif_converter.domain.result_signals`
+
+The second pass after conversion, which writes typed tool outcomes, attachments, and subagent fields
+under `extra` (`packages/atif-converter/src/atif_converter/domain/result_signals.py:3-12`). No
+function holds more than three of its 51 uncovered units. They are single defensive arms across its small parsers, so the score reflects the file's size (419 statements, 216 branches) more than
+one gap.
+
+### `atif_analytics.application.use_cases.review`
+
+The review stage: a triage call, then review calls whose findings pass a quote check before they
+are stored (`packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:3-47`). The
+uncovered units are in the run loop, not the check: `_review_async` (`:860-929`), where the stop at
+the dollar ceiling (`:884-892`) and the handling of a failed call (`:897-899`) are untested, and
+`_pending` (`:780-857`), where the retry-queue drain (`:809-817`) and the skip by session kind
+(`:839-840`) are. As in friction, the least-tested arms are the ones that decide what a later run
+picks up.
+
+### `atif_corpus.application.materialize`
+
+The materialize pass (`packages/atif-corpus/src/atif_corpus/application/materialize.py:3-24`).
+`materialize` (`:1501-1830`) sets the `max-args = 19` ratchet. Eight of its 36 uncovered units are
+the pool worker's setup and task functions (`:816-862`), which run in spawned processes that the
+coverage run does not follow (`pyproject.toml:645`), so they read as missed although the pool tests
+execute them. The gaps that are real are the arm at
+`packages/atif-corpus/src/atif_corpus/application/materialize.py:1253-1258`, for a session with no
+source and an unreadable metadata file, and the failure of a re-conversion from the archive
+(`:1756-1762`).
+
+### `atif_analytics.infrastructure.parquet_cache`
+
+Rank 16, and described here because it holds the one `H`. `write_part` writes a new
+`part-<time_ns>.parquet` straight into the directory that readers glob
+(`packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:102-103`, `:86`), with
+no write-then-rename. Readers drop a file of 16 bytes or fewer (`:32`, `:60`), which catches a stub
+and not a larger shard that is still being written; such a shard reaches `pl.read_parquet` (`:129`)
+and fails there. One process appends per corpus in the scheduled run, so the window needs a second
+`analyze`, or a `query` over the analytics views, at the moment of a write. Narrate and review write
+their rows through the same call
+(`packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:592-600`,
+`packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:398-401`).
+
+### `atif_cli.find`
+
+Rank 26, with the tree's two open scanner warnings. `_FIND_SQL` and `_FIND_ALL_CORPORA_SQL`
+(`packages/atif-cli/src/atif_cli/find.py:71-77`, `:82-87`) are f-strings over module constants, and
+each carries `# noqa: S608` without `# nosec B608`, so ruff is satisfied and bandit reports both as
+`B608` at `MEDIUM` severity. Every value in them is a bound parameter (`:68-70`). The gap is the
+missing marker, and the file sits outside the AST audit that reads the other SQL builders.
 
 ## See also
 
-- [impact analysis](../insights/impact-analysis.md)
 - [tech debt](../insights/tech-debt.md)
+- [impact analysis](../insights/impact-analysis.md)
+- [dead code](dead-code.md)
 - [module map](../architecture/module-map.md)
 - [processes](../behavior/processes.md)
-- [components](../diagrams/architecture/components.md)
