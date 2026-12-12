@@ -87,7 +87,7 @@ flowchart TD
 6. **Asking.** `sessions`, `find`, `read`, and `describe` run statements the CLI wrote, with
    every value bound (`describe` has no values and names only a view the static catalog lists),
    on a connection that `registered_connection` prepares
-   (`packages/atif-cli/src/atif_cli/app.py:1957`). `query` runs the caller's SQL, so it locks the
+   (`packages/atif-cli/src/atif_cli/app.py:1964`). `query` runs the caller's SQL, so it locks the
    connection first: file access is limited to the files the views read, the configuration is
    frozen, and a statement whose kind is outside an allowlist exits 70 before anything runs
    (`packages/atif-cli/src/atif_cli/app.py:561`, `:632`). `search` ranks stored step embeddings
@@ -106,10 +106,10 @@ A model is called in three places, each behind its own command.
 
 | Command | Calls | Sends | Guard |
 | --- | --- | --- | --- |
-| `analyze` (classify, conflicts, friction, perceived) | A language model on Amazon Bedrock | The person's turns and the agent's, each tool call's name and the first 400 characters of its arguments, and each tool result as its length only (`packages/atif-analytics/src/atif_analytics/domain/transcript.py:68`, `:396`) | A dry run unless `--no-dry-run` (`packages/atif-cli/src/atif_cli/app.py:2201`), then at most 50 sessions per stage, and no new call once spend passes 25 USD per run (`packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:88`, `:93`, `packages/atif-analytics/src/atif_analytics/application/analyze.py:94`) |
+| `analyze` (classify, conflicts, friction, perceived) | A language model on Amazon Bedrock | The person's turns and the agent's, each tool call's name and the first 400 characters of its arguments, and each tool result as its length only (`packages/atif-analytics/src/atif_analytics/domain/transcript.py:68`, `:396`) | A dry run unless `--no-dry-run` (`packages/atif-cli/src/atif_cli/app.py:2209`), then at most 50 sessions per stage, and no new call once spend passes 25 USD per run (`packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:88`, `:93`, `packages/atif-analytics/src/atif_analytics/application/analyze.py:94`) |
 | `analyze --narrate` | The same | Each window's steps, with tool arguments at 1,200 characters and the first 300 and last 200 characters of each tool result (`packages/atif-analytics/src/atif_analytics/domain/narration.py:205-220`) | Off unless the flag is given (`packages/atif-analytics/src/atif_analytics/application/analyze.py:122`) |
 | `analyze --review` | The same, by default a model from another vendor than the narrate stage uses (`packages/atif-models/src/atif_models/infrastructure/settings.py:95`) | A session's narrations, then the steps of the windows it opens, with tool arguments at 2,000 characters and the first 1,500 and last 1,500 characters of each tool result (`packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:161-165`) | Off unless the flag is given (`packages/atif-analytics/src/atif_analytics/application/analyze.py:123`) |
-| `embed` | Cohere Embed v4 on Bedrock, or EmbeddingGemma 2 on this machine | Step messages | Refuses a real run without `--limit` or `--all` (`packages/atif-cli/src/atif_cli/app.py:2413`) |
+| `embed` | Cohere Embed v4 on Bedrock, or EmbeddingGemma 2 on this machine | Step messages | Refuses a real run without `--limit` or `--all` (`packages/atif-cli/src/atif_cli/app.py:2422`) |
 | `search` | The same embedder | The query text | One embedding per call (`packages/atif-embed/src/atif_embed/application/embed.py:286`) |
 
 `ATIF_SQL_SESSION_TEXT_TOOL_RESULT_BODIES=true` makes the first row send tool result text too,
@@ -129,7 +129,7 @@ Three downloads also reach the network, each once, and send no session data. `la
 installs DuckDB's `ducklake` extension when it is missing
 (`packages/atif-cli/src/atif_cli/lake.py:140`). A real `embed` run, a real
 `embed --prune-orphans`, or `embed --install-extension` installs DuckDB's `lance` extension
-(`packages/atif-cli/src/atif_cli/app.py:2399-2401`, `:2429`, `:2502`). The first Gemma run
+(`packages/atif-cli/src/atif_cli/app.py:2408-2410`, `:2438`, `:2511`). The first Gemma run
 downloads the model, about 1.5 GB, from Hugging Face
 (`packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:23-25`). No command that reads
 asks for an install: each one loads `ducklake` and `lance` only after checking that the
@@ -138,7 +138,7 @@ extension is already installed
 `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1664-1675`). `query`, `sessions`,
 `find`, `read`, and `describe` also switch DuckDB's extension auto-install off
 (`packages/atif-cli/src/atif_cli/app.py:485-486`). `search` opens a connection of its own and
-does not apply that setting (`:2692`).
+does not apply that setting (`:2701`).
 
 The schedule that `cron install` prints has three lanes
 (`packages/atif-cli/src/atif_cli/cron.py:53-57`), and two of them call paid models. `cron install`
@@ -189,7 +189,7 @@ an independence contract that forbids `atif-converter`, `atif-corpus`, `atif-duc
 `atif-models`, and `atif-embed` from importing each other (`:624`), and a forbidden contract
 that limits `atif-analytics` to `atif-models` alone among the members (`:629`). `atif-cli` is
 the one composition root. It registers the commands (`packages/atif-cli/src/atif_cli/app.py:144-156`)
-and imports its siblings inside command bodies (`:834`, `:2176`, `:2408`), so `atif-sql schema`
+and imports its siblings inside command bodies (`:835`, `:2184`, `:2417`), so `atif-sql schema`
 loads none of the analytics or vector stack.
 
 Members that may not import each other still hand work across, in two ways. Some of it goes
