@@ -37,8 +37,8 @@ importers:
         specifier: 0.2.1
         version: 0.2.1(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(@astrojs/starlight@0.42.6(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(astro@7.4.7(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(@types/node@24.19.0)(esbuild@0.28.2)(yaml@2.9.1))(supports-color@10.2.2)(typescript@6.0.3))(astro@7.4.7(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(@types/node@24.19.0)(esbuild@0.28.2)(yaml@2.9.1))
       starlight-links-validator:
-        specifier: 0.26.0
-        version: 0.26.0(@astrojs/starlight@0.42.6(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(astro@7.4.7(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(@types/node@24.19.0)(esbuild@0.28.2)(yaml@2.9.1))(supports-color@10.2.2)(typescript@6.0.3))(astro@7.4.7(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(@types/node@24.19.0)(esbuild@0.28.2)(yaml@2.9.1))(supports-color@10.2.2)
+        specifier: 0.27.1
+        version: 0.27.1(@astrojs/starlight@0.42.6(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(astro@7.4.7(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(@types/node@24.19.0)(esbuild@0.28.2)(yaml@2.9.1))(supports-color@10.2.2)(typescript@6.0.3))(astro@7.4.7(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(@types/node@24.19.0)(esbuild@0.28.2)(yaml@2.9.1))(supports-color@10.2.2)
       starlight-llms-txt:
         specifier: 0.12.0
         version: 0.12.0(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(@astrojs/markdown-satteri@0.4.7)(@astrojs/starlight@0.42.6(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(astro@7.4.7(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(@types/node@24.19.0)(esbuild@0.28.2)(yaml@2.9.1))(supports-color@10.2.2)(typescript@6.0.3))(astro@7.4.7(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(@types/node@24.19.0)(esbuild@0.28.2)(yaml@2.9.1))(supports-color@10.2.2)
@@ -998,9 +998,6 @@ packages:
 
   '@types/node@24.19.0':
     resolution: {integrity: sha512-zY+5tKxXdhGh1PYI0ac+7juvEu4OI6vWtVVoj5i2m42jxAY1U+zHGt6QCyOFwykdP62sM3MJ9stoYYUw5aCWew==}
-
-  '@types/picomatch@4.0.3':
-    resolution: {integrity: sha512-iG0T6+nYJ9FAPmx9SsUlnwcq1ZVRuCXcVEvWnntoPlrOpwtSTKNDC9uVAxTsC3PUvJ+99n4RpAcNgBbHX3JSnQ==}
 
   '@types/sax@1.2.7':
     resolution: {integrity: sha512-rO73L89PJxeYM3s3pPPjiPgVVcymqU490g0YO5n5By0k2Erzj6tay/4lr1CHAAU4JyOWd1rpQ8bCf6cZfHU96A==}
@@ -2173,9 +2170,8 @@ packages:
       '@astrojs/markdown-remark':
         optional: true
 
-  starlight-links-validator@0.26.0:
-    resolution: {integrity: sha512-b3JlzP5bczSDMQp10ST/Gldd6RNzcwpWfTrszzGPcqnuav2W31+MjyX92IXH+VCcG2pG9G1qyDcEcNuMRYi2ig==}
-    engines: {node: '>=22.12.0'}
+  starlight-links-validator@0.27.1:
+    resolution: {integrity: sha512-NMAEEjVR50oyeJNiQyUwfH2D0Zlp12W1n2XFilMprVW2GnUuBMBW7savItDo8zlBOZ0qHOJJ71Hm7u6TETymmA==}
     peerDependencies:
       '@astrojs/starlight': '>=0.42.0'
       astro: '>=7.2.10'
@@ -3544,8 +3540,6 @@ snapshots:
   '@types/node@24.19.0':
     dependencies:
       undici-types: 7.24.6
-
-  '@types/picomatch@4.0.3': {}
 
   '@types/sax@1.2.7':
     dependencies:
@@ -5332,11 +5326,10 @@ snapshots:
     optionalDependencies:
       '@astrojs/markdown-remark': 7.3.2(supports-color@10.2.2)
 
-  starlight-links-validator@0.26.0(@astrojs/starlight@0.42.6(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(astro@7.4.7(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(@types/node@24.19.0)(esbuild@0.28.2)(yaml@2.9.1))(supports-color@10.2.2)(typescript@6.0.3))(astro@7.4.7(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(@types/node@24.19.0)(esbuild@0.28.2)(yaml@2.9.1))(supports-color@10.2.2):
+  starlight-links-validator@0.27.1(@astrojs/starlight@0.42.6(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(astro@7.4.7(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(@types/node@24.19.0)(esbuild@0.28.2)(yaml@2.9.1))(supports-color@10.2.2)(typescript@6.0.3))(astro@7.4.7(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(@types/node@24.19.0)(esbuild@0.28.2)(yaml@2.9.1))(supports-color@10.2.2):
     dependencies:
       '@astrojs/markdown-satteri': 0.4.7
       '@astrojs/starlight': 0.42.6(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(astro@7.4.7(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(@types/node@24.19.0)(esbuild@0.28.2)(yaml@2.9.1))(supports-color@10.2.2)(typescript@6.0.3)
-      '@types/picomatch': 4.0.3
       astro: 7.4.7(@astrojs/markdown-remark@7.3.2(supports-color@10.2.2))(@types/node@24.19.0)(esbuild@0.28.2)(yaml@2.9.1)
       github-slugger: 2.0.0
       hast-util-from-html: 2.0.3

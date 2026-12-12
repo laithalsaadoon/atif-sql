@@ -82,10 +82,12 @@ export const agentNotePlugin = (): MdastPluginDefinition => ({
     if (node.name !== AGENT_NOTE_DIRECTIVE) return
     // A paragraph carrying `hName` is how Sätteri names an arbitrary element. A directive's children
     // are block content while a paragraph's are phrasing content, so this makes the same cast that
-    // Starlight's own aside plugin makes for the same reason.
+    // Starlight's own aside plugin makes for the same reason. `data` is cast as well: mdast's
+    // `ParagraphData` declares neither `hName` nor `hProperties`, which `mdast-util-to-hast` adds
+    // to it by augmentation, and that package is no dependency of this one.
     return {
       type: "paragraph",
-      data: { hName: "div", hProperties: { class: AGENT_NOTE_CLASS } },
+      data: { hName: "div", hProperties: { class: AGENT_NOTE_CLASS } } as ParagraphNode["data"],
       children: [...node.children] as ParagraphNode["children"]
     }
   }
