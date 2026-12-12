@@ -372,82 +372,118 @@ def find(
     """Find steps by the words in them: messages, tool arguments, and tool results.
 
     Keyword search, where ``search`` is search by meaning. It reads what was
-    said (step messages), what was run (tool call arguments) and what came
-    back (tool result content), so a command, a file path or an error string
-    is found wherever it sits. It makes no model call and costs nothing.
+    said (step messages), what was run (tool call arguments) and what came back
+    (tool result content), so a command, a file path or an error string is found
+    wherever it sits. It makes no model call and costs nothing.
 
-    Terms
-    -----
-    ``TERMS`` is one string. Whitespace separates terms and double quotes
-    make a phrase: ``'docker "connect timeout"'`` is two terms. Matching
-    ignores case, and whitespace inside a phrase matches any whitespace, so a
-    phrase is found across a line break. A hit must hold every term; ``--any``
-    takes a hit that holds at least one. ``--regex`` reads the whole string
-    as one regular expression (RE2 syntax, case-insensitive; ``--any`` has
-    nothing to choose between then).
+    ## Terms
 
-    Scope
-    -----
-    The search is a scan with no index, so it is bounded by default.
+    ``TERMS`` is one string. Whitespace separates terms and double quotes make a
+    phrase: ``'docker "connect timeout"'`` is two terms. Matching ignores case,
+    and whitespace inside a phrase matches any whitespace, so a phrase is found
+    across a line break. A hit must hold every term; ``--any`` takes a hit that
+    holds at least one. ``--regex`` reads the whole string as one regular
+    expression (RE2 syntax, case-insensitive; ``--any`` has nothing to choose
+    between then).
 
-    * ``--since WHEN``: only steps at or after WHEN, which is a span back from
-      now (90m, 12h, 30d, 2w), an ISO 8601 date or timestamp (UTC unless it
-      carries an offset; a bare date is its midnight), or ``all``. Default:
-      30d, or all of a session when ``--session`` is given.
-    * ``--until WHEN``: only steps before WHEN (same forms; the bound itself
-      is excluded).
-    * ``--session ID``: only this session: its id, or a prefix of it that no
-      other session shares, as for ``read``.
-    * ``--source WHO``: ``user`` or ``agent``, whose step it is. Tool calls and
-      results belong to agent steps, so ``user`` searches messages only and
-      is refused with an ``--in`` that names no message.
-    * ``--in SURFACES``: comma-separated, from message, arguments, results.
-      Default: all three.
-    * ``--kind KINDS``: comma-separated session kinds (interactive,
-      one_shot_job, turn_audit), or ``all``. Default: every kind except
-      turn_audit, or every kind when ``--session`` is given. An audit
-      session is an automated review of another session's turn and quotes
-      it, so words from real work come back once per audit of that work.
-    * ``-k N``: the most hits to return (default 20, at most 100).
+    ## Scope
 
-    ``--agent``, ``--corpus-root``, ``--all-corpora`` and ``--no-lake`` pick
-    what is read, as they do for ``query``. Without a lake the per-session
-    artifacts are parsed on every run, which is slow on a large corpus.
+    The search is a scan with no index, so it is bounded unless you widen it.
+    Without ``--since`` it looks back 30 days. Without ``--kind`` it leaves out
+    ``turn_audit`` sessions: an audit session is an automated review of another
+    session's turn and quotes it, so words from real work come back once per
+    audit of that work. ``--session`` lifts both defaults for the session it
+    names. ``--agent``, ``--corpus-root``, ``--all-corpora`` and ``--no-lake``
+    pick what is read, as they do for ``query``. Without a lake the per-session
+    files are parsed on every run, which is slow on a large corpus.
 
-    Output
-    ------
-    Ranked by how many distinct terms a hit holds, then newest first. There
-    is no relevance model: the order says only that. Hits that tie on both
-    come in ``session_id``, ``step_id``, ``matched_in``, ``tool_name`` and
-    ``snippet`` order, so the same search over the same data lists them the
-    same way every time. Each hit carries
-    ``session_id``, ``step_id``, ``ts`` (UTC), ``source``, ``matched_in``
-    (message, arguments or results), ``tool_name`` (for arguments),
-    ``terms_matched``, ``kind``, ``snippet`` (the first match between ``>>>``
-    and ``<<<`` with about 90 characters on each side, line breaks as spaces)
-    and ``ref``, the step reference ``atif://<corpus>/<session>#<step>-<step>``,
-    which ``atif-sql read`` takes in place of a session id to show the steps
-    around the hit.
-    JSON is one object: ``query`` (the search as it ran), ``ranking``,
-    ``more`` (true when the cap cut hits off) and ``hits``. In ``query``,
-    ``kinds`` is the list ``--kind`` named, ``"all"`` when every kind was
-    searched, or null when the default rule left out the kinds listed under
-    ``excluded_kinds``. On a TTY the last line counts the hits and names
-    what was left out. CSV is the hit rows, and when hits were cut off it
-    ends with the record ``# truncated: more_hits=true k=<k>`` (the same
-    note goes to stderr).
+    ## Output
 
-    The same search is the ``find_text`` table macro for ``atif-sql query``
-    (see ``atif-sql examples``).
+    Ranked by how many distinct terms a hit holds, then newest first. There is
+    no relevance model: the order says only that. Hits that tie on both come in
+    ``session_id``, ``step_id``, ``matched_in``, ``tool_name`` and ``snippet``
+    order, so the same search over the same data lists them the same way every
+    time. Each hit carries ``session_id``, ``step_id``, ``ts`` (UTC),
+    ``source``, ``matched_in`` (message, arguments or results), ``tool_name``
+    (for arguments), ``terms_matched``, ``kind``, ``snippet`` (the first match
+    between ``>>>`` and ``<<<`` with about 90 characters on each side, line
+    breaks as spaces) and ``ref``, the step reference
+    ``atif://<corpus>/<session>#<step>-<step>``, which ``atif-sql read`` takes
+    in place of a session id to show the steps around the hit.
 
-    Exit codes: 0 ok (no hits is ok), 64 a flag value find can't use (no
-    terms, an unknown --in / --kind / --source value, --source user with an
-    --in that has no message, a --since or --until it can't read, an invalid
-    regular expression or one that matches the empty string, --all-corpora
-    with --no-lake) or ambiguous_session (the --session prefix starts more
-    than one id), 65 session_not_found (no session id starts with
-    --session), 70 runtime, 77 root_refused, 78 lake_unavailable
-    (--all-corpora without a usable lake).
+    JSON is one object: ``query`` (the search as it ran), ``ranking``, ``more``
+    (true when the cap cut hits off) and ``hits``. In ``query``, ``kinds`` is
+    the list ``--kind`` named, ``"all"`` when every kind was searched, or null
+    when the default rule left out the kinds listed under ``excluded_kinds``. On
+    a terminal the last line counts the hits and names what was left out. CSV is
+    the hit rows, and when hits were cut off it ends with the record ``#
+    truncated: more_hits=true k=<k>`` (the same note goes to stderr).
+
+    The same search is the ``find_text`` table macro for ``atif-sql query`` (see
+    ``atif-sql examples``).
+
+    ## Exit codes
+
+    - 0: success; no hits is success
+    - 64 ``invalid_input``: no terms, an unknown ``--in``, ``--kind`` or
+      ``--source`` value, ``--source user`` with an ``--in`` that has no
+      message, a ``--since`` or ``--until`` it can't read, a regular expression
+      that is invalid or matches the empty string, or ``--all-corpora`` with
+      ``--no-lake``
+    - 64 ``ambiguous_session``: the ``--session`` prefix starts more than one
+      session id
+    - 65 ``session_not_found``: no session id starts with ``--session``
+    - 70 ``runtime_error``: a DuckDB error
+    - 77 ``root_refused``: running as uid 0 without ``ATIF_SQL_ALLOW_ROOT=1``
+    - 78 ``lake_unavailable``: ``--all-corpora`` without a usable lake
+
+    Parameters
+    ----------
+    terms
+        The words to look for, as one argument: terms separated by whitespace,
+        with double quotes around a phrase.
+    any_term
+        Take a hit that holds at least one term, in place of every term.
+    regex
+        Read ``TERMS`` as one regular expression (RE2 syntax, case-insensitive).
+    k
+        The most hits to return, at most 100.
+    since
+        Only steps at or after this time: a span back from now (90m, 12h, 30d,
+        2w), an ISO 8601 date or timestamp (UTC unless it carries an offset; a
+        bare date is its midnight), or ``all``. Default: ``30d``, or all of a
+        session when ``--session`` is given.
+    until
+        Only steps before this time, in the same forms. The bound itself is
+        excluded.
+    session
+        Only this session: its id, or a prefix of it that no other session
+        shares, as for ``read``.
+    source
+        ``user`` or ``agent``: whose step it is. Tool calls and results belong
+        to agent steps, so ``user`` searches messages only and is refused with
+        an ``--in`` that names no message.
+    surfaces
+        Where to look, separated by commas: ``message``, ``arguments``,
+        ``results``.
+    kind
+        Only sessions of these kinds, separated by commas (``interactive``,
+        ``one_shot_job``, ``turn_audit``), or ``all``. Default: every kind
+        except ``turn_audit``, or every kind when ``--session`` is given.
+    agent
+        Which agent's corpus to read: ``claude-code`` or ``codex``. Default:
+        ``ATIF_SQL_AGENT``, else ``claude-code``.
+    corpus_root
+        The corpus directory to read, in place of the one ``--agent`` selects.
+    all_corpora
+        Search every corpus the lake holds, in place of one; each hit names its
+        ``corpus``. It needs the lake: exit 78 without a usable one, and 64
+        together with ``--no-lake``.
+    lake
+        Read from the lake when it holds the corpus (the default). ``--no-lake``
+        reads the per-session files, which is slow on a large corpus.
+    fmt
+        ``auto`` is a table on a terminal and JSON on a pipe.
     """
     import duckdb
 

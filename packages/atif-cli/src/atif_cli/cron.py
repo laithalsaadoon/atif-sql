@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 
 cron_app = cyclopts.App(
     name="cron",
-    help="Inspect and (manually) install the atif-sql refresh cron lanes.",
+    help="Print the crontab lines that keep the corpus current, and report on their runs.",
 )
 
 #: The lanes and their crontab schedules — the single source the
@@ -439,18 +439,33 @@ def _exit_invalid_input(message: str) -> NoReturn:
     raise SystemExit(EXIT_CODES["invalid_input"])
 
 
+# docs/CONTRACT-V2.md §Cron: no silent crontab writes. This prints, and a person pastes.
 @cron_app.command
 def install(*, script: Path | None = None) -> None:
-    """Print the crontab block for the refresh lanes — never write it.
+    """Print the crontab lines for the refresh schedule; it never writes your crontab.
 
-    CONTRACT-V2 §Cron: no silent crontab writes. Check ``crontab -l`` for an
-    existing block, then paste this one via ``crontab -e``.
+    The lines run ``atif-sql-refresh.sh`` in three lanes: ``materialize`` every
+    10 minutes, ``llm`` once a day, and ``compact`` once a night. Check
+    ``crontab -l`` for lines already there, then paste these with ``crontab
+    -e``.
+
+    Two of the lanes call a paid model on Amazon Bedrock, unattended:
+    ``materialize`` embeds new steps after each pass, and ``llm`` runs
+    ``atif-sql analyze --no-dry-run`` with its session and dollar ceilings set
+    far above what a corpus reaches. The comment lines printed above the crontab
+    lines say what each lane runs.
+
+    ## Exit codes
+
+    - 0: the lines were printed
+    - 64 ``invalid_input``: the script can't be found from this install, and
+      ``--script`` was not given
 
     Parameters
     ----------
     script
-        Path to ``atif-sql-refresh.sh``; default: discovered from the repo
-        this CLI is (editably) installed from.
+        The path to ``atif-sql-refresh.sh``. Default: the script in the
+        repository this CLI is installed from, when it is an editable install.
     """
     resolved = _resolve_script(script)
     log = resolved.parent / ".run" / "atif-sql-refresh.cron.log"
@@ -468,24 +483,33 @@ def status(
     tail: int = 10,
     fmt: Annotated[OutputFormat, cyclopts.Parameter(name="--format")] = OutputFormat.AUTO,
 ) -> None:
-    """Report each lane's lock holder + last run/skip parsed from the log.
+    """Report each scheduled lane: whether it is running now, its last run, and its last skip.
 
-    Read-only: the lock probe acquires-and-releases nonblocking, perturbing
-    no running lane, and the crontab is only listed.
+    Read-only. For each lane of the refresh schedule it reports whether the
+    lane's lock is held and by which process and, from the refresh log, the last
+    completed run with its exit code and the last skipped tick. The log's last
+    lines follow. The lock is probed without blocking, so a running lane is not
+    disturbed, and the crontab is only listed.
+
+    ## Exit codes
+
+    - 0: the report was printed
+    - 64 ``invalid_input``: no script can be found, or the crontab runs lanes
+      from scripts in more than one directory; pass ``--script``
 
     Parameters
     ----------
     script
-        Path to ``atif-sql-refresh.sh`` (its ``.run/`` sibling holds the
-        locks and log, or the directory ``ATIF_SQL_REFRESH_RUN_DIR`` names
-        in this command's environment); default: the script your crontab
-        runs the lanes from, else the one in the repo this CLI is installed
-        from.
+        The path to ``atif-sql-refresh.sh``. The locks and the log are in the
+        ``.run/`` directory beside it, or in the directory
+        ``ATIF_SQL_REFRESH_RUN_DIR`` names in this command's environment.
+        Default: the script your crontab runs the lanes from, else the one in
+        the repository this CLI is installed from.
     tail
-        How many trailing log lines to include (0 disables). The lines
+        How many trailing log lines to include; 0 leaves them out. The lines
         continue into the rotated files when the live log is shorter.
     fmt
-        ``auto`` = human lines on a TTY, JSON on a pipe.
+        ``auto`` is human lines on a terminal and JSON on a pipe.
     """
     resolved = _resolve_script(script, armed=True)
     run_dir = _run_dir(resolved)

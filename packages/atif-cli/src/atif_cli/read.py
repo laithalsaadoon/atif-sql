@@ -696,107 +696,136 @@ def read(
 ) -> None:
     """Read the steps of one session in order, verbatim, with their tool calls and results.
 
-    One call returns what happened in a stretch of a session: each step's
-    id, timestamp, source and message, every tool call (name, arguments)
-    and every tool result (content, error flag). No model is called and
-    nothing is written.
+    One call returns what happened in a stretch of a session: each step's id,
+    timestamp, source and message, every tool call (name, arguments) and every
+    tool result (content, error flag). No model is called and nothing is
+    written.
 
-    Which session
-    -------------
-    ``SESSION`` is a session id, a prefix of one that no other session in
-    the corpus shares, or a step reference
-    ``atif://<corpus>/<session>#<from>-<to>`` (``#<step>`` is one step, no
-    fragment the whole session). A reference names its corpus, so it opens
-    without ``--agent`` or ``--corpus-root`` when that corpus is the
-    selected one or one the lake holds. ``search`` prints a reference per
-    hit, and every ``read`` prints the reference of the window it returned.
+    ## Which session
 
-    Which steps
-    -----------
-    --from N --to M   Steps N to M, inclusive. Either may be left out:
-                      ``--from N`` reads on from N, ``--to M`` reads the
-                      steps that end at M.
-    --around N        Step N with ``--context`` steps on each side.
-    --uuid U          The step built from the raw record with uuid U (what
-                      ``search`` and the analytics views call ``uuid``),
-                      with ``--context`` steps on each side.
-    --context K       Steps on each side of ``--around`` / ``--uuid``
-                      (default 5).
+    ``SESSION`` is a session id, a prefix of one that no other session in the
+    corpus shares, or a step reference ``atif://<corpus>/<session>#<from>-<to>``
+    (``#<step>`` is one step, and no fragment is the whole session). A reference
+    names its corpus, so it opens without ``--agent`` or ``--corpus-root`` when
+    that corpus is the selected one or one the lake holds. ``sessions``,
+    ``find`` and ``search`` print a reference per line, and every ``read``
+    prints the reference of the window it returned.
 
-    With none of these, the session is read from its first step. A
+    ## Which steps
+
+    ``--from`` and ``--to`` give a range, ``--around`` gives a step with its
+    neighbors, and ``--uuid`` gives the step built from one raw record. Give one
+    of the three. With none, the session is read from its first step. A
     reference's fragment is its range, so it can't be combined with them.
 
-    Caps
-    ----
-    --max-steps N     At most N steps per call (default 60).
-    --max-chars N     At most N characters of transcript text across the
-                      window (default 32000), shared so short steps stay
-                      whole and long ones are cut in the middle, never
-                      below 256 characters a step or 40 a text.
-    --full            No character budget: every step whole.
+    ## Caps
 
-    The output says what was left out: ``truncated`` (text was cut; each
-    cut is marked in place as ``...[N chars clipped]...``, the marker
-    ``query --max-cell-chars`` leaves),
-    ``more_before`` / ``more_after`` with ``prev_to`` / ``next_from`` (the
-    ``--to`` / ``--from`` that continue), and the ``policy`` in force.
+    One call returns at most ``--max-steps`` steps and ``--max-chars``
+    characters of transcript text, and its output says what was left out:
+    ``truncated`` (text was cut; each cut is marked in place as ``...[N chars
+    clipped]...``, the marker ``query --max-cell-chars`` leaves),
+    ``more_before`` and ``more_after`` with ``prev_to`` and ``next_from`` (the
+    ``--to`` and ``--from`` that continue), and the ``policy`` in force.
 
-    Output
-    ------
+    ## Output
+
     ``--format json`` (the default on a pipe) is one object: ``ref``,
     ``corpus``, ``session_id``, ``from``, ``to``, ``session`` (its first and
     last step id and step count), the fields above, ``chars`` and
     ``chars_total`` (returned and before cuts), and ``steps``: each with
-    ``step_id``, ``ts``, ``source``, ``uuid``, ``is_sidechain``,
-    ``agent_id``, ``message``, ``tool_calls`` (``tool_use_id``, ``name``,
-    ``arguments`` as JSON text), ``tool_results`` (``tool_use_id``,
-    ``content``, ``is_error``, ``stdout_repeat``), ``chars`` and
-    ``truncated``.
-    ``--format text`` (the default on a TTY) is the same window as a
+    ``step_id``, ``ts``, ``source``, ``uuid``, ``is_sidechain``, ``agent_id``,
+    ``message``, ``tool_calls`` (``tool_use_id``, ``name``, ``arguments`` as
+    JSON text), ``tool_results`` (``tool_use_id``, ``content``, ``is_error``,
+    ``stdout_repeat``), ``chars`` and ``truncated``.
+
+    ``--format text`` (the default on a terminal) is the same window as a
     labeled transcript: a ``[step N]`` line, then ``[source ts] message``,
-    ``[tool_use:name ts] arguments`` and ``[tool_result id ts] content``
-    lines. In text a step's own ``[step `` is written ``(step `` so only a
-    real header starts that way; JSON carries the text unchanged.
+    ``[tool_use:name ts] arguments`` and ``[tool_result id ts] content`` lines.
+    Where a step's own text holds ``[step`` and a space, the text form prints
+    ``(step`` in its place, so only a real header starts that way; JSON carries
+    the text unchanged.
 
-    A Bash result prints once
-    -------------------------
-    Claude Code records a Bash result twice, as the result the model saw
-    and as a structured copy of the command's output, and the stored text
-    holds both: the result, then the copy as a ``[stdout]`` block. Text
-    leaves that block out when the result already holds its text (the
-    result is that text, or starts with it and goes on, as it does when
-    the command also wrote to stderr). Every other block stays
-    (``[stderr]``, ``[exit_code]``, ``[interrupted]``, ``[metadata]``, the
-    ``[error]`` line of a failed call), and a block whose text isn't in
-    the result, such as the full output behind a preview, prints as
-    stored. The character budget then counts what is printed. JSON is the
-    verbatim form: ``content`` is the stored text with both copies,
-    ``chars`` and the budget count all of it, and ``stdout_repeat`` is
-    true on a result whose ``[stdout]`` block text leaves out.
+    ## A Bash result prints once
 
-    Where the rows come from
-    ------------------------
-    The lake when it holds the corpus, like ``query``; otherwise (after a
-    one-line warning, or with ``--no-lake``) the per-session files, which
-    is slow on a large corpus and yields a step's tool calls in no fixed
-    order. The rows are the ``transcript`` table macro's, so
-    ``atif-sql query "SELECT * FROM transcript('<session id>', 1, 30)"``
-    returns the same window uncapped, as stored.
+    Claude Code records a Bash result twice, as the result the model saw and as
+    a structured copy of the command's output, and the stored text holds both:
+    the result, then the copy as a ``[stdout]`` block. Text leaves that block
+    out when the result already holds its text (the result is that text, or
+    starts with it and goes on, as it does when the command also wrote to
+    stderr). Every other block stays (``[stderr]``, ``[exit_code]``,
+    ``[interrupted]``, ``[metadata]``, the ``[error]`` line of a failed call),
+    and a block whose text isn't in the result, such as the full output behind a
+    preview, prints as stored. The character budget then counts what is printed.
+    JSON is the verbatim form: ``content`` is the stored text with both copies,
+    ``chars`` and the budget count all of it, and ``stdout_repeat`` is true on a
+    result whose ``[stdout]`` block text leaves out.
 
-    Exit codes: 0 success (an empty ``steps`` when the range holds none),
-    64 invalid_input (conflicting or malformed flags, a malformed
-    reference, a corpus the reference names that isn't available) or
-    ambiguous_session (the prefix starts more than one id), 65
-    session_not_found or step_not_found (``--around`` / ``--uuid`` names no
-    step of the session), 70 runtime_error, 77 root_refused.
+    ## Where the rows come from
 
-    Examples
-    --------
-    ::
+    The lake when it holds the corpus, as for ``query``; otherwise, after a
+    one-line warning or with ``--no-lake``, the per-session files, which is slow
+    on a large corpus and yields a step's tool calls in no fixed order. The rows
+    are the ``transcript`` table macro's, so ``atif-sql query "SELECT * FROM
+    transcript('<session id>', 1, 30)"`` returns the same window uncapped, as
+    stored.
 
-        atif-sql read 0a1b2c3d --around 120
-        atif-sql read 0a1b2c3d --from 61 --format text
-        atif-sql read 'atif://projects-1a2b3c4d/0a1b2c3d-...#118-122' --full
+    ## Examples
+
+    ```sh
+    atif-sql read 0a1b2c3d --around 120
+    atif-sql read 0a1b2c3d --from 61 --format text
+    atif-sql read 'atif://projects-1a2b3c4d/0a1b2c3d-...#118-122' --full
+    ```
+
+    ## Exit codes
+
+    - 0: success; ``steps`` is empty when the range holds none
+    - 64 ``invalid_input``: conflicting or malformed flags, a malformed
+      reference, or a reference to a corpus that isn't available
+    - 64 ``ambiguous_session``: the prefix starts more than one session id
+    - 65 ``session_not_found``: no session id starts with the text given
+    - 65 ``step_not_found``: ``--around`` or ``--uuid`` names no step of the
+      session
+    - 70 ``runtime_error``: a DuckDB error
+    - 77 ``root_refused``: running as uid 0 without ``ATIF_SQL_ALLOW_ROOT=1``
+
+    Parameters
+    ----------
+    session
+        A session id, a prefix of one that no other session shares, or a step
+        reference ``atif://<corpus>/<session>#<from>-<to>``.
+    from_step
+        The first step to read. Without ``--to``, it reads on from here.
+    to_step
+        The last step to read, inclusive. Without ``--from``, it reads the steps
+        that end here.
+    around
+        Read this step with ``--context`` steps on each side.
+    uuid
+        Read the step built from the raw record with this uuid (what ``search``
+        and the analytics views call ``uuid``), with ``--context`` steps on each
+        side.
+    context
+        How many steps to read on each side of ``--around`` or ``--uuid``.
+    max_steps
+        The most steps one call returns.
+    max_chars
+        The most characters of transcript text one call returns. The budget is
+        shared across the window, so short steps stay whole and long ones are
+        cut in the middle, never below 256 characters a step or 40 a text.
+    full
+        No character budget: every step whole. ``--max-steps`` still applies.
+    agent
+        Which agent's corpus to read: ``claude-code`` or ``codex``. Default:
+        ``ATIF_SQL_AGENT``, else ``claude-code``.
+    corpus_root
+        The corpus directory to read, in place of the one ``--agent`` selects.
+    lake
+        Read from the lake when it holds the corpus (the default). ``--no-lake``
+        reads the per-session files, which is slow on a large corpus.
+    fmt
+        ``json`` is one object and ``text`` is a labeled transcript. ``auto`` is
+        ``text`` on a terminal and ``json`` on a pipe.
     """
     error_fmt = _error_format(fmt)
     target = session

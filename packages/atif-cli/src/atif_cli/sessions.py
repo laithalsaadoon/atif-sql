@@ -296,62 +296,84 @@ def sessions(
     ``one_shot_job`` or ``turn_audit``, from ``session_outcomes``), its step
     count, its estimated cost (empty when a step's model has no price), the
     first thing a human typed in it cut to 160 characters, and the first
-    sentence of its story when ``atif-sql analyze --narrate`` has written
-    one. Reads the lake when it holds the corpus, like ``query``. Free: no
-    model call.
+    sentence of its story when ``atif-sql analyze --narrate`` has written one.
+    It reads the lake when it holds the corpus, as ``query`` does. It makes no
+    model call and costs nothing.
 
-    Flags
-    -----
-    ::
+    Without ``--since``, the listing pages back from the newest session through
+    every session the corpus holds. Without ``--kind``, it leaves out
+    ``turn_audit`` sessions, the automated reviews of other sessions' turns, as
+    ``find`` does. Where stories exist, every listing also makes one pass over
+    the step ids to read them.
 
-        --since    Sessions that started at or after this instant: a span
-                   back from now (90m, 12h, 30d, 2w), an ISO 8601 date
-                   (2026-03-01, its midnight) or timestamp, or "all". No
-                   offset means UTC.
-        --until    Sessions that started before this instant, in the same
-                   forms. The bound itself is excluded, so a week is
-                   --since 2026-03-01 --until 2026-03-08.
-        --kind     Keep one kind, or several separated by commas, or "all".
-                   Default: every kind except turn_audit, the automated
-                   reviews of other sessions' turns, as for find. A kind
-                   filter, the default included, classifies every session
-                   before it can cut the page, so it reads every main-chain
-                   step's text: seconds on a large corpus. --kind all
-                   skips that. (Where stories exist, every listing also
-                   makes one pass over the step ids to read them.)
-        --cwd      Keep sessions whose working directory contains this text.
-        --limit    Lines per page, 1 to 500 (default 50).
-        --cursor   Continue after the last line of an earlier page: the
-                   next_cursor that page printed. Pass the same filters.
-        --agent, --corpus-root, --all-corpora, --no-lake
-                   Pick what is read, as for query.
+    ## Output
 
-    Output
-    ------
-    TTY: a table, then ``more: repeat with --cursor <cursor>`` when another
-    page exists. Piped or ``--format json``: ``{"sessions": [{session_id,
-    corpus, started_at, kind, step_count, total_cost_usd, cwd, first_ask,
-    story, ref}, ...], "count", "limit", "next_cursor", "filters"}``.
-    ``next_cursor`` is null on the last page. ``filters`` is the listing as
-    it ran: ``since``, ``until``, ``kind`` (the kinds asked for, or null),
+    On a terminal: a table, then ``more: repeat with --cursor <cursor>`` when
+    another page exists. On a pipe or with ``--format json``: ``{"sessions":
+    [{session_id, corpus, started_at, kind, step_count, total_cost_usd, cwd,
+    first_ask, story, ref}, ...], "count", "limit", "next_cursor", "filters"}``.
+    ``next_cursor`` is null on the last page. ``filters`` is the listing as it
+    ran: ``since``, ``until``, ``kind`` (the kinds asked for, or null),
     ``excluded_kinds`` (the kinds the default rule left out) and ``cwd``.
     ``ref`` is the session's step reference,
     ``atif://<corpus>/<session>#1-<steps>``, which ``atif-sql read`` takes in
     place of a session id.
 
-    Exit codes: 0 ok (an empty page included), 64 a malformed flag value or
-    ``--all-corpora`` with ``--no-lake``, 70 a DuckDB runtime error, 77
-    running as uid 0 without ``ATIF_SQL_ALLOW_ROOT=1``, 78 ``--all-corpora``
-    without a usable lake.
+    ## Examples
 
-    Examples
-    --------
-    ::
+    ```sh
+    atif-sql sessions --since 7d
+    atif-sql sessions --since 2026-03-01 --until 2026-03-08
+    atif-sql sessions --kind interactive --limit 20 --format json
+    atif-sql sessions --cwd /work/api --cursor <next_cursor>
+    ```
 
-        atif-sql sessions --since 7d
-        atif-sql sessions --since 2026-03-01 --until 2026-03-08
-        atif-sql sessions --kind interactive --limit 20 --format json
-        atif-sql sessions --cwd /work/api --cursor <next_cursor>
+    ## Exit codes
+
+    - 0: success; an empty page is success
+    - 64 ``invalid_input``: a malformed flag value, or ``--all-corpora`` with
+      ``--no-lake``
+    - 70 ``runtime_error``: a DuckDB error
+    - 77 ``root_refused``: running as uid 0 without ``ATIF_SQL_ALLOW_ROOT=1``
+    - 78 ``lake_unavailable``: ``--all-corpora`` without a usable lake
+
+    Parameters
+    ----------
+    since
+        Only sessions that started at or after this time: a span back from now
+        (90m, 12h, 30d, 2w), an ISO 8601 date (``2026-03-01``, its midnight) or
+        timestamp, or ``all``. No offset means UTC.
+    until
+        Only sessions that started before this time, in the same forms. The
+        bound itself is excluded, so a week is ``--since 2026-03-01 --until
+        2026-03-08``.
+    kind
+        Keep one kind, or several separated by commas, or ``all``. Default:
+        every kind except ``turn_audit``. A kind filter, the default included,
+        classifies every session before it can cut the page, so it reads every
+        main-chain step's text, which takes seconds on a large corpus; ``--kind
+        all`` skips that.
+    cwd
+        Keep sessions whose working directory contains this text.
+    limit
+        Lines per page, from 1 to 500.
+    cursor
+        Continue after the last line of an earlier page: the ``next_cursor``
+        that page printed. Pass the same filters.
+    agent
+        Which agent's corpus to read: ``claude-code`` or ``codex``. Default:
+        ``ATIF_SQL_AGENT``, else ``claude-code``.
+    corpus_root
+        The corpus directory to read, in place of the one ``--agent`` selects.
+    all_corpora
+        List the sessions of every corpus the lake holds, in place of one; each
+        line names its ``corpus``. It needs the lake: exit 78 without a usable
+        one, and 64 together with ``--no-lake``.
+    lake
+        Read from the lake when it holds the corpus (the default). ``--no-lake``
+        reads the per-session files, which is slow on a large corpus.
+    fmt
+        ``auto`` is a table on a terminal and JSON on a pipe.
     """
     from atif_duck.domain.authorship import AUDIT_KINDS
 

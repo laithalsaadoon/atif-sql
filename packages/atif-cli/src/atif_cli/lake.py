@@ -94,22 +94,33 @@ def rebuild(
 ) -> None:
     """Load every corpus's per-session artifacts into a fresh lake, then swap it into place.
 
+    The lake is the one copy of every corpus's rows that ``query`` and the other
+    reading commands read. This command creates it, and builds it again from the
+    per-session artifacts whenever you ask; ``materialize`` keeps it current in
+    between. No model is called.
+
+    It installs DuckDB's ``ducklake`` extension first when it is missing, which
+    is the one network fetch the lake needs (``query`` never installs it). The
+    new lake is built beside the old one and renamed into place when it is
+    complete, so a reader sees one lake or the other.
+
+    ## Exit codes
+
+    - 0: the lake was rebuilt
+    - 64 ``invalid_input``: no corpus to load, or two corpora whose directories
+      have the same name
+
     Parameters
     ----------
     corpus_root
-        A corpus to load; repeat for more. Default: every corpus the current
-        lake holds, plus every directory under ``ATIF_SQL_CORPUS_BASE``
+        A corpus to load; repeat the flag for more. Default: every corpus the
+        current lake holds, plus every directory under ``ATIF_SQL_CORPUS_BASE``
         (default ``~/.atif-sql/corpus``) that holds ``sessions/``.
     lake_root
-        The lake to rebuild (default ``ATIF_SQL_LAKE_ROOT``, else
-        ``~/.atif-sql/lake``).
+        The lake to rebuild. Default: ``ATIF_SQL_LAKE_ROOT``, else
+        ``~/.atif-sql/lake``.
     fmt
-        ``auto`` = human lines on a TTY, JSON on a pipe.
-
-    Installs the ``ducklake`` DuckDB extension first when it is missing (the
-    one network fetch the lake needs; ``query`` never installs it). The new
-    lake is built beside the old one under the writer lock and renamed into
-    place when complete, so a reader sees one lake or the other.
+        ``auto`` is human lines on a terminal and JSON on a pipe.
     """
     from atif_duck.infrastructure.lake import (
         LakeCorpusConflictError,
@@ -167,21 +178,30 @@ def verify(
 ) -> None:
     """Compare every session's lake rows with its per-session artifacts; exit 65 on a difference.
 
-    Per table and session: the row count and an order-free content hash of
-    the lake's rows against the same over what the per-session path reads.
-    Exits 0 when all match, 65 (``lake_mismatch``) when any differs, 78
-    (``lake_unavailable``) when there is no lake or its schema is stale.
+    For each table and session, it compares the row count and an order-free
+    content hash of the lake's rows with the same over what the per-session
+    files hold. It changes neither the lake nor a corpus, and calls no model. A
+    write that lands while it runs can show up as a difference; run it again.
+
+    ## Exit codes
+
+    - 0: every session matches
+    - 65 ``lake_mismatch``: at least one session differs; ``atif-sql lake
+      rebuild`` loads every corpus again
+    - 78 ``lake_unavailable``: there is no lake, or its schema is stale; run
+      ``atif-sql lake rebuild``
 
     Parameters
     ----------
     corpus_root
-        Verify only this corpus; repeat for more. Default: every corpus the lake holds.
+        Verify only this corpus; repeat the flag for more. Default: every corpus
+        the lake holds.
     lake_root
-        The lake to verify (default ``ATIF_SQL_LAKE_ROOT``).
+        The lake to verify. Default: ``ATIF_SQL_LAKE_ROOT``.
     limit
-        How many differences to list (all are counted).
+        How many differences to list. All of them are counted.
     fmt
-        ``auto`` = human lines on a TTY, JSON on a pipe.
+        ``auto`` is human lines on a terminal and JSON on a pipe.
     """
     from atif_duck.infrastructure.lake import (
         LakeCorpus,
@@ -256,14 +276,15 @@ def status(
 ) -> None:
     """Report the lake: present, schema current, corpora, snapshots, files, last write.
 
-    Read from the published reader catalog, so it never waits on a writer.
+    It reads the published reader catalog, so it never waits on a writer.
+    ``atif-sql status`` reports the same state for one corpus.
 
     Parameters
     ----------
     lake_root
-        The lake to report on (default ``ATIF_SQL_LAKE_ROOT``).
+        The lake to report on. Default: ``ATIF_SQL_LAKE_ROOT``.
     fmt
-        ``auto`` = human lines on a TTY, JSON on a pipe.
+        ``auto`` is human lines on a terminal and JSON on a pipe.
     """
     from atif_duck.infrastructure.lake import lake_status
 
@@ -301,22 +322,36 @@ def compact(
 ) -> None:
     """Merge small files, expire old snapshots, and remove the files nothing references.
 
+    Every ``materialize`` pass adds small files to the lake. This merges them,
+    rewrites the files that hold mostly deleted rows, expires the snapshots
+    older than ``--expire-older-than-days``, and removes files nothing
+    references once they are an hour old, so a reader in flight keeps every file
+    it names. No model is called.
+
+    ## Exit codes
+
+    - 0: the lake was compacted
+    - 64 ``invalid_input``: a negative ``--expire-older-than-days``, or a
+      ``--memory-limit`` that is not a positive size
+    - 70 ``runtime_error``: a DuckDB error, most likely a merge that ran out of
+      memory; nothing was published, and readers keep the previous catalog
+    - 78 ``lake_unavailable``: there is no usable lake; run ``atif-sql lake
+      rebuild``
+
     Parameters
     ----------
     expire_older_than_days
-        Expire snapshots older than this (default ``ATIF_SQL_LAKE_EXPIRE_DAYS``,
-        else 30). Files only expired snapshots referenced are then removed,
-        once an hour old, so a reader in flight keeps every file it names.
+        Expire snapshots older than this many days. Default:
+        ``ATIF_SQL_LAKE_EXPIRE_DAYS``, else 30. Files that only expired
+        snapshots referenced are then removed once they are an hour old.
     memory_limit
-        DuckDB's memory budget for the run, as a size (``2GiB``, ``1500MB``),
-        instead of the one derived from the host and cgroup. The writer's own
-        2 GiB ceiling still applies. The nightly refresh lane passes one that
-        fits its memory scope, so a sizing mistake can't shrink the budget
-        until the merge runs out of memory.
+        DuckDB's memory budget for the run, as a size (``2GiB``, ``1500MB``), in
+        place of the one derived from the host and its cgroup. The writer's own
+        2 GiB ceiling still applies.
     lake_root
-        The lake to compact (default ``ATIF_SQL_LAKE_ROOT``).
+        The lake to compact. Default: ``ATIF_SQL_LAKE_ROOT``.
     fmt
-        ``auto`` = human lines on a TTY, JSON on a pipe.
+        ``auto`` is human lines on a terminal and JSON on a pipe.
     """
     from atif_duck.infrastructure.lake import (
         DEFAULT_WRITER_MEMORY_BYTES,

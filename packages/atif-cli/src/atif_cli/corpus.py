@@ -321,31 +321,42 @@ def slim(
 ) -> None:
     """Convert corpora to the compressed layout; a dry run (the default) only reports.
 
-    Compresses every plain ``trajectory.json``, ``edges.jsonl`` and
-    ``session_events.jsonl`` in place (each read back and compared before the
-    plain file is removed), then deletes the per-session parquet once ``lake
-    verify``, reading the corpus without it, is clean. Reports the bytes each
-    corpus frees. Exits 0 when every corpus is done, 65 (``lake_mismatch``)
-    or 78 (``lake_unavailable``) when a corpus kept its parquet for that
-    reason, 70 when a file could not be compressed.
+    A session in the old layout is stored as plain JSON files with per-session
+    parquet beside them. ``slim`` compresses every plain ``trajectory.json``,
+    ``edges.jsonl`` and ``session_events.jsonl`` in place (each copy is read
+    back and compared before the plain file is removed), then deletes the
+    per-session parquet once ``lake verify``, reading the corpus without it,
+    comes back clean. It reports the bytes each corpus frees. Without
+    ``--no-dry-run`` it changes nothing, and its byte counts are exact. No model
+    is called.
 
-    Run it while no materialize pass is running: a pass that replaces a
-    session mid-slim leaves that session in the new layout anyway, but the
-    lake verify may then report it as differing.
+    Run it while no ``materialize`` pass is running: a pass that replaces a
+    session during the run leaves that session in the new layout anyway, but
+    ``lake verify`` may then report it as differing.
+
+    ## Exit codes
+
+    - 0: every corpus is done, or the dry run was reported
+    - 64 ``invalid_input``: no corpus to slim; pass ``--corpus-root``
+    - 65 ``lake_mismatch``: a corpus kept its parquet because the lake's rows
+      differ from it
+    - 70 ``runtime_error``: a file could not be compressed
+    - 78 ``lake_unavailable``: a corpus kept its parquet because no usable lake
+      holds it
 
     Parameters
     ----------
     corpus_root
-        A corpus to slim; repeat for more. Default: every corpus the lake
-        holds, plus every directory under ``ATIF_SQL_CORPUS_BASE`` (default
+        A corpus to slim; repeat the flag for more. Default: every corpus the
+        lake holds, plus every directory under ``ATIF_SQL_CORPUS_BASE`` (default
         ``~/.atif-sql/corpus``) that holds ``sessions/``.
     lake_root
-        The lake that vouches for the corpora (default ``ATIF_SQL_LAKE_ROOT``).
+        The lake that vouches for the corpora. Default: ``ATIF_SQL_LAKE_ROOT``.
     dry_run
-        Report what would change (exact byte counts) and change nothing.
+        Report what would change, with exact byte counts, and change nothing.
         ``--no-dry-run`` acts.
     fmt
-        ``auto`` = human lines on a TTY, JSON on a pipe.
+        ``auto`` is human lines on a terminal and JSON on a pipe.
     """
     from atif_cli.lake import (
         discover_corpora,

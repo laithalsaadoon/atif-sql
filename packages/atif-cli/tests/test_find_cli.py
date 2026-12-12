@@ -13,6 +13,7 @@ the August one.
 from __future__ import annotations
 
 import contextlib
+import inspect
 import io
 import json
 from datetime import UTC, datetime
@@ -450,7 +451,6 @@ def test_the_help_text_names_the_markers_the_bounds_and_the_kinds() -> None:
         MATCH_START,
         MATCH_END,
         f"about {SNIPPET_CONTEXT_CHARS} characters",
-        f"default {K_DEFAULT}",
         f"at most {K_MAX}",
         *FIND_SURFACES,
         *SESSION_KINDS,
@@ -458,6 +458,8 @@ def test_the_help_text_names_the_markers_the_bounds_and_the_kinds() -> None:
         "Ranked by how many distinct terms a hit holds, then newest first",
     ):
         assert needle in doc, needle
+    # The default number of hits is not in the prose: the flag's row prints it from the signature.
+    assert inspect.signature(find).parameters["k"].default == K_DEFAULT
     description = DESCRIPTIONS["find_text"]
     assert MATCH_START in description
     assert MATCH_END in description
