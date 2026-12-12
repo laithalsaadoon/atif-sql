@@ -157,7 +157,7 @@ describe("rewriteTwin", () => {
     })
   })
 
-  it("addresses the root twin as index.md, never the dotfile the Pages artifact drops", () => {
+  it("addresses the root twin as index.md, never a dotfile the Pages artifact would drop", () => {
     expect(twinOf("/atif-sql", "")).toBe("/atif-sql/index.md")
   })
 })

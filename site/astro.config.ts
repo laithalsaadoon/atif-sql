@@ -147,10 +147,7 @@ export default defineConfig({
      * touched. `starlight-base-path` fixes the tree; this fixes the twins. It is idempotent.
      */
     baseRawLinks(SITE_BASE),
-    /*
-     * The twin half of the relative `.md` link rewrite, and the root twin's move from the dotfile
-     * `.md` (which `actions/upload-pages-artifact` drops with every hidden file) to `index.md`.
-     */
+    /* The twin half of the relative `.md` link rewrite. */
     rawTwinLinks(markdownLinkOptions),
     /*
      * Diagrams render at BUILD time. A client-rendered diagram is absent from the raw twin, from all
@@ -207,7 +204,11 @@ export default defineConfig({
          * A seventh plugin gets read before it gets installed: list its `injectRoute` patterns and
          * its `components` keys, and check them against this table.
          */
-        starlightMdTxt(),
+        /*
+         * `notFoundPage`: `Head.astro` links a Markdown twin from every page's head, the 404 page's
+         * included, and without this option the plugin writes no `404.md` for that link to reach.
+         */
+        starlightMdTxt({ notFoundPage: true }),
         starlightLlmsTxt({
           projectName: "atif-sql",
           description: SITE_DESCRIPTION,

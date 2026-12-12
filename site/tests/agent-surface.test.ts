@@ -387,6 +387,20 @@ describe("the head discovery block", () => {
     }
   })
 
+  it("names a Markdown twin that exists from the 404 page too, which is no page of the collection", () => {
+    /*
+     * `Head.astro` gives every page the same discovery block, the 404 page included, and no other
+     * case here reads `404.html`: the page list is every directory that holds an `index.html`.
+     * `starlight-md-txt` writes `404.md` only with `notFoundPage: true`.
+     */
+    const href = /<link rel="alternate"[^>]*type="text\/markdown"[^>]*href="([^"]+)"/.exec(
+      readDist("404.html")
+    )?.[1]
+    expect(href).toBeDefined()
+    const target = served(new URL(href ?? "").pathname)
+    expect(existsSync(join(dist, target)), `404.html: ${href} resolves to nothing`).toBe(true)
+  })
+
   it("declares which relations are conventions and which are ours", () => {
     const links = discoveryLinks(CONFIG.agentPage, CONTEXT)
     const invented = links.filter((link) => link.warrant === "invention")
@@ -479,8 +493,8 @@ describe("the JSON-LD graph", () => {
 
 describe("the raw-Markdown route", () => {
   it("maps the site root to the route the raw-twin plugin actually injects", () => {
-    // The root entry's id is the empty string or `index`, and both map to `<base>/index.md`: the
-    // dotfile `<base>/.md` starlight-md-txt writes never reaches the Pages artifact.
+    // The root entry's id is the empty string or `index`, and both map to `<base>/index.md`, the
+    // file starlight-md-txt writes. A dotfile `<base>/.md` would never reach the Pages artifact.
     expect(rawMarkdownUrl("", CONTEXT).pathname).toBe(`${CONFIG.probeBase}/index.md`)
     expect(rawMarkdownUrl("index", CONTEXT).pathname).toBe(`${CONFIG.probeBase}/index.md`)
     expect(rawMarkdownUrl("guide/install", CONTEXT).pathname).toBe(

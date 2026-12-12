@@ -116,13 +116,11 @@ export const siteUrl = (relative: string, context: SiteContext): URL =>
 /**
  * The raw-Markdown route for a docs entry.
  *
- * `starlight-md-txt` injects `/[...slug].md` and maps the root entry — whose id is the empty string
- * or `index` — to an undefined slug, so it writes the site root's raw route as the dotfile
- * `<base>/.md` (`node_modules/starlight-md-txt/dist/route.js:124`). A dotfile never reaches the
- * deployed site: `actions/upload-pages-artifact` tars the build with `--exclude=.[^/]*`, and
- * `<base>/.md` answered 404 on 2026-10-09 while every other twin answered 200. So
- * `src/lib/markdown-links.ts` renames it to `<base>/index.md` after the build, and the root entry's
- * twin is addressed there.
+ * `starlight-md-txt` injects `/[...slug].md` and writes the root entry, whose id is the empty
+ * string or `index`, at `<base>/index.md` (`markdownSlug` in its `dist/paths.js`). The name matters
+ * on GitHub Pages: `actions/upload-pages-artifact` tars the build with `--exclude=.[^/]*`, so a
+ * root twin written as the dotfile `<base>/.md` never reaches the deployed site, and
+ * `scripts/docs_links.py` fails a build that holds one.
  */
 export const rawMarkdownUrl = (entryId: string, context: SiteContext): URL =>
   siteUrl(`${entryId === "index" || entryId === "" ? "index" : entryId}.md`, context)
