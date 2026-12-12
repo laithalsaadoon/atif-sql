@@ -1,6 +1,6 @@
 ---
 title: atif-sql
-description: "ATIF-native analytics over Claude Code and Codex CLI agent trajectories: convert sessions to ATIF, materialize a corpus, query it through DuckDB views."
+description: atif-sql turns the session files Claude Code and Codex write into one history you can search and query on your own machine.
 ---
 
 atif-sql reads Claude Code session transcripts and Codex CLI rollouts, converts each session to

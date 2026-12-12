@@ -4,7 +4,7 @@ One section per package: what the package does, then the files in it that carry 
 with the line to open. The [system overview](system-overview.md) says how the packages fit
 together, and [data flow](data-flow.md) follows a command through them.
 
-The uv workspace members live under `packages/*`, declared at `pyproject.toml:110`. The root is
+The uv workspace members live under `packages/*`, declared at `pyproject.toml:111`. The root is
 both the workspace and the one published distribution: its `[project]` table builds a single
 `atif-sql` wheel carrying all seven module trees, its dependency list is the union of the members'
 third-party requirements, and it also holds the shared dev dependency-group and the shared tool
@@ -12,12 +12,12 @@ config (`pyproject.toml:1`, `:16`, `:34`). The internal import graph is a
 star: atif-cli declares five of its six siblings as `==`-pinned dependencies
 (`packages/atif-cli/pyproject.toml:32-36`) and reaches atif-models only through atif-analytics,
 plus one further edge from atif-analytics to atif-models that a `forbidden` import-linter contract
-leaves open while it closes every other atif-analytics edge (`pyproject.toml:628`), with every pair
-among the other five members closed by an `independence` contract (`pyproject.toml:623`). Outside
+leaves open while it closes every other atif-analytics edge (`pyproject.toml:629`), with every pair
+among the other five members closed by an `independence` contract (`pyproject.toml:624`). Outside
 atif-cli's adapter modules, which `atif_cli.app` imports only inside command bodies, every
 cross-package import sits inside a function body or a `TYPE_CHECKING` block, so the CLI's fast path
 pulls in no duckdb, harbor, boto3, or polars, which is why `PLC0415` is ignored
-workspace-wide (`pyproject.toml:227`).
+workspace-wide (`pyproject.toml:228`).
 
 ## atif-analytics
 
@@ -39,7 +39,7 @@ domain models whose field descriptions are themselves part of the prompt surface
 (`packages/atif-analytics/src/atif_analytics/domain/models.py:3`). Who wrote a user step comes from
 `atif_analytics.domain.authorship`, a pinned twin of the rule table in atif-duck
 (`packages/atif-analytics/src/atif_analytics/domain/authorship.py`). Apart from atif-cli, this
-is the one member permitted to import a sibling: atif-models and nothing else (`pyproject.toml:628`).
+is the one member permitted to import a sibling: atif-models and nothing else (`pyproject.toml:629`).
 
 - `packages/atif-analytics/src/atif_analytics/application/prompts.py`: the system prompts, public
   constants assembled at `packages/atif-analytics/src/atif_analytics/application/prompts.py:1053-1065`
@@ -137,7 +137,7 @@ macros register separately, each only when its backing parquet is populated, bec
 `atif-sql analyze` run is the default state
 (`packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191`). It has `domain/` and
 `infrastructure/` but no `application/`, and unlike atif-models, the other member with that shape,
-it carries no layers contract (`pyproject.toml:570`).
+it carries no layers contract (`pyproject.toml:571`).
 
 - `packages/atif-duck/src/atif_duck/infrastructure/registry.py`: the raw readers
   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:637`), most of the core views
@@ -559,7 +559,7 @@ a dev dependency, for the identity test only.
 A deliberately narrow seam: a system prompt, a user prompt, and a pydantic schema in; a validated
 instance of that schema out (`packages/atif-models/src/atif_models/domain/ports.py:131`). Its only
 in-repo consumer is atif-analytics, the single edge the `forbidden` contract leaves open
-(`pyproject.toml:628`), and the registry is the only place in the workspace where a language model's Bedrock id
+(`pyproject.toml:629`), and the registry is the only place in the workspace where a language model's Bedrock id
 is written down (the embedding model's id is a default in atif-embed's settings,
 `packages/atif-embed/src/atif_embed/infrastructure/settings.py:59`), so a pipeline names a family and a size alias and lets `resolve` pick the id
 (`packages/atif-models/src/atif_models/domain/registry.py:6`, `:239`). Small, medium, and large resolve
