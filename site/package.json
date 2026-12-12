@@ -11,7 +11,7 @@
   },
   "scripts": {
     "sync": "node scripts/sync-ccu.mjs --source ../docs --target src/content/docs",
-    "authored": "node scripts/authored-pages.mjs --source authored --target src/content/docs",
+    "authored": "node scripts/authored-pages.mjs --source authored --target src/content/docs --readme ../README.md",
     "content": "pnpm run sync && pnpm run authored",
     "gate:braces": "node gates/brace-gate.mjs src/content/docs",
     "gate:braces:tree": "node gates/brace-gate.mjs --allow-empty ../docs/architecture ../docs/reference ../docs/behavior ../docs/analysis ../docs/diagrams ../docs/insights",

@@ -1,39 +1,51 @@
 #!/usr/bin/env node
 /**
- * Publish the site's OWN authored pages into the generated content directory, and expand the one
- * table on them that is derived rather than written.
+ * Publish the site's OWN authored pages into the generated content directory, and expand the
+ * regions on them that are derived rather than written.
  *
  * ## Why the authored pages are copied rather than committed in place
  *
  * `scripts/sync-ccu.mjs` writes the documentation tree into `src/content/docs`, which is therefore
- * generated output and gitignored. The site's two authored pages have to sit in the same collection —
- * the agent page is the sidebar's first entry and the landing page is the root route — so they are
- * committed HERE, under `authored/`, and copied in beside the synced tree. Committing them inside the
- * generated directory would mean gitignoring a directory that also holds tracked files, and a reader
- * would have no way to tell which of the two a given page is.
+ * generated output and gitignored. The site's authored pages have to sit in the same collection
+ * (the landing page is the root route, and the sidebar links the rest by their routes),
+ * so they are committed HERE, under `authored/`, and copied in beside the synced tree. Committing
+ * them inside the generated directory would mean gitignoring a directory that also holds tracked
+ * files, and a reader would have no way to tell which of the two a given page is.
  *
  * Unlike a ccu output, an authored page owns its own frontmatter: it is a page a maintainer writes, so
  * `title` and `description` are authored rather than derived, and this script refuses a page without
  * them instead of inventing either.
  *
- * ## The one generated region
+ * ## The generated regions
  *
- * The agent page's "Read next" table is pure derivation: one row per published page, that page's route
- * beside its raw Markdown twin. It is built from the manifests both publishers write, so a page added
- * to the tree appears without an edit and a removed page cannot leave a row behind. Everything else on
- * the page is authored judgment a generator has no basis for.
+ * **README sections.** A paragraph that holds `GENERATED-README-SECTION` and a section's GitHub
+ * anchor becomes the body of that `##` section of the repository's `README.md`, with its links,
+ * heading levels, alerts and diagram captions made right for a site page. The README stays the one
+ * source of the product text, and a page can mix such paragraphs with prose of its own. What the
+ * README wraps in `<!-- readme-only:start -->` and `<!-- readme-only:end -->` is for its readers on
+ * GitHub and PyPI, and is left out of every page. `readme-sections.mjs` holds the rules.
  *
- * The placeholder is a bare token rather than an HTML comment on purpose: the raw-twin builder parses
- * every page through `remark-mdx`, where `<!--` is a parse error. An unexpanded token therefore ships
- * as visible nonsense in the middle of the page, which is the loud failure — a comment marker would
- * have failed the build with a parser position instead.
+ * **The read-next table.** The agent page's "Read next" table is pure derivation: one row per
+ * published page, that page's route beside its raw Markdown twin. It is built from the manifests
+ * both publishers write, so a page added to the tree appears without an edit and a removed page
+ * cannot leave a row behind.
+ *
+ * **The edit link.** Each copy gets an `editUrl` that names the file a reader would change: the
+ * page's source under `authored/`, or `README.md` for a page whose whole body is README sections.
+ * Starlight's own link would name the copy, a path git ignores and GitHub answers with a 404.
+ *
+ * Both placeholders are bare tokens rather than HTML comments on purpose: the raw-twin builder parses
+ * every page through `remark-mdx`, where `<!--` is a parse error. An unexpanded token therefore fails
+ * this script, or ships as visible nonsense in the middle of the page, which is the loud failure.
+ * A comment marker would have failed the build with a parser position instead.
  *
  * ## Usage
  *
- *   ./authored-pages.mjs --source authored --target src/content/docs
- *   ./authored-pages.mjs --source authored --target src/content/docs --dry-run
+ *   ./authored-pages.mjs --source authored --target src/content/docs --readme ../README.md
+ *   ./authored-pages.mjs --source authored --target src/content/docs --readme ../README.md --dry-run
  *
- * Node >= 20, ESM, no dependencies.
+ * Node >= 20, ESM. `readme-sections.mjs` imports `satteri`, the site's Markdown processor, so run
+ * it where the site's dependencies are installed.
  */
 
 import {
@@ -43,9 +55,20 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync
 } from "node:fs"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+
+import {
+  expandSection,
+  includeSites,
+  isIncludeOnly,
+  readmeOutline,
+  REPO_BRANCH,
+  REPO_URL,
+  SECTION_TOKEN
+} from "./readme-sections.mjs"
 
 /** The token the derived table replaces, alone on its own line. */
 const READ_NEXT_TOKEN = "GENERATED-READ-NEXT-TABLE"
@@ -59,10 +82,14 @@ const CCU_MANIFEST = ".ccu-sync.json"
 /** The collection-relative path of the landing page, which heads the derived table. */
 const LANDING = "index.md"
 
-const usage = `authored-pages.mjs --source <dir> --target <content-dir> [--dry-run]
+/** The directory the documentation tree is committed under, relative to the repository root. */
+const TREE_DIR = "docs"
+
+const usage = `authored-pages.mjs --source <dir> --target <content-dir> --readme <file> [--dry-run]
 
   --source <dir>   the committed authored pages, read-only
   --target <dir>   the generated Starlight content directory; gitignore it
+  --readme <file>  the repository's README.md, read-only; its directory is the repository root
   --dry-run        report what would change and write nothing
   --help           this text
 `
@@ -73,24 +100,35 @@ const fail = (message) => {
 }
 
 const parseArgs = (argv) => {
-  const options = { source: undefined, target: undefined, dryRun: false, help: false }
+  const options = {
+    source: undefined,
+    target: undefined,
+    readme: undefined,
+    dryRun: false,
+    help: false
+  }
   const positional = []
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     if (arg === "--help" || arg === "-h") return { ...options, help: true }
     if (arg === "--dry-run") options.dryRun = true
-    else if (arg === "--source" || arg === "--target") {
+    else if (arg === "--source" || arg === "--target" || arg === "--readme") {
       const value = argv[i + 1]
-      if (value === undefined || value.startsWith("--")) fail(`${arg} needs a directory`)
-      if (arg === "--source") options.source = value
-      else options.target = value
+      if (value === undefined || value.startsWith("--")) fail(`${arg} needs a path`)
+      options[arg.slice(2)] = value
       i += 1
     } else if (arg.startsWith("-")) fail(`unknown flag ${arg}\n\n${usage}`)
     else positional.push(arg)
   }
   options.source ??= positional[0]
   options.target ??= positional[1]
-  if (options.source === undefined || options.target === undefined) fail(`\n${usage}`)
+  if (
+    options.source === undefined ||
+    options.target === undefined ||
+    options.readme === undefined
+  ) {
+    fail(`\n${usage}`)
+  }
   return options
 }
 
@@ -210,18 +248,25 @@ const readNextTable = (pages) => {
   ].join("\n")
 }
 
-/** Every page in the collection, from the two manifests plus the authored set being written now. */
-const publishedPages = (target, authored) => {
-  const pages = [...authored]
-  let ccuFiles = []
+/**
+ * The documentation-tree paths the last sync published, from its manifest.
+ *
+ * No manifest means the tree has not been synced yet, which is a state the site builds in: the
+ * read-next table then carries the authored pages only, and a README link into the tree goes to
+ * GitHub.
+ */
+const syncedTreeFiles = (target) => {
   try {
     const parsed = JSON.parse(readFileSync(join(target, CCU_MANIFEST), "utf8"))
-    ccuFiles = Array.isArray(parsed?.files) ? parsed.files.filter((f) => typeof f === "string") : []
+    return Array.isArray(parsed?.files) ? parsed.files.filter((f) => typeof f === "string") : []
   } catch {
-    // No manifest means the documentation tree has not been synced yet, which is a state the site
-    // builds in: the table then carries the authored pages only.
-    ccuFiles = []
+    return []
   }
+}
+
+/** Every page in the collection, from the two manifests plus the authored set being written now. */
+const publishedPages = (target, authored, ccuFiles) => {
+  const pages = [...authored]
   for (const path of ccuFiles) {
     const file = join(target, path)
     if (!existsSync(file)) continue
@@ -244,6 +289,27 @@ const publishedPages = (target, authored) => {
     })
   }
   return pages
+}
+
+/**
+ * The page with `editUrl` added to its frontmatter, unless the author wrote one.
+ *
+ * Starlight builds its default from the file's path in the collection, which is this script's
+ * copy. `url` names the file a change belongs in.
+ */
+const withEditUrl = (content, url) => {
+  if (scalar(frontmatterOf(content), "editUrl") !== undefined) return content
+  return content.replace(
+    /^(---\r?\n[\s\S]*?)(\r?\n---[ \t]*(?:\r?\n|$))/,
+    (_match, head, tail) => `${head}\neditUrl: ${url}${tail}`
+  )
+}
+
+/** `file` or `directory` for a path that exists, else `undefined`. */
+const kindOf = (path) => {
+  const stat = statSync(path, { throwIfNoEntry: false })
+  if (stat?.isDirectory()) return "directory"
+  return stat?.isFile() ? "file" : undefined
 }
 
 /** The paths a previous run wrote, or none when the target holds no manifest. */
@@ -273,6 +339,19 @@ const main = () => {
     fail(`refusing to run: --source ${source} is inside --target ${target}, where the prune reaches it`)
   }
 
+  // The README's directory is the repository root: every link in the README is relative to it,
+  // and an edit link is a path from it.
+  const readme = realish(options.readme)
+  if (kindOf(readme) !== "file") fail(`no such README: ${readme}`)
+  const repoRoot = dirname(readme)
+  let outline
+  try {
+    outline = readmeOutline(readFileSync(readme, "utf8"))
+  } catch (error) {
+    fail(error.message)
+  }
+  const repoPath = (path) => relative(repoRoot, path).split(sep).join("/")
+
   const found = markdownUnder(source)
   if (found.length === 0) fail(`no .md files under ${source}`)
 
@@ -297,20 +376,69 @@ const main = () => {
       description: scalar(frontmatter, "description"),
       order: sidebarOrder(frontmatter),
       route: routeOf(slug),
-      twin: twinOf(slug)
+      twin: twinOf(slug),
+      sites: includeSites(body)
     }
   })
 
-  const pages = publishedPages(target, authored)
+  const treeFiles = syncedTreeFiles(target)
+  const pages = publishedPages(target, authored, treeFiles)
+
+  // What a README link is resolved against: which page includes each section, the route of every
+  // published page, and the tree pages the site publishes.
+  const includers = new Map()
+  for (const page of authored) {
+    for (const site of page.sites) {
+      const sites = includers.get(site.slug) ?? []
+      sites.push({ page: page.path, anchor: site.contextAnchor })
+      includers.set(site.slug, sites)
+    }
+  }
+  const linkContext = {
+    outline,
+    includers,
+    routes: new Map(pages.map((page) => [page.route, page.path])),
+    treePages: new Set(treeFiles),
+    treeDir: TREE_DIR,
+    exists: (path) => kindOf(join(repoRoot, path))
+  }
 
   const owned = new Set(readManifest(target))
   const written = []
   const unchanged = []
   const generated = new Set()
   let expansions = 0
+  let sections = 0
 
   for (const page of authored) {
     let content = page.body
+    // Last token first, so the offsets of the tokens above it still hold.
+    for (const site of [...page.sites].reverse()) {
+      let body
+      try {
+        body = expandSection(site.slug, {
+          ...linkContext,
+          page: page.path,
+          contextDepth: site.contextDepth
+        })
+      } catch (error) {
+        fail(`${page.path}: ${SECTION_TOKEN} ${site.slug}: ${error.message}`)
+      }
+      content = `${content.slice(0, site.start)}${body}${content.slice(site.end)}`
+      sections += 1
+    }
+    if (content.includes(SECTION_TOKEN)) {
+      fail(
+        `${page.path} still carries a ${SECTION_TOKEN} token after expansion. Write the token ` +
+          "alone in its own paragraph, followed by one section anchor."
+      )
+    }
+    content = withEditUrl(
+      content,
+      `${REPO_URL}/edit/${REPO_BRANCH}/${
+        isIncludeOnly(page.body) ? repoPath(readme) : repoPath(join(source, page.path))
+      }`
+    )
     if (content.includes(READ_NEXT_TOKEN)) {
       // Its own row is left out: a page linking to itself is noise, and the table's job is to say
       // where to go next.
@@ -345,7 +473,20 @@ const main = () => {
   if (!options.dryRun) {
     for (const path of stale) rmSync(join(target, path), { force: true })
     mkdirSync(target, { recursive: true })
-    const manifest = { source: relative(process.cwd(), source), files: [...generated].sort() }
+    // `pages` is what `src/lib/content-tree.ts` builds the sidebar and the llms.txt index from, so
+    // neither parses frontmatter a second time.
+    const manifest = {
+      source: relative(process.cwd(), source),
+      files: [...generated].sort(),
+      pages: authored.map(({ path, title, description, order, route, twin }) => ({
+        path,
+        title,
+        description,
+        order,
+        route,
+        twin
+      }))
+    }
     writeFileSync(join(target, MANIFEST), `${JSON.stringify(manifest, undefined, 2)}\n`)
   }
 
@@ -358,6 +499,7 @@ const main = () => {
   out.write(
     `${options.dryRun ? "dry run: " : ""}${authored.length} authored pages, ${written.length} ${verb}, ` +
       `${unchanged.length} unchanged, ${stale.length} stale; ` +
+      `${sections} README ${sections === 1 ? "section" : "sections"} included; ` +
       `read-next table expanded ${expansions === 1 ? "once" : `${expansions} times`} over ` +
       `${pages.length} published pages\n`
   )
