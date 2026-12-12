@@ -109,7 +109,7 @@ private converters, and those private methods are reachable from the tests only,
 | `test_dev_only_imports_guard.py`: `ast` guard: no `harbor` or `litellm` import in any `src/` | test | yes | `packages/atif-converter/tests/test_dev_only_imports_guard.py` |
 | `test_vendored_atif.py`: vendored files equal upstream's; both models and validators agree on the goldens | test | yes | `packages/atif-converter/tests/test_vendored_atif.py` |
 | `harbor_adapter.convert_session()` / `codex_adapter.convert_codex_session()`: the seams (converter in, validated dict out) | direct import | yes | `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:167`, `packages/atif-converter/src/atif_converter/infrastructure/codex_adapter.py:75` |
-| `FidelityGap` / `CodexFidelityGap`: the losses the port inherited on purpose; fixing one is a decision to diverge from the oracle | indirect | yes | `packages/atif-converter/src/atif_converter/domain/fidelity.py:83`, `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:91` |
+| `FidelityGap` / `CodexFidelityGap`: the losses the port inherited on purpose, where fixing one is a decision to diverge from the oracle, and one Claude Code member (`model_call_records_unread`) for a file neither converter reads | indirect | yes | `packages/atif-converter/src/atif_converter/domain/fidelity.py:83`, `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:91` |
 | `test_harbor_oracle.py`: live oracle equals frozen goldens; a harbor bump that changes conversion fails here first | test | yes | `packages/atif-converter/tests/test_harbor_oracle.py:67` |
 | `test_parity_live.py`: newest N local sessions of each agent, both converters, every diverging path | test | yes | `packages/atif-converter/tests/test_parity_live.py:102` |
 | `test_conformance_known_shapes.py`: holds `conformance/known_shapes.json` to the converter's record-type sets and predicates in both directions, so a new enum member, a changed convertible set, or a record that starts or stops being a session event fails here; it runs under `mise run check` because pytest's `testpaths` include `conformance/tests` | test | yes | `conformance/tests/test_conformance_known_shapes.py:49-62`, `pyproject.toml:481` |
@@ -156,7 +156,7 @@ places with no import edge between them.
   (`packages/atif-corpus/src/atif_corpus/domain/layout.py:85-94`).
 - **`LossReport.to_json()`'s keys are wire contract, not an internal shape.** atif-duck reads them
   back through `_LOSS_REPORT_COLUMNS`, so renaming a key breaks the `loss_reports` view with no type
-  error anywhere (`packages/atif-converter/src/atif_converter/domain/fidelity.py:175-199`,
+  error anywhere (`packages/atif-converter/src/atif_converter/domain/fidelity.py:193-217`,
   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:327`).
 
 ## The domain Protocols
@@ -257,7 +257,7 @@ surfaces above exist as duplicated strings and Protocols instead of imports.
 
 ## The lake's table shapes
 
-Defined at: `packages/atif-duck/src/atif_duck/domain/lake.py:209` (`LAKE_TABLES`), specified by `docs/CONTRACT.md:361-371`
+Defined at: `packages/atif-duck/src/atif_duck/domain/lake.py:209` (`LAKE_TABLES`), specified by `docs/CONTRACT.md:381-391`
 
 Every corpus is queried through one DuckLake, and its eight tables are not declared by hand: each
 is a raw reader's shape with `corpus`, `agent`, and `session_id` in front. So an edit that looks
@@ -306,7 +306,7 @@ driving the CLI reads, so the dict is the surface, not the individual numbers, a
 | `ClassifiedError.to_payload()`: the JSON error envelope on non-TTY stderr | indirect | likely | `packages/atif-cli/src/atif_cli/errors.py:103-111` |
 | `test_app.py`: asserts against the dict, never against a literal, except where the number itself is the claim | test | yes | `packages/atif-cli/tests/test_app.py:42` and `packages/atif-cli/tests/test_app.py:1575` |
 | `test_cron.py`, `test_integration.py`, `test_vss_commands.py`: more suites keyed off the dict | test | yes | `packages/atif-cli/tests/test_cron.py:44`, `packages/atif-cli/tests/test_integration.py:147`, `packages/atif-cli/tests/test_vss_commands.py:31` |
-| `docs/CONTRACT.md:402-502` §CLI: the documented command surface these codes are raised from | config | likely | `docs/CONTRACT.md:402-502` |
+| `docs/CONTRACT.md:422-522` §CLI: the documented command surface these codes are raised from | config | likely | `docs/CONTRACT.md:422-522` |
 
 ### Blast-radius notes
 

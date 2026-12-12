@@ -4,7 +4,8 @@ Converts Claude Code session JSONL and Codex rollouts into ATIF trajectories
 (converters ported from harbor and held to parity with harbor 0.28.0, on harbor's ATIF models vendored in
 `atif_converter.domain.atif`), and owns the FIDELITY POLICY: the known upstream
 conversion gaps are encoded as `atif_converter.domain.fidelity.FidelityGap` (six
-for Claude Code, plus one retired number) and
+for Claude Code, plus one retired number and one member, `model_call_records_unread`,
+for a file beside a session that neither converter reads) and
 `atif_converter.domain.codex_fidelity.CodexFidelityGap` (ten for Codex),
 and every conversion is audited into a `LossReport` (raw-side census vs
 converted output). harbor is a dev dependency only; the tests pin harbor 0.28.0

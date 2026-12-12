@@ -92,6 +92,26 @@ proofs are out of scope for the workspace.
   and stay out of the census. The watermark also watches every *.meta.json
   under the session dir, so a sidecar that changes on its own re-materializes
   the session; meta.source_files lists them too.
+  Claude Code 2.1.339 and later also write
+  subagents/model-calls/calls.jsonl.record (every release tried from 2.1.339
+  to 2.1.346 wrote it for a session that compacted; no release note names
+  it): the request, the prompt, the stop reason, and the token usage of each
+  model call the session made outside its main thread. Its suffix keeps it
+  out of the *.jsonl readers on purpose here: read as a transcript, its
+  prompt record would become a step of a subagent that never ran. Whether
+  a model call other than the summary request of a compaction writes the
+  file is not established. The converter lists every *.jsonl.record under the
+  session dir by name and never opens one, loss_report.gaps_observed names
+  model_call_records_unread for the session, the watermark watches the same
+  *.jsonl.record files (meta.source_files lists them), and the source
+  archive keeps them like every other file under the session dir. No step
+  carries the tokens of those calls, so the trajectory's token sums and
+  total_cost_usd leave them out. Claude Code's cost-state record counts
+  them (in a 2.1.346 recording its token totals are the assistant records'
+  usage plus the record file's), so final_metrics.extra.reported_cost_usd
+  includes their cost: for a session that compacted, the two cost figures
+  differ by those calls, and the record file is the only place that
+  itemizes their usage.
 - Nothing outside sessions/<id>/ belongs to a session: materialize never
   deletes, moves or writes anything under a shared corpus directory such as
   blobs/ except to add a new blob, and the raw source archive lives only in
@@ -177,7 +197,7 @@ proofs are out of scope for the workspace.
   contract for the `--agent` spellings, harbor's Trajectory.agent.name,
   and meta.agent above.
 - Claude Code layout: <source_root>/<project>/<session>.jsonl, transcript depth
-  1, side files present (subagents/, *.meta.json).
+  1, side files present (subagents/, *.meta.json, *.jsonl.record).
 - Codex layout: $CODEX_HOME/sessions/<YYYY>/<MM>/<DD>/rollout-<ts>-<uuid>.jsonl,
   transcript depth 3, no side files. session_id is the trailing UUID of the
   rollout filename, so it survives the date nesting.
@@ -299,7 +319,7 @@ proofs are out of scope for the workspace.
      session_id.
    - A Claude Code assistant record from the <synthetic> model (an API error
      or an interruption notice) carries no metrics (harbor 0.28.0).
-   - atif_converter.domain.schema_version.CONVERTER_SCHEMA_VERSION (currently 16) is
+   - atif_converter.domain.schema_version.CONVERTER_SCHEMA_VERSION (currently 17) is
      bumped with any change to the converter's output for the same input.
 3. Census + edges + session events are derived from RAW jsonl (never from the
    trajectory). session_events keeps, as rows and NOT as steps: Claude Code

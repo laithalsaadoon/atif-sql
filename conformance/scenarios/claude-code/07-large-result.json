@@ -1,0 +1,25 @@
+{
+  "name": "large-result",
+  "summary": "The model runs a shell command whose output is too large to keep in the transcript: the CLI saves the result to a file beside the session and stores a preview.",
+  "allowed_tools": ["Bash"],
+  "files": {},
+  "prompts": ["conformance scenario large-result: print the numbers from 1 to 20000 and say how many lines came back."],
+  "scripts": [
+    {
+      "marker": "conformance scenario large-result",
+      "turns": [
+        {
+          "content": [
+            {
+              "type": "tool_use",
+              "name": "Bash",
+              "input": {"command": "seq 1 20000", "description": "Print the numbers from 1 to 20000"},
+              "result_holds": "Full output saved to"
+            }
+          ]
+        },
+        {"content": [{"type": "text", "text": "The command printed 20000 lines."}]}
+      ]
+    }
+  ]
+}

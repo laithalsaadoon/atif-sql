@@ -161,6 +161,81 @@ class TestLossReport:
             FidelityGap.SUBAGENTS_INLINED,
         } <= report.gaps_observed
 
+    def test_a_model_call_record_file_is_named_unread_and_never_opened(
+        self, synthetic_session: Path, converted: Converted
+    ) -> None:
+        """Claude Code 2.1.339 on: ``subagents/model-calls/calls.jsonl.record``."""
+        _, before = converted
+        assert FidelityGap.MODEL_CALL_RECORDS_UNREAD not in before.gaps_observed
+        record_file = (
+            synthetic_session.parent
+            / synthetic_session.stem
+            / "subagents"
+            / "model-calls"
+            / "calls.jsonl.record"
+        )
+        record_file.parent.mkdir(parents=True)
+        # Not UTF-8 and not JSON: a reader that opened it as a transcript would raise.
+        record_file.write_bytes(b"\xff\xfe{ not a record\n" * 3)
+
+        result, report = convert_and_audit(synthetic_session)
+
+        assert report.gaps_observed == before.gaps_observed | {
+            FidelityGap.MODEL_CALL_RECORDS_UNREAD
+        }
+        assert report.to_json()["gaps_observed"] == sorted(
+            gap.value for gap in report.gaps_observed
+        )
+        assert FidelityGap.MODEL_CALL_RECORDS_UNREAD.value == "model_call_records_unread"
+        assert report.record_counts == before.record_counts
+        assert result.trajectory == converted[0].trajectory
+        assert result.edges_lines == converted[0].edges_lines
+
+    @pytest.mark.parametrize(
+        "relative",
+        [
+            "subagents/calls.jsonl.record",
+            "subagents/workflows/wf_1/model-calls/calls.jsonl.record",
+            "tool-results/calls.jsonl.record",
+            "calls.jsonl.record",
+        ],
+    )
+    def test_a_record_file_anywhere_under_the_side_directory_is_named(
+        self, synthetic_session: Path, converted: Converted, relative: str
+    ) -> None:
+        """The corpus watches the suffix at any depth, so the loss report names it at any depth."""
+        record_file = synthetic_session.parent / synthetic_session.stem / relative
+        record_file.parent.mkdir(parents=True, exist_ok=True)
+        record_file.write_bytes(b"\xff\xfe{ not a record\n")
+
+        result, report = convert_and_audit(synthetic_session)
+
+        assert FidelityGap.MODEL_CALL_RECORDS_UNREAD in report.gaps_observed
+        assert report.record_counts == converted[1].record_counts
+        assert result.trajectory == converted[0].trajectory
+
+    @pytest.mark.parametrize(
+        "relative",
+        [
+            # A transcript in the directory is a transcript, read like any other.
+            "subagents/model-calls/calls.jsonl",
+            # Another suffix is some other file.
+            "subagents/model-calls/calls.record",
+            "subagents/model-calls/calls.jsonl.records",
+            "subagents/model-calls/notes.txt",
+        ],
+    )
+    def test_only_a_file_with_the_record_suffix_is_named(
+        self, synthetic_session: Path, relative: str
+    ) -> None:
+        other = synthetic_session.parent / synthetic_session.stem / relative
+        other.parent.mkdir(parents=True, exist_ok=True)
+        other.write_text("", encoding="utf-8")
+
+        _, report = convert_and_audit(synthetic_session)
+
+        assert FidelityGap.MODEL_CALL_RECORDS_UNREAD not in report.gaps_observed
+
     def test_gaps_enrichment_repaired_are_not_reported(self, converted: Converted) -> None:
         """Every step attributed and cache_creation_total surfaced: the three repairable gaps stay out."""
         result, report = converted

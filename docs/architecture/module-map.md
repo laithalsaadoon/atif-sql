@@ -430,7 +430,7 @@ under the source root it sits, is one value object per agent (depth 1 for Claude
 layout without branching on the agent, and `layout_for` refuses an agent that has none (`:182-184`).
 A Codex rollout counts in either form, `rollout-*.jsonl` or the compressed `rollout-*.jsonl.zst`
 (`:75-86`), and the scanner takes the plain file when both exist
-(`packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:271-278`).
+(`packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:276-283`).
 The agent enum itself is an AST-pinned twin of the converter's, since the independence contract
 forbids the import (`packages/atif-corpus/src/atif_corpus/domain/agents.py:25`).
 
@@ -441,7 +441,7 @@ forbids the import (`packages/atif-corpus/src/atif_corpus/domain/agents.py:25`).
   member stats the source corpus
   (`packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:5`); `SourceScan` keeps a
   genuinely absent transcript separate from a failed `stat`, so a transient error never marks a live
-  session as source-removed (`:69`).
+  session as source-removed (`:74`).
 - `packages/atif-corpus/src/atif_corpus/domain/sessions.py`: `SessionSource`
   (`packages/atif-corpus/src/atif_corpus/domain/sessions.py:43`), `QuiescencePolicy` (`:72`),
   `MaterializationPlan` (`:119`), and `build_plan` (`:218`).
@@ -467,7 +467,7 @@ forbids the import (`packages/atif-corpus/src/atif_corpus/domain/agents.py:25`).
 
 `convert_and_audit` returns a conversion result paired with a loss report: the trajectory plus an
 accounting of what the conversion dropped
-(`packages/atif-converter/src/atif_converter/application/convert_and_audit.py:220`). The Claude
+(`packages/atif-converter/src/atif_converter/application/convert_and_audit.py:222`). The Claude
 Code conversion is `convert_claude_code_records`, a port of harbor 0.28.0's converter that lives
 in this repository and builds on the public ATIF data classes
 (`packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:1015`). It is
@@ -516,7 +516,7 @@ Each source file is read
 once, fingerprinted and parsed in the same pass, and the converter and the audit consume that one
 list of records; the fingerprints are re-checked once the artifacts are built, so a session that
 resumes writing mid-conversion fails instead of publishing artifacts for bytes it no longer holds
-(`packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:646`, `:709`). Per-step cost
+(`packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:683`, `:748`). Per-step cost
 estimates come from `pricing.priced_cost_per_token` on the Claude Code path and
 `pricing.cost_per_token` on the Codex path
 (`packages/atif-converter/src/atif_converter/domain/pricing.py`), which read the vendored
@@ -540,7 +540,7 @@ a dev dependency, for the identity test only.
   imports it (`packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:5-7`).
 - `packages/atif-converter/src/atif_converter/infrastructure/raw_records.py`: the one raw
   reader the census, edges emitter, and enrichment share, with `mutated_files` as the race check
-  (`packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:646`, `:709`), and
+  (`packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:683`, `:748`), and
   `open_transcript_text`, which reads a transcript plain or zstd-compressed (`:329`).
 - `packages/atif-converter/src/atif_converter/application/convert_codex.py`: the Codex use case
   (`packages/atif-converter/src/atif_converter/application/convert_codex.py:153`), which composes
@@ -578,19 +578,19 @@ a dev dependency, for the identity test only.
   (`packages/atif-converter/src/atif_converter/infrastructure/source_archive.py:81`).
 - `packages/atif-converter/src/atif_converter/domain/schema_version.py`: `CONVERTER_SCHEMA_VERSION`,
   the value a session's `meta.json` records and a different running value makes stale
-  (`packages/atif-converter/src/atif_converter/domain/schema_version.py:199`).
+  (`packages/atif-converter/src/atif_converter/domain/schema_version.py:206`).
 - `packages/atif-converter/src/atif_converter/application/convert_and_audit.py`: the use
-  case (`packages/atif-converter/src/atif_converter/application/convert_and_audit.py:220`) and its
-  refusal on any mid-window mutation (`:199`).
+  case (`packages/atif-converter/src/atif_converter/application/convert_and_audit.py:222`) and its
+  refusal on any mid-window mutation (`:201`).
 - `packages/atif-converter/src/atif_converter/domain/fidelity.py`: `RecordType`
   (`packages/atif-converter/src/atif_converter/domain/fidelity.py:26`), `FidelityGap`
-  (`:83`), and the `LossReport` value object (`:142`).
+  (`:83`), and the `LossReport` value object (`:160`).
 - `packages/atif-converter/src/atif_converter/domain/edges.py`: one `edges.jsonl` line per
   raw record, key order fixed by the contract
   (`packages/atif-converter/src/atif_converter/domain/edges.py:22`).
 - `packages/atif-converter/src/atif_converter/infrastructure/census.py`: the raw-side counts
   that form the input half of a loss report, derived from an already-parsed snapshot
-  (`packages/atif-converter/src/atif_converter/infrastructure/census.py:57`).
+  (`packages/atif-converter/src/atif_converter/infrastructure/census.py:61`).
 - `packages/atif-converter/src/atif_converter/domain/errors.py`: the typed exceptions under
   one `DomainError` base, with exit-code mapping left to the CLI
   (`packages/atif-converter/src/atif_converter/domain/errors.py:14`).

@@ -7,8 +7,11 @@ directory and point the source at it. It does what the source relies on the
 real CLI to do, and nothing else: it answers ``--version``; for a prompt it
 talks to the endpoint in ``ANTHROPIC_BASE_URL`` over the Messages API with a
 streamed request per turn, runs the tool calls it is answered with (reading
-a file, failing a shell command, starting a sub-agent conversation, and
-``/compact`` replacing the conversation by its summary), and writes a session
+a file, failing a shell command, saving the output of a ``seq`` command that
+is too large for the transcript to a file under the session's
+``tool-results/`` directory, starting a sub-agent conversation, and
+``/compact`` replacing the conversation by its summary and leaving the record
+of that model call under ``subagents/model-calls/``), and writes a session
 file under ``<CLAUDE_CONFIG_DIR>/projects/`` whose records are copies of the
 committed fixture's with the conversation put in: each answer with the
 message id and the usage the endpoint sent, each tool result, and for a
@@ -40,6 +43,10 @@ _TEMPLATE = (
     / "fixtures/claude-code/projects/-home-dev-example/00000000-0000-7000-8000-000000000001.jsonl"
 )
 
+#: The fixture's record of a compaction's summary request, which the fake copies for its own.
+_MODEL_CALLS = "subagents/model-calls/calls.jsonl.record"
+_MODEL_CALLS_TEMPLATE = _TEMPLATE.with_name("00000000-0000-7000-8000-000000000002") / _MODEL_CALLS
+
 #: What the fake can be told to do wrong (``ok`` and ``new-record-type`` finish the recording).
 MODES = (
     "ok",
@@ -56,6 +63,11 @@ MODES = (
 )
 
 _TOOLS = [{"name": name, "input_schema": {"type": "object"}} for name in ("Read", "Bash", "Agent")]
+
+#: The most characters of a shell command's output the fake keeps in the transcript; a larger
+#: output is saved to a file and the transcript keeps a preview of this many characters.
+_SAVED_OVER = 30_000
+_PREVIEW = 2_000
 
 
 def write_fake_claude(directory: Path, *, mode: str = "ok", version: str = "2.1.337") -> Path:
@@ -184,8 +196,51 @@ class _Fake:
             self.note(side, "user", delegated[0], isSidechain=True, agentId="a1")
             report = self.converse(delegated, side, isSidechain=True, agentId="a1")
             return {**result, "content": report, "is_error": False}
-        failed = f"Exit code 2\n{call['input'].get('command')}: no such file or directory"
+        command = str(call["input"].get("command"))
+        printed = self.shell_output(command)
+        if printed is not None:
+            return {**result, "content": printed, "is_error": False}
+        failed = f"Exit code 2\n{command}: no such file or directory"
         return {**result, "content": failed, "is_error": True}
+
+    def shell_output(self, command: str) -> str | None:
+        """What a ``seq FIRST LAST`` command prints, as the CLI stores it; ``None`` for another.
+
+        An output too large to keep goes whole into a file beside the session, and the
+        transcript keeps a stub that names the file, with a preview.
+        """
+        words = command.split()
+        if words[:1] != ["seq"] or len(words) != 3 or not all(w.isdigit() for w in words[1:]):
+            return None
+        output = "".join(f"{number}\n" for number in range(int(words[1]), int(words[2]) + 1))
+        if len(output) <= _SAVED_OVER:
+            return output
+        saved = self.session_file.with_suffix("") / "tool-results" / f"b{len(self.records)}.txt"
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        saved.write_text(output, "utf-8")
+        return (
+            f"<persisted-output>\nOutput too large ({len(output) / 1024:.1f}KB). "
+            f"Full output saved to: {saved}\n\nPreview (first 2KB):\n{output[:_PREVIEW]}\n"
+            "</persisted-output>"
+        )
+
+    def record_model_call(self, usage: dict[str, Any]) -> None:
+        """Write the record file of a model call no assistant record stores.
+
+        The CLI keeps what it sent and the usage that came back in a file of its own
+        under the session's side directory; the fake's is the fixture's with this
+        call's usage in it.
+        """
+        calls = self.session_file.with_suffix("") / _MODEL_CALLS
+        calls.parent.mkdir(parents=True, exist_ok=True)
+        with calls.open("a", encoding="utf-8") as handle:
+            for line in _MODEL_CALLS_TEMPLATE.read_text("utf-8").splitlines():
+                record: dict[str, Any] = json.loads(line)
+                record.update(sessionId=self.session_id, version=self.version)
+                came = record.get("attachment", {}).get("came")
+                if came is not None:
+                    came["usage"] = usage
+                handle.write(json.dumps(record) + "\n")
 
     def converse(self, messages: list[dict[str, Any]], file: Path, **extra: Any) -> str:
         """Ask until an answer calls no tool; returns the last answer's text."""
@@ -213,6 +268,7 @@ class _Fake:
         if text == "/compact":
             asked = self.ask([*messages, {"role": "user", "content": "Summarize."}])
             summary = asked["content"][0]["text"]
+            self.record_model_call(asked.get("usage", {}))
             messages = [{"role": "user", "content": [{"type": "text", "text": summary}]}]
             # What the CLI keeps of a compaction: the command, and the summary without its tags.
             command = "<command-name>/compact</command-name>"

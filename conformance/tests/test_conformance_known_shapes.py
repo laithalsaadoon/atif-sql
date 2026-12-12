@@ -232,11 +232,13 @@ class TestFileContract:
         assert {"text"} <= _CODEX.keys["content_block_keys"]["input_text"]
 
     def test_the_keys_the_pinned_claude_code_release_writes_are_listed(self) -> None:
-        # The pin says 2.1.337 is verified, so what 2.1.337 writes has to be in the list.
+        # The pin says 2.1.346 is verified, so what 2.1.346 writes has to be in the list.
         top = _CLAUDE.keys["top_level_keys"]
         for scope in ("assistant", "attachment", "user"):
             assert "toolLimits" in top[scope], scope
         assert "toolResultFileRefusal" in top["user"]
+        # On the first user record of a subagent's transcript, from 2.1.339.
+        assert "brief" in top["user"]
 
     @pytest.mark.parametrize(
         "document",
