@@ -68,10 +68,12 @@ const CONFIG = {
   /**
    * The floor on how many pages carry an agent note. A convention used once is not a convention.
    *
-   * Two is the floor rather than a larger number because the site AUTHORS two pages — the landing page
-   * and the agent page — and the rest of the corpus is a generated documentation tree the site publishes
+   * Two is the floor rather than a larger number because the note belongs where an agent's path
+   * differs from a person's, and two pages are written with one: the landing page and the agent page.
+   * The product pages are sections of the README, which GitHub renders and where the directive would
+   * show as text, and the rest of the corpus is a generated documentation tree the site publishes
    * without editing. This is a floor on a practice, not a count of the corpus, so it does not go stale
-   * as the tree grows.
+   * as the site grows.
    */
   minAgentNotePages: 2,
 

@@ -67,6 +67,33 @@ export const REPO_URL = "https://github.com/laithalsaadoon/atif-sql"
 export const SITE_URL = "https://laithalsaadoon.github.io/atif-sql/"
 export const REPO_BRANCH = "main"
 
+/**
+ * The README sections no site page includes, each with the reason.
+ *
+ * `tests/readme-sections.test.ts` requires every `##` section of the README to be included by an
+ * authored page or named here, so a section added to the README fails the gate until someone
+ * decides where it goes. An entry is a decision, and its reason is what a reviewer checks.
+ */
+export const README_ONLY_SECTIONS = new Map([
+  [
+    "why-atif-sql",
+    "The site has no page for the reasons atif-sql exists. A page at `authored/why.md` takes this " +
+      "section, or tells the same story at more length, and removes this entry."
+  ],
+  [
+    "contributing",
+    "It points a contributor at CONTRIBUTING.md and RELEASING.md, which are files of the " +
+      "repository. A reader of the site is using atif-sql, and the site's footer links the repository."
+  ],
+  [
+    "security",
+    "It is how to report a vulnerability and what the tool does with secrets, for a reader " +
+      "deciding whether to trust the repository. SECURITY.md is the policy, and the CLI reference " +
+      "on the site describes the query sandbox."
+  ],
+  ["license", "One line that links the LICENSE file. The site's footer links the repository."]
+])
+
 /** A GitHub alert's marker, alone on the first line of a block quotation. GitHub takes any case. */
 const ALERT_MARKER = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*$/i
 

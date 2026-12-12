@@ -168,7 +168,7 @@ at least one Claude Code or Codex session on the machine.
    (3 rows)
    ```
 
-The output in this README comes from a small synthetic set of sessions, trimmed where it's long.
+The output shown here comes from a small synthetic set of sessions, trimmed where it's long.
 On a terminal the commands print tables and text, and on a pipe they print JSON. Until you have
 run `embed`, `query` also prints one warning that no embeddings store exists, and the query
 still runs.
@@ -676,8 +676,9 @@ conversion, ATIF validation, the lake, and every view, and reports each point th
 holds with the file to fix. A daily workflow runs it against each new upstream release.
 [CONFORMING.md](CONFORMING.md) is the runbook.
 
-The [documentation site](https://laithalsaadoon.github.io/atif-sql/) goes deeper: the
-[system overview](docs/architecture/system-overview.md), the data flow of each command, and the
+The [documentation](https://laithalsaadoon.github.io/atif-sql/) goes deeper: the
+[system overview](docs/architecture/system-overview.md), the
+[data flow of each command](docs/architecture/data-flow.md), and the
 [CLI reference](docs/reference/cli.md).
 
 ## Contributing

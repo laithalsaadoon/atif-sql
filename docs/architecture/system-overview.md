@@ -246,7 +246,7 @@ flowchart LR
 | Lint and format | ruff, `select = ["ALL"]` | `pyproject.toml:210` |
 | Architecture gate | import-linter contracts | `pyproject.toml:571` |
 | Tests | pytest, `testpaths = ["packages/*/tests", "fuzz", "conformance/tests"]` | `pyproject.toml:495` |
-| Conformance | `mise run conformance`, a development tool that runs sessions through the whole chain and reports where an upstream format moved; no wheel carries it | `mise.toml:897`, `CONFORMING.md:1` |
+| Conformance | `mise run conformance`, a development tool that runs sessions through the whole chain and reports where an upstream format moved; no wheel carries it | `mise.toml:898`, `CONFORMING.md:1` |
 | Definition of done | `mise run check` | `mise.toml:247` |
 
 ## Where to read next

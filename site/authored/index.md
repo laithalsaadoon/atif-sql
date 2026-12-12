@@ -1,66 +1,78 @@
 ---
-title: atif-sql
+title: What atif-sql is
 description: atif-sql turns the session files Claude Code and Codex write into one history you can search and query on your own machine.
+sidebar:
+  order: -7
 ---
 
-atif-sql reads Claude Code session transcripts and Codex CLI rollouts, converts each session to
-[ATIF](https://github.com/laude-institute/harbor) (Harbor's Agent Trajectory Interchange Format),
-materializes the results as a corpus of ATIF documents on disk, and layers DuckDB views and macros
-over that corpus. Converting once at the boundary, with an explicit and tested fidelity policy for
-what the upstream adapter drops, replaces re-deriving trajectory semantics inside every SQL view.
-
-Pick the agent with `--agent claude-code|codex` on `convert`, `materialize`, `status` and `query`.
-One corpus holds one agent, the two default to separate roots, and `sessions.agent` names which one a
-row came from.
-
-It is a uv Python workspace, Apache-2.0, and it replaces `claude-sql`.
-
-```mermaid The conversion pipeline: a Claude Code session JSONL or a Codex CLI rollout JSONL is converted once to an ATIF corpus on disk, and every DuckDB view, analytics pipeline and embedding run reads that corpus.
-flowchart LR
-  jsonl[Claude Code session JSONL] --> materialize[atif-sql materialize]
-  rollout[Codex CLI rollout JSONL] --> materialize
-  materialize --> corpus[ATIF corpus on disk]
-  corpus --> duck[DuckDB views and macros]
-  duck --> query[atif-sql query]
-  corpus --> analyze[atif-sql analyze]
-  analyze --> duck
-  corpus --> embed[atif-sql embed]
-  embed --> duck
-```
-
-## The packages
-
-| Package | What it owns |
-| --- | --- |
-| `atif-converter` | The Claude Code and Codex converters, ported from Harbor's adapters onto its vendored ATIF models, and the per-agent fidelity policy that accounts for every known upstream conversion gap per session |
-| `atif-corpus` | Corpus materialization: source discovery, watermarks, quiescence, atomic artifact writes |
-| `atif-duck` | The DuckDB views and macros over the materialized corpus, declared in a drift-tested static catalog |
-| `atif-models` | The model alias registry and the structured-output LLM clients for GPT-6 and Claude 5.5. No other package names a Bedrock LLM id (the embedding model ids are `atif-embed` settings) |
-| `atif-analytics` | The LLM pipelines: classify, conflicts, friction, perceived, and narrate and review on request |
-| `atif-embed` | Cohere Embed v4 on Bedrock or EmbeddingGemma 2 on this machine, a Lance vector store written through DuckDB's lance extension, and the embedding backfill |
-| `atif-cli` | The cyclopts CLI that composes the rest |
-
-Five of the packages carry an import-linter `layers` contract, and the independence contract is
-enforced the same way rather than by convention: converter, corpus, duck, models and embed may never
-import one another, `atif-analytics` imports only `atif-models`, and `atif-cli` is the only
-composition root.
-
-## The discovery loop
+**atif-sql turns the session files your coding agents write into one history you can search and
+query on your own machine.** It reads Claude Code sessions and Codex CLI rollouts (the session
+files Codex writes), converts each one to the
+[Agent Trajectory Interchange Format](https://github.com/harbor-framework/harbor/blob/main/rfcs/0001-trajectory-format.md)
+(ATIF), keeps the converted sessions on disk, and answers questions through DuckDB views. ATIF
+is a JSON format specified by Harbor, an open source project. In it, a trajectory is the ordered
+record of one agent session: every message, tool call, tool result, and token count. You or your
+agent then ask that history questions in SQL, by keyword, by meaning, or by reading a passage
+word for word.
 
 ```bash
-atif-sql schema     # every view with its columns, and every macro signature, from the static catalog
-atif-sql examples   # runnable example queries, derived from that catalog and executed by the tests
-atif-sql query 'SELECT * FROM tool_rank(30) LIMIT 10'
+uv tool install atif-sql          # install the CLI
+atif-sql materialize              # convert your sessions
+atif-sql lake rebuild             # build the store that later commands read
+atif-sql sessions --since 7d      # list what happened this week
+atif-sql find 'connect timeout'   # find where those words came up
 ```
 
-`atif-sql examples` derives its output from the catalog rather than carrying hardcoded strings, and
-every example is executed against a fixture corpus by `atif-duck`'s own test suite, so the listing
-cannot drift from the schema it documents.
+You need Python 3.13 or newer and
+[uv](https://docs.astral.sh/uv/getting-started/installation/). [Quick start](quickstart.md)
+explains each command, shows what it prints, and covers Codex.
+
+**Free and local unless you choose otherwise.** Those commands call no model and need no
+credential, and your sessions stay on your machine. `analyze`, `embed`, and `search` can call a
+paid model on Amazon Bedrock. `analyze` is a dry run unless you pass `--no-dry-run`. `embed`
+refuses to run without `--limit N` or `--all`, and `--dry-run` previews it at no cost. `search`
+costs one query embedding on each call, unless you select the embedding provider that runs on
+your machine. [What costs money](quickstart.md#what-costs-money) has the detail.
+
+```mermaid From session files to answers: Claude Code sessions and Codex CLI rollouts are converted once into a corpus of ATIF trajectories on disk, the lake holds every converted session in DuckDB tables, and the sessions, find, search, read and query commands answer from it.
+flowchart LR
+  claude[Claude Code sessions] --> materialize[atif-sql materialize]
+  codex[Codex CLI rollouts] --> materialize
+  materialize --> corpus[Corpus of ATIF trajectories]
+  corpus --> lake[Lake of DuckDB tables]
+  lake --> ask[sessions, find, search, read, query]
+```
+
+## What you get
+
+- **One history for every agent.** A Claude Code session and a Codex rollout become the same kind
+  of record, behind the same views: sessions, steps, tool calls, and costs.
+- **A record that outlasts its source.** The corpus keeps each converted session, and a
+  byte-for-byte copy of the file it came from, after the agent deletes the original.
+- **More than one way to ask.** List sessions, find a moment by its words, search by meaning, read
+  a passage word for word, or write SQL.
+- **An account of what conversion leaves out.** Each session carries a loss report that counts the
+  records converted, captured, and dropped.
+
+## Who it is for
+
+GENERATED-README-SECTION who-it-is-for
+
+## Where to go next
+
+- [Quick start](quickstart.md) takes you from an install to an answer, with the output of each
+  step.
+- [What you can do](what-you-can-do.md) lists each task, the command for it, and what comes back.
+- [Use it with your agent](with-your-agent.md) has the guide to paste into your agent's
+  instructions, and one question worked from start to finish.
+- [How it works](how-it-works.md) follows a session file to an answer and shows where each layer
+  lives on disk.
+- The [CLI reference](../../docs/reference/cli.md) has every command's flags and exit codes.
 
 :::agent
 
-**For an agent.** Start at [For agents](/agents/), which names which surface to fetch for which
-question and what not to assume about this repository. Prefer `atif-sql schema` and
+**For an agent.** Start at [For agents](agents.md), which names which surface to fetch for which
+question and what not to assume about the corpus. Prefer `atif-sql schema` and
 `atif-sql examples` to anything on this site: both are generated from the catalog, so they are right
 and a page can be stale.
 
