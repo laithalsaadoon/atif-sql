@@ -145,7 +145,7 @@ run = "uv run ty check"
 
 [tasks."typecheck:pyright"]
 description = "Second type checker: pyright in strict mode over the same trees ty reads"
-# Gate 4 of 9 in `check`. ty is pre-1.0 (0.0.x), so a rule it has not yet implemented is a
+# One of the gates `check` depends on. ty is pre-1.0 (0.0.x), so a rule it has not yet implemented is a
 # hole no strictness setting of its own can close — pyright strict is the independent read on
 # that hole, and the overlap is the point rather than the waste.
 #
@@ -627,15 +627,15 @@ description = "Filesystem vuln + misconfig + license scan via trivy (SARIF, repo
 # `--exit-code 0` is trivy's own findings swallow, so its exit status says nothing about
 # whether a report landed; the delete and the verifier are what do.
 #
-# What trivy covers here, measured 2026-08-28 against trivy 0.70.0, because two things it is
-# commonly relied on for it demonstrably does NOT do on this workspace:
+# What trivy covers here, because one thing it is commonly relied on for it demonstrably does
+# NOT do on this workspace (the license paragraph was measured 2026-08-28 against trivy 0.70.0):
 #
-#   uv.lock is UNREADABLE to it. `WARN [uv] Failed to parse uv lockfile err="failed to parse
-#   uv.lock: uv lockfile must contain 1 root package"` — this is a uv VIRTUAL workspace, whose
-#   root pyproject.toml carries no `[project]` table and therefore no root package. So trivy
-#   contributes nothing to the Python closure's vulnerability coverage. That coverage is
-#   osv-scanner (uv.lock directly), pip-audit (the pylock export), and grype (the syft SBOM
-#   built from uv.lock) — three independent readings of the same 144 packages.
+#   It READS uv.lock. Measured 2026-12-12 with trivy 0.76.0: `trivy fs uv.lock --scanners vuln
+#   --format json` parses the lock with no warning and lists the root, the seven members and
+#   what they require, the `local` extra's packages included; it says it leaves the dev group
+#   out unless `--include-dev-deps` is passed. The root pyproject.toml carries a `[project]`
+#   table, which is the root package trivy's uv parser requires. So trivy is one more reading
+#   of what ships, beside osv-scanner, pip-audit, and grype (the syft SBOM built from uv.lock).
 #
 #   Its `license` scanner needs an INSTALLED tree. It reads license text off disk, so with
 #   `.venv` and `site/node_modules` excluded it reports `Licenses: -` (not scanned) for every
@@ -645,9 +645,9 @@ description = "Filesystem vuln + misconfig + license scan via trivy (SARIF, repo
 #   dependency DIFF, and `mise run security:licenses` is the report beside it. Do not describe
 #   this task as enforcing license policy.
 #
-# What is left is real and worth keeping: the filesystem walk over committed manifests
+# The rest is worth keeping too: the filesystem walk over the other committed manifests
 # (`site/pnpm-lock.yaml`) and the misconfig scanner, which is the standing net for the day a
-# Dockerfile, a compose file, or any IaC lands in this repository. Both find zero today.
+# Dockerfile, a compose file, or any IaC lands in this repository.
 run = """
 mkdir -p .sarif
 rm -f .sarif/trivy.sarif
@@ -735,7 +735,7 @@ uv run python scripts/verify_release_assets.py release "$version"
 description = "Recheck that lancedb 0.39.0 (atif-sql 0.5.0's) reads, searches, appends to and compacts a store this tree writes"
 # By hand, never in `check`: the middle step downloads lancedb. Run it whenever `duckdb` moves
 # in uv.lock or the lance extension moves to a new build, because rolling back to 0.5.0 is safe
-# only while lancedb opens what the extension writes (RELEASING.md, "Rolling back to 0.5.0").
+# only while lancedb opens what the extension writes (RELEASING.md, "Rolling back to 0.5.0 or older").
 # `--isolated --no-project` runs lancedb in a throwaway environment, so it never enters the
 # workspace venv. A failed step leaves the store in its temp directory for a look.
 run = """
@@ -766,7 +766,7 @@ run = "uv run atif-sql"
 # head discovery links, JSON-LD, and build-time Mermaid. `docs:gate` is its definition of done.
 #
 # NOT in `check`'s depends. `check` is Python-only and offline; requiring node and pnpm plus a
-# ~15s site build for every `mise run check` would make the Python gate depend on a JavaScript
+# full site build for every `mise run check` would make the Python gate depend on a JavaScript
 # toolchain it otherwise never needs. CI runs docs:gate in its own workflow.
 #
 # Credential-free like every gate here: nothing in it reaches Bedrock.
