@@ -12,6 +12,10 @@ import type { StarlightUserConfig } from "@astrojs/starlight/types"
  * sidebar fails the build for a category the generator has not written yet — which is a build failure
  * about the *site* for a gap in the *tree*. The sidebar is therefore derived from disk.
  *
+ * The authored pages are read the same way, from the manifest `scripts/authored-pages.mjs` writes:
+ * a product page joins the sidebar and the `llms.txt` index when its file exists under `authored/`,
+ * and the site builds without it until then.
+ *
  * The same read answers a second question. `citation-links.ts` turns a citation into an intra-site
  * link only when the tree page it names is actually published; anything else becomes a repo
  * permalink. Deriving "published" from the sync manifest rather than from the presence of a file
@@ -25,40 +29,84 @@ export const COLLECTION_ROOT = "src/content/docs"
 /** The manifest `sync-ccu.mjs` writes, naming every path it owns in the collection. */
 const SYNC_MANIFEST = ".ccu-sync.json"
 
+/** The manifest `authored-pages.mjs` writes, naming every authored page and its frontmatter. */
+const AUTHORED_MANIFEST = ".authored-sync.json"
+
+/** One authored page, as `authored-pages.mjs` recorded it. */
+export interface AuthoredPage {
+  /** Collection-relative path: `quickstart.md`. */
+  readonly path: string
+  readonly title: string
+  readonly description: string | undefined
+  /** Root-relative and base-free: `/quickstart/`. */
+  readonly route: string
+  /** The raw Markdown twin, root-relative and base-free: `/quickstart.md`. */
+  readonly twin: string
+}
+
 /**
- * ccu's reading order for the six category directories.
+ * The product pages in reading order: what atif-sql is, how to start, why it exists, what a person
+ * and their agent do with it, and how it works.
  *
- * Starlight computes a group's sort weight as the minimum `sidebar.order` of the routes it contains,
- * and `sync-ccu.mjs` stamps that rank onto every page, so this table only has to name the LABEL and
- * the shape. The order itself travels in the frontmatter.
+ * This order is the sidebar's, the `llms.txt` index's, and, through `promote` in `astro.config.ts`,
+ * the llms bundles'. `label` replaces the page title in the sidebar where the group already says
+ * part of it. A page listed here and absent from `authored/` is left out everywhere, so the list
+ * can name a page before its file exists.
+ *
+ * The reverse is an error: a page under `authored/` that this list does not name is in no sidebar
+ * group and not in `llms.txt`. `unlistedPages` reports it, and `tests/product-pages.test.ts` fails
+ * on it.
  */
-const CATEGORIES: ReadonlyArray<{
+const PRODUCT_PAGES: ReadonlyArray<{
+  readonly path: string
+  readonly group: "start" | "use" | "how"
+  readonly label?: string
+}> = [
+  { path: "index.md", group: "start", label: "What it is" },
+  { path: "quickstart.md", group: "start" },
+  { path: "why.md", group: "start" },
+  { path: "what-you-can-do.md", group: "use" },
+  { path: "with-your-agent.md", group: "use" },
+  { path: "how-it-works.md", group: "how", label: "Overview" }
+]
+
+/** The agent page: the last entry of "Use it", and the first entry of `llms.txt`. */
+const AGENT_PAGE = "agents.md"
+
+/**
+ * A docs tree category: its directory, its sidebar label, and the shape Starlight is given.
+ *
+ * Where a category sits in the sidebar is decided in `sidebar` below, in the order the groups are
+ * pushed. The `sidebar.order` that `sync-ccu.mjs` stamps on each page orders pages inside one
+ * `autogenerate` group and the rows of the agent page's read-next table, and nothing else.
+ */
+interface Category {
   readonly directory: string
   readonly label: string
   /** Named subgroups, for a category ccu nests one level deeper. */
   readonly subgroups?: ReadonlyArray<{ readonly directory: string; readonly label: string }>
-}> = [
-  { directory: "architecture", label: "Architecture" },
-  { directory: "reference", label: "Reference" },
-  { directory: "behavior", label: "Behavior" },
-  { directory: "analysis", label: "Analysis" },
-  {
-    directory: "diagrams",
-    label: "Diagrams",
-    /*
-     * ccu nests diagrams one level deeper than every other category, so autogenerating `diagrams` as
-     * one directory produces a subgroup labelled "architecture" beside the top-level Architecture
-     * group — two sidebar entries with one name, one of them holding a class diagram. Each subgroup
-     * is therefore named here.
-     */
-    subgroups: [
-      { directory: "diagrams/architecture", label: "Components" },
-      { directory: "diagrams/structural", label: "Structure" },
-      { directory: "diagrams/behavioral", label: "Sequences" }
-    ]
-  },
-  { directory: "insights", label: "Insights" }
-]
+}
+
+const ARCHITECTURE: Category = { directory: "architecture", label: "Architecture" }
+const BEHAVIOR: Category = { directory: "behavior", label: "Behavior" }
+const REFERENCE: Category = { directory: "reference", label: "Reference" }
+const ANALYSIS: Category = { directory: "analysis", label: "Analysis" }
+const DIAGRAMS: Category = {
+  directory: "diagrams",
+  label: "Diagrams",
+  /*
+   * ccu nests diagrams one level deeper than every other category, so autogenerating `diagrams` as
+   * one directory produces a subgroup labelled "architecture" beside the Architecture group: two
+   * sidebar entries with one name, one of them holding a class diagram. Each subgroup is therefore
+   * named here.
+   */
+  subgroups: [
+    { directory: "diagrams/architecture", label: "Components" },
+    { directory: "diagrams/structural", label: "Structure" },
+    { directory: "diagrams/behavioral", label: "Sequences" }
+  ]
+}
+const INSIGHTS: Category = { directory: "insights", label: "Insights" }
 
 /** The tree's own landing page, published at `/readme/`. */
 const TREE_LANDING = "README.md"
@@ -69,16 +117,6 @@ const isDirectory = (path: string): boolean => {
   } catch {
     return false
   }
-}
-
-/** The frontmatter `title` `sync-ccu.mjs` stamped onto a synced page, when the page exists. */
-const stampedTitle = (root: string, treePath: string): string | undefined => {
-  const path = join(root, treePath)
-  if (!existsSync(path)) return undefined
-  const raw = /^---\r?\n[\s\S]*?^title:[ \t]*"((?:[^"\\]|\\.)*)"[ \t]*$/m.exec(
-    readFileSync(path, "utf8")
-  )?.[1]
-  return raw === undefined ? undefined : raw.replaceAll('\\"', '"').replaceAll("\\\\", "\\")
 }
 
 /**
@@ -101,43 +139,151 @@ export const syncedTreePaths = (projectRoot: string): ReadonlySet<string> => {
 }
 
 /**
- * The sidebar: the agent page pinned first, then whichever ccu categories exist.
+ * Every authored page the last `authored-pages.mjs` run wrote, keyed by collection path.
  *
- * "For agents" is first because an agent arriving at the site should not have to find it, and because
- * placement is the only lever on whether guidance is read at all.
+ * Empty before the first run, which is the honest answer: no authored page is published yet.
  */
-export const sidebar = (projectRoot: string): StarlightUserConfig["sidebar"] => {
-  const root = join(projectRoot, COLLECTION_ROOT)
-  const items: NonNullable<StarlightUserConfig["sidebar"]> = [
-    { label: "For agents", link: "/agents/" }
-  ]
-
-  const treeTitle = stampedTitle(root, TREE_LANDING)
-  if (treeTitle !== undefined) items.push({ label: treeTitle, link: "/readme/" })
-
-  for (const category of CATEGORIES) {
-    if (category.subgroups === undefined) {
-      if (!isDirectory(join(root, category.directory))) continue
-      items.push({
-        label: category.label,
-        collapsed: category.directory !== "architecture",
-        items: [{ autogenerate: { directory: category.directory } }]
+const authoredPages = (projectRoot: string): ReadonlyMap<string, AuthoredPage> => {
+  const pages = new Map<string, AuthoredPage>()
+  try {
+    const parsed: unknown = JSON.parse(
+      readFileSync(join(projectRoot, COLLECTION_ROOT, AUTHORED_MANIFEST), "utf8")
+    )
+    const listed = (parsed as { pages?: unknown }).pages
+    if (!Array.isArray(listed)) return pages
+    for (const page of listed as ReadonlyArray<Partial<AuthoredPage>>) {
+      if (
+        typeof page.path !== "string" ||
+        typeof page.title !== "string" ||
+        typeof page.route !== "string" ||
+        typeof page.twin !== "string"
+      ) {
+        continue
+      }
+      pages.set(page.path, {
+        path: page.path,
+        title: page.title,
+        description: typeof page.description === "string" ? page.description : undefined,
+        route: page.route,
+        twin: page.twin
       })
-      continue
     }
-    // `collapsed` does not cascade, so each nested group states its own.
-    const present = category.subgroups.filter((sub) => isDirectory(join(root, sub.directory)))
-    if (present.length === 0) continue
-    items.push({
+  } catch {
+    return pages
+  }
+  return pages
+}
+
+/**
+ * The authored pages no navigation names: neither the agent page nor an entry of `PRODUCT_PAGES`.
+ *
+ * Such a page builds, gets a twin and an edit link, and is reachable from no sidebar group and
+ * from no line of `llms.txt`. The list is empty when every page has a place.
+ */
+export const unlistedPages = (projectRoot: string): ReadonlyArray<AuthoredPage> => {
+  const listed = new Set([AGENT_PAGE, ...PRODUCT_PAGES.map((entry) => entry.path)])
+  return [...authoredPages(projectRoot).values()].filter((page) => !listed.has(page.path))
+}
+
+/** The agent page as the last sync wrote it, or `undefined` before the first sync. */
+export const agentPage = (projectRoot: string): AuthoredPage | undefined =>
+  authoredPages(projectRoot).get(AGENT_PAGE)
+
+/** The product pages that exist, in reading order. */
+export const productPages = (projectRoot: string): ReadonlyArray<AuthoredPage> => {
+  const authored = authoredPages(projectRoot)
+  return PRODUCT_PAGES.flatMap(({ path }) => {
+    const page = authored.get(path)
+    return page === undefined ? [] : [page]
+  })
+}
+
+type SidebarItems = NonNullable<StarlightUserConfig["sidebar"]>
+
+/** One docs tree category as a sidebar group, or nothing when the last sync wrote none of it. */
+const categoryGroup = (root: string, category: Category, collapsed: boolean): SidebarItems => {
+  if (category.subgroups === undefined) {
+    if (!isDirectory(join(root, category.directory))) return []
+    return [
+      {
+        label: category.label,
+        collapsed,
+        items: [{ autogenerate: { directory: category.directory } }]
+      }
+    ]
+  }
+  // `collapsed` does not cascade, so each nested group states its own.
+  const present = category.subgroups.filter((sub) => isDirectory(join(root, sub.directory)))
+  if (present.length === 0) return []
+  return [
+    {
       label: category.label,
-      collapsed: true,
+      collapsed,
       items: present.map((sub) => ({
         label: sub.label,
         collapsed: true,
         items: [{ autogenerate: { directory: sub.directory } }]
       }))
-    })
-  }
+    }
+  ]
+}
 
-  return items
+/**
+ * The sidebar, product first: what atif-sql is and how to start, what a reader does with it, how
+ * it works, the reference, and last the generated analysis of the codebase.
+ *
+ * - **Start here** and **Use it** hold the authored product pages. "For agents" closes "Use it":
+ *   it is the page for the reader who is an agent, and every page links it from here.
+ * - **How it works** opens with the reader-level overview, then holds the tree's Architecture and
+ *   Behavior categories, collapsed, for the reader who wants the depth.
+ * - **Reference** is the tree's Reference category: the CLI and the public API.
+ * - **Internals** is collapsed: the tree's own index and the categories written for someone
+ *   changing the code.
+ *
+ * A group with nothing to show is left out, so the site builds from whatever the two syncs wrote.
+ */
+export const sidebar = (projectRoot: string): StarlightUserConfig["sidebar"] => {
+  const root = join(projectRoot, COLLECTION_ROOT)
+  const authored = authoredPages(projectRoot)
+
+  const product = (name: (typeof PRODUCT_PAGES)[number]["group"]): SidebarItems =>
+    PRODUCT_PAGES.flatMap((entry) => {
+      const page = authored.get(entry.path)
+      if (entry.group !== name || page === undefined) return []
+      return [{ label: entry.label ?? page.title, link: page.route }]
+    })
+
+  const agents = authored.get(AGENT_PAGE)
+  const treeLanding = existsSync(join(root, TREE_LANDING))
+
+  // A group with nothing to show is left out instead of drawn as a heading over nothing.
+  const group = (label: string, items: SidebarItems, collapsed = false): SidebarItems =>
+    items.length === 0 ? [] : [{ label, collapsed, items }]
+
+  return [
+    ...group("Start here", product("start")),
+    ...group("Use it", [
+      ...product("use"),
+      ...(agents === undefined ? [] : [{ label: agents.title, link: agents.route }])
+    ]),
+    ...group("How it works", [
+      ...product("how"),
+      ...categoryGroup(root, ARCHITECTURE, true),
+      ...categoryGroup(root, BEHAVIOR, true)
+    ]),
+    // The category is the group: nesting it would put "Reference" inside "Reference".
+    ...categoryGroup(root, REFERENCE, false),
+    ...group(
+      "Internals",
+      [
+        // The tree's landing page is titled "Documentation", which says nothing beside a whole
+        // site of it. Its index of the generated pages is what it is here.
+        ...(treeLanding ? [{ label: "Codebase docs", link: "/readme/" }] : []),
+        ...categoryGroup(root, ANALYSIS, true),
+        ...categoryGroup(root, DIAGRAMS, true),
+        ...categoryGroup(root, INSIGHTS, true)
+      ],
+      true
+    )
+  ]
 }

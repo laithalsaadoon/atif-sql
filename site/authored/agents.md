@@ -101,8 +101,9 @@ cheapest probe that distinguishes "installed" from "not installed".
 ## 4. The shortest path to a row of results
 
 ```bash
-mise trust && mise install && mise run install   # first-time setup, from the repository root
+uv tool install atif-sql                         # the CLI, from PyPI; uv and Python 3.13 or newer
 atif-sql materialize                             # scan, convert, write; skips non-quiescent sessions
+atif-sql lake rebuild                            # once: the store later commands read
 atif-sql schema                                  # the contract: views, columns, macro signatures
 atif-sql describe steps                          # one view from the data: row count, sample rows
 atif-sql sessions --since 7d --limit 20          # one line per session, newest first

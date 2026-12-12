@@ -16,7 +16,13 @@ import starlightMdTxt from "starlight-md-txt"
 import { agentNotePlugin } from "./src/lib/agent-note.js"
 import { baseRawLinks } from "./src/lib/base-raw-links.js"
 import { citationLinks } from "./src/lib/citation-links.js"
-import { COLLECTION_ROOT, sidebar, syncedTreePaths } from "./src/lib/content-tree.js"
+import {
+  agentPage,
+  COLLECTION_ROOT,
+  productPages,
+  sidebar,
+  syncedTreePaths
+} from "./src/lib/content-tree.js"
 import { type MarkdownLinksOptions, markdownLinks, rawTwinLinks } from "./src/lib/markdown-links.js"
 import mermaid, { beautifulMermaid } from "./src/lib/mermaid-integration.js"
 import {
@@ -35,6 +41,20 @@ const treeRoot = fileURLToPath(new URL("../docs", import.meta.url))
 
 /** The base with no trailing slash, which is the route prefix a citation link is built from. */
 const routePrefix = SITE_BASE.replace(/\/$/, "")
+
+/**
+ * The page list `llms.txt` opens with: the agent page, then the product pages in reading order,
+ * each by its raw Markdown twin. Read from what the authored sync wrote, like the sidebar, so a
+ * product page is listed from the build its file first exists in.
+ */
+const llmsPageList = [agentPage(projectRoot), ...productPages(projectRoot)].flatMap((page) =>
+  page === undefined
+    ? []
+    : [
+        `- [${page.title}](${SITE_ORIGIN}${routePrefix}${page.twin})` +
+          (page.description === undefined ? "" : `: ${page.description}`)
+      ]
+)
 
 /**
  * What the relative `.md` link rewrite needs, shared by its mdast pass (the rendered page and the
@@ -200,14 +220,29 @@ export default defineConfig({
           details: [
             "Start here:",
             "",
-            `- [For agents](${SITE_ORIGIN}${SITE_BASE}agents.md): which surface to fetch for which question, and what to assume about this repository.`,
+            ...llmsPageList,
             `- [Repository](${REPO_URL}): the source every citation on these pages links into, pinned to a commit.`,
             "",
             "Every page is also served as Markdown at its own path with `.md` appended.",
             "Fetch that instead of the HTML: it is the same text without the navigation chrome."
           ].join("\n"),
-          // The agent page leads the full bundle for the same reason it leads the index.
-          promote: ["agents", "index*"]
+          /*
+           * The agent page leads both bundles for the same reason it leads the index, and the
+           * product pages follow it in the sidebar's reading order: a page no pattern names sorts
+           * by id, which puts a product page between two pages of the generated tree. A pattern
+           * that matches no page does nothing, so `why` waits here for `authored/why.md`.
+           * `tests/product-pages.test.ts` holds the bundles to this order. These literals are
+           * quoted in `security/atif-sql.openvex.json`: change both together.
+           */
+          promote: [
+            "agents",
+            "index*",
+            "quickstart",
+            "why",
+            "what-you-can-do",
+            "with-your-agent",
+            "how-it-works"
+          ]
         }),
         /*
          * Lets content author a root-relative `/x/` under a path-prefixed site: it appends an mdast

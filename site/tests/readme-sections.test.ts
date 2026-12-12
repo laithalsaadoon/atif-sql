@@ -10,7 +10,7 @@ import { REPO_URL, SITE_BASE, SITE_ORIGIN } from "../src/lib/repo.js"
 
 /**
  * README sections on the site: the expansion `scripts/readme-sections.mjs` performs, on READMEs
- * built here, and the script that writes it into a page, run on a repository built here.
+ * built here, and the coverage rule over the repository's real README and authored pages.
  *
  * None of these cases reads `dist/`. The expansion runs before the build, so a wrong link or a
  * lost alert is caught on a README of a dozen lines, where the failing case names the rule. The
@@ -52,6 +52,7 @@ const {
   isIncludeOnly,
   readmeOutline,
   rewriteUrl,
+  README_ONLY_SECTIONS,
   REPO_BRANCH,
   SECTION_TOKEN
 } = readmeSections as unknown as {
@@ -61,6 +62,7 @@ const {
   isIncludeOnly: (page: string) => boolean
   readmeOutline: (source: string) => Outline
   rewriteUrl: (url: string, context: LinkContext) => string | undefined
+  README_ONLY_SECTIONS: ReadonlyMap<string, string>
   REPO_BRANCH: string
   SECTION_TOKEN: string
 }
@@ -708,5 +710,63 @@ describe("scripts/authored-pages.mjs", () => {
     const result = run(root)
     expect(result.status).not.toBe(0)
     expect(result.stderr).toContain(`quickstart.md still carries a ${SECTION_TOKEN} token`)
+  })
+})
+
+/* =================================================================================================
+ * Coverage: every section of the real README has a decision.
+ * ================================================================================================= */
+
+describe("the README's sections and the site", () => {
+  const real = readmeOutline(readFileSync(join(repoRoot, "README.md"), "utf8"))
+  const authored = join(siteRoot, "authored")
+
+  const pagesUnder = (directory: string, prefix = ""): ReadonlyArray<string> =>
+    readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+      if (entry.isDirectory()) return pagesUnder(join(directory, entry.name), `${prefix}${entry.name}/`)
+      return entry.name.endsWith(".md") ? [`${prefix}${entry.name}`] : []
+    })
+
+  /** Section slug to the authored pages that include it. Derived, never listed. */
+  const included = new Map<string, Array<string>>()
+  for (const page of pagesUnder(authored)) {
+    for (const site of includeSites(readFileSync(join(authored, page), "utf8"))) {
+      included.set(site.slug, [...(included.get(site.slug) ?? []), page])
+    }
+  }
+
+  it("has sections and includes, or every case here is vacuous", () => {
+    expect(real.sections.length).toBeGreaterThan(0)
+    expect(included.size).toBeGreaterThan(0)
+  })
+
+  it("gives every `##` section a page that includes it, or a reason it stays in the README", () => {
+    /*
+     * The rule that keeps the two from drifting apart by omission. A section added to the README
+     * fails here until someone includes it from a page under `authored/`, or names it in
+     * `README_ONLY_SECTIONS` with the reason. Neither set is written down in this file.
+     */
+    const undecided = real.sections
+      .map((section) => section.slug)
+      .filter((slug) => !included.has(slug) && !README_ONLY_SECTIONS.has(slug))
+    expect(undecided).toEqual([])
+  })
+
+  it("includes no section the README does not have", () => {
+    const slugs = new Set(real.sections.map((section) => section.slug))
+    for (const [slug, pages] of included) {
+      expect(slugs.has(slug), `${pages.join(", ")} includes "${slug}"`).toBe(true)
+    }
+  })
+
+  it("keeps the README-only list to real sections that no page includes, each with a reason", () => {
+    const slugs = new Set(real.sections.map((section) => section.slug))
+    for (const [slug, reason] of README_ONLY_SECTIONS) {
+      expect(slugs.has(slug), `"${slug}" is listed and is not a section of the README`).toBe(true)
+      expect(included.has(slug), `"${slug}" is listed and ${included.get(slug)} includes it`).toBe(
+        false
+      )
+      expect(reason.trim().length, `"${slug}" has no reason`).toBeGreaterThan(20)
+    }
   })
 })

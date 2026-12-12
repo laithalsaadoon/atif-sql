@@ -47,7 +47,7 @@ that.
 | `lint:hooks` | `uv run lefthook validate` | a key in `lefthook.yml` that lefthook's own schema rejects |
 | `lint:pnpm-lock` | `python3 scripts/verify_single_yaml_document.py site/pnpm-lock.yaml` | `site/pnpm-lock.yaml` holding more than one YAML document, which GitHub's dependency graph cannot read |
 | `security:vex:check` | `uv run python scripts/vex_to_osv_config.py ... --check` | either `osv-scanner.toml` (root, beside `uv.lock`, and `site/`, beside `pnpm-lock.yaml`, since osv-scanner reads only the config in a lockfile's own directory) or the `allow-ghsas:` line of `.github/workflows/dependency-review.yml` drifting from `security/atif-sql.openvex.json`, or a ledger PURL version that `uv.lock` or `site/pnpm-lock.yaml` no longer locks; `mise run security:vex` re-renders both |
-| `docs:prose` | `python3 scripts/vale_gate.py` | an error-level Vale alert in `docs/**/*.md`, `site/authored/**/*.md`, `README.md`, `AGENTS.md` or `CONTRIBUTING.md`, a run that checked fewer files than that scope holds, or a glob that matched fewer files than its floor in `scripts/vale_gate.py` (`docs/**/*.md` at least 15, `site/authored/**/*.md` at least 2, each root file at least 1), or a rule whose warnings rose past its count in `.vale-baseline.json` (or that warns and is not in it); a baseline that is missing, empty, or does not parse fails as well. `.vale.ini` names the rules and why each one below error sits there, and a new term goes in `.vale/styles/config/vocabularies/atif-sql/accept.txt` |
+| `docs:prose` | `python3 scripts/vale_gate.py` | an error-level Vale alert in `docs/**/*.md`, `site/authored/**/*.md`, `README.md`, `AGENTS.md` or `CONTRIBUTING.md`, a run that checked fewer files than that scope holds, or a glob that matched fewer files than its floor in `scripts/vale_gate.py` (`docs/**/*.md` at least 15, `site/authored/**/*.md` at least 6, each root file at least 1), or a rule whose warnings rose past its count in `.vale-baseline.json` (or that warns and is not in it); a baseline that is missing, empty, or does not parse fails as well. `.vale.ini` names the rules and why each one below error sits there, and a new term goes in `.vale/styles/config/vocabularies/atif-sql/accept.txt` |
 | `test` | `uv run pytest --no-header -q` | `[tool.pytest.ini_options] testpaths = ["packages/*/tests", "fuzz", "conformance/tests"]` |
 
 Most gates declare `sources`, so mise skips one whose inputs have not moved by
@@ -66,9 +66,10 @@ whichever keeps the sentence's sense; `.vale.ini` says why the rule sits at erro
 
 ## The docs site: `mise run docs:gate`
 
-A change under `docs/` or `site/` also needs `mise run docs:install && mise run docs:gate`, which
+A change under `docs/` or `site/`, or to `README.md`, also needs
+`mise run docs:install && mise run docs:gate`, which
 `check` leaves out because it needs node and a site build. CI runs it in `.github/workflows/docs.yml`,
-and the pre-push hook runs its link crawl when a push touches either tree. A code change can break
+and the pre-push hook runs its link crawl when a push touches either tree or the README. A code change can break
 a page too: a citation such as `` `packages/atif-cli/src/atif_cli/app.py:675` `` names lines, and
 code that moves leaves the citation pointing at whatever took its place. `docs:citations` runs on
 every push and in `docs:gate`, and `mise run docs:citations:fix` re-points every citation it
@@ -84,6 +85,60 @@ reports as moved.
 `mise run docs:links:live` runs the same crawl over the deployed site, from its sitemap. The
 `live-links` job in `docs.yml` runs it after every deploy and every Monday, and fails on any
 internal link that does not answer 200.
+
+### Where each page's text lives
+
+The site publishes three kinds of page, and each is edited in a different place. Every authored
+page has an "Edit page" link that opens the file named here.
+
+| Pages | Edit | How the text reaches the site |
+| --- | --- | --- |
+| Quick start, What you can do, Use it with your agent, How it works | `README.md` | Each is a stub under `site/authored/` that holds `GENERATED-README-SECTION` and the GitHub anchor of one `##` section of the README. `site/scripts/authored-pages.mjs` writes that section's body in its place, so the README and the site hold one text. |
+| The landing page and For agents | `site/authored/index.md`, `site/authored/agents.md` | Copied as written. A page can mix its own prose with README sections, as the landing page does. |
+| Architecture, Behavior, Reference, and the Internals group | `docs/` | Copied by `site/scripts/sync-ccu.mjs`, which adds each page's title. |
+
+An included section is edited for the site as it is copied, and `site/scripts/readme-sections.mjs`
+states each rule:
+
+- Its subsections sit one level under the page title, or under the authored heading that
+  precedes the token.
+- A link to another heading of the README goes to the site page that includes that section. A link
+  into `docs/` goes to the published page, a link to any other file of the repository goes to
+  GitHub, and a link the README writes in full to `https://laithalsaadoon.github.io/atif-sql/`
+  goes to the page it names.
+- A GitHub alert such as `> [!TIP]` becomes the Starlight aside of its kind, and a Mermaid fence
+  with no caption takes the nearest heading as its caption.
+- Text between `<!-- readme-only:start -->` and `<!-- readme-only:end -->` is left out, markers
+  included. GitHub and PyPI hide the two comments, so the README can tell a reader there that
+  the full account is on the documentation site, and the sentence stays off the page it
+  points to. A span wraps whole blocks or part of a paragraph, sits inside one section, and
+  does not nest.
+
+The build stops, with the page and the token, on a section the README does not have or that has
+no text left for a page, a link to a file or a heading that does not exist, a link to a heading
+whose title another README heading repeats, or a construct the copy cannot carry: an HTML
+comment other than those two markers, an HTML tag that is not closed or that links a path of
+the repository, an image stored in the repository, or a reference link or footnote defined
+outside the section. A `readme-only` marker with no partner stops it too, with the README line.
+
+Three rules keep the README and the site together:
+
+- **Every `##` section of the README has a decision.** `site/tests/readme-sections.test.ts` fails
+  on a section that no page under `site/authored/` includes, unless `README_ONLY_SECTIONS` in
+  `readme-sections.mjs` names it with the reason it stays in the README.
+- **A product page joins the navigation by name.** The sidebar is built in
+  `site/src/lib/content-tree.ts`, in five groups that run from the product to the code (Start
+  here, Use it, How it works, Reference, Internals). To add a product page, write the file under
+  `site/authored/`, add it to `PRODUCT_PAGES` there, and add its name to `promote` in
+  `site/astro.config.ts` so that it leads `llms-full.txt` and `llms-small.txt`. The `promote`
+  list is quoted in `security/atif-sql.openvex.json`, so change that statement and run
+  `mise run security:vex`. `site/tests/product-pages.test.ts` fails on a page under
+  `site/authored/` that `PRODUCT_PAGES` does not name, because such a page is in no sidebar
+  group and not in `llms.txt`.
+- **A hand-written link is a relative `.md` path, as GitHub renders it.** From a page under
+  `site/authored/`, `quickstart.md` names another authored page and
+  `../../docs/reference/cli.md#query` names a docs tree page. The build turns both into the
+  page's route, and into its raw Markdown twin on the Markdown surface.
 
 ## Fuzzing: `mise run fuzz`
 
@@ -347,7 +402,7 @@ The other hooks in `lefthook.yml` run a subset of the gate early, so a clean
 - **pre-push**: `mise run` of `lint`, `typecheck` (ty only), `lint:imports`, `lint:workflows`,
   `lint:hooks`, `lint:pnpm-lock`, `docs:prose`, and `test`, plus
   `mise run docs:install && mise run docs:links` (a site build and the crawl of `site/dist`)
-  when the push touches `docs/` or `site/`.
+  when the push touches `docs/`, `site/`, or `README.md`.
 
 The pre-push `typecheck`, `lint:imports`, docs link crawl, and `test` jobs are skipped during a
 merge or rebase (`skip: [merge, rebase]`); `mise run check` is what covers those.

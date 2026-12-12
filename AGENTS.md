@@ -816,11 +816,31 @@ with a file floor per glob so a shrunken scope is red, and a per-rule warning ra
 it, a scanner that produced no usable report does.
 A change that moves cited code needs `mise run docs:citations`, which fails on a docs citation whose
 lines moved, were removed, or don't exist; `mise run docs:citations:fix` re-points the moved ones.
-A change under docs/ or site/ also needs `mise run docs:gate`: `docs:citations`, the site build, then `docs:links`,
+A change under docs/ or site/, or to README.md, also needs `mise run docs:gate`: `docs:citations`, the site build, then `docs:links`,
 which crawls site/dist as GitHub Pages serves it and fails on any internal 404, then `astro check` and
 the site's dist probes (`pnpm run check && pnpm run test` in site/). Link page to page by
 relative `.md` path as GitHub renders it; the build turns each link into the page's route, or into
-the GitHub blob for a Markdown file the site does not publish.
+the GitHub blob for a Markdown file the site does not publish. That holds from a page under
+site/authored/ too: `quickstart.md` names another authored page, and
+`../../docs/reference/cli.md#query` names a docs tree page and stays on the site.
+
+README.md is the one source of the product text, and the site includes it by reference. A page
+under site/authored/ carries `GENERATED-README-SECTION <anchor>` alone in a paragraph, and
+`site/scripts/authored-pages.mjs` writes the body of that `##` section of README.md in its place,
+with links, heading levels, alerts, and diagram captions made right for a site page
+(`site/scripts/readme-sections.mjs` has each rule). So the text of Quick start, What you can do,
+Use it with your agent, and How it works is edited in README.md, and a README link to a file
+that is gone fails the site build. A page can mix tokens with prose of its own, as the landing
+page site/authored/index.md does. Text the README wraps in `<!-- readme-only:start -->` and
+`<!-- readme-only:end -->` is left out of every page: use it for a sentence that sends a GitHub
+or PyPI reader to the site. Any other HTML comment in an included section fails the build, and
+so does a marker with no partner. `site/tests/readme-sections.test.ts` fails on a `##` section of
+README.md that no authored page includes and `README_ONLY_SECTIONS` in `readme-sections.mjs`
+does not name with a reason, so a section added to the README needs one or the other. The sidebar is
+built in `site/src/lib/content-tree.ts`, product pages first: a page added under site/authored/ appears in it,
+in the `llms.txt` index, and at the head of `llms-full.txt` and `llms-small.txt` only once `PRODUCT_PAGES` there and
+`promote` in `site/astro.config.ts` name it, and `site/tests/product-pages.test.ts` fails on an
+authored page that `PRODUCT_PAGES` does not name.
 First-time setup: `mise trust && mise install && mise run install`.
 
 Fuzzing sits beside the gate, not in it: `mise run fuzz` runs the Atheris harnesses in `fuzz/` over

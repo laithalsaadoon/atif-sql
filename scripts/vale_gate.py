@@ -86,10 +86,12 @@ LOWER_HINT = "lower the baseline: mise run docs:prose:baseline"
 #: a page merged or retired does not trip it and high enough that losing the tree or a section of
 #: it does. Raise it when docs/ grows past about 20 / 0.75 = 27 pages, back to three quarters of
 #: the new count; lower it only in the commit that retires pages, saying why. site/authored/ holds
-#: exactly its two pages (index.md and agents.md), so its floor is both of them.
+#: the pages the site writes by hand, and its floor is six: the landing page, the agent page and
+#: the four pages that include a README section. A page added beside them joins the scope by
+#: itself, and a count below six means one of those is gone.
 SCOPE: dict[str, int] = {
     "docs/**/*.md": 15,
-    "site/authored/**/*.md": 2,
+    "site/authored/**/*.md": 6,
     "README.md": 1,
     "AGENTS.md": 1,
     "CONTRIBUTING.md": 1,
