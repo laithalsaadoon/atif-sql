@@ -149,10 +149,10 @@ write side. Any layout change starts there and then greps the reader modules nam
 
 ## The static SQL catalog
 
-**Producer:** `packages/atif-duck/src/atif_duck/domain/catalog.py:30` (`VIEW_NAMES`), with
-`VIEW_SCHEMA:59`, `MACRO_NAMES:324`, `MACRO_SIGNATURES:343`, `ANALYTICS_VIEW_NAMES:370`,
-`ANALYTICS_VIEW_SCHEMA:384`, `ANALYTICS_MACRO_SIGNATURES:453`, `TABLE_MACRO_NAMES:469`,
-`DESCRIPTIONS:487`
+**Producer:** `packages/atif-duck/src/atif_duck/domain/catalog.py:30` (`VIEW_NAMES`), then in the same
+file `:59` (`VIEW_SCHEMA`), `:332` (`MACRO_NAMES`), `:354` (`MACRO_SIGNATURES`), `:396`
+(`ANALYTICS_VIEW_NAMES`), `:415` (`ANALYTICS_VIEW_SCHEMA`), `:574` (`ANALYTICS_MACRO_SIGNATURES`),
+`:590` (`TABLE_MACRO_NAMES`), and `:611` (`DESCRIPTIONS`)
 
 **Consumers:**
 
@@ -171,6 +171,17 @@ write side. Any layout change starts there and then greps the reader modules nam
   tests.
 - `packages/atif-cli/tests/test_app.py:140`: asserts the CLI's JSON payload keys equal the
   catalog keys.
+- `packages/atif-cli/src/atif_cli/describe.py:195-202`: the `describe` command reads the same four schemas and
+  `DESCRIPTIONS` to name a view, say what it requires, and suggest the nearest names.
+- Three commands bind a table macro by POSITION, so each depends on its macro's parameter
+  order as well as its names: `read` calls `transcript(?, ?, ?)`
+  (`packages/atif-cli/src/atif_cli/read.py:613`), `find` calls `find_text` with seven arguments
+  (`packages/atif-cli/src/atif_cli/find.py:73`), and `sessions` calls `session_briefs`
+  (`packages/atif-cli/src/atif_cli/sessions.py:82`). The hop examples build a `transcript` call from
+  `MACRO_SIGNATURES` (`packages/atif-duck/src/atif_duck/domain/examples.py:284-287`).
+- `packages/atif-cli/src/atif_cli/find.py:181` imports `FIND_SURFACES` and `AUDIT_KINDS`, and
+  `packages/atif-cli/src/atif_cli/scope.py:134` imports `SESSION_KINDS`: the values `--in` and `--kind` accept
+  are the catalog's, declared once in atif-duck's domain.
 
 **Shape:**
 
@@ -215,6 +226,10 @@ MACRO_SIGNATURES: dict[str, tuple[str, ...]] = {
   `packages/atif-duck/tests/test_examples.py:311`.
 - **The catalog is answerable without a corpus.** `packages/atif-cli/src/atif_cli/app.py:2871-2873` states the sub-50 ms,
   no-DuckDB-bind guarantee the `schema` command rests on; a runtime `DESCRIBE` would violate it.
+- **A parameter added to `transcript`, `find_text`, or `session_briefs` breaks a command, not
+  only an example.** The three statements above pass their arguments in order, and no drift test
+  compares a command's placeholder count with the signature; the commands' own tests are what
+  fail.
 - **The raw readers are deliberately NOT in `VIEW_NAMES`** (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:141-142`), so a
   consumer enumerating `VIEW_NAMES` does not see `v_raw_trajectories` and friends.
 
@@ -319,6 +334,8 @@ either a `layers` contract or a place in the `independence` list in the same com
   `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:508`)
 - `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:94` (`packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:145`,
   `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:368`)
+- `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:228` and
+  `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:172`: the two stages that run on request.
 - `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:32`: the provider
   factory and the usage/budget plumbing.
 - `packages/atif-models/src/atif_models/infrastructure/providers.py:20`: `build_structured_provider`,
@@ -784,9 +801,10 @@ def ensure_store_matches(
   `except duckdb.Error` on the registration path would let atif-duck's escape as exit 1 (the
   reason `REGISTRATION_ERRORS` widens the caught set, stated at
   `packages/atif-cli/src/atif_cli/duck_errors.py:15-19`).
-- **The recovery hint must not name a fixed home directory.** The store lives at
-  `<corpus_root>/embeddings_lance` by default, and both copies record that naming the wrong path
-  makes the operator delete nothing
+- **The recovery hint must not name a fixed home directory.** The store lives under the corpus
+  root, in `embeddings_lance` for Cohere and `embeddings_lance_gemma` for Gemma
+  (`packages/atif-embed/src/atif_embed/infrastructure/settings.py:38-43`), and both copies record
+  that naming the wrong path makes the operator delete nothing
   (`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:21-24` and
   `packages/atif-embed/src/atif_embed/domain/embedding_guard.py:25-29`).
 
@@ -835,7 +853,11 @@ DEV_ONLY: frozenset[str] = frozenset({"harbor", "litellm"})
   own discovery cannot see those files, which is why the oracle stages them flat the same way.
 - **harbor ships no `py.typed`**, so every import from it carries an `import-untyped` ignore.
 
-## The workspace members' `==0.3.0` sibling pins
+## The workspace members' sibling pins
+
+Every member that depends on a sibling pins it with `==` at the release the repository is at, and
+one command moves all of the pins together. The number itself is in the manifests and is not
+repeated here.
 
 **Producer:** `packages/atif-cli/pyproject.toml:32-36` and
 `packages/atif-analytics/pyproject.toml:23`
@@ -846,7 +868,7 @@ DEV_ONLY: frozenset[str] = frozenset({"harbor", "litellm"})
 - `packages/atif-cli/pyproject.toml:60-65`: `[tool.uv.sources]`, the local-workspace resolution
   that these pins deliberately do NOT express.
 - `packages/atif-analytics/pyproject.toml:47-48`: the same pairing for its single sibling dependency.
-- `pyproject.toml:512-515`: `[tool.commitizen] version = "0.3.0"`, the one version this repo
+- `pyproject.toml:512-515`: the `version` key under `[tool.commitizen]`, the one version this repo
   publishes.
 - `pyproject.toml:16-17`: the distribution is named `atif-sql` at the workspace root, while the
   console script's module stays `atif_cli` in a member.
@@ -855,11 +877,11 @@ DEV_ONLY: frozenset[str] = frozenset({"harbor", "litellm"})
 
 ```toml
 dependencies = [
-    "atif-analytics==0.3.0",
-    "atif-converter==0.3.0",
-    "atif-corpus==0.3.0",
-    "atif-duck==0.3.0",
-    "atif-embed==0.3.0",
+    "atif-analytics==<release>",
+    "atif-converter==<release>",
+    "atif-corpus==<release>",
+    "atif-duck==<release>",
+    "atif-embed==<release>",
     "cyclopts>=5.1.1",
     "duckdb>=2.0.0,<3",
     "loguru>=0.7.3",
@@ -897,9 +919,9 @@ no sibling, so these six pins are every edge between members.
   `uv lock` and `git add uv.lock` after the rewrite and before the commit
   (`pyproject.toml:530-540`), because `uv.lock` records every member's version and
   `mise run lock:check` would otherwise fail on the release commit itself.
-- **A breaking change moves 0.3.0 to 0.4.0, not 1.0.0**, because `major_version_zero = true`
-  (`pyproject.toml:521-523`); reaching 1.0.0 is a decision, not a side effect of a `!` in a subject
-  line.
+- **A breaking change moves the minor version, not the major**, because
+  `major_version_zero = true` (`pyproject.toml:521-523`); reaching 1.0.0 is a decision, not a side
+  effect of a `!` in a subject line.
 
 **Drift risk:** a hand-edited pin, or a renamed member whose pin line stops matching its
 `version_files` regex, goes stale silently until a release. Mitigation: `--check-consistency` fails
@@ -931,7 +953,12 @@ rather than skipping a file that no longer contains the current version; the gua
 - **The user-step authorship rule table**: `AUTHOR_VALUES`, `AUTHOR_STRIP_CHARS`,
   `AUTHOR_PREFIX_RULES`, and `INTERRUPT_PREFIXES` at
   `packages/atif-duck/src/atif_duck/domain/authorship.py:57-170`, which the `step_author` macro and
-  the `user_steps`, `human_turns`, and `session_outcomes` views compile from. atif-analytics can't
+  the `user_steps`, `human_turns`, and `session_outcomes` views compile from. Two keys cross
+  from the converter with no shared symbol: its enrichment pass writes `step.extra["origin"]` and
+  `step.extra["is_meta"]` on a Claude Code user step
+  (`packages/atif-converter/src/atif_converter/domain/enrichment.py:89-90`), and `user_steps.author` reads
+  them to overrule a text that reads as a person's
+  (`packages/atif-duck/src/atif_duck/infrastructure/authorship.py:139-155`). atif-analytics can't
   import atif-duck, so `packages/atif-analytics/src/atif_analytics/domain/authorship.py:44-142`
   carries a twin that its pipelines and transcript renderer read. The twin is pinned as source
   text by `packages/atif-duck/tests/test_authorship_twin_pin.py:77`, and
@@ -943,6 +970,40 @@ rather than skipping a file that no longer contains the current version; the gua
   `REFUSALS_DIRNAME` (`packages/atif-analytics/src/atif_analytics/domain/layout.py:50`) has no view, as its own comment says
   (`packages/atif-analytics/src/atif_analytics/domain/layout.py:46-49`), so the refusal audit has no name in `atif-sql schema` and a
   reader has to `read_parquet` its shard files directly.
+- **The step reference**: `atif://<corpus>/<session>#<from>-<to>`, built by `format_ref`
+  (`packages/atif-cli/src/atif_cli/read.py:144-149`) and parsed by `parse_ref` (`packages/atif-cli/src/atif_cli/read.py:157-172`). `sessions`, `find`,
+  `search`, and `read` print it (`packages/atif-cli/src/atif_cli/sessions.py:157`, `packages/atif-cli/src/atif_cli/find.py:318`, `packages/atif-cli/src/atif_cli/app.py:2750`,
+  `packages/atif-cli/src/atif_cli/read.py:450-451`), and `read` takes one in place of a session id. The three narrate views
+  carry the same range as `first_step_id` and `last_step_id`
+  (`packages/atif-duck/src/atif_duck/domain/catalog.py:490-526`), so a story row is a `--from` and a `--to`.
+- **The capped query result**: `--format json-envelope`, and what `--format json` writes when a
+  cap cut the result, is one object: `truncated`, `more_rows`, `clipped_cells`, `max_rows`,
+  `max_cell_chars`, `columns`, then `rows` (`packages/atif-cli/src/atif_cli/output.py:503-512`). A bare array is always a
+  whole result (`packages/atif-cli/src/atif_cli/output.py:36-43`), so a parser can branch on the first character.
+- **The cron lane names and log lines**: the refresh script, `cron install`, and `cron status`
+  agree on three lane names (`packages/atif-cli/src/atif_cli/cron.py:53-57`), on the other spellings the script accepts for
+  them (`packages/atif-cli/src/atif_cli/cron.py:67-71`, `scripts/atif-sql-refresh.sh:231-232`), and on two log line shapes,
+  `refresh complete (mode=<lane>, exit=<n>)` and `skip[<lane>]:`, which the script writes
+  (`scripts/atif-sql-refresh.sh:352`, `scripts/atif-sql-refresh.sh:747`) and `cron status` parses
+  (`packages/atif-cli/src/atif_cli/cron.py:94-95`). A reworded log line reads to `cron status` as a lane that never ran.
+- **The conformance allowlist**: `conformance/known_shapes.json` lists, per harness, every record
+  type, subtype, and key the converter has looked at, each with a disposition. It is development
+  data that nothing under `packages/*/src` reads, and
+  `conformance/tests/test_conformance_known_shapes.py:49-62` imports the converter's own sets and
+  predicates to hold the file and the code to the same names in both directions (`:139`). The
+  `origin_kinds` section is held to atif-duck's author rules the same way (`:64`).
+- **Codex sub-agent parentage**: the converter writes `parent_thread_id` and `spawn_depth` into
+  `agent.extra` from a rollout's `session_meta`
+  (`packages/atif-converter/src/atif_converter/domain/codex_enrichment.py:145-153`), and the `subagents` view reads both keys by name to
+  list a sub-agent session under the session that spawned it
+  (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1474-1496`). No symbol is shared.
+- **The compressed rollout name**: `rollout-<ts>-<uuid>.jsonl.zst` is known to the converter
+  (`packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:77-79`,
+  `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:62-81`), to discovery in atif-corpus
+  (`packages/atif-corpus/src/atif_corpus/domain/source_layout.py:33-34`,
+  `packages/atif-corpus/src/atif_corpus/domain/source_layout.py:59-95`), and to the conformance
+  tool's scan (`conformance/atif_conformance/scan.py:65`). A new on-disk form goes through all
+  three readers.
 - **The CLI exit-code taxonomy**: `EXIT_CODES` at
   `packages/atif-cli/src/atif_cli/errors.py:30-71`, consumed at many sites in
   `packages/atif-cli/src/atif_cli/app.py` and mapped from DuckDB exceptions at
