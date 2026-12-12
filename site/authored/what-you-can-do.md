@@ -1,8 +1,114 @@
 ---
 title: What you can do
-description: Each task atif-sql handles, the command that does it, what comes back, and which commands cost money.
+description: Every task atif-sql handles, grouped by job, with the command for it, what you get, what it costs, and what it needs.
 sidebar:
   order: -4
 ---
 
-GENERATED-README-SECTION what-you-can-do
+Start from what you want to know or keep. Each row gives the command, what you get, what it
+costs, and what it needs. Two defaults keep the rows short:
+
+- **A row that says nothing about cost is free.** The command calls no model, and nothing leaves
+  your machine. A row marked **costs money** calls a paid model on Amazon Bedrock, and
+  [What costs money](quickstart.md#what-costs-money) says what each paid command spends and
+  sends.
+- **A row that names no prerequisite needs only a corpus.** That is the directory of converted
+  sessions that `atif-sql materialize` builds. The reading commands answer faster once
+  `atif-sql lake rebuild` has run.
+
+Each command links to its flags and exit codes in the
+[CLI reference](../../docs/reference/cli.md). If you haven't installed atif-sql yet, start with
+the [quick start](quickstart.md).
+
+## Keep a history
+
+| Your goal | Command | What you get, what it costs, what it needs |
+| --- | --- | --- |
+| Keep a history of your Claude Code work | [`atif-sql materialize`](../../docs/reference/cli.md#materialize) | Every session that has been quiet for five minutes, converted to ATIF and kept after Claude Code deletes its file. A later run converts what changed, and converts again any session an older version of the converter wrote. Free, and it uses disk only. Needs Python 3.13 or newer, uv, and at least one session. Claude Code deletes transcripts after 30 days by default, so run it before then. |
+| Bring in your Codex work | [`atif-sql materialize --agent codex`](../../docs/reference/cli.md#materialize) | Your Codex rollouts in a corpus of their own, which the lake holds beside the Claude Code one. `--agent codex` then points `sessions`, `find`, `read`, `query`, `describe`, and `status` at it. Needs rollouts under `$CODEX_HOME/sessions`, and atif-sql 0.10.0 or later for compressed rollouts. |
+| Know whether your recent work is included | [`atif-sql status`](../../docs/reference/cli.md#status) | Session counts, the age of the last run, and what another `materialize` run would convert. It changes nothing. |
+| Make every later command faster on a large history | [`atif-sql lake rebuild`](../../docs/reference/cli.md#lake-rebuild) | The lake: DuckDB tables that hold every corpus, so the reading commands stop parsing each session file on every run. You run it once, and later `materialize` runs keep the lake current. The first run downloads DuckDB's `ducklake` extension. |
+| Keep the history refreshed without running it yourself | [`atif-sql cron install --script <refresh-script>`](../../docs/reference/cli.md#cron-install) | Crontab lines to review and install by hand. The command writes nothing. **The schedule costs money**: every ten minutes it converts both agents' sessions and then embeds up to 500 steps of the Claude Code corpus, and once a day it runs `analyze --no-dry-run` on that corpus with its session and dollar ceilings set to 1,000,000. It doesn't embed or analyze the Codex corpus. A third line compacts the lake each night at no cost. Needs a clone of the repository, because `scripts/atif-sql-refresh.sh` isn't in the installed package, and a Claude Code directory (`~/.claude`, or the one `CLAUDE_CONFIG_DIR` names), without which the script stops. |
+| Check whether the scheduled refreshes ran | [`atif-sql cron status`](../../docs/reference/cli.md#cron-status) | For each scheduled job: its last completion, its last skip, and whether it is running, read from the refresh script's logs. It finds the script from your crontab. Pass `--script <refresh-script>` when the jobs aren't in your crontab. Needs the schedule from the previous row. |
+
+## Find and read
+
+| Your goal | Command | What you get, what it costs, what it needs |
+| --- | --- | --- |
+| See what you worked on | [`atif-sql sessions --since 7d`](../../docs/reference/cli.md#sessions) | One line per session, newest first: start, kind, steps, estimated cost, the first thing you typed, and the first sentence of the story where `analyze --narrate` has run. Pages of 50 with a cursor, and `--until`, `--kind`, and `--cwd` narrow the list. Automated audit sessions are left out unless you pass `--kind all`. It works out each session's kind first, which takes seconds on a large corpus. |
+| Find a moment by its words | [`atif-sql find '<terms>'`](../../docs/reference/cli.md#find) | Ranked snippets from messages, tool arguments, and tool results, each with a reference that `read` opens. A hit holds every term, and newer hits come first. It covers the last 30 days, and `--since all` covers every session. It scans, so the time it takes grows with the window, and it is fastest with the lake. |
+| Find a moment when you aren't sure of the words | [`atif-sql find --any '<terms>'`](../../docs/reference/cli.md#find) | Hits that hold at least one of your terms, the ones that hold more first. `--regex` reads the text as one regular expression in place of terms. |
+| Search one session's whole history for a word | [`atif-sql find --session <id> '<terms>'`](../../docs/reference/cli.md#find) | Hits from that session only. It searches the session's whole history, whatever its kind. A prefix of the id that no other session shares works. |
+| Find a moment in either agent's history | [`atif-sql find --all-corpora '<terms>'`](../../docs/reference/cli.md#find) | Hits from every corpus the lake holds. Each reference names the corpus it came from. Needs the lake. |
+| Read a passage word for word | [`atif-sql read '<ref>'`](../../docs/reference/cli.md#read) | The steps the reference names, in order, each with its message, tool calls, and tool results. At most 60 steps and 32,000 characters a call, and the output says what it cut and how to continue. Needs a reference that `sessions`, `find`, or `search` printed. |
+| See what happened around a step | [`atif-sql read <session> --around <step>`](../../docs/reference/cli.md#read) | That step with five steps on each side. `--from` and `--to` read a range, and `--full` lifts the character limit. A session id works, and so does a prefix of one that no other session shares. |
+
+## Write a query
+
+| Your goal | Command | What you get, what it costs, what it needs |
+| --- | --- | --- |
+| Find the views and columns to ask about | [`atif-sql schema`](../../docs/reference/cli.md#schema) | Every view with its columns and every macro with its arguments. Each is tagged with the data it needs: `core` for a corpus, `analytics` for a paid `analyze` run, and `vss` for embeddings. Needs no corpus. |
+| Start from a query that works | [`atif-sql examples`](../../docs/reference/cli.md#examples) | Queries that the project's tests run, ready to copy. `--category` and `--requires` filter them. Needs no corpus. |
+| See what a view holds before you query it | [`atif-sql describe <view>`](../../docs/reference/cli.md#describe) | Its columns and types, row count, time range, and two sample rows with long cells clipped to 200 characters. |
+| Answer your own question | [`atif-sql query '<sql>'`](../../docs/reference/cli.md#query) | The rows of one SQL statement, as a table on a terminal and as JSON on a pipe. The statement runs in a sandbox: it reads the registered views, and a statement that names a file is refused. |
+| Keep a large result out of an agent's context | [`atif-sql query --max-rows 50 --max-cell-chars 2000 '<sql>'`](../../docs/reference/cli.md#query) | At most 50 rows, with the middle of each long cell clipped. A result that was cut says so: the JSON is an object with `truncated` in place of the array. `ATIF_SQL_QUERY_MAX_ROWS` and `ATIF_SQL_QUERY_MAX_CELL_CHARS` set the caps for every call. |
+| See what sessions cost | [`atif-sql query 'SELECT session_id, total_cost_usd, reported_cost_usd FROM sessions ORDER BY started_at DESC LIMIT 20'`](../../docs/reference/cli.md#query) | Two figures per session. `total_cost_usd` is an estimate priced from token counts, the one `sessions` prints as `cost_usd`, and it is empty when a step's model has no price. `reported_cost_usd` is the cost Claude Code itself recorded, and it is empty for Codex. |
+| Check how much of a session could be priced | [`atif-sql query "SELECT * FROM cost_estimate('<session-id>')"`](../../docs/reference/cli.md#query) | A second estimate, with the count of steps it priced and the count it could not. It comes from its own price table and leaves cache reads uncharged, so it differs from `total_cost_usd` for the same session. |
+| See which tools your agents rely on | [`atif-sql query 'SELECT * FROM tool_rank(30) LIMIT 10'`](../../docs/reference/cli.md#query) | Tools ranked by call count over the last 30 days. `skill_rank(30)` does the same for skills. |
+| Compare work across Claude Code and Codex | [`atif-sql query --all-corpora 'SELECT agent, count(*) AS sessions FROM sessions GROUP BY agent'`](../../docs/reference/cli.md#query) | Session counts by agent. Under `--all-corpora` the views span every corpus the lake holds, and `sessions.corpus` names the corpus of each row. Needs the lake. |
+| See what conversion kept and what it dropped | [`atif-sql query 'SELECT session_id, records_converted, records_captured, records_dropped FROM loss_reports'`](../../docs/reference/cli.md#query) | For each session, the count of source records converted to steps, captured as session events, and dropped. A dropped record stays in the byte-for-byte copy of the source file that the corpus keeps. |
+
+## Search by meaning
+
+`find` matches words, and the commands in this group find steps by what they mean. With the
+default provider they call Cohere Embed v4 on Amazon Bedrock. That needs AWS credentials and
+access to the model in `us-east-1`, or in the region that `ATIF_SQL_REGION` names.
+[Search by meaning](quickstart.md#search-by-meaning) in the quick start shows a run and its
+output.
+
+| Your goal | Command | What you get, what it costs, what it needs |
+| --- | --- | --- |
+| See what embedding would cover before you pay | [`atif-sql embed --limit 100 --dry-run`](../../docs/reference/cli.md#embed) | The plan: how many steps, which provider and model, and where the vectors go. Nothing is sent. |
+| Prepare your history for search by meaning | [`atif-sql embed --limit 100`](../../docs/reference/cli.md#embed) | A vector for each of up to 100 steps that have none. **Costs money** on Bedrock, and it sends step messages there. It refuses to run without `--limit N` or `--all`. The first run downloads DuckDB's `lance` extension, 242 MB. |
+| Find prior work when you remember the topic and not the words | [`atif-sql search '<text>'`](../../docs/reference/cli.md#search) | The ten steps closest in meaning to your text, each with its session, time, kind, a snippet, and a reference that `read` opens. **Costs money**: one query embedding on each call, and it sends the text you type. `--since`, `--until`, and `--kind` narrow it. Needs vectors from `embed`. |
+| Search without sending text off the machine | [`atif-sql embed --limit 200`](../../docs/reference/cli.md#embed) | With `ATIF_SQL_EMBED_PROVIDER=gemma` set, vectors that EmbeddingGemma 2 makes on your machine, in a store of their own that `search` then reads. Free, and nothing is sent. Needs the `local` extra (`uv tool install 'atif-sql[local]'`), a model download of about 1.5 GB on first use, and the `lance` extension. |
+| Search your Codex history by meaning | [`atif-sql search --corpus-root ~/.atif-sql/corpus/codex '<text>'`](../../docs/reference/cli.md#search) | Hits from the Codex corpus. `search`, `embed`, and `analyze` take no `--agent`, so you name the corpus this way or set `ATIF_SQL_AGENT=codex`. It costs what `search` costs, and it needs vectors from an `embed` run pointed at the same corpus. |
+| Search both agents' histories at once | [`atif-sql search --all-corpora '<text>'`](../../docs/reference/cli.md#search) | Hits from every corpus the lake holds, each with the name of its corpus. **Costs money** for one query embedding. Needs the lake, and vectors in each corpus you want hits from. |
+
+## Analyze with a model
+
+`analyze` reads sessions with language models on Amazon Bedrock. It is a dry run unless you pass
+`--no-dry-run`, and a real run stops at 50 sessions per stage and 25 USD unless you raise
+`--max-sessions` or `--max-cost-usd`. It needs AWS credentials and access to the models in
+`us-east-1`, or in the region that `ATIF_SQL_LLM_REGION` names. For the Codex corpus, set
+`ATIF_SQL_AGENT=codex`.
+
+| Your goal | Command | What you get, what it costs, what it needs |
+| --- | --- | --- |
+| See what an analysis would cost before you pay | [`atif-sql analyze`](../../docs/reference/cli.md#analyze) | The plan for each stage: the sessions it would read, the model, the number of calls, and an estimated cost. Nothing is sent. |
+| Find where you had to correct the agent | [`atif-sql analyze --no-dry-run`](../../docs/reference/cli.md#analyze) | **Costs money.** Labels for each session: its category of work and its goal, where you and the agent were in conflict, where you corrected it or were confused, and where you saw it make an error. It sends your turns and the agent's, with each tool result as its size only. |
+| Count those corrections | [`atif-sql query 'SELECT * FROM friction_counts(30) LIMIT 10'`](../../docs/reference/cli.md#query) | The friction labels of the last 30 days, counted. The query is free. Needs a paid `analyze` run. |
+| Get a narrated account of each session | [`atif-sql analyze --narrate`](../../docs/reference/cli.md#analyze) | A dry run of five stages: the four default ones and narrate. With `--no-dry-run` it **costs money** and writes an account of each stretch of a session and a short story per session, and `sessions` then shows each story's first sentence. A real run pays for all five stages unless you add `--skip-classify --skip-conflicts --skip-friction --skip-perceived`, which leaves narration alone. It makes one model call per stretch of every session, and it sends tool result text. |
+| Review where the agent fell short of what you asked | [`atif-sql analyze --narrate --review`](../../docs/reference/cli.md#analyze) | A dry run by default, of six stages: the four default ones, narrate, and review. With `--no-dry-run` it **costs money** and stores findings: what the agent should have done beside what it did, with each quote checked against the step it cites. The four `--skip-*` flags of the previous row leave out the default stages. The review calls Claude Sonnet 5.5, an Anthropic model, whichever model family you use, so your account needs access to it. Needs the session narrated by this run or an earlier one. |
+
+## Look after storage
+
+| Your goal | Command | What you get, what it costs, what it needs |
+| --- | --- | --- |
+| Check that the lake matches your saved sessions | [`atif-sql lake verify`](../../docs/reference/cli.md#lake-verify) | A comparison of the lake's rows with the files in the corpus, session by session. It exits 65 when they differ. Needs the lake. |
+| Find out why query data is missing or stale | [`atif-sql lake status`](../../docs/reference/cli.md#lake-status) | Whether the lake exists, whether its schema is current, which corpora it holds, and when it was last written. |
+| Recover disk space from the lake | [`atif-sql lake compact`](../../docs/reference/cli.md#lake-compact) | Small files merged, snapshots older than 30 days expired, and files that nothing references removed. Current rows stay. Needs the lake. |
+| Free space in a corpus from an older version | [`atif-sql corpus slim`](../../docs/reference/cli.md#corpus-slim) | A report of the bytes it would free. With `--no-dry-run` it compresses plain JSON files, and removes old Parquet files once `lake verify` is clean. Needs the lake. |
+| Remove vectors whose steps are gone | [`atif-sql embed --prune-orphans`](../../docs/reference/cli.md#embed) | A count of the stored vectors that no step in the lake matches. With `--no-dry-run` it deletes them. It calls no model. Needs the lake. |
+| Find out whether search by meaning is slowing down | [`atif-sql status --vector-probe`](../../docs/reference/cli.md#status) | The time one search scan takes over the stored vectors, with the number of vectors. It calls no model. Needs vectors from `embed`. |
+| Fix a search that reports a missing extension | [`atif-sql embed --install-extension`](../../docs/reference/cli.md#embed) | DuckDB's `lance` extension, installed without embedding anything. A 242 MB download. `query` and `search` never install it themselves. |
+
+## Work with one session file
+
+| Your goal | Command | What you get, what it costs, what it needs |
+| --- | --- | --- |
+| Inspect or share one session as ATIF | [`atif-sql convert <session.jsonl>`](../../docs/reference/cli.md#convert) | The ATIF trajectory and then its loss report, as two JSON documents on standard output. `--trajectory-out <path>` writes the trajectory to a file, with `edges.jsonl` beside it. Needs one session file and no corpus. |
+| Convert one Codex rollout | [`atif-sql convert --agent codex <rollout.jsonl>`](../../docs/reference/cli.md#convert) | The same two documents for a Codex rollout, plain or zstd-compressed. Needs one rollout file and no corpus. |
+
+Next, [Use it with your agent](with-your-agent.md) has the guide that lets your coding agent run
+these commands for you.
