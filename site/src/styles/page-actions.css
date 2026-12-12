@@ -1,13 +1,13 @@
 /*
  * Styles for the controls and the agent note.
  *
- * Copy into the site's stylesheet and register it in Starlight's `customCss`. The class
- * prefix must match `PageActions.astro` and `agent-note.ts` — three files agree on the
- * string `docs-`, and the inline script in `PageActions.astro` cannot read frontmatter, so
- * renaming the prefix means renaming it in all three.
+ * `astro.config.ts` registers this file in Starlight's `customCss`. The class prefix must
+ * match `PageActions.astro` and `agent-note.ts`: three files agree on the string `docs-`,
+ * and the inline script in `PageActions.astro` cannot read frontmatter, so renaming the
+ * prefix means renaming it in all three.
  *
- * Only the rules that carry a constraint are here. Colour, spacing scale, and font are the
- * adopter's; every value below exists because dropping it breaks something specific.
+ * Only the rules that carry a constraint are here: every value below exists because
+ * dropping it breaks something specific.
  */
 
 /* The control group sits under the page title, inline, wrapping on a narrow viewport. */

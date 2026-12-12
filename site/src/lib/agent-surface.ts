@@ -12,12 +12,8 @@
  * is silent: the href parses, resolves to nothing, and looks right in source.
  */
 
-/**
- * The corpus name a prompt uses to tell an assistant what it is reading.
- *
- * Exported so a gate can assert the placeholder is gone.
- */
-export const DOCS_NAME = "atif-sql"
+/** The corpus name a prompt uses to tell an assistant what it is reading. */
+const DOCS_NAME = "atif-sql"
 
 /**
  * The character ceiling on a shipped deep-link href.

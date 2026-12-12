@@ -10,7 +10,7 @@ import type { MdastPluginDefinition } from "satteri"
  * generated docs tree into either an intra-site link or a repo permalink, at build time.
  *
  * `inlineCode` is a declared key on `MdastPluginInstance`
- * (`satteri@0.10.5/dist/mdast/mdast-visitor.d.ts`), and so are `heading`, `tableRow`, and the
+ * (`dist/mdast/mdast-visitor.d.ts` in `satteri`), and so are `heading`, `tableRow`, and the
  * per-document `before` hook this needs for its reset points.
  *
  * ## Wrap, never replace
@@ -77,8 +77,8 @@ export interface CitationLinksOptions {
    */
   readonly publishedTreePaths?: ReadonlySet<string> | undefined
   /**
-   * Site base plus the route prefix the tree is published under: `/docs/code`, no trailing slash.
-   * Whatever `sync-ccu.mjs --target` or `ccu-loader.ts`'s `routePrefix` put the pages behind.
+   * The site base with no trailing slash, `/atif-sql`: `sync-ccu.mjs` copies the tree into the
+   * root of the collection, so its pages are published directly under the base.
    */
   readonly siteBase: string
   /** Whether a repo-relative path exists at `commit`. Defaults to one `git ls-tree` at that commit. */
@@ -183,7 +183,7 @@ const githubPermalink = (repoUrl: string, commit: string, target: CitationTarget
 
 /**
  * One path segment, slugged the way Astro's glob loader slugs an authored file
- * (`astro@7.2.4/dist/content/utils.js:270-272`).
+ * (`githubSlug` over each segment, in `astro/dist/content/utils.js`).
  *
  * On `[A-Za-z0-9_-]` lowercasing is exactly what `github-slugger` does. Off it the two diverge —
  * `foo.bar` slugs to `foobar` — so a segment outside the set yields no slug and the citation takes

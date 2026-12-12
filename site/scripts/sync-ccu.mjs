@@ -8,7 +8,7 @@
  * Two facts leave no other arrangement:
  *
  * - Starlight's `docsSchema()` declares `title: z.string()` — required, no default, no H1
- *   fallback (`@astrojs/starlight@0.41.7/schema.ts:15-16`). A page without `title` fails the build.
+ *   fallback (`dist/schema.js` in `@astrojs/starlight`). A page without `title` fails the build.
  * - ccu forbids frontmatter on its outputs, and its cross-link pass STRIPS any frontmatter it finds
  *   there. Frontmatter written into the tree self-reverts on the next ccu run.
  *
@@ -20,13 +20,14 @@
  *
  * The target directory is derived output. Commit it and a reader sees ordinary editable pages, edits
  * one, and the next sync overwrites the edit with a fresh copy of the source body — a silent
- * discard, whose git history reads as if the edit were reverted on purpose. Add the target to
- * `.gitignore` and run the sync from the build, so the only editable copy is the tree itself.
+ * discard, whose git history reads as if the edit were reverted on purpose. The repository's
+ * `.gitignore` lists the target and `prebuild` runs the sync, so the only editable copy is the tree
+ * itself.
  *
  * ## Usage
  *
- *   ./sync-ccu.mjs --source docs --target apps/docs/src/content/docs/code
- *   ./sync-ccu.mjs --source docs --target apps/docs/src/content/docs/code --dry-run
+ *   ./sync-ccu.mjs --source ../docs --target src/content/docs
+ *   ./sync-ccu.mjs --source ../docs --target src/content/docs --dry-run
  *
  * Node >= 20, ESM, no dependencies.
  */
@@ -390,8 +391,8 @@ const main = () => {
   )
   if (pages.length === 0) {
     out.write(
-      `  ${found.length} .md files under ${source} and none inside a ccu category. The generated ` +
-        "tree is not written yet; the site builds from its own authored pages until it is.\n"
+      `  ${found.length} .md files under ${source} and none inside a ccu category, so the site ` +
+        "builds from its authored pages alone.\n"
     )
   }
   if (fallbacks.length > 0) {

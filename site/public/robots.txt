@@ -10,13 +10,15 @@
 #
 # The file that governs every crawler reaching these pages is `https://laithalsaadoon.github.io/robots.txt`,
 # owned by the `laithalsaadoon.github.io` USER-pages repository. This copy is the policy atif-sql has
-# decided on and the exact text to install there; the groups below are written for the whole origin, which
-# is what a file at that location governs.
+# decided on; the groups below are written for the whole origin, which is what a file at that location
+# governs.
 #
 # Two consequences, both deliberate:
 #
-#   * Until that text is installed at the origin root, the effective policy for these pages is the
-#     origin's existing robots.txt — or, absent one, the fully permissive default described below.
+#   * The effective policy for these pages is the origin's file, not this one. Read 2026-12-12, that
+#     file allows every class below by name, as this copy does, and its sitemap index lists this
+#     site's sitemap. A change of policy is a change to that file: editing this copy alone changes
+#     nothing a crawler reads.
 #   * `Sitemap:` at the bottom carries the `/atif-sql/` segment, because a sitemap reference from the
 #     origin root has to name the project path to reach this site's sitemap.
 #

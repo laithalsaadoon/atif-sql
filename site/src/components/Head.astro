@@ -45,13 +45,7 @@ const { entry, siteTitle } = Astro.locals.starlightRoute
 
 const links = discoveryLinks(entry.id, context)
 
-/**
- * The site node, identical on every page so consumers merge on `@id` rather than duplicating.
- *
- * `searchEndpoint` is absent on purpose: Starlight's search is Pagefind, which runs entirely in the
- * browser, so no GET returns results and a `SearchAction` would be a machine-readable claim that 404s
- * on the first consumer to follow it.
- */
+/** The site node, identical on every page so consumers merge on `@id` rather than duplicating. */
 const siteDescription: SiteDescription = {
   name: siteTitle,
   description: SITE_DESCRIPTION,

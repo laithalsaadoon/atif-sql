@@ -4,8 +4,7 @@ import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 
 /*
- * TWO IMPORT SPECIFIERS TO ADJUST when the modules live elsewhere. The constants are IMPORTED rather
- * than restated in `CONFIG`, and the difference matters: a test that hardcodes the note's label or class
+ * The constants are IMPORTED rather than restated in `CONFIG`, and the difference matters: a test that hardcodes the note's label or class
  * still passes after someone renames it in the source, which is the rename this probe exists to catch.
  */
 import { AGENT_NOTE_CLASS, AGENT_NOTE_LABEL } from "../src/lib/agent-note.js"
@@ -26,8 +25,8 @@ import {
  *
  * Every case here reads `dist/`. That is the point rather than an inconvenience: the subject of these
  * assertions is the bytes a browser and an agent actually receive, and a check against a component's
- * inputs passes while the emitted href is wrong. Wire this suite behind the build in the task runner so
- * the directory is present in an ordered run.
+ * inputs passes while the emitted href is wrong. `pnpm run gate` and `mise run docs:gate` build first,
+ * so the directory is present in an ordered run.
  *
  * Every quantity is DERIVED from the build. An assertion that four controls ship stops being true the
  * day a fifth is added, and it reports as a defect in the change rather than in the test. The one
@@ -84,9 +83,10 @@ const CONFIG = {
   inventedRels: ["llms-full-txt"] as const,
 
   /**
-   * The verified deep-link formats, probed 2026-08-12. RE-PROBE AND UPDATE THE DATE when copying this
-   * in: a vendor parameter that changed spelling produces a control that opens the assistant with an
-   * empty prompt, and nothing on the page looks wrong.
+   * The verified deep-link formats, probed 2026-08-12. A vendor parameter that changed spelling
+   * produces a control that opens the assistant with an empty prompt, and nothing on the page looks
+   * wrong. A re-probe updates this date and the one on `DEEP_LINK_TARGETS` in
+   * `src/lib/agent-surface.ts`.
    *
    * Codex is absent because it has no web prompt parameter — confirmed absent rather than merely
    * undocumented — so the missing row is an assertion, not an omission.
@@ -174,6 +174,12 @@ const pageHtml = (path: string): string => readDist(join(served(path), "index.ht
 /** Every `href` in a built document. */
 const hrefs = (html: string): ReadonlyArray<string> =>
   [...html.matchAll(/href="([^"]*)"/g)].map((match) => match[1] ?? "")
+
+/** Every `href` in the sidebar of a built document, the navigation every page carries. */
+const sidebarHrefs = (html: string): ReadonlyArray<string> => {
+  const start = html.indexOf('id="starlight__sidebar"')
+  return start === -1 ? [] : hrefs(html.slice(start, html.indexOf("</nav>", start)))
+}
 
 /** Every stylesheet the build emitted. */
 const builtStylesheets = (): ReadonlyArray<string> => {
@@ -539,7 +545,7 @@ describe("the agent note survives into every surface", () => {
     return walk(content, "")
   }
 
-  it("is used on the agent page and where behavior genuinely differs", () => {
+  it("is written on the agent page and on at least one page more", () => {
     const pages = authored()
     expect(pages).toContain(CONFIG.agentPage)
     expect(pages.length).toBeGreaterThanOrEqual(CONFIG.minAgentNotePages)
@@ -576,7 +582,7 @@ describe("the agent note survives into every surface", () => {
     }
   })
 
-  it("reaches `llms-full.txt` with the label intact, once per authored note", () => {
+  it("leaves as many labels in `llms-full.txt` as the authored pages hold notes", () => {
     const bundle = readDist("llms-full.txt")
     const expected = authored().reduce(
       (total, page) => total + authoredSource(page).split(":::agent").length - 1,
@@ -678,8 +684,9 @@ describe("the agent page's own entry points", () => {
   })
 
   it("is reachable from the site navigation on every page", () => {
+    // The sidebar alone: a link in the head or in a page's own text is not navigation.
     for (const path of builtPages()) {
-      expect(hrefs(pageHtml(path)), `${path} cannot reach the agent page`).toContain(
+      expect(sidebarHrefs(pageHtml(path)), `${path} cannot reach the agent page`).toContain(
         `${segment}${CONFIG.agentPage}/`
       )
     }

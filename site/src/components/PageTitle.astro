@@ -2,12 +2,12 @@
 /**
  * Starlight's page title, with the page-action controls beneath it.
  *
- * Copy to `src/components/PageTitle.astro` and name it under
- * `starlight({ components: { PageTitle: … } })`, beside `PageActions.astro`.
+ * `astro.config.ts` names it under `starlight({ components: { PageTitle: … } })`.
  *
  * `PageTitle` is the override point because it is the first thing inside the content column on every
- * page the default template renders. A splash-template route renders no `PageTitle`, so a site that
- * declares one and wants the controls there mounts them a second time in that template.
+ * page the default template renders. A page with `hero:` frontmatter renders a hero in its place and
+ * so would carry no controls. No page here sets one, and `tests/agent-surface.test.ts` fails on a
+ * built page without the controls.
  *
  * The default component is delegated to rather than reimplemented, so the heading keeps the id that
  * the skip link and the table of contents both target.
