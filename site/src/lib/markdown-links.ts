@@ -202,11 +202,11 @@ export const markdownLinks = (options: MarkdownLinksOptions): MdastPluginDefinit
   }
   const link: LinkVisitor = (node, ctx) => {
     const next = href(ctx.fileURL, node.url, "")
-    if (next !== undefined) ctx.setProperty(node, "url", next)
+    if (next !== undefined) ctx.setField(node, "url", next)
   }
   const definition: DefinitionVisitor = (node, ctx) => {
     const next = href(ctx.fileURL, node.url, siteBase)
-    if (next !== undefined) ctx.setProperty(node, "url", next)
+    if (next !== undefined) ctx.setField(node, "url", next)
   }
   return { name: "docs-markdown-links", link, definition }
 }
