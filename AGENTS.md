@@ -857,16 +857,16 @@ the GitHub blob for a Markdown file the site does not publish. That holds from a
 site/authored/ too: `quickstart.md` names another authored page, and
 `../../docs/reference/cli.md#query` names a docs tree page and stays on the site.
 
-README.md is the one source of the product text, and the site includes it by reference. A page
+README.md is the short form of the product text, and the site includes it by reference. A page
 under site/authored/ carries `GENERATED-README-SECTION <anchor>` alone in a paragraph, and
 `site/scripts/authored-pages.mjs` writes the body of that `##` section of README.md in its place,
 with links, heading levels, alerts, and diagram captions made right for a site page
-(`site/scripts/readme-sections.mjs` has each rule). So the text of Quick start, What you can do,
-Use it with your agent, and How it works is edited in README.md, and a README link to a file
-that is gone fails the site build. A page can mix tokens with prose of its own, as the landing
-page site/authored/index.md does. Text the README wraps in `<!-- readme-only:start -->` and
-`<!-- readme-only:end -->` is left out of every page: use it for a sentence that sends a GitHub
-or PyPI reader to the site. Any other HTML comment in an included section fails the build, and
+(`site/scripts/readme-sections.mjs` has each rule). So the opening of Quick start, Use it with
+your agent, and How it works is edited in README.md, and a README link to a file that is gone fails the site build. Each of those pages continues below its token with prose of its own, edited under site/authored/, which holds the depth the README leaves out.
+What you can do is written by hand there in full, and `packages/atif-cli/tests/test_task_page.py` fails unless it has a row for every registered command that links the command's heading in docs/reference/cli.md.
+The README links documentation by absolute URL (`https://laithalsaadoon.github.io/atif-sql/...`), because a relative link is dead on PyPI, and the include turns such a link into a link to the page. Text the README wraps in `<!-- readme-only:start -->` and
+`<!-- readme-only:end -->` is left out of every page: use it for
+a sentence that sends a GitHub or PyPI reader to the site. Any other HTML comment in an included section fails the build, and
 so does a marker with no partner. `site/tests/readme-sections.test.ts` fails on a `##` section of
 README.md that no authored page includes and `README_ONLY_SECTIONS` in `readme-sections.mjs`
 does not name with a reason, so a section added to the README needs one or the other. The sidebar is
