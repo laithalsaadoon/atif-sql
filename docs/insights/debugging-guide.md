@@ -12,7 +12,7 @@ this guide is organized around them:
 2. **The classified error envelope on stderr**: one readable line on a TTY,
    one JSON object on a pipe (`packages/atif-cli/src/atif_cli/output.py:571-578`).
 3. **The loguru sink.** Exactly one, added in `main()`, stderr, WARNING and up unless
-   `ATIF_SQL_LOG_LEVEL` sets another level (`packages/atif-cli/src/atif_cli/app.py:2965-2968`).
+   `ATIF_SQL_LOG_LEVEL` sets another level (`packages/atif-cli/src/atif_cli/app.py:3019-3022`).
 4. **The cron refresh log and its marker files**, for anything that failed
    unattended (`scripts/atif-sql-refresh.sh:220-222`).
 
@@ -112,7 +112,7 @@ shell-side refresh log.
 
 | Surface | Where it emits | What to grep for | Citation |
 | --- | --- | --- | --- |
-| The one loguru sink | stderr, WARNING and above unless `ATIF_SQL_LOG_LEVEL` sets another level; `logger.remove()` deletes loguru's default handler first | `WARNING` / `ERROR`; INFO and DEBUG lines appear only under `ATIF_SQL_LOG_LEVEL=INFO` or `DEBUG` | `packages/atif-cli/src/atif_cli/app.py:2965-2973` |
+| The one loguru sink | stderr, WARNING and above unless `ATIF_SQL_LOG_LEVEL` sets another level; `logger.remove()` deletes loguru's default handler first | `WARNING` / `ERROR`; INFO and DEBUG lines appear only under `ATIF_SQL_LOG_LEVEL=INFO` or `DEBUG` | `packages/atif-cli/src/atif_cli/app.py:3019-3027` |
 | Classified error envelope, pipe form | stderr, one JSON object | `"error"`, `"kind"`, `"hint"` | `packages/atif-cli/src/atif_cli/errors.py:83-91` |
 | Classified error, TTY form | stderr, one line plus an optional hint line | `[<kind>]` at line start, then `hint:` | `packages/atif-cli/src/atif_cli/output.py:572-575` |
 | Process exit code | the shell | the reachable `EXIT_CODES` values | `packages/atif-cli/src/atif_cli/errors.py:30-71` |
@@ -146,7 +146,7 @@ These properties of this surface change how you read it.
 from `ATIF_SQL_LOG_LEVEL` (default `WARNING`; an unknown level falls back to it
 with a warning). There is no `--verbose` and no `--log-level`, and `LOGURU_LEVEL`
 has no effect: `logger.remove()` deletes the default handler that would honor
-it (`packages/atif-cli/src/atif_cli/app.py:2965-2973`). The INFO lines that
+it (`packages/atif-cli/src/atif_cli/app.py:3019-3027`). The INFO lines that
 narrate a materialize pass
 (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1815-1829`) or
 an embed backfill

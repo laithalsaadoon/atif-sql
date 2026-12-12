@@ -2152,3 +2152,91 @@ class TestUsageErrorExitCode:
         captured = capsys.readouterr()
         assert captured.out == ""
         assert "Error" in captured.err, "cyclopts must still print its error panel"
+
+
+class TestInvalidSettingExitCode:
+    """A setting a settings class refuses exits invalid_input (64) with one line, not a traceback.
+
+    Every settings class is built inside a command body, so ``main`` is the
+    one place that sees all of them fail. 64, not 78: the refresh script
+    stops retrying ``embed`` on 78 until the store changes, and a mistyped
+    variable is fixed in the environment.
+    """
+
+    @staticmethod
+    def _run_main(
+        argv: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> tuple[object, dict[str, Any]]:
+        monkeypatch.setattr(sys, "argv", ["atif-sql", *argv])
+        try:
+            with pytest.raises(SystemExit) as exc:
+                app_module.main()
+        finally:
+            logger.remove()
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "Traceback" not in captured.err
+        return exc.value.code, json.loads(captured.err)["error"]
+
+    @pytest.mark.parametrize(
+        ("argv", "variable", "value"),
+        [
+            (["status", "--format", "json"], "ATIF_SQL_AGENT", "bogus"),
+            (["sessions", "--format", "json"], "ATIF_SQL_AGENT", "bogus"),
+            (["lake", "status", "--format", "json"], "ATIF_SQL_LAKE_STAGE_WORKERS", "0"),
+            (["analyze", "--format", "json"], "ATIF_SQL_LLM_MAX_SESSIONS_PER_RUN", "many"),
+        ],
+    )
+    def test_the_message_names_the_variable(
+        self,
+        argv: list[str],
+        variable: str,
+        value: str,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        monkeypatch.setenv("ATIF_SQL_CORPUS_ROOT", str(tmp_path / "corpus"))
+        monkeypatch.setenv("ATIF_SQL_SOURCE_ROOT", str(tmp_path / "projects"))
+        monkeypatch.setenv(variable, value)
+        code, err = self._run_main(argv, monkeypatch, capsys)
+        assert code == EXIT_CODES["invalid_input"] == 64
+        assert err["kind"] == "invalid_input"
+        assert err["message"].startswith(f"invalid setting {variable}={value!r}: ")
+        assert "\n" not in err["message"]
+        assert ".env" in err["hint"]
+
+    def test_a_long_value_is_cut(self) -> None:
+        from pydantic import ValidationError
+
+        from atif_corpus.infrastructure.settings import CorpusSettings
+
+        with pytest.raises(ValidationError) as caught:
+            CorpusSettings.model_validate({"agent": "x" * 500})
+        err = app_module._invalid_setting(caught.value)
+        assert err is not None
+        assert "x" * 81 not in err.message
+        assert "..." in err.message
+
+    def test_another_models_validation_error_is_not_explained(self) -> None:
+        from pydantic import BaseModel, ValidationError
+
+        class NotSettings(BaseModel):
+            count: int
+
+        with pytest.raises(ValidationError) as caught:
+            NotSettings.model_validate({"count": "many"})
+        assert app_module._invalid_setting(caught.value) is None
+        assert app_module._invalid_setting(ValueError("boom")) is None
+
+    def test_any_other_exception_still_propagates(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _boom(*_args: object, **_kwargs: object) -> None:
+            msg = "not a setting"
+            raise RuntimeError(msg)
+
+        monkeypatch.setattr(app_module, "app", _boom)
+        try:
+            with pytest.raises(RuntimeError, match="not a setting"):
+                app_module.main()
+        finally:
+            logger.remove()

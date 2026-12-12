@@ -833,7 +833,7 @@ models, the first through its `embed` step under the default provider and the se
   each lane's flock nonblocking, so the probe perturbs nothing, and parses the
   last completion and last skip per lane out of the refresh log and the files
   it was rotated into, oldest first (`:333`, `:130`, `:148`).
-- main: entry at `packages/atif-cli/src/atif_cli/app.py:2947`. Replaces
+- main: entry at `packages/atif-cli/src/atif_cli/app.py:2998`. Replaces
   loguru's default DEBUG sink with WARNING-and-up (`ATIF_SQL_LOG_LEVEL` widens
   it) so routine reads keep stderr quiet, then hands control to cyclopts.
 

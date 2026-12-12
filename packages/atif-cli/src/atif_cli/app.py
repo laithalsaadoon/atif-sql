@@ -2944,6 +2944,57 @@ def _stderr_log_level() -> str:
     return os.environ.get(LOG_LEVEL_ENV, DEFAULT_LOG_LEVEL).strip().upper() or DEFAULT_LOG_LEVEL
 
 
+#: The most of a refused setting's value an error message repeats.
+_SETTING_VALUE_CHARS = 80
+
+
+def _invalid_setting(exc: Exception) -> ClassifiedError | None:
+    """``exc`` as an ``invalid_input`` error when it is a settings class refusing a value.
+
+    Every settings class is a pydantic-settings model over the ``ATIF_SQL_``
+    prefix, built inside the command bodies from the environment and a
+    ``.env`` file in the working directory. A value one of them refuses
+    (``ATIF_SQL_AGENT=bogus``) raises pydantic's ``ValidationError``, whose
+    title is the class name and whose locations are field names, so the
+    message can name the variable. It exits 64 like every other malformed
+    setting (``ATIF_SQL_QUERY_MEMORY_LIMIT``, the embedding settings), and
+    never 78, which tells an unattended lane to stop retrying until an
+    operator changes the store. Any other exception, a ``ValidationError``
+    of a model that is not a settings class included, is not this function's
+    to explain: ``None``.
+
+    pydantic is imported here, on the error path only, so ``main`` keeps the
+    lean import graph.
+    """
+    from pydantic import ValidationError
+    from pydantic_settings import BaseSettings
+
+    if not isinstance(exc, ValidationError):
+        return None
+    owner = next((cls for cls in BaseSettings.__subclasses__() if cls.__name__ == exc.title), None)
+    if owner is None:
+        return None
+    prefix = str(owner.model_config.get("env_prefix") or "")
+    problems: list[str] = []
+    for error in exc.errors():
+        reason = str(error["msg"]).removeprefix("Value error, ")
+        field = "_".join(str(part) for part in error["loc"])
+        if not field:
+            problems.append(reason)
+            continue
+        value = repr(error["input"])
+        if len(value) > _SETTING_VALUE_CHARS:
+            value = value[:_SETTING_VALUE_CHARS] + "..."
+        problems.append(f"{prefix}{field}".upper() + f"={value}: {reason}")
+    return ClassifiedError(
+        kind="invalid_input",
+        exit_code=EXIT_CODES["invalid_input"],
+        message=f"invalid setting {'; '.join(problems)}",
+        hint="fix or unset the variable, in the environment or in a .env file "
+        "in the working directory",
+    )
+
+
 def main() -> None:
     """Console-script entry point.
 
@@ -2959,6 +3010,9 @@ def main() -> None:
     A usage error cyclopts refuses (an unknown option, a missing or uncoercible
     value) exits ``EXIT_CODES["invalid_input"]`` (64) after cyclopts prints its
     error panel, never cyclopts' own 2, which the table gives to ``empty_session``.
+
+    A setting a settings class refuses exits 64 too, with one line naming the
+    variable (:func:`_invalid_setting`) in place of pydantic's traceback.
     """
     from loguru import logger
 
@@ -2978,6 +3032,12 @@ def main() -> None:
         # value), and EXIT_CODES gives 2 to empty_session and no_embeddings. A malformed
         # flag is invalid_input. cyclopts has already printed its error panel.
         raise SystemExit(EXIT_CODES["invalid_input"]) from None
+    except Exception as exc:
+        err = _invalid_setting(exc)
+        if err is None:
+            raise
+        emit_error(err)
+        raise SystemExit(err.exit_code) from None
 
 
 __all__ = [
