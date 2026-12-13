@@ -798,7 +798,7 @@ models, the first through its `embed` step under the Cohere provider and the sec
   session, step, surface, tool name, and snippet, so the order repeats), with one row past
   the cap fetched so `more` needs no second query
   (`packages/atif-cli/src/atif_cli/find.py:246`,
-  `packages/atif-duck/src/atif_duck/infrastructure/find_text.py:134`).
+  `packages/atif-duck/src/atif_duck/infrastructure/find_text.py:136`).
 - sessions: entry at `packages/atif-cli/src/atif_cli/sessions.py:279`. Parses the window and
   the kinds the same way, selects one page of session ids, newest first, and reads the lines for
   those ids through the `session_briefs` macro (`:184`). `--cursor` takes the `next_cursor` of the

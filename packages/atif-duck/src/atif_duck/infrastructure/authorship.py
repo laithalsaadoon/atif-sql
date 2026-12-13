@@ -31,6 +31,7 @@ from loguru import logger
 
 from atif_duck.domain.authorship import (
     INTERRUPT_PREDICATE_SQL,
+    SESSION_KIND_CASE_SQL,
     STEP_AUTHOR_CASE_SQL,
     USER_STEP_AUTHOR_SQL,
 )
@@ -98,11 +99,7 @@ def session_outcomes_select(steps: SqlFragment) -> SqlFragment:
                  GROUP BY session_id
             )
             SELECT session_id,
-                   CASE
-                       WHEN first_user_author = 'audit_prompt' THEN 'turn_audit'
-                       WHEN human_turns <= 1 THEN 'one_shot_job'
-                       ELSE 'interactive'
-                   END AS kind,
+                   {SESSION_KIND_CASE_SQL} AS kind,
                    CASE
                        WHEN regexp_matches(last_agent_message, '{_VERDICT_OK_TRUE_RE}') THEN 'pass'
                        WHEN regexp_matches(last_agent_message, '{_VERDICT_OK_FALSE_RE}') THEN 'block'

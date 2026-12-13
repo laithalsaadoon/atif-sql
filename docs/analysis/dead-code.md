@@ -33,7 +33,7 @@ What does each one's job instead:
 
 - `is_interrupt` is the Python twin of a test that only SQL runs: `session_outcomes` counts
   interrupts with atif-duck's own predicate
-  (`packages/atif-duck/src/atif_duck/infrastructure/authorship.py:94`). The `INTERRUPT_PREFIXES`
+  (`packages/atif-duck/src/atif_duck/infrastructure/authorship.py:95`). The `INTERRUPT_PREFIXES`
   table it reads stays when the function goes: the twin-pin test requires the literal
   (`packages/atif-duck/tests/test_authorship_twin_pin.py:36-45`).
 - `DROP_REASONS` lists the values of the `DropReason` literal, and the citation check is typed with
@@ -156,7 +156,7 @@ atif-converter 11, atif-corpus 1, atif-models 1.
 | `INFO_COLUMNAR_SCHEMA` | `packages/atif-duck/src/atif_duck/domain/lake.py:115` | `:384` |
 | `LAKE_INFO_COLUMNS` | `packages/atif-duck/src/atif_duck/domain/lake.py:121` | `:268` |
 | `CORPORA_COLUMNS` | `packages/atif-duck/src/atif_duck/domain/lake.py:122` | `:272` |
-| `FIND_TEXT_DDL` | `packages/atif-duck/src/atif_duck/infrastructure/find_text.py:134` | `:217` |
+| `FIND_TEXT_DDL` | `packages/atif-duck/src/atif_duck/infrastructure/find_text.py:136` | `:219` |
 | `DUCKLAKE_EXTENSION` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:113` | `:294` |
 | `CLEANUP_GRACE_HOURS` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:142` | `:1370` |
 | `LakeExtensionMissingError` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:169` | `:319` |
