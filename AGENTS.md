@@ -150,7 +150,7 @@ wheel bundles every member; members under `packages/*`):
 - `packages/atif-cli`: cyclopts CLI composing the rest into commands
   (`convert`, `materialize`, `status`, `query`, `analyze`, `embed`,
   `search`, `find`, `read`, `sessions`, `describe`, `examples`, `schema`,
-  `cron`, `lake`, `corpus`). `convert <file>` is the one-shot path: it
+  `guide`, `cron`, `lake`, `corpus`). `convert <file>` is the one-shot path: it
   converts one transcript (`--agent codex` for a rollout, `--no-subagents`
   to leave a Claude Code session's side files out) and prints the
   trajectory JSON, or writes it and `edges.jsonl` where `--trajectory-out`
@@ -864,7 +864,7 @@ under site/authored/ carries `GENERATED-README-SECTION <anchor>` alone in a para
 with links, heading levels, alerts, and diagram captions made right for a site page
 (`site/scripts/readme-sections.mjs` has each rule). So the opening of Quick start, Use it with
 your agent, and How it works is edited in README.md, and a README link to a file that is gone fails the site build. Each of those pages continues below its token with prose of its own, edited under site/authored/, which holds the depth the README leaves out.
-What you can do is written by hand there in full, and `packages/atif-cli/tests/test_task_page.py` fails unless it has a row for every registered command that links the command's heading in docs/reference/cli.md.
+What you can do is written by hand there in full, and `packages/atif-cli/tests/test_task_page.py` fails unless it has a row for every registered command that links the command's heading in docs/reference/cli.md. `atif-sql guide` prints the guide block in the "Use it with your agent" section of README.md from the `GUIDE` constant in `atif_cli/guide.py`: edit the two together, because `packages/atif-cli/tests/test_guide_cli.py` fails when they differ.
 The README links documentation by absolute URL (`https://laithalsaadoon.github.io/atif-sql/...`), because a relative link is dead on PyPI, and the include turns such a link into a link to the page. Text the README wraps in `<!-- readme-only:start -->` and
 `<!-- readme-only:end -->` is left out of every page: use it for
 a sentence that sends a GitHub or PyPI reader to the site. Any other HTML comment in an included section fails the build, and

@@ -228,7 +228,8 @@ question is about earlier work: what was asked, what was decided, what a command
 - `atif-sql find '<terms>' --since 14d`: find where words, a path, or an error came up. Free.
   `-k N` sets how many hits come back.
 - `atif-sql search '<text>'`: find by meaning when the words are unknown. It needs embeddings
-  and can cost money, so ask first.
+  from `atif-sql embed`. Both are free with `ATIF_SQL_EMBED_PROVIDER=gemma` set and paid on
+  Amazon Bedrock without it, so ask first unless the person has said the local provider is on.
 - `atif-sql read '<ref>'`: read a passage word for word. Every `sessions` line and every `find`
   or `search` hit carries a `ref` to pass here.
 - `atif-sql query --max-rows 50 --max-cell-chars 2000 '<sql>'`: anything else. Run

@@ -69,9 +69,9 @@ SPHINX_ROLE = re.compile(r"(?<![\w:]):(?:func|mod|data|class|meth|attr|obj|exc|r
 #: What a sentence, or a parenthesis around its end, closes with.
 SENTENCE_END = (".", ")", "?", "!")
 
-#: Pages the real app yields: the root, its sixteen commands (three of them groups), and the
+#: Pages the real app yields: the root, its seventeen commands (three of them groups), and the
 #: seven commands under ``lake``, ``cron`` and ``corpus``. A command added to the app raises it.
-PAGES = 24
+PAGES = 25
 
 Path_ = tuple[str, ...]
 
@@ -244,7 +244,9 @@ def test_a_rendered_page_is_what_the_command_line_prints(
 def test_the_tagline_is_the_package_summary(manifest: str) -> None:
     summary = tomllib.loads((ROOT / manifest).read_text())["project"]["description"]
     assert app.help == summary
-    assert render(app, ()).splitlines()[2:5] == [*_wrapped(summary), ""][:3]
+    # rich pads a Markdown line to the width, so both sides are compared without the padding.
+    shown = [line.rstrip() for line in render(app, ()).splitlines()[2:5]]
+    assert shown == [*_wrapped(summary), ""][:3]
 
 
 def _wrapped(text: str) -> list[str]:
