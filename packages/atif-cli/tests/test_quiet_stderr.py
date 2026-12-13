@@ -32,8 +32,13 @@ ROOT = Path(__file__).resolve().parents[3]
 FIXTURE_SOURCE = ROOT / "conformance" / "fixtures" / "claude-code" / "projects"
 CLI_SOURCES = ROOT / "packages" / "atif-cli" / "src" / "atif_cli"
 
-#: A loguru line below WARNING, in the default format: ``<time> | <LEVEL> | <where> - <text>``.
+#: A loguru line below WARNING, in the default format: ``<time> | <LEVEL> | <where> - <text>``,
+#: read after the color escapes are taken out, with any spacing around the level.
 LOW_LEVEL_LINE = re.compile(r"\|\s*(TRACE|DEBUG|INFO|SUCCESS)\s*\|")
+
+#: An ANSI color escape. loguru colors its lines when it is told to (``FORCE_COLOR``) and
+#: when it sees a CI system's variables (``CI`` with ``GITHUB_ACTIONS``), with no terminal.
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
 
 #: The commands whose pools are under test, in the order they run. Three
 #: fixture sessions over two workers means each pool really starts.
@@ -55,16 +60,20 @@ QUIET_RUNS: dict[str, list[str]] = {
 def cli_environment(tmp: Path) -> dict[str, str]:
     """This process's environment with every atif-sql root under ``tmp`` and both pools at two.
 
-    No ``ATIF_SQL_`` setting of the calling shell comes through, so the runs are the same
-    whatever the developer has exported: only the six set here apply.
+    No ``ATIF_SQL_`` or ``LOGURU_`` setting of the calling shell comes through, so the runs
+    are the same whatever the developer has exported: only the six set here apply. Color is
+    off (``NO_COLOR``, which loguru reads before anything that would turn it on), so stderr
+    reads the same on a laptop and on a CI runner; ``low_level_lines`` takes the escapes
+    out as well, for a line that was colored anyway.
     """
-    dropped = ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "LOGURU_LEVEL")
+    dropped = ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "FORCE_COLOR", "CLICOLOR_FORCE")
     env = {
         name: value
         for name, value in os.environ.items()
-        if name not in dropped and not name.startswith("ATIF_SQL_")
+        if name not in dropped and not name.startswith(("ATIF_SQL_", "LOGURU_"))
     }
     env.update(
+        NO_COLOR="1",
         ATIF_SQL_SOURCE_ROOT=str(FIXTURE_SOURCE),
         ATIF_SQL_CORPUS_ROOT=str(tmp / "corpora" / "fixtures"),
         ATIF_SQL_CORPUS_BASE=str(tmp / "corpora"),
@@ -91,8 +100,9 @@ def run_cli(
 
 
 def low_level_lines(stderr: str) -> list[str]:
-    """The lines of ``stderr`` that loguru wrote below WARNING."""
-    return [line for line in stderr.splitlines() if LOW_LEVEL_LINE.search(line)]
+    """The lines of ``stderr`` that loguru wrote below WARNING, colored or not."""
+    plain = ANSI_ESCAPE.sub("", stderr)
+    return [line for line in plain.splitlines() if LOW_LEVEL_LINE.search(line)]
 
 
 @pytest.fixture(scope="module")
@@ -183,3 +193,46 @@ def test_low_level_lines_tells_the_levels_apart() -> None:
     info = "2026-01-01 00:00:00.000 | INFO     | atif_duck.x:f:2 - lake: installing"
     warning = "2026-01-01 00:00:00.000 | WARNING  | atif_cli.app:query:3 - no lake"
     assert low_level_lines(f"{debug}\n{info}\n{warning}") == [debug, info]
+
+
+def test_low_level_lines_reads_a_colored_line() -> None:
+    """A CI runner's line: every field wrapped in color escapes, the level padded inside them."""
+    colored = (
+        "\x1b[32m2026-01-01 00:00:00.000 +00:00\x1b[0m | \x1b[34m\x1b[1mDEBUG   \x1b[0m | "
+        "\x1b[36matif_duck.x\x1b[0m:\x1b[36mproduce\x1b[0m:\x1b[36m1\x1b[0m - "
+        "\x1b[34m\x1b[1mcolumnar: wrote\x1b[0m"
+    )
+    warning = "\x1b[32m2026-01-01\x1b[0m | \x1b[33m\x1b[1mWARNING \x1b[0m | atif_cli.app:q:3 - x"
+    found = low_level_lines(f"{colored}\n{warning}")
+    assert len(found) == 1
+    assert "columnar: wrote" in found[0]
+    # Tight or wide, the level is found by its name between the bars.
+    assert low_level_lines("t |INFO| w - x") == ["t |INFO| w - x"]
+    assert low_level_lines("t |   SUCCESS      | w - x") == ["t |   SUCCESS      | w - x"]
+
+
+def test_the_subprocess_environment_is_fixed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """What the calling shell exports can't change what the runs print."""
+    for name, value in (
+        ("FORCE_COLOR", "1"),
+        ("CLICOLOR_FORCE", "1"),
+        ("LOGURU_LEVEL", "TRACE"),
+        ("LOGURU_COLORIZE", "true"),
+        ("ATIF_SQL_LOG_LEVEL", "DEBUG"),
+        ("ATIF_SQL_AGENT", "codex"),
+    ):
+        monkeypatch.setenv(name, value)
+    env = cli_environment(tmp_path)
+    assert env["NO_COLOR"] == "1"
+    for name in ("FORCE_COLOR", "CLICOLOR_FORCE", "LOGURU_LEVEL", "LOGURU_COLORIZE"):
+        assert name not in env
+    assert sorted(name for name in env if name.startswith("ATIF_SQL_")) == [
+        "ATIF_SQL_CORPUS_BASE",
+        "ATIF_SQL_CORPUS_ROOT",
+        "ATIF_SQL_LAKE_ROOT",
+        "ATIF_SQL_LAKE_STAGE_WORKERS",
+        "ATIF_SQL_MATERIALIZE_WORKERS",
+        "ATIF_SQL_SOURCE_ROOT",
+    ]
