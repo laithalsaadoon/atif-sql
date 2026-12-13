@@ -47,41 +47,43 @@ Your agent finds a passage in one of two ways. `find` matches words: it scans st
 tool arguments, and tool results, and returns the steps that hold every term, newest first.
 `search` matches meaning: it embeds your text and returns the step messages closest to it, once
 `embed` has turned step messages into vectors. The embedding model runs on your machine or on
-Amazon Bedrock, and one variable chooses.
+Amazon Bedrock. Your history's own embeddings decide which, unless one variable names it.
 
 ### On your machine, free
 
-With `ATIF_SQL_EMBED_PROVIDER=gemma`, `embed` and `search` run Google's
+The local provider runs Google's
 [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) on this machine. Step text
-and queries stay local, and nothing bills an AWS account.
+and queries stay local, and nothing bills an AWS account. A history uses this provider unless
+it already holds embeddings from Cohere.
 
-1. Install atif-sql with its one optional extra, `local`, which adds PyTorch and the libraries
-   that load the model: about 1.1 GB of packages on Linux with `--torch-backend cpu`. That flag
-   installs PyTorch's CPU build in place of the CUDA build and its NVIDIA libraries.
-
-   ```bash
-   uv tool install 'atif-sql[local]' --torch-backend cpu
-   ```
-
-2. Select the provider. Put the line in your shell profile, so that your agent's commands get
-   it too.
+1. Install atif-sql with its one optional extra, `local`. It adds ONNX Runtime, which runs the
+   model, and three libraries beside it: 164 MB of packages on Linux.
 
    ```bash
-   export ATIF_SQL_EMBED_PROVIDER=gemma
+   uv tool install 'atif-sql[local]'
    ```
 
-3. Preview the run. The plan names the provider, the model, the vector width, and the store,
+2. Preview the run. The plan names the provider, the model, the vector width, and the store,
    and counts the steps it would embed. It loads no model and downloads nothing.
 
    ```bash
    atif-sql embed --limit 200 --dry-run
    ```
 
+3. Check the plan's `provider`. It reads `gemma` for a history with no embeddings yet. If it
+   reads `cohere`, the history already holds Cohere embeddings, and this line selects the local
+   provider in their place. Put it in your shell profile, so that your agent's commands get it
+   too.
+
+   ```bash
+   export ATIF_SQL_EMBED_PROVIDER=gemma
+   ```
+
 4. Embed up to 200 steps that have no vector yet. The first run needs the network: it downloads
-   the model, about 1.5 GB, into the Hugging Face cache, and DuckDB's `lance` extension, 242 MB,
-   which stores the vectors. Later runs read both from disk, and `HF_HUB_OFFLINE=1` keeps the
-   model off the network. On a CPU, embedding takes time that grows with the number of steps,
-   so start with a limit like this one before you embed a large history.
+   the model, 207 MB, into `~/.atif-sql/models`, and DuckDB's `lance` extension, which stores
+   the vectors: 93 MB to download and 317 MB on disk on Linux x86_64. Later runs read both from disk and reach no network. On a CPU,
+   embedding takes time that grows with the number of steps, so start with a limit like this
+   one before you embed a large history.
 
    ```bash
    atif-sql embed --limit 200
@@ -110,22 +112,24 @@ was written at.
 
 ### On Bedrock, paid
 
-Without the variable, both commands call Cohere Embed v4 on Amazon Bedrock. `embed` sends step
+With `ATIF_SQL_EMBED_PROVIDER=cohere` set, or on a history that already holds Cohere
+embeddings, both commands call Cohere Embed v4 on Amazon Bedrock. `embed` sends step
 messages there, `search` sends the text you type, and each call bills your AWS account. This
 route needs no model download and no extra, and it needs three things:
 
 - AWS credentials in your environment.
 - Access to Cohere Embed v4 on Bedrock in `us-east-1`, or in the region `ATIF_SQL_REGION` names.
-- The same 242 MB download of DuckDB's `lance` extension, which the first real `embed` run
+- The same 93 MB download of DuckDB's `lance` extension, which the first real `embed` run
   fetches.
 
 ```bash
+export ATIF_SQL_EMBED_PROVIDER=cohere
 atif-sql embed --limit 100 --dry-run     # free: the plan, the provider, the model, and the store
 atif-sql embed --limit 100               # costs money: embeds up to 100 steps that have no vector yet
 atif-sql search 'wrong port in the test configuration' -k 2    # costs one query embedding
 ```
 
-Each provider keeps its own store. Gemma writes `embeddings_lance_gemma` beside Cohere's
+Each provider keeps its own store. Gemma writes `embeddings_lance_gemma_q4` beside Cohere's
 `embeddings_lance`, so the two vector spaces never mix, and `search` reads the store of the
 provider selected when it runs. The columns `search` prints are the same under both.
 

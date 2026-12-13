@@ -99,7 +99,7 @@ The names line up, and `atif-sql describe` is the counterpart of the three-tool 
   it a short guide, which `atif-sql guide` prints.
 
 Each of these commands is free and local, and so is `search` with the local embedding
-provider. With the default provider, `search` costs one query embedding on Amazon Bedrock, after
+provider. With the Cohere provider, `search` costs one query embedding on Amazon Bedrock, after
 a paid `atif-sql embed`. What your agent reads from any of them goes to its model provider as
 part of its conversation. [What you can do](what-you-can-do.md) lists every command with what
 it costs.
