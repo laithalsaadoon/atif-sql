@@ -512,6 +512,7 @@ MACRO_SIGNATURES: dict[str, tuple[str, ...]] = {
     ),
     "session_briefs": ("sids",),
     "search_text": ("query_text", "top_k"),
+    "hybrid_search": ("query_text", "query_vec", "top_k"),
 }
 ```
 
@@ -775,10 +776,12 @@ def register(
 
 Registers raw readers, views, VSS, core macros (`transcript` among them), the authorship surface
 (`step_author`, `user_steps`, `human_turns`, `session_outcomes`, `session_briefs`), the `find_text`
-macro, the analytics views and macros, and the `search_text` macro over `corpus_root` in
+macro, the analytics views and macros, the `search_text` macro and, unless `skip_vss` is set,
+the `hybrid_search` macro over `corpus_root` in
 dependency order on one DuckDB connection. `search_text` reads the text index `text_index` names;
 without one, or without an index there, the macro is still created and a call to it fails with
-the command that builds the index. Without `lake`, every call re-scans the corpus and parses
+the command that builds the index. `hybrid_search` fuses `search_text`'s ranking with the cosine
+ranking over `message_embeddings`, and refuses the same way without an index. Without `lake`, every call re-scans the corpus and parses
 each session that has no current per-session parquet into TEMP tables. Materialize writes no
 parquet, so on a corpus it wrote that is every session: the cost is O(sessions)
 per connection and a caller should reuse one connection per process. With `lake`, a `LakeReader`,

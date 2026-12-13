@@ -215,6 +215,17 @@ it carries no layers contract (`pyproject.toml:557`).
   ranked full-text search over the index by its path, with scope arguments the `lance` extension
   takes into its own scan. Without an index to read it registers the macro that refuses, naming
   the command that builds one (`unavailable`).
+- `packages/atif-duck/src/atif_duck/domain/fusion.py`: the rule that fuses the lexical and the
+  dense ranking, as a pure function (`fuse`): the lexical ranking leads, and the dense one
+  raises a step and never lowers it. The constants, how many steps each ranking contributes
+  (`arm_candidates`), what a missing rank means in each ranking, and what the constants cost
+  are in its docstring. Property-tested.
+- `packages/atif-duck/src/atif_duck/infrastructure/hybrid_search.py`: the `hybrid_search` table
+  macro, the same rule as SQL: `search_text` and the cosine ranking over `message_embeddings`,
+  each narrowed by the macro's scope arguments, joined on the step, and ordered by the fused
+  value. Its dense side takes a similarity floor and only steps whose message could have been
+  embedded. It is registered after `search_text` and the embeddings surface, and refuses as
+  `search_text` does when there is no index to read.
 - `packages/atif-duck/src/atif_duck/domain/embedding_guard.py`: the read-side provider and
   dimension guard, a deliberate twin of atif-embed's copy because the independence contract forbids
   sharing it (`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:5`).
@@ -261,11 +272,12 @@ taxonomy module, apart from the driver-dependent classifier
 - `packages/atif-cli/src/atif_cli/find.py`: the `find` command: flag parsing, the default
   window and session-kind rule, the rank and the cap over atif-duck's `find_text` macro
   (`packages/atif-cli/src/atif_cli/find.py:354`).
-- `packages/atif-cli/src/atif_cli/search_text.py`: `search` in its default mode: the `SearchMode`
-  values, the flags resolved into a request for either mode, the rule that leaves `turn_audit`
-  sessions out, the `search_text` call with its scope and its candidate pool, the output both
-  modes print, and the typed `no_text_index` error. The embedding search (`--mode dense`) stays
-  in `app.py`.
+- `packages/atif-cli/src/atif_cli/search_text.py`: `search` in its default mode, and what its
+  modes share: the `SearchMode` values and the variable that names a default one, the flags
+  resolved into a request for any mode, the rule that leaves `turn_audit` sessions out, the
+  `search_text` and `hybrid_search` calls with their scope and candidate pool, the output every
+  mode prints with its `ranking`, and the typed `no_text_index` error. The two modes that embed
+  the query (`--mode hybrid` and `--mode dense`) stay in `app.py`, in one body.
 - `packages/atif-cli/src/atif_cli/text_index.py`: how `materialize`, `status` and the `lake`
   commands configure, finish and report the text index, so each says the same words for its state.
 - `packages/atif-cli/src/atif_cli/read.py`: the `read` command: the window, the character budget, and the

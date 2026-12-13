@@ -81,8 +81,8 @@ What `search` doesn't do, so that you know when to reach for `find`:
   whole run. A run longer than 255 characters isn't indexed at all.
 - It doesn't index the middle of a tool result longer than 2,000 characters. `find` reads all
   of it. `ATIF_SQL_TEXT_INDEX_RESULT_CHARS` moves that cap, and `0` indexes whole results.
-- It doesn't fuse its ranking with the embeddings of the next section. The two are separate
-  modes.
+- It doesn't rank by meaning. `search --mode hybrid` fuses this ranking with the embeddings of
+  the next section, and `search --mode dense` ranks by them alone.
 - It doesn't work without the text index. `search` then exits 2 and names the command that
   builds it: `atif-sql lake rebuild`, or `atif-sql materialize` once a lake exists. Building it
   needs DuckDB's `lance` extension, the download of step 3, which DuckDB doesn't publish
@@ -91,10 +91,21 @@ What `search` doesn't do, so that you know when to reach for `find`:
 
 ## Search by meaning
 
-`search --mode dense` matches meaning, for a question that shares no word with the passage: it
-embeds your text and returns the step messages closest to it, once `embed` has turned step
-messages into vectors. The embedding model runs on your machine or on Amazon Bedrock. Your
-history's own embeddings decide which, unless one variable names it.
+Two modes of `search` match meaning, once `embed` has turned step messages into vectors. Both
+embed your text first.
+
+- `search --mode hybrid` is for a question worded differently from the passage. It keeps the
+  ranking by words and lets meaning move a step up a few places when its message is also close
+  to your text; the best match by words stays first. Steps found by meaning alone come after
+  the ones that hold your words, so they show when few steps do. Each hit's `arms` says which
+  ranking found it. It doesn't find an answer that shares no word with your text when many
+  other steps hold your words, and it never ranks a tool result by meaning.
+- `search --mode dense` is for a question that shares no word with the passage. It returns the
+  step messages closest in meaning, and it always returns some, however far they are, so read
+  the similarity it prints before you trust a hit.
+
+The embedding model runs on your machine or on Amazon Bedrock. Your history's own embeddings
+decide which, unless one variable names it.
 
 ### On your machine, free
 
@@ -162,8 +173,8 @@ was written at.
 
 With `ATIF_SQL_EMBED_PROVIDER=cohere` set, or on a history that already holds Cohere
 embeddings, both commands call Cohere Embed v4 on Amazon Bedrock. `embed` sends step
-messages there, `search --mode dense` sends the text you type, and each call bills your AWS
-account. This
+messages there, `search` in its `hybrid` and `dense` modes sends the text you type, and each
+call bills your AWS account. A `search` in its default mode stays free. This
 route needs no model download and no extra, and it needs three things:
 
 - AWS credentials in your environment.
@@ -176,11 +187,14 @@ export ATIF_SQL_EMBED_PROVIDER=cohere
 atif-sql embed --limit 100 --dry-run     # free: the plan, the provider, the model, and the store
 atif-sql embed --limit 100               # costs money: embeds up to 100 steps that have no vector yet
 atif-sql search --mode dense 'wrong port in the test configuration' -k 2    # costs one query embedding
+atif-sql search --mode hybrid 'wrong port in the test configuration' -k 2   # costs one query embedding
 ```
 
 Each provider keeps its own store. Gemma writes `embeddings_lance_gemma_q4` beside Cohere's
-`embeddings_lance`, so the two vector spaces never mix, and `search --mode dense` reads the store
-of the provider selected when it runs. The columns it prints are the same under both.
+`embeddings_lance`, so the two vector spaces never mix, and a search that embeds reads the store
+of the provider selected when it runs. The columns it prints are the same under both. Under the
+local provider a hybrid search counts a step as found by meaning only when its similarity
+clears a floor, so it can come back empty; under the Cohere provider it has no such floor.
 
 Next, [Use it with your agent](with-your-agent.md) has the guide your agent follows,
 [Ready-made questions](ready-made-questions.md) lists the questions that need no SQL, and

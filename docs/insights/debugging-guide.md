@@ -231,9 +231,10 @@ Cheapest first. Steps 1 through 6 are free and read-only; step 10 spends money.
    `packages/atif-cli/src/atif_cli/app.py:3812`
 10. **Only now re-run a billable command**, and bound it: `analyze` defaults to
     a dry run and needs `--no-dry-run` to spend, and `embed` refuses to run
-    without `--limit N` or `--all`. `atif-sql search --mode dense` embeds the
-    query once per run, on Bedrock under the Cohere provider; a plain
-    `atif-sql search` ranks text and calls no model.
+    without `--limit N` or `--all`. `atif-sql search` in its `hybrid` and `dense`
+    modes embeds the query once per run, on Bedrock under the Cohere provider;
+    in its default mode it ranks text and calls no model, and the default is
+    `lexical` unless `ATIF_SQL_SEARCH_MODE` names another.
     `packages/atif-cli/src/atif_cli/app.py:2515`,
     `packages/atif-cli/src/atif_cli/app.py:2869`,
     `packages/atif-cli/src/atif_cli/app.py:3435`

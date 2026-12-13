@@ -83,7 +83,7 @@ atif-sql command.
 | List past sessions | `sessions_list` | [`atif-sql sessions`](reference/cli.md#sessions) |
 | Rank the passages about a topic | `sessions_search` | [`atif-sql search`](reference/cli.md#search) |
 | Find where exact words came up | `sessions_search` | [`atif-sql find`](reference/cli.md#find) |
-| Find by meaning | No counterpart | [`atif-sql search --mode dense`](reference/cli.md#search) |
+| Find by meaning | No counterpart | [`atif-sql search --mode dense`](reference/cli.md#search), and `--mode hybrid` to fuse it with the ranking by words |
 | Read a passage word for word | `sessions_read` | [`atif-sql read`](reference/cli.md#read) |
 | Ask anything else in SQL | `sessions_query` | [`atif-sql query`](reference/cli.md#query) |
 
@@ -104,7 +104,8 @@ The names line up, and `atif-sql describe` is the counterpart of the three-tool 
 - Hatchery's agent had its tools built in. atif-sql is a CLI that your agent runs after you give
   it a short guide, which `atif-sql guide` prints.
 
-Each of these commands is free and local, `search` included. `search --mode dense` is free with
+Each of these commands is free and local, `search` in its default mode included. In its
+`hybrid` and `dense` modes `search` is free with
 the local embedding provider, and with the Cohere provider it costs one query embedding on
 Amazon Bedrock, after a paid `atif-sql embed`. What your agent reads from any of them goes to its model provider as
 part of its conversation. [What you can do](what-you-can-do.md) lists every command with what
