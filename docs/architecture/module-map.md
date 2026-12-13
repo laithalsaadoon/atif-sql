@@ -218,22 +218,22 @@ The composition root: it declares five of its six siblings as `==`-pinned depend
 (`packages/atif-cli/pyproject.toml:32-36`) and wires every cross-package seam: the `ConverterPort`
 adapter, the clock, version pins, the DuckDB connection (`packages/atif-cli/src/atif_cli/app.py:7-9`).
 The commands hang off one cyclopts `App`: nine `@app.command` functions from `convert`
-(`packages/atif-cli/src/atif_cli/app.py:792`) to `schema` (`:3432`); `read`, `find`, `sessions`,
+(`packages/atif-cli/src/atif_cli/app.py:797`) to `schema` (`:3599`); `read`, `find`, `sessions`,
 and `describe`, each registered from its own module; and the `cron`, `lake`, and `corpus` sub-apps
-(`:146-158`), with `main` (`:3627`) exposed as the single console script named `atif-sql`
+(`:147-159`), with `main` (`:3794`) exposed as the single console script named `atif-sql`
 (`pyproject.toml:71`). Heavy imports (duckdb, the ATIF models through
 atif-converter, pydantic through atif-corpus) are deferred into the command bodies that use them so
 `schema`, `--help`, and `--version` stay on a lean import graph that a fresh-interpreter test pins
 (`packages/atif-cli/src/atif_cli/app.py:56-59`).
 
 `query` is the one command that runs SQL a caller wrote, so it alone sandboxes its connection.
-`_harden_query_connection` (`packages/atif-cli/src/atif_cli/app.py:636`) grants one directory, the
+`_harden_query_connection` (`packages/atif-cli/src/atif_cli/app.py:641`) grants one directory, the
 private spill area, and the individual files the views read, turns external access off, and locks
-the configuration. `_refused_statement_kinds` (`:587`) then holds the statement to an allowlist of
-kinds (`:565`), so a kind outside it, or one the Python binding has no name for, is refused before
-anything runs. `registered_connection` (`:2324`) is the same connection without the sandbox, for
+the configuration. `_refused_statement_kinds` (`:592`) then holds the statement to an allowlist of
+kinds (`:570`), so a kind outside it, or one the Python binding has no name for, is refused before
+anything runs. `registered_connection` (`:2375`) is the same connection without the sandbox, for
 the commands that run statements the CLI wrote. Every command that opens the catalog, and
-`analyze`, first refuses to run as uid 0 (`:511`).
+`analyze`, first refuses to run as uid 0 (`:512`).
 
 Failures resolve to stable exit codes. 64 means the call has to change. 65 means a name or a
 datum isn't there. 70 is a runtime failure or a statement the sandbox refuses, 77 is a run as
@@ -246,7 +246,7 @@ taxonomy module, apart from the driver-dependent classifier
   between them (`packages/atif-cli/src/atif_cli/app.py:3`).
 - `packages/atif-cli/src/atif_cli/find.py`: the `find` command: flag parsing, the default
   window and session-kind rule, the rank and the cap over atif-duck's `find_text` macro
-  (`packages/atif-cli/src/atif_cli/find.py:353`).
+  (`packages/atif-cli/src/atif_cli/find.py:354`).
 - `packages/atif-cli/src/atif_cli/read.py`: the `read` command: the window, the character budget, and the
   two output shapes over atif-duck's `transcript` macro (`packages/atif-cli/src/atif_cli/read.py:680`).
   It also owns the step reference every retrieval command prints (`:144`) and the
@@ -256,7 +256,7 @@ taxonomy module, apart from the driver-dependent classifier
   the one-view report (`packages/atif-cli/src/atif_cli/describe.py:146`).
 - `packages/atif-cli/src/atif_cli/guide.py`: the `guide` command and the text it prints: the guide
   a coding agent follows, held word for word to the fenced block in the "Use it with your
-  agent" section of `README.md` (`packages/atif-cli/src/atif_cli/guide.py:28`, `:65`).
+  agent" section of `README.md` (`packages/atif-cli/src/atif_cli/guide.py:28`, `:71`).
 - `packages/atif-cli/src/atif_cli/scope.py`: the `--since`, `--until`, and `--kind` values `sessions`, `find`,
   and `search` accept, parsed in one place (`packages/atif-cli/src/atif_cli/scope.py:58`, `:127`).
 - `packages/atif-cli/src/atif_cli/lake.py`: the `lake` sub-app: `rebuild`, `verify`,
@@ -282,7 +282,7 @@ taxonomy module, apart from the driver-dependent classifier
   `fetchmany` batches so the client holds one batch (`:374`). `OutputCaps` (`:119`) is the
   opt-in row and cell cap `query` exposes as `--max-rows` and `--max-cell-chars`, with defaults
   from `ATIF_SQL_QUERY_MAX_ROWS` and `ATIF_SQL_QUERY_MAX_CELL_CHARS`
-  (`packages/atif-cli/src/atif_cli/app.py:200-204`). A JSON result that was cut is an envelope
+  (`packages/atif-cli/src/atif_cli/app.py:201-205`). A JSON result that was cut is an envelope
   object in place of the bare array, and `--format json-envelope` writes the envelope on every
   call (`packages/atif-cli/src/atif_cli/output.py:104`, `:440-447`). `clip_cell` (`:226`) is the
   middle clip `read` and `describe` share with it.

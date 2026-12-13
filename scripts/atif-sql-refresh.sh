@@ -169,7 +169,7 @@
 # shape as the analyze and embed absence guards.
 #
 # THE VECTOR PROBE runs in the compact lane after compaction, once per corpus
-# above. `search` reads no vector index: it ranks every stored vector, so what
+# above. `search --mode dense` reads no vector index: it ranks every stored vector, so what
 # it pays grows with the store. `atif-sql status --vector-probe` times that
 # same exact scan with no Bedrock call, and the lane logs one line per corpus:
 # `vector-probe <corpus>: rows=<vectors> scan_s=<seconds>`. The rules, each
@@ -180,7 +180,7 @@
 #     store mid-scan.
 #   * When the median scan_s of the corpus's last 7 probe lines in this log
 #     passes 2.0 s, the lane also logs a TRIP line. At 2.0 s the scan becomes
-#     the largest part of a `search`, so that's the point where routing search
+#     the largest part of a `search --mode dense`, so that's the point where routing it
 #     through a Lance vector index (lance_vector_search) pays off. It's the median of
 #     7 so one cold-cache or contended night can't trip it, and with fewer
 #     than 7 lines there's no median yet. The lines are matched by corpus

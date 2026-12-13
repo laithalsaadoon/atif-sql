@@ -594,8 +594,8 @@ materialize, so read the diff as a pricing change.
 ## Never spend money in a test
 
 These paths call Amazon Bedrock and bill the caller: `atif-sql analyze` (the LLM
-pipelines), `atif-sql embed` (Cohere Embed v4), and `atif-sql search`, which embeds its
-query the same way. The two bulk paths are guarded, and the guards are part of the
+pipelines), `atif-sql embed` (Cohere Embed v4), and `atif-sql search --mode dense`, which
+embeds its query the same way (a plain `atif-sql search` ranks text and calls no model). The two bulk paths are guarded, and the guards are part of the
 contract. The local provider (`ATIF_SQL_EMBED_PROVIDER=gemma`) bills nothing but downloads
 its model on first use, so its tests run a fake ONNX session and a fake of the `tokenizers`
 library instead, and pass with or without the `local` extra installed:

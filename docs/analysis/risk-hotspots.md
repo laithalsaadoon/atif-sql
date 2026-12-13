@@ -111,12 +111,12 @@ missing cost, not as an error.
 
 The composition root, and the only module that imports the other members together
 (`packages/atif-cli/src/atif_cli/app.py:3-9`). It has more commits than any other source file: 34,
-ten of them in the window. Its uncovered units sit in `status` (`:1449-1647`, the table rendering at
-`:1591-1617`), in `registered_connection` (`:2324-2426`), which every reading command opens the
-catalog through, and in `materialize` (`:997-1180`). Two of those gaps are error paths a user meets:
-the exit 78 refusal when a pass is aimed at the other agent's corpus (`:1155-1164`), and the exit 64
-for a malformed `ATIF_SQL_QUERY_MEMORY_LIMIT` or `ATIF_SQL_QUERY_THREADS` (`:2371-2380`). It builds
-no SQL text of its own: `search_rows` (`:3236`) binds its values as parameters.
+ten of them in the window. Its uncovered units sit in `status` (`:1485-1696`, the table rendering at
+`:1637-1663`), in `registered_connection` (`:2324-2426`), which every reading command opens the
+catalog through, and in `materialize` (`:1018-1216`). Two of those gaps are error paths a user meets:
+the exit 78 refusal when a pass is aimed at the other agent's corpus (`:1184-1193`), and the exit 64
+for a malformed `ATIF_SQL_QUERY_MEMORY_LIMIT` or `ATIF_SQL_QUERY_THREADS` (`:2426-2435`). It builds
+no SQL text of its own: `search_rows` (`:3403`) binds its values as parameters.
 
 ### `atif_analytics.application.use_cases.friction`
 
@@ -201,10 +201,10 @@ their rows through the same call
 ### `atif_cli.find`
 
 Rank 26 at the measured commit, on the tree's two scanner warnings. `_FIND_SQL` and
-`_FIND_ALL_CORPORA_SQL` (`packages/atif-cli/src/atif_cli/find.py:71-77`, `:82-87`) are f-strings
+`_FIND_ALL_CORPORA_SQL` (`packages/atif-cli/src/atif_cli/find.py:72-78`, `:83-88`) are f-strings
 over module constants. At that commit each carried `# noqa: S608` without `# nosec B608`, so ruff
 was satisfied and bandit reported both as `B608` at `MEDIUM` severity. Each carries both markers
-now, naming what it interpolates, and every value in them is a bound parameter (`:68-70`). The
+now, naming what it interpolates, and every value in them is a bound parameter (`:69-71`). The
 file still sits outside the AST audit that reads the other SQL builders.
 
 ## See also

@@ -18,7 +18,7 @@
 # underneath it for free. Revisit if the suite grows an integration tier or passes ~5
 # minutes.
 #
-# No hook reaches Bedrock. `atif-sql analyze` / `embed` / `search` bill per call, so they are
+# No hook reaches Bedrock. `atif-sql analyze` / `embed` / `search --mode dense` bill per call, so they are
 # absent here by construction — a hook that spends money on every push is a hook people
 # disable.
 #

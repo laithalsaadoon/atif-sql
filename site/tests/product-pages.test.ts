@@ -220,7 +220,7 @@ describe("the landing page", () => {
     for (const command of commands.filter((shown) => !readyMade.includes(shown))) {
       expect(guide.includes(`\n- \`${command}\`: `), `\`${command}\` is not in the guide`).toBe(true)
     }
-    expect(commands, "the block shows search by meaning").toContain("atif-sql search '<text>'")
+    expect(commands, "the block shows ranked search").toContain("atif-sql search '<text>' --since 14d")
   })
 
   it("starts with only commands the README's quick start runs, spelled the same", () => {

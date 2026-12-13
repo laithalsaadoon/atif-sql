@@ -9,8 +9,8 @@
 # Requires-Python >=3.12 (probed 2026-08-22 on 0.22.0, and 0.23.0's metadata says the same), and 3.13
 # is the safety pick while the harbor dependency chain (litellm, supabase, ...) settles on 3.14.
 #
-# No task here reaches Bedrock. `atif-sql analyze`, `atif-sql embed`, and `atif-sql search`
-# spend real money per call, so they are absent from every gate, every hook, and every
+# No task here reaches Bedrock. `atif-sql analyze`, `atif-sql embed`, and `atif-sql search
+# --mode dense` spend real money per call, so they are absent from every gate, every hook, and every
 # workflow: a credential-free gate cannot bill anyone, and a gate that can bill someone
 # will.
 

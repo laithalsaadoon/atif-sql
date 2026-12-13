@@ -32,6 +32,7 @@ from atif_cli.errors import EXIT_CODES
 from atif_cli.lake import compact, rebuild
 from atif_cli.output import OutputFormat
 from atif_cli.read import ReadFormat, read
+from atif_cli.search_text import SearchMode
 from atif_embed.domain.text_stamp import text_hash
 from atif_embed.infrastructure.corpus_text_rows import DuckDbTextRows
 from atif_embed.infrastructure.lake_text_rows import (
@@ -511,8 +512,8 @@ class TestPruneOrphans:
 
 
 def _search(corpus: Path, capsys: pytest.CaptureFixture[str], **kw: Any) -> list[dict[str, Any]]:
-    search("anything", corpus_root=corpus, fmt=OutputFormat.JSON, **kw)
-    rows = _json(capsys)
+    search("anything", mode=SearchMode.DENSE, corpus_root=corpus, fmt=OutputFormat.JSON, **kw)
+    rows = _json(capsys)["hits"]
     assert isinstance(rows, list)
     return rows
 
@@ -647,6 +648,52 @@ class TestSearchOverTheLake:
         several = _search(corpus, capsys, k=50, kind="one_shot_job,interactive")
         assert {hit["session_id"] for hit in several} == {SESSION_A, SESSION_B, SESSION_C}
         assert _search(corpus, capsys, k=50, kind="all") == _search(corpus, capsys, k=50)
+
+    def test_audits_are_left_out_unless_kind_or_a_session_asks_for_them(
+        self, corpus: Path, source_root: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The rule ``find`` and ``sessions`` apply, in the mode that ranks embeddings too."""
+        audit = "dddddddd-0000-4000-8000-000000000004"
+        _write_session(
+            source_root,
+            audit,
+            [
+                _user(
+                    "d-u1",
+                    None,
+                    audit,
+                    "2026-08-22T00:03:00Z",
+                    "You are auditing an agent turn for integrity. Transcript: a long question",
+                ),
+                _assistant(
+                    "d-a1",
+                    "d-u1",
+                    audit,
+                    "2026-08-22T00:03:01Z",
+                    "msg-d1",
+                    'The turn is sound, and this verdict is long enough to embed: {"ok": true}',
+                ),
+            ],
+        )
+        _materialize(source_root, corpus, capsys)
+        _embed_all(corpus, capsys)
+        assert audit not in {hit["session_id"] for hit in _search(corpus, capsys, k=50)}
+        everything = _search(corpus, capsys, k=50, kind="all")
+        assert {hit["kind"] for hit in everything if hit["session_id"] == audit} == {"turn_audit"}
+        assert {hit["session_id"] for hit in _search(corpus, capsys, k=50, kind="turn_audit")} == {
+            audit
+        }
+        assert {hit["session_id"] for hit in _search(corpus, capsys, k=50, session_id=audit)} == {
+            audit
+        }
+        search("anything", mode=SearchMode.DENSE, corpus_root=corpus, fmt=OutputFormat.JSON)
+        answer = _json(capsys)
+        assert answer["query"]["mode"] == "dense"
+        assert answer["query"]["excluded_kinds"] == ["turn_audit"]
+        assert answer["ranking"].startswith("cosine similarity")
+        search("anything", mode=SearchMode.DENSE, corpus_root=corpus, fmt=OutputFormat.TABLE)
+        last = capsys.readouterr().out.splitlines()[-1]
+        assert last == "(turn_audit sessions left out: --kind all searches them too)"
 
     @pytest.mark.parametrize(
         "flags",

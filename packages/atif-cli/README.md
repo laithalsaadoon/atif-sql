@@ -27,7 +27,8 @@ atif-sql analyze                       # v2 analytics pipelines; dry-run by
                                        #   default, spends only with --no-dry-run
 atif-sql embed --all --no-dry-run      # embed corpus steps into the Lance store
                                        #   (a real run needs --all or --limit N)
-atif-sql search '<text>'               # embed the text, then semantic kNN
+atif-sql search '<text>'               # rank past steps by their text; no model
+                                       #   (--mode dense embeds the text, then kNN)
 atif-sql cron install | status         # print the refresh crontab block, or
                                        #   report lane locks + last runs
 atif-sql lake rebuild | verify | status | compact

@@ -111,7 +111,7 @@ atif-converter 11, atif-corpus 1, atif-models 1.
 | `write_part` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:90` | `:162` |
 | `read_all` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:114` | `:166` |
 | `MAX_ATTEMPTS_DEFAULT` | `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/retry_queue.py:42` | `:150` |
-| `RegisteredConnection` | `packages/atif-cli/src/atif_cli/app.py:2314` | `:2334` |
+| `RegisteredConnection` | `packages/atif-cli/src/atif_cli/app.py:2363` | `:2386` |
 | `StorageLayout` | `packages/atif-cli/src/atif_cli/corpus.py:85` | `:127` |
 | `REFRESH_SCRIPT_NAME` | `packages/atif-cli/src/atif_cli/cron.py:82` | `:261` |
 | `REFRESH_LOG_NAME` | `packages/atif-cli/src/atif_cli/cron.py:90` | `:189` |
@@ -119,11 +119,11 @@ atif-converter 11, atif-corpus 1, atif-models 1.
 | `SAMPLE_ROWS` | `packages/atif-cli/src/atif_cli/describe.py:32` | `:95` |
 | `describe_view` | `packages/atif-cli/src/atif_cli/describe.py:74` | `:253` |
 | `DuckLakeSteps` | `packages/atif-cli/src/atif_cli/embed_lake.py:70` | `:89` |
-| `DEFAULT_SINCE` | `packages/atif-cli/src/atif_cli/find.py:41` | `:210` |
-| `FindInputError` | `packages/atif-cli/src/atif_cli/find.py:95` | `:155` |
-| `FindRequest` | `packages/atif-cli/src/atif_cli/find.py:100` | `:172` |
-| `check_pattern` | `packages/atif-cli/src/atif_cli/find.py:227` | `:529` |
-| `find_rows` | `packages/atif-cli/src/atif_cli/find.py:246` | `:530` |
+| `DEFAULT_SINCE` | `packages/atif-cli/src/atif_cli/find.py:42` | `:211` |
+| `FindInputError` | `packages/atif-cli/src/atif_cli/find.py:96` | `:156` |
+| `FindRequest` | `packages/atif-cli/src/atif_cli/find.py:101` | `:173` |
+| `check_pattern` | `packages/atif-cli/src/atif_cli/find.py:228` | `:532` |
+| `find_rows` | `packages/atif-cli/src/atif_cli/find.py:247` | `:533` |
 | `TURNS_BATCH_SIZE` | `packages/atif-cli/src/atif_cli/lake_sessions.py:68` | `:99` |
 | `STEPS_BATCH_SIZE` | `packages/atif-cli/src/atif_cli/lake_sessions.py:72` | `:100` |
 | `NO_CAPS` | `packages/atif-cli/src/atif_cli/output.py:156` | `:348` |
@@ -199,9 +199,9 @@ narrow. They are listed so that a later measurement can tell a new one from an o
 
 | Symbol | Defined at | First use in its module | Module's `__all__` |
 | --- | --- | --- | --- |
-| `QUERY_MAX_ROWS_ENV` | `packages/atif-cli/src/atif_cli/app.py:200` | `:467` | leaves it out |
-| `QUERY_MAX_CELL_CHARS_ENV` | `packages/atif-cli/src/atif_cli/app.py:204` | `:469` | leaves it out |
-| `search_rows` | `packages/atif-cli/src/atif_cli/app.py:3236` | `:3156` | leaves it out |
+| `QUERY_MAX_ROWS_ENV` | `packages/atif-cli/src/atif_cli/app.py:201` | `:468` | leaves it out |
+| `QUERY_MAX_CELL_CHARS_ENV` | `packages/atif-cli/src/atif_cli/app.py:205` | `:470` | leaves it out |
+| `search_rows` | `packages/atif-cli/src/atif_cli/app.py:3403` | `:3323` | leaves it out |
 | `SessionLayout` | `packages/atif-cli/src/atif_cli/corpus.py:73` | `:88` | leaves it out |
 | `CorpusSlimReport` | `packages/atif-cli/src/atif_cli/corpus.py:160` | `:232` | leaves it out |
 | `REF_SCHEME` | `packages/atif-cli/src/atif_cli/read.py:93` | `:146` | leaves it out |
@@ -285,7 +285,7 @@ Python file:
   `conformance/tests/test_conformance_leg_engine.py:54`.
 
 Every consumer imports from the module that defines the name, as
-`packages/atif-cli/src/atif_cli/app.py:2042` does for `register`. The package docstring presents
+`packages/atif-cli/src/atif_cli/app.py:2091` does for `register`. The package docstring presents
 the facade as the entry point (`packages/atif-duck/src/atif_duck/__init__.py:6`), so its one
 possible consumer is code outside the repository that imports the installed wheel.
 
@@ -326,7 +326,7 @@ What the method cannot see:
   Pass 4 is what separates them.
 - **Dynamic dispatch was swept by hand.** No module under `packages/*/src` is imported by a
   computed string: the two `importlib` uses are
-  `packages/atif-cli/src/atif_cli/app.py:180`, which reads an installed distribution's version, and
+  `packages/atif-cli/src/atif_cli/app.py:181`, which reads an installed distribution's version, and
   `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:168`, which imports the `local` extra's
   modules (`onnxruntime`, `tokenizers`, `numpy`, `huggingface_hub`) by name; `:138` looks the same
   four up with `importlib.util.find_spec` and imports none. None of the 14 `getattr` calls takes a first-party module; each

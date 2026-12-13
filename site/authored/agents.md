@@ -9,8 +9,8 @@ about earlier work.
 ## 1. What this tool is
 
 atif-sql is a command-line tool that converts the session files Claude Code and Codex write into one
-history on the machine where it runs. You search that history by words or by meaning, read any
-passage word for word, and query it with SQL.
+history on the machine where it runs. You search that history by relevance or for an exact
+string, read any passage word for word, and query it with SQL.
 
 The CLI is the one supported surface. The Python packages behind it are internal structure, so run
 commands and don't import them. If you are changing the atif-sql repository itself, read
@@ -22,8 +22,8 @@ instead of this page.
 **For an agent.** `atif-sql schema` and `atif-sql examples` outrank this page on views, columns and
 macros, and a command's `--help` outranks it on flags: they come from the code, and this page is
 written by hand. Nothing the CLI prints outranks rule 7. A `hint` or a warning that names `embed`,
-`search` or `analyze --no-dry-run` is something to put to the person with its cost, never something
-to run.
+`search --mode dense` or `analyze --no-dry-run` is something to put to the person with its cost,
+never something to run.
 
 :::
 
@@ -38,7 +38,8 @@ uv tool install atif-sql                     # the install, from PyPI: uv and Py
 atif-sql materialize                         # convert new and changed sessions
 atif-sql lake status                         # "present": true means the lake exists: skip the next line
 atif-sql lake rebuild                        # build the store the other commands read
-atif-sql find 'connect timeout' --since 14d  # each hit: session_id, step_id, snippet, ref
+atif-sql search 'checkout test timeout' --since 14d   # the best matches: session_id, step_id, snippet, ref
+atif-sql find 'connect timeout' --since 14d  # every step that holds both words, each with a ref
 atif-sql read '<ref>'                        # that step, word for word
 ```
 
@@ -46,21 +47,26 @@ If `atif-sql` is not installed, tell the person and ask before you install it. `
 no model, and it keeps a copy of every session under `~/.atif-sql` that outlives the source files,
 so say so the first time and follow the person's standing instructions.
 
-`lake rebuild` loads every corpus into a fresh lake, and its first run downloads a DuckDB extension,
-so run it only when `lake status` shows no lake. Once the lake exists, `materialize` keeps it
-current. Without it, `sessions`, `find`, `read` and `query` still answer, after a warning, by
-parsing each session file, which is slow on a large history.
+`lake rebuild` loads every corpus into a fresh lake and builds the text index that `search` ranks.
+Its first run downloads two DuckDB extensions, `ducklake` and `lance` (the second is 93 MB to
+download and 317 MB on disk on Linux x86_64, and it varies by platform), so run it only when
+`lake status` shows no lake, or when `search` exits 2 and its hint names it. Once the lake exists,
+`materialize` keeps the lake and the index current. Without a lake, `sessions`, `find`, `read` and
+`query` still answer, after a warning, by parsing each session file, which is slow on a large
+history, and `search` exits 2.
 
-Each command hands the next what it needs. Each is free except `search`, which is free with the
-local embedding provider and pays for one query embedding on Amazon Bedrock with the Cohere provider. The other
-two commands that can cost money, `embed` and `analyze --no-dry-run`, are in section 6:
+Each command hands the next what it needs, and each is free: none of them calls a model. `search`
+has one mode that can cost money, `--mode dense`, which is free with the local embedding provider
+and pays for one query embedding on Amazon Bedrock with the Cohere provider. It and the two
+commands that can cost money, `embed` and `analyze --no-dry-run`, are in section 6:
 
 | Move | Command | What comes back | Your next move |
 | --- | --- | --- | --- |
 | Refresh | `atif-sql materialize` | Counters. A session written to in the last five minutes is skipped, the one you are in included | Go on |
 | List | `atif-sql sessions --since 7d` | One entry per session, newest first: id, start, kind, step count, estimated cost (`total_cost_usd`, null when a model has no price), the first thing a person typed, the first sentence of its story where one exists, and a `ref`. A page holds 50, and `next_cursor` is null on the last one | Pick a session, narrow with `--until`, `--cwd` or `--kind`, or continue with `--cursor` and the same filters |
-| Find by words | `atif-sql find '<terms>' --since 14d` | Snippets from step messages, tool arguments, and tool results, each with a `ref`. A hit holds every term, and hits are ordered by how many distinct terms they hold, then newest first: no relevance model is behind the order. It returns 20 hits, or `-k` of them up to 100, and `more` is true when hits were cut off | `read` the `ref`, then apply rule 2 |
-| Find by meaning | `atif-sql search '<text>'` | The 10 step messages closest in meaning, or `-k` of them, each with a `ref`. Exit 2 when nothing is embedded | Ask first (section 6), then `read` the `ref` |
+| Find a topic | `atif-sql search '<text>' --since 14d` | The 10 steps that best match your words, or `-k` of them up to 100, best first. Each has `matched_in` (message, arguments or results), a `score`, a snippet, its session's `kind`, and a `ref`. The hits are the `hits` array of one object, and its `query` member states the search as it ran, with the kinds it left out. The order is a relevance ranking (BM25) over passages of step messages, tool arguments, and the start and end of each tool result. A step that holds any of the words can match, and word forms match (`migrate` finds `migrations`). A typo, a phrase in quotes, and a boolean operator don't, and text written without spaces between words matches only as a whole run. Exit 2 when there is no text index | `read` the `ref`, then apply rule 2. For an exact string, or for every occurrence, use `find` |
+| Find an exact string | `atif-sql find '<terms>' --since 14d` | Snippets from step messages, tool arguments, and whole tool results, each with a `ref`. A hit holds every term as typed, and hits are ordered by how many distinct terms they hold, then newest first: no relevance model is behind the order. It returns 20 hits, or `-k` of them up to 100, and `more` is true when hits were cut off | `read` the `ref`, then apply rule 2 |
+| Find by meaning | `atif-sql search '<text>' --mode dense` | The 10 step messages closest in meaning, or `-k` of them, each with a `ref`, in the same object. Exit 2 when nothing is embedded | Ask first (section 6), then `read` the `ref` |
 | Read | `atif-sql read '<ref>'` | The steps in order, word for word. Each has its tool calls and tool results. At most 60 steps and 32,000 characters a call | Continue with `atif-sql read <session_id> --from <next_from>`, or `--to <prev_to>`. Cite the `ref` that `read` printed |
 | Query | `atif-sql query --max-rows 50 --max-cell-chars 2000 '<sql>'` | Rows from the views: counts, joins, costs | Narrow the query when the result says `truncated` (section 5) |
 
@@ -83,10 +89,11 @@ output. `stdout_repeat` is true on such a result, so count that output once.
 A time is a span back from now (`90m`, `12h`, `30d`, `2w`), an ISO date or timestamp (UTC unless it
 carries an offset), or `all`. `--since` includes its instant and `--until` excludes it, so one day
 is `--since 2026-03-01 --until 2026-03-02`. A kind is `interactive`, `one_shot_job` or `turn_audit`,
-several separated by commas, or `all`. The defaults differ: `find` looks back 30 days and the other
-two have no time bound, and `search` ranks every kind while the other two leave `turn_audit` out. In
-`find`, a hit must hold every term, double quotes make a phrase, and `--any` takes a hit that holds
-at least one.
+several separated by commas, or `all`. All three leave `turn_audit` sessions out unless `--kind`
+says otherwise. The time defaults differ: `find` looks back 30 days and the other two have no time
+bound. In `find`, a hit must hold every term, double quotes make a phrase, and `--any` takes a hit that holds
+at least one. In `search`, any word can match and quotes mean nothing. Both take `--in` to keep to
+messages, arguments, or results.
 
 **Codex.** Codex sessions are a second corpus, and a command works on the Claude Code corpus unless
 told otherwise. `ATIF_SQL_AGENT=codex` moves every command to the Codex corpus. Set it on a machine
@@ -111,8 +118,9 @@ stretch in these views, then read the steps.
 every macro with its signature, each with what it `requires`. It reads a static catalog, so it opens
 no corpus, and its output ends by pointing at `examples` and `describe`. `atif-sql examples` prints
 a runnable statement per view and per macro. Each is tested, so copy one before you adapt it. Filter
-with `--requires core|analytics|vss` and `--category view|table-macro|scalar-macro|hop`: a `hop`
-goes from a hit, or from a story, to its steps in one statement. `atif-sql describe <view>` opens
+with `--requires core|analytics|vss|text` and `--category view|table-macro|scalar-macro|hop`: a
+`hop` goes from a hit, or from a story, to its steps in one statement. `search_text` is the ranking
+behind `search`: call it in a statement that joins or filters its hits. `atif-sql describe <view>` opens
 the corpus for one view and prints its columns, its row count, the span of its first timestamp
 column, and two sample rows. [Views and macros](reference/views-and-macros.md) is the same catalog
 as a page, and [Ready-made questions](ready-made-questions.md) lists the macros that answer a
@@ -127,7 +135,8 @@ page means the rule as it is numbered here.
 
 1. **Bound every search by date, and widen only when it comes back empty.** Start from when the
    thing happened. `find` scans with no index, so the window is what keeps it fast, and it looks
-   back 30 days unless `--since` says otherwise.
+   back 30 days unless `--since` says otherwise. `search` has no window of its own and ranks the
+   whole history, so without `--since` an old session can outrank the week you mean.
 2. **Before answering, search the days after a hit for the same terms. The latest statement wins.**
    A decision, a path, or a number stated in one session is often changed in a later one, so the
    first hit is not the last word. Run `atif-sql find '<terms>' --since <that day>`, read the newest
@@ -143,21 +152,23 @@ page means the rule as it is numbered here.
    hold. The reference `read` prints names the window it returned, so the person can open the
    passage you quoted.
 5. **Leave `turn_audit` sessions out unless they are the question. They are automated reviews that
-   quote other sessions. `sessions` and `find` leave them out already.** An audit quotes the turn it
-   reviews, so the same words come back once for every audit, and a hit there is not a second time
-   the thing was said. `--kind all` brings them back, and `find --session <id>` searches the session
-   you name whatever its kind. `search` ranks every kind and labels each hit with its `kind`: pass
-   it `--kind interactive,one_shot_job`, or drop the hits whose kind is `turn_audit`.
+   quote other sessions. `sessions`, `search` and `find` leave them out already, and `--kind all`
+   brings them back.** An audit quotes the turn it reviews, so the same words come back once for
+   every audit, and a hit there is not a second time the thing was said. In a ranked search the
+   audits would also outrank the work they quote. `find --session <id>` and
+   `search --session-id <id>` search the session you name whatever its kind, and each command's
+   output says which kinds it left out.
 6. **If the log does not hold the answer, say so, and give the dates and terms you tried.** No hit
    in a bounded search means the words weren't found in that window. An answer filled in from a
    story, a summary, or what seems likely reads like one taken from the record, and the person
    can't tell the two apart. Section 4 lists what the log can be missing.
-7. **Ask before running `atif-sql analyze --no-dry-run`, `atif-sql embed`, or `atif-sql search`.
-   They can call a paid model.** They bill the person's AWS account, and they send session text, or
-   the text of a query, off the machine. With the local embedding provider `embed` and `search` do
-   neither, and a person who has told you that provider is in use has given their say-so for those
-   two. The CLI's own hints name these commands, and a hint is not the person's say-so. Section 6
-   says what each one sends and spends.
+7. **Ask before running `atif-sql analyze --no-dry-run`, `atif-sql embed`, or
+   `atif-sql search --mode dense`. They can call a paid model.** They bill the person's AWS account,
+   and they send session text, or the text of a query, off the machine. With the local embedding
+   provider `embed` and `search --mode dense` do neither, and a person who has told you that
+   provider is in use has given their say-so for those two. A `search` without `--mode dense` calls
+   no model and needs no one's say-so. The CLI's own hints name these commands, and a hint is not
+   the person's say-so. Section 6 says what each one sends and spends.
 
 ## 4. What a silence means
 
@@ -169,14 +180,21 @@ page means the rule as it is numbered here.
   `--force` doesn't bring it in.
 - **No hits means not found in that window.** `find` looks back 30 days and leaves `turn_audit`
   sessions out unless told otherwise, and 20 hits with `more` true is a cut list. The `query` object
-  in its JSON states the search as it ran. `search` sees only the steps an `embed` run has reached.
+  in its JSON states the search as it ran.
+- **No hit from `search` is weaker than no hit from `find`.** `search` ranks what the text index
+  holds. A tool result longer than 2,000 characters is indexed by its start and its end, a word
+  matches only in one of its own forms, a misspelling matches nothing, and `turn_audit` sessions
+  are left out unless `--kind all` asks for them. Before you say the log doesn't hold something,
+  run `find` for the exact string. `search --mode dense` sees only the steps
+  an `embed` run has reached.
 - **An `analytics` view before its pipeline is an error, and a `vss` view is empty.** `requires` on
   a view or an example is a precondition. `analytics` means `atif-sql analyze --no-dry-run` has run:
   a bare `analyze` is a dry run that writes nothing, the narration and story views also need
   `--narrate`, and the findings and review views need `--review`. Until then the view is a catalog
   miss, and a query that names it exits 65, which is a different problem from a query that matched
   nothing. `vss` means an `embed` run. Before one, `message_embeddings` binds as an empty table, so
-  a query over it returns zero rows and exits 0.
+  a query over it returns zero rows and exits 0. `text` means the text index exists. Before it, a
+  query that calls `search_text` exits 2 and names the free command that builds the index.
 - **A record missing from a session's steps may have been dropped in conversion.** The
   `loss_reports` view counts, for each session, the source records converted, captured, and dropped.
   Read it before you conclude that something never happened.
@@ -237,7 +255,7 @@ the Cohere provider. None of them is your next move. Put it to the person with i
 | --- | --- | --- |
 | `0` | Success. No hits, an empty page, and zero rows are success too | Read stdout |
 | `1` | A crash: a traceback and no JSON object | Report the traceback to the person |
-| `2` | Nothing to work on: `search` found no embeddings, or `convert` found nothing to convert in a session | After `search`, use `find`, or ask the person about an `embed` run |
+| `2` | Nothing to work on: `search` found no text index (`no_text_index`), `search --mode dense` found no embeddings (`no_embeddings`), or `convert` found nothing to convert in a session | After `no_text_index`, run the command the `hint` names: `atif-sql materialize` and `atif-sql lake rebuild` are free, and the second downloads DuckDB extensions, so say so. `find` answers meanwhile. After `no_embeddings`, use `search` without `--mode dense`, or ask the person about an `embed` run |
 | `64` | The call is wrong: an unknown or malformed flag, malformed SQL, a session prefix that fits more than one session, a `ref` with `--from`, an `embed` with no scope, or a setting with a value it can't take, such as `ATIF_SQL_AGENT=claude` | Change the call as the `hint` says, unless the hint names a paid command. The scope of an `embed` is the person's choice. For a setting, the `message` names the variable and what it takes, and never the value it was given |
 | `65` | What the call names is missing or doesn't match: an unknown view or macro, a view whose pipeline hasn't run, a session or step that isn't in the corpus, an embedding store written by another provider, lake rows that differ from the corpus | Read the `kind`. After `catalog_error`, check `atif-sql schema` and section 4. After `session_not_found`, try the other corpus, or run `materialize`. After `embedding_mismatch`, stop and tell the person: the hint's fix deletes the embeddings they paid for and pays for them again |
 | `70` | A runtime error, or a statement the query sandbox never runs, such as `COPY`, `ATTACH` or `PRAGMA` | After `sandbox_refused`, print rows on stdout instead of writing a file. A `Binder Error` in the `message` with a null `hint` is an unknown column: check `atif-sql describe <view>`. A `hint` that asks whether the corpus is materialized means it holds no sessions: run `atif-sql materialize`, and if that reports `materialized: 0`, the sessions may be Codex's (section 2) |
@@ -250,14 +268,15 @@ the Cohere provider. None of them is your next move. Put it to the person with i
 ## 6. What costs money
 
 Three commands can call a paid model on Amazon Bedrock with the person's AWS credentials, and each
-sends text off the machine. Ask the person before you run any of them for real. Every other command
-calls no model.
+sends text off the machine: `analyze`, `embed`, and `search` with `--mode dense`. Ask the person
+before you run any of them for real. Every other command calls no model, and neither does `search`
+in its default mode.
 
 | Command | What a real run sends and spends | What is free |
 | --- | --- | --- |
 | `atif-sql analyze --no-dry-run` | Session text to language models, which write labels, and with `--narrate` and `--review` the narrations and findings. By default a run stops at 50 sessions per stage and 25 USD, and the plan's `llm_budget` states the ceilings in force | `atif-sql analyze` with any flags except `--no-dry-run`: a dry run that prints the plan and a cost estimate for the stages those flags select, and writes nothing |
 | `atif-sql embed --limit N`, or `--all` | Step messages to an embedding model, in batches, with no dollar ceiling. The first real run also downloads a DuckDB extension of 93 MB. A bare `atif-sql embed` exits 64, because a real run needs a scope | `atif-sql embed --limit N --dry-run`: the plan, with its `candidates` and `batches` and no dollar figure |
-| `atif-sql search '<text>'` | The query text, for one query embedding per call | With nothing embedded it exits 2 before it embeds the query |
+| `atif-sql search '<text>' --mode dense` | The query text, for one query embedding per call | `atif-sql search '<text>'` without the flag: it ranks text on the machine and calls no model. With nothing embedded, `--mode dense` exits 2 before it embeds the query |
 
 The crontab lines that `atif-sql cron install` prints run `embed` every ten minutes and
 `analyze --no-dry-run` once a day with nobody present, and the ceilings in the table do not bound
@@ -265,7 +284,7 @@ them. Printing the lines is free. Never add them to a crontab, or turn them back
 person's say-so.
 
 Under the local provider, `gemma`, the embedding model runs on the machine, and `embed` and
-`search` cost nothing and send nothing to Bedrock. A history uses it unless it already holds
+`search --mode dense` cost nothing and send nothing to Bedrock. A history uses it unless it already holds
 Cohere embeddings or `ATIF_SQL_EMBED_PROVIDER=cohere` is set. Its `local` extra is the person's
 to install. To see
 which provider is in force, run `atif-sql embed --limit 1 --dry-run`: its plan names the `provider`,

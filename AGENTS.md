@@ -55,7 +55,12 @@ wheel bundles every member; members under `packages/*`):
   session still has current ones and its stored trajectory otherwise. And the
   DuckLake every corpus is queried through (`domain.lake` declares the tables,
   `infrastructure.lake` writes, reads, verifies and compacts it; see
-  "Storage" below). Split into `infrastructure` and `domain` by convention:
+  "Storage" below), with the text index `search` ranks: `domain.text_index`
+  declares what a passage is (pure and property-tested) and the statements
+  that cut passages from the lake's rows, `infrastructure.text_index` builds
+  the Lance dataset and keeps it current, and `infrastructure.text_search`
+  registers the `search_text` macro over it. Split into `infrastructure` and
+  `domain` by convention:
   no import-linter contract holds the direction, as one does for the five
   packages this list calls layered.
 - `packages/atif-models`: model alias registry + structured-output LLM
@@ -172,6 +177,11 @@ wheel bundles every member; members under `packages/*`):
   `atif_cli.describe`) and open the catalog through
   `atif_cli.app.registered_connection`: the connection `query` prepares,
   without the sandbox, for a command that runs statements it wrote itself.
+  `search` has modes: `atif_cli.search_text` is the default one (`lexical`,
+  the `search_text` macro, no model call) and holds the `SearchMode` values,
+  and the embedding search (`--mode dense`) stays in `atif_cli.app`.
+  `atif_cli.text_index` is how `materialize`, `status` and the `lake`
+  commands keep and report the text index.
 
 Rules of the road:
 
@@ -474,7 +484,8 @@ copy of the queryable rows:
   parses every trajectory on each run and holds each one in memory, so it's
   slow on a large corpus, and a full scan of `tool_calls` or `tool_results`
   there can run out of query memory. That error's hint points at `lake
-  rebuild`. `search` reads the same way. Each corpus keeps its own embeddings store in its directory,
+  rebuild`. `search` reads the same way, and reads its ranking from the text
+  index on either path. Each corpus keeps its own embeddings store in its directory,
   and under `--all-corpora` `message_embeddings` is the union of every
   corpus's store (one store for all when `ATIF_SQL_LANCE_URI` pins it). The
   analytics views read each corpus's `analytics/` parquets on either path,
@@ -520,6 +531,48 @@ copy of the queryable rows:
   holding it rather than a month of a corpus. Both are part of the schema
   digest, so a lake written otherwise is stale and the next materialize
   rebuilds it.
+- Text index: `<lake root>/text/passages.lance` is one Lance dataset of
+  passages for every corpus, and `<lake root>/text/state.json` records what it
+  was built with and the lake position it has consumed. It is what
+  `atif-sql search` ranks (BM25 through the lance extension's `lance_fts`,
+  behind the `search_text` macro), it is derived from the lake's `steps`,
+  `tool_calls` and `tool_results` rows, and `lake rebuild` builds it again.
+  A passage is at most 2,000 characters (`domain.text_index.PASSAGE_CHARS`):
+  every window of a step's message, every window of each tool call's
+  arguments as `find_text` renders them
+  (`domain.find_text.ARGUMENTS_TEXT_SQL`), and each tool result's opening
+  and ending (`capped_result`: 1,499 characters, a line break, and the last
+  500 under the default `ATIF_SQL_TEXT_INDEX_RESULT_CHARS=2000`; `0` indexes
+  whole results). A step's score is its best passage's, and the passage's
+  `surface` is the hit's `matched_in`. The rule is written twice, as pure
+  functions and as the SQL the writer runs, and
+  `packages/atif-duck/tests/test_text_index.py` compares the two over the same
+  texts. The index is one `INVERTED` index with its options written out
+  (`INDEX_OPTIONS`: simple tokenizer, English stemming and stop words),
+  because the extension's defaults leave stemming off. The state file holds
+  `TEXT_INDEX_VERSION`, those options, the passage size and result cap, the
+  lake snapshot id, and each corpus's `registered_at`: a dataset built with
+  other values is stale and the next sync rebuilds it beside the live one and
+  swaps the directory in; one at an older snapshot is behind and catches up
+  from `ducklake_table_changes` over `session_meta` (the sessions the lake
+  wrote since), reloading a corpus whose lineage moved or whose snapshots
+  have expired (`domain.text_index.plan_sync`, pure and tested). Bump
+  `TEXT_INDEX_VERSION` with any change to what a passage holds. Every writer
+  holds the lake's writer lock and reads the PUBLISHED catalog: the sink
+  after each batch it publishes (delete the changed sessions' passages with a
+  `MERGE`, insert their new ones, fold them into the index), `materialize`
+  once more at the end of a pass (which is what builds the index the first
+  time and catches up one an earlier pass left behind), `lake rebuild` inside
+  the fresh root before the swap, and `lake compact` (catch up, then after
+  the lake's own file work compact the dataset, merge the index's deltas, and
+  `VACUUM LANCE` versions older than the lake's one-hour cleanup grace, the
+  embeddings store's window). A text index write that fails never fails the
+  lake write or the pass: the state file stays where it was, the report says
+  `behind`, and the next sync catches up. Nothing but `lake rebuild` installs
+  the lance extension; without it every writer reports `extension_missing`
+  and the lake works the same. `SET threads` comes after `LOAD lance` in the
+  writer's connection: DuckDB loads the extension's file on its own threads,
+  and at two threads the load took a second.
 - Commands: `atif-sql lake rebuild` builds a fresh lake from every registered
   corpus plus every corpus under `ATIF_SQL_CORPUS_BASE` (or the
   `--corpus-root`s given) beside the old one and swaps the directory in.
@@ -527,7 +580,12 @@ copy of the queryable rows:
   table, between the lake and its artifacts and exits 65 on a difference (78
   with no usable lake). `lake status` reports the state, corpora, snapshots,
   files, and last write; `atif-sql status` folds the same into its lake
-  section and adds the corpus's pending sessions. `lake compact`
+  section and adds the corpus's pending sessions. Each of them does the same
+  for the text index: `lake rebuild` builds it (`--no-text-index` skips it and
+  the lance install), `lake verify` compares each session's stored passages
+  with the ones the lake's rows make and exits 65 on a difference, and both
+  status commands report `text_search` as `ready`, `behind`, `no_index` or
+  `extension_missing` with the passage counts. `lake compact`
   merges small files, rewrites delete-heavy ones, expires snapshots older than
   `--expire-older-than-days` (default 30) and removes unreferenced files once
   they're an hour old, so a reader on the previous catalog copy still finds
@@ -557,14 +615,24 @@ SQL over the views. Recall comes first here because it's the common one.
    person typed (160 characters), the story's first sentence when
    `analyze --narrate` wrote one, and a `ref`. `--until`, `--cwd` and
    `--kind` narrow it, and a page is 50 lines with a `next_cursor`.
-2. `atif-sql find '<terms>'`: where the words came up (a command, a path,
-   an error string). It reads step messages, tool arguments, and tool
-   results, makes no model call, and returns snippets, newest first. It looks back
-   30 days unless `--since` says otherwise, returns 20 hits (`-k`), and
-   says `"more": true` when it cut some off. `atif-sql search '<text>'` is
-   the other finder: by meaning, over step messages only. It embeds the
-   query first (a Bedrock call under the `cohere` provider) and needs the
-   store `atif-sql embed` fills: with no store, or an empty one, it exits 2
+2. `atif-sql search '<text>'`: the best few passages about a topic, ranked,
+   with no model call. It ranks by BM25 over the text index (passages of step
+   messages, tool arguments, and the opening and ending of each tool result),
+   matches word forms (`migrate` finds `migrations`), and returns 10 hits
+   (`-k`, at most 100), best first, each with `matched_in`, a `score` and a
+   snippet. On a pipe the output is one object, as `find`'s is: `query`,
+   `ranking`, `more` and `hits`. It has no phrase, boolean or fuzzy matching,
+   and no default window. With no text index it exits 2 (`no_text_index`) and
+   the hint names the free command that builds one, or `find` on a machine
+   without the lance extension. `atif-sql find '<terms>'` is the other
+   finder: an exact identifier, path or error string, and every place it came
+   up. It scans step messages, tool arguments, and whole tool results, makes
+   no model call, and returns snippets, newest first. It looks back 30 days
+   unless `--since` says otherwise, returns 20 hits (`-k`), and says
+   `"more": true` when it cut some off. `atif-sql search '<text>' --mode
+   dense` ranks step messages by meaning instead: it embeds the query first
+   (a Bedrock call under the `cohere` provider) and needs the store
+   `atif-sql embed` fills: with no store, or an empty one, it exits 2
    (`no_embeddings`).
 3. `atif-sql read <ref>`: the passage, word for word, each step with its
    message, tool calls, and tool results (most steps hold no message text
@@ -579,11 +647,11 @@ SQL over the views. Recall comes first here because it's the common one.
    block with the same output): `stdout_repeat` marks those, and
    `--format text` prints them once.
 4. `atif-sql query '<sql>'`: whatever the first three don't answer, such as
-   counts, joins, and the analytics views. `session_briefs`, `find_text`
-   and `transcript` are the table macros behind `sessions`, `find` and
-   `read`, so SQL can call them too, and `atif-sql examples --category hop`
-   lists tested statements that go from a hit, or from a story, to its
-   steps. The catalog loop below is how to write the SQL.
+   counts, joins, and the analytics views. `session_briefs`, `search_text`,
+   `find_text` and `transcript` are the table macros behind `sessions`,
+   `search`, `find` and `read`, so SQL can call them too, and
+   `atif-sql examples --category hop` lists tested statements that go from a
+   hit, or from a story, to its steps. The catalog loop below is how to write the SQL.
 
 The hop is the same everywhere. Every `sessions` line, `find` hit, and
 `search` hit carries `ref`, a step reference of the form
@@ -597,7 +665,14 @@ call reopens the passage. A `session_stories`, `subagent_stories`, or
 are a `--from` and a `--to`.
 
 `--since`, `--until` and `--kind` take the same values in `sessions`, `find`
-and `search`. A time is a span back from now (`90m`, `12h`, `30d`, `2w`), an
+and `search`, and `--in` the same surfaces in `find` and `search`. In
+`search`'s default mode the window, the session, the surfaces, and the kind
+all narrow the passages before they are ranked (they are `search_text`'s
+scope arguments, and a passage carries its session's kind for that reason:
+the lance extension refuses a filter it can't push into its own scan).
+`search` leaves `turn_audit` sessions out by default in both modes, as
+`find` and `sessions` do, and its output says so (`atif_cli.search_text` has
+the detail). A time is a span back from now (`90m`, `12h`, `30d`, `2w`), an
 ISO date or timestamp (UTC unless it carries an offset, a bare date is its
 midnight), or `all`; `--since` is inclusive and `--until` exclusive. A kind
 is `interactive`, `one_shot_job` or `turn_audit`, several separated by
@@ -608,8 +683,9 @@ The rules for answering from the log. The guide in `README.md` owns the list,
 and `packages/atif-cli/tests/test_agent_rules.py` holds each bold rule to it:
 
 1. **Bound every search by date, and widen only when it comes back empty.**
-   Start from when the thing happened (`find --since 7d`). `find` scans, so
-   the window is also what keeps it fast.
+   Start from when the thing happened (`search --since 7d`, `find --since
+   7d`). `find` scans, so the window is also what keeps it fast, and `search`
+   ranks the whole history unless it is given one.
 2. **Before answering, search the days after a hit for the same terms. The
    latest statement wins.** A decision, a path, or a number stated in one
    session is often changed in a later one: run `find '<terms>' --since
@@ -623,20 +699,24 @@ and `packages/atif-cli/tests/test_agent_rules.py` holds each bold rule to it:
    what happened, and cite the `ref` that `read` printed.** A story and a
    finding are pointers too.
 5. **Leave `turn_audit` sessions out unless they are the question. They are
-   automated reviews that quote other sessions. `sessions` and `find` leave
-   them out already.** `--kind all` or `--kind turn_audit` brings them
-   back, and `find --session <id>` searches the session you name whatever
-   its kind (`search` spells that flag `--session-id`). `search` ranks
-   every kind and labels each hit with its `kind`, because filtering costs
-   it a pass over every session: pass `--kind interactive,one_shot_job`.
+   automated reviews that quote other sessions. `sessions`, `search` and
+   `find` leave them out already, and `--kind all` brings them back.**
+   `--kind turn_audit` reads the audits alone, and `find --session <id>`
+   searches the session you name whatever its kind (`search` spells that
+   flag `--session-id`). Each command's output says which kinds it left
+   out.
 6. **If the log does not hold the answer, say so, and give the dates and
    terms you tried.** No hit in a bounded search means the words weren't
    found in that window. Don't fill the gap from a story, a summary, or
-   what seems likely. A session shows up once `materialize` has run, and
-   `search` sees only the steps `embed` has reached.
-7. **Ask before running `atif-sql analyze --no-dry-run`, `atif-sql embed`,
-   or `atif-sql search`. They can call a paid model.** A hint or a warning
-   that names one of them is not the person's say-so.
+   what seems likely. A session shows up once `materialize` has run.
+   `search` indexes a long tool result by its opening and ending only and
+   matches a word in its own forms only, so run `find` for the exact string
+   before saying the log doesn't hold it, and `search --mode dense` sees
+   only the steps `embed` has reached.
+7. **Ask before running `atif-sql analyze --no-dry-run`, `atif-sql embed`, or
+   `atif-sql search --mode dense`. They can call a paid model.** A hint or a
+   warning that names one of them is not the person's say-so. A `search`
+   without `--mode dense` calls no model.
 
 Every one of these commands caps what it prints and says what it cut.
 `query` is the exception, because its result is whatever the SQL returns,
@@ -672,7 +752,7 @@ values.
    `packages/atif-duck/tests/test_examples.py` against a fixture corpus, and
    the header's "test-executed against this version" is literal. Piped
    output is JSON `{note, examples: [{name, sql, description, requires,
-   category}]}`; filter with `--requires core|analytics|vss` and
+   category}]}`; filter with `--requires core|analytics|vss|text` and
    `--category view|table-macro|scalar-macro|hop`.
 3. `atif-sql query '<sql>'`: run it. `--agent codex` points it at the Codex
    corpus without spelling the path, and `--all-corpora` runs it over every
@@ -691,9 +771,16 @@ values.
    that names it exits 65. `requires: vss` needs an `atif-sql embed` run, which is paid under the
    `cohere` provider: `atif-sql embed --all --dry-run` previews it, and `--limit N` or `--all` runs
    it (a bare `embed` exits 64: a real run needs an explicit scope). For semantic search over TEXT,
-   prefer `atif-sql search 'query'`, which embeds the text first, then runs
+   prefer `atif-sql search --mode dense 'query'`, which embeds the text first, then runs
    its own cosine kNN over `message_embeddings` (the ranking `semantic_search`
-   uses); the macro takes a vector, not text. `find_text` scans, so
+   uses); the macro takes a vector, not text. `requires: text` is
+   `search_text(query_text, top_k)`, the ranking behind `atif-sql search`: it
+   needs the text index under the lake, which is free to build, and without
+   one the call exits 2 (`no_text_index`) and names the command. Its four
+   optional arguments are passed by name (`surfaces := ['message']`,
+   `since_ts := ago('7 days')`, `until_ts`, `only_session`) and narrow the
+   text before it is ranked; a `WHERE` on its result filters the `top_k` it
+   returned. `find_text` scans, so
    give it a window when you call it from `query`: its scope is its last
    three arguments, and a `WHERE` on its result is applied after the scan.
    `transcript(sid, from_step, to_step)` returns the rows `read` prints,
@@ -701,8 +788,10 @@ values.
 
    What the query sandbox will and won't do: `SELECT`, `EXPLAIN`, `SET
    TimeZone`, and in-memory DDL/DML run; `COPY`, `EXPORT`, `ATTACH`,
-   `DETACH`, `INSTALL`, `LOAD`, `PREPARE`, `EXECUTE`, `PRAGMA` and a `PIVOT`
-   without an `IN` list exit 70 with kind `sandbox_refused` before anything
+   `DETACH`, `INSTALL`, `LOAD`, `PREPARE`, `EXECUTE`, `PRAGMA`, a `PIVOT`
+   without an `IN` list, and the lance extension's index and maintenance
+   statements (`CREATE INDEX ... ON '<dataset>'`, `ALTER INDEX`, `OPTIMIZE`,
+   `VACUUM LANCE`) exit 70 with kind `sandbox_refused` before anything
    executes, so emit results on stdout rather than writing files. DuckDB
    2.0's parser doesn't expand a `PRAGMA` or that `PIVOT`, so the gate
    can't see what they'd run: use `pragma_table_info(...)`, `DESCRIBE` or
@@ -711,12 +800,26 @@ values.
    before registration (`ATIF_SQL_QUERY_MEMORY_LIMIT` / `ATIF_SQL_QUERY_THREADS`
    override), and no extension is ever installed at query time: `atif-sql
    status` reports `vector_search` as `ready`, `no_store`, or
-   `extension_missing` (fix the last with `atif-sql embed --install-extension`).
+   `extension_missing` (fix the last with `atif-sql embed --install-extension`),
+   and `text_search` as `ready`, `behind`, `no_index` or `extension_missing`.
+   `query` loads the lance extension for the text index only when the
+   statement calls `search_text` by name, the macro reads the dataset by its
+   path (through `sql_literal`), and nothing is attached. The extension
+   ignores DuckDB's file allowlist, and its functions read and write any
+   Lance dataset from a `SELECT`, so the statement gate refuses a statement
+   that names a lance function or an attached `lance_store` catalog, that
+   calls `query`, `query_table` or `json_execute_serialized_sql`, or that
+   names a table holding `.lance` (`_refused_lance_reach` in
+   `atif_cli/app.py`; SECURITY.md says what that does and does not cover).
+   Lance data is reached through `search_text`, `semantic_search` and
+   `message_embeddings` only.
 
 Adding a view/macro? The drift tests force: a `DESCRIPTIONS` entry in
 `atif_duck/domain/catalog.py`, an `ARG_EXEMPLARS` entry for any new
-parameter name, `TABLE_MACRO_NAMES` membership if the DDL is `AS TABLE`, and
-the derived example must execute (or a documented `EXCLUSIONS` entry).
+parameter name, `TABLE_MACRO_NAMES` membership if the DDL is `AS TABLE`, a
+`MACRO_OPTIONAL_PARAMS` entry for a parameter the DDL gives a default
+(`name := NULL`), and the derived example must execute (or a documented
+`EXCLUSIONS` entry).
 
 ## Conformance
 
