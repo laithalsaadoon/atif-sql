@@ -56,6 +56,16 @@ A missing lake is not an error: the sink does nothing until
 ``atif-sql lake rebuild`` creates one. A lake whose recorded schema differs
 from this code's is rebuilt by the first sink call that finds it so. A corpus
 the lake does not hold yet is loaded whole by the first sink call for it.
+
+The text index
+--------------
+``<root>/text/`` holds the passages ``atif-sql search`` ranks
+(:mod:`atif_duck.infrastructure.text_index`), derived from the lake's rows.
+A writer given a ``text_index`` configuration keeps it in step under the same
+lock: the sink after each batch it publishes, a rebuild inside the fresh root
+before the swap, and a compaction around its own file work. A text index that
+cannot be written never fails the lake write: it stays behind and the next
+sync catches it up.
 """
 
 from __future__ import annotations
@@ -108,6 +118,7 @@ if TYPE_CHECKING:
     import duckdb
 
     from atif_duck.infrastructure.registry import RawSources
+    from atif_duck.infrastructure.text_index import TextIndexConfig, TextIndexOutcome
 
 #: The DuckDB extension that reads and writes the lake.
 DUCKLAKE_EXTENSION: str = "ducklake"
@@ -733,6 +744,8 @@ class RebuildReport:
     corpora: tuple[tuple[str, str, int], ...]
     seconds: float
     data_files: int
+    #: What building the text index came to; ``None`` when it was not asked for.
+    text_index: TextIndexOutcome | None = None
 
 
 def _pid_alive(pid: int) -> bool:
@@ -783,8 +796,14 @@ def _rebuild_locked(
     memory_limit_bytes: int | None,
     stage_workers: int = 1,
     stage_worker_setup: Callable[[], None] | None = None,
+    text_index: TextIndexConfig | None = None,
 ) -> RebuildReport:
-    """Build a fresh lake beside the old one, then swap it in. Caller holds the lock."""
+    """Build a fresh lake beside the old one, then swap it in. Caller holds the lock.
+
+    With ``text_index``, the text index is built inside the fresh root once
+    its catalog is published, so the swap brings the lake and its index in
+    together. An index that fails to build leaves the new lake without one.
+    """
     started = time.perf_counter()
     unique = {corpus.root: corpus for corpus in corpora}
     ordered = sorted(unique.values(), key=lambda corpus: (corpus.name, str(corpus.root)))
@@ -820,6 +839,13 @@ def _rebuild_locked(
             data_files = _count_live_files(con)
             _detach(con)
         _publish_reader_catalog(build)
+        text_outcome: TextIndexOutcome | None = None
+        if text_index is not None:
+            from atif_duck.infrastructure.text_index import sync_text_index_locked
+
+            text_outcome = sync_text_index_locked(
+                build, text_index, memory_limit_bytes=memory_limit_bytes
+            )
         old = layout.root.with_name(f"{layout.root.name}.old-{os.getpid()}")
         if layout.root.exists():
             layout.root.replace(old)
@@ -832,7 +858,11 @@ def _rebuild_locked(
     seconds = time.perf_counter() - started
     logger.info("lake: rebuilt {} with {} corpora in {:.1f}s", layout.root, len(loaded), seconds)
     return RebuildReport(
-        root=layout.root, corpora=tuple(loaded), seconds=seconds, data_files=data_files
+        root=layout.root,
+        corpora=tuple(loaded),
+        seconds=seconds,
+        data_files=data_files,
+        text_index=text_outcome,
     )
 
 
@@ -863,6 +893,7 @@ def rebuild_lake(
     memory_limit_bytes: int | None = None,
     stage_workers: int = 1,
     stage_worker_setup: Callable[[], None] | None = None,
+    text_index: TextIndexConfig | None = None,
 ) -> RebuildReport:
     """Load every corpus's per-session artifacts into a fresh lake and swap it into place.
 
@@ -873,7 +904,9 @@ def rebuild_lake(
     materialize pass writes to the lake being replaced.
 
     ``stage_worker_setup`` runs once in each staging worker when
-    ``stage_workers`` is above one (see :class:`Staging`).
+    ``stage_workers`` is above one (see :class:`Staging`). ``text_index``
+    builds the text index inside the fresh lake before the swap; without it
+    the new lake has none until a writer that carries one syncs.
     """
     with writer_lock(layout, timeout_seconds=lock_timeout_seconds):
         return _rebuild_locked(
@@ -883,6 +916,7 @@ def rebuild_lake(
             memory_limit_bytes=memory_limit_bytes,
             stage_workers=stage_workers,
             stage_worker_setup=stage_worker_setup,
+            text_index=text_index,
         )
 
 
@@ -909,8 +943,12 @@ class DuckLakeSessionSink:
     stage_workers: int = 1
     #: Run once in each staging worker (see :class:`Staging`).
     stage_worker_setup: Callable[[], None] | None = None
+    #: How to keep the text index in step with each batch; ``None`` leaves it alone.
+    text_index: TextIndexConfig | None = None
     #: How many sync calls wrote rows (for tests and the report).
     writes: int = field(default=0)
+    #: What the last text index sync came to (``None`` until one ran).
+    text_outcome: TextIndexOutcome | None = field(default=None)
 
     def sync_sessions(self, *, corpus_root: Path, agent: str, session_ids: Sequence[str]) -> None:
         """Make the lake's rows for ``session_ids`` equal their published artifacts.
@@ -932,14 +970,16 @@ class DuckLakeSessionSink:
                 logger.warning(
                     "lake: {} was written by another schema; rebuilding it", self.layout.root
                 )
-                _rebuild_locked(
+                rebuilt = _rebuild_locked(
                     self.layout,
                     [*known.values(), corpus],
                     batch_size=self.load_batch_size,
                     memory_limit_bytes=self.memory_limit_bytes,
                     stage_workers=self.stage_workers,
                     stage_worker_setup=self.stage_worker_setup,
+                    text_index=self.text_index,
                 )
+                self.text_outcome = rebuilt.text_index
                 self.writes += 1
                 return
             with _writer_connection(self.memory_limit_bytes) as con:
@@ -961,6 +1001,34 @@ class DuckLakeSessionSink:
                 _detach(con)
             _publish_reader_catalog(self.layout)
             self.writes += 1
+            self._sync_text_index()
+
+    def _sync_text_index(self) -> None:
+        """Bring the text index up to the batch just published. Never raises.
+
+        The lake rows are committed and published by now, so nothing here may
+        fail the sync: a text index that cannot be written stays at the
+        snapshot it last consumed. After one failure the rest of this pass
+        leaves it alone, and the next sync catches up from that snapshot.
+        """
+        if self.text_index is None:
+            return
+        from atif_duck.infrastructure.text_index import (
+            OUTCOME_BEHIND,
+            OUTCOME_CURRENT,
+            TextIndexOutcome,
+            sync_text_index_locked,
+        )
+
+        if self.text_outcome is not None and self.text_outcome.state != OUTCOME_CURRENT:
+            return
+        try:
+            self.text_outcome = sync_text_index_locked(
+                self.layout, self.text_index, memory_limit_bytes=self.memory_limit_bytes
+            )
+        except Exception as exc:  # noqa: BLE001 - the lake write already landed; the index stays behind
+            logger.warning("lake: the text index is behind: {}", exc)
+            self.text_outcome = TextIndexOutcome(state=OUTCOME_BEHIND, error=str(exc))
 
     def _plan(self, corpus: LakeCorpus) -> tuple[str, dict[str, LakeCorpus]]:
         """``rebuild`` (stale schema), ``load_corpus`` (not registered yet) or ``sync``."""
@@ -1327,6 +1395,8 @@ class CompactReport:
     snapshots_before: int
     snapshots_after: int
     seconds: float
+    #: What compacting the text index came to; ``None`` when it was not asked for.
+    text_index: TextIndexOutcome | None = None
 
 
 def _snapshot_count(con: duckdb.DuckDBPyConnection) -> int:
@@ -1342,6 +1412,7 @@ def compact_lake(
     expire_older_than_days: int = 30,
     lock_timeout_seconds: float = DEFAULT_LOCK_TIMEOUT_SECONDS,
     memory_limit_bytes: int | None = None,
+    text_index: TextIndexConfig | None = None,
 ) -> CompactReport:
     """Merge small files, rewrite delete-heavy ones, expire old snapshots, remove unreferenced files.
 
@@ -1349,13 +1420,27 @@ def compact_lake(
     only they referenced, and any orphaned file, are then removed once
     :data:`CLEANUP_GRACE_HOURS` old, so a reader holding the previous
     published catalog keeps every file it names.
+
+    With ``text_index``, the text index is caught up before the lake's files
+    are touched, and compacted after (its fragments merged, its index deltas
+    folded into one, versions older than the same grace removed). The file
+    work changes no row but adds snapshots, so the index's state is moved to
+    the newest one: otherwise expiring the old snapshots would leave it
+    behind with no change feed to catch up from.
     """
     if not layout.exists():
         msg = f"no lake at {layout.root}"
         raise LakeError(msg)
     started = time.perf_counter()
     alias = sql_literal(LAKE_ALIAS)
+    text_outcome: TextIndexOutcome | None = None
     with writer_lock(layout, timeout_seconds=lock_timeout_seconds):
+        if text_index is not None:
+            from atif_duck.infrastructure.text_index import sync_text_index_locked
+
+            text_outcome = sync_text_index_locked(
+                layout, text_index, memory_limit_bytes=memory_limit_bytes
+            )
         with _writer_connection(memory_limit_bytes) as con:
             _attach(con, layout.catalog_path, layout.data_dir, read_only=False)
             files_before, snapshots_before = _count_live_files(con), _snapshot_count(con)
@@ -1375,12 +1460,23 @@ def compact_lake(
             files_after, snapshots_after = _count_live_files(con), _snapshot_count(con)
             _detach(con)
         _publish_reader_catalog(layout)
+        if text_index is not None and text_outcome is not None:
+            from atif_duck.infrastructure.text_index import (
+                OUTCOME_CURRENT,
+                compact_text_index_locked,
+            )
+
+            if text_outcome.state == OUTCOME_CURRENT:
+                text_outcome = compact_text_index_locked(
+                    layout, text_index, restamp=True, memory_limit_bytes=memory_limit_bytes
+                )
     return CompactReport(
         files_before=files_before,
         files_after=files_after,
         snapshots_before=snapshots_before,
         snapshots_after=snapshots_after,
         seconds=time.perf_counter() - started,
+        text_index=text_outcome,
     )
 
 

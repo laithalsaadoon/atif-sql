@@ -86,17 +86,17 @@ print a schedule and read a log. [Processes](../behavior/processes.md) has the s
    session it published or marked source-removed, plus any left pending by an earlier pass, in plan
    order and in batches (`:1773`). Each batch is one lake transaction that deletes and re-inserts those
    sessions' rows in every lake table, then the writer publishes a fresh read-only copy of the lake
-   catalog (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:915-963`). What the sink took
+   catalog (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:953-1004`). What the sink took
    leaves the pending file; a failure keeps that batch and every later
    one there for the next pass and never fails this one
    (`packages/atif-corpus/src/atif_corpus/application/materialize.py:388-422`). With no lake on
    disk the sink does nothing, so `lake rebuild` is what turns it on
-   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:925-927`).
+   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:963-965`).
 11. The sink reads each session into the batch by staging it: the stored trajectory is decoded in
    Python, typed into Parquet by `ColumnarArtifactProducer` under `<lake root>.load-<pid>/`, and
    read from there, then deleted when the batch commits. A session written by an earlier version
    that still has current Parquet of its own is read from that instead
-   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:590`).
+   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:601`).
 
 Nothing in this flow calls a model or opens a network connection.
 
@@ -147,10 +147,10 @@ sequenceDiagram
 4. When the DuckLake at `ATIF_SQL_LAKE_ROOT` exists, its recorded schema matches the running code,
    and it holds this corpus at this root, the command loads the ducklake extension (it never
    installs one) and attaches the published `catalog.reader.duckdb` READ_ONLY
-   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1026-1069`). The attach happens before
+   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1094-1137`). The attach happens before
    the sandbox goes up, since the sandbox refuses `ATTACH`. The raw relations are then views over
    the lake tables, filtered to this corpus (`--all-corpora` drops the filter), and nothing is read
-   until the caller's statement runs (`:1072-1090`). Otherwise the command prints one warning that
+   until the caller's statement runs (`:1140-1158`). Otherwise the command prints one warning that
    says why and takes the per-session path in step 6.
 5. Registration builds the whole catalog on that connection in a fixed order: the raw relations,
    the base views, the embeddings surface, the macros, the authorship macro with its views and the

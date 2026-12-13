@@ -66,6 +66,7 @@ SQL_MODULES: dict[str, Path] = {
     "lake_session_reads": _DUCK_INFRA.parent / "domain" / "lake_sessions.py",
     "corpus_text_rows": _EMBED_INFRA / "corpus_text_rows.py",
     "text_index_statements": _DUCK_INFRA.parent / "domain" / "text_index.py",
+    "text_index": _DUCK_INFRA / "text_index.py",
 }
 
 #: A corpus root whose path carries every character that would matter if it
