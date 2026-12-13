@@ -17,6 +17,13 @@ no row for these sessions has run and has shown nothing, so the leg reports
 those by name, and over the Claude Code fixtures, which call every tool a
 view reads, an empty one is not a pass (:func:`fixture_populated`).
 
+THE TEXT INDEX. ``search_text`` reads the index the lake's writers keep under
+``<lake>/text/``, so the surface registers it over that directory. The macro
+is on the connection either way (it refuses, by name, when there is no index
+to read), so it binds like any other. Its examples run only when the lake
+holds an index; :func:`run_examples` is told when it does not, and the leg
+says how many were left out and why.
+
 OUT OF SCOPE HERE: the analytics views and macros. They read the parquet
 files the ``analyze`` pipelines write, which no session and no ATIF document
 produces, so a corpus built from sessions never registers them. Their
@@ -38,6 +45,7 @@ from atif_duck.domain.examples import build_examples, object_requires
 from atif_duck.domain.sql_literal import sql_literal
 from atif_duck.infrastructure.lake import LakeReader, attach_lake_for_query
 from atif_duck.infrastructure.registry import register
+from atif_duck.infrastructure.text_index import TextIndexLayout
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -50,6 +58,8 @@ if TYPE_CHECKING:
 _ANALYTICS: Final = "analytics"
 #: What an object needs when the views over sessions are enough.
 _CORE: Final = "core"
+#: What an object needs when it reads the lake's text index.
+TEXT: Final = "text"
 
 #: Objects whose example looks back from today: three macros that take a
 #: number of days, and ``find_text``, whose example passes a window that
@@ -122,7 +132,12 @@ def _attach(
     return attached
 
 
-def _register(connection: duckdb.DuckDBPyConnection, corpus_root: Path, reader: LakeReader) -> None:
+def _register(
+    connection: duckdb.DuckDBPyConnection,
+    corpus_root: Path,
+    reader: LakeReader,
+    text_index: TextIndexLayout,
+) -> None:
     recorder = _StatementRecorder(connection)
     # The registry warns that a corpus has no embeddings store on every
     # registration, and logs a failed statement before it raises. Neither
@@ -130,7 +145,12 @@ def _register(connection: duckdb.DuckDBPyConnection, corpus_root: Path, reader: 
     # failed statement comes back as the finding.
     logger.disable(_REGISTRY_LOGGER)
     try:
-        register(cast("duckdb.DuckDBPyConnection", recorder), corpus_root, lake=reader)
+        register(
+            cast("duckdb.DuckDBPyConnection", recorder),
+            corpus_root,
+            lake=reader,
+            text_index=text_index,
+        )
     except duckdb.Error as exc:
         created = _CREATED_OBJECT.search(recorder.last_statement)
         name = created.group(1) if created else None
@@ -154,7 +174,12 @@ def open_surface(
     connection = duckdb.connect()
     try:
         connection.execute(f"SET temp_directory={sql_literal(str(temp_directory))}")
-        _register(connection, corpus_root, _attach(connection, layout, corpus_root))
+        _register(
+            connection,
+            corpus_root,
+            _attach(connection, layout, corpus_root),
+            TextIndexLayout.under(layout.root),
+        )
     except BaseException:
         connection.close()
         raise
@@ -220,20 +245,32 @@ class ExampleRun:
     """What running the examples came to.
 
     ``ran`` is how many were run, ``failures`` are ``(object, what failed)``
-    for each that did not run to its last row, and ``empty`` are the objects
-    whose example ran and returned no row.
+    for each that did not run to its last row, ``empty`` are the objects
+    whose example ran and returned no row, and ``left_out`` are the objects
+    whose example was not run because what it requires is not there.
     """
 
     ran: int
     failures: tuple[tuple[str, str], ...]
     empty: tuple[str, ...]
+    left_out: tuple[str, ...] = ()
 
 
 def run_examples(
-    connection: duckdb.DuckDBPyConnection, examples: Sequence[ExampleQuery] | None = None
+    connection: duckdb.DuckDBPyConnection,
+    examples: Sequence[ExampleQuery] | None = None,
+    *,
+    without: frozenset[str] = frozenset(),
 ) -> ExampleRun:
-    """Run every example to its last row; say which failed and which returned nothing."""
-    chosen = core_examples() if examples is None else examples
+    """Run every example to its last row; say which failed and which returned nothing.
+
+    ``without`` names requirements this connection lacks (:data:`TEXT` for a
+    lake with no text index): an example that needs one is left out and
+    named, since running it would only report the missing requirement.
+    """
+    offered = core_examples() if examples is None else examples
+    chosen = [example for example in offered if example.requires not in without]
+    left_out = tuple(example.name for example in offered if example.requires in without)
     failures: list[tuple[str, str]] = []
     empty: list[str] = []
     for example in chosen:
@@ -251,7 +288,7 @@ def run_examples(
             failures.append(
                 (example.name, f"the example of `{example.name}` fails: {quoted(str(exc))}")
             )
-    return ExampleRun(len(chosen), tuple(failures), tuple(empty))
+    return ExampleRun(len(chosen), tuple(failures), tuple(empty), left_out)
 
 
 def example_failures(
@@ -267,15 +304,19 @@ def fixture_populated() -> frozenset[str]:
     Every core example, since those fixtures hold a call of every tool a
     view reads, a subagent, a compaction and an image, except the examples
     that look back from today: the fixtures are dated, so those return
-    nothing on any later day whatever the views do.
+    nothing on any later day whatever the views do. And the examples that
+    read the text index: the fixtures hold the words they search for, so when
+    the lake has an index they return rows (when it has none they are left
+    out of the run, and so are never empty).
     """
     return (
-        frozenset(example.name for example in build_examples() if example.requires == _CORE)
+        frozenset(example.name for example in build_examples() if example.requires in {_CORE, TEXT})
         - _LOOKS_BACK_FROM_TODAY
     )
 
 
 __all__ = [
+    "TEXT",
     "Columns",
     "ExampleRun",
     "SurfaceError",

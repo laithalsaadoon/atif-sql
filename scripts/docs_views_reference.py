@@ -37,6 +37,7 @@ from atif_duck.domain.catalog import (
     ANALYTICS_MACRO_SIGNATURES,
     ANALYTICS_VIEW_SCHEMA,
     DESCRIPTIONS,
+    MACRO_OPTIONAL_PARAMS,
     MACRO_SIGNATURES,
     TABLE_MACRO_NAMES,
     VIEW_SCHEMA,
@@ -95,7 +96,15 @@ START_HERE: tuple[tuple[str, tuple[str, ...], str], ...] = (
         ),
     ),
     (
-        "Words: the steps that hold a term",
+        "A topic: the steps that best match a few words",
+        ("search_text",),
+        (
+            "Ranked by relevance over the text index. Word forms match, and no model is "
+            "called. `atif-sql search` runs it."
+        ),
+    ),
+    (
+        "Words: every step that holds an exact term",
         ("find_text",),
         "A scan with no index: pass it a time window. `atif-sql find` runs it.",
     ),
@@ -103,8 +112,9 @@ START_HERE: tuple[tuple[str, tuple[str, ...], str], ...] = (
         "Meaning: steps similar to a text",
         ("semantic_search", "message_embeddings"),
         (
-            "Both need the store `atif-sql embed` writes. `atif-sql search` embeds the text "
-            "and calls `semantic_search`."
+            "Both need the store `atif-sql embed` writes. `atif-sql search --mode dense` embeds "
+            "the text, which is paid under the `cohere` provider, and ranks as "
+            "`semantic_search` does."
         ),
     ),
     (
@@ -216,7 +226,9 @@ def _macros() -> dict[str, tuple[str, ...]]:
 
 
 def _signature(name: str, params: tuple[str, ...]) -> str:
-    return f"{name}({', '.join(params)})"
+    """The macro as it is called: its required parameters, then each optional one by name."""
+    optional = [f"{param} := NULL" for param in MACRO_OPTIONAL_PARAMS.get(name, ())]
+    return f"{name}({', '.join([*params, *optional])})"
 
 
 def _kind(name: str) -> str:
@@ -315,6 +327,13 @@ def render() -> str:
             " `atif-sql status` reports `vector search: no_store`, or `extension_missing` when"
             " a store exists and DuckDB's `lance` extension isn't installed. |"
         ),
+        (
+            "| `text` | 0 | The lake holds a text index, which `atif-sql lake rebuild` builds and"
+            " `atif-sql materialize` keeps current. Free. It is one macro, `search_text`. | The"
+            " macro is in the catalog and a call fails: a query that names it exits `2` with the"
+            " command that builds the index. `atif-sql status` reports `text search: no_index`,"
+            " or `extension_missing` when DuckDB's `lance` extension isn't installed. |"
+        ),
         "",
         "## Views",
         "",
@@ -344,7 +363,8 @@ def render() -> str:
         "## Macros",
         "",
         "A table macro is called as `SELECT * FROM name(...)` and a scalar macro as",
-        "`SELECT name(...)`.",
+        "`SELECT name(...)`. A parameter written `name := NULL` is optional: leave it out, or",
+        "pass it by name, as in `search_text('lake rebuild', 10, since_ts := ago('7 days'))`.",
         "",
         "| Macro | Kind | Requires | What it returns |",
         "| --- | --- | --- | --- |",
@@ -371,8 +391,8 @@ def render() -> str:
         "## Hops",
         "",
         "A hop picks one row of an object and reads the steps that row points at through",
-        "`transcript`, in one statement. It is what `atif-sql find` followed by",
-        "`atif-sql read` does, written as SQL.",
+        "`transcript`, in one statement. It is what `atif-sql find` or `atif-sql search`",
+        "followed by `atif-sql read` does, written as SQL.",
         "",
     ]
     for hop in hops:

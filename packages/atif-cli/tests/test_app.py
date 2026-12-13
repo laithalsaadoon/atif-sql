@@ -950,22 +950,32 @@ class TestQuerySandboxWrites:
         _expect_refusal(statement, query_corpus, capsys, kind="sandbox_refused")
         assert parquet.read_bytes() == before
 
-    def test_documented_residual_hole_still_behaves_as_documented(
-        self, query_corpus: Path, capsys: pytest.CaptureFixture[str]
+    @pytest.mark.parametrize(
+        "statement",
+        [
+            "DELETE FROM lance_store.main.embeddings",
+            "INSERT INTO lance_store.main.embeddings SELECT * FROM lance_store.main.embeddings",
+            'UPDATE "LANCE_STORE".main.embeddings SET dim = 1',
+            "SELECT count(*) FROM lance_store.main.embeddings",
+        ],
+    )
+    def test_the_attached_embeddings_store_is_reached_through_the_catalog_only(
+        self, statement: str, query_corpus: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """Pins the one hole ``query``'s docstring admits, so the promise cannot rot.
+        """The store's catalog name is a lance name, and the gate refuses every one.
 
-        Recomputable derived data. If a future DuckDB closes it, this test
-        fails and the docstring's Sandbox section must lose the paragraph.
+        DuckDB's file grants never covered the attached store: a ``DELETE``
+        against it used to run, and only a new ``atif-sql embed`` brought the
+        vectors back. The catalog's own objects still read it.
         """
         _write_lance_store(query_corpus / "embeddings_lance")
-        _run_query("DELETE FROM lance_store.main.embeddings", query_corpus)
-        capsys.readouterr()
         _run_query("SELECT count(*) AS n FROM message_embeddings", query_corpus)
-        assert json.loads(capsys.readouterr().out) == [{"n": 0}], (
-            "the ATTACHed Lance store is no longer writable — "
-            "drop that paragraph from query's Sandbox docstring"
-        )
+        before = json.loads(capsys.readouterr().out)
+        assert before[0]["n"] > 0
+        message = _expect_refusal(statement, query_corpus, capsys, kind="sandbox_refused")
+        assert "lance_store" in message
+        _run_query("SELECT count(*) AS n FROM message_embeddings", query_corpus)
+        assert json.loads(capsys.readouterr().out) == before
 
 
 def _hardened_connection(corpus_root: Path, spill_dir: Path) -> Any:

@@ -264,7 +264,7 @@ class TestSurface:
         objects = set(VIEW_NAMES) | set(MACRO_NAMES)
         hops = {hop.source: f"{hop.source}_to_transcript" for hop in HOPS}
         core_hops = {name for source, name in hops.items() if source in objects}
-        assert core_hops == {"find_text_to_transcript"}
+        assert core_hops == {"find_text_to_transcript", "search_text_to_transcript"}
         names = {example.name for example in core_examples()}
         assert names == objects | core_hops
         assert analytics_example_count() == len(ANALYTICS_VIEW_NAMES) + len(

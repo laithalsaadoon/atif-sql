@@ -46,6 +46,7 @@ from atif_duck.infrastructure import (
     authorship as authorship_mod,
     find_text as find_text_mod,
     registry as registry_mod,
+    text_search as text_search_mod,
 )
 from atif_duck.infrastructure.lake import (
     LakeCorpus,
@@ -55,6 +56,7 @@ from atif_duck.infrastructure.lake import (
     rebuild_lake,
 )
 from atif_duck.infrastructure.registry import register
+from atif_duck.infrastructure.text_index import TextIndexConfig, TextIndexLayout
 
 EXAMPLES = build_examples()
 
@@ -72,6 +74,11 @@ def full_con(
     the per-session artifacts AND over a lake loaded from them, and once more
     over a lake of two corpora read as one (``query --all-corpora``), whose
     analytics views read both corpora's parquets.
+
+    The text index lives under a lake, so a lake is built on every path, with
+    its index, and ``search_text`` reads it; on the per-session path the lake
+    is not attached and the views read the files, which is what ``query
+    --no-lake`` does beside an existing lake.
     """
     root = tmp_path_factory.mktemp("examples-corpus")
     corpus = build_corpus(root / "corpus")
@@ -79,14 +86,14 @@ def full_con(
     lance = _write_lance(root / "lance")
     con = duckdb.connect(":memory:")
     reader = None
+    corpora = [LakeCorpus(root=corpus, agent="claude-code")]
+    if request.param == "lake-every-corpus":
+        second = build_corpus(root / "second-corpus")
+        _populate_analytics(second)
+        corpora.append(LakeCorpus(root=second, agent="claude-code"))
+    layout = LakeLayout(root / "lake")
+    rebuild_lake(layout, corpora, text_index=TextIndexConfig())
     if request.param != "per-session":
-        corpora = [LakeCorpus(root=corpus, agent="claude-code")]
-        if request.param == "lake-every-corpus":
-            second = build_corpus(root / "second-corpus")
-            _populate_analytics(second)
-            corpora.append(LakeCorpus(root=second, agent="claude-code"))
-        layout = LakeLayout(root / "lake")
-        rebuild_lake(layout, corpora)
         attached = attach_lake_for_query(
             con,
             layout,
@@ -95,7 +102,13 @@ def full_con(
         )
         assert isinstance(attached, LakeReader), attached
         reader = attached
-    sources = register(con, corpus, lance_uri=lance, lake=reader)
+    sources = register(
+        con,
+        corpus,
+        lance_uri=lance,
+        lake=reader,
+        text_index=TextIndexLayout.under(layout.root),
+    )
     assert sources.from_lake is (request.param != "per-session")
     yield con
     con.close()
@@ -217,6 +230,43 @@ def test_semantic_search_example_returns_rows(full_con: duckdb.DuckDBPyConnectio
     assert float(rows[0][1]) == pytest.approx(1.0)
 
 
+def test_search_text_example_ranks_what_the_fixture_says(
+    full_con: duckdb.DuckDBPyConnection,
+) -> None:
+    """The ``search_text`` example runs over the fixture's text index, and its hop opens a hit.
+
+    The exemplar's words are generic, so the test puts a word the fixture
+    holds in their place and checks the example's shape returns the step that
+    says it, then that the hop example reads that step's neighborhood.
+    """
+    example = next(e for e in EXAMPLES if e.name == "search_text")
+    assert example.requires == "text"
+    assert example.sql == f"SELECT * FROM search_text({ARG_EXEMPLARS['query_text']}, 10) LIMIT 10"
+    sql = example.sql.replace(ARG_EXEMPLARS["query_text"], "'frobnicate callers'")
+    cursor = full_con.execute(sql)
+    columns = [d[0] for d in cursor.description]
+    rows = [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
+    assert rows, "search_text returned nothing for a word the fixture's tool arguments hold"
+    assert columns == [name for name, _ in text_search_mod.SEARCH_TEXT_COLUMNS]
+    # A subagent's first step repeats the prompt its Task call carries, so the
+    # words are in a message and in a tool call's arguments.
+    # (And once per corpus when the connection spans two that hold the same sessions.)
+    named = [row for row in rows if "frobnicate" in row["snippet"]]
+    assert rows[0] in named
+    assert {row["session_id"] for row in named} == {SESSION_IDS[0]}
+    assert {(row["matched_in"], row["tool_name"]) for row in named} == {
+        ("message", None),
+        ("arguments", "Task"),
+    }
+    assert rows == sorted(rows, key=lambda row: -row["score"])
+    hop = next(e for e in EXAMPLES if e.name == "search_text_to_transcript")
+    steps = full_con.execute(
+        hop.sql.replace(ARG_EXEMPLARS["query_text"], "'frobnicate callers'")
+    ).fetchall()
+    assert {row[0] for row in steps} == {SESSION_IDS[0]}
+    assert rows[0]["step_id"] in {row[1] for row in steps}
+
+
 def test_query_vec_exemplar_is_unit_norm(full_con: duckdb.DuckDBPyConnection) -> None:
     """The SHIPPED query_vec exemplar must build a unit-norm probe.
 
@@ -315,6 +365,7 @@ def test_table_macro_names_match_ddl() -> None:
         + inspect.getsource(authorship_mod.register_authorship)
         + inspect.getsource(analytics_mod.register_analytics_macros)
         + inspect.getsource(find_text_mod)
+        + inspect.getsource(text_search_mod)
     )
     pattern = re.compile(
         r"CREATE\s+OR\s+REPLACE\s+MACRO\s+(\w+)\s*\([^)]*\)\s*AS\s+(TABLE)?",

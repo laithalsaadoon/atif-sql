@@ -8,8 +8,9 @@ so the lean import path never touches the driver. Import this module ONLY
 inside command bodies that already hold a DuckDB connection.
 
 The mapping: ``ParserException`` -> parse_error (64), ``CatalogException`` ->
-catalog_error (65), everything else under ``duckdb.Error`` -> runtime_error
-(70). The distinction agents act on is 64 vs 65 — a 64 means rewrite the SQL,
+catalog_error (65), the error ``search_text`` raises when there is no text
+index to read -> no_text_index (2), everything else under ``duckdb.Error`` ->
+runtime_error (70). The distinction agents act on is 64 vs 65: a 64 means rewrite the SQL,
 a 65 means the object does not exist, so run ``atif-sql schema`` first.
 
 :data:`REGISTRATION_ERRORS` widens the caught set on the registration path.
@@ -35,6 +36,19 @@ REGISTRATION_ERRORS: tuple[type[Exception], ...] = (duckdb.Error, EmbeddingProvi
 def classify_duckdb_error(exc: duckdb.Error) -> ClassifiedError:
     """Classify a ``duckdb.Error`` into a stable kind + exit code."""
     message = str(exc)
+    if isinstance(exc, duckdb.InvalidInputException):
+        # ``search_text`` called with no text index to read: the macro raises
+        # what is missing and the free command that builds it.
+        from atif_duck.infrastructure.text_search import Refusal
+
+        refusal = Refusal.parse(message)
+        if refusal is not None:
+            return ClassifiedError(
+                kind="no_text_index",
+                exit_code=EXIT_CODES["no_text_index"],
+                message=f"search_text: {refusal.message}",
+                hint=refusal.hint,
+            )
     if isinstance(exc, duckdb.ParserException):
         return ClassifiedError(
             kind="parse_error",

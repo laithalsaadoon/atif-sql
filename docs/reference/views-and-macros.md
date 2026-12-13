@@ -5,7 +5,7 @@ This page is generated. Don't edit it: change the catalog in
 `mise run docs:reference`. `packages/atif-cli/tests/test_views_reference.py` fails when
 the page and the catalog differ.
 
-`atif-sql query` reads 34 views and 21 macros. This page lists each
+`atif-sql query` reads 34 views and 22 macros. This page lists each
 one with what it needs, its columns or its signature, and one statement that the test
 suite runs.
 
@@ -23,8 +23,9 @@ and two sample rows from your own corpus.
 | Tool calls: what the agent ran and what came back | [`tool_calls`](#tool_calls), [`tool_results`](#tool_results), [`tool_rank`](#tool_rank) | Join `tool_calls` to `tool_results` on `tool_use_id`. `tool_rank` counts calls per tool. |
 | Human turns: what a person typed | [`human_turns`](#human_turns), [`user_steps`](#user_steps) | `human_turns` holds the main-chain steps a person wrote. `user_steps` holds every user-role step, the machine-written ones included, with its `author`. |
 | Costs: what a session cost | [`sessions`](#sessions), [`cost_estimate`](#cost_estimate), [`model_used`](#model_used) | `sessions.total_cost_usd` is the estimate from token counts and `sessions.reported_cost_usd` is what Claude Code recorded. `cost_estimate` is a second estimate that charges cache reads at zero, so it is a lower bound. |
-| Words: the steps that hold a term | [`find_text`](#find_text) | A scan with no index: pass it a time window. `atif-sql find` runs it. |
-| Meaning: steps similar to a text | [`semantic_search`](#semantic_search), [`message_embeddings`](#message_embeddings) | Both need the store `atif-sql embed` writes. `atif-sql search` embeds the text and calls `semantic_search`. |
+| A topic: the steps that best match a few words | [`search_text`](#search_text) | Ranked by relevance over the text index. Word forms match, and no model is called. `atif-sql search` runs it. |
+| Words: every step that holds an exact term | [`find_text`](#find_text) | A scan with no index: pass it a time window. `atif-sql find` runs it. |
+| Meaning: steps similar to a text | [`semantic_search`](#semantic_search), [`message_embeddings`](#message_embeddings) | Both need the store `atif-sql embed` writes. `atif-sql search --mode dense` embeds the text, which is paid under the `cohere` provider, and ranks as `semantic_search` does. |
 | Narrations: a plain-language account of a session | [`session_stories`](#session_stories), [`session_narration`](#session_narration), [`subagent_stories`](#subagent_stories) | Written by `atif-sql analyze --narrate --no-dry-run`, which bills. Each row carries `first_step_id` and `last_step_id`, the steps it describes. |
 | Findings: where the agent fell short | [`session_findings`](#session_findings), [`session_reviews`](#session_reviews) | Written by `atif-sql analyze --narrate --review --no-dry-run`, which bills. Review reads the narrations, so a session has to be narrated by the same run or an earlier one. A session with a `session_reviews` row and no finding was read and nothing was found. |
 | Corrections: where a person pushed back | [`user_friction`](#user_friction), [`session_conflicts`](#session_conflicts), [`perceived_errors`](#perceived_errors) | Written by `atif-sql analyze --no-dry-run`, which bills. The `friction_*`, `perceived_*` and `conflicts_over_time` macros summarize them. |
@@ -41,6 +42,7 @@ that prints a cost estimate first, and the ceilings.
 | `core` | 21 | The corpus is materialized. Free. | Nothing binds. A query exits `70` with a hint to run `atif-sql materialize`. |
 | `analytics` | 12 | `atif-sql analyze --no-dry-run` has written the stage behind the view. The narration views need `--narrate` and the findings views need `--review` as well. Paid. | The view isn't in the corpus's catalog. A query that names it exits `65`, and `atif-sql describe VIEW` says what the view requires. |
 | `vss` | 1 | Always. It holds rows once `atif-sql embed` has written the embeddings store, which is paid under the cohere provider. | The view is empty. A query on `message_embeddings` or on `semantic_search` returns no rows and exits `0`, so an empty result doesn't say that nothing matched. `atif-sql status` reports `vector search: no_store`, or `extension_missing` when a store exists and DuckDB's `lance` extension isn't installed. |
+| `text` | 0 | The lake holds a text index, which `atif-sql lake rebuild` builds and `atif-sql materialize` keeps current. Free. It is one macro, `search_text`. | The macro is in the catalog and a call fails: a query that names it exits `2` with the command that builds the index. `atif-sql status` reports `text search: no_index`, or `extension_missing` when DuckDB's `lance` extension isn't installed. |
 
 ## Views
 
@@ -792,7 +794,8 @@ SELECT * FROM session_reviews ORDER BY reviewed_at DESC LIMIT 10
 ## Macros
 
 A table macro is called as `SELECT * FROM name(...)` and a scalar macro as
-`SELECT name(...)`.
+`SELECT name(...)`. A parameter written `name := NULL` is optional: leave it out, or
+pass it by name, as in `search_text('lake rebuild', 10, since_ts := ago('7 days'))`.
 
 | Macro | Kind | Requires | What it returns |
 | --- | --- | --- | --- |
@@ -809,6 +812,7 @@ A table macro is called as `SELECT * FROM name(...)` and a scalar macro as
 | [`transcript(sid, from_step, to_step)`](#transcript) | table | `core` | The steps of one session in order with the tool calls and tool results of each. |
 | [`find_text(terms, match_any, as_regex, surfaces, since_ts, until_ts, only_session)`](#find_text) | table | `core` | Keyword search over step messages, tool call arguments, and tool result content, one row per matching text. |
 | [`session_briefs(sids)`](#session_briefs) | table | `core` | One line per session id in the list, newest first. |
+| [`search_text(query_text, top_k, surfaces := NULL, since_ts := NULL, until_ts := NULL, only_session := NULL, excluded_kinds := NULL, pool := NULL)`](#search_text) | table | `text` | Ranked full-text search over step messages, tool call arguments, and tool results. |
 | [`work_mix(since_days)`](#work_mix) | table | `analytics` | Work-category counts over the last N days. |
 | [`friction_counts(since_days)`](#friction_counts) | table | `analytics` | Counts per friction label over the last N days (NULL = full corpus). |
 | [`friction_rate(since_days)`](#friction_rate) | table | `analytics` | Per-session friction hits vs human turn count. |
@@ -922,6 +926,14 @@ SELECT * FROM find_text(['error', 'timeout'], false, false, ['message', 'argumen
 SELECT * FROM session_briefs((SELECT list(session_id) FROM (SELECT session_id FROM sessions ORDER BY started_at DESC LIMIT 5))) LIMIT 10
 ```
 
+### `search_text`
+
+`search_text(query_text, top_k, surfaces := NULL, since_ts := NULL, until_ts := NULL, only_session := NULL, excluded_kinds := NULL, pool := NULL)` is a table macro. Requires `text`. Ranked full-text search over step messages, tool call arguments, and tool results.
+
+```sql
+SELECT * FROM search_text('error reading the config file', 10) LIMIT 10
+```
+
 ### `work_mix`
 
 `work_mix(since_days)` is a table macro. Requires `analytics`. Work-category counts over the last N days.
@@ -989,8 +1001,8 @@ SELECT * FROM perceived_examples('correction', 10) LIMIT 10
 ## Hops
 
 A hop picks one row of an object and reads the steps that row points at through
-`transcript`, in one statement. It is what `atif-sql find` followed by
-`atif-sql read` does, written as SQL.
+`transcript`, in one statement. It is what `atif-sql find` or `atif-sql search`
+followed by `atif-sql read` does, written as SQL.
 
 ### `find_text_to_transcript`
 
@@ -998,6 +1010,14 @@ Requires `core`. From a keyword hit to what happened around it.
 
 ```sql
 WITH picked AS MATERIALIZED (SELECT * FROM find_text(['error', 'timeout'], false, false, ['message', 'arguments', 'results'], ago('30 days'), NULL, NULL) ORDER BY terms_matched DESC, ts DESC LIMIT 1) SELECT * FROM transcript((SELECT session_id FROM picked), (SELECT step_id - 2 FROM picked), (SELECT step_id + 2 FROM picked))
+```
+
+### `search_text_to_transcript`
+
+Requires `text`. From a ranked hit to what happened around it.
+
+```sql
+WITH picked AS MATERIALIZED (SELECT * FROM search_text('error reading the config file', 10) ORDER BY score DESC LIMIT 1) SELECT * FROM transcript((SELECT session_id FROM picked), (SELECT step_id - 2 FROM picked), (SELECT step_id + 2 FROM picked))
 ```
 
 ### `session_stories_to_transcript`
