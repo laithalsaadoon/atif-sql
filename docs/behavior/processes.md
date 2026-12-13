@@ -298,7 +298,8 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:1887`
    `packages/atif-cli/src/atif_cli/app.py`): a lance function or an attached `lance_store`
    catalog named anywhere, a call of `query`, `query_table` or `json_execute_serialized_sql`,
    and a table whose name holds `.lance` exit 70 too, so the text index and the embeddings are
-   reached through `search_text`, `semantic_search` and `message_embeddings` only.
+   reached through `search_text`, `hybrid_search`, `semantic_search` and `message_embeddings`
+   only.
 9. Execute the caller's statement and stream the cursor: a plain table on a TTY, a JSON
    array of row objects on a pipe (`packages/atif-cli/src/atif_cli/output.py:374`).
    With `--max-rows` or `--max-cell-chars` set (or their `ATIF_SQL_QUERY_MAX_*`
@@ -677,14 +678,15 @@ real prune is refused, exit 78, while any session of the corpus is pending a lak
 
 Entry point: `packages/atif-cli/src/atif_cli/app.py:3002`
 
-Both modes start the same way: refuse to run as uid 0, refuse `--all-corpora` with `--no-lake`,
-and parse `--since`, `--until` and `--kind`, all before anything is opened.
+Every mode starts the same way: refuse to run as uid 0, refuse `--all-corpora` with `--no-lake`,
+resolve the mode (`--mode`, else `ATIF_SQL_SEARCH_MODE`, else `lexical`), and parse `--since`,
+`--until` and `--kind`, all before anything is opened.
 
 The default mode, `--mode lexical`, calls no model
 (`packages/atif-cli/src/atif_cli/search_text.py`):
 
-1. Resolve the flags into a request, in either mode: the query text must not be blank, `-k` is
-   at least 1 (and at most 100 in lexical mode), `--in` names surfaces, and `--kind` names kinds
+1. Resolve the flags into a request, in any mode: the query text must not be blank, `-k` is
+   at least 1 (and at most 100 in the lexical and hybrid modes), `--in` names surfaces, and `--kind` names kinds
    (`build_request`, `default_kinds`). With no `--kind` and no `--session-id` the request leaves
    `turn_audit` sessions out. A value it can't use exits 64 before anything is opened.
 2. Open the corpus as `find` does: attach the lake when it holds the corpus, else read the
@@ -711,6 +713,22 @@ The default mode, `--mode lexical`, calls no model
    the step reference `read` opens. On a pipe the hits are the `hits` array of one object that
    also states the search as it ran, and a table ends with a line that names the kinds left out
    (`emit_hits`).
+
+With `--mode hybrid` the request is checked the same way first. An `--in` that leaves `message`
+out leaves the dense ranking nothing to read, so that search runs the seven lexical steps,
+embeds nothing, and says so in `ranking`. Otherwise the command follows the first four dense
+steps, listed next, through the embedded query, with the text index bound as well and checked
+after the store, so a corpus with nothing embedded exits 2 with
+`no_embeddings` as `dense` does, and a search that cannot run embeds nothing. It then calls
+`hybrid_search` with the query, its vector, `-k`, the scope, and the similarity floor of the
+provider that embedded the query (`hybrid_rows`). The macro ranks the best steps of each side
+(20, or two per step wanted), keeps to the dense side the steps whose message could have been
+embedded and whose similarity clears the floor, joins the sides on the step, and orders by the
+fused value. The lexical side leads: a step it ranks `r` is worth `2 / (20 + r)` plus
+`1 / (20 + e)`, where `e` is the better of its dense rank and `r`, or `r + 1` when the dense
+side didn't find it, and a step the dense side alone found is worth `1 / (20 + its rank)`
+(`packages/atif-duck/src/atif_duck/domain/fusion.py`). When one long step filled the lexical
+side's pool, the command runs the statement again with a larger one.
 
 With `--mode dense` the request is checked the same way first, audits are left out by the same
 rule, and the output has the same shape:

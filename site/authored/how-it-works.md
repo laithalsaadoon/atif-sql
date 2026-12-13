@@ -33,7 +33,7 @@ flowchart TD
     ana["Analysis pipelines<br/>classify, conflicts, friction, perceived, narrate, review"]
     out[("Analysis tables<br/>Parquet")]
     ask["sessions, search, find, read, query, describe"]
-    sem["search --mode dense"]
+    sem["search --mode hybrid, --mode dense"]
 
     cc --> conv
     cx --> conv
@@ -62,8 +62,8 @@ a hash of the source directory's path.
 | Session files | `~/.claude/projects` (`$CLAUDE_CONFIG_DIR/projects` when that variable is set), and `~/.codex/sessions` (`$CODEX_HOME/sessions`) | What the agents wrote | Claude Code, Codex | `materialize`, `convert`, `status` |
 | Corpus | `<corpus>/sessions/<id>/` | `trajectory.json.zst` (the ATIF document), `loss_report.json`, `meta.json`, the edges between source records, the session events, and the source archive under `source/` | `materialize` | `lake rebuild`, `lake verify`, `status`, and the query commands when no lake exists |
 | Lake | `~/.atif-sql/lake/` | One table per kind of row: sessions, steps, tool calls, tool results, session events, edges, loss reports, and session metadata | `materialize`, `lake rebuild`, `lake compact` | `query`, `sessions`, `find`, `read`, `describe`, `search`, `analyze`, `embed` |
-| Text index | `~/.atif-sql/lake/text/` | Passages of at most 2,000 characters cut from every corpus's step messages, tool arguments, and the start and end of each tool result, in one Lance dataset with a full-text index, and a state file that says which lake snapshot it reflects | `lake rebuild`, `materialize`, `lake compact` | `search`, and `query` for its `search_text` macro |
-| Embeddings | `<corpus>/embeddings_lance` for the Cohere provider, `<corpus>/embeddings_lance_gemma_q4` for the local one (`embeddings_lance_gemma` under its `fp32` variant) | One vector per step message | `embed` | `search --mode dense`, and `query` for its `semantic_search` macro |
+| Text index | `~/.atif-sql/lake/text/` | Passages of at most 2,000 characters cut from every corpus's step messages, tool arguments, and the start and end of each tool result, in one Lance dataset with a full-text index, and a state file that says which lake snapshot it reflects | `lake rebuild`, `materialize`, `lake compact` | `search`, and `query` for its `search_text` and `hybrid_search` macros |
+| Embeddings | `<corpus>/embeddings_lance` for the Cohere provider, `<corpus>/embeddings_lance_gemma_q4` for the local one (`embeddings_lance_gemma` under its `fp32` variant) | One vector per step message | `embed` | `search --mode hybrid` and `--mode dense`, and `query` for its `semantic_search` and `hybrid_search` macros |
 | Analysis | `<corpus>/analytics/` | Classifications, conflicts, friction, perceived errors, narrations, stories, and findings | `analyze` | `query`, and `sessions` for the story column |
 
 The corpus never deletes a session. When a source file disappears, the session stays and its
@@ -145,7 +145,8 @@ figure, `sessions.reported_cost_usd`, is the cost Claude Code itself recorded. I
 Codex and for a session with no such record.
 
 A model is called in three places, each behind its own command: `analyze` for the analysis
-tables, `embed` for the vectors, and `search --mode dense` for one query vector. The text index
+tables, `embed` for the vectors, and `search` in its `hybrid` and `dense` modes for one query
+vector. The text index
 is built and ranked with no model: `search` in its default mode is a full-text ranking that
 DuckDB's `lance` extension computes on your machine.
 [What costs money](quickstart.md#what-costs-money) says what each one spends and sends.

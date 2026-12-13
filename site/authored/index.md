@@ -48,9 +48,10 @@ explains each command, shows what it prints, and covers Codex.
 
 **No model call and no credential to start.** Those four commands are free, and atif-sql sends
 nothing off your machine. What your agent then reads from past sessions goes to its model
-provider as part of its conversation, like any file it opens. `analyze`, `embed`, and
-`search --mode dense` can call a paid model on Amazon Bedrock. A plain `search` calls none.
-`embed` and `search --mode dense` are free with the local provider, which runs the embedding
+provider as part of its conversation, like any file it opens. `analyze`, `embed`, and `search`
+in its `hybrid` and `dense` modes can call a paid model on Amazon Bedrock. `search` in its
+default mode calls none.
+`embed` and those two search modes are free with the local provider, which runs the embedding
 model on your machine. `analyze` is a dry run unless you pass
 `--no-dry-run`. `embed` refuses to run without `--limit N` or `--all`, and `--dry-run` previews
 it at no cost. [What costs money](quickstart.md#what-costs-money) has the detail.

@@ -5,7 +5,8 @@ Six flows carry every byte this system moves: session files into the corpus and 
 lake (`sessions`, `find`, `read`, `describe`), model enrichment (`analyze`), embeddings
 (`embed`, `search --mode dense`), and the text index with the ranked search over it (`search`).
 Each is traced here end to end, with what it reads, what it writes, and what leaves the machine.
-Only the fourth and the fifth send anything to a model.
+Only the fourth and the fifth send anything to a model; `search --mode hybrid` runs the sixth
+with the fifth's query embedding.
 
 Every flow begins as a CLI invocation. The distribution declares one entry point, the console
 script `atif-sql = "atif_cli.app:main"` (`pyproject.toml:71`), and the `main` it names installs a
@@ -525,6 +526,21 @@ the lake's own writers. Nothing in this flow leaves the machine.
    (`packages/atif-duck/src/atif_duck/infrastructure/text_search.py`). When one long step fills
    the candidate pool, the command asks again with a larger one. It prints each hit with the
    step reference `read` opens, and says which kinds it left out.
+6. `search --mode hybrid` embeds the query as flow 5 does, after flow 5's store checks and
+   after the check for an index, and calls `hybrid_search` in place of `search_text`. Under the
+   `cohere` provider that is flow 5's one paid query embedding. With an `--in` that leaves
+   `message` out there is no dense ranking to fuse, so nothing is embedded and the search is
+   step 4's.
+7. `hybrid_search` ranks twice and fuses by rank
+   (`packages/atif-duck/src/atif_duck/infrastructure/hybrid_search.py`; the rule and its
+   constants are in `packages/atif-duck/src/atif_duck/domain/fusion.py`). Its lexical side is
+   `search_text`. Its dense side is flow 5's cosine ranking over `message_embeddings` joined to
+   `steps`, narrowed by the same window, session, and kinds, with each session's kind read from
+   the text index, and kept to steps whose message could have been embedded and whose
+   similarity clears the floor the command passes for its provider. The lexical side leads: the
+   dense side raises a step both found and never lowers one, because it reads messages only
+   and can't judge a tool call or a result, and a step it alone found comes after the lexical
+   side's leading steps. Each hit names the sides that found it (`arms`).
 
 ```mermaid Flow 6: the lake's writers cut passages from lake rows into the text index, and search ranks them with no model call.
 sequenceDiagram
@@ -546,6 +562,11 @@ sequenceDiagram
     DB-->>CLI: best step per passage group, with matched_in, score, snippet
     CLI->>DB: session kinds of the hits
     DB-->>CLI: hits with kind and a step reference
+    Note over CLI,DB: search in hybrid mode, after the query is embedded as in flow 5
+    CLI->>DB: hybrid_search(query, query vector, k, scope, similarity floor)
+    DB->>Index: the lexical ranking, as above
+    DB->>DB: cosine ranking over message_embeddings joined to steps
+    DB-->>CLI: steps fused by rank, each with arms, score, sim
 ```
 
 ## See also
