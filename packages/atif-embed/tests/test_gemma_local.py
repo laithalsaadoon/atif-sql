@@ -61,7 +61,12 @@ from atif_embed.infrastructure.gemma_local import (
     plan_batches,
 )
 from atif_embed.infrastructure.lance_store import DATASET_DIR, LanceVectorStore
-from atif_embed.infrastructure.providers import build_embedder, ensure_provider_installed
+from atif_embed.infrastructure.providers import (
+    HYBRID_SIM_FLOORS,
+    build_embedder,
+    ensure_provider_installed,
+    hybrid_sim_floor,
+)
 from atif_embed.infrastructure.settings import (
     GEMMA_ONNX_REPO,
     GEMMA_ONNX_REVISION,
@@ -910,6 +915,15 @@ class TestInstalledCheck:
         for name in LOCAL_MODULES:
             monkeypatch.setitem(sys.modules, name, None)
         ensure_provider_installed(_settings(embed_provider="cohere"))
+
+
+class TestHybridSimFloor:
+    def test_the_local_model_has_a_floor_and_an_unmeasured_provider_has_none(self) -> None:
+        """The floor is the local model's: a similarity means something else under another."""
+        assert hybrid_sim_floor(_settings()) == HYBRID_SIM_FLOORS["gemma"] == 0.76
+        assert hybrid_sim_floor(_settings(gemma_variant="fp32")) == 0.76
+        assert hybrid_sim_floor(_settings(embed_provider="cohere")) is None
+        assert set(HYBRID_SIM_FLOORS) == {"gemma"}
 
 
 class _UnreadCorpus:

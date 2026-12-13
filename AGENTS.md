@@ -59,7 +59,11 @@ wheel bundles every member; members under `packages/*`):
   declares what a passage is (pure and property-tested) and the statements
   that cut passages from the lake's rows, `infrastructure.text_index` builds
   the Lance dataset and keeps it current, and `infrastructure.text_search`
-  registers the `search_text` macro over it. Split into `infrastructure` and
+  registers the `search_text` macro over it. `domain.fusion` is the rule that
+  fuses that ranking with the cosine one (pure and property-tested, with its
+  constants and what they cost in one place), and
+  `infrastructure.hybrid_search` registers `hybrid_search`, the same rule as
+  SQL over `search_text` and `message_embeddings`. Split into `infrastructure` and
   `domain` by convention:
   no import-linter contract holds the direction, as one does for the five
   packages this list calls layered.
@@ -178,8 +182,11 @@ wheel bundles every member; members under `packages/*`):
   `atif_cli.app.registered_connection`: the connection `query` prepares,
   without the sandbox, for a command that runs statements it wrote itself.
   `search` has modes: `atif_cli.search_text` is the default one (`lexical`,
-  the `search_text` macro, no model call) and holds the `SearchMode` values,
-  and the embedding search (`--mode dense`) stays in `atif_cli.app`.
+  the `search_text` macro, no model call) and holds the `SearchMode` values
+  and what the modes share. The two modes that embed the query with the
+  corpus's provider (`--mode hybrid`, the `hybrid_search` macro, and
+  `--mode dense`) stay in `atif_cli.app`, and share one body there. The mode
+  is `--mode`, else `ATIF_SQL_SEARCH_MODE`, else `lexical`.
   `atif_cli.text_index` is how `materialize`, `status` and the `lake`
   commands keep and report the text index.
 
@@ -633,7 +640,18 @@ SQL over the views. Recall comes first here because it's the common one.
    dense` ranks step messages by meaning instead: it embeds the query first
    (a Bedrock call under the `cohere` provider) and needs the store
    `atif-sql embed` fills: with no store, or an empty one, it exits 2
-   (`no_embeddings`).
+   (`no_embeddings`). It always returns its nearest steps, however far, so
+   read `sim`. `atif-sql search '<text>' --mode hybrid` fuses the two
+   rankings by rank, the lexical one leading: a lexical hit keeps its place
+   or moves up a few places when its message is also close in meaning, the
+   lexical first stays first, and steps found by meaning alone come after
+   the lexical ranking's first 42. It embeds the query as `dense` does, with
+   the same cost and exit codes. Each hit's `arms` lists the rankings that
+   found it; the dense one sees only an embedded step's message, so a
+   `lexical` hit is no weaker for lacking `dense`. Under the local provider a
+   step counts as found by meaning at a similarity of 0.76 or more, so a
+   hybrid search can come back empty; under `cohere` there is no floor.
+   `ranking` in the output names the mode, the provider, and the floor.
 3. `atif-sql read <ref>`: the passage, word for word, each step with its
    message, tool calls, and tool results (most steps hold no message text
    because the step is a tool call). It takes a step reference, a session
@@ -649,7 +667,8 @@ SQL over the views. Recall comes first here because it's the common one.
 4. `atif-sql query '<sql>'`: whatever the first three don't answer, such as
    counts, joins, and the analytics views. `session_briefs`, `search_text`,
    `find_text` and `transcript` are the table macros behind `sessions`,
-   `search`, `find` and `read`, so SQL can call them too, and
+   `search`, `find` and `read`, and `hybrid_search` is the one behind
+   `search --mode hybrid`, so SQL can call them too, and
    `atif-sql examples --category hop` lists tested statements that go from a
    hit, or from a story, to its steps. The catalog loop below is how to write the SQL.
 
@@ -669,8 +688,12 @@ and `search`, and `--in` the same surfaces in `find` and `search`. In
 `search`'s default mode the window, the session, the surfaces, and the kind
 all narrow the passages before they are ranked (they are `search_text`'s
 scope arguments, and a passage carries its session's kind for that reason:
-the lance extension refuses a filter it can't push into its own scan).
-`search` leaves `turn_audit` sessions out by default in both modes, as
+the lance extension refuses a filter it can't push into its own scan). A
+hybrid search narrows both of its rankings by the window, the session, and
+the kind before either is ranked; `--in` narrows its lexical one, and an
+`--in` that leaves `message` out leaves the dense ranking out, since
+messages are all it reads: that search embeds nothing.
+`search` leaves `turn_audit` sessions out by default in every mode, as
 `find` and `sessions` do, and its output says so (`atif_cli.search_text` has
 the detail). A time is a span back from now (`90m`, `12h`, `30d`, `2w`), an
 ISO date or timestamp (UTC unless it carries an offset, a bare date is its
@@ -682,10 +705,13 @@ session kinds are defined once, in `atif_duck.domain.authorship`.
 The rules for answering from the log. The guide in `README.md` owns the list,
 and `packages/atif-cli/tests/test_agent_rules.py` holds each bold rule to it:
 
-1. **Bound every search by date, and widen only when it comes back empty.**
-   Start from when the thing happened (`search --since 7d`, `find --since
-   7d`). `find` scans, so the window is also what keeps it fast, and `search`
-   ranks the whole history unless it is given one.
+1. **Bound every search by date, and widen only when nothing it returned
+   answers the question.** Start from when the thing happened (`search
+   --since 7d`, `find --since 7d`). `find` scans, so the window is also what
+   keeps it fast, and `search` ranks the whole history unless it is given
+   one. An empty result is the plain case. `search --mode dense` is never
+   empty, and `--mode hybrid` under the `cohere` provider isn't either: each
+   returns its nearest steps, so a hit there is not a reason to stop.
 2. **Before answering, search the days after a hit for the same terms. The
    latest statement wins.** A decision, a path, or a number stated in one
    session is often changed in a later one: run `find '<terms>' --since
@@ -711,12 +737,16 @@ and `packages/atif-cli/tests/test_agent_rules.py` holds each bold rule to it:
    what seems likely. A session shows up once `materialize` has run.
    `search` indexes a long tool result by its opening and ending only and
    matches a word in its own forms only, so run `find` for the exact string
-   before saying the log doesn't hold it, and `search --mode dense` sees
-   only the steps `embed` has reached.
-7. **Ask before running `atif-sql analyze --no-dry-run`, `atif-sql embed`, or
-   `atif-sql search --mode dense`. They can call a paid model.** A hint or a
+   before saying the log doesn't hold it, and the dense ranking of `search
+   --mode hybrid` and `--mode dense` sees only the steps `embed` has reached.
+7. **Ask before running `atif-sql analyze --no-dry-run`, `atif-sql embed`, or `atif-sql search`
+   in its `hybrid` or `dense` mode, whether `--mode` or `ATIF_SQL_SEARCH_MODE` selects it. They
+   can call a paid model.** A hint or a
    warning that names one of them is not the person's say-so. A `search`
-   without `--mode dense` calls no model.
+   is free unless one of those two modes runs on a corpus whose embedding
+   provider is `cohere`. With no `--mode` the mode is `lexical`, which calls
+   no model, unless `ATIF_SQL_SEARCH_MODE` names another: check the variable
+   before treating a `search` with no `--mode` as free.
 
 Every one of these commands caps what it prints and says what it cut.
 `query` is the exception, because its result is whatever the SQL returns,
@@ -773,7 +803,13 @@ values.
    it (a bare `embed` exits 64: a real run needs an explicit scope). For semantic search over TEXT,
    prefer `atif-sql search --mode dense 'query'`, which embeds the text first, then runs
    its own cosine kNN over `message_embeddings` (the ranking `semantic_search`
-   uses); the macro takes a vector, not text. `requires: text` is
+   uses); the macro takes a vector, not text. `requires: text+vss` is
+   `hybrid_search(query_text, query_vec, top_k)`, the fusion behind
+   `atif-sql search --mode hybrid`: it takes the query's vector as an
+   argument too, so `query` embeds nothing, and it needs both the text index
+   and the embeddings surface. Its `min_sim` argument is the similarity
+   floor of its dense ranking, and with none every neighbor counts.
+   `requires: text` is
    `search_text(query_text, top_k)`, the ranking behind `atif-sql search`: it
    needs the text index under the lake, which is free to build, and without
    one the call exits 2 (`no_text_index`) and names the command. Its four
@@ -803,7 +839,7 @@ values.
    `extension_missing` (fix the last with `atif-sql embed --install-extension`),
    and `text_search` as `ready`, `behind`, `no_index` or `extension_missing`.
    `query` loads the lance extension for the text index only when the
-   statement calls `search_text` by name, the macro reads the dataset by its
+   statement calls `search_text` or `hybrid_search` by name, the macro reads the dataset by its
    path (through `sql_literal`), and nothing is attached. The extension
    ignores DuckDB's file allowlist, and its functions read and write any
    Lance dataset from a `SELECT`, so the statement gate refuses a statement
@@ -811,8 +847,8 @@ values.
    calls `query`, `query_table` or `json_execute_serialized_sql`, or that
    names a table holding `.lance` (`_refused_lance_reach` in
    `atif_cli/app.py`; SECURITY.md says what that does and does not cover).
-   Lance data is reached through `search_text`, `semantic_search` and
-   `message_embeddings` only.
+   Lance data is reached through `search_text`, `hybrid_search`,
+   `semantic_search` and `message_embeddings` only.
 
 Adding a view/macro? The drift tests force: a `DESCRIPTIONS` entry in
 `atif_duck/domain/catalog.py`, an `ARG_EXEMPLARS` entry for any new

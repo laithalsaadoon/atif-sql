@@ -29,8 +29,9 @@ supported.
 > No atif-sql command in these five steps calls a model or needs a credential, and atif-sql
 > sends nothing off your machine. Step 3 downloads two DuckDB extensions. In step 5 your agent
 > reads past sessions, and what it reads goes to its model provider as part of the conversation
-> and counts toward its usage, like any file it opens. `analyze`, `embed`, and
-> `search --mode dense` can spend money, and [What costs money](#what-costs-money) says when.
+> and counts toward its usage, like any file it opens. `analyze`, `embed`, and `search` in
+> its `hybrid` and `dense` modes can spend money, and [What costs money](#what-costs-money)
+> says when.
 
 1. Install the CLI on the machine where your agent runs. To try a command without installing
    anything, run `uvx atif-sql schema`.
@@ -112,8 +113,10 @@ supported.
    the agent changed the port, and you said to keep the timeout at 5 seconds. For the last
    question the agent runs `atif-sql search 'dependency caching'`. `search` ranks passages by
    how well they match the words and matches word forms, so `caching` finds the session that
-   says `cache`. It calls no model. When no word is shared at all, `search --mode dense` finds
-   by meaning once `embed` has run
+   says `cache`. In its default mode it calls no model. With `embed` run, `search --mode hybrid` moves a
+   step up when its message is close in meaning, for a question worded differently from the
+   passage, and `search --mode dense` ranks by meaning alone, for one that shares no word
+   with it
    ([Search by meaning](https://laithalsaadoon.github.io/atif-sql/quickstart/#search-by-meaning)).
 
 ### Run the commands yourself
@@ -142,7 +145,8 @@ best match your words, best first, from an index over messages, tool arguments, 
 and end of each tool result. It matches word forms and needs no exact wording, so use it for a
 topic. `find` matches the words as typed in messages, tool arguments, and whole tool results
 from the last 30 days, or from every session with `--since all`, and returns every match,
-newest first, so use it for an identifier, a path, or an error string. Neither calls a model.
+newest first, so use it for an identifier, a path, or an error string. Neither calls a
+model: `search` ranks by words alone unless you ask it for another mode.
 Each hit ends with a reference of the form `atif://<corpus>/<session>#<from>-<to>`, and the
 line under a `find` hit is a snippet.
 
@@ -178,8 +182,10 @@ $ atif-sql read 'atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#2
 
 > [!IMPORTANT]
 > Three commands can call a paid model on Amazon Bedrock, the AWS service that hosts the models:
-> `analyze`, `embed`, and `search` with `--mode dense`. A plain `search` ranks text on your
-> machine and calls no model. `embed` and `search --mode dense` are free with the local
+> `analyze`, `embed`, and `search` in its `hybrid` and `dense` modes. A `search` in its
+> default mode ranks text on your machine and calls no model. The mode is the default one
+> unless `--mode` names another, or the variable `ATIF_SQL_SEARCH_MODE` does when the flag is
+> absent. `embed` and those two search modes are free with the local
 > provider, which runs the embedding model on your machine, and paid on Bedrock with the Cohere
 > provider. A history uses the local provider unless it already holds Cohere embeddings or
 > `ATIF_SQL_EMBED_PROVIDER=cohere` is set. A paid call uses the AWS credentials in your
@@ -192,7 +198,7 @@ $ atif-sql read 'atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#2
 | --- | --- | --- |
 | `atif-sql analyze` | Language models on Bedrock. By default these are OpenAI's GPT-6 models, and with `ATIF_SQL_LLM_FAMILY=anthropic` they are Claude 5.5 models. The `--review` stage calls Claude Sonnet 5.5, an Anthropic model, under either family. | Never by default: it's a dry run that prints the plan and an estimate. `--no-dry-run` spends, up to 50 sessions per analysis stage and 25 USD per run unless you raise `--max-sessions` or `--max-cost-usd`. |
 | `atif-sql embed` | Free with the local provider; paid with the Cohere provider on Amazon Bedrock. The local provider runs Google's EmbeddingGemma 2 on your machine. It needs the `local` extra, `uv tool install 'atif-sql[local]'`, which adds 164 MB of packages on Linux. A history uses the local provider unless it already holds Cohere embeddings or `ATIF_SQL_EMBED_PROVIDER=cohere` is set, and then `embed` calls Cohere Embed v4 on Bedrock for the steps it embeds. | Only on Bedrock. Under either provider it refuses to run without `--limit N` or `--all`, and `--dry-run` previews the plan at no cost and names the provider. The first real run downloads DuckDB's `lance` extension (93 MB, 317 MB on disk on Linux), and the first local run downloads the model, 207 MB. Without the extra, a local run stops with the install command and calls nothing. On a CPU, embedding takes time that grows with the history, so start with a small `--limit`. |
-| `atif-sql search --mode dense` | Free with the local provider; paid with the Cohere provider on Amazon Bedrock, where it calls Cohere Embed v4 for the query text. Without `--mode dense`, `search` calls nothing. | On Bedrock, on each successful call, for one query embedding. |
+| `atif-sql search --mode hybrid` and `--mode dense` | Free with the local provider; paid with the Cohere provider on Amazon Bedrock, where each calls Cohere Embed v4 for the query text. In its default mode, `lexical`, `search` calls nothing. `ATIF_SQL_SEARCH_MODE=hybrid` or `dense` makes a `search` with no `--mode` one of these. | On Bedrock, on each successful call, for one query embedding. |
 
 > [!WARNING]
 > The schedule that `atif-sql cron install` prints spends with nobody present, and the ceilings
@@ -208,8 +214,9 @@ $ atif-sql read 'atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#2
 > 400 characters of its arguments. A tool result goes as its size only, unless you set
 > `ATIF_SQL_SESSION_TEXT_TOOL_RESULT_BODIES=true` or add `--narrate` or `--review`, which read
 > result text. A secret pasted into a conversation is part of a turn, so it is sent too. On
-> Bedrock, `embed` sends step messages and `search --mode dense` sends the text you type. With
-> the local provider, neither sends anything, and a plain `search` never does.
+> Bedrock, `embed` sends step messages, and `search` in its `hybrid` and `dense` modes sends
+> the text you type. With the local provider, none of them sends anything, and `search` in its
+> default mode never does.
 
 ## Use it with your agent
 
@@ -227,8 +234,9 @@ question is about earlier work: what was asked, what was decided, what a command
   written, this one included, is not in it yet.
 - `atif-sql sessions --since 7d`: list sessions, newest first, one line each.
 - `atif-sql search '<text>' --since 14d`: the best few passages about a topic, in your own
-  words, ranked. Free: it calls no model. It reads messages, tool arguments, and the start and
-  end of each tool result, and matches word forms (`migrate` finds `migrations`), not typos or
+  words, ranked. It calls no model and is free, unless `ATIF_SQL_SEARCH_MODE` is set to
+  `hybrid` or `dense` (rule 7). It reads messages, tool arguments, and the start and end of
+  each tool result, and matches word forms (`migrate` finds `migrations`), not typos or
   phrases. `-k N` sets how many hits come back.
 - `atif-sql find '<terms>' --since 14d`: an exact identifier, path, or error string, and every
   place it came up. Free. It matches the words as typed, anywhere in a tool result.
@@ -236,17 +244,23 @@ question is about earlier work: what was asked, what was decided, what a command
   `search` or `find` hit carries a `ref` to pass here.
 - `atif-sql query --max-rows 50 --max-cell-chars 2000 '<sql>'`: anything else. Run
   `atif-sql schema` and `atif-sql examples` before writing SQL.
-- `atif-sql search '<text>' --mode dense`: rank step messages by meaning. It needs embeddings
-  from `atif-sql embed`. Both are free under the local provider and paid on Amazon Bedrock
-  under the Cohere provider, so ask first unless the person has said the local provider is in
-  use.
+- `atif-sql search '<text>' --mode hybrid`: the same ranking, with a step moved up when its
+  message is also close in meaning, and steps found by meaning alone after it. Use it for a
+  question worded differently from the passage. Each hit's `arms` says what found it. `dense`
+  sees only a step's message, so a `lexical` hit is no weaker for lacking it.
+- `atif-sql search '<text>' --mode dense`: rank step messages by meaning alone. It always
+  returns its nearest steps, however far they are: read `sim` and the step before you trust a
+  hit.
+- `hybrid`, `dense` and `atif-sql embed`, which makes the embeddings those two need, are free
+  under the local provider and paid on Amazon Bedrock under the Cohere provider, so ask first
+  unless the person has said the local provider is in use.
 - Codex sessions are a second corpus. Add `--agent codex` to `materialize`, `sessions`, `find`,
   `read`, or `query` to reach it. `search` takes no `--agent`: run
   `ATIF_SQL_AGENT=codex atif-sql search '<text>'`.
 
 Rules:
 
-1. Bound every search by date, and widen only when it comes back empty.
+1. Bound every search by date, and widen only when nothing it returned answers the question.
 2. Before answering, search the days after a hit for the same terms. The latest statement wins.
 3. Quote a person only from the `human_turns` view. Other `user` steps are hooks and notices.
 4. A snippet or a summary is a pointer. `read` the steps before saying what happened, and cite
@@ -255,8 +269,9 @@ Rules:
    that quote other sessions. `sessions`, `search` and `find` leave them out already, and
    `--kind all` brings them back.
 6. If the log does not hold the answer, say so, and give the dates and terms you tried.
-7. Ask before running `atif-sql analyze --no-dry-run`, `atif-sql embed`, or
-   `atif-sql search --mode dense`. They can call a paid model.
+7. Ask before running `atif-sql analyze --no-dry-run`, `atif-sql embed`, or `atif-sql search`
+   in its `hybrid` or `dense` mode, whether `--mode` or `ATIF_SQL_SEARCH_MODE` selects it. They
+   can call a paid model.
 ```
 
 With the guide in place, ask in your own words. A question about what happened becomes
@@ -308,8 +323,9 @@ the corpus from step 2.
 | Bring in your Codex work | [`atif-sql materialize --agent codex`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#materialize) | Your Codex rollouts in a corpus of their own. `--agent codex` reads it, and `--all-corpora` reads it beside Claude Code once the lake exists. |
 | Know whether your recent work is included | [`atif-sql status`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#status) | Session counts, the age of the last run, and what another `materialize` run would convert. It changes nothing. |
 | See what sessions cost | [`atif-sql query 'SELECT session_id, total_cost_usd, reported_cost_usd FROM sessions'`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#query) | Two figures per session: an estimate priced from token counts, and the cost Claude Code itself recorded, which is empty for Codex. |
-| Find the passages about a topic | [`atif-sql search '<text>'`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#search) | The steps that best match your words, ranked, each with a reference. Free: it calls no model. It reads the text index that `lake rebuild` builds and `materialize` keeps current. It matches word forms, not typos or exact phrases, and reads the start and end of a tool result, so [`find`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#find) is the command for an exact string. |
-| Search by meaning | [`atif-sql search '<text>' --mode dense`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#search) | The step messages closest in meaning to your text, each with a reference. Free with the local provider, which needs the `local` extra and runs Google's EmbeddingGemma 2 on your machine after downloads of 207 MB and 93 MB. On Amazon Bedrock, with the Cohere provider, each call costs one query embedding. Either way it needs an `atif-sql embed` run first, which is paid on Bedrock. |
+| Find the passages about a topic | [`atif-sql search '<text>'`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#search) | The steps that best match your words, ranked, each with a reference. Free in its default mode: it calls no model. It reads the text index that `lake rebuild` builds and `materialize` keeps current. It matches word forms, not typos or exact phrases, and reads the start and end of a tool result, so [`find`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#find) is the command for an exact string. |
+| Search by words and meaning together | [`atif-sql search '<text>' --mode hybrid`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#search) | The ranking of `search`, with a step moved up when its message is also close in meaning to your text, and steps found by meaning alone after it. It is for a question worded differently from the passage. It doesn't find an answer that shares no word with your text when many other steps hold your words, and it doesn't rank tool results by meaning. It costs what the next row costs and needs the same `embed` run. |
+| Search by meaning | [`atif-sql search '<text>' --mode dense`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#search) | The step messages closest in meaning to your text, each with a reference. It always returns its nearest steps, so read the similarity it prints. Free with the local provider, which needs the `local` extra and runs Google's EmbeddingGemma 2 on your machine after downloads of 207 MB and 93 MB. On Amazon Bedrock, with the Cohere provider, each call costs one query embedding. Either way it needs an `atif-sql embed` run first, which is paid on Bedrock. |
 | Get a narrated account of each session | [`atif-sql analyze --narrate`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#analyze) | A dry run that prints the plan and an estimate. With `--no-dry-run` it costs money and writes an account of each stretch of a session and a story per session, which `sessions` then shows. `--narrate` adds a stage to the four default ones, so a real run pays for all five unless you pass `--skip-classify --skip-conflicts --skip-friction --skip-perceived`. Needs AWS credentials and model access on Bedrock. |
 | Review where the agent fell short | [`atif-sql analyze --narrate --review`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#analyze) | A dry run by default. With `--no-dry-run` it costs money and stores findings: what the agent should have done beside what it did, with quotes checked against the steps they cite. It runs after the narrate stage and beside the four default ones, which the same `--skip-*` flags leave out. Needs access to Claude Sonnet 5.5 on Bedrock. |
 | Keep the history refreshed | [`atif-sql cron install --script <path>`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#cron-install) | Crontab lines to review and install by hand. The schedule they set runs paid embedding and analysis unattended ([What costs money](#what-costs-money)). Needs a clone of the repository for `scripts/atif-sql-refresh.sh`. |
@@ -362,7 +378,7 @@ flowchart LR
     vec --> views
     out --> views
     views --> ask["sessions, search, find, read, query"]
-    vec --> sem["search --mode dense"]
+    vec --> sem["search --mode hybrid, --mode dense"]
 ```
 
 `materialize` converts each changed session with the converter for its agent. Each session gets
@@ -372,8 +388,8 @@ lake is a DuckLake: a DuckDB catalog over Parquet files that holds every corpus.
 `find`, `read`, and `query` answer from views over the lake, or over the corpus files when no
 lake exists. The text index is cut from the lake's rows: passages of each step's message, tool
 arguments, and tool results, with a full-text index that `search` ranks by. `embed` adds a
-vector per step message for `search --mode dense`, and `analyze` adds tables of labels,
-narrations, and findings that a model writes.
+vector per step message for `search --mode hybrid` and `--mode dense`, and `analyze` adds
+tables of labels, narrations, and findings that a model writes.
 
 Everything is a file under your home directory. `~/.atif-sql/corpus/` holds one corpus per
 agent, with its embeddings and analysis tables inside it, and `~/.atif-sql/lake/` holds the

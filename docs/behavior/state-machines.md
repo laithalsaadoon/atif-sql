@@ -133,9 +133,9 @@ stateDiagram-v2
   loads every session when it creates the lake
   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:963-965`).
 - Readers see the state. `query` warns how many sessions of the corpus are pending and reads the
-  lake's older rows for them (`packages/atif-cli/src/atif_cli/app.py:2316-2324`), `status` counts
+  lake's older rows for them (`packages/atif-cli/src/atif_cli/app.py:2326-2334`), `status` counts
   them (`:1424`), and a real `embed --prune-orphans` refuses while any are pending, because their
-  vectors would look orphaned (`:2931-2943`).
+  vectors would look orphaned (`:2941-2953`).
 
 Defined at: `packages/atif-corpus/src/atif_corpus/application/materialize.py:356`
 

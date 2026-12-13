@@ -36,6 +36,8 @@ from atif_cli.search_text import (
     K_MAX,
     MAX_POOL,
     POOL_GROWTH,
+    RANKINGS,
+    SEARCH_MODE_ENV,
     SearchMode,
     SearchRequest,
     build_request,
@@ -269,7 +271,7 @@ def searcher(
 class TestFlags:
     def test_lexical_is_the_default_mode_and_the_modes_are_values_of_one_flag(self) -> None:
         assert DEFAULT_MODE is SearchMode.LEXICAL
-        assert [mode.value for mode in SearchMode] == ["lexical", "dense"]
+        assert [mode.value for mode in SearchMode] == ["lexical", "hybrid", "dense"]
 
     def test_in_names_surfaces_and_all_of_them_is_no_scope(self) -> None:
         assert parse_surfaces(None) is None
@@ -310,9 +312,15 @@ class TestFlags:
         assert default_kinds("all", None) == KindScope()
         assert default_kinds("turn_audit", None) == KindScope(only=("turn_audit",))
 
-    def test_an_unknown_mode_is_a_usage_error(self, capsys: pytest.CaptureFixture[str]) -> None:
+    def test_an_unknown_mode_is_a_usage_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The roots point at nothing, so a word that became a mode could not read a real history."""
+        monkeypatch.setenv("ATIF_SQL_CORPUS_ROOT", str(tmp_path / "no-corpus"))
+        monkeypatch.setenv("ATIF_SQL_LAKE_ROOT", str(tmp_path / "no-lake"))
+        monkeypatch.delenv(SEARCH_MODE_ENV, raising=False)
         with pytest.raises(SystemExit) as excinfo:
-            app(["search", "walrus", "--mode", "hybrid"], exit_on_error=True)
+            app(["search", "walrus", "--mode", "fuzzy"], exit_on_error=True)
         assert excinfo.value.code != 0
         assert "lexical" in capsys.readouterr().err
 
@@ -497,7 +505,7 @@ class TestLexical:
         dense_in = searcher.fails(
             "walrus", "invalid_input", mode=SearchMode.DENSE, surfaces="message"
         )
-        assert "--in applies to --mode lexical" in dense_in["message"]
+        assert "--in applies to the lexical ranking" in dense_in["message"]
         # Dense mode checks the text and -k first too: nothing is opened or embedded.
         assert (
             "no query text" in searcher.fails("", "invalid_input", mode=SearchMode.DENSE)["message"]
@@ -784,9 +792,10 @@ class TestCandidatePool:
         assert con.pools == sorted(set(con.pools))
         assert len(rows) == 1
         assert pool.cut_short
-        emit_hits(request, columns, rows, OutputFormat.JSON, pool=pool)
+        ranking = RANKINGS[SearchMode.LEXICAL]
+        emit_hits(request, columns, rows, OutputFormat.JSON, ranking=ranking, pool=pool)
         assert json.loads(capsys.readouterr().out)["more"] is True
-        emit_hits(request, columns, rows, OutputFormat.TABLE, pool=pool)
+        emit_hits(request, columns, rows, OutputFormat.TABLE, ranking=ranking, pool=pool)
         last = capsys.readouterr().out.splitlines()[-1]
         assert f"the best {MAX_POOL} passages belong to 1 step, and more may match" in last
 

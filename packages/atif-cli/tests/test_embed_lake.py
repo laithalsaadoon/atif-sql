@@ -690,10 +690,15 @@ class TestSearchOverTheLake:
         answer = _json(capsys)
         assert answer["query"]["mode"] == "dense"
         assert answer["query"]["excluded_kinds"] == ["turn_audit"]
-        assert answer["ranking"].startswith("cosine similarity")
+        assert answer["ranking"].startswith(
+            "dense (cohere, on Amazon Bedrock, one paid query embedding): cosine similarity"
+        )
         search("anything", mode=SearchMode.DENSE, corpus_root=corpus, fmt=OutputFormat.TABLE)
         last = capsys.readouterr().out.splitlines()[-1]
-        assert last == "(turn_audit sessions left out: --kind all searches them too)"
+        assert last == (
+            "(ranking: dense (cohere, on Amazon Bedrock, one paid query embedding); "
+            "turn_audit sessions left out: --kind all searches them too)"
+        )
 
     @pytest.mark.parametrize(
         "flags",
