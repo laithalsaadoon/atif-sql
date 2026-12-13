@@ -85,7 +85,11 @@ OVERRIDES: dict[str, dict[str, Any]] = {
     # codex-rs/models-manager/models.json at rust-v0.177.3). No litellm release prices it
     # yet. The rates are OpenAI's published ones, per token: standard, Batch and Fast
     # (the tier litellm's keys call priority), each at and above 272k prompt tokens (the
-    # page's "Short" and "Long" context lengths).
+    # page's "Short" and "Long" context lengths). The cache write rate is the page's
+    # "30m write" column. Its "12h write" column, which litellm's main branch carries as
+    # six cache_creation_input_token_cost_above_12hr* keys, is left out: the converter
+    # hands its arithmetic no 12-hour write count, so no cost reads such a key
+    # (_cache_writing_cost in atif_converter.domain.pricing).
     # Only this id is priced. A price is keyed by model name alone, so a session that
     # reached the model through Google Vertex AI, where Codex keeps the bare id, is priced
     # at these direct rates as well; Vertex AI bills it itself, and its rates were not
