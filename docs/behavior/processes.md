@@ -8,7 +8,7 @@ scheduled driver and the minor flows.
 Every process in this system starts as a CLI invocation. There is one console
 script, `atif-sql = "atif_cli.app:main"`
 (`pyproject.toml:71`), and its commands are the complete
-initiator set: the nine `@app.command` sites, `read` (`packages/atif-cli/src/atif_cli/read.py:680`), `find` (`packages/atif-cli/src/atif_cli/find.py:354`), `sessions` (`packages/atif-cli/src/atif_cli/sessions.py:279`), `describe` (`packages/atif-cli/src/atif_cli/describe.py:146`), and the
+initiator set: the nine `@app.command` sites, `read` (`packages/atif-cli/src/atif_cli/read.py:680`), `find` (`packages/atif-cli/src/atif_cli/find.py:354`), `sessions` (`packages/atif-cli/src/atif_cli/sessions.py:279`), `describe` (`packages/atif-cli/src/atif_cli/describe.py:148`), and the
 `cron`, `lake`, and `corpus` sub-apps, registered at `packages/atif-cli/src/atif_cli/app.py:147-159`. No HTTP route, RPC tool, message
 handler, or job queue exists to initiate anything else; the only scheduled
 initiators are the crontab lines, one per lane, into `scripts/atif-sql-refresh.sh`. Long-running
@@ -358,7 +358,7 @@ Entry point: `packages/atif-cli/src/atif_cli/read.py:680`
 
 ### Related
 
-- `packages/atif-duck/src/atif_duck/domain/catalog.py:741`
+- `packages/atif-duck/src/atif_duck/domain/catalog.py:755`
 - `packages/atif-cli/src/atif_cli/errors.py:30`
 
 ## `analyze`: orchestrate the analytics stages
@@ -529,7 +529,7 @@ session kind. It writes three views: `session_narration` (one row per window),
 - `packages/atif-analytics/src/atif_analytics/application/prompts.py:1114`
 - `packages/atif-analytics/src/atif_analytics/application/prompts.py:1286`
 - `packages/atif-analytics/src/atif_analytics/domain/models.py:389`
-- `packages/atif-duck/src/atif_duck/domain/catalog.py:424-426`
+- `packages/atif-duck/src/atif_duck/domain/catalog.py:437-439`
 
 ## `review`: where the agent fell short, as findings with checked quotes
 
@@ -585,7 +585,7 @@ no triage call is made (`:457-478`).
 - `packages/atif-analytics/src/atif_analytics/application/prompts.py:1530`
 - `packages/atif-analytics/src/atif_analytics/application/prompts.py:1552`
 - `packages/atif-analytics/src/atif_analytics/domain/review.py:62`
-- `packages/atif-duck/src/atif_duck/domain/catalog.py:427-428`
+- `packages/atif-duck/src/atif_duck/domain/catalog.py:440-441`
 
 ## `embed`: backfill step embeddings into the Lance store
 
@@ -869,9 +869,9 @@ models, the first through its `embed` step under the Cohere provider and the sec
   page before, which encodes the last line's start time, session id, and corpus, so paging does
   not skip or repeat a session that shares a start instant (`:109-127`). Each line's `ref` is
   the step reference `read` opens (`packages/atif-cli/src/atif_cli/read.py:144`).
-- describe: entry at `packages/atif-cli/src/atif_cli/describe.py:146`. Checks the name
+- describe: entry at `packages/atif-cli/src/atif_cli/describe.py:148`. Checks the name
   against the static catalog, then reads the view's columns, row count, time range, and two sample
-  rows whose long cells are clipped (`:74`).
+  rows whose long cells are clipped (`:76`).
 - lake verify: entry at `packages/atif-cli/src/atif_cli/lake.py:212`. For each table and session,
   compares the row count and an order-free content hash of the lake's rows with the same over the
   session's artifacts, reading the published catalog so it needs no lock
@@ -889,7 +889,7 @@ models, the first through its `embed` step under the Cohere provider and the sec
   runnable example per view and macro from the static catalog, then the hop examples that open a
   row of one object as its steps, and filters by `--category` (which takes `hop`) and
   `--requires`; an unknown value exits 64
-  (`packages/atif-duck/src/atif_duck/domain/examples.py:328`, `:168`).
+  (`packages/atif-duck/src/atif_duck/domain/examples.py:335`, `:169`).
 - schema: entry at `packages/atif-cli/src/atif_cli/app.py:3599`. Dumps the
   core and analytics view schemas and macro signatures, each with its
   `requires` value, from the static catalog with no DuckDB import and no

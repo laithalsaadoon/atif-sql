@@ -45,6 +45,7 @@ from atif_duck.infrastructure import (
     analytics as analytics_mod,
     authorship as authorship_mod,
     find_text as find_text_mod,
+    hybrid_search as hybrid_search_mod,
     registry as registry_mod,
     text_search as text_search_mod,
 )
@@ -366,6 +367,7 @@ def test_table_macro_names_match_ddl() -> None:
         + inspect.getsource(analytics_mod.register_analytics_macros)
         + inspect.getsource(find_text_mod)
         + inspect.getsource(text_search_mod)
+        + inspect.getsource(hybrid_search_mod)
     )
     pattern = re.compile(
         r"CREATE\s+OR\s+REPLACE\s+MACRO\s+(\w+)\s*\([^)]*\)\s*AS\s+(TABLE)?",

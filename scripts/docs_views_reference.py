@@ -104,6 +104,15 @@ START_HERE: tuple[tuple[str, tuple[str, ...], str], ...] = (
         ),
     ),
     (
+        "A topic worded differently: the steps that match its words, raised by meaning",
+        ("hybrid_search",),
+        (
+            "The `search_text` ranking fused by rank with the embeddings' ranking, the first "
+            "leading. It takes the query's vector as an argument. `atif-sql search --mode hybrid` "
+            "embeds the text and runs it, which is paid under the `cohere` provider."
+        ),
+    ),
+    (
         "Words: every step that holds an exact term",
         ("find_text",),
         "A scan with no index: pass it a time window. `atif-sql find` runs it.",
@@ -333,6 +342,12 @@ def render() -> str:
             " macro is in the catalog and a call fails: a query that names it exits `2` with the"
             " command that builds the index. `atif-sql status` reports `text search: no_index`,"
             " or `extension_missing` when DuckDB's `lance` extension isn't installed. |"
+        ),
+        (
+            "| `text+vss` | 0 | The `vss` and the `text` condition both hold: a text index and an embeddings"
+            " store. It is one macro, `hybrid_search`. | Without the text index a call fails as"
+            " `search_text` does. Without embeddings the call runs and every hit comes from the"
+            " lexical ranking alone (`arms` says so). |"
         ),
         "",
         "## Views",

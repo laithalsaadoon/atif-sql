@@ -61,7 +61,7 @@ from atif_conformance.engine.corpus import (
 )
 from atif_conformance.engine.lake import LakeLoad, load_lake
 from atif_conformance.engine.surface import (
-    TEXT,
+    NEEDS_TEXT_INDEX,
     SurfaceError,
     analytics_example_count,
     catalog_problems,
@@ -309,7 +309,7 @@ def _examples_finding(
     """
     finding = _Finding()
     outcome = run_examples(
-        connection, without=frozenset({TEXT}) if no_text_index is not None else frozenset()
+        connection, without=NEEDS_TEXT_INDEX if no_text_index is not None else frozenset()
     )
     if outcome.failures:
         finding.drift(

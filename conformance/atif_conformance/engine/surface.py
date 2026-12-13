@@ -61,6 +61,12 @@ _CORE: Final = "core"
 #: What an object needs when it reads the lake's text index.
 TEXT: Final = "text"
 
+#: What an object needs when it reads the text index and the embeddings store.
+TEXT_AND_VSS: Final = "text+vss"
+
+#: Every requirement that includes the text index.
+NEEDS_TEXT_INDEX: Final = frozenset({TEXT, TEXT_AND_VSS})
+
 #: Objects whose example looks back from today: three macros that take a
 #: number of days, and ``find_text``, whose example passes a window that
 #: starts 30 days ago, with the hop that opens a ``find_text`` hit.
@@ -264,7 +270,7 @@ def run_examples(
 ) -> ExampleRun:
     """Run every example to its last row; say which failed and which returned nothing.
 
-    ``without`` names requirements this connection lacks (:data:`TEXT` for a
+    ``without`` names requirements this connection lacks (:data:`NEEDS_TEXT_INDEX` for a
     lake with no text index): an example that needs one is left out and
     named, since running it would only report the missing requirement.
     """
@@ -307,16 +313,24 @@ def fixture_populated() -> frozenset[str]:
     nothing on any later day whatever the views do. And the examples that
     read the text index: the fixtures hold the words they search for, so when
     the lake has an index they return rows (when it has none they are left
-    out of the run, and so are never empty).
+    out of the run, and so are never empty). The fused ranking is one of
+    them: the fixtures have no embeddings, so its dense arm finds nothing and
+    its rows are the lexical arm's.
     """
     return (
-        frozenset(example.name for example in build_examples() if example.requires in {_CORE, TEXT})
+        frozenset(
+            example.name
+            for example in build_examples()
+            if example.requires in {_CORE, *NEEDS_TEXT_INDEX}
+        )
         - _LOOKS_BACK_FROM_TODAY
     )
 
 
 __all__ = [
+    "NEEDS_TEXT_INDEX",
     "TEXT",
+    "TEXT_AND_VSS",
     "Columns",
     "ExampleRun",
     "SurfaceError",

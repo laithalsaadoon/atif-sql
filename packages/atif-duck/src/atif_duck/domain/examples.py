@@ -50,9 +50,10 @@ from atif_duck.domain.catalog import (
 
 #: What an example needs registered before it runs: the base corpus views
 #: (``core``), the analytics parquet views (``analytics``), the Lance-backed
-#: embeddings surface (``vss``), or the text index ``materialize`` keeps under
-#: the lake (``text``).
-Requires = Literal["core", "analytics", "vss", "text"]
+#: embeddings surface (``vss``), the text index ``materialize`` keeps under
+#: the lake (``text``), or both of those (``text+vss``, which the fused
+#: ranking reads).
+Requires = Literal["core", "analytics", "vss", "text", "text+vss"]
 
 #: Structural kind, derived from which catalog the object lives in and
 #: whether its DDL is ``AS TABLE`` (see
@@ -237,18 +238,24 @@ _VSS_OBJECTS: frozenset[str] = frozenset({"message_embeddings", "semantic_search
 #: Catalog objects that need the text index (``atif-sql materialize`` over a lake).
 _TEXT_OBJECTS: frozenset[str] = frozenset({"search_text"})
 
+#: Catalog objects that need the text index and the embeddings store.
+_TEXT_AND_VSS_OBJECTS: frozenset[str] = frozenset({"hybrid_search"})
+
 
 def object_requires(name: str) -> Requires:
     """What must be registered/populated before catalog object ``name`` binds.
 
     ``analytics`` for the parquet-gated analytics views and macros, ``vss``
-    for the embeddings surface, ``text`` for ranked full-text search, ``core``
+    for the embeddings surface, ``text`` for ranked full-text search,
+    ``text+vss`` for the fusion of the two, ``core``
     for everything the corpus alone registers (the authorship views
     included). ``atif-sql schema`` prints this beside every view and macro,
     and each derived example carries it.
     """
     if name in ANALYTICS_VIEW_SCHEMA or name in ANALYTICS_MACRO_SIGNATURES:
         return "analytics"
+    if name in _TEXT_AND_VSS_OBJECTS:
+        return "text+vss"
     if name in _TEXT_OBJECTS:
         return "text"
     return "vss" if name in _VSS_OBJECTS else "core"

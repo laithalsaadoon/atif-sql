@@ -35,6 +35,7 @@ from atif_duck.domain.catalog import (
 )
 from atif_duck.infrastructure import (
     find_text as find_text_module,
+    hybrid_search as hybrid_search_module,
     text_search as text_search_module,
 )
 from atif_duck.infrastructure.authorship import register_authorship
@@ -85,6 +86,7 @@ def test_macro_signatures_match_ddl() -> None:
         + inspect.getsource(register_authorship)
         + inspect.getsource(find_text_module)
         + inspect.getsource(text_search_module)
+        + inspect.getsource(hybrid_search_module)
     )
     pattern = re.compile(
         r"CREATE\s+OR\s+REPLACE\s+MACRO\s+(\w+)\s*\(([^)]*)\)",

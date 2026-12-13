@@ -157,7 +157,7 @@ sequenceDiagram
    the base views, the embeddings surface, the macros, the authorship macro with its views and the
    `session_briefs` macro, the `find_text` macro, the analytics views, and the analytics macros.
    Each later stage binds against the earlier one at `CREATE` time
-   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2408-2430`).
+   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2409-2431`).
 6. On the per-session path, the raw readers materialize `meta.json`, the edges, and
    `loss_report.json` as TEMP TABLEs over `<corpus_root>/sessions/`. An old-layout session whose
    own Parquet files are current is read lazily with `read_parquet`, and every other session is
@@ -264,7 +264,7 @@ a model.
    and the flags that continue.
 6. `describe` checks the name against the static catalog, then reads the view's columns, row
    count, time span, and two sample rows with long cells clipped
-   (`packages/atif-cli/src/atif_cli/describe.py:74`).
+   (`packages/atif-cli/src/atif_cli/describe.py:76`).
 7. Every `sessions` line, `find` hit, and `read` result carries a step reference
    (`packages/atif-cli/src/atif_cli/read.py:144`), which `read` accepts in place of a session id.
    That reference is how one command's output becomes the next command's input.
@@ -373,7 +373,7 @@ sequenceDiagram
    Flow 2 and flow 3 read those files back as the analytics views, among them `session_classifications`,
    `session_conflicts`, `user_friction`, `perceived_errors`, `session_narration`,
    `session_stories`, `subagent_stories`, `session_findings`, and `session_reviews`
-   (`packages/atif-duck/src/atif_duck/domain/catalog.py:416-429`).
+   (`packages/atif-duck/src/atif_duck/domain/catalog.py:429-442`).
 
 ```mermaid Flow 4, the judgment stages: analyze reads sessions from the lake, and each stage renders a transcript with tool results as size stubs, sends it to a model on Bedrock under one run budget, and writes Parquet rows and a checkpoint.
 sequenceDiagram

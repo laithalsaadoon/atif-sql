@@ -93,7 +93,7 @@ view, analytics views, then core macros, the VSS macro, analytics macros, then t
 of one object read as steps through `transcript`), so the CLI listing and the JSON array are
 deterministic across runs.
 
-`packages/atif-duck/src/atif_duck/domain/examples.py:328-400`
+`packages/atif-duck/src/atif_duck/domain/examples.py:335-407`
 
 ### `build_plan`
 
@@ -252,7 +252,7 @@ output tokens for each Claude model it knows, at base rates, with cache reads ch
 it is counted in the macro's `unpriced_steps`. `sessions.total_cost_usd` doesn't read this table; it
 comes from the converter's vendored prices.
 
-`packages/atif-duck/src/atif_duck/domain/catalog.py:892-906`
+`packages/atif-duck/src/atif_duck/domain/catalog.py:946-960`
 
 ### `DomainError`
 
@@ -484,7 +484,7 @@ MACRO_NAMES: tuple[str, ...] = (
 The core macro names, in registration order. The analytics macros are the keys of
 `ANALYTICS_MACRO_SIGNATURES`.
 
-`packages/atif-duck/src/atif_duck/domain/catalog.py:334-349`
+`packages/atif-duck/src/atif_duck/domain/catalog.py:336-352`
 
 ### `MACRO_SIGNATURES`
 
@@ -519,10 +519,10 @@ Hand-maintained parameter names for every core macro, kept static because DuckDB
 `duckdb_functions()` returns NULL `parameters` for table macros and cannot recover them at runtime.
 A parameter a macro declares with a default is listed in `MACRO_OPTIONAL_PARAMS`, beside it.
 The eight analytics macros are in `ANALYTICS_MACRO_SIGNATURES` at
-`packages/atif-duck/src/atif_duck/domain/catalog.py:594-603`.
+`packages/atif-duck/src/atif_duck/domain/catalog.py:607-616`.
 [Views and macros](views-and-macros.md) lists every signature with a tested call.
 
-`packages/atif-duck/src/atif_duck/domain/catalog.py:357-380`
+`packages/atif-duck/src/atif_duck/domain/catalog.py:360-384`
 
 ### `main`
 
@@ -784,7 +784,7 @@ parquet, so on a corpus it wrote that is every session: the cost is O(sessions)
 per connection and a caller should reuse one connection per process. With `lake`, a `LakeReader`,
 the raw relations are views over the lake's tables and nothing loads eagerly.
 
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2319-2432`
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2319-2437`
 
 ### `register_macros`
 
@@ -1019,7 +1019,7 @@ VIEW_NAMES: tuple[str, ...] = (
 
 The core view names. The raw readers (`v_raw_*`) are left out on purpose: they describe corpus
 files, and a name listed here appears in `atif-sql schema`. The analytics view names are
-`ANALYTICS_VIEW_NAMES` at `packages/atif-duck/src/atif_duck/domain/catalog.py:416-429`.
+`ANALYTICS_VIEW_NAMES` at `packages/atif-duck/src/atif_duck/domain/catalog.py:429-442`.
 
 `packages/atif-duck/src/atif_duck/domain/catalog.py:30-53`
 
@@ -1032,7 +1032,7 @@ VIEW_SCHEMA: dict[str, tuple[tuple[str, str], ...]] = {
 The hand-maintained column schema for every core view, where column order is load-bearing: a drift
 test asserts tuple equality against DuckDB `DESCRIBE` output, so editing view DDL without updating
 this dict fails CI instead of surfacing as a runtime mystery. The analytics views are in
-`ANALYTICS_VIEW_SCHEMA` at `packages/atif-duck/src/atif_duck/domain/catalog.py:435-584`.
+`ANALYTICS_VIEW_SCHEMA` at `packages/atif-duck/src/atif_duck/domain/catalog.py:448-597`.
 [Views and macros](views-and-macros.md) lists every column.
 
 `packages/atif-duck/src/atif_duck/domain/catalog.py:56-322`

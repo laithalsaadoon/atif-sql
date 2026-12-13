@@ -5,7 +5,7 @@ This page is generated. Don't edit it: change the catalog in
 `mise run docs:reference`. `packages/atif-cli/tests/test_views_reference.py` fails when
 the page and the catalog differ.
 
-`atif-sql query` reads 34 views and 22 macros. This page lists each
+`atif-sql query` reads 34 views and 23 macros. This page lists each
 one with what it needs, its columns or its signature, and one statement that the test
 suite runs.
 
@@ -24,6 +24,7 @@ and two sample rows from your own corpus.
 | Human turns: what a person typed | [`human_turns`](#human_turns), [`user_steps`](#user_steps) | `human_turns` holds the main-chain steps a person wrote. `user_steps` holds every user-role step, the machine-written ones included, with its `author`. |
 | Costs: what a session cost | [`sessions`](#sessions), [`cost_estimate`](#cost_estimate), [`model_used`](#model_used) | `sessions.total_cost_usd` is the estimate from token counts and `sessions.reported_cost_usd` is what Claude Code recorded. `cost_estimate` is a second estimate that charges cache reads at zero, so it is a lower bound. |
 | A topic: the steps that best match a few words | [`search_text`](#search_text) | Ranked by relevance over the text index. Word forms match, and no model is called. `atif-sql search` runs it. |
+| A topic worded differently: the steps that match its words, raised by meaning | [`hybrid_search`](#hybrid_search) | The `search_text` ranking fused by rank with the embeddings' ranking, the first leading. It takes the query's vector as an argument. `atif-sql search --mode hybrid` embeds the text and runs it, which is paid under the `cohere` provider. |
 | Words: every step that holds an exact term | [`find_text`](#find_text) | A scan with no index: pass it a time window. `atif-sql find` runs it. |
 | Meaning: steps similar to a text | [`semantic_search`](#semantic_search), [`message_embeddings`](#message_embeddings) | Both need the store `atif-sql embed` writes. `atif-sql search --mode dense` embeds the text, which is paid under the `cohere` provider, and ranks as `semantic_search` does. |
 | Narrations: a plain-language account of a session | [`session_stories`](#session_stories), [`session_narration`](#session_narration), [`subagent_stories`](#subagent_stories) | Written by `atif-sql analyze --narrate --no-dry-run`, which bills. Each row carries `first_step_id` and `last_step_id`, the steps it describes. |
@@ -43,6 +44,7 @@ that prints a cost estimate first, and the ceilings.
 | `analytics` | 12 | `atif-sql analyze --no-dry-run` has written the stage behind the view. The narration views need `--narrate` and the findings views need `--review` as well. Paid. | The view isn't in the corpus's catalog. A query that names it exits `65`, and `atif-sql describe VIEW` says what the view requires. |
 | `vss` | 1 | Always. It holds rows once `atif-sql embed` has written the embeddings store, which is paid under the cohere provider. | The view is empty. A query on `message_embeddings` or on `semantic_search` returns no rows and exits `0`, so an empty result doesn't say that nothing matched. `atif-sql status` reports `vector search: no_store`, or `extension_missing` when a store exists and DuckDB's `lance` extension isn't installed. |
 | `text` | 0 | The lake holds a text index, which `atif-sql lake rebuild` builds and `atif-sql materialize` keeps current. Free. It is one macro, `search_text`. | The macro is in the catalog and a call fails: a query that names it exits `2` with the command that builds the index. `atif-sql status` reports `text search: no_index`, or `extension_missing` when DuckDB's `lance` extension isn't installed. |
+| `text+vss` | 0 | The `vss` and the `text` condition both hold: a text index and an embeddings store. It is one macro, `hybrid_search`. | Without the text index a call fails as `search_text` does. Without embeddings the call runs and every hit comes from the lexical ranking alone (`arms` says so). |
 
 ## Views
 
@@ -813,6 +815,7 @@ pass it by name, as in `search_text('lake rebuild', 10, since_ts := ago('7 days'
 | [`find_text(terms, match_any, as_regex, surfaces, since_ts, until_ts, only_session)`](#find_text) | table | `core` | Keyword search over step messages, tool call arguments, and tool result content, one row per matching text. |
 | [`session_briefs(sids)`](#session_briefs) | table | `core` | One line per session id in the list, newest first. |
 | [`search_text(query_text, top_k, surfaces := NULL, since_ts := NULL, until_ts := NULL, only_session := NULL, excluded_kinds := NULL, pool := NULL)`](#search_text) | table | `text` | Ranked full-text search over step messages, tool call arguments, and tool results. |
+| [`hybrid_search(query_text, query_vec, top_k, surfaces := NULL, since_ts := NULL, until_ts := NULL, only_session := NULL, excluded_kinds := NULL, pool := NULL, min_sim := NULL)`](#hybrid_search) | table | `text+vss` | The lexical ranking and the dense ranking of one search, fused by rank. |
 | [`work_mix(since_days)`](#work_mix) | table | `analytics` | Work-category counts over the last N days. |
 | [`friction_counts(since_days)`](#friction_counts) | table | `analytics` | Counts per friction label over the last N days (NULL = full corpus). |
 | [`friction_rate(since_days)`](#friction_rate) | table | `analytics` | Per-session friction hits vs human turn count. |
@@ -932,6 +935,14 @@ SELECT * FROM session_briefs((SELECT list(session_id) FROM (SELECT session_id FR
 
 ```sql
 SELECT * FROM search_text('error reading the config file', 10) LIMIT 10
+```
+
+### `hybrid_search`
+
+`hybrid_search(query_text, query_vec, top_k, surfaces := NULL, since_ts := NULL, until_ts := NULL, only_session := NULL, excluded_kinds := NULL, pool := NULL, min_sim := NULL)` is a table macro. Requires `text+vss`. The lexical ranking and the dense ranking of one search, fused by rank.
+
+```sql
+SELECT * FROM hybrid_search('error reading the config file', (SELECT list_transform(me.embedding, lambda v: (v / sqrt(list_sum(list_transform(me.embedding, lambda x: x::DOUBLE * x))))::FLOAT) FROM message_embeddings me LIMIT 1), 10) LIMIT 10
 ```
 
 ### `work_mix`

@@ -2403,6 +2403,7 @@ def register(
     )
     from atif_duck.infrastructure.authorship import register_authorship
     from atif_duck.infrastructure.find_text import register_find_text
+    from atif_duck.infrastructure.hybrid_search import register_hybrid_search
     from atif_duck.infrastructure.text_search import register_search_text
 
     if lake is not None:
@@ -2428,5 +2429,9 @@ def register(
     register_find_text(con)
     registered = register_analytics(con, *analytics_roots(corpus_root, lake))
     register_analytics_macros(con, registered)
-    register_search_text(con, text_index, lake.corpus if lake is not None else corpus_root.name)
+    corpus = lake.corpus if lake is not None else corpus_root.name
+    register_search_text(con, text_index, corpus)
+    if not skip_vss:
+        # After both of its arms: ``search_text`` and ``message_embeddings``.
+        register_hybrid_search(con, text_index, corpus)
     return sources

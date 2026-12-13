@@ -129,7 +129,7 @@ Sources, in dispatch order:
   installing it and attaches the published catalog copy read-only (`:1114-1115`), and returns the
   reason when the lake can't serve the corpus (`:1121-1131`).
 - atif_duck register: `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2319`, whose
-  order is fixed at `:2408-2430`: `register_lake_raw`
+  order is fixed at `:2409-2431`: `register_lake_raw`
   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1140`) when a lake is attached and
   `register_raw` (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:638`) otherwise,
   then `register_views` `:1025`, `register_vss` `:1696`, `register_macros` `:2002`,
@@ -158,7 +158,7 @@ The retrieval loop: a `find` hit carries a step reference, and `read` opens it. 
 `describe` open the same connection and run three statements each: an id page, a check for
 `session_stories`, and the lines for `sessions`
 (`packages/atif-cli/src/atif_cli/sessions.py:217`, `:234`, `:235`); a `DESCRIBE`, a count, and
-two sample rows for `describe` (`packages/atif-cli/src/atif_cli/describe.py:82`, `:86-91`, `:95`).
+two sample rows for `describe` (`packages/atif-cli/src/atif_cli/describe.py:84`, `:88-93`, `:97`).
 
 ```mermaid The retrieval loop: find parses its flags, opens the registered connection without the sandbox, runs the find text macro once, and prints hits that each carry a step reference; read parses that reference, resolves the session, plans the window, reads it through the transcript macro, and prints it under a character budget.
 sequenceDiagram

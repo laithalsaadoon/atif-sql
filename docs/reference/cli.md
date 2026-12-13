@@ -87,7 +87,7 @@ Nothing is ever deleted. A session whose source transcript vanished keeps its ar
 
 The convert-write stage runs across a process pool by default. Each worker builds its own converter once and writes through the same per-session staging directory and atomic swap the single-process path uses, so the artifacts are byte-identical either way and a crash still costs at most the session in flight. `--workers 1` is the single-process reference path. The report's `convert_seconds` is the per-session sum, so with several workers it can exceed `total_seconds`, which stays the wall clock; `workers` in the report is the pool size the pass actually used, which is never more than the number of sessions planned (`packages/atif-corpus/src/atif_corpus/application/materialize.py:245-248`).
 
-Under `--agent codex` each rollout is one session. A Codex sub-agent's rollout is a session of its own, and the `subagents` view lists it under the session that spawned it (`packages/atif-duck/src/atif_duck/domain/catalog.py:671`).
+Under `--agent codex` each rollout is one session. A Codex sub-agent's rollout is a session of its own, and the `subagents` view lists it under the session that spawned it (`packages/atif-duck/src/atif_duck/domain/catalog.py:685`).
 
 Flags:
 
@@ -424,9 +424,9 @@ Flags:
 - `--requires`: filter to one of `core`, `analytics`, `vss`, `text`, validated against `REQUIRES_VALUES`. `:3495`
 - `--format`: a TTY table grouped by `requires`, or a JSON object carrying `note` and `examples`. `:3496`
 
-Both value sets are `Literal` aliases in the producer package: `Requires` at `packages/atif-duck/src/atif_duck/domain/examples.py:54` and `Category` at `:61`, exported as tuples at `:63` and `:64`.
+Both value sets are `Literal` aliases in the producer package: `Requires` at `packages/atif-duck/src/atif_duck/domain/examples.py:54` and `Category` at `:62`, exported as tuples at `:64` and `:65`.
 
-A `hop` example joins two catalog objects in one statement: it picks a row of one (the best `find_text` hit, the best `search_text` hit, the newest `session_stories` row) and reads the steps that row points at through `transcript`. It is what [`find`](#find) or [`search`](#search) followed by [`read`](#read) does, written as SQL. The hops are derived like the other examples, from the `HOPS` table at `packages/atif-duck/src/atif_duck/domain/examples.py:168`, and executed by the same test.
+A `hop` example joins two catalog objects in one statement: it picks a row of one (the best `find_text` hit, the best `search_text` hit, the newest `session_stories` row) and reads the steps that row points at through `transcript`. It is what [`find`](#find) or [`search`](#search) followed by [`read`](#read) does, written as SQL. The hops are derived like the other examples, from the `HOPS` table at `packages/atif-duck/src/atif_duck/domain/examples.py:169`, and executed by the same test.
 
 Exit codes: `0` success, `64` unknown `--category` or `--requires` value. `packages/atif-cli/src/atif_cli/app.py:3540-3550`
 
@@ -437,22 +437,22 @@ atif-sql describe [OPTIONS] VIEW
 ```
 
 Describe one view from the data: its columns and types as bound, its row count, the span of its first timestamp column, and two sample rows with every cell clipped to 200 characters. `schema` answers from the static catalog and never opens the corpus; this is the look at real rows it can't give. It makes no model call.
-`packages/atif-cli/src/atif_cli/describe.py:146`
+`packages/atif-cli/src/atif_cli/describe.py:148`
 
 Flags:
 
-- `VIEW`: required positional-only name of a catalog view. `:147`
-- `--agent`: `claude-code` (default) or `codex`; selects which corpus is read. `:150`
-- `--corpus-root`: override the materialized corpus root. `:151`
-- `--all-corpora`: describe the view over every corpus the lake holds. It exits `78` without a usable lake and `64` together with `--no-lake`. `:152`
-- `--lake` / `--no-lake`: read the lake when it holds the corpus (default), or read the per-session files. `:153`
-- `--format`: a short report on a TTY, a JSON object on a pipe. `:154`
+- `VIEW`: required positional-only name of a catalog view. `:149`
+- `--agent`: `claude-code` (default) or `codex`; selects which corpus is read. `:152`
+- `--corpus-root`: override the materialized corpus root. `:153`
+- `--all-corpora`: describe the view over every corpus the lake holds. It exits `78` without a usable lake and `64` together with `--no-lake`. `:154`
+- `--lake` / `--no-lake`: read the lake when it holds the corpus (default), or read the per-session files. `:155`
+- `--format`: a short report on a TTY, a JSON object on a pipe. `:156`
 
-On a pipe the output is one object: `view`, `requires`, `description` (the catalog's), `columns` (each with `column` and `type`), `row_count`, `time_range` (`column`, `min`, `max`, or null for a view with no timestamp column), `samples` (one object per row, keyed by column), `sample_cell_chars`, and `clipped_cells`, the number of sample cells that were clipped. `:74`
+On a pipe the output is one object: `view`, `requires`, `description` (the catalog's), `columns` (each with `column` and `type`), `row_count`, `time_range` (`column`, `min`, `max`, or null for a view with no timestamp column), `samples` (one object per row, keyed by column), `sample_cell_chars`, and `clipped_cells`, the number of sample cells that were clipped. `:76`
 
 The samples are the first two rows the scan yields, in no particular order. A cell is clipped by the helper `query --max-cell-chars` uses (see [Clipped values](#clipped-values)). NULL, true, false, and numbers pass through as they are; text longer than 200 characters keeps its start and its end around `...[N chars clipped]...`; a list or struct stays as it is unless its JSON text runs past 200 characters, and is then that text clipped. The row count is a `count(*)`, so a view computed from every step, such as `session_outcomes` or the story views, takes as long to describe as to query.
 
-The name is checked against the static catalog before the corpus is opened, and only a catalog view name reaches a statement. A name that isn't a view exits `65` with kind `catalog_error` and a hint listing up to three near names, by spelling first and then by the word typed appearing inside a name, so `stories` finds `session_stories` and `subagent_stories` (`:62`). A macro's name exits `65` with its signature. A catalog view the corpus hasn't bound yet, such as an analytics view before `analyze --no-dry-run` has run, exits `65` and says what it requires.
+The name is checked against the static catalog before the corpus is opened, and only a catalog view name reaches a statement. A name that isn't a view exits `65` with kind `catalog_error` and a hint listing up to three near names, by spelling first and then by the word typed appearing inside a name, so `stories` finds `session_stories` and `subagent_stories` (`:64`). A macro's name exits `65` with its signature. A catalog view the corpus hasn't bound yet, such as an analytics view before `analyze --no-dry-run` has run, exits `65` and says what it requires.
 
 Exit codes: `0` success; `64` `--all-corpora` together with `--no-lake`; `65` `catalog_error`; `70` a DuckDB runtime error; `77` `root_refused`; `78` `--all-corpora` without a usable lake.
 

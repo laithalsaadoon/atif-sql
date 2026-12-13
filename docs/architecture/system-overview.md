@@ -83,7 +83,7 @@ flowchart TD
    (`packages/atif-duck/src/atif_duck/domain/catalog.py:30`), which is what `schema` prints and
    what the tested `examples` are derived from. `register` binds them on a connection in a fixed
    order, because each stage binds against the one before it
-   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2408-2430`).
+   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2409-2431`).
 6. **Asking.** `sessions`, `find`, `read`, and `describe` run statements the CLI wrote, with
    every value bound (`describe` has no values and names only a view the static catalog lists),
    on a connection that `registered_connection` prepares

@@ -150,9 +150,9 @@ write side. Any layout change starts there and then greps the reader modules nam
 ## The static SQL catalog
 
 **Producer:** `packages/atif-duck/src/atif_duck/domain/catalog.py:30` (`VIEW_NAMES`), then in the same
-file `:59` (`VIEW_SCHEMA`), `:334` (`MACRO_NAMES`), `:357` (`MACRO_SIGNATURES`), `:416`
-(`ANALYTICS_VIEW_NAMES`), `:435` (`ANALYTICS_VIEW_SCHEMA`), `:594` (`ANALYTICS_MACRO_SIGNATURES`),
-`:610` (`TABLE_MACRO_NAMES`), and `:632` (`DESCRIPTIONS`)
+file `:59` (`VIEW_SCHEMA`), `:336` (`MACRO_NAMES`), `:360` (`MACRO_SIGNATURES`), `:429`
+(`ANALYTICS_VIEW_NAMES`), `:448` (`ANALYTICS_VIEW_SCHEMA`), `:607` (`ANALYTICS_MACRO_SIGNATURES`),
+`:623` (`TABLE_MACRO_NAMES`), and `:646` (`DESCRIPTIONS`)
 
 **Consumers:**
 
@@ -163,22 +163,22 @@ file `:59` (`VIEW_SCHEMA`), `:334` (`MACRO_NAMES`), `:357` (`MACRO_SIGNATURES`),
   catalog and derives one runnable query per object.
 - `packages/atif-cli/src/atif_cli/app.py:3554`: the `examples` command calls
   `build_examples()`.
-- `packages/atif-duck/tests/test_duck_views.py:56` and `:72`: the `DESCRIBE`-vs-`VIEW_SCHEMA` and
+- `packages/atif-duck/tests/test_duck_views.py:57` and `:73`: the `DESCRIBE`-vs-`VIEW_SCHEMA` and
   DDL-vs-`MACRO_SIGNATURES` drift tests.
-- `packages/atif-duck/tests/test_examples.py:342`, `:352`, and `:361`: `DESCRIPTIONS` coverage,
+- `packages/atif-duck/tests/test_examples.py:343`, `:353`, and `:362`: `DESCRIPTIONS` coverage,
   `ARG_EXEMPLARS` coverage, and the `AS TABLE` set drift test.
 - `packages/atif-duck/tests/test_analytics_views.py:588` and `:570`: the analytics-side drift
   tests.
 - `packages/atif-cli/tests/test_app.py:142`: asserts the CLI's JSON payload keys equal the
   catalog keys.
-- `packages/atif-cli/src/atif_cli/describe.py:211-218`: the `describe` command reads the same four schemas and
+- `packages/atif-cli/src/atif_cli/describe.py:213-220`: the `describe` command reads the same four schemas and
   `DESCRIPTIONS` to name a view, say what it requires, and suggest the nearest names.
 - Three commands bind a table macro by POSITION, so each depends on its macro's parameter
   order as well as its names: `read` calls `transcript(?, ?, ?)`
   (`packages/atif-cli/src/atif_cli/read.py:613`), `find` calls `find_text` with seven arguments
   (`packages/atif-cli/src/atif_cli/find.py:74`), and `sessions` calls `session_briefs`
   (`packages/atif-cli/src/atif_cli/sessions.py:82`). The hop examples build a `transcript` call from
-  `MACRO_SIGNATURES` (`packages/atif-duck/src/atif_duck/domain/examples.py:308-311`).
+  `MACRO_SIGNATURES` (`packages/atif-duck/src/atif_duck/domain/examples.py:315-318`).
 - `packages/atif-cli/src/atif_cli/find.py:182` imports `FIND_SURFACES` and `AUDIT_KINDS`, and
   `packages/atif-cli/src/atif_cli/scope.py:134` imports `SESSION_KINDS`: the values `--in` and `--kind` accept
   are the catalog's, declared once in atif-duck's domain.
@@ -214,16 +214,16 @@ MACRO_SIGNATURES: dict[str, tuple[str, ...]] = {
 - **Column ORDER is part of the contract, not just the column set.** The drift test asserts tuple
   equality against `DESCRIBE` output, stated at `packages/atif-duck/src/atif_duck/domain/catalog.py:56-58`; reordering a view's `SELECT`
   list fails CI even though every column still exists.
-- **`DESCRIPTIONS` covers every object in every catalog, exactly.** `packages/atif-duck/tests/test_examples.py:342`
+- **`DESCRIPTIONS` covers every object in every catalog, exactly.** `packages/atif-duck/tests/test_examples.py:343`
   fails on a missing entry AND on a stale entry keyed to an object that no longer exists, so the
   dict is a bijection with the union of the name catalogs.
 - **Every macro parameter name has an `ARG_EXEMPLARS` literal**, or example generation raises
-  rather than emitting a broken query: `packages/atif-duck/src/atif_duck/domain/examples.py:277-283` fails loud, and
-  `packages/atif-duck/tests/test_examples.py:352` pre-empts it.
-- **`TABLE_MACRO_NAMES` decides the SQL call shape.** `packages/atif-duck/src/atif_duck/domain/examples.py:284-287` emits
+  rather than emitting a broken query: `packages/atif-duck/src/atif_duck/domain/examples.py:284-290` fails loud, and
+  `packages/atif-duck/tests/test_examples.py:353` pre-empts it.
+- **`TABLE_MACRO_NAMES` decides the SQL call shape.** `packages/atif-duck/src/atif_duck/domain/examples.py:291-294` emits
   `SELECT * FROM name(args)` for a member and `SELECT name(args)` otherwise, so a macro whose DDL
   gains or loses `AS TABLE` breaks every derived example, pinned by the regex test at
-  `packages/atif-duck/tests/test_examples.py:361`.
+  `packages/atif-duck/tests/test_examples.py:362`.
 - **The catalog is answerable without a corpus.** `packages/atif-cli/src/atif_cli/app.py:3594-3597` states the sub-50 ms,
   no-DuckDB-bind guarantee the `schema` command rests on; a runtime `DESCRIBE` would violate it.
 - **A parameter added to `transcript`, `find_text`, or `session_briefs` breaks a command, not
@@ -684,7 +684,7 @@ the contract, not as a redundant smoke test), and
 ## Token semantics and the pricing table
 
 **Producer:** `packages/atif-duck/src/atif_duck/infrastructure/registry.py:73-76` (the semantics)
-and `packages/atif-duck/src/atif_duck/domain/catalog.py:892` (`DEFAULT_PRICING`)
+and `packages/atif-duck/src/atif_duck/domain/catalog.py:946` (`DEFAULT_PRICING`)
 
 **Consumers:**
 
@@ -694,7 +694,7 @@ and `packages/atif-duck/src/atif_duck/domain/catalog.py:892` (`DEFAULT_PRICING`)
   the pricing override against `DEFAULT_PRICING`.
 - `packages/atif-duck/src/atif_duck/domain/catalog.py:85-88`: the `steps` view schema publishes
   `prompt_tokens`, `completion_tokens`, `cached_tokens`, `cache_creation` to every SQL consumer.
-- `packages/atif-duck/src/atif_duck/domain/catalog.py:717-723`: the agent-facing `cost_estimate`
+- `packages/atif-duck/src/atif_duck/domain/catalog.py:731-737`: the agent-facing `cost_estimate`
   description carries the trust condition.
 
 **Shape:**
@@ -723,15 +723,15 @@ DEFAULT_PRICING: dict[str, tuple[float, float]] = {
   (`packages/atif-duck/src/atif_duck/infrastructure/projections.py:96-97`). `cost_estimate` therefore prices `prompt_tokens - cached_tokens` and
   documents that identity at `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2060-2063`; cache reads are charged nothing.
 - **`in_rate` / `out_rate` are USD per 1,000,000 tokens.** The unit appears in neither name: only
-  the comment at `packages/atif-duck/src/atif_duck/domain/catalog.py:882` and the `/ 1e6` at `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2088` carry it.
+  the comment at `packages/atif-duck/src/atif_duck/domain/catalog.py:936` and the `/ 1e6` at `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2088` carry it.
 - **`est_cost_usd` is USD and covers the PRICED steps only.** It is meaningful only when
-  `unpriced_steps = 0`, stated in each of these places: `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2070-2075`, `packages/atif-duck/src/atif_duck/domain/catalog.py:717-723`, and the
+  `unpriced_steps = 0`, stated in each of these places: `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2070-2075`, `packages/atif-duck/src/atif_duck/domain/catalog.py:731-737`, and the
   `LEFT JOIN` shape itself at `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2096`.
 - **`unpriced_steps` counts only steps with a non-NULL `model_name`**, because user steps carry no
   model and cost nothing
   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2077-2080`). Counting them would put every conversation
   above zero and mask real pricing gaps.
-- **Cache write and read multipliers are NOT modelled.** `packages/atif-duck/src/atif_duck/domain/catalog.py:889-891` states that the 1.25x
+- **Cache write and read multipliers are NOT modelled.** `packages/atif-duck/src/atif_duck/domain/catalog.py:943-945` states that the 1.25x
   / 2x / 0.1x tiers are out of scope, so `est_cost_usd` under-reports a cache-heavy session.
 - **A step's `model_name` matches a pricing row by exact name once a trailing `-YYYYMMDD` is stripped**
   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2097`), so `claude-haiku-4-5-20251001` prices as `claude-haiku-4-5`.
@@ -977,7 +977,7 @@ rather than skipping a file that no longer contains the current version; the gua
   `search`, and `read` print it (`packages/atif-cli/src/atif_cli/sessions.py:157`, `packages/atif-cli/src/atif_cli/find.py:319`, `packages/atif-cli/src/atif_cli/app.py:3471`,
   `packages/atif-cli/src/atif_cli/read.py:450-451`), and `read` takes one in place of a session id. The three narrate views
   carry the same range as `first_step_id` and `last_step_id`
-  (`packages/atif-duck/src/atif_duck/domain/catalog.py:510-546`), so a story row is a `--from` and a `--to`.
+  (`packages/atif-duck/src/atif_duck/domain/catalog.py:523-559`), so a story row is a `--from` and a `--to`.
 - **The capped query result**: `--format json-envelope`, and what `--format json` writes when a
   cap cut the result, is one object: `truncated`, `more_rows`, `clipped_cells`, `max_rows`,
   `max_cell_chars`, `columns`, then `rows` (`packages/atif-cli/src/atif_cli/output.py:503-512`). A bare array is always a
