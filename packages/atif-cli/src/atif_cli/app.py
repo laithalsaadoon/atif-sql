@@ -108,8 +108,8 @@ if TYPE_CHECKING:
 #: (``tests/test_help_renders.py`` compares them), and the docs site holds that
 #: summary equal to its own description and the landing page's.
 TAGLINE = (
-    "atif-sql turns the session files Claude Code and Codex write into one history you can "
-    "search and query on your own machine."
+    "atif-sql gives your coding agent a memory of past sessions: one CLI it runs to list, search, "
+    "read and query the Claude Code and Codex sessions on your machine."
 )
 
 # How a command's docstring becomes its ``--help`` page, and what that asks of the

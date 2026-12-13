@@ -56,7 +56,7 @@ describe("the product pages", () => {
      */
     expect(
       unlistedPages(siteRoot).map((page) => `site/authored/${page.path}`),
-      "add each to PRODUCT_PAGES in src/lib/content-tree.ts, and to `promote` in astro.config.ts"
+      "add each to PRODUCT_PAGES in src/lib/content-tree.ts, and to `promote` in src/lib/llms-patterns.json"
     ).toEqual([])
   })
 
@@ -81,6 +81,16 @@ describe("the product pages", () => {
     }
   })
 
+  it("put the page for agents directly after the page that hands the CLI to an agent", () => {
+    // "Use it" reads: give your agent the guide, then the page written for that agent.
+    for (const page of builtPages()) {
+      const links = sidebarLinks(readDist(page))
+      const at = links.indexOf(`${segment}with-your-agent/`)
+      expect(at, `${page} lacks the page`).not.toBe(-1)
+      expect(links[at + 1], page).toBe(`${segment}${agents?.route.slice(1)}`)
+    }
+  })
+
   it("follow the agent page in `llms.txt`, each by its raw Markdown twin", () => {
     const listed = [...readDist("llms.txt").matchAll(/^- \[[^\]]+\]\(([^)]+)\)/gm)].map(
       (match) => new URL(match[1] ?? "").pathname
@@ -96,9 +106,9 @@ describe("the product pages", () => {
     "lead %s after the agent page, ahead of every generated page",
     (surface) => {
       /*
-       * `promote` in `astro.config.ts` is a list of literals, and a page it does not name sorts by
-       * id, between two pages of the generated tree. Each bundle writes a page as its title, a
-       * blank line and its description, so that pair is what locates a page here.
+       * `promote` in `src/lib/llms-patterns.json` is a list of literals, and a page it does not
+       * name sorts by id, between two pages of the generated tree. Each bundle writes a page as
+       * its title, a blank line and its description, so that pair is what locates a page here.
        */
       const bundle = readDist(surface)
       const positions = [agents, ...product].map((page) =>
@@ -177,16 +187,44 @@ describe("the landing page", () => {
   })
 
   /*
-   * The first screen repeats a little of the README's quick start by hand, so a newcomer sees how
-   * to install before any link. Each fact it repeats is compared with the README here.
+   * The first screen repeats a little of the README by hand, so a newcomer sees what an agent runs
+   * and how to install before any link. Each fact it repeats is compared with the README here.
    */
   const readme = readFileSync(join(repoRoot, "README.md"), "utf8")
   const landing = readFileSync(join(siteRoot, "authored", "index.md"), "utf8")
   const quickStart = /\n## Quick start\n([\s\S]*?)\n## /.exec(readme)?.[1] ?? ""
+  const guide = /\n## Use it with your agent\n[\s\S]*?\n```markdown\n([\s\S]*?)\n```/.exec(readme)?.[1] ?? ""
 
-  it("shows only commands the README's quick start runs, spelled the same", () => {
-    const block = /```bash\n([\s\S]*?)\n```/.exec(landing)?.[1] ?? ""
-    const commands = block.split("\n").map((line) => line.replace(/\s+#.*$/, "").trim())
+  /** The commands of each `bash` block on the landing page, comments removed. */
+  const blocks = [...landing.matchAll(/```bash\n([\s\S]*?)\n```/g)].map((match) =>
+    (match[1] ?? "").split("\n").map((line) => line.replace(/\s+#.*$/, "").trim())
+  )
+  const installs = (commands: ReadonlyArray<string>): boolean =>
+    commands.some((command) => command.startsWith("uv tool install"))
+
+  it("shows two blocks of commands: what an agent runs, then how to start", () => {
+    expect(blocks.length).toBe(2)
+    expect(blocks.map(installs)).toEqual([false, true])
+  })
+
+  it("shows an agent only commands of the README's guide and one ready-made question", () => {
+    // A command is a line of the guide's list, or the Run cell of a row under "Ready-made
+    // questions": the first is held to the app and the second to the catalog by Python tests.
+    const questions = /\n## Ready-made questions\n([\s\S]*?)\n## /.exec(readme)?.[1] ?? ""
+    const commands = blocks.find((block) => !installs(block)) ?? []
+    expect(commands.length).toBeGreaterThan(1)
+    expect(guide.length).toBeGreaterThan(0)
+    expect(questions.length).toBeGreaterThan(0)
+    const readyMade = commands.filter((command) => questions.includes(` | \`${command}\` | `))
+    expect(readyMade.length, "the block shows one ready-made question").toBe(1)
+    for (const command of commands.filter((shown) => !readyMade.includes(shown))) {
+      expect(guide.includes(`\n- \`${command}\`: `), `\`${command}\` is not in the guide`).toBe(true)
+    }
+    expect(commands, "the block shows search by meaning").toContain("atif-sql search '<text>'")
+  })
+
+  it("starts with only commands the README's quick start runs, spelled the same", () => {
+    const commands = blocks.find(installs) ?? []
     expect(commands.length).toBeGreaterThan(1)
     expect(quickStart.length).toBeGreaterThan(0)
     for (const command of commands) {

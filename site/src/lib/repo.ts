@@ -49,13 +49,13 @@ export const SITE_BASE = "/atif-sql/"
 
 /**
  * The site's one-line description: the llms.txt summary, the meta description of every synced page,
- * and the JSON-LD site node. It says what the README's lead says, in one sentence that names both
- * agents. `authored/index.md` carries the same sentence in its frontmatter, since an authored
- * page's description comes from its own file, and the root `pyproject.toml` carries it as the
- * package summary PyPI shows. `tests/description.test.ts` fails when the three differ. The first
+ * and the JSON-LD site node. It says what the README's lead says, in one sentence whose subject is
+ * the coding agent and that names both agents atif-sql reads. `authored/index.md` carries the same
+ * sentence in its frontmatter, since an authored page's description comes from its own file, and
+ * the root `pyproject.toml` carries it as the package summary PyPI shows. `tests/description.test.ts` fails when the three differ. The first
  * line of `atif-sql --help` is that package summary as well, and
  * `packages/atif-cli/tests/test_help_renders.py` holds it to both manifests.
  */
 export const SITE_DESCRIPTION =
-  "atif-sql turns the session files Claude Code and Codex write into one history you can search " +
-  "and query on your own machine."
+  "atif-sql gives your coding agent a memory of past sessions: one CLI it runs to list, search, " +
+  "read and query the Claude Code and Codex sessions on your machine."

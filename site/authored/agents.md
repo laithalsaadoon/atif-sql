@@ -51,13 +51,15 @@ so run it only when `lake status` shows no lake. Once the lake exists, `material
 current. Without it, `sessions`, `find`, `read` and `query` still answer, after a warning, by
 parsing each session file, which is slow on a large history.
 
-Each command hands the next what it needs, and each is free except `search`:
+Each command hands the next what it needs. Each is free except `search`, which is free with the
+local embedding provider and pays for one query embedding on Amazon Bedrock by default. The other
+two commands that can cost money, `embed` and `analyze --no-dry-run`, are in section 6:
 
 | Move | Command | What comes back | Your next move |
 | --- | --- | --- | --- |
 | Refresh | `atif-sql materialize` | Counters. A session written to in the last five minutes is skipped, the one you are in included | Go on |
 | List | `atif-sql sessions --since 7d` | One entry per session, newest first: id, start, kind, step count, estimated cost (`total_cost_usd`, null when a model has no price), the first thing a person typed, the first sentence of its story where one exists, and a `ref`. A page holds 50, and `next_cursor` is null on the last one | Pick a session, narrow with `--until`, `--cwd` or `--kind`, or continue with `--cursor` and the same filters |
-| Find by words | `atif-sql find '<terms>' --since 14d` | Ranked snippets from step messages, tool arguments, and tool results, each with a `ref`. It returns 20 hits, or `-k` of them up to 100, and `more` is true when hits were cut off | `read` the `ref`, then apply rule 2 |
+| Find by words | `atif-sql find '<terms>' --since 14d` | Snippets from step messages, tool arguments, and tool results, each with a `ref`. A hit holds every term, and hits are ordered by how many distinct terms they hold, then newest first: no relevance model is behind the order. It returns 20 hits, or `-k` of them up to 100, and `more` is true when hits were cut off | `read` the `ref`, then apply rule 2 |
 | Find by meaning | `atif-sql search '<text>'` | The 10 step messages closest in meaning, or `-k` of them, each with a `ref`. Exit 2 when nothing is embedded | Ask first (section 6), then `read` the `ref` |
 | Read | `atif-sql read '<ref>'` | The steps in order, word for word. Each has its tool calls and tool results. At most 60 steps and 32,000 characters a call | Continue with `atif-sql read <session_id> --from <next_from>`, or `--to <prev_to>`. Cite the `ref` that `read` printed |
 | Query | `atif-sql query --max-rows 50 --max-cell-chars 2000 '<sql>'` | Rows from the views: counts, joins, costs | Narrow the query when the result says `truncated` (section 5) |
@@ -113,14 +115,15 @@ with `--requires core|analytics|vss` and `--category view|table-macro|scalar-mac
 goes from a hit, or from a story, to its steps in one statement. `atif-sql describe <view>` opens
 the corpus for one view and prints its columns, its row count, the span of its first timestamp
 column, and two sample rows. [Views and macros](reference/views-and-macros.md) is the same catalog
-as a page.
+as a page, and [Ready-made questions](ready-made-questions.md) lists the macros that answer a
+common question with no SQL to write.
 
 ## 3. The rules for answering from the log
 
-These are the rules of the guide in the README, which a person pastes into your instructions file
-([Use it with your agent](with-your-agent.md)), each followed by the reason for it. A guide pasted
-from an earlier release can number or word them differently: a rule number on this page means the
-rule as it is numbered here.
+These are the rules of the guide that `atif-sql guide` prints, which a person appends to your
+instructions file ([Use it with your agent](with-your-agent.md)), each followed by the reason for
+it. A guide from an earlier release can number or word them differently: a rule number on this
+page means the rule as it is numbered here.
 
 1. **Bound every search by date, and widen only when it comes back empty.** Start from when the
    thing happened. `find` scans with no index, so the window is what keeps it fast, and it looks
@@ -151,8 +154,10 @@ rule as it is numbered here.
    can't tell the two apart. Section 4 lists what the log can be missing.
 7. **Ask before running `atif-sql analyze --no-dry-run`, `atif-sql embed`, or `atif-sql search`.
    They can call a paid model.** They bill the person's AWS account, and they send session text, or
-   the text of a query, off the machine. The CLI's own hints name these commands, and a hint is not
-   the person's say-so. Section 6 says what each one sends and spends.
+   the text of a query, off the machine. With the local embedding provider `embed` and `search` do
+   neither, and a person who has told you that provider is in use has given their say-so for those
+   two. The CLI's own hints name these commands, and a hint is not the person's say-so. Section 6
+   says what each one sends and spends.
 
 ## 4. What a silence means
 
@@ -260,7 +265,9 @@ them. Printing the lines is free. Never add them to a crontab, or turn them back
 person's say-so.
 
 With `ATIF_SQL_EMBED_PROVIDER=gemma` the embedding model runs on the machine, and `embed` and
-`search` send nothing to Bedrock. That provider is the person's to set up.
+`search` cost nothing and send nothing to Bedrock. That provider is the person's to set up. To see
+which provider is in force, run `atif-sql embed --limit 1 --dry-run`: its plan names the `provider`,
+and it calls nothing.
 [What costs money](quickstart.md#what-costs-money) has the models and the regions.
 
 :::agent

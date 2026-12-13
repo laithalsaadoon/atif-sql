@@ -2,16 +2,18 @@
 title: What you can do
 description: Every task atif-sql handles, grouped by job, with the command for it, what you get, what it costs, and what it needs.
 sidebar:
-  order: -4
+  order: -3
 ---
 
 Start from what you want to know or keep. Each row gives the command, what you get, what it
-costs, and what it needs. Two defaults keep the rows short:
+costs, and what it needs. Your agent runs these commands once it has the guide, and each one
+does the same at your terminal. Two defaults keep the rows short:
 
-- **A row that says nothing about cost is free.** The command calls no model, and nothing leaves
-  your machine. A row marked **costs money** calls a paid model on Amazon Bedrock, and
-  [What costs money](quickstart.md#what-costs-money) says what each paid command spends and
-  sends.
+- **A row that says nothing about cost is free.** The command calls no model, and atif-sql sends
+  nothing off your machine. What your agent reads from a command's output goes to its model
+  provider as part of its conversation, like any file it opens. A row marked **costs money**
+  calls a paid model on Amazon Bedrock, and [What costs money](quickstart.md#what-costs-money)
+  says what each paid command spends and sends.
 - **A row that names no prerequisite needs only a corpus.** That is the directory of converted
   sessions that `atif-sql materialize` builds. The reading commands answer faster once
   `atif-sql lake rebuild` has run.
@@ -42,14 +44,19 @@ the [quick start](quickstart.md).
 | Your goal | Command | What you get, what it costs, what it needs |
 | --- | --- | --- |
 | See what you worked on | [`atif-sql sessions --since 7d`](../../docs/reference/cli.md#sessions) | One line per session, newest first: start, kind, steps, estimated cost, the first thing you typed, and the first sentence of the story where `analyze --narrate` has run. Pages of 50 with a cursor, and `--until`, `--kind`, and `--cwd` narrow the list. Automated audit sessions are left out unless you pass `--kind all`. It works out each session's kind first, which takes seconds on a large corpus. |
-| Find a moment by its words | [`atif-sql find '<terms>'`](../../docs/reference/cli.md#find) | Ranked snippets from messages, tool arguments, and tool results, each with a reference that `read` opens. A hit holds every term, and newer hits come first. It covers the last 30 days, and `--since all` covers every session. It scans, so the time it takes grows with the window, and it is fastest with the lake. |
+| Find a moment by its words | [`atif-sql find '<terms>'`](../../docs/reference/cli.md#find) | Snippets from messages, tool arguments, and tool results, each with a reference that `read` opens. A hit holds every term, and newer hits come first. It covers the last 30 days, and `--since all` covers every session. It scans, so the time it takes grows with the window, and it is fastest with the lake. |
 | Find a moment when you aren't sure of the words | [`atif-sql find --any '<terms>'`](../../docs/reference/cli.md#find) | Hits that hold at least one of your terms, the ones that hold more first. `--regex` reads the text as one regular expression in place of terms. |
 | Search one session's whole history for a word | [`atif-sql find --session <id> '<terms>'`](../../docs/reference/cli.md#find) | Hits from that session only. It searches the session's whole history, whatever its kind. A prefix of the id that no other session shares works. |
 | Find a moment in either agent's history | [`atif-sql find --all-corpora '<terms>'`](../../docs/reference/cli.md#find) | Hits from every corpus the lake holds. Each reference names the corpus it came from. Needs the lake. |
 | Read a passage word for word | [`atif-sql read '<ref>'`](../../docs/reference/cli.md#read) | The steps the reference names, in order, each with its message, tool calls, and tool results. At most 60 steps and 32,000 characters a call, and the output says what it cut and how to continue. Needs a reference that `sessions`, `find`, or `search` printed. |
 | See what happened around a step | [`atif-sql read <session> --around <step>`](../../docs/reference/cli.md#read) | That step with five steps on each side. `--from` and `--to` read a range, and `--full` lifts the character limit. A session id works, and so does a prefix of one that no other session shares. |
 
-## Write a query
+## Query the history
+
+Start with the [ready-made questions](ready-made-questions.md): the counts and rankings people
+ask for most are already written, and each is one `query` command with an argument to change.
+The rows here are for the rest. The first three show your agent the tables before it writes a
+statement, and the others are statements to run or adapt.
 
 | Your goal | Command | What you get, what it costs, what it needs |
 | --- | --- | --- |
@@ -66,20 +73,21 @@ the [quick start](quickstart.md).
 
 ## Search by meaning
 
-`find` matches words, and the commands in this group find steps by what they mean. With the
-default provider they call Cohere Embed v4 on Amazon Bedrock. That needs AWS credentials and
-access to the model in `us-east-1`, or in the region that `ATIF_SQL_REGION` names.
-[Search by meaning](quickstart.md#search-by-meaning) in the quick start shows a run and its
-output.
+`find` matches words, and the commands in this group find steps by what they mean. The embedding
+model runs on your machine with `ATIF_SQL_EMBED_PROVIDER=gemma` set, which is free and sends
+nothing. Without the variable it runs on Amazon Bedrock, which costs money and needs AWS
+credentials and access to Cohere Embed v4 in `us-east-1`, or in the region that
+`ATIF_SQL_REGION` names. [Search by meaning](quickstart.md#search-by-meaning) in the quick start
+walks through both routes.
 
 | Your goal | Command | What you get, what it costs, what it needs |
 | --- | --- | --- |
-| See what embedding would cover before you pay | [`atif-sql embed --limit 100 --dry-run`](../../docs/reference/cli.md#embed) | The plan: how many steps, which provider and model, and where the vectors go. Nothing is sent. |
-| Prepare your history for search by meaning | [`atif-sql embed --limit 100`](../../docs/reference/cli.md#embed) | A vector for each of up to 100 steps that have none. **Costs money** on Bedrock, and it sends step messages there. It refuses to run without `--limit N` or `--all`. The first run downloads DuckDB's `lance` extension, 242 MB. |
-| Find prior work when you remember the topic and not the words | [`atif-sql search '<text>'`](../../docs/reference/cli.md#search) | The ten steps closest in meaning to your text, each with its session, time, kind, a snippet, and a reference that `read` opens. **Costs money**: one query embedding on each call, and it sends the text you type. `--since`, `--until`, and `--kind` narrow it. Needs vectors from `embed`. |
-| Search without sending text off the machine | [`atif-sql embed --limit 200`](../../docs/reference/cli.md#embed) | With `ATIF_SQL_EMBED_PROVIDER=gemma` set, vectors that EmbeddingGemma 2 makes on your machine, in a store of their own that `search` then reads. Free, and nothing is sent. Needs the `local` extra (`uv tool install 'atif-sql[local]'`), a model download of about 1.5 GB on first use, and the `lance` extension. |
+| See what embedding would cover before you run it | [`atif-sql embed --limit 200 --dry-run`](../../docs/reference/cli.md#embed) | The plan: how many steps, which provider and model, and where the vectors go. It loads no model, and nothing is sent. |
+| Prepare your history for search by meaning, on your own machine | [`atif-sql embed --limit 200`](../../docs/reference/cli.md#embed) | **Free only with `ATIF_SQL_EMBED_PROVIDER=gemma` set. Without it, this command costs money: it calls Bedrock.** With it, a vector for each of up to 200 steps that have none, made by Google's EmbeddingGemma 2 on your machine, in a store of its own that `search` then reads, and nothing is sent. Needs the `local` extra (`uv tool install 'atif-sql[local]' --torch-backend cpu`), about 1.1 GB of packages on Linux. The first run needs the network for a model download of about 1.5 GB and for DuckDB's `lance` extension, 242 MB. On a CPU, embedding takes time that grows with the history, so start with a small `--limit`. It refuses to run without `--limit N` or `--all`. |
+| Prepare your history on Amazon Bedrock instead | [`atif-sql embed --limit 100`](../../docs/reference/cli.md#embed) | Without the variable, a vector for each of up to 100 steps that have none, from Cohere Embed v4. **Costs money**, and it sends step messages to Bedrock. The first run downloads the `lance` extension. |
+| Find prior work when you remember the topic and not the words | [`atif-sql search '<text>'`](../../docs/reference/cli.md#search) | The ten steps closest in meaning to your text, each with its session, time, kind, a snippet, and a reference that `read` opens. Free with `ATIF_SQL_EMBED_PROVIDER=gemma` set. Without it, it runs on Bedrock and **costs money**: one query embedding on each call, and it sends the text you type. `--since`, `--until`, and `--kind` narrow it. Needs vectors from `embed`, made by the provider in force. |
 | Search your Codex history by meaning | [`atif-sql search --corpus-root ~/.atif-sql/corpus/codex '<text>'`](../../docs/reference/cli.md#search) | Hits from the Codex corpus. `search`, `embed`, and `analyze` take no `--agent`, so you name the corpus this way or set `ATIF_SQL_AGENT=codex`. It costs what `search` costs, and it needs vectors from an `embed` run pointed at the same corpus. |
-| Search both agents' histories at once | [`atif-sql search --all-corpora '<text>'`](../../docs/reference/cli.md#search) | Hits from every corpus the lake holds, each with the name of its corpus. **Costs money** for one query embedding. Needs the lake, and vectors in each corpus you want hits from. |
+| Search both agents' histories at once | [`atif-sql search --all-corpora '<text>'`](../../docs/reference/cli.md#search) | Hits from every corpus the lake holds, each with the name of its corpus. It costs what `search` costs. Needs the lake, and vectors in each corpus you want hits from. |
 
 ## Analyze with a model
 
@@ -117,4 +125,5 @@ output.
 | Convert one Codex rollout | [`atif-sql convert --agent codex <rollout.jsonl>`](../../docs/reference/cli.md#convert) | The same two documents for a Codex rollout, plain or zstd-compressed. Needs one rollout file and no corpus. |
 
 Next, [Use it with your agent](with-your-agent.md) has the guide that lets your coding agent run
-these commands for you.
+these commands for you, and [Ready-made questions](ready-made-questions.md) lists the questions
+that need no SQL.

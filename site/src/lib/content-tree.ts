@@ -47,13 +47,13 @@ export interface AuthoredPage {
 }
 
 /**
- * The product pages in reading order: what atif-sql is, how to start, why it exists, what a person
- * and their agent do with it, and how it works.
+ * The product pages in reading order: what atif-sql is, how to start, why it exists, what an agent
+ * and the person it works for do with it, and how it works.
  *
- * This order is the sidebar's, the `llms.txt` index's, and, through `promote` in `astro.config.ts`,
- * the llms bundles'. `label` replaces the page title in the sidebar where the group already says
- * part of it. A page listed here and absent from `authored/` is left out everywhere, so the list
- * can name a page before its file exists.
+ * This order is the sidebar's, the `llms.txt` index's, and, through `promote` in
+ * `llms-patterns.json`, the llms bundles'. `label` replaces the page title in the sidebar where
+ * the group already says part of it. A page listed here and absent from `authored/` is left out
+ * everywhere, so the list can name a page before its file exists.
  *
  * The reverse is an error: a page under `authored/` that this list does not name is in no sidebar
  * group and not in `llms.txt`. `unlistedPages` reports it, and `tests/product-pages.test.ts` fails
@@ -67,13 +67,21 @@ const PRODUCT_PAGES: ReadonlyArray<{
   { path: "index.md", group: "start", label: "What it is" },
   { path: "quickstart.md", group: "start" },
   { path: "why.md", group: "start" },
-  { path: "what-you-can-do.md", group: "use" },
   { path: "with-your-agent.md", group: "use" },
+  { path: "ready-made-questions.md", group: "use" },
+  { path: "what-you-can-do.md", group: "use" },
   { path: "how-it-works.md", group: "how", label: "Overview" }
 ]
 
-/** The agent page: the last entry of "Use it", and the first entry of `llms.txt`. */
+/** The agent page: the second entry of "Use it", and the first entry of `llms.txt`. */
 const AGENT_PAGE = "agents.md"
+
+/**
+ * The product page the agent page follows in the sidebar: the page that tells a person how to
+ * hand the CLI to their agent, then the page written for that agent. When this page is absent,
+ * the agent page closes its group.
+ */
+const AGENT_PAGE_FOLLOWS = "with-your-agent.md"
 
 /**
  * A docs tree category: its directory, its sidebar label, and the shape Starlight is given.
@@ -330,8 +338,9 @@ const categoryGroup = (root: string, category: Category, collapsed: boolean): Si
  * The sidebar, product first: what atif-sql is and how to start, what a reader does with it, how
  * it works, the reference, and last the generated analysis of the codebase.
  *
- * - **Start here** and **Use it** hold the authored product pages. "For agents" closes "Use it":
- *   it is the page for the reader who is an agent, and every page links it from here.
+ * - **Start here** and **Use it** hold the authored product pages. "For agents" sits second in
+ *   "Use it", after the page that hands the CLI to an agent: it is the page for the reader who is
+ *   an agent, and every page links it from here.
  * - **How it works** opens with the reader-level overview, then holds the tree's Architecture and
  *   Behavior categories, collapsed, for the reader who wants the depth.
  * - **Reference** is the tree's Reference category: the CLI and the public API.
@@ -352,6 +361,16 @@ export const sidebar = (projectRoot: string): StarlightUserConfig["sidebar"] => 
     })
 
   const agents = authored.get(AGENT_PAGE)
+  const agentItem: SidebarItems =
+    agents === undefined ? [] : [{ label: agents.title, link: agents.route }]
+  // "Use it": the agent page directly after the page it follows, or last when that page is absent.
+  const follows = authored.has(AGENT_PAGE_FOLLOWS)
+  const use: SidebarItems = PRODUCT_PAGES.flatMap((entry) => {
+    const page = authored.get(entry.path)
+    if (entry.group !== "use" || page === undefined) return []
+    const item = { label: entry.label ?? page.title, link: page.route }
+    return entry.path === AGENT_PAGE_FOLLOWS ? [item, ...agentItem] : [item]
+  })
   const treeLanding = existsSync(join(root, TREE_LANDING))
 
   // A group with nothing to show is left out instead of drawn as a heading over nothing.
@@ -360,10 +379,7 @@ export const sidebar = (projectRoot: string): StarlightUserConfig["sidebar"] => 
 
   return [
     ...group("Start here", product("start")),
-    ...group("Use it", [
-      ...product("use"),
-      ...(agents === undefined ? [] : [{ label: agents.title, link: agents.route }])
-    ]),
+    ...group("Use it", follows ? use : [...use, ...agentItem]),
     ...group("How it works", [
       ...product("how"),
       ...categoryGroup(root, ARCHITECTURE, true),

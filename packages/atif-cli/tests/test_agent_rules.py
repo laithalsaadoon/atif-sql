@@ -2,8 +2,9 @@
 
 """The rules for answering from the log are stated once, and two copies are held to it.
 
-The guide a person pastes into their agent's instructions file is a fenced block in the
-README's "Use it with your agent" section, and it ends with a numbered list under `Rules:`.
+The guide a person appends to their agent's instructions file, which `atif-sql guide` prints,
+is a fenced block in the README's "Use it with your agent" section, and it ends with a
+numbered list under `Rules:`.
 That list is the owner. Two files repeat it with more text after each rule: the site's page
 for agents (`site/authored/agents.md`, the reason behind each rule) and the "Agent query
 workflow" section of `AGENTS.md` (the flags behind each rule).

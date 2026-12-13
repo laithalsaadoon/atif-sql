@@ -6,7 +6,7 @@
 # home — none of which needs an index.
 name = "atif-cli"
 version = "0.10.0"
-description = "atif-sql turns the session files Claude Code and Codex write into one history you can search and query on your own machine."
+description = "atif-sql gives your coding agent a memory of past sessions: one CLI it runs to list, search, read and query the Claude Code and Codex sessions on your machine."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]

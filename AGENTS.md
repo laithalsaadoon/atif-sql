@@ -546,7 +546,7 @@ SQL over the views. Recall comes first here because it's the common one.
    `--kind` narrow it, and a page is 50 lines with a `next_cursor`.
 2. `atif-sql find '<terms>'`: where the words came up (a command, a path,
    an error string). It reads step messages, tool arguments, and tool
-   results, makes no model call, and returns ranked snippets. It looks back
+   results, makes no model call, and returns snippets, newest first. It looks back
    30 days unless `--since` says otherwise, returns 20 hits (`-k`), and
    says `"more": true` when it cut some off. `atif-sql search '<text>'` is
    the other finder: by meaning, over step messages only. It embeds the
@@ -863,7 +863,7 @@ under site/authored/ carries `GENERATED-README-SECTION <anchor>` alone in a para
 `site/scripts/authored-pages.mjs` writes the body of that `##` section of README.md in its place,
 with links, heading levels, alerts, and diagram captions made right for a site page
 (`site/scripts/readme-sections.mjs` has each rule). So the opening of Quick start, Use it with
-your agent, and How it works is edited in README.md, and a README link to a file that is gone fails the site build. Each of those pages continues below its token with prose of its own, edited under site/authored/, which holds the depth the README leaves out.
+your agent, Ready-made questions, and How it works is edited in README.md, and a README link to a file that is gone fails the site build. Each of those pages continues below its token with prose of its own, edited under site/authored/, which holds the depth the README leaves out.
 What you can do is written by hand there in full, and `packages/atif-cli/tests/test_task_page.py` fails unless it has a row for every registered command that links the command's heading in docs/reference/cli.md. `atif-sql guide` prints the guide block in the "Use it with your agent" section of README.md from the `GUIDE` constant in `atif_cli/guide.py`: edit the two together, because `packages/atif-cli/tests/test_guide_cli.py` fails when they differ.
 The README links documentation by absolute URL (`https://laithalsaadoon.github.io/atif-sql/...`), because a relative link is dead on PyPI, and the include turns such a link into a link to the page. Text the README wraps in `<!-- readme-only:start -->` and
 `<!-- readme-only:end -->` is left out of every page: use it for
@@ -873,7 +873,7 @@ README.md that no authored page includes and `README_ONLY_SECTIONS` in `readme-s
 does not name with a reason, so a section added to the README needs one or the other. The sidebar is
 built in `site/src/lib/content-tree.ts`, product pages first: a page added under site/authored/ appears in it,
 in the `llms.txt` index, and at the head of `llms-full.txt` and `llms-small.txt` only once `PRODUCT_PAGES` there and
-`promote` in `site/astro.config.ts` name it, and `site/tests/product-pages.test.ts` fails on an
+`promote` in `site/src/lib/llms-patterns.json` name it, and `site/tests/product-pages.test.ts` fails on an
 authored page that `PRODUCT_PAGES` does not name.
 First-time setup: `mise trust && mise install && mise run install`.
 

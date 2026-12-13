@@ -1,5 +1,14 @@
 {
-  "promote": ["agents", "index*", "quickstart", "why", "what-you-can-do", "with-your-agent", "how-it-works"],
+  "promote": [
+    "agents",
+    "index*",
+    "quickstart",
+    "why",
+    "with-your-agent",
+    "ready-made-questions",
+    "what-you-can-do",
+    "how-it-works"
+  ],
   "exclude": [
     "readme",
     "reference/public-api",

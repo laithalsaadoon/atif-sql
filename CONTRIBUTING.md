@@ -50,7 +50,7 @@ table follows that list, one row a gate:
 | `lint:hooks` | `uv run lefthook validate` | a key in `lefthook.yml` that lefthook's own schema rejects |
 | `lint:pnpm-lock` | `python3 scripts/verify_single_yaml_document.py site/pnpm-lock.yaml` | `site/pnpm-lock.yaml` holding more than one YAML document, which GitHub's dependency graph cannot read |
 | `security:vex:check` | `uv run python scripts/vex_to_osv_config.py ... --check` | either `osv-scanner.toml` (root, beside `uv.lock`, and `site/`, beside `pnpm-lock.yaml`, since osv-scanner reads only the config in a lockfile's own directory) or the `allow-ghsas:` line of `.github/workflows/dependency-review.yml` drifting from `security/atif-sql.openvex.json`, or a ledger PURL version that `uv.lock` or `site/pnpm-lock.yaml` no longer locks; `mise run security:vex` re-renders both |
-| `docs:prose` | `python3 scripts/vale_gate.py` | an error-level Vale alert in `docs/**/*.md`, `site/authored/**/*.md`, `README.md`, `AGENTS.md` or `CONTRIBUTING.md`, a run that checked fewer files than that scope holds, or a glob that matched fewer files than its floor in `scripts/vale_gate.py` (`docs/**/*.md` at least 15, `site/authored/**/*.md` at least 7, each root file at least 1), or a rule whose warnings rose past its count in `.vale-baseline.json` (or that warns and is not in it); a baseline that is missing, empty, or does not parse fails as well. `.vale.ini` names the rules and why each one below error sits there, and a new term goes in `.vale/styles/config/vocabularies/atif-sql/accept.txt` |
+| `docs:prose` | `python3 scripts/vale_gate.py` | an error-level Vale alert in `docs/**/*.md`, `site/authored/**/*.md`, `README.md`, `AGENTS.md` or `CONTRIBUTING.md`, a run that checked fewer files than that scope holds, or a glob that matched fewer files than its floor in `scripts/vale_gate.py` (`docs/**/*.md` at least 15, `site/authored/**/*.md` at least 8, each root file at least 1), or a rule whose warnings rose past its count in `.vale-baseline.json` (or that warns and is not in it); a baseline that is missing, empty, or does not parse fails as well. `.vale.ini` names the rules and why each one below error sits there, and a new term goes in `.vale/styles/config/vocabularies/atif-sql/accept.txt` |
 | `test` | `uv run pytest --no-header -q` | `[tool.pytest.ini_options] testpaths = ["packages/*/tests", "fuzz", "conformance/tests"]` |
 
 Most gates declare `sources`, so mise skips one whose inputs have not moved by
@@ -122,8 +122,8 @@ the text that comes from the README.
 
 | Pages | Edit | How the text reaches the site |
 | --- | --- | --- |
-| The opening of Quick start, Use it with your agent, and How it works | `README.md` | Each page under `site/authored/` holds `GENERATED-README-SECTION` and the GitHub anchor of one `##` section of the README. `site/scripts/authored-pages.mjs` writes that section's body in its place, so the README and the site hold one text. |
-| The rest of those three pages, What you can do, Why it exists, the landing page, and For agents | The page's file under `site/authored/` | Copied as written. Below its token, a page holds the depth the README leaves out. `packages/atif-cli/tests/test_task_page.py` fails unless What you can do has a row for every command the CLI registers. The rules for answering from the log belong to the guide in the README: `packages/atif-cli/tests/test_agent_rules.py` fails unless For agents and `AGENTS.md` repeat each one in bold, in the guide's words and order, and `packages/atif-cli/tests/test_guide_cli.py` fails unless `atif-sql guide` prints the guide word for word. |
+| The opening of Quick start, Use it with your agent, Ready-made questions, and How it works | `README.md` | Each page under `site/authored/` holds `GENERATED-README-SECTION` and the GitHub anchor of one `##` section of the README. `site/scripts/authored-pages.mjs` writes that section's body in its place, so the README and the site hold one text. |
+| The rest of those four pages, What you can do, Why it exists, the landing page, and For agents | The page's file under `site/authored/` | Copied as written. Below its token, a page holds the depth the README leaves out. `packages/atif-cli/tests/test_task_page.py` fails unless What you can do has a row for every command the CLI registers. The rules for answering from the log belong to the guide in the README: `packages/atif-cli/tests/test_agent_rules.py` fails unless For agents and `AGENTS.md` repeat each one in bold, in the guide's words and order, and `packages/atif-cli/tests/test_guide_cli.py` fails unless `atif-sql guide` prints the guide word for word. |
 | Architecture, Behavior, Reference, and the Internals group | `docs/` | Copied by `site/scripts/sync-ccu.mjs`, which adds each page's title. |
 
 An included section is edited for the site as it is copied, and `site/scripts/readme-sections.mjs`
@@ -159,9 +159,10 @@ Three rules keep the README and the site together:
   `site/src/lib/content-tree.ts`, in five groups that run from the product to the code (Start
   here, Use it, How it works, Reference, Internals). To add a product page, write the file under
   `site/authored/`, add it to `PRODUCT_PAGES` there, and add its name to `promote` in
-  `site/astro.config.ts` so that it leads `llms-full.txt` and `llms-small.txt`. The `promote`
-  list is quoted in `security/atif-sql.openvex.json`, so change that statement and run
-  `mise run security:vex`. `site/tests/product-pages.test.ts` fails on a page under
+  `site/src/lib/llms-patterns.json` so that it leads `llms-full.txt` and `llms-small.txt`. The
+  `promote` list is quoted in `security/atif-sql.openvex.json`, so change that statement and run
+  `mise run security:vex`. Raise the floor for `site/authored/**/*.md` in `scripts/vale_gate.py`
+  with it. `site/tests/product-pages.test.ts` fails on a page under
   `site/authored/` that `PRODUCT_PAGES` does not name, because such a page is in no sidebar
   group and not in `llms.txt`.
 - **A hand-written link is a relative `.md` path, as GitHub renders it.** From a page under
