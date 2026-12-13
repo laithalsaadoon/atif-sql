@@ -201,7 +201,7 @@ Sources, in dispatch order:
   no sandbox, because the statements are the CLI's own with every value bound; `describe` binds
   none and names only a view the static catalog lists.
 - DuckDB in-process: the `find_text` macro at
-  `packages/atif-duck/src/atif_duck/infrastructure/find_text.py:134` and the `transcript` macro at
+  `packages/atif-duck/src/atif_duck/infrastructure/find_text.py:136` and the `transcript` macro at
   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2234`.
 
 ## `analyze`: one judgment stage

@@ -135,8 +135,8 @@ console script declared at `pyproject.toml:71`.
 | `DuckRegistry` | atif-duck | `register_views` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1024` |
 | `DuckRegistry` | atif-duck | `register_vss` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1695` |
 | `DuckRegistry` | atif-duck | `register_macros` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2001` |
-| `DuckRegistry` | atif-duck | `register_authorship` | `packages/atif-duck/src/atif_duck/infrastructure/authorship.py:121` |
-| `DuckRegistry` | atif-duck | `register_find_text` | `packages/atif-duck/src/atif_duck/infrastructure/find_text.py:208` |
+| `DuckRegistry` | atif-duck | `register_authorship` | `packages/atif-duck/src/atif_duck/infrastructure/authorship.py:118` |
+| `DuckRegistry` | atif-duck | `register_find_text` | `packages/atif-duck/src/atif_duck/infrastructure/find_text.py:210` |
 | `DuckRegistry` | atif-duck | `register_analytics` | `packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191` |
 | `DuckRegistry` | atif-duck | `attach_lake_for_query` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1026` |
 | `DuckRegistry` | atif-duck | `sync_sessions` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:915`, the method of `DuckLakeSessionSink` at `:895` |

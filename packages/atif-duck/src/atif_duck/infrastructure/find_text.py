@@ -43,8 +43,10 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from atif_duck.domain.find_text import (
+    ARGUMENTS_TEXT_SQL,
     MATCH_END,
     MATCH_START,
+    RESULT_TEXT_SQL,
     SNIPPET_CONTEXT_CHARS,
     SNIPPET_ELLIPSIS,
     SNIPPET_MATCH_CHARS,
@@ -147,7 +149,7 @@ FIND_TEXT_DDL = SqlFragment(
                 SELECT session_id, step_id, ts, 'agent',
                        'arguments',
                        tool_name,
-                       array_to_string(json_extract_string(tool_input, '$.*'), chr(10))
+                       {ARGUMENTS_TEXT_SQL}
                   FROM tool_calls
                  WHERE list_contains(CAST(surfaces AS VARCHAR[]), 'arguments')
                    AND {_SCOPE}
@@ -155,7 +157,7 @@ FIND_TEXT_DDL = SqlFragment(
                 SELECT session_id, step_id, ts, 'agent',
                        'results',
                        CAST(NULL AS VARCHAR),
-                       json_extract_string(content, '$')
+                       {RESULT_TEXT_SQL}
                   FROM tool_results
                  WHERE list_contains(CAST(surfaces AS VARCHAR[]), 'results')
                    AND {_SCOPE}

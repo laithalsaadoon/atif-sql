@@ -195,12 +195,12 @@ it carries no layers contract (`pyproject.toml:557`).
 - `packages/atif-duck/src/atif_duck/infrastructure/authorship.py`: the `step_author` macro,
   the `user_steps`, `human_turns`, and `session_outcomes` views, and the `session_briefs` table
   macro behind the `sessions` command, registered after the core macros and before `find_text`
-  (`packages/atif-duck/src/atif_duck/infrastructure/authorship.py:121`, `:187`).
+  (`packages/atif-duck/src/atif_duck/infrastructure/authorship.py:118`, `:184`).
 - `packages/atif-duck/src/atif_duck/domain/find_text.py` and
   `packages/atif-duck/src/atif_duck/infrastructure/find_text.py`: the names and bounds of keyword
   search, and the `find_text` table macro that scans step messages, tool arguments, and tool
   results for a list of terms
-  (`packages/atif-duck/src/atif_duck/infrastructure/find_text.py:134`).
+  (`packages/atif-duck/src/atif_duck/infrastructure/find_text.py:136`).
 - `packages/atif-duck/src/atif_duck/domain/embedding_guard.py`: the read-side provider and
   dimension guard, a deliberate twin of atif-embed's copy because the independence contract forbids
   sharing it (`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:5`).

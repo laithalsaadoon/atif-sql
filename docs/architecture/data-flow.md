@@ -248,7 +248,7 @@ a model.
    page that isn't the last carries `next_cursor` (`:257`).
 4. `find` runs the `find_text` table macro once, which scans step messages, tool arguments, and
    tool results for the terms inside the window
-   (`packages/atif-duck/src/atif_duck/infrastructure/find_text.py:134`). Hits are ordered by terms
+   (`packages/atif-duck/src/atif_duck/infrastructure/find_text.py:136`). Hits are ordered by terms
    matched, then newest first, then by keys that make equal hits repeat in one order, and one row
    past the cap is fetched so `more` costs no second query
    (`packages/atif-cli/src/atif_cli/find.py:66-77`, `:246`).

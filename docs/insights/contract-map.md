@@ -960,7 +960,7 @@ rather than skipping a file that no longer contains the current version; the gua
   `step.extra["is_meta"]` on a Claude Code user step
   (`packages/atif-converter/src/atif_converter/domain/enrichment.py:89-90`), and `user_steps.author` reads
   them to overrule a text that reads as a person's
-  (`packages/atif-duck/src/atif_duck/infrastructure/authorship.py:139-155`). atif-analytics can't
+  (`packages/atif-duck/src/atif_duck/infrastructure/authorship.py:136-152`). atif-analytics can't
   import atif-duck, so `packages/atif-analytics/src/atif_analytics/domain/authorship.py:44-142`
   carries a twin that its pipelines and transcript renderer read. The twin is pinned as source
   text by `packages/atif-duck/tests/test_authorship_twin_pin.py:77`, and

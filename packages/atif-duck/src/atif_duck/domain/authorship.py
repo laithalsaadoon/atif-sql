@@ -261,6 +261,34 @@ STEP_AUTHOR_CASE_SQL: SqlFragment = _step_author_case()
 USER_STEP_AUTHOR_SQL: SqlFragment = _user_step_author_case()
 INTERRUPT_PREDICATE_SQL: SqlFragment = _interrupt_predicate()
 
+#: A session's kind from its opening user step's author and its human-turn
+#: count (``first_user_author``, ``human_turns``): the one statement of the
+#: rule, read by ``session_outcomes`` and by the text index's passages.
+SESSION_KIND_CASE_SQL: SqlFragment = SqlFragment(
+    "CASE WHEN first_user_author = 'audit_prompt' THEN 'turn_audit' "
+    "WHEN human_turns <= 1 THEN 'one_shot_job' ELSE 'interactive' END"
+)
+
+
+def session_kinds_select(steps: SqlFragment) -> SqlFragment:
+    """``(session_id, kind)`` for every session of ``steps`` that has a main-chain step.
+
+    ``steps`` is a relation shaped like the ``steps`` view. The kind is the
+    one ``session_outcomes`` reports, worked out the same way, with the
+    ``step_author`` rule written inline so the statement needs no macro: the
+    text index's writer runs it on a connection that registers no catalog.
+    """
+    return SqlFragment(
+        f"SELECT session_id, {SESSION_KIND_CASE_SQL} AS kind FROM ("  # noqa: S608  # nosec B608 - module constants and a SqlFragment relation
+        "SELECT session_id, "
+        "arg_min(author, step_id) FILTER (WHERE source = 'user') AS first_user_author, "
+        "count(*) FILTER (WHERE author = 'human') AS human_turns FROM ("
+        f"SELECT session_id, step_id, source, {USER_STEP_AUTHOR_SQL} AS author FROM ("
+        f"SELECT *, {STEP_AUTHOR_CASE_SQL} AS text_author FROM ("
+        f"SELECT *, source AS src, message AS msg FROM {steps} WHERE NOT is_sidechain"
+        "))) GROUP BY session_id)"
+    )
+
 
 __all__ = [
     "AUDIT_KINDS",
@@ -274,6 +302,8 @@ __all__ = [
     "MACHINE_AUTHOR",
     "ORIGIN_AUTHOR_RULES",
     "SESSION_KINDS",
+    "SESSION_KIND_CASE_SQL",
     "STEP_AUTHOR_CASE_SQL",
     "USER_STEP_AUTHOR_SQL",
+    "session_kinds_select",
 ]

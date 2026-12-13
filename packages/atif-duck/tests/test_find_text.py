@@ -22,6 +22,7 @@ import duckdb
 import pytest
 from duck_fixtures import READ_PATHS, register_via
 
+from atif_duck.domain.authorship import SESSION_KIND_CASE_SQL
 from atif_duck.domain.catalog import DESCRIPTIONS
 from atif_duck.domain.find_text import (
     AUDIT_KINDS,
@@ -465,10 +466,11 @@ def test_kind_is_the_session_outcomes_kind(con: duckdb.DuckDBPyConnection) -> No
 
 
 def test_the_kinds_are_the_ones_session_outcomes_assigns() -> None:
-    source = inspect.getsource(authorship_infra)
+    """The rule is stated once, in the domain, and the view reads that statement."""
     for kind in SESSION_KINDS:
-        assert f"'{kind}'" in source
+        assert f"'{kind}'" in SESSION_KIND_CASE_SQL
         assert kind in DESCRIPTIONS["session_outcomes"]
+    assert "{SESSION_KIND_CASE_SQL} AS kind" in inspect.getsource(authorship_infra)
     assert set(AUDIT_KINDS) < set(SESSION_KINDS)
 
 
