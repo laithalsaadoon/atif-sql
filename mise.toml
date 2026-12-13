@@ -145,7 +145,7 @@ run = "uv run ty check"
 
 [tasks."typecheck:pyright"]
 description = "Second type checker: pyright in strict mode over the same trees ty reads"
-# One of the gates `check` depends on. ty is pre-1.0 (0.0.x), so a rule it has not yet implemented is a
+# One of the gates `check` depends on. A rule ty does not implement, or reads another way, is a
 # hole no strictness setting of its own can close — pyright strict is the independent read on
 # that hole, and the overlap is the point rather than the waste.
 #

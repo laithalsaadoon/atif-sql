@@ -668,8 +668,8 @@ output = "coverage.xml"
 # ---------------------------------------------------------------------------
 # pyright — a SECOND type checker over the same trees ty checks.
 #
-# ty is Astral's checker and is pre-1.0 (0.0.x), so a rule it does not yet
-# implement is a hole no amount of strictness in its own config closes. pyright
+# ty is Astral's checker, and a rule it does not implement, or reads another
+# way, is a hole no amount of strictness in its own config closes. pyright
 # in strict mode is the independent second opinion on that hole. Both run; the
 # overlap is the point, not redundancy.
 #
