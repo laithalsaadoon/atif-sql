@@ -28,6 +28,7 @@ from atif_conformance.live_codex.standin import (
     UNSCRIPTED,
     StandIn,
     UnscriptableError,
+    asked_model,
     offered_tools,
     response_events,
 )
@@ -251,6 +252,14 @@ def test_the_tools_on_offer_are_read_from_a_body_of_any_shape() -> None:
     assert offered_tools(["tools"]) == ()
 
 
+def test_the_model_asked_for_is_read_from_a_body_of_any_shape() -> None:
+    assert asked_model({"model": "a-model", "input": "a prompt"}) == "a-model"
+    assert asked_model({"model": {"name": "a-model"}}) == ""
+    assert asked_model({"input": "a prompt"}) == ""
+    assert asked_model(None) == ""
+    assert asked_model(["model"]) == ""
+
+
 def test_a_compressed_request_body_is_read_for_its_tools(standin: StandIn) -> None:
     standin.script("turn a", [ModelResponse((Output("shell", "ls"),))])
     status, events = _post(standin, _EXEC_COMMAND, compress=True)
@@ -295,7 +304,7 @@ def test_another_path_on_the_stand_in_is_a_side_call_and_gets_no_invented_answer
     ]
 
 
-def test_the_log_holds_what_was_asked_and_how_it_was_answered_and_no_header_or_body(
+def test_the_log_holds_what_was_asked_and_how_it_was_answered_and_no_header_or_prompt(
     standin: StandIn, tmp_path: Path
 ) -> None:
     standin.script("turn a", [_text("answer text the log must not hold")])
@@ -312,6 +321,8 @@ def test_the_log_holds_what_was_asked_and_how_it_was_answered_and_no_header_or_b
             "kind": "model",
             "status": 200,
             "note": "",
+            # The one member of a body the log keeps: the name of the model the call asked for.
+            "model": "m",
         },
         {
             "turn": "turn a",
@@ -320,6 +331,7 @@ def test_the_log_holds_what_was_asked_and_how_it_was_answered_and_no_header_or_b
             "kind": "outbound",
             "status": 403,
             "note": "",
+            "model": "",
         },
     ]
     for secret in (_KEY, _PROMPT, "answer text"):

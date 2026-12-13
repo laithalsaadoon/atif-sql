@@ -18,7 +18,9 @@ release workflow knows it tested the release it installed.
 With the stand-in the set also says what each rollout must hold
 (``SessionSet.scripted``): the prompts, messages, reasoning, commands, model
 and token counts of its scenario, which the ``values`` row asks the converted
-trajectory for. Against the real model nothing is scripted, so it does not.
+trajectory for. The model is the one the recorder configured, or, for the
+scenario that configures none, the one the CLI asked the stand-in for.
+Against the real model nothing is scripted, so it does not.
 
 Every way the recording can fail to deliver is a ``not-run`` with its
 reason: no binary, another version than the one asked for, a CLI that exits
@@ -36,7 +38,6 @@ import shutil
 from typing import TYPE_CHECKING, Final
 
 from atif_conformance.live_codex.recorder import (
-    MODEL,
     REAL_KEY_VARIABLE,
     RECORDER_FILE,
     SCENARIO_FILES,
@@ -169,9 +170,9 @@ def _recorded(
         if options.real_model
         else tuple(
             scripted_session(
-                scenario, rollout, model=MODEL, file=f"{SCENARIO_FILES}/{scenario.name}.json"
+                scenario, rollout, model=model, file=f"{SCENARIO_FILES}/{scenario.name}.json"
             )
-            for scenario, rollout in recording.rollouts
+            for scenario, rollout, model in recording.rollouts
         )
     )
     return dataclasses.replace(

@@ -926,7 +926,11 @@ how to read each row, and where each kind of fix goes.
   (`SessionSet.scripted`): the stand-in scripted every answer, so the
   prompts, answers, reasoning, tool calls and results, model, and token
   counts are known. A scenario file says what a script cannot (`result_holds`,
-  `result_is_error`, `kept_as_summary`).
+  `result_is_error`, `kept_as_summary`). One Codex scenario sets
+  `release_default_model` and runs with no model configured, so its rollout
+  names the model that release defaults to: the recorder reads the name off
+  the model call, the `values` row asks each agent step for it, and the
+  `price` row says whether the price table holds it.
 - The legs. `shapes` holds the sessions to the allowlist. `convert` runs the
   converter, the vendored validator, and the price table, and its `values`
   row checks that the trajectories carry what the sessions held

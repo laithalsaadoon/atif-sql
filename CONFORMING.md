@@ -64,7 +64,7 @@ Sessions come from three sources, and each row says which one it ran over:
 - `live`: fresh sessions, recorded by driving the installed `claude` and `codex` through
   scripted scenarios (a text turn, a tool call, a failing tool, thinking or reasoning,
   compaction, for Claude Code a sub-agent, and for Codex a second turn that resumes the
-  session) in a throwaway configuration directory. The
+  session and a turn with no model configured) in a throwaway configuration directory. The
   CLI talks to a stand-in for its model endpoint on `127.0.0.1` that replays scripted
   responses, so the real CLI writes a real session file at its real version with no model
   call and no credential. Because the stand-in scripted every answer, the tool knows what
@@ -170,9 +170,15 @@ The CLI writes something the allowlist, `conformance/known_shapes.json`, does no
 - **`convert`** and **`validate`**: the converter raised, or wrote a trajectory the vendored
   validator rejects. The row names the session and the agent's `*_conversion.py`.
 - **`price`**: a model has no price. Refresh the price table with
-  `scripts/update_prices.py`; never edit the JSON by hand. When the row says steps used
-  tokens and name no model, no price is missing: the conversion lost the model, and the row
-  names the conversion module and the member each agent's sessions carry it in.
+  `scripts/update_prices.py`; never edit the JSON by hand. Over `live` Codex sessions the
+  model is usually the release's new default: the `07-default-model` scenario runs with no
+  model configured, so the rollout names the model that release picks (every other scenario
+  runs as a model the recorder names, which the table holds). From Codex 0.177.3 that
+  default is `gpt-6.3-astra`, for everyone who configures no model. When no litellm
+  release prices the model yet, check its rates on the vendor's pricing page and add it to
+  `OVERRIDES` in the script with that source. When the row says steps used tokens and name
+  no model, no price is missing: the conversion lost the model, and the row names the
+  conversion module and the member each agent's sessions carry it in.
 - **`values`**: the conversion ran, the validator accepted the result, and something the
   session held is not in the trajectory. "No agent step names a model, in N of them" means
   the whole set lost that kind of value, which is what reading a renamed member looks like;
@@ -354,8 +360,10 @@ On a pull request the workflow runs the tool's tests and `mise run conformance:o
 
 `--real-model` drives the CLI against the real model endpoint with the credentials in your
 environment instead of the stand-in. It spends money, it is never the default, and no test
-or workflow sets it. Use it when you suspect the stand-in is hiding a shape the real API
-produces.
+or workflow sets it. The Codex scenarios run as the recorder's own model, except
+`07-default-model`, which runs as whatever model the installed release defaults to, at that
+model's rates, and fails the recording when your key has no access to it. Use the flag when
+you suspect the stand-in is hiding a shape the real API produces.
 
 ## What the tool does not check
 

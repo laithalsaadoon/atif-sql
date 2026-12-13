@@ -22,8 +22,9 @@ wire API current Codex releases speak). The server does three things:
   listing) gets a 404 and a line in the log.
 
 Every request is logged with the scenario turn it arrived in. The log holds
-the method, the target, what kind of call it was and how it was answered:
-never a header or a body, so the placeholder key and the prompts stay out of
+the method, the target, what kind of call it was and how it was answered, and
+for a model call the name of the model it asked for: never a header, and
+nothing else of a body, so the placeholder key and the prompts stay out of
 it.
 
 A shell call is scripted as a command, and the server writes it in the form
@@ -134,7 +135,8 @@ class LoggedRequest:
     ``turn`` is the label of the scenario turn that was running (empty when
     none was). ``target`` is the request path, or the ``host:port`` or URL of
     a call addressed elsewhere. ``note`` says why a model call was answered
-    with an error.
+    with an error, and ``model`` is the model name a model call asked for
+    (empty when its body named none).
     """
 
     turn: str
@@ -143,6 +145,15 @@ class LoggedRequest:
     kind: str
     status: int
     note: str = ""
+    model: str = ""
+
+
+def asked_model(body: object) -> str:
+    """The model name a model call asks for, or the empty string when its body names none."""
+    if not isinstance(body, dict):
+        return ""
+    model = cast("dict[str, Any]", body).get("model")
+    return model if isinstance(model, str) else ""
 
 
 def offered_tools(body: object) -> tuple[str, ...]:
@@ -343,21 +354,25 @@ class StandIn:
         return int(status), "application/json", payload
 
     def _answer_model_call(self, method: str, target: str, body: object) -> tuple[int, str, bytes]:
+        model = asked_model(body)
         with self._lock:
             turn = self._turn
+
+            def logged(status: int, note: str = "") -> None:
+                entry = LoggedRequest(turn, method, target, MODEL_CALL, status, note, model)
+                self._log.append(entry)
+
             if not self._queue:
-                note = UNSCRIPTED
-                self._log.append(LoggedRequest(turn, method, target, MODEL_CALL, _FAILED, note))
-                return _FAILED, "application/json", _error(note)
+                logged(_FAILED, UNSCRIPTED)
+                return _FAILED, "application/json", _error(UNSCRIPTED)
             self._serial += 1
             try:
                 events = response_events(self._queue[0], offered_tools(body), self._serial)
             except UnscriptableError as exc:
-                note = str(exc)
-                self._log.append(LoggedRequest(turn, method, target, MODEL_CALL, _FAILED, note))
-                return _FAILED, "application/json", _error(note)
+                logged(_FAILED, str(exc))
+                return _FAILED, "application/json", _error(str(exc))
             del self._queue[0]
-            self._log.append(LoggedRequest(turn, method, target, MODEL_CALL, int(HTTPStatus.OK)))
+            logged(int(HTTPStatus.OK))
         return int(HTTPStatus.OK), "text/event-stream", event_stream(events)
 
 
@@ -417,6 +432,7 @@ __all__ = [
     "LoggedRequest",
     "StandIn",
     "UnscriptableError",
+    "asked_model",
     "event_stream",
     "offered_tools",
     "response_events",

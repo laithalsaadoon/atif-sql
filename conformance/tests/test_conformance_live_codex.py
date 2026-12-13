@@ -51,6 +51,8 @@ import urllib.request
 
 VERSION = {version!r}
 MODE = {mode!r}
+# The model this "release" runs as when its config names none.
+DEFAULT_MODEL = "a-model-no-table-prices" if MODE == "unpriced-default" else "gpt-5.1"
 arguments = sys.argv[1:]
 
 if arguments == ["--version"]:
@@ -66,6 +68,9 @@ home = pathlib.Path(os.environ["CODEX_HOME"])
 config = tomllib.loads((home / "config.toml").read_text())
 provider = config["model_providers"][config["model_provider"]]
 key = os.environ[provider["env_key"]]
+MODEL = config.get("model", DEFAULT_MODEL)
+# The model the rollout names: a release that writes another name than the one it asked for.
+WRITTEN_MODEL = "a-name-it-never-asked-for" if MODE == "misnames-default" else MODEL
 with open("seen-environment.jsonl", "a") as seen:
     seen.write(json.dumps(dict(os.environ)) + "\n")
 
@@ -107,7 +112,12 @@ def call(history):
     request = urllib.request.Request(
         provider["base_url"] + "/responses",
         data=json.dumps(
-            {{"model": config["model"], "input": history, "stream": True, "tools": TOOLS}}
+            {{
+                **({{}} if MODE == "unnamed-model" else {{"model": MODEL}}),
+                "input": history,
+                "stream": True,
+                "tools": TOOLS,
+            }}
         ).encode(),
         headers={{"content-type": "application/json", "authorization": f"Bearer {{key}}"}},
     )
@@ -181,7 +191,7 @@ if not resume:
     meta.update(originator="codex_exec", cli_version=VERSION, source="exec")
     note("session_meta", {{**meta, "model_provider": config["model_provider"]}})
 note("event_msg", {{"type": "task_started", "turn_id": turn}})
-note("turn_context", {{"turn_id": turn, "cwd": os.getcwd(), "model": config["model"]}})
+note("turn_context", {{"turn_id": turn, "cwd": os.getcwd(), "model": WRITTEN_MODEL}})
 prompt = {{"type": "message", "role": "user"}}
 prompt["content"] = [{{"type": "input_text", "text": arguments[-1]}}]
 note("response_item", prompt)
@@ -459,6 +469,12 @@ def test_a_second_recording_in_the_same_working_directory_starts_from_an_empty_t
             "the request offers no shell tool the stand-in can call (offered: none;",
             "conformance/atif_conformance/live_codex/standin.py",
         ),
+        (
+            "unnamed-model",
+            {**_TEXT_SCENARIO, "release_default_model": True},
+            "its model call(s) asked for none where one model name was expected",
+            "conformance/atif_conformance/live_codex/standin.py",
+        ),
     ],
 )
 def test_a_cli_that_does_not_follow_the_script_is_not_run_with_the_reason(
@@ -637,7 +653,10 @@ def test_the_set_says_what_each_rollout_must_hold(tmp_path: Path) -> None:
     )
     by_name = {entry.scenario: entry for entry in session_set.scripted}
     assert {entry.session for entry in session_set.scripted} == set(session_set.sessions)
-    assert {entry.model for entry in session_set.scripted} == {MODEL}
+    # The one scenario that leaves the model to the release scripts the model the CLI asked for.
+    assert by_name["07-default-model"].model == "gpt-5.1"
+    named = {entry.model for entry in session_set.scripted if entry.scenario != "07-default-model"}
+    assert named == {MODEL}
     reasoning = by_name["04-reasoning"]
     assert reasoning.file == "conformance/scenarios/codex/04-reasoning.json"
     assert reasoning.agent_texts == ("notes.txt has one line.",)
@@ -651,6 +670,73 @@ def test_the_set_says_what_each_rollout_must_hold(tmp_path: Path) -> None:
     assert reasoning.cached_tokens == 1200
     (failing,) = by_name["03-failing-command"].calls
     assert failing.result_is_error is True
+
+
+def test_a_release_whose_default_model_has_no_price_is_drift_at_the_price(
+    tmp_path: Path,
+) -> None:
+    options = make_options(
+        tmp_path / "work",
+        agents=(AgentSource.CODEX,),
+        sources=("live",),
+        legs=("shapes", "convert"),
+        codex_bin=_fake_codex(tmp_path / "bin", "unpriced-default"),
+    )
+    report = run(options)
+    drift = {result.check: result for result in report.results if result.status is Status.DRIFT}
+    assert set(drift) == {"price"}, report.to_markdown()
+    (line,) = drift["price"].evidence
+    assert line.startswith("`a-model-no-table-prices` has no price, first in ")
+    assert drift["price"].fix_here[0].file.endswith("model_prices.json")
+    # The session still carries everything its scenario scripted, the asked-for model included.
+    values = next(result for result in report.results if result.check == "values")
+    assert values.status is Status.PASS
+
+
+def test_a_default_model_the_rollout_names_differently_is_drift_at_the_values(
+    tmp_path: Path,
+) -> None:
+    options = make_options(
+        tmp_path / "work",
+        agents=(AgentSource.CODEX,),
+        sources=("live",),
+        legs=("shapes", "convert"),
+        codex_bin=_fake_codex(tmp_path / "bin", "misnames-default"),
+    )
+    report = run(options)
+    drift = {result.check: result for result in report.results if result.status is Status.DRIFT}
+    assert "values" in drift, report.to_markdown()
+    evidence = "\n".join(drift["values"].evidence)
+    assert "scenario 07-default-model: 1 of 1 agent step(s) do not name the scripted model" in (
+        evidence
+    )
+    assert "`gpt-5.1`" in evidence
+
+
+def test_the_default_model_scenario_runs_with_no_model_configured(tmp_path: Path) -> None:
+    default = {**_TEXT_SCENARIO, "release_default_model": True}
+    session_set = _set(_collect(tmp_path, "ok", default, _TEXT_SCENARIO))
+    # The config on disk is the last scenario's, which names the recorder's model again.
+    config_path = tmp_path / "work" / "live" / "codex" / "codex-home" / "config.toml"
+    assert tomllib.loads(config_path.read_text(encoding="utf-8"))["model"] == MODEL
+    assert [entry.model for entry in session_set.scripted] == ["gpt-5.1", MODEL]
+    # The stand-in's log names the model each call asked for, and nothing else of a body.
+    log = _request_log(tmp_path)
+    assert [entry["model"] for entry in log] == ["gpt-5.1", MODEL]
+    assert {key for entry in log for key in entry} == {
+        "turn",
+        "method",
+        "target",
+        "kind",
+        "status",
+        "note",
+        "model",
+    }
+    models = []
+    for rollout in session_set.sessions:
+        records = [json.loads(line) for line in rollout.read_text(encoding="utf-8").splitlines()]
+        models += [r["payload"]["model"] for r in records if r["type"] == "turn_context"]
+    assert sorted(models) == sorted(["gpt-5.1", MODEL])
 
 
 def test_a_real_model_recording_scripts_nothing(tmp_path: Path) -> None:

@@ -47,6 +47,7 @@ def test_the_committed_scenarios_cover_what_the_rollout_format_carries() -> None
         "04-reasoning",
         "05-follow-up",
         "06-compaction",
+        "07-default-model",
     ]
     assert _kinds(scenarios["01-text"]) == [MESSAGE]
     assert scenarios["01-text"].sandbox == SANDBOX_READ_ONLY
@@ -56,6 +57,11 @@ def test_the_committed_scenarios_cover_what_the_rollout_format_carries() -> None
     assert len(scenarios["05-follow-up"].turns) == 2
     assert scenarios["06-compaction"].config == {"model_auto_compact_token_limit": 1000}
     assert scenarios["06-compaction"].model_calls == 3
+    assert _kinds(scenarios["07-default-model"]) == [MESSAGE]
+    # One scenario leaves the model to the release, so a new default model reaches the price row.
+    assert [name for name, entry in scenarios.items() if entry.release_default_model] == [
+        "07-default-model"
+    ]
     assert all(scenario.summary for scenario in scenarios.values())
 
 
@@ -93,6 +99,7 @@ def test_a_scenario_file_is_read_with_its_defaults(tmp_path: Path) -> None:
     scenario = load_scenario(path)
     assert scenario.name == "07-minimal"
     assert (scenario.sandbox, scenario.config, scenario.files) == (SANDBOX_READ_ONLY, {}, {})
+    assert scenario.release_default_model is False
     assert scenario.turns[0].responses[0].usage == Usage()
     assert scenario.model_calls == 1
 
@@ -213,6 +220,11 @@ def _planted(change: str) -> dict[str, Any]:
         document["config"] = {"features": {"plugins": True}}
     elif change == "a result described on a message":
         document["turns"][0]["responses"][1]["output"] = [{"message": "Done.", "result_holds": "x"}]
+    elif change == "a default model flag that is not a boolean":
+        document["release_default_model"] = "yes"
+    elif change == "a default model and a configured one":
+        document["release_default_model"] = True
+        document["config"] = {"model": "a-model"}
     elif change == "a failed flag that is not a boolean":
         _first_response(document)["output"] = [{"shell": "ls", "result_is_error": "yes"}]
     else:
@@ -241,6 +253,8 @@ def _planted(change: str) -> dict[str, Any]:
         ("config value that is a table", "`config.features` must be a string"),
         ("a result described on a message", "only a `shell` entry has a result to describe"),
         ("a failed flag that is not a boolean", "`result_is_error` true or false"),
+        ("a default model flag that is not a boolean", "`release_default_model` must be true"),
+        ("a default model and a configured one", "`config.model` names one"),
     ],
 )
 def test_a_scenario_that_cannot_be_run_as_written_is_refused_with_the_file_and_the_problem(
@@ -317,6 +331,28 @@ def test_the_config_puts_the_scenarios_keys_at_the_top_and_the_provider_in_its_t
         "analytics": {"enabled": False},
         "features": {"plugins": False},
     }
+
+
+def test_a_default_model_scenario_runs_with_no_model_in_its_config(tmp_path: Path) -> None:
+    document = {**_valid(), "release_default_model": True}
+    path = tmp_path / "09-default.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    scenario = load_scenario(path)
+    assert scenario.release_default_model is True
+    text = config_toml(
+        scenario,
+        provider="stand-in",
+        base_url="http://127.0.0.1:4010/v1",
+        key_variable="A_KEY_VARIABLE",
+        sandbox=SANDBOX_FULL_ACCESS,
+    )
+    config = tomllib.loads(text)
+    assert "model" not in config
+    assert config["model_provider"] == "stand-in"
+    scripted = scripted_session(
+        scenario, Path("rollout.jsonl"), model="the-model-asked-for", file="scenarios/09.json"
+    )
+    assert scripted.model == "the-model-asked-for"
 
 
 def test_the_committed_scenarios_sit_where_the_design_puts_them() -> None:

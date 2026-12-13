@@ -25,6 +25,9 @@ does not wait for a person. The sandbox mode is the scenario's.
 AFTER EACH TURN the recorder holds the run to the script: the CLI exited 0
 inside its time, the stand-in was asked for every scripted response and for
 no other, and a rollout file exists that was not there before the scenario.
+A scenario that leaves the model to the release must also have asked the
+stand-in for one model name in every call, which is the model the rollout has
+to name.
 A turn that fails any of these stops the recording with the reason
 (:class:`RecordingError`); a recording that only half followed its script
 is not handed over as sessions.
@@ -64,6 +67,8 @@ if TYPE_CHECKING:
     from atif_conformance.live_codex.scenarios import ConfigValue, Scenario
 
 #: The model the scenarios run as: one the price table holds, so a healthy recording prices.
+#: A scenario that sets ``release_default_model`` runs with no model named, as the model the
+#: installed release defaults to.
 MODEL: Final = "gpt-5.1-codex"
 
 #: The seconds one ``codex exec`` gets before it is stopped.
@@ -121,8 +126,9 @@ class Recording:
     script (0 with a real model). ``refused`` are the targets of calls the
     CLI addressed to other hosts, and ``side_calls`` the paths it asked the
     stand-in for that are not a model call, each once. ``rollouts`` holds,
-    per scenario in run order, the scenario and the rollout file the CLI
-    wrote for it.
+    per scenario in run order, the scenario, the rollout file the CLI wrote
+    for it, and the model it ran as: :data:`MODEL`, or the model its calls
+    asked the stand-in for when the scenario left the model to the release.
     """
 
     sessions_root: Path
@@ -130,7 +136,7 @@ class Recording:
     model_calls: int
     refused: tuple[str, ...] = ()
     side_calls: tuple[str, ...] = ()
-    rollouts: tuple[tuple[Scenario, Path], ...] = ()
+    rollouts: tuple[tuple[Scenario, Path, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,7 +226,8 @@ def config_toml(
 ) -> str:
     """The ``config.toml`` one scenario runs under."""
     top: dict[str, ConfigValue] = {
-        "model": MODEL,
+        # No `model` key is how the CLI is asked for its release's default model.
+        **({} if scenario.release_default_model else {"model": MODEL}),
         "model_provider": provider,
         "sandbox_mode": sandbox,
         "approval_policy": "never",
@@ -364,6 +371,26 @@ def _check_script_used(standin: StandIn, label: str, scripted: int) -> None:
         raise RecordingError(reason, SCENARIO_FILES)
 
 
+def _turn_label(scenario: Scenario, number: int) -> str:
+    return f"scenario {scenario.name}, turn {number}"
+
+
+def _model_ran_as(standin: StandIn, scenario: Scenario) -> str:
+    """The model ``scenario`` ran as: the recorder's, or the one its model calls asked for."""
+    if not scenario.release_default_model:
+        return MODEL
+    labels = {_turn_label(scenario, number) for number in range(1, len(scenario.turns) + 1)}
+    asked = _once([entry.model for entry in standin.requests(MODEL_CALL) if entry.turn in labels])
+    if len(asked) != 1 or not asked[0]:
+        named = ", ".join(f"`{model}`" if model else "none" for model in asked) or "none"
+        reason = (
+            f"scenario {scenario.name}: the scenario leaves the model to the release, and its "
+            f"model call(s) asked for {named} where one model name was expected"
+        )
+        raise RecordingError(reason, STANDIN_FILE)
+    return asked[0]
+
+
 def _record_scenario(
     binary: str,
     scenario: Scenario,
@@ -377,7 +404,7 @@ def _record_scenario(
     _write_files(tree.project, scenario.files)
     before = tree.rollouts()
     for number, turn in enumerate(scenario.turns, start=1):
-        label = f"scenario {scenario.name}, turn {number}"
+        label = _turn_label(scenario, number)
         if standin is not None:
             standin.script(label, turn.responses)
         finished = _run(
@@ -429,7 +456,7 @@ def _record_with_stand_in(
     environ: Mapping[str, str],
     timeout: float,
 ) -> Recording:
-    rollouts: list[tuple[Scenario, Path]] = []
+    rollouts: list[tuple[Scenario, Path, str]] = []
     with StandIn() as standin:
         environment = _stand_in_environment(tree.root, environ, standin)
         try:
@@ -452,7 +479,7 @@ def _record_with_stand_in(
                     standin=standin,
                     timeout=timeout,
                 )
-                rollouts.append((scenario, rollout))
+                rollouts.append((scenario, rollout, _model_ran_as(standin, scenario)))
         finally:
             standin.write_log(tree.root / "requests.jsonl")
         answered = [entry for entry in standin.requests(MODEL_CALL) if not entry.note]
