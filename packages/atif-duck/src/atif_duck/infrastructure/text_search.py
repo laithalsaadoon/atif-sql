@@ -236,6 +236,9 @@ _SNIPPET = SqlFragment(
 
 #: The ranking, over the candidate passages ``passages`` names. ``top`` is
 #: one passage of the step, the best, so its three members never mix two.
+#: The snippet is placed and cut for the ``top_k`` steps that are returned
+#: and for no other: placing one runs several regular expressions over a
+#: passage, and the pool holds ten passages or more per step returned.
 _RANKED = SqlFragment(
     f"""
         , best AS (
@@ -246,22 +249,32 @@ _RANKED = SqlFragment(
                    max(_score)       AS score,
                    count(*)          AS held,
                    arg_max(struct_pack(surface := surface, tool_name := tool_name,
-                                       snippet := {_SNIPPET}),
+                                       passage := {TEXT_COLUMN}),
                            _score)   AS top
               FROM passages
              GROUP BY {CORPUS_COLUMN}, session_id, step_id
+        ),
+        kept AS (
+            SELECT {CORPUS_COLUMN}, session_id, step_id, ts, source, kind, score,
+                   top.surface   AS matched_in,
+                   top.tool_name AS tool_name,
+                   top.passage   AS {TEXT_COLUMN},
+                   CAST(sum(held) OVER () AS BIGINT) AS candidates
+              FROM best
+             ORDER BY score DESC, session_id, step_id, {CORPUS_COLUMN}
+             LIMIT top_k
+        ),
+        placed AS (
+            SELECT *, {_HIT_AT} AS hit_at
+              FROM kept
         )
-        SELECT session_id, step_id, ts, source,
-               top.surface   AS matched_in,
-               top.tool_name AS tool_name,
-               score,
+        SELECT session_id, step_id, ts, source, matched_in, tool_name, score,
                nullif(kind, {sql_literal(NO_KIND)}) AS kind,
-               top.snippet   AS snippet,
+               {_SNIPPET}    AS snippet,
                {CORPUS_COLUMN},
-               CAST(sum(held) OVER () AS BIGINT) AS candidates
-          FROM best
+               candidates
+          FROM placed
          ORDER BY score DESC, session_id, step_id, {CORPUS_COLUMN}
-         LIMIT top_k
     """  # noqa: S608  # nosec B608 - module and domain constants, through int() and sql_literal
 )
 
@@ -282,8 +295,7 @@ def _search_text_ddl(dataset: Path, corpus: str | None) -> SqlFragment:
     CREATE OR REPLACE MACRO search_text(query_text, top_k, surfaces := NULL, since_ts := NULL, until_ts := NULL, only_session := NULL, excluded_kinds := NULL, pool := NULL) AS TABLE (
         WITH passages AS (
             SELECT {CORPUS_COLUMN}, session_id, step_id, ts, source, surface, tool_name, kind,
-                   {TEXT_COLUMN}, _score,
-                   {_HIT_AT} AS hit_at
+                   {TEXT_COLUMN}, _score
               FROM lance_fts({sql_literal(str(dataset))}, {sql_literal(TEXT_COLUMN)},
                              CAST(query_text AS VARCHAR),
                              k = coalesce(CAST(pool AS INTEGER),
