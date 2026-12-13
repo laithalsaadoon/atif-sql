@@ -84,7 +84,7 @@ Changelog = "https://github.com/laithalsaadoon/atif-sql/blob/main/CHANGELOG.md"
 # `[tool.ruff] src`, `[tool.ty]`, `[tool.pyright]`, `[tool.coverage.run]`,
 # `[tool.bandit]`, the import-linter contracts, and every doc citation valid.
 [build-system]
-requires = ["hatchling>=1.28.0"]
+requires = ["hatchling>=1.33.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
