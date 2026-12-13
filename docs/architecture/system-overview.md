@@ -232,7 +232,7 @@ flowchart LR
 | Language | Python, `requires-python = ">=3.13"` | `packages/atif-cli/pyproject.toml:14` |
 | Toolchain pin | mise, `python = "3.13"` | `mise.toml:32` |
 | Packaging | uv workspace, `members = ["packages/*"]` | `pyproject.toml:108` |
-| Build backend | `hatchling>=1.28.0` for the published wheel, `uv_build>=0.11.14,<0.14` for the member manifests | `pyproject.toml:87`, `packages/atif-cli/pyproject.toml:53` |
+| Build backend | `hatchling>=1.33.0` for the published wheel, `uv_build>=0.11.14,<0.14` for the member manifests | `pyproject.toml:87`, `packages/atif-cli/pyproject.toml:53` |
 | CLI framework | `cyclopts>=5.1.1` | `packages/atif-cli/pyproject.toml:37` |
 | Query engine | `duckdb>=2.0.0,<3`, in the same process | `packages/atif-duck/pyproject.toml:20` |
 | Lake | DuckLake, through DuckDB's `ducklake` extension, with a DuckDB file as its catalog | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:124` |
