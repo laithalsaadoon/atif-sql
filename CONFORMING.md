@@ -384,6 +384,19 @@ you suspect the stand-in is hiding a shape the real API produces.
   Vertex AI Codex keeps the bare id, and a price is keyed by model name alone, so such a
   session is priced at OpenAI's direct rates; whether Vertex AI bills the same was not
   checked.
+- No row compares a trajectory with harbor's own converter. That comparison is the parity
+  oracle, which is a test (`CONTRIBUTING.md`, "harbor and litellm are test oracles, not
+  dependencies"). To hold a Codex recording to it, keep the recording with `--workdir DIR`
+  and give the live parity test the rollouts under it. A root that does not exist skips
+  that agent's half, so naming both keeps the run off your own sessions:
+
+  ```bash
+  ATIF_PARITY_CODEX_ROOT=DIR/live/codex/codex-home/sessions ATIF_PARITY_CLAUDE_ROOT=DIR/none \
+    ATIF_PARITY_LIMIT=0 uv run pytest packages/atif-converter/tests/test_parity_live.py
+  ```
+
+  The recording holds one rollout a scenario, and the run before a release goes over real
+  sessions, which hold what no scenario scripts.
 - The scenarios cover what the list of sources names. A Codex sub-agent, `apply_patch`, MCP calls, web
   search and images are not scripted; a new scenario is a new JSON file under
   `conformance/scenarios/`.
