@@ -8,9 +8,9 @@ Those five may never import each other, so every cross-package seam (the
 ConverterPort adapter, the clock, version pins, the DuckDB connection) is
 wired here, per docs/CONTRACT.md §CLI.
 
-The sixteen registered commands: nine ``@app.command`` functions, four
+The seventeen registered commands: nine ``@app.command`` functions, five
 commands that live in their own modules (``read``, ``find``, ``sessions``,
-``describe``), and the ``cron``, ``lake`` and ``corpus`` sub-apps:
+``describe``, ``guide``), and the ``cron``, ``lake`` and ``corpus`` sub-apps:
 
 * ``convert``      one-shot convert+audit for a single session JSONL
 * ``materialize``  sync the materialized corpus (RealConverter behind the port)
@@ -24,8 +24,8 @@ commands that live in their own modules (``read``, ``find``, ``sessions``,
 * ``examples``     derived, test-executed example queries (also ``query --examples``)
 * ``schema``       static catalog dump, no DuckDB bind, <50ms
 * ``sessions``     one line per session, newest first, paged (:mod:`atif_cli.sessions`)
-* ``describe``     one view's columns, row count, time range and two sample rows
-  (:mod:`atif_cli.describe`)
+* ``describe``     one view's columns, row count and two sample rows (:mod:`atif_cli.describe`)
+* ``guide``        the guide a coding agent follows, from a constant (:mod:`atif_cli.guide`)
 * ``cron``         sub-app: ``install`` (prints, never writes) and ``status``
 * ``lake``         sub-app: ``rebuild``, ``verify``, ``status``, ``compact`` for
   the DuckLake every corpus is queried through
@@ -79,6 +79,7 @@ from atif_cli.cron import cron_app
 from atif_cli.describe import describe as describe_command
 from atif_cli.errors import EMBED_COST, EMBED_HINT, EXIT_CODES, ClassifiedError
 from atif_cli.find import find
+from atif_cli.guide import guide
 from atif_cli.lake import lake_app
 from atif_cli.output import (
     MIN_CELL_CHARS,
@@ -154,6 +155,8 @@ app.command(find)
 # `sessions` and `describe` live in their own modules too.
 app.command(sessions_command, name="sessions")
 app.command(describe_command, name="describe")
+# `guide` prints a constant: its module imports the stdlib only.
+app.command(guide)
 
 
 # ---------------------------------------------------------------------------

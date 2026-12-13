@@ -20,6 +20,12 @@ Each command links to its flags and exit codes in the
 [CLI reference](../../docs/reference/cli.md). If you haven't installed atif-sql yet, start with
 the [quick start](quickstart.md).
 
+## Hand it to your agent
+
+| Your goal | Command | What you get, what it costs, what it needs |
+| --- | --- | --- |
+| Teach your agent to answer from past sessions | [`atif-sql guide`](../../docs/reference/cli.md#guide) | The guide as Markdown on standard output: the commands an agent runs and the rules for answering from the log. `atif-sql guide >> CLAUDE.md` appends it to the instructions file Claude Code reads, and `atif-sql guide >> AGENTS.md` to the one Codex reads. A second run appends a second copy. Needs no corpus. The command is in releases after 0.10.0, and [Use it with your agent](with-your-agent.md) has the text to copy on an earlier one. |
+
 ## Keep a history
 
 | Your goal | Command | What you get, what it costs, what it needs |

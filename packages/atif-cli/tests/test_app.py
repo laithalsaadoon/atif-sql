@@ -68,6 +68,7 @@ _COUNT_WORDS: dict[int, str] = {
     14: "fourteen",
     15: "fifteen",
     16: "sixteen",
+    17: "seventeen",
 }
 
 
