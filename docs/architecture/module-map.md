@@ -232,9 +232,9 @@ The composition root: it declares five of its six siblings as `==`-pinned depend
 (`packages/atif-cli/pyproject.toml:32-36`) and wires every cross-package seam: the `ConverterPort`
 adapter, the clock, version pins, the DuckDB connection (`packages/atif-cli/src/atif_cli/app.py:7-9`).
 The commands hang off one cyclopts `App`: nine `@app.command` functions from `convert`
-(`packages/atif-cli/src/atif_cli/app.py:797`) to `schema` (`:3599`); `read`, `find`, `sessions`,
+(`packages/atif-cli/src/atif_cli/app.py:797`) to `schema` (`:3732`); `read`, `find`, `sessions`,
 and `describe`, each registered from its own module; and the `cron`, `lake`, and `corpus` sub-apps
-(`:147-159`), with `main` (`:3794`) exposed as the single console script named `atif-sql`
+(`:147-159`), with `main` (`:3927`) exposed as the single console script named `atif-sql`
 (`pyproject.toml:71`). Heavy imports (duckdb, the ATIF models through
 atif-converter, pydantic through atif-corpus) are deferred into the command bodies that use them so
 `schema`, `--help`, and `--version` stay on a lean import graph that a fresh-interpreter test pins
@@ -245,7 +245,7 @@ atif-converter, pydantic through atif-corpus) are deferred into the command bodi
 private spill area, and the individual files the views read, turns external access off, and locks
 the configuration. `_refused_statement_kinds` (`:592`) then holds the statement to an allowlist of
 kinds (`:570`), so a kind outside it, or one the Python binding has no name for, is refused before
-anything runs. `registered_connection` (`:2375`) is the same connection without the sandbox, for
+anything runs. `registered_connection` (`:2385`) is the same connection without the sandbox, for
 the commands that run statements the CLI wrote. Every command that opens the catalog, and
 `analyze`, first refuses to run as uid 0 (`:512`).
 
@@ -277,7 +277,7 @@ taxonomy module, apart from the driver-dependent classifier
   the one-view report (`packages/atif-cli/src/atif_cli/describe.py:148`).
 - `packages/atif-cli/src/atif_cli/guide.py`: the `guide` command and the text it prints: the guide
   a coding agent follows, held word for word to the fenced block in the "Use it with your
-  agent" section of `README.md` (`packages/atif-cli/src/atif_cli/guide.py:28`, `:71`).
+  agent" section of `README.md` (`packages/atif-cli/src/atif_cli/guide.py:28`, `:79`).
 - `packages/atif-cli/src/atif_cli/scope.py`: the `--since`, `--until`, and `--kind` values `sessions`, `find`,
   and `search` accept, parsed in one place (`packages/atif-cli/src/atif_cli/scope.py:58`, `:127`).
 - `packages/atif-cli/src/atif_cli/lake.py`: the `lake` sub-app: `rebuild`, `verify`,

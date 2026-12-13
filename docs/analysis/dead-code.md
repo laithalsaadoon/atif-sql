@@ -111,7 +111,7 @@ atif-converter 11, atif-corpus 1, atif-models 1.
 | `write_part` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:90` | `:162` |
 | `read_all` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:114` | `:166` |
 | `MAX_ATTEMPTS_DEFAULT` | `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/retry_queue.py:42` | `:150` |
-| `RegisteredConnection` | `packages/atif-cli/src/atif_cli/app.py:2363` | `:2386` |
+| `RegisteredConnection` | `packages/atif-cli/src/atif_cli/app.py:2373` | `:2396` |
 | `StorageLayout` | `packages/atif-cli/src/atif_cli/corpus.py:85` | `:127` |
 | `REFRESH_SCRIPT_NAME` | `packages/atif-cli/src/atif_cli/cron.py:82` | `:261` |
 | `REFRESH_LOG_NAME` | `packages/atif-cli/src/atif_cli/cron.py:90` | `:189` |
@@ -201,7 +201,7 @@ narrow. They are listed so that a later measurement can tell a new one from an o
 | --- | --- | --- | --- |
 | `QUERY_MAX_ROWS_ENV` | `packages/atif-cli/src/atif_cli/app.py:201` | `:468` | leaves it out |
 | `QUERY_MAX_CELL_CHARS_ENV` | `packages/atif-cli/src/atif_cli/app.py:205` | `:470` | leaves it out |
-| `search_rows` | `packages/atif-cli/src/atif_cli/app.py:3403` | `:3323` | leaves it out |
+| `search_rows` | `packages/atif-cli/src/atif_cli/app.py:3536` | `:3455` | leaves it out |
 | `SessionLayout` | `packages/atif-cli/src/atif_cli/corpus.py:73` | `:88` | leaves it out |
 | `CorpusSlimReport` | `packages/atif-cli/src/atif_cli/corpus.py:160` | `:232` | leaves it out |
 | `REF_SCHEME` | `packages/atif-cli/src/atif_cli/read.py:93` | `:146` | leaves it out |
@@ -285,7 +285,7 @@ Python file:
   `conformance/tests/test_conformance_leg_engine.py:54`.
 
 Every consumer imports from the module that defines the name, as
-`packages/atif-cli/src/atif_cli/app.py:2091` does for `register`. The package docstring presents
+`packages/atif-cli/src/atif_cli/app.py:2101` does for `register`. The package docstring presents
 the facade as the entry point (`packages/atif-duck/src/atif_duck/__init__.py:6`), so its one
 possible consumer is code outside the repository that imports the installed wheel.
 

@@ -58,4 +58,38 @@ def provider_installed(settings: EmbedSettings) -> bool:
     return True
 
 
-__all__ = ["build_embedder", "ensure_provider_installed", "provider_installed"]
+#: The lowest cosine similarity at which ``atif-sql search --mode hybrid``
+#: counts a step as found by meaning, per provider. A nearest neighbor always
+#: exists, however far, so without a floor the dense side of a hybrid search
+#: returns something for any query, and a search could never come back empty.
+#:
+#: The value is specific to the embedding model: each model spreads its
+#: similarities over its own range, and EmbeddingGemma's sit high and close
+#: together. ``gemma``'s floor was set with the pinned ``q4`` model on a
+#: synthetic history of 4,024 steps (3,018 embedded messages about ten
+#: software topics). Of 20 questions about nothing in that history
+#: (gibberish, cooking, weather, and software topics it does not hold), the
+#: nearest step to 18 had a similarity of 0.61 to 0.75, and to the other two,
+#: which named a topic next to one it does hold, 0.76 and 0.82. The planted
+#: answer to 14 paraphrases that share few or no words with it had 0.77 to
+#: 0.91. So the floor screens out most questions about nothing in the
+#: history and keeps the paraphrases. It does not make a hit an answer:
+#: steps beside a planted answer clear it too, and so can a near topic.
+#:
+#: A provider with no entry has no floor. Cohere's has not been measured,
+#: because nothing in this project's tests makes a paid call.
+HYBRID_SIM_FLOORS: dict[str, float] = {"gemma": 0.76}
+
+
+def hybrid_sim_floor(settings: EmbedSettings) -> float | None:
+    """The similarity floor of a hybrid search under the selected provider, or ``None`` for none."""
+    return HYBRID_SIM_FLOORS.get(settings.embed_provider)
+
+
+__all__ = [
+    "HYBRID_SIM_FLOORS",
+    "build_embedder",
+    "ensure_provider_installed",
+    "hybrid_sim_floor",
+    "provider_installed",
+]

@@ -7,8 +7,9 @@ A hint is read by people and followed to the letter by coding agents. One that s
 billed to whoever owns the credentials. So every message the workspace prints that names an
 embedding run (`embed` with `--all` or `--limit`) names the preview (`--dry-run`) with it and
 says the run is paid, every one that names `analyze` with `--no-dry-run` says it is paid, and
-so does every one that names `search` with `--mode dense`, which embeds its query. A plain
-`atif-sql search` ranks text with no model call, so a message may name it freely.
+so does every one that names `search` with `--mode dense` or `--mode hybrid`, which embed the
+query with the corpus's provider. An `atif-sql search` with no `--mode` ranks text with no model
+call unless `ATIF_SQL_SEARCH_MODE` names one of those two modes, so a message may name it freely.
 
 The messages live in three packages that may not import each other, so the rule is checked
 on the source: every string the code holds (an f-string by its literal parts), in every
@@ -47,9 +48,9 @@ EMBED_RUN = re.compile(r"\bembed\b.*--(?:all|limit)\b")
 #: An analysis run for real: the command and the flag that makes it spend, in either order.
 ANALYZE_RUN = re.compile(r"\banalyze\b.*--no-dry-run\b|--no-dry-run\b.*\banalyze\b")
 
-#: The search that embeds its query on every call: the command, then the mode that does it.
-DENSE_SEARCH_RUN = re.compile(r"\bsearch\b.*--mode[ =]dense\b")
-DENSE_SEARCH = "search --mode dense"
+#: A search that embeds its query with the corpus's provider on every call: the command, then
+#: a mode that does it.
+EMBEDDING_SEARCH_RUN = re.compile(r"\bsearch\b.*--mode[ =](dense|hybrid)\b")
 
 #: The refresh script's two paid commands, kept as data and printed by `cron install`.
 LANE_COMMANDS = frozenset({EMBED_LANE_COMMAND, LLM_LANE_COMMAND})
@@ -111,8 +112,10 @@ def problems(source: str) -> list[str]:
                 found.append(f"line {line} names an embedding run and does not say it is paid")
         if ANALYZE_RUN.search(flat) and "paid" not in flat:
             found.append(f"line {line} names `analyze --no-dry-run` and does not say it is paid")
-        if DENSE_SEARCH_RUN.search(flat) and "paid" not in flat:
-            found.append(f"line {line} names `{DENSE_SEARCH}` and does not say it is paid")
+        embedding_search = EMBEDDING_SEARCH_RUN.search(flat)
+        if embedding_search and "paid" not in flat:
+            mode = embedding_search.group(1)
+            found.append(f"line {line} names `search --mode {mode}` and does not say it is paid")
     return found
 
 
@@ -193,6 +196,11 @@ def test_the_shared_hint_names_the_preview_first_and_the_cost() -> None:
         (
             'hint = "try `atif-sql search <text> --mode=dense`"\n',
             "names `search --mode dense` and does not say it is paid",
+        ),
+        # The fused search embeds its query with the same provider.
+        (
+            'hint = "try `atif-sql search <text> --mode hybrid` to add meaning to the words"\n',
+            "names `search --mode hybrid` and does not say it is paid",
         ),
     ],
 )

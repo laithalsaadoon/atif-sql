@@ -92,7 +92,7 @@ from atif_cli.output import (
 )
 from atif_cli.read import format_ref, format_ts, read
 from atif_cli.scope import KindScope, ScopeError, parse_window, utc_now
-from atif_cli.search_text import DEFAULT_MODE, SearchMode
+from atif_cli.search_text import SearchMode
 from atif_cli.sessions import sessions as sessions_command
 
 if TYPE_CHECKING:
@@ -1721,8 +1721,9 @@ _LANCE_PATH_MARK = ".lance"
 
 #: What a refused statement is told to use instead.
 _LANCE_REACH_HINT = (
-    "query reads the text index through search_text(...) and the embeddings through "
-    "semantic_search(...) or message_embeddings, and by no other name: a lance function, an "
+    "query reads the text index through search_text(...) or hybrid_search(...) and the "
+    "embeddings through semantic_search(...), hybrid_search(...) or message_embeddings, and by "
+    "no other name: a lance function, an "
     "attached lance_store catalog, a Lance dataset named by its path, and SQL built at run "
     "time (query, query_table, json_execute_serialized_sql) are refused. `atif-sql schema` "
     "lists what there is"
@@ -1760,10 +1761,15 @@ def _sql_tokens(sql: str) -> list[tuple[str, str]]:
     return tokens
 
 
-def _names_search_text(sql: str) -> bool:
-    """Whether ``sql`` holds ``search_text`` as a name (a comment or a string does not count)."""
+#: The catalog's macros that read the lake's text index.
+_TEXT_INDEX_MACROS: frozenset[str] = frozenset({"search_text", "hybrid_search"})
+
+
+def _reads_text_index(sql: str) -> bool:
+    """Whether ``sql`` names a macro that reads the text index (a comment or a string does not count)."""
     return any(
-        kind in _NAME_TOKENS and _name(text) == "search_text" for kind, text in _sql_tokens(sql)
+        kind in _NAME_TOKENS and _name(text) in _TEXT_INDEX_MACROS
+        for kind, text in _sql_tokens(sql)
     )
 
 
@@ -1944,8 +1950,9 @@ def query(
       set, which logs a warning.
     - An embeddings store written by another provider than the selected one does
       not bind (exit 65).
-    - Lance data is reached through ``search_text``, ``semantic_search`` and
-      ``message_embeddings`` and by no other name. A statement is refused
+    - Lance data is reached through ``search_text``, ``hybrid_search``,
+      ``semantic_search`` and ``message_embeddings`` and by no other name. A
+      statement is refused
       (exit 70) when it names a lance function (``lance_fts``,
       ``__lance_compact_files`` and the rest) or an attached ``lance_store``
       catalog, when it names a table that holds ``.lance`` (a dataset by its
@@ -1960,11 +1967,13 @@ def query(
     ``ATIF_SQL_QUERY_MEMORY_LIMIT`` and ``ATIF_SQL_QUERY_THREADS`` override
     them. DuckDB's lance extension is loaded only when it is already installed:
     when a store exists and the extension does not, ``message_embeddings`` binds
-    empty with a warning, and ``atif-sql status`` says so. ``search_text`` reads
-    the text index only in a statement that calls it by name, and without an
-    index, or without the extension, the call fails and names the free command
-    that builds one (exit 2, ``no_text_index``). When the index is behind the
-    lake the rows are still printed, after a warning on stderr.
+    empty with a warning, and ``atif-sql status`` says so. ``search_text`` and
+    ``hybrid_search`` read the text index only in a statement that calls one
+    by name, and without an index, or without the extension, the call fails
+    and names the free command that builds one (exit 2, ``no_text_index``).
+    When the index is behind the lake the rows are still printed, after a
+    warning on stderr. ``hybrid_search`` takes the query's vector as an
+    argument: ``query`` embeds nothing, so it stays free.
 
     Two things the sandbox does not do. The lance rule above is this command's
     own check of the statement's names: DuckDB's file allowlist does not bind
@@ -1987,8 +1996,9 @@ def query(
     ## Exit codes
 
     - 0: the rows were printed
-    - 2 ``no_text_index``: the statement calls ``search_text`` and there is no
-      text index to read, or no lance extension to read it with
+    - 2 ``no_text_index``: the statement calls ``search_text`` or
+      ``hybrid_search`` and there is no text index to read, or no lance
+      extension to read it with
     - 64 ``parse_error``: malformed SQL, or no SQL and no ``--examples``
     - 64 ``invalid_input``: an ``--agent`` that names no agent, a malformed
       ``ATIF_SQL_QUERY_MEMORY_LIMIT`` or ``ATIF_SQL_QUERY_THREADS``, an output
@@ -2104,7 +2114,7 @@ def query(
         emit_error(err, fmt)
         raise SystemExit(err.exit_code)
 
-    calls_search_text = _names_search_text(sql)
+    reads_text_index = _reads_text_index(sql)
     with _private_spill_dir() as spill_dir:
         con = duckdb.connect()
         lake_reader = None
@@ -2129,7 +2139,7 @@ def query(
                     # a string that says search_text loads nothing, and the
                     # gate below refuses SQL built at run time, so no
                     # statement can call it any other way.
-                    text_index=text_index_layout() if calls_search_text else None,
+                    text_index=text_index_layout() if reads_text_index else None,
                 )
                 _harden_query_connection(
                     con,
@@ -2165,7 +2175,7 @@ def query(
                     )
                     emit_error(err, fmt)
                     raise SystemExit(err.exit_code)
-                if calls_search_text and lake_reader is not None:
+                if reads_text_index and lake_reader is not None:
                     warn_if_behind(con, "query")
                 cursor = con.execute(sql)
             except REGISTRATION_ERRORS as exc:
@@ -2722,7 +2732,7 @@ def embed(
     corpus_root: Path | None = None,
     fmt: Annotated[OutputFormat, cyclopts.Parameter(name="--format")] = OutputFormat.AUTO,
 ) -> None:
-    """Embed step messages so that ``search --mode dense`` can find them by meaning.
+    """Embed step messages so that ``search`` can rank them by meaning.
 
     Every step message of 32 characters or more, on the main chain or in a
     subagent, gets one vector, appended to a Lance store inside the corpus
@@ -2977,21 +2987,23 @@ def _prune_orphans(corpus_root: Path | None, *, dry_run: bool, fmt: OutputFormat
 # ---------------------------------------------------------------------------
 
 
-# Two rankings behind one command. `--mode lexical` (the default) is
-# atif_cli.search_text: the `search_text` macro over the lake's text index, no
-# model call. `--mode dense` is the body below: embed the query text with the
-# selected provider (Cohere's `search_query` mode, or EmbeddingGemma's
-# `SearchQuery` prompt), run DuckDB's cosine kNN over the Lance-backed
-# `message_embeddings` view (`register_vss` checks the store's provider before
-# it binds, so a store written by another provider raises in place of returning
-# scores that mean nothing), then join back to `steps` on `source_uuids[0]` and
-# look up each hit's session kind in `session_outcomes`.
+# Two rankings and their fusion behind one command. `--mode lexical` (the
+# default) is atif_cli.search_text: the `search_text` macro over the lake's
+# text index, no model call. `--mode dense` is the body below: embed the query
+# text with the selected provider (Cohere's `search_query` mode, or
+# EmbeddingGemma's `SearchQuery` prompt), run DuckDB's cosine kNN over the
+# Lance-backed `message_embeddings` view (`register_vss` checks the store's
+# provider before it binds, so a store written by another provider raises in
+# place of returning scores that mean nothing), then join back to `steps` on
+# `source_uuids[0]` and look up each hit's session kind in `session_outcomes`.
+# `--mode hybrid` shares that body up to the embedded query, then runs the
+# `hybrid_search` macro.
 @app.command
 def search(
     query_text: str,
     /,
     *,
-    mode: SearchMode = DEFAULT_MODE,
+    mode: SearchMode | None = None,
     k: Annotated[int, cyclopts.Parameter(name=["-k", "--k"])] = 10,
     surfaces: Annotated[str | None, cyclopts.Parameter(name="--in")] = None,
     session_id: str | None = None,
@@ -3011,6 +3023,20 @@ def search(
     finder: it looks for the words exactly as typed and returns every
     occurrence, so use ``find`` for an identifier, a path or an error string,
     and whenever you need every hit and not the best few.
+
+    What it does, exactly: ranked full-text search with English stemming over
+    passages of the corpus. ``--mode hybrid`` fuses that ranking with vector
+    similarity by reciprocal rank. No mode has fuzzy or typo-tolerant
+    matching, or phrase or boolean operators.
+
+    ## What is free
+
+    A search is free unless a mode that embeds the query, ``hybrid`` or
+    ``dense``, runs on a corpus whose embedding provider is ``cohere``. The
+    mode comes from ``--mode``, or from ``ATIF_SQL_SEARCH_MODE`` when the flag
+    is absent, so check that variable before you call a plain ``search`` free:
+    with ``hybrid`` or ``dense`` there, a search with no ``--mode`` embeds its
+    query too. With neither set the mode is ``lexical``, which calls no model.
 
     ## Modes
 
@@ -3032,48 +3058,77 @@ def search(
     credentials in your environment, billed to your AWS account, and with
     ``ATIF_SQL_EMBED_PROVIDER=gemma`` the query is embedded on this machine at
     no charge. It reads step messages only, and only the steps ``atif-sql
-    embed`` has reached. One search uses one provider: under ``--all-corpora``
-    a corpus embedded by another is left out and named in a warning, and a mix
-    of providers searches with the local one.
+    embed`` has reached. It always returns its nearest steps, however far
+    they are from the query: read ``sim`` before you trust one. One search
+    uses one provider: under ``--all-corpora`` a corpus embedded by another is
+    left out and named in a warning, and a mix of providers searches with the
+    local one.
+
+    ``--mode hybrid`` runs both rankings and fuses them by rank, the lexical
+    one leading. It is good for a paraphrase: a question that shares few words
+    with the message that answers it. A step the lexical ranking found keeps
+    its place or moves up, by a few places, when its message is also close in
+    meaning, and the lexical ranking's first step stays first. A step found by
+    meaning alone comes after the lexical ranking's first 42, so it shows
+    where few steps hold the words. It does not find an answer that shares no
+    word with the question when many other steps hold the question's words
+    (use ``--mode dense``), and it does not rank tool results or tool
+    arguments by meaning: those are matched by their words only. The dense
+    side is ``--mode dense``'s in every respect, provider, credentials, errors
+    and exit codes, so under the ``cohere`` provider it is one paid query
+    embedding per search. Under the local provider a step counts as found by
+    meaning only at a similarity of 0.76 or more, so a hybrid search can come
+    back empty; the ``cohere`` provider has no such floor, and a hybrid
+    search there returns its nearest steps as ``dense`` does. ``ranking``
+    names the provider and the floor.
 
     ## Before the first search
 
-    Lexical mode reads the text index under the lake. ``atif-sql lake rebuild``
-    creates the lake, installs DuckDB's lance extension when it is missing (93
-    MB to download and 317 MB on disk on Linux x86_64; it varies by platform),
-    and builds the index; ``atif-sql materialize`` keeps it current after that.
-    Neither calls a model. Without an index, or without the extension, ``search``
-    exits 2 (``no_text_index``) and the hint names what to run: without the
-    extension that is ``find``, which works there, and ``atif-sql embed
-    --install-extension`` followed by ``materialize``, which fetch the extension
-    and build the index without rebuilding the lake. DuckDB publishes no build
-    of the lance extension for macOS on Intel, Windows on ARM, or musl Linux;
-    there, ``find`` is the search.
+    The ``lexical`` and ``hybrid`` modes read the text index under the lake.
+    ``atif-sql lake rebuild`` creates the lake, installs DuckDB's lance
+    extension when it is missing (93 MB to download and 317 MB on disk on
+    Linux x86_64; it varies by platform), and builds the index; ``atif-sql
+    materialize`` keeps it current after that. Neither calls a model. Without
+    an index, or without the extension, those modes exit 2 (``no_text_index``)
+    and the hint names what to run: without the extension that is ``find``,
+    which works there, and ``atif-sql embed --install-extension`` followed by
+    ``materialize``, which fetch the extension and build the index without
+    rebuilding the lake. DuckDB publishes no build of the lance extension for
+    macOS on Intel, Windows on ARM, or musl Linux; there, ``find`` is the
+    search.
 
-    Dense mode needs the embeddings store to hold rows. ``atif-sql embed --all
-    --dry-run`` previews the run that fills it at no cost, and ``atif-sql embed
-    --limit N`` or ``--all`` runs it, which is paid under the ``cohere`` provider
-    (``atif-sql embed --help`` has the detail). With no store or an empty one,
-    ``--mode dense`` exits 2 (``no_embeddings``).
+    The ``dense`` and ``hybrid`` modes need the embeddings store to hold rows.
+    ``atif-sql embed --all --dry-run`` previews the run that fills it at no
+    cost, and ``atif-sql embed --limit N`` or ``--all`` runs it, which is paid
+    under the ``cohere`` provider (``atif-sql embed --help`` has the detail).
+    With no store or an empty one, both exit 2 (``no_embeddings``) before the
+    query is embedded.
 
     ## Scope
 
-    ``--since``, ``--until``, ``--session-id``, ``--kind`` and, in lexical mode,
-    ``--in`` narrow what is ranked: each is applied before the ranking, so a
-    step that matches inside the scope is never dropped for one outside it.
+    ``--since``, ``--until``, ``--session-id`` and ``--kind`` narrow what is
+    ranked, in every ranking of every mode: each is applied before the
+    ranking, so a step that matches inside the scope is never dropped for one
+    outside it. ``--in`` narrows the lexical ranking the same way, and
+    ``--mode dense`` refuses it. The dense ranking reads step messages only,
+    so a hybrid search with an ``--in`` that leaves ``message`` out has no
+    dense side: it is the lexical ranking, embeds nothing, costs nothing, and
+    ``ranking`` says so.
 
     Automated audits (``turn_audit`` sessions) are left out unless ``--kind``
-    asks for them, in both modes, as ``find`` and ``sessions`` leave them out:
+    asks for them, in every mode, as ``find`` and ``sessions`` leave them out:
     an audit quotes the turn it reviews, so it repeats the text of real work
     and outranks it. ``--kind all`` searches every kind, ``--kind turn_audit``
     the audits alone, and ``--session-id`` searches that one session whatever
     its kind. The output says which kinds were left out.
 
-    In lexical mode the index returns passages and the command wants steps. It
-    asks for ten passages per step wanted, and when one long step fills that
-    pool it asks again with four times as many, up to 25,600, until it has
-    ``-k`` steps or nothing else matches. A search that stops at 25,600 with
-    fewer than ``-k`` steps says so.
+    The text index returns passages and the lexical ranking wants steps:
+    ``-k`` of them, or in a hybrid search the steps that ranking contributes
+    (20, or two per step wanted). It asks for ten passages per step wanted,
+    and when one long step fills that pool it asks again with four times as
+    many, up to 25,600, until it has the steps it wants or nothing else
+    matches. A search that stops at 25,600 with fewer steps than it wanted
+    says so.
 
     The rows come from the lake when it holds this corpus, as for ``query``;
     otherwise, after a one-line warning or with ``--no-lake``, from the
@@ -3088,14 +3143,20 @@ def search(
     last line names what the search left out. On a pipe, or with ``--format
     json``, the output is one object, shaped as ``find``'s: ``query`` (the
     search as it ran: ``text``, ``mode``, ``since``, ``until``, ``session``,
-    ``k``, ``in`` in lexical mode, ``kinds`` and ``excluded_kinds``),
-    ``ranking``, ``more`` and ``hits``, an array of row objects. ``kinds`` is
-    the list ``--kind`` named, ``"all"``, or null when the default rule left
-    out the kinds listed under ``excluded_kinds``. ``more`` is true when a
-    lexical search stopped at its largest candidate pool with fewer than ``-k``
-    steps. CSV is the rows alone. Hits that tie come in ``session_id`` order,
-    then ``step_id`` (then ``corpus`` under ``--all-corpora``), so the same
-    search over the same data lists them the same way every time.
+    ``k``, ``in`` in every mode but ``dense``, ``kinds`` and
+    ``excluded_kinds``), ``ranking``, ``more`` and ``hits``, an array of row
+    objects. ``ranking`` says how the hits are ordered; for a search that
+    embedded its query it begins with the mode and, in parentheses, the
+    provider that ran and what it costs, such as ``hybrid (gemma, on this
+    machine, free)`` or ``dense (cohere, on Amazon Bedrock, one paid query
+    embedding)``, and the line under a table begins with the same words.
+    ``kinds`` is the list ``--kind`` named, ``"all"``, or null when the
+    default rule left out the kinds listed under ``excluded_kinds``. ``more``
+    is true when the lexical ranking stopped at its largest candidate pool
+    with fewer steps than it wanted. CSV is the rows alone. Hits that tie come
+    in ``session_id`` order, then ``step_id`` (then ``corpus`` under
+    ``--all-corpora``), so the same search over the same data lists them the
+    same way every time.
 
     In lexical mode a row is ``session_id``, ``step_id``, ``ts`` (UTC),
     ``source``, ``matched_in`` (``message``, ``arguments`` or ``results``: where
@@ -3106,6 +3167,20 @@ def search(
     best passage, placed by the longest query word it holds that is not a stop
     word, line breaks as spaces), ``corpus`` under ``--all-corpora``, and
     ``ref``.
+
+    In hybrid mode a row has the same columns and two more: ``arms`` after
+    ``source`` and ``sim`` after ``score``. ``arms`` lists the rankings that
+    found the step: ``lexical`` (it holds the query's words), ``dense`` (its
+    message is close in meaning), or both. It is an array in JSON and one
+    cell in a table or CSV (``lexical+dense``). The dense ranking can find a
+    step only by its message, and only if the step was embedded, so a
+    ``lexical`` hit is not a weaker one for lacking ``dense``: its words may
+    be in a tool result. A ``dense`` hit with no ``lexical`` shares none of
+    the query's words: read its ``sim`` and the step before you rely on it.
+    ``matched_in``, ``tool_name`` and ``score`` are null for a step the
+    lexical ranking did not find, and ``sim`` (cosine similarity) is null for
+    one the dense ranking did not. ``score`` and ``sim`` are not comparable
+    with each other.
 
     In dense mode a row is ``uuid``, ``session_id``, ``snippet`` (the step's
     first 200 characters), ``sim`` (cosine similarity, from -1 to 1),
@@ -3118,43 +3193,55 @@ def search(
     pointer: read the step before saying what happened.
 
     The lexical ranking is the ``search_text`` table macro for ``atif-sql
-    query`` (see ``atif-sql examples --requires text``).
+    query``, and the fusion is ``hybrid_search``, which takes the query's
+    vector as an argument (see ``atif-sql examples --requires text`` and
+    ``--requires text+vss``).
 
     ## Exit codes
 
+    The ``dense`` and ``hybrid`` modes share every code that concerns the
+    embeddings.
+
     - 0: success; no hits is success
-    - 2 ``no_text_index``: lexical mode with no text index, or without the lance
-      extension to read it
-    - 2 ``no_embeddings``: dense mode with no embeddings store, or an empty one
+    - 2 ``no_text_index``: ``lexical`` or ``hybrid`` mode with no text index,
+      or without the lance extension to read it
+    - 2 ``no_embeddings``: ``dense`` or ``hybrid`` mode with no embeddings
+      store, or an empty one
     - 64 ``invalid_input``: no query text, ``-k`` below 1, an unknown ``--in``
       or ``--kind`` value, ``--in`` with ``--mode dense``,
-      ``--all-corpora`` with ``--no-lake``, or a ``--since`` or ``--until`` it
-      can't read; all are checked before anything is opened or embedded
-    - 65 ``embedding_mismatch``: dense mode, and the store was written by
-      another provider
-    - 70 ``runtime_error``: a DuckDB error, or in dense mode a query embedding
-      that failed
+      ``--all-corpora`` with ``--no-lake``, a ``--since`` or ``--until`` it
+      can't read, or an ``ATIF_SQL_SEARCH_MODE`` that names no mode; all are
+      checked before anything is opened or embedded
+    - 65 ``embedding_mismatch``: ``dense`` or ``hybrid`` mode, and the store
+      was written by another provider
+    - 70 ``runtime_error``: a DuckDB error, or in ``dense`` or ``hybrid`` mode
+      a query embedding that failed
     - 77 ``root_refused``: running as uid 0 without ``ATIF_SQL_ALLOW_ROOT=1``
-    - 78 ``extension_missing``: dense mode, a store exists and DuckDB's lance
-      extension is not installed; run ``atif-sql embed --install-extension``
+    - 78 ``extension_missing``: ``dense`` or ``hybrid`` mode, a store exists
+      and DuckDB's lance extension is not installed; run ``atif-sql embed
+      --install-extension``
     - 78 ``lake_unavailable``: ``--all-corpora`` without a usable lake
-    - 78 ``terminal_state``: dense mode, and the gemma provider is selected
-      without the ``local`` extra installed, or the store holds a Lance dataset
-      the extension can't open
+    - 78 ``terminal_state``: ``dense`` or ``hybrid`` mode, and the gemma
+      provider is selected without the ``local`` extra installed, or the store
+      holds a Lance dataset the extension can't open
 
     Parameters
     ----------
     query_text
         The text to search for, as one argument.
     mode
-        How to rank: ``lexical`` (BM25 over the text index, no model call) or
-        ``dense`` (cosine similarity over embeddings; embeds the query, which is
-        paid under the ``cohere`` provider).
+        How to rank: ``lexical`` (BM25 over the text index, no model call),
+        ``hybrid`` (the lexical ranking fused with the dense one; embeds the
+        query, which is paid under the ``cohere`` provider) or ``dense``
+        (cosine similarity over embeddings; embeds the query, which is paid
+        under the ``cohere`` provider). Default: ``ATIF_SQL_SEARCH_MODE``,
+        else ``lexical``.
     k
-        How many hits to return; at most 100 in lexical mode.
+        How many hits to return; at most 100 in the lexical and hybrid modes.
     surfaces
-        Lexical mode only. Where to look, separated by commas: ``message``,
-        ``arguments``, ``results``. Default: all three.
+        Where the lexical ranking looks, separated by commas: ``message``,
+        ``arguments``, ``results``. Default: all three. Not with ``--mode
+        dense``.
     session_id
         Search the steps of this one session only: its full id.
     since
@@ -3182,7 +3269,17 @@ def search(
     fmt
         ``auto`` is a table on a terminal and one JSON object on a pipe.
     """
-    from atif_cli.search_text import build_request, default_kinds, emit_hits, run_lexical
+    from atif_cli.search_text import (
+        build_request,
+        default_kinds,
+        emit_hits,
+        hybrid_rows,
+        no_text_index,
+        ranking_text,
+        reads_messages,
+        resolve_mode,
+        run_lexical,
+    )
 
     _refuse_root("search", fmt)
 
@@ -3197,9 +3294,10 @@ def search(
         problem = "--all-corpora reads the lake, and --no-lake turns it off"
         raise refuse(problem, "drop one of the two flags")
     try:
+        mode = resolve_mode(mode)
         since_ts, until_ts = parse_window(since, until, now=utc_now())
         kinds = default_kinds(kind, session_id)
-        # Both modes: nothing is opened, and no query is embedded, for a
+        # Every mode: nothing is opened, and no query is embedded, for a
         # request that can't run.
         request = build_request(
             query_text,
@@ -3213,7 +3311,9 @@ def search(
         )
     except ScopeError as exc:
         raise refuse(str(exc), "atif-sql search --help lists every flag") from exc
-    if mode is SearchMode.LEXICAL:
+    # A hybrid search whose `--in` leaves out messages has no dense ranking
+    # to fuse: it is the lexical one, and it embeds nothing.
+    if mode is SearchMode.LEXICAL or (mode is SearchMode.HYBRID and not reads_messages(request)):
         run_lexical(
             request,
             corpus_root=corpus_root,
@@ -3230,14 +3330,22 @@ def search(
         classify_duckdb_error,
         classify_registration_error,
     )
+    from atif_cli.text_index import text_index_layout, warn_if_behind
     from atif_duck.infrastructure.registry import (
         lance_extension_installed,
         lance_store_unreadable,
         register,
     )
+    from atif_duck.infrastructure.text_search import unavailable
     from atif_embed.application.embed import embed_query
     from atif_embed.domain.errors import DomainError
+    from atif_embed.infrastructure.providers import hybrid_sim_floor
 
+    # `dense` and `hybrid` from here: both embed the query with the corpus's
+    # provider, so they share the store checks, the credentials and the exit
+    # codes. `hybrid` also reads the text index and fuses the two rankings.
+    hybrid = mode is SearchMode.HYBRID
+    text_index = text_index_layout() if hybrid else None
     settings = _corpus_settings(None, corpus_root)
     embed_settings = _embed_settings(fmt, settings.corpus_root, all_corpora=all_corpora)
     expected_model, expected_dim = embed_settings.expected_embedding_identity()
@@ -3262,6 +3370,7 @@ def search(
                 expected_dim=expected_dim,
                 lake=lake_reader,
                 lance_uris=stores,
+                text_index=text_index,
             )
         except REGISTRATION_ERRORS as exc:
             err = classify_registration_error(exc)
@@ -3313,29 +3422,53 @@ def search(
             )
             raise SystemExit(EXIT_CODES["no_embeddings"])
 
+        if hybrid:
+            # After the store checks, so a corpus with nothing embedded says
+            # so first, as `dense` does; and before the query is embedded, so
+            # a search that cannot run costs nothing.
+            refusal = unavailable(con, text_index)
+            if refusal is not None:
+                err = no_text_index(refusal.message, refusal.hint)
+                emit_error(err, fmt)
+                raise SystemExit(err.exit_code)
         try:
             qv = embed_query(query_text, settings=embed_settings)
         except DomainError as exc:
             err = _embed_error(exc)
             emit_error(err, fmt)
             raise SystemExit(err.exit_code) from exc
+        pool = None
+        floor = hybrid_sim_floor(embed_settings) if hybrid else None
         try:
-            columns, rows = search_rows(
-                con,
-                qv,
-                k=request.k,
-                session_id=session_id,
-                with_corpus=all_corpora,
-                since=since_ts,
-                until=until_ts,
-                kinds=kinds,
-                corpus=settings.corpus_root.name,
-            )
+            if hybrid:
+                if lake_reader is not None:
+                    warn_if_behind(con, "search")
+                columns, rows, pool = hybrid_rows(
+                    con,
+                    request,
+                    qv,
+                    floor=floor,
+                    with_corpus=all_corpora,
+                    corpus=settings.corpus_root.name,
+                )
+            else:
+                columns, rows = search_rows(
+                    con,
+                    qv,
+                    k=request.k,
+                    session_id=session_id,
+                    with_corpus=all_corpora,
+                    since=since_ts,
+                    until=until_ts,
+                    kinds=kinds,
+                    corpus=settings.corpus_root.name,
+                )
         except duckdb.Error as exc:
             err = classify_duckdb_error(exc)
             emit_error(err, fmt)
             raise SystemExit(err.exit_code) from exc
-        emit_hits(request, columns, rows, fmt)
+        ranking = ranking_text(mode, provider=embed_settings.embed_provider, floor=floor)
+        emit_hits(request, columns, rows, fmt, ranking=ranking, pool=pool)
     finally:
         con.close()
 

@@ -78,7 +78,7 @@ The defaults for the batch sizes, the workers and the lock are at
 ## Embeddings
 
 Fields of `EmbedSettings`, `packages/atif-embed/src/atif_embed/infrastructure/settings.py:142-208`.
-`embed` writes with them, `search --mode dense` embeds its query with them, and `query` and `status` use them to
+`embed` writes with them, `search` embeds its query with them in its `hybrid` and `dense` modes, and `query` and `status` use them to
 find the store.
 
 Two providers embed. `gemma` runs EmbeddingGemma 2 on this machine through ONNX Runtime: it is free,
@@ -116,7 +116,7 @@ The rule is stated in `packages/atif-embed/src/atif_embed/domain/provider_defaul
 | Variable | Default | What it controls | Read by |
 | --- | --- | --- | --- |
 | `ATIF_SQL_EMBED_PROVIDER` | Decided by the corpus's stores, `gemma` when it has none | Which embedder runs: `gemma` on this machine, or `cohere` on Amazon Bedrock, which bills the AWS account. Each provider has its own store. Selecting `gemma` without the `local` extra exits `78` with the install command as the hint. | `embed`, `search`, `query`, `status` |
-| `ATIF_SQL_REGION` | `us-east-1` | The AWS Region of the Bedrock endpoint that `embed` and `search --mode dense` call. The account needs access to the embedding model there. The default model id is a `global.` inference profile, so Bedrock may run the request in another Region. | `embed`, `search` under `cohere` |
+| `ATIF_SQL_REGION` | `us-east-1` | The AWS Region of the Bedrock endpoint that `embed` and `search` in its `hybrid` and `dense` modes call. The account needs access to the embedding model there. The default model id is a `global.` inference profile, so Bedrock may run the request in another Region. | `embed`, `search` under `cohere` |
 | `ATIF_SQL_EMBED_MODEL_ID` | `global.cohere.embed-v4:0` | The Bedrock model the `cohere` provider calls. A store records the model that wrote it and refuses another's vectors. | `embed`, `search`, `query` |
 | `ATIF_SQL_OUTPUT_DIMENSION` | `1024` for `cohere`, `768` for `gemma` | The vector width. `cohere` takes 256, 512, 1024, or 1536. `gemma` takes 768, 512, 256, or 128. Another value exits `64`. | `embed`, `search`, `query`, `status` |
 | `ATIF_SQL_EMBEDDING_TYPE` | `int8` | How Cohere returns document vectors: `int8`, `float`, `uint8`, `binary`, or `ubinary`. A query is always embedded as `float`. | `embed` under `cohere` |
@@ -198,7 +198,7 @@ stages that read transcripts.
 ## The command line
 
 Read by the CLI from the process environment
-(`packages/atif-cli/src/atif_cli/app.py:194-208`, `packages/atif-cli/src/atif_cli/app.py:3679-3689`).
+(`packages/atif-cli/src/atif_cli/app.py:194-208`, `packages/atif-cli/src/atif_cli/app.py:3812-3822`).
 
 | Variable | Default | What it controls | Read by |
 | --- | --- | --- | --- |
@@ -208,6 +208,7 @@ Read by the CLI from the process environment
 | `ATIF_SQL_QUERY_THREADS` | Derived from the memory limit | DuckDB's thread count. A malformed value exits `64`. | `query`, `read`, `find`, `sessions`, `describe` |
 | `ATIF_SQL_QUERY_MAX_ROWS` | Unset, so no cap | The most rows a query writes. `--max-rows` overrides it, and `--max-rows 0` lifts it. | `query` |
 | `ATIF_SQL_QUERY_MAX_CELL_CHARS` | Unset, so no cap | The longest cell a query writes before the middle is clipped. `--max-cell-chars` overrides it, and `--max-cell-chars 0` lifts it. | `query` |
+| `ATIF_SQL_SEARCH_MODE` | Unset, so `lexical` | The mode `search` runs in when `--mode` is not given: `lexical`, `hybrid`, or `dense`. `lexical` calls no model. `hybrid` or `dense` here makes every `search` with no `--mode` embed its query, which is paid on a corpus whose embedding provider is `cohere`, so a `search` with no `--mode` is free only while this variable is unset or `lexical`. A value that names no mode exits `64`, and the message never repeats it. | `search` |
 | `ATIF_SQL_REFRESH_RUN_DIR` | `.run/` beside the refresh script | Where `cron status` looks for the lane locks and the log. Set it to the value the crontab sets. | `cron status` |
 
 ## The scheduled refresh
@@ -236,7 +237,7 @@ crontab. These are the exceptions:
 - **A ceiling set in the crontab doesn't bound the `llm` lane.** `ATIF_SQL_LLM_MAX_SESSIONS_PER_RUN`
   and `ATIF_SQL_LLM_MAX_COST_USD_PER_RUN` change nothing there. The script passes
   `--max-sessions 1000000 --max-cost-usd 1000000` (`scripts/atif-sql-refresh.sh:680`), and a flag
-  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:2621-2624`). The script has no
+  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:2631-2634`). The script has no
   setting for either number. To bound the lane, change the two numbers on that line in your copy of
   the script, or leave the `llm` line out of the crontab and schedule `analyze` yourself with the
   ceiling on the line. The [`cron`](cli.md#cron) section shows such a line.
@@ -276,8 +277,8 @@ on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
 | --- | --- | --- | --- |
 | `0` | `ok` | The command did what was asked. An empty result is still `0`. | Nothing to clear. |
 | `2` | `empty_session` | `convert` read a session with nothing to convert. | Nothing to clear. The session holds no step. |
-| `2` | `no_embeddings` | `search --mode dense` or `status --vector-probe` found no stored vector. | Run `atif-sql embed --limit 500`, or `atif-sql embed --all` for everything. Both bill under the `cohere` provider. `search` without `--mode dense` needs no vector. |
-| `2` | `no_text_index` | `search`, or a `query` that calls `search_text`, found no text index to rank, or DuckDB's `lance` extension isn't installed to read it. | Run the command the hint names. `atif-sql materialize` builds the index once a lake exists, and `atif-sql lake rebuild` creates the lake, installs the extension (93 MB to download and 317 MB on disk on Linux x86_64, and it varies by platform), and builds the index. Neither calls a model. Where a lake exists and only the extension is missing, `atif-sql embed --install-extension` fetches it and the next `materialize` builds the index. On a platform with no build of the extension, use `find`. |
+| `2` | `no_embeddings` | `search` in its `hybrid` or `dense` mode, or `status --vector-probe`, found no stored vector. | Run `atif-sql embed --limit 500`, or `atif-sql embed --all` for everything. Both bill under the `cohere` provider. `search --mode lexical` needs no vector. |
+| `2` | `no_text_index` | `search` in its `lexical` or `hybrid` mode, or a `query` that calls `search_text` or `hybrid_search`, found no text index to rank, or DuckDB's `lance` extension isn't installed to read it. | Run the command the hint names. `atif-sql materialize` builds the index once a lake exists, and `atif-sql lake rebuild` creates the lake, installs the extension (93 MB to download and 317 MB on disk on Linux x86_64, and it varies by platform), and builds the index. Neither calls a model. Where a lake exists and only the extension is missing, `atif-sql embed --install-extension` fetches it and the next `materialize` builds the index. On a platform with no build of the extension, use `find`. |
 | `64` | `invalid_input` | A flag, a path, a value or a setting that can't be used, or an option the command doesn't have. | Correct the call or the variable the message names. `atif-sql COMMAND --help` lists the flags. |
 | `64` | `parse_error` | `query` was given SQL that doesn't parse. | Correct the statement. |
 | `64` | `ambiguous_session` | A session id prefix starts more than one id. The message lists them. | Give more of the id. |
@@ -298,9 +299,9 @@ on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
 
 One exit comes from cyclopts and not from a command: a usage error it refuses, such as an unknown
 option, prints the cyclopts error panel and exits `64`
-(`packages/atif-cli/src/atif_cli/app.py:3833-3837`). A setting that fails validation exits `64` too, as `invalid_input` on one line
+(`packages/atif-cli/src/atif_cli/app.py:3966-3970`). A setting that fails validation exits `64` too, as `invalid_input` on one line
 that names the variable and the values it takes, such as `ATIF_SQL_AGENT=claude` or an unknown
-`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:3720-3769`, `:3838-3843`). The line gives the length of the value it
+`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:3853-3902`, `:3971-3976`). The line gives the length of the value it
 refused and never the value, because a variable can hold a secret by mistake and the refresh
 script appends stderr to a log file. Exit `1` is an uncaught Python exception with a traceback,
 and a defect to report.
