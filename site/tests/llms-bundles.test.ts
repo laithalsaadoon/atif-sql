@@ -25,15 +25,17 @@ const base = SITE_BASE.replace(/\/$/, "")
 /**
  * The ceiling on `llms-small.txt`, in bytes.
  *
- * The bundle holds the seven authored pages and three reference pages (the CLI, configuration,
- * views and macros), and measured 389,692 bytes on 2026-12-12. The ceiling is about a quarter
- * above that: room for those pages to grow with the product, and not room for another category.
+ * The bundle holds the eight authored pages and three reference pages (the CLI, configuration,
+ * views and macros). It measured 389,692 bytes on 2026-12-12 under a ceiling of 490,000, and
+ * 507,180 bytes on 2026-12-13, once the same pages described the local embedding provider and
+ * ranked search with its text index: no page was added. The ceiling is about a tenth above
+ * that: room for those pages to grow with the product, and not room for another category.
  * It exists so that the bundle growing past it is a decision someone makes: a page added to the
  * site lands in the bundle unless `src/lib/llms-patterns.json` leaves it out, and without a
  * ceiling the file an agent loads whole grows unseen. When this fails, decide whether the page
  * that tipped it belongs in the bundle before raising the number.
  */
-const SMALL_BUNDLE_MAX_BYTES = 490_000
+const SMALL_BUNDLE_MAX_BYTES = 560_000
 
 const readDist = (relative: string): string => {
   const path = join(dist, relative)

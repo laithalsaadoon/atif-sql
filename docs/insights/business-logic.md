@@ -64,7 +64,7 @@ per run, per pipeline) is stated per row.
 | Every catalog object must yield a runnable example or carry a documented `EXCLUSIONS` entry | SQL surface | `packages/atif-duck/src/atif_duck/domain/examples.py:126-131`; test `packages/atif-duck/tests/test_examples.py:324` | drift test fails |
 | A materialized session dir with no `meta.json` is incomplete | SQL surface | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:679-684`, `packages/atif-duck/src/atif_duck/infrastructure/registry.py:743-749`, `packages/atif-duck/src/atif_duck/infrastructure/registry.py:567-572`; test `packages/atif-duck/tests/test_duck_views.py:709` | excluded from every view, plus one WARNING per skipped dir so the exclusion is observable |
 | A real `embed` run needs an explicit scope: `--limit N` or `--all` | CLI | `packages/atif-cli/src/atif_cli/app.py:2859-2870` | exit 64 with the hint naming both flags and `--dry-run` |
-| `search` against an empty embeddings store is not a zero-result query | CLI | `packages/atif-cli/src/atif_cli/app.py:3286-3314` | exit 2 with a hint that names the free preview, `atif-sql embed --all --dry-run`, and says the run is paid |
+| `search --mode dense` against an empty embeddings store is not a zero-result query | CLI | `packages/atif-cli/src/atif_cli/app.py:3286-3314` | exit 2 with a hint that names the free preview, `atif-sql embed --all --dry-run`, and says the run is paid |
 | `query` runs a statement only when its kind is on an allowlist (`SELECT`, `EXPLAIN`, `SET`, and in-memory DDL and DML). `COPY`, `EXPORT`, `ATTACH`, `DETACH`, `INSTALL`, `LOAD`, `PREPARE`, `EXECUTE`, any `PRAGMA`, a `PIVOT` with no `IN` list, and a kind the list does not name are refused before anything in the batch executes | CLI | `packages/atif-cli/src/atif_cli/app.py:543-584`, `packages/atif-cli/src/atif_cli/app.py:592-613`, `packages/atif-cli/src/atif_cli/app.py:2141-2145`; tests `packages/atif-cli/tests/test_app.py:663`, `packages/atif-cli/tests/test_app.py:677`, `packages/atif-cli/tests/test_app.py:698` | exit 70, kind `sandbox_refused`, naming the kinds |
 | `query`, `search`, `analyze`, `read`, `find`, `sessions`, and `describe` do not run as uid 0 unless `ATIF_SQL_ALLOW_ROOT=1`, because root ignores the 0444 file modes that protect the corpus from caller SQL | CLI | `packages/atif-cli/src/atif_cli/app.py:512-540`, called at `packages/atif-cli/src/atif_cli/app.py:2060`, `packages/atif-cli/src/atif_cli/app.py:2414`, `packages/atif-cli/src/atif_cli/app.py:2603`, and `packages/atif-cli/src/atif_cli/app.py:3187`; test `packages/atif-cli/tests/test_app.py:769` | exit 77, kind `root_refused`; with the override a WARNING is logged |
 | `--since` and `--until` take a span back from now (`90m`, `12h`, `30d`, `2w`), an ISO 8601 date or timestamp (UTC unless it carries an offset), or `all`; `--until` must be after `--since`; the instant must fall in the years 1 to 9999. `sessions`, `find`, and `search` parse them with one function | CLI | `packages/atif-cli/src/atif_cli/scope.py:58-105`; tests `packages/atif-cli/tests/test_scope.py` | exit 64, kind `invalid_input`, naming the flag |
@@ -168,7 +168,7 @@ Both stages run only when `analyze` is given `--narrate` or `--review`
 | --- | --- |
 | One corpus holds one agent. Materialize reads `meta.agent` before it marks or writes anything, and a pass aimed at the other agent's corpus is refused with nothing touched | `packages/atif-corpus/src/atif_corpus/application/materialize.py:193-199`, `packages/atif-corpus/src/atif_corpus/application/materialize.py:1656-1659`; the CLI exits 78 at `packages/atif-cli/src/atif_cli/app.py:1181-1193` |
 | Sessions owed to the lake are recorded in `<corpus>/sink_pending.json` before anything publishes them. A lake write that fails, or a pass that is killed, leaves them there, and the next pass hands them over again whether or not their source changed; a failed lake write never fails the pass | `packages/atif-corpus/src/atif_corpus/application/materialize.py:367-383`, `packages/atif-corpus/src/atif_corpus/application/materialize.py:385-393` |
-| `lake verify` compares, table by table, each session's row count and content hash in the lake with those of its artifacts. A difference exits 65 (`lake_mismatch`), and no usable lake exits 78 (`lake_unavailable`) | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1204-1217`, `packages/atif-cli/src/atif_cli/lake.py:278-286`, `packages/atif-cli/src/atif_cli/lake.py:267-268` |
+| `lake verify` compares, table by table, each session's row count and content hash in the lake with those of its artifacts. A difference exits 65 (`lake_mismatch`), and no usable lake exits 78 (`lake_unavailable`) | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1204-1217`, `packages/atif-cli/src/atif_cli/lake.py:278-286`, `packages/atif-cli/src/atif_cli/lake.py:268-269` |
 | `corpus slim` deletes a corpus's per-session parquet only after `lake verify`, reading every session from its trajectory and ignoring the parquet, comes back clean; otherwise the parquet stays | `packages/atif-cli/src/atif_cli/corpus.py:278-299`, `packages/atif-cli/src/atif_cli/corpus.py:421-427` |
 | `analyze` reads a session from the lake only when its `session_meta` row carries the `materialized_at` and `source_mtime_ns` its `meta.json` carries; any other session is read from its files, so a lagging lake never hands a stage an older transcript | `packages/atif-cli/src/atif_cli/lake_sessions.py:79-92` |
 
@@ -438,11 +438,11 @@ perceived pipeline admits a session only at 2 or more pairs
   `packages/atif-cli/src/atif_cli/app.py:435-473`, `packages/atif-cli/src/atif_cli/output.py:36-43`,
   `packages/atif-cli/src/atif_cli/output.py:186-195`, `packages/atif-cli/src/atif_cli/output.py:503-509`; tests
   `packages/atif-cli/tests/test_output_caps.py`.
-- **A search that did not choose its sessions leaves automated audits out.** `find` and
-  `sessions` exclude `turn_audit` sessions unless `--kind` says otherwise, and
-  `find --session <id>` searches the named session whatever its kind and over its whole
-  history. `search` ranks every kind and labels each hit, because filtering costs it a
-  pass over every session. `find` looks back 30 days unless `--since` is given.
+- **A search that did not choose its sessions leaves automated audits out.** `find`,
+  `search` and `sessions` exclude `turn_audit` sessions unless `--kind` says otherwise, and
+  `find --session <id>` and `search --session-id <id>` search the named session whatever
+  its kind. `search` leaves them out before it ranks: a passage of the text index carries
+  its session's kind. `find` looks back 30 days unless `--since` is given.
   `packages/atif-cli/src/atif_cli/find.py:206-212`, `packages/atif-cli/src/atif_cli/sessions.py:378-382`,
   `packages/atif-cli/src/atif_cli/scope.py:17-20`.
 - **Windows meet without overlap, and ties have one order.** `--since` is inclusive and

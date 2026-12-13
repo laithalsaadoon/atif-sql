@@ -201,6 +201,20 @@ it carries no layers contract (`pyproject.toml:557`).
   search, and the `find_text` table macro that scans step messages, tool arguments, and tool
   results for a list of terms
   (`packages/atif-duck/src/atif_duck/infrastructure/find_text.py:136`).
+- `packages/atif-duck/src/atif_duck/domain/text_index.py`: what the text index holds, the index
+  `search` ranks. The passage rule as pure functions (`windows`, `capped_result`,
+  `result_passages`), the columns of the dataset and its index options, the state file, the plan
+  that decides what a sync does (`plan_sync`), and the statements that cut passages from the lake's
+  `steps`, `tool_calls` and `tool_results` rows.
+- `packages/atif-duck/src/atif_duck/infrastructure/text_index.py`: the index's I/O through DuckDB's
+  `lance` extension: `sync_text_index_locked` builds the dataset or replaces the passages of the
+  sessions the lake changed, `compact_text_index_locked` compacts it, `verify_text_index` compares
+  it with the lake, and `text_index_status` reports its state. The lake's writers call it under
+  the writer lock, and a failure there never fails the lake write.
+- `packages/atif-duck/src/atif_duck/infrastructure/text_search.py`: the `search_text` table macro,
+  ranked full-text search over the index by its path, with scope arguments the `lance` extension
+  takes into its own scan. Without an index to read it registers the macro that refuses, naming
+  the command that builds one (`unavailable`).
 - `packages/atif-duck/src/atif_duck/domain/embedding_guard.py`: the read-side provider and
   dimension guard, a deliberate twin of atif-embed's copy because the independence contract forbids
   sharing it (`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:5`).
@@ -247,6 +261,13 @@ taxonomy module, apart from the driver-dependent classifier
 - `packages/atif-cli/src/atif_cli/find.py`: the `find` command: flag parsing, the default
   window and session-kind rule, the rank and the cap over atif-duck's `find_text` macro
   (`packages/atif-cli/src/atif_cli/find.py:354`).
+- `packages/atif-cli/src/atif_cli/search_text.py`: `search` in its default mode: the `SearchMode`
+  values, the flags resolved into a request for either mode, the rule that leaves `turn_audit`
+  sessions out, the `search_text` call with its scope and its candidate pool, the output both
+  modes print, and the typed `no_text_index` error. The embedding search (`--mode dense`) stays
+  in `app.py`.
+- `packages/atif-cli/src/atif_cli/text_index.py`: how `materialize`, `status` and the `lake`
+  commands configure, finish and report the text index, so each says the same words for its state.
 - `packages/atif-cli/src/atif_cli/read.py`: the `read` command: the window, the character budget, and the
   two output shapes over atif-duck's `transcript` macro (`packages/atif-cli/src/atif_cli/read.py:680`).
   It also owns the step reference every retrieval command prints (`:144`) and the
