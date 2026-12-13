@@ -343,7 +343,10 @@ Rules of the road:
   archive). `packages/atif-converter/tests/test_converter_schema_version.py`
   pins a digest of the converter's code (docstrings and comments excluded)
   beside the version, so any converter code change fails until you decide: bump
-  if output can change, then re-pin the digest either way. A harbor or litellm
+  if output can change, then re-pin the digest either way. The same file holds
+  the history in `schema_version.py` to one entry per version: two branches
+  that took the same number conflict on the digest, and the one that merges
+  second takes the next number, with its own entry. A harbor or litellm
   bump can change output with no converter code change, so it needs the same
   decision by hand. atif-duck's `COLUMNAR_SCHEMA_VERSION` doesn't make a
   session stale, because materialize writes no per-session parquet: a bump
