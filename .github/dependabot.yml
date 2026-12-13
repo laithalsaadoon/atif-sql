@@ -56,19 +56,23 @@ updates:
     # `versioning-strategy`, the uv updater compares the root `[project] description` with the
     # summary PyPI shows for `atif-sql` (`check_pypi_for_library_match` in dependabot-core's
     # `python/lib/dependabot/python/update_checker.rb`, read 2026-12-13). Equal means a library,
-    # whose requirement is left alone while it admits the new release. Unequal means an
-    # application, whose floor is raised to every new release, and the two are unequal from the
-    # commit that rewords the description until the release that publishes it.
+    # which gets the `widen` strategy: a requirement is left alone while it admits the new
+    # release. Unequal means an application, which gets `increase`: the floor is raised to every
+    # new release. The two are unequal from the commit that rewords the description until the
+    # release that publishes it.
     #
-    # `increase-if-necessary` is the first of those by name. A pull request moves uv.lock, and
-    # it edits a requirement only when the requirement excludes the release, which is the bump
-    # that needs a person: `duckdb>=2.0.0,<3` against DuckDB 3. The floors in the root manifest
-    # are what the published wheel requires, so each one says what the code needs, and a floor
-    # that follows the newest release refuses installs that work. A floor also has to move in
-    # the root and in every member that declares the package together:
-    # `packages/atif-cli/tests/test_distribution.py` fails a tree where the members disagree or
-    # the root differs from their union, and a grouped update that raises floors edits one
-    # requirement in each member manifest and leaves the others, which is that tree.
+    # `increase-if-necessary` fixes the outcome whatever the description says. For a `>=` floor
+    # or a range, the two forms a third-party requirement takes in these manifests, it makes the
+    # edits `widen` makes (`update_checker/requirements_updater.rb` in the same directory). A
+    # pull request moves uv.lock, and it edits a requirement only when the requirement excludes
+    # the release, which is the bump that needs a person: `duckdb>=2.0.0,<3` against DuckDB 3.
+    #
+    # The floors in the root manifest are what the published wheel requires, so each one says
+    # what the code needs, and a floor that follows the newest release refuses installs that
+    # work. A floor also has to move in the root and in every member that declares the package
+    # together: `packages/atif-cli/tests/test_distribution.py` fails a tree where the members
+    # disagree or the root differs from their union, and a grouped update that raises floors
+    # edits one requirement in each member manifest and leaves the others, which is that tree.
     versioning-strategy: increase-if-necessary
     groups:
       # Minor and patch across the whole closure in ONE pull request. Reviewing 40 individual
