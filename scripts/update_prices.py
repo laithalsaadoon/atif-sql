@@ -80,7 +80,50 @@ OVERRIDE_MARKER = "atif_sql_override"
 #: field names so the converter prices them with the same arithmetic as any entry.
 #: Only models whose rates were checked against the vendor's pricing page belong here;
 #: an unchecked model stays unpriced (NULL), never guessed.
-OVERRIDES: dict[str, dict[str, Any]] = {}
+OVERRIDES: dict[str, dict[str, Any]] = {
+    # Codex's default model from 0.177.3 (the first entry of the bundled catalog,
+    # codex-rs/models-manager/models.json at rust-v0.177.3). No litellm release prices it
+    # yet. The rates are OpenAI's published ones, per token: standard, Batch and Fast
+    # (the tier litellm's keys call priority), each at and above 272k prompt tokens (the
+    # page's "Short" and "Long" context lengths).
+    # Only this id is priced. A price is keyed by model name alone, so a session that
+    # reached the model through Google Vertex AI, where Codex keeps the bare id, is priced
+    # at these direct rates as well; Vertex AI bills it itself, and its rates were not
+    # checked. The Amazon Bedrock ids (openai.gpt-6.3-astra and its us. and global. forms)
+    # stay unpriced until a source for their rates is checked.
+    "gpt-6.3-astra": {
+        "litellm_provider": "openai",
+        "mode": "chat",
+        "input_cost_per_token": 8e-06,
+        "input_cost_per_token_batches": 4e-06,
+        "input_cost_per_token_priority": 1.6e-05,
+        "input_cost_per_token_above_272k_tokens": 1.6e-05,
+        "input_cost_per_token_above_272k_tokens_batches": 8e-06,
+        "input_cost_per_token_above_272k_tokens_priority": 3.2e-05,
+        "output_cost_per_token": 4e-05,
+        "output_cost_per_token_batches": 2e-05,
+        "output_cost_per_token_priority": 8e-05,
+        "output_cost_per_token_above_272k_tokens": 6e-05,
+        "output_cost_per_token_above_272k_tokens_batches": 3e-05,
+        "output_cost_per_token_above_272k_tokens_priority": 0.00012,
+        "cache_creation_input_token_cost": 1e-05,
+        "cache_creation_input_token_cost_batches": 5e-06,
+        "cache_creation_input_token_cost_priority": 2e-05,
+        "cache_creation_input_token_cost_above_272k_tokens": 2e-05,
+        "cache_creation_input_token_cost_above_272k_tokens_batches": 1e-05,
+        "cache_creation_input_token_cost_above_272k_tokens_priority": 4e-05,
+        "cache_read_input_token_cost": 4e-07,
+        "cache_read_input_token_cost_batches": 2e-07,
+        "cache_read_input_token_cost_priority": 8e-07,
+        "cache_read_input_token_cost_above_272k_tokens": 8e-07,
+        "cache_read_input_token_cost_above_272k_tokens_batches": 4e-07,
+        "cache_read_input_token_cost_above_272k_tokens_priority": 1.6e-06,
+        OVERRIDE_MARKER: {
+            "checked": "2026-12-13",
+            "sources": ["https://developers.openai.com/api/docs/pricing"],
+        },
+    },
+}
 
 
 def _download(ref: str, path: str) -> bytes:

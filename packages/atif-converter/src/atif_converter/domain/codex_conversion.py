@@ -72,6 +72,14 @@ rather than ``litellm`` directly. The floats are identical (the module
 repeats ``litellm.cost_per_token``'s arithmetic over a vendored copy of
 litellm's price data); what changed is that litellm isn't installed at all.
 
+One departure in what is priced: the vendored table can carry a local override
+for a model litellm doesn't price yet (:mod:`atif_converter.domain.pricing`,
+"LOCAL OVERRIDES"). harbor leaves such a request without a cost and its
+session without a total. Here the request is priced from the override and its
+``metrics.extra["cost_source"]`` says so, and a session total that sums such a
+request carries the same label in ``final_metrics.extra``. A request priced
+from litellm's own data carries no label, as in harbor.
+
 Pure over already-parsed records in FILE order: no file I/O, no
 ``harbor.agents`` import. Reading the rollout is
 :mod:`atif_converter.infrastructure.codex_converter`'s job.
@@ -584,6 +592,31 @@ def _bundled_step(event: dict[str, Any], step_id: int, model_name: str | None) -
     )
 
 
+def _pricing_model_name(resolved_model_name: str) -> str | None:
+    """The price table key for a model: the name as given, or with any ``provider/`` prefix cut.
+
+    The lookup of harbor's ``Codex._compute_cost_from_pricing``, on its own so
+    that the label of a request priced from a local override asks about the
+    same key the price came from.
+    """
+    return next(
+        (
+            key
+            for key in (resolved_model_name, resolved_model_name.split("/", 1)[-1])
+            if pricing.has_pricing_entry(key)
+        ),
+        None,
+    )
+
+
+def _priced_from_override(model_name: str | None, fallback_model_name: str | None) -> bool:
+    """Whether a priced request's rates are a local override's, not litellm's own data."""
+    resolved_model_name = model_name or fallback_model_name
+    return resolved_model_name is not None and pricing.is_local_override(
+        _pricing_model_name(resolved_model_name)
+    )
+
+
 def _compute_cost_from_pricing(
     prompt_tokens: int | None,
     completion_tokens: int | None,
@@ -608,14 +641,7 @@ def _compute_cost_from_pricing(
     if not resolved_model_name:
         return None
 
-    pricing_model_name = next(
-        (
-            key
-            for key in (resolved_model_name, resolved_model_name.split("/", 1)[-1])
-            if pricing.has_pricing_entry(key)
-        ),
-        None,
-    )
+    pricing_model_name = _pricing_model_name(resolved_model_name)
 
     if pricing_model_name is None:
         logger.debug(
@@ -723,14 +749,20 @@ def _normalize_events(
         metrics = _metrics_from_token_count_payload(token_count_payload)
         if metrics:
             cache_write_tokens = metrics["extra"].get("cache_write_input_tokens")
+            call_model_name = api_call_models.get(current_api_call_id)
             metrics["cost_usd"] = _compute_cost_from_pricing(
                 prompt_tokens=metrics.get("prompt_tokens"),
                 completion_tokens=metrics.get("completion_tokens"),
                 cached_tokens=metrics.get("cached_tokens"),
                 cache_write_tokens=cache_write_tokens,
-                model_name=api_call_models.get(current_api_call_id),
+                model_name=call_model_name,
                 fallback_model_name=model_name,
             )
+            # Not harbor's: a cost that came from a local override says so (module docstring).
+            if metrics["cost_usd"] is not None and _priced_from_override(
+                call_model_name, model_name
+            ):
+                metrics["extra"]["cost_source"] = pricing.COST_SOURCE_WITH_OVERRIDES
             api_call_metrics[current_api_call_id] = metrics
 
         api_call_index += 1
@@ -918,6 +950,8 @@ def _final_metrics(
     raw_events: list[dict[str, Any]],
     total_steps: int,
     estimated_total_cost_usd: float | None,
+    *,
+    estimate_uses_overrides: bool = False,
 ) -> FinalMetrics | None:
     """Final metrics from the LAST ``token_count`` event carrying totals.
 
@@ -926,6 +960,10 @@ def _final_metrics(
     ``token_count`` events, so ``total_cost`` / ``cost_usd`` in ``info`` win
     when present and the LiteLLM estimate fills in otherwise — explicit
     ``is None`` checks so a legitimate $0 is not mistaken for a missing field.
+
+    Not harbor's: when the total is the estimate and ``estimate_uses_overrides``
+    says a request in it was priced from a local override, ``extra`` carries
+    ``cost_source`` (module docstring).
     """
     for event in reversed(raw_events):
         if event.get("type") != "event_msg":
@@ -952,6 +990,7 @@ def _final_metrics(
         total_cost_usd = info.get("total_cost")
         if total_cost_usd is None:
             total_cost_usd = info.get("cost_usd")
+        total_is_estimate = total_cost_usd is None and estimated_total_cost_usd is not None
         if total_cost_usd is None:
             total_cost_usd = estimated_total_cost_usd
 
@@ -962,6 +1001,8 @@ def _final_metrics(
         }
         if cache_write_tokens is not None:
             final_extra["total_cache_write_input_tokens"] = cache_write_tokens
+        if total_is_estimate and estimate_uses_overrides:
+            final_extra["cost_source"] = pricing.COST_SOURCE_WITH_OVERRIDES
 
         return FinalMetrics(
             # harbor 0.28.0 passes the totals through: a zero stays a zero.
@@ -1074,7 +1115,15 @@ def convert_codex_records(
         if estimated_total_cost_usd is not None:
             estimated_total_cost_usd += call_cost
 
-    total_metrics = _final_metrics(raw_events, len(steps), estimated_total_cost_usd)
+    total_metrics = _final_metrics(
+        raw_events,
+        len(steps),
+        estimated_total_cost_usd,
+        estimate_uses_overrides=any(
+            metrics["extra"].get("cost_source") == pricing.COST_SOURCE_WITH_OVERRIDES
+            for metrics in api_call_metrics.values()
+        ),
+    )
 
     return Trajectory(
         schema_version=_SCHEMA_VERSION,

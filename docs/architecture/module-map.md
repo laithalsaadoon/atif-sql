@@ -478,7 +478,7 @@ its output is validated with the vendored copy of harbor's `TrajectoryValidator`
 
 The Codex path is the same shape one module over: `convert_codex_and_audit`
 (`packages/atif-converter/src/atif_converter/application/convert_codex.py:153`) over
-`convert_codex_records` (`packages/atif-converter/src/atif_converter/domain/codex_conversion.py:979`).
+`convert_codex_records` (`packages/atif-converter/src/atif_converter/domain/codex_conversion.py:1020`).
 One rollout goes in and one trajectory comes out. A rollout may be plain `.jsonl` or the
 `.jsonl.zst` form Codex stores a cold rollout in, and `open_transcript_text` is the one place the
 compressed form is decoded, under bounds on decoded bytes, line length, lines, and parsed values
@@ -578,7 +578,7 @@ a dev dependency, for the identity test only.
   (`packages/atif-converter/src/atif_converter/infrastructure/source_archive.py:81`).
 - `packages/atif-converter/src/atif_converter/domain/schema_version.py`: `CONVERTER_SCHEMA_VERSION`,
   the value a session's `meta.json` records and a different running value makes stale
-  (`packages/atif-converter/src/atif_converter/domain/schema_version.py:188`).
+  (`packages/atif-converter/src/atif_converter/domain/schema_version.py:199`).
 - `packages/atif-converter/src/atif_converter/application/convert_and_audit.py`: the use
   case (`packages/atif-converter/src/atif_converter/application/convert_and_audit.py:220`) and its
   refusal on any mid-window mutation (`:199`).

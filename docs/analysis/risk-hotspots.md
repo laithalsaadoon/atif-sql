@@ -91,11 +91,11 @@ coverage table in the previous section.
 
 The Codex rollout conversion, ported from harbor line for line
 (`packages/atif-converter/src/atif_converter/domain/codex_conversion.py:6-12`). 55 of its 85
-uncovered units are one function, `_tool_call_step` (`:437-505`), which no test reaches and no
+uncovered units are one function, `_tool_call_step` (`:445-513`), which no test reaches and no
 rollout can: the docstring of its caller says the `tool_call` kind is "kept for the same reason
-harbor keeps it" and unreachable (`:385-386`). The score is therefore
+harbor keeps it" and unreachable (`:393-394`). The score is therefore
 mostly the price of parity with upstream. What is left is small and real: the grouping of events by
-API call (`:263-336`) and the pricing fallback (`:587-641`) each have a few untested arms.
+API call (`:271-344`) and the pricing fallback (`:595-667`) each have a few untested arms.
 
 ### `atif_converter.domain.pricing`
 
