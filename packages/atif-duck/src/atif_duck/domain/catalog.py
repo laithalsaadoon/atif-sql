@@ -325,9 +325,11 @@ VIEW_SCHEMA: dict[str, tuple[tuple[str, str], ...]] = {
 # always-present transcript-derived views, ``semantic_search``, which needs the
 # embedding store and is skipped when ``skip_vss=True``, ``step_author``
 # and ``session_briefs``, which ``register_authorship`` creates beside its
-# views, ``find_text``, which ``register_find_text`` creates after them, and
+# views, ``find_text``, which ``register_find_text`` creates after them,
 # ``search_text``, which ``register_search_text`` creates over the text index
-# (or as a macro that refuses with the reason when there is none to read).
+# (or as a macro that refuses with the reason when there is none to read), and
+# ``hybrid_search``, which ``register_hybrid_search`` creates after both of
+# its arms and which, like ``semantic_search``, is skipped with ``skip_vss``.
 # The analytics macros are NOT here: they live in
 # :data:`ANALYTICS_MACRO_SIGNATURES` and register separately, because their
 # backing views exist only once the pipelines run.
@@ -346,6 +348,7 @@ MACRO_NAMES: tuple[str, ...] = (
     "find_text",
     "session_briefs",
     "search_text",
+    "hybrid_search",
 )
 
 # Hand-maintained signatures for every macro in :data:`MACRO_NAMES`. They are
@@ -377,6 +380,7 @@ MACRO_SIGNATURES: dict[str, tuple[str, ...]] = {
     ),
     "session_briefs": ("sids",),
     "search_text": ("query_text", "top_k"),
+    "hybrid_search": ("query_text", "query_vec", "top_k"),
 }
 
 # Parameters a macro declares with a default (``name := NULL`` in its DDL),
@@ -392,6 +396,15 @@ MACRO_OPTIONAL_PARAMS: dict[str, tuple[str, ...]] = {
         "only_session",
         "excluded_kinds",
         "pool",
+    ),
+    "hybrid_search": (
+        "surfaces",
+        "since_ts",
+        "until_ts",
+        "only_session",
+        "excluded_kinds",
+        "pool",
+        "min_sim",
     ),
 }
 
@@ -618,6 +631,7 @@ TABLE_MACRO_NAMES: frozenset[str] = frozenset(
         "find_text",
         "session_briefs",
         "search_text",
+        "hybrid_search",
         *ANALYTICS_MACRO_SIGNATURES,
     }
 )
@@ -802,6 +816,46 @@ DESCRIPTIONS: dict[str, str] = {
         "hits of one call only. The search command runs this and prints a step "
         "reference per hit. Without a text index the call fails and names the "
         "command that builds it."
+    ),
+    "hybrid_search": (
+        "The lexical ranking and the dense ranking of one search, fused by rank: "
+        "the top_k steps, best first, one row per step whichever arm found it. The "
+        "lexical arm is search_text over query_text (BM25 over the text index, any "
+        "surface); the dense arm ranks step messages by the cosine similarity of "
+        "their stored embedding to query_vec, the query's embedding, as "
+        "semantic_search does. Columns: session_id, step_id, ts, source, arms (a "
+        "list: lexical, dense, or both: which arms found the step), rrf (the fused "
+        "value the rows are ordered by), matched_in, tool_name and score (the "
+        "lexical arm's; NULL when it did not find the step), sim (the dense arm's "
+        "cosine similarity; NULL when it did not), kind, snippet, corpus, "
+        "candidates, and lexical_steps. The lexical arm leads. Each arm ranks its "
+        "first 20 steps (2 per step wanted when that is more), ties share a rank, "
+        "and a step the lexical arm ranks r scores 2 / (20 + r) plus 1 / (20 + e), "
+        "where e is its dense rank when that is better than r, r when the dense arm "
+        "ranks it lower, and r + 1 when the dense arm did not find it. So the dense "
+        "arm raises a lexical hit and never lowers it: it reads messages of embedded "
+        "steps only, and a missing dense rank mostly means it could not look (no "
+        "vector, or the words are in a tool call or result). The lexical arm's first "
+        "step stays first. A step only the dense arm found scores 1 / (20 + its "
+        "dense rank) and never outranks the lexical arm's first 42 steps, so it "
+        "shows where the lexical arm found fewer than top_k: a paraphrase that "
+        "shares few words with its passage. For a question whose words many other "
+        "steps hold, rank by semantic_search alone. A dense arm has a hit for any "
+        "query, however far: min_sim := 0.76 keeps only steps at that similarity or "
+        "more (the floor depends on the embedding model; atif-sql search --mode "
+        "hybrid passes its provider's, and with none every neighbor counts). score "
+        "and sim are not comparable with each other, and rrf compares hits of one "
+        "call only. Two-step for text queries: embed the query text first (atif-sql "
+        "search --mode hybrid does both steps, and its embedding call is paid under "
+        "the cohere provider), then pass the vector, which must be UNIT-NORM as for "
+        "semantic_search; a NULL vector gives the lexical ranking. The optional "
+        "arguments are search_text's, passed by name: since_ts, until_ts, "
+        "only_session and excluded_kinds narrow both arms before they are ranked, "
+        "surfaces narrows the lexical arm and leaves the dense arm out unless it "
+        "names message, and pool is the lexical arm's candidate pool. It needs the "
+        "text index and the embeddings store: without the index the call fails and "
+        "names the command that builds it, and without embeddings the dense arm "
+        "finds nothing and every hit says arms = [lexical]."
     ),
     # -- analytics views ----------------------------------------------------
     "session_classifications": (

@@ -116,8 +116,8 @@ atif-converter 11, atif-corpus 1, atif-models 1.
 | `REFRESH_SCRIPT_NAME` | `packages/atif-cli/src/atif_cli/cron.py:82` | `:261` |
 | `REFRESH_LOG_NAME` | `packages/atif-cli/src/atif_cli/cron.py:90` | `:189` |
 | `LaneStatus` | `packages/atif-cli/src/atif_cli/cron.py:114` | `:529` |
-| `SAMPLE_ROWS` | `packages/atif-cli/src/atif_cli/describe.py:32` | `:95` |
-| `describe_view` | `packages/atif-cli/src/atif_cli/describe.py:74` | `:253` |
+| `SAMPLE_ROWS` | `packages/atif-cli/src/atif_cli/describe.py:32` | `:97` |
+| `describe_view` | `packages/atif-cli/src/atif_cli/describe.py:76` | `:255` |
 | `DuckLakeSteps` | `packages/atif-cli/src/atif_cli/embed_lake.py:70` | `:89` |
 | `DEFAULT_SINCE` | `packages/atif-cli/src/atif_cli/find.py:42` | `:211` |
 | `FindInputError` | `packages/atif-cli/src/atif_cli/find.py:96` | `:156` |
@@ -146,9 +146,9 @@ atif-converter 11, atif-corpus 1, atif-models 1.
 | `ARCHIVE_ZSTD_LEVEL` | `packages/atif-converter/src/atif_converter/infrastructure/source_archive.py:51` | `:119` |
 | `ArchivedSourceFile` | `packages/atif-converter/src/atif_converter/infrastructure/source_archive.py:65` | `:93` |
 | `Compressed` | `packages/atif-corpus/src/atif_corpus/infrastructure/compress_artifacts.py:57` | `:114` |
-| `Requires` | `packages/atif-duck/src/atif_duck/domain/examples.py:54` | `:63` |
-| `Category` | `packages/atif-duck/src/atif_duck/domain/examples.py:61` | `:64` |
-| `Hop` | `packages/atif-duck/src/atif_duck/domain/examples.py:135` | `:168` |
+| `Requires` | `packages/atif-duck/src/atif_duck/domain/examples.py:54` | `:64` |
+| `Category` | `packages/atif-duck/src/atif_duck/domain/examples.py:62` | `:65` |
+| `Hop` | `packages/atif-duck/src/atif_duck/domain/examples.py:136` | `:169` |
 | `IDENTITY_COLUMNS` | `packages/atif-duck/src/atif_duck/domain/lake.py:102` | `:175` |
 | `COLLISION_PREFIX` | `packages/atif-duck/src/atif_duck/domain/lake.py:110` | `:187` |
 | `INFO_SCHEMA_VERSION` | `packages/atif-duck/src/atif_duck/domain/lake.py:113` | `:382` |
@@ -281,7 +281,7 @@ Python file:
   `packages/atif-cli/tests/test_scope.py:15`.
 - `from atif_duck.infrastructure import ...`: sixteen sites, each importing a submodule
   (`analytics`, `authorship`, `find_text`, `lake`, `registry`), for example
-  `packages/atif-duck/tests/test_examples.py:44-50` and
+  `packages/atif-duck/tests/test_examples.py:44-51` and
   `conformance/tests/test_conformance_leg_engine.py:54`.
 
 Every consumer imports from the module that defines the name, as

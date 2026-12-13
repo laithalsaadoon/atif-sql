@@ -634,8 +634,9 @@ class TestLake:
         assert any("no text index was built" in line for line in lake_row.evidence)
         assert any("lance extension is not installed" in line for line in lake_row.evidence)
         examples = " ".join(by_check(report)["examples"].evidence)
-        assert "2 example(s) read the text index and were not run" in examples
-        assert "`search_text`, `search_text_to_transcript`" in examples
+        assert "3 example(s) read the text index and were not run" in examples
+        for name in ("`search_text`", "`hybrid_search`", "`search_text_to_transcript`"):
+            assert name in examples.partition("were not run")[2]
         # The macro is still on the connection, where it refuses by name.
         assert "macro(s) are registered" in " ".join(by_check(report)["views-bind"].evidence)
 

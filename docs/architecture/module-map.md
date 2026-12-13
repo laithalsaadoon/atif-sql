@@ -127,9 +127,9 @@ is the one member permitted to import a sibling: atif-models and nothing else (`
 macros (`packages/atif-duck/src/atif_duck/domain/catalog.py:30`,
 `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2319`). The raw relations under the
 views are views over the lake's tables when the caller attached a lake, and readers over the
-per-session files otherwise (`:2408-2413`). The rest registers over them in one order: the views,
+per-session files otherwise (`:2409-2414`). The rest registers over them in one order: the views,
 the embeddings surface, the macros, the authorship surface, `find_text`, then the analytics views
-and macros (`:2414-2430`). Those names are not introspected
+and macros (`:2415-2431`). Those names are not introspected
 at runtime: a static catalog answers `atif-sql schema` in under 50 ms with no DuckDB bind, and two
 drift tests assert it column-for-column against `DESCRIBE` and signature-for-signature against the
 DDL (`packages/atif-duck/src/atif_duck/domain/catalog.py:3`). The analytics views and
@@ -177,15 +177,15 @@ it carries no layers contract (`pyproject.toml:557`).
   `ATIF_SQL_`-prefixed lake root, corpus base, batch sizes, stage worker count, lock timeout and
   snapshot expiry.
 - `packages/atif-duck/src/atif_duck/domain/catalog.py`: `VIEW_NAMES`
-  (`packages/atif-duck/src/atif_duck/domain/catalog.py:30`), `MACRO_SIGNATURES` (`:357`), the
-  analytics catalogs (`:416-603`), and one `DESCRIPTIONS` entry per object (`:632`).
+  (`packages/atif-duck/src/atif_duck/domain/catalog.py:30`), `MACRO_SIGNATURES` (`:360`), the
+  analytics catalogs (`:429-616`), and one `DESCRIPTIONS` entry per object (`:646`).
 - `packages/atif-duck/src/atif_duck/infrastructure/analytics.py`: the v2 views and macros
   over the analytics parquet outputs, gated on file presence
   (`packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191`).
 - `packages/atif-duck/src/atif_duck/domain/examples.py`: `build_examples` derives one
   runnable query per catalog object from `ARG_EXEMPLARS` rather than hardcoding strings
-  (`packages/atif-duck/src/atif_duck/domain/examples.py:328`), then the hop examples, which open a
-  row of one object as the steps it points at (`:168`, category `hop` at `:61`).
+  (`packages/atif-duck/src/atif_duck/domain/examples.py:335`), then the hop examples, which open a
+  row of one object as the steps it points at (`:169`, category `hop` at `:62`).
 - `packages/atif-duck/src/atif_duck/domain/authorship.py`: the `step_author` rule table:
   prefix matches after stripping leading whitespace, first rule wins, twinned in atif-analytics
   (`packages/atif-duck/src/atif_duck/domain/authorship.py:83`). Three rules sit outside the text,
@@ -274,7 +274,7 @@ taxonomy module, apart from the driver-dependent classifier
   session-id resolver `find --session` shares (`:650`).
 - `packages/atif-cli/src/atif_cli/sessions.py` and `packages/atif-cli/src/atif_cli/describe.py`: the session listing over
   atif-duck's `session_briefs` macro (`packages/atif-cli/src/atif_cli/sessions.py:279`) and
-  the one-view report (`packages/atif-cli/src/atif_cli/describe.py:146`).
+  the one-view report (`packages/atif-cli/src/atif_cli/describe.py:148`).
 - `packages/atif-cli/src/atif_cli/guide.py`: the `guide` command and the text it prints: the guide
   a coding agent follows, held word for word to the fenced block in the "Use it with your
   agent" section of `README.md` (`packages/atif-cli/src/atif_cli/guide.py:28`, `:71`).

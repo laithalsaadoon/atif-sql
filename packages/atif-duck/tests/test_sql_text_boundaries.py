@@ -68,6 +68,7 @@ SQL_MODULES: dict[str, Path] = {
     "text_index_statements": _DUCK_INFRA.parent / "domain" / "text_index.py",
     "text_index": _DUCK_INFRA / "text_index.py",
     "text_search": _DUCK_INFRA / "text_search.py",
+    "hybrid_search": _DUCK_INFRA / "hybrid_search.py",
 }
 
 #: A corpus root whose path carries every character that would matter if it

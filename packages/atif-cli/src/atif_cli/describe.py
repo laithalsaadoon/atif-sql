@@ -48,6 +48,8 @@ _REQUIRES_HINT: dict[str, str] = {
     "core": "is the corpus materialized? run `atif-sql materialize`",
     "text": "it needs the text index: run `atif-sql materialize` over a lake "
     "(`atif-sql lake rebuild` creates one); neither calls a model",
+    "text+vss": "it needs the text index (`atif-sql materialize` over a lake keeps it, and "
+    f"calls no model) and the embeddings store: {EMBED_HINT}",
 }
 
 
