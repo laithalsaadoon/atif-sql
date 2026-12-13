@@ -15,15 +15,20 @@ The digest covers every module under ``src/atif_converter`` except
 docstrings removed, so comments, docstrings and formatting don't count and code
 (annotations included) does. Two branches that each bump from the same value
 still conflict here when they merge, on the pinned digest, which forces a fresh
-decision instead of letting two behavior changes share one version.
+decision instead of letting two behavior changes share one version. The decision
+is held as well: the history in ``schema_version.py`` has one entry per version,
+so keeping both branches' entries under the number they both took fails here,
+and the branch that merges second takes the next one.
 """
 
 from __future__ import annotations
 
 import ast
 import hashlib
+import re
 from pathlib import Path
 
+from atif_converter.domain import schema_version
 from atif_converter.domain.schema_version import CONVERTER_SCHEMA_VERSION
 
 #: The reviewed pair. Update BOTH in the commit that changes converter code:
@@ -75,6 +80,28 @@ def test_converter_code_matches_the_reviewed_digest() -> None:
         f"    PINNED_VERSION = {CONVERTER_SCHEMA_VERSION}\n"
         f'    PINNED_SOURCE_DIGEST = "{actual}"'
     )
+
+
+def history_versions(module_docstring: str) -> list[int]:
+    """The version each entry under "History:" opens with, in the order written."""
+    return [
+        int(number) for number in re.findall(r"^\* (\d+)(?: —|:)", module_docstring, re.MULTILINE)
+    ]
+
+
+def test_the_history_has_one_entry_per_version_up_to_the_running_one() -> None:
+    assert history_versions(schema_version.__doc__ or "") == list(
+        range(1, CONVERTER_SCHEMA_VERSION + 1)
+    ), (
+        "The history in schema_version.py must hold exactly one entry for each version from 1 "
+        "to CONVERTER_SCHEMA_VERSION, in order. Two changes that took the same number do not "
+        "share an entry or a version: the one that merges second takes the next number."
+    )
+
+
+def test_two_entries_under_one_version_are_seen() -> None:
+    merged = "History:\n\n* 1 — the first.\n* 2: one branch's change.\n* 2: another branch's.\n"
+    assert history_versions(merged) == [1, 2, 2]
 
 
 def test_the_pinned_version_is_the_running_version() -> None:
