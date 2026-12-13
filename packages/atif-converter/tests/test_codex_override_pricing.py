@@ -10,7 +10,9 @@ port writes the override's price with ``cost_source`` beside it, on the step
 and on the session total. These tests pin that label, pin that a request
 priced from litellm's own data stays unlabeled, and put such a session through
 :func:`harbor_oracle.parity_diffs`, which the live parity test runs over real
-rollouts.
+rollouts. The sessions are synthetic, in the shapes a real one takes: the model
+named bare and behind a ``provider/`` prefix, and a session that changes model
+between two requests, in either direction.
 
 The override path is pinned against an entry shaped the way the script writes
 one, so the tests hold whether or not the committed table carries an override
@@ -64,15 +66,39 @@ def overridden_table(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterato
         pricing.load_table.cache_clear()
 
 
-def _rollout(tmp_path: Path, model: str, *, reported_total: float | None = None) -> Path:
-    """The synthetic rollout with every ``turn_context`` naming ``model``."""
-    records = codex_rollout_records()
-    for record in records:
+def _rollout(
+    tmp_path: Path,
+    model: str,
+    *,
+    reported_total: float | None = None,
+    second_request_model: str | None = None,
+) -> Path:
+    """The synthetic rollout with its ``turn_context`` naming ``model``.
+
+    ``second_request_model`` puts a second ``turn_context`` between the rollout's
+    two requests, so the first is priced as ``model`` and the second as that one.
+    """
+    records: list[dict[str, Any]] = []
+    for record in codex_rollout_records():
         payload = record["payload"]
         if record["type"] == "turn_context":
             payload["model"] = model
         if reported_total is not None and payload.get("type") == "token_count":
             payload["info"]["total_cost"] = reported_total
+        records.append(record)
+        # The record that follows the first request's token counts.
+        if second_request_model is not None and record["type"] == "token_usage_record":
+            records.append(
+                {
+                    "timestamp": "2026-09-11T17:27:02.800Z",
+                    "type": "turn_context",
+                    "payload": {
+                        "turn_id": "turn-1",
+                        "cwd": "/home/alice/proj",
+                        "model": second_request_model,
+                    },
+                }
+            )
     return write_codex_rollout(tmp_path / "sessions", records)
 
 
@@ -134,17 +160,57 @@ def test_a_total_the_rollout_reports_itself_is_not_labeled_as_an_estimate(
     }
 
 
+@pytest.mark.parametrize("prefix", ["", "openai/"])
 def test_the_oracle_explains_a_codex_session_priced_from_an_override(
-    overridden_table: str, tmp_path: Path
+    overridden_table: str, tmp_path: Path, prefix: str
 ) -> None:
     require_harbor_private_api("codex")
-    rollout = _rollout(tmp_path, overridden_table)
+    rollout = _rollout(tmp_path, prefix + overridden_table)
     theirs = harbor_codex_trajectory(rollout)
     assert theirs is not None
     # harbor's litellm has no entry for the model: no step cost and no session total.
     assert all("cost_usd" not in (step.get("metrics") or {}) for step in theirs["steps"])
     assert "total_cost_usd" not in theirs["final_metrics"]
     assert parity_diffs(theirs, _converted(rollout)) == []
+
+
+@pytest.mark.parametrize("override_request", [0, 1])
+def test_the_oracle_explains_a_session_that_changes_model_to_or_from_an_override(
+    overridden_table: str, tmp_path: Path, override_request: int
+) -> None:
+    require_harbor_private_api("codex")
+    models = [CODEX_MODEL, CODEX_MODEL]
+    models[override_request] = overridden_table
+    rollout = _rollout(tmp_path, models[0], second_request_model=models[1])
+    theirs = harbor_codex_trajectory(rollout)
+    assert theirs is not None
+    ours = _converted(rollout)
+
+    # harbor prices the request litellm knows and not the other, which voids its total.
+    harbor_costs = [m["cost_usd"] for m in _priced_metrics(theirs)]
+    assert len(harbor_costs) == 1
+    assert "total_cost_usd" not in theirs["final_metrics"]
+
+    # Ours prices both, labels the override's alone, and labels the total that sums it.
+    labels = {
+        step["model_name"]: (
+            step["metrics"]["cost_usd"],
+            step["metrics"]["extra"].get("cost_source"),
+        )
+        for step in ours["steps"]
+        if (step.get("metrics") or {}).get("cost_usd") is not None
+    }
+    assert labels == {
+        CODEX_MODEL: (harbor_costs[0], None),
+        overridden_table: (
+            pytest.approx(_override_cost(*_REQUESTS[override_request])),
+            pricing.COST_SOURCE_WITH_OVERRIDES,
+        ),
+    }
+    final = ours["final_metrics"]
+    assert final["total_cost_usd"] == pytest.approx(sum(cost for cost, _ in labels.values()))
+    assert final["extra"]["cost_source"] == pricing.COST_SOURCE_WITH_OVERRIDES
+    assert parity_diffs(theirs, ours) == []
 
 
 def test_the_oracle_still_reports_an_override_session_that_lost_its_label(
