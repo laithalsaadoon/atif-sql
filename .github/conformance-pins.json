@@ -25,9 +25,9 @@
       "kind": "github-releases",
       "repository": "openai/codex",
       "tag_prefix": "rust-v",
-      "version": "0.177.1",
-      "tag": "rust-v0.177.1",
-      "verified_on": "2026-12-11",
+      "version": "0.177.4",
+      "tag": "rust-v0.177.4",
+      "verified_on": "2026-12-13",
       "wire_enums": [
         {
           "path": "codex-rs/protocol/src/models.rs",
