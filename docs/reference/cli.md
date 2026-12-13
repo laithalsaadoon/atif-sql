@@ -30,7 +30,7 @@ Exit codes come from one table, `EXIT_CODES` at `packages/atif-cli/src/atif_cli/
 
 ### What stderr carries
 
-stderr carries WARNING level and higher only, so a piped read emits data on stdout and warnings on stderr. A reading command warns when the lake doesn't hold the corpus, and `query` warns when the corpus has no embeddings store, so stderr is quiet only once both exist. `ATIF_SQL_LOG_LEVEL` widens it (`INFO`, `DEBUG`) and is the only way to reach the INFO surface, because the entry point replaces loguru's default handler and with it the `LOGURU_LEVEL` that would have parameterized it (`packages/atif-cli/src/atif_cli/app.py:3428-3435`). The worker processes that `materialize` and the lake commands start install the same handler at the same level, so they add nothing below it (`packages/atif-cli/src/atif_cli/app.py:971-989`, `packages/atif-duck/src/atif_duck/infrastructure/lake.py:551-555`).
+stderr carries WARNING level and higher only, so a piped read emits data on stdout and warnings on stderr. A reading command warns when the lake doesn't hold the corpus, and `query` warns when the corpus has no embeddings store, so stderr is quiet only once both exist. `ATIF_SQL_LOG_LEVEL` widens it (`INFO`, `DEBUG`) and is the only way to reach the INFO surface, because the entry point replaces loguru's default handler and with it the `LOGURU_LEVEL` that would have parameterized it (`packages/atif-cli/src/atif_cli/app.py:3428-3435`). The worker processes that `materialize` and the lake commands start install the same handler at the same level, so they add nothing below it (`packages/atif-cli/src/atif_cli/app.py:971-989`, `packages/atif-duck/src/atif_duck/infrastructure/lake.py:562-566`).
 
 ### What costs money
 

@@ -152,7 +152,7 @@ Merges small files, rewrites delete-heavy ones, expires snapshots older than
 is an hour old, so a reader holding the previous published catalog keeps every file it names.
 `atif-sql lake compact` calls it.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1339-1384`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1409-1480`
 
 ### `ConversionOutput`
 
@@ -284,7 +284,7 @@ pending. `stage_worker_setup` runs once in each staging worker when `stage_worke
 a spawned worker never ran the caller's process setup, and atif-cli passes the function that
 installs its stderr log sink.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:894-983`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:929-1051`
 
 ### `EmbeddingProviderMismatch`
 
@@ -378,7 +378,7 @@ Reads the published reader catalog and reports the schema identity, the corpora,
 file counts, and the last write. It takes no lock, so it never waits on a writer.
 `atif-sql lake status` and `atif-sql status` call it.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1262-1313`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1330-1381`
 
 ### `LakeCorpus`
 
@@ -393,7 +393,7 @@ One corpus the lake holds: its root directory and the agent whose sessions it ho
 the directory's name, which is the key the lake files a corpus under and the value `sessions.corpus`
 carries.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:217-227`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:228-238`
 
 ### `LakeLayout`
 
@@ -408,7 +408,7 @@ Every path under one lake root, as pure path arithmetic: the writer's `catalog.d
 that sits beside the root because a rebuild swaps the root. `exists()` is true when both catalogs
 are present.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:186-214`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:197-225`
 
 ### `LakeReader`
 
@@ -425,7 +425,7 @@ A lake attached to a query connection, and what the sandbox must grant for it: t
 views are scoped to (`None` for every corpus), every data and delete file of the attached snapshot,
 the corpora the lake holds, and their roots. `register` takes one as `lake`.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:991-1003`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1059-1071`
 
 ### `LakeSettings`
 
@@ -437,7 +437,7 @@ Env-driven settings for the lake, read under the `ATIF_SQL_` prefix: its root, t
 searched for corpora, the two batch sizes, the staging workers, the writer lock timeout, and the
 snapshot expiry. [Configuration](configuration.md#the-lake) lists each variable.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:35-60`
+`packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:36-61`
 
 ### `LlmSettings`
 
@@ -731,7 +731,7 @@ renames it into place. The writer lock is held throughout, so no materialize pas
 lake being replaced, and a reader sees the whole old lake or the whole new one.
 `stage_worker_setup` is the hook `DuckLakeSessionSink` takes.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:857-886`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:887-920`
 
 ### `RefusalError`
 
@@ -828,7 +828,7 @@ def registered_corpora(layout: LakeLayout) -> dict[str, LakeCorpus]:
 The corpora the published lake holds, by name. It is empty when there is no lake or the lake
 can't be read.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:839-854`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:869-884`
 
 ### `review_prompt`
 
@@ -995,7 +995,7 @@ beside a writer. `use_session_parquet=False` reads every session from its trajec
 the parquet artifacts, which is how `corpus slim` checks a corpus before it deletes them.
 `stage_worker_setup` is the hook `DuckLakeSessionSink` takes.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1136-1215`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1204-1283`
 
 ### `VIEW_NAMES`
 

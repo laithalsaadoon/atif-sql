@@ -11,7 +11,7 @@ file, and that line wins over the default.
 
 - **A `.env` file in the working directory is read.** The five settings classes each set
   `env_file=".env"` (`packages/atif-corpus/src/atif_corpus/infrastructure/settings.py:93`,
-  `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:38`,
+  `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:39`,
   `packages/atif-embed/src/atif_embed/infrastructure/settings.py:147`,
   `packages/atif-models/src/atif_models/infrastructure/settings.py:42`,
   `packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:73`). A project whose
@@ -60,9 +60,9 @@ Fields of `CorpusSettings`, `packages/atif-corpus/src/atif_corpus/infrastructure
 
 ## The lake
 
-Fields of `LakeSettings`, `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:35-60`.
+Fields of `LakeSettings`, `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:36-61`.
 The defaults for the batch sizes, the workers and the lock are at
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:122-137`.
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:133-148`.
 
 | Variable | Default | What it controls | Read by |
 | --- | --- | --- | --- |
@@ -73,6 +73,7 @@ The defaults for the batch sizes, the workers and the lock are at
 | `ATIF_SQL_LAKE_STAGE_WORKERS` | The CPU count, at most `4` | Processes that prepare a batch of sessions while the lake loads it. `1` prepares in the loading process. | `lake rebuild`, `lake verify`, `corpus slim`, `materialize` |
 | `ATIF_SQL_LAKE_LOCK_TIMEOUT_SECONDS` | `600` | Seconds a lake writer waits for another writer before it gives up. | `materialize`, `lake rebuild`, `lake compact` |
 | `ATIF_SQL_LAKE_EXPIRE_DAYS` | `30` | Age in days past which `lake compact` expires a snapshot. `--expire-older-than-days` overrides it. | `lake compact` |
+| `ATIF_SQL_TEXT_INDEX_RESULT_CHARS` | `2000` | The most characters of one tool result that the text index reads, the index `search` ranks. A longer result is indexed by its opening (three quarters of the cap, less the line break that joins the two) and its ending (one quarter): 1,499 and 500 characters at the default. `0` indexes whole results, so the index grows with the length of every tool output. The index records the value it was built with, so a change makes it `behind` and the next `materialize` rebuilds it. Set it where every command that writes the lake reads it, such as the crontab and the shell together: a pass that reads another value rebuilds the whole index. Messages and tool arguments are always indexed whole, apart from a run of letters and digits longer than 255 characters, which the index drops. | `materialize`, `lake rebuild`, `lake compact`, `lake verify`, `status`, `lake status`, `search` |
 
 ## Embeddings
 

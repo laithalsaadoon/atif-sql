@@ -14,6 +14,7 @@ from pathlib import Path
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from atif_duck.domain.text_index import DEFAULT_RESULT_CHARS
 from atif_duck.infrastructure.lake import (
     DEFAULT_LOAD_BATCH_SIZE,
     DEFAULT_LOCK_TIMEOUT_SECONDS,
@@ -58,6 +59,11 @@ class LakeSettings(BaseSettings):
     #: ``lake compact`` expires snapshots older than this many days
     #: (``ATIF_SQL_LAKE_EXPIRE_DAYS``).
     lake_expire_days: int = Field(default=30, ge=0)
+    #: The most characters of one tool result the text index reads
+    #: (``ATIF_SQL_TEXT_INDEX_RESULT_CHARS``): a longer result is indexed by
+    #: its opening and its ending. ``0`` indexes whole results. A change
+    #: rebuilds the index on the next materialize.
+    text_index_result_chars: int = Field(default=DEFAULT_RESULT_CHARS, ge=0)
 
 
 __all__ = ["LakeSettings"]

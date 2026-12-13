@@ -75,10 +75,10 @@ flowchart TD
    `lake rebuild` creates it from the corpora, and from then on `materialize` replaces each
    converted session's rows in it through `SessionSink`, an interface atif-corpus declares and
    atif-duck implements (`packages/atif-corpus/src/atif_corpus/domain/ports.py:155`,
-   `packages/atif-duck/src/atif_duck/infrastructure/lake.py:895`). A reader attaches a published
+   `packages/atif-duck/src/atif_duck/infrastructure/lake.py:929`). A reader attaches a published
    read-only copy of the lake's catalog. When the lake is absent, stale, or doesn't hold the
    corpus, the reader prints one warning and reads the per-session files
-   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1026`).
+   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1094`).
 5. **Views and macros.** Every view and macro name is declared in one static catalog
    (`packages/atif-duck/src/atif_duck/domain/catalog.py:30`), which is what `schema` prints and
    what the tested `examples` are derived from. `register` binds them on a connection in a fixed
@@ -136,7 +136,7 @@ downloads the model, 207 MB or 1,117 MB by variant, from Hugging Face
 (`packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:29-35`). No command that reads
 asks for an install: each one loads `ducklake` and `lance` only after checking that the
 extension is already installed
-(`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1043-1044`,
+(`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1111-1112`,
 `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1664-1675`). `query`, `sessions`,
 `find`, `read`, and `describe` also switch DuckDB's extension auto-install off
 (`packages/atif-cli/src/atif_cli/app.py:489-490`). `search` opens a connection of its own and
@@ -162,7 +162,7 @@ Everything is a file under the home directory. `<corpus>` is one agent's corpus 
 | --- | --- | --- | --- |
 | Session files | `~/.claude/projects`, `~/.codex/sessions` | What the agents wrote | Claude Code, Codex (`packages/atif-corpus/src/atif_corpus/infrastructure/settings.py:37`, `:52`) |
 | Corpus | `<corpus>/sessions/<id>/` | The ATIF trajectory, the loss report, `meta.json`, the edges between source records, the session events, and the source archive | `materialize` (`packages/atif-corpus/src/atif_corpus/domain/layout.py:65`) |
-| Lake | `~/.atif-sql/lake/` | One table per kind of row: sessions, steps, tool calls, tool results, session events, edges, loss reports, and session metadata | `materialize`, `lake rebuild`, `lake compact` (`packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:25`, `packages/atif-duck/src/atif_duck/domain/lake.py:209`) |
+| Lake | `~/.atif-sql/lake/` | One table per kind of row: sessions, steps, tool calls, tool results, session events, edges, loss reports, and session metadata | `materialize`, `lake rebuild`, `lake compact` (`packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:26`, `packages/atif-duck/src/atif_duck/domain/lake.py:209`) |
 | Embeddings | `<corpus>/embeddings_lance` for Cohere; `<corpus>/embeddings_lance_gemma_q4` or `<corpus>/embeddings_lance_gemma` for the local provider, by variant | One vector per step message | `embed` (`packages/atif-embed/src/atif_embed/infrastructure/settings.py:55-62`) |
 | Analysis | `<corpus>/analytics/` | Classifications, conflicts, friction, perceived errors, narrations, stories, findings, and the SQLite checkpoint `state.db` | `analyze` (`packages/atif-analytics/src/atif_analytics/domain/layout.py:25-52`) |
 
@@ -235,7 +235,7 @@ flowchart LR
 | Build backend | `hatchling>=1.28.0` for the published wheel, `uv_build>=0.11.14,<0.14` for the member manifests | `pyproject.toml:87`, `packages/atif-cli/pyproject.toml:53` |
 | CLI framework | `cyclopts>=5.1.1` | `packages/atif-cli/pyproject.toml:37` |
 | Query engine | `duckdb>=2.0.0,<3`, in the same process | `packages/atif-duck/pyproject.toml:20` |
-| Lake | DuckLake, through DuckDB's `ducklake` extension, with a DuckDB file as its catalog | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:113` |
+| Lake | DuckLake, through DuckDB's `ducklake` extension, with a DuckDB file as its catalog | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:124` |
 | Trajectory models | Vendored from harbor 0.28.0 (`pydantic>=2.13.2`) | `packages/atif-converter/src/atif_converter/domain/atif/__init__.py` |
 | Vector store | Lance files written and read through DuckDB's `lance` extension | `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:29` |
 | Model access | `boto3>=1.42.91` for Bedrock | `packages/atif-models/pyproject.toml:28` |
