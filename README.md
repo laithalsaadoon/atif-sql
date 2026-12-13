@@ -6,16 +6,17 @@
 ![Python 3.13+](https://img.shields.io/badge/python-3.13%2B-blue.svg)
 [![License Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/laithalsaadoon/atif-sql/blob/main/LICENSE)
 
-**atif-sql turns the session files your coding agents write into one history you can search and
-query on your own machine.** You or your agent ask that history questions in SQL, by keyword, by
-meaning, or by reading a passage word for word. It reads Claude Code sessions and Codex CLI
-rollouts (the session files Codex writes), converts each one to the
-[Agent Trajectory Interchange Format](https://github.com/harbor-framework/harbor/blob/main/rfcs/0001-trajectory-format.md)
-(ATIF), keeps the converted sessions on disk, and answers questions through DuckDB views. ATIF
-is a JSON format specified by Harbor, an open source project. In it, a trajectory is the ordered
-record of one agent session: every message, tool call, tool result, and token count.
+**atif-sql gives your coding agent a memory of past sessions.** Your agent runs one CLI over the
+Claude Code and Codex sessions on your machine: it lists what happened, finds a passage by its
+words or by its meaning, reads it word for word, and answers questions that count or rank, such
+as which tools it used most or what a session cost. You can run every command yourself at a
+terminal and get the same answers.
 
-[Documentation](https://laithalsaadoon.github.io/atif-sql/) · [Quick start](https://laithalsaadoon.github.io/atif-sql/quickstart/) · [Use it with your agent](https://laithalsaadoon.github.io/atif-sql/with-your-agent/) · [Why it exists](https://laithalsaadoon.github.io/atif-sql/why/) · [CLI reference](https://laithalsaadoon.github.io/atif-sql/reference/cli/)
+It converts each session to the
+[Agent Trajectory Interchange Format](https://github.com/harbor-framework/harbor/blob/main/rfcs/0001-trajectory-format.md)
+(ATIF), an open JSON format, keeps the converted sessions on disk, and answers through DuckDB.
+
+[Documentation](https://laithalsaadoon.github.io/atif-sql/) · [Quick start](https://laithalsaadoon.github.io/atif-sql/quickstart/) · [Use it with your agent](https://laithalsaadoon.github.io/atif-sql/with-your-agent/) · [For agents](https://laithalsaadoon.github.io/atif-sql/agents/) · [Ready-made questions](https://laithalsaadoon.github.io/atif-sql/ready-made-questions/) · [Why it exists](https://laithalsaadoon.github.io/atif-sql/why/) · [CLI reference](https://laithalsaadoon.github.io/atif-sql/reference/cli/)
 
 ## Quick start
 
@@ -25,26 +26,28 @@ aarch64), macOS on Apple silicon, and Windows on x86_64. Alpine and other musl s
 supported.
 
 > [!TIP]
-> Each of the seven steps here is free, and your sessions stay on your machine. No step calls a
-> model or needs a credential. Step 3 needs the network once, to download one DuckDB extension.
-> The three commands that can spend money are listed in [What costs money](#what-costs-money).
+> No atif-sql command in these five steps calls a model or needs a credential, and atif-sql
+> sends nothing off your machine. Step 3 downloads one DuckDB extension. In step 5 your agent
+> reads past sessions, and what it reads goes to its model provider as part of the conversation
+> and counts toward its usage, like any file it opens. Three other commands can spend money,
+> and [What costs money](#what-costs-money) lists them.
 
-1. Install the CLI.
+1. Install the CLI on the machine where your agent runs. To try a command without installing
+   anything, run `uvx atif-sql schema`.
 
    ```bash
    uv tool install atif-sql
    ```
 
-   To try a command without installing anything, run `uvx atif-sql schema`.
-
 2. Convert your sessions. `materialize` reads the session files under `~/.claude/projects` (or
    `$CLAUDE_CONFIG_DIR/projects`) and writes each one, converted to ATIF, into a corpus: a
    directory of converted sessions under `~/.atif-sql/corpus/` that outlives the source files.
    It never changes a source file, and a later run converts only what changed. A session written
-   to in the last five minutes counts as `skipped-live` and converts on a later run. The
-   [CLI reference](https://laithalsaadoon.github.io/atif-sql/reference/cli/#materialize)
-   explains the other counters. If you use only Codex, add `--agent codex` to this command and
-   to each later command in the list except `lake rebuild`.
+   to in the last five minutes counts as `skipped-live` and converts on a later run. If you use
+   only Codex, run `export ATIF_SQL_AGENT=codex` first, and put the line in your shell profile
+   or your agent's environment, so that every command reads your Codex sessions. If you use
+   both agents, also run `atif-sql materialize --agent codex`: your Codex rollouts become a
+   second corpus, which `--agent codex` selects and `--all-corpora` reads beside the first.
 
    ```bash
    atif-sql materialize
@@ -69,111 +72,110 @@ supported.
    lake: /home/dev/.atif-sql/lake  data files: 12  in 0.8s
    ```
 
-4. List what happened. Each line is one session, newest first, with the first thing you typed.
-   A step is one turn of a session: a message from you, or one from the agent with its tool
-   calls and their results. `kind` is `interactive` for a conversation, `one_shot_job` for a
-   session with at most one turn from a person, and `turn_audit` for an automated review of
-   another session, which the list leaves out. `cost_usd` estimates what the session's model
-   calls cost, from its token counts. `story` is filled once the paid `analyze --narrate` has
-   run, and `∅` marks an empty cell. Leave out `--since` to list every session.
+4. Give your agent the guide. `guide` prints a short Markdown section: the commands to run and
+   the rules for answering from past sessions. Run this line in a project directory to append
+   it to that project's `CLAUDE.md`, the instructions file Claude Code reads. For Codex, append
+   it to `AGENTS.md`. To cover every project, append it to `~/.claude/CLAUDE.md` or
+   `~/.codex/AGENTS.md`. A second run appends a second copy, so delete the old "Past sessions
+   (atif-sql)" section first. If the command reports `Unknown command "guide"`, your release is
+   0.10.0 or earlier: paste the block under [Use it with your agent](#use-it-with-your-agent).
 
    ```bash
-   atif-sql sessions --since 7d
+   atif-sql guide >> CLAUDE.md
    ```
+
+5. Ask your agent about earlier work, in your own words.
 
    ```text
-   started_at          | kind         | steps | cost_usd | session_id                           | first_ask                                                                | story
-   --------------------+--------------+-------+----------+--------------------------------------+--------------------------------------------------------------------------+------
-   2026-12-09 14:54:12 | one_shot_job | 5     | 0.0505   | 8b2e4d17-6a3f-4c59-9e08-1f7c3a64b002 | Add a retry with backoff to the payments client, three attempts at most. | ∅
-   2026-12-08 17:54:12 | interactive  | 9     | 0.0866   | 3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001 | The checkout test fails with a connect timeout. Find out why and fix it. | ∅
-   2026-12-06 18:54:12 | one_shot_job | 3     | 0.0216   | c41d9e03-2b7a-4f86-a5d2-7e9b0c18b003 | Why did the nightly build take 40 minutes? Check the cache key.          | ∅
-   (3 rows)
+   What did I work on this week? One line per session, with what each one cost.
+   Where did the connect timeout come up, how was it fixed, and what did I say about it?
+   What did Codex change in this repository last week?
+   Find the session about dependency caching. I don't remember the words I used.
    ```
 
-5. Find a moment by its words. `find` searches messages, tool arguments, and tool results from
-   the last 30 days, or from every session with `--since all`. Each hit shows its time, where
-   it matched, who wrote the step, the session's kind, how many of your terms it holds, and a
-   reference of the form `atif://<corpus>/<session>#<from>-<to>`, which names a range of steps.
-   The line under it is a snippet with the first match marked. Search for words from your own
-   sessions: these come from the example.
+   The agent runs the CLI and answers from what it reads. For the second question, in the
+   example sessions, it starts like this:
 
    ```bash
-   atif-sql find 'connect timeout'
+   atif-sql find 'connect timeout' --since 14d -k 3   # three hits in one session, each with a reference
+   atif-sql read 'atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#2-2'   # the failing test
+   atif-sql read 3f6c --from 3                        # the fix, and the turn after it
    ```
 
-   ```text
-   2026-12-08T17:54:30.000Z  results  agent  interactive  terms 2  atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#3-3
-       [payments] base_url = "https://payments.test:8443" >>>connect<<<_timeout_s = 5
-   2026-12-08T17:54:19.000Z  results  agent  interactive  terms 2  atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#2-2
-       E httpx.>>>Connect<<<Timeout: connect timeout after 5.0s (payments.test:8443) 1 failed in 5.31s [stdout] E h...
-   2026-12-08T17:54:12.000Z  message  user  interactive  terms 2  atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#1-1
-       The checkout test fails with a >>>connect<<< timeout. Find out why and fix it.
-   (3 hits; turn_audit sessions left out: --kind all searches them too)
-   ```
+   Its answer cites those steps: the settings named port 8443, the test stub listened on 9443,
+   the agent changed the port, and you said to keep the timeout at 5 seconds. The last question
+   needs `search`, which finds by meaning once `embed` has run
+   ([Search by meaning](https://laithalsaadoon.github.io/atif-sql/quickstart/#search-by-meaning)).
 
-6. Read a hit word for word. Pass `read` the reference from a line of your own `find` output.
-   The second hit here is the failing test.
+### Run the commands yourself
 
-   ```bash
-   atif-sql read 'atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#2-2'
-   ```
+Each command your agent runs gives you the same answer at a terminal: tables and text there,
+JSON on a pipe. This output comes from a small synthetic set of sessions. `sessions` lists one
+line per session, newest first. A step is one turn of a session: a message from you, or one
+from the agent with its tool calls and their results. `kind` is `interactive` for a
+conversation, `one_shot_job` for a session with at most one turn from a person, and
+`turn_audit` for an automated review of another session, which the list leaves out. `cost_usd`
+estimates the session's model calls, `story` is filled once the paid `analyze --narrate` has
+run, and `∅` marks an empty cell.
 
-   ```text
-   # atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#2-2
-   # steps 2-2 of 1-9 | more before: --to 1 | more after: --from 3
-   [step 2]
-   [agent 2026-12-08T17:54:19.000Z] Running the failing test first.
-   [tool_use:Bash 2026-12-08T17:54:19.000Z] {"command":"pytest tests/test_checkout.py -q","description":"pytest"}
-   [tool_result toolu_02 2026-12-08T17:54:19.000Z error] E   httpx.ConnectTimeout: connect timeout after 5.0s (payments.test:8443)
-   1 failed in 5.31s
+```text
+$ atif-sql sessions --since 7d
+started_at          | kind         | steps | cost_usd | session_id                           | first_ask                                                                | story
+--------------------+--------------+-------+----------+--------------------------------------+--------------------------------------------------------------------------+------
+2026-12-09 14:54:12 | one_shot_job | 5     | 0.0505   | 8b2e4d17-6a3f-4c59-9e08-1f7c3a64b002 | Add a retry with backoff to the payments client, three attempts at most. | ∅
+2026-12-08 17:54:12 | interactive  | 9     | 0.0866   | 3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001 | The checkout test fails with a connect timeout. Find out why and fix it. | ∅
+2026-12-06 18:54:12 | one_shot_job | 3     | 0.0216   | c41d9e03-2b7a-4f86-a5d2-7e9b0c18b003 | Why did the nightly build take 40 minutes? Check the cache key.          | ∅
+(3 rows)
+```
 
-   [error] tool reported failure
-   # steps 2-2 of 1-9 | more before: --to 1 | more after: --from 3
-   ```
+`find` matches words in messages, tool arguments, and tool results from the last 30 days, or
+from every session with `--since all`. Each hit ends with a reference of the form
+`atif://<corpus>/<session>#<from>-<to>`, and the line under it is a snippet.
 
-7. Ask anything else in SQL. A view is a named table to select from, and a macro is one that
-   takes arguments: `tool_rank(30)` ranks tools by calls over the last 30 days.
-   `atif-sql schema` lists every view and macro, and `atif-sql examples` prints queries that
-   the project's tests run, ready to copy.
+```text
+$ atif-sql find 'connect timeout'
+2026-12-08T17:54:30.000Z  results  agent  interactive  terms 2  atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#3-3
+    [payments] base_url = "https://payments.test:8443" >>>connect<<<_timeout_s = 5
+2026-12-08T17:54:19.000Z  results  agent  interactive  terms 2  atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#2-2
+    E httpx.>>>Connect<<<Timeout: connect timeout after 5.0s (payments.test:8443) 1 failed in 5.31s [stdout] E h...
+2026-12-08T17:54:12.000Z  message  user  interactive  terms 2  atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#1-1
+    The checkout test fails with a >>>connect<<< timeout. Find out why and fix it.
+(3 hits; turn_audit sessions left out: --kind all searches them too)
+```
 
-   ```bash
-   atif-sql query 'SELECT * FROM tool_rank(30) LIMIT 5'
-   ```
+`read` takes a reference and prints those steps word for word. The second hit is the failing
+test.
 
-   ```text
-   tool_name | n
-   ----------+--
-   Bash      | 5
-   Read      | 2
-   Edit      | 2
-   (3 rows)
-   ```
+```text
+$ atif-sql read 'atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#2-2'
+# atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#2-2
+# steps 2-2 of 1-9 | more before: --to 1 | more after: --from 3
+[step 2]
+[agent 2026-12-08T17:54:19.000Z] Running the failing test first.
+[tool_use:Bash 2026-12-08T17:54:19.000Z] {"command":"pytest tests/test_checkout.py -q","description":"pytest"}
+[tool_result toolu_02 2026-12-08T17:54:19.000Z error] E   httpx.ConnectTimeout: connect timeout after 5.0s (payments.test:8443)
+1 failed in 5.31s
 
-The output shown here comes from a small synthetic set of sessions. On a terminal the commands
-print tables and text, and on a pipe they print JSON. Until you have run `embed`, every `query`
-also prints one warning that no embeddings store exists, and the query still runs. The warning
-names `atif-sql embed --all --dry-run`, the free preview of the run that fills the store. The
-run itself is paid under the default provider: read [What costs money](#what-costs-money) first.
-
-With both agents, `atif-sql materialize --agent codex` adds your Codex rollouts as a corpus of
-their own ([Codex sessions](https://laithalsaadoon.github.io/atif-sql/quickstart/#codex-sessions)).
-To search by meaning, `embed` and `search` use a paid model, or one that runs on your machine
-([Search by meaning](https://laithalsaadoon.github.io/atif-sql/quickstart/#search-by-meaning)).
+[error] tool reported failure
+# steps 2-2 of 1-9 | more before: --to 1 | more after: --from 3
+```
 
 ### What costs money
 
 > [!IMPORTANT]
-> Three commands can call a paid model on Amazon Bedrock, the AWS service that hosts the models.
-> They use the AWS credentials in your environment, and your account needs access to each model
-> in the region the command calls. That region is `us-east-1` unless you set
-> `ATIF_SQL_LLM_REGION` for `analyze`, or `ATIF_SQL_REGION` for `embed` and `search`. The
-> dry-run plans name the models. Every other command is free and calls no model.
+> Three commands can call a paid model on Amazon Bedrock, the AWS service that hosts the models:
+> `analyze`, `embed`, and `search`. `embed` and `search` are free with the local provider, which
+> runs the embedding model on your machine, and paid on Bedrock by default. A paid call uses the
+> AWS credentials in your environment, and your account needs access to each model in the region
+> the command calls. That region is `us-east-1` unless you set `ATIF_SQL_LLM_REGION` for
+> `analyze`, or `ATIF_SQL_REGION` for `embed` and `search`. The dry-run plans name the models.
+> Every other command is free and calls no model.
 
 | Command | What it calls | When it spends |
 | --- | --- | --- |
 | `atif-sql analyze` | Language models on Bedrock. By default these are OpenAI's GPT-6 models, and with `ATIF_SQL_LLM_FAMILY=anthropic` they are Claude 5.5 models. The `--review` stage calls Claude Sonnet 5.5, an Anthropic model, under either family. | Never by default: it's a dry run that prints the plan and an estimate. `--no-dry-run` spends, up to 50 sessions per analysis stage and 25 USD per run unless you raise `--max-sessions` or `--max-cost-usd`. |
-| `atif-sql embed` | Cohere Embed v4 on Bedrock, for the steps it embeds | Only with a scope: it refuses to run without `--limit N` or `--all`. `--dry-run` previews the plan at no cost. The first real run also downloads DuckDB's `lance` extension, 242 MB. |
-| `atif-sql search` | Cohere Embed v4 on Bedrock, for the query text | On each successful call, for one query embedding. |
+| `atif-sql embed` | Free with the local provider; paid on Amazon Bedrock by default. With `ATIF_SQL_EMBED_PROVIDER=gemma` it runs Google's EmbeddingGemma 2 on your machine. That needs the `local` extra, `uv tool install 'atif-sql[local]' --torch-backend cpu`, which adds PyTorch: about 1.1 GB of packages on Linux. Without the variable, it calls Cohere Embed v4 on Bedrock for the steps it embeds. | Only on Bedrock. Under either provider it refuses to run without `--limit N` or `--all`, and `--dry-run` previews the plan at no cost. The first real run downloads DuckDB's `lance` extension, 242 MB, and the first local run downloads the model, about 1.5 GB. On a CPU, embedding takes time that grows with the history, so start with a small `--limit`. |
+| `atif-sql search` | Free with the local provider; paid on Amazon Bedrock by default, where it calls Cohere Embed v4 for the query text. | On Bedrock, on each successful call, for one query embedding. |
 
 > [!WARNING]
 > The schedule that `atif-sql cron install` prints spends with nobody present, and the ceilings
@@ -184,37 +186,19 @@ To search by meaning, `embed` and `search` use a paid model, or one that runs on
 > the lines: read them before you add them to your crontab.
 
 > [!WARNING]
-> `analyze` and `embed` send session text to a model on Bedrock. `analyze` sends your turns and
-> the agent's, plus each tool call's name and the first 400 characters of its arguments. A tool
-> result goes as its size only, unless you set `ATIF_SQL_SESSION_TEXT_TOOL_RESULT_BODIES=true`
-> or add `--narrate` or `--review`, which read result text. `embed` sends step messages, and
-> `search` sends the text you type. A secret pasted into a conversation is part of a turn, so it
-> is sent too.
-
-## What you can do
-
-The quick start covers `sessions`, `find`, `read`, and `query`. These goals go past it, and the
-[full list](https://laithalsaadoon.github.io/atif-sql/what-you-can-do/) has every command.
-Unless a row says otherwise, a command is free, sends nothing off your machine, and needs only
-the corpus from step 2.
-
-| Your goal | Command | What you get |
-| --- | --- | --- |
-| Bring in your Codex work | [`atif-sql materialize --agent codex`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#materialize) | Your Codex rollouts in a corpus of their own. `--agent codex` reads it, and `--all-corpora` reads it beside Claude Code once the lake exists. |
-| Know whether your recent work is included | [`atif-sql status`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#status) | Session counts, the age of the last run, and what another `materialize` run would convert. It changes nothing. |
-| See what sessions cost | [`atif-sql query 'SELECT session_id, total_cost_usd, reported_cost_usd FROM sessions'`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#query) | Two figures per session: an estimate priced from token counts, and the cost Claude Code itself recorded, which is empty for Codex. |
-| Search by meaning | [`atif-sql search '<text>'`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#search) | The steps closest in meaning to your text, each with a reference. Costs one query embedding on Bedrock per call and needs a paid `atif-sql embed` run first. Both are free with the local provider, after downloads of about 1.5 GB and 242 MB. |
-| Get a narrated account of each session | [`atif-sql analyze --narrate`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#analyze) | A dry run that prints the plan and an estimate. With `--no-dry-run` it costs money and writes an account of each stretch of a session and a story per session, which `sessions` then shows. `--narrate` adds a stage to the four default ones, so a real run pays for all five unless you pass `--skip-classify --skip-conflicts --skip-friction --skip-perceived`. Needs AWS credentials and model access on Bedrock. |
-| Review where the agent fell short | [`atif-sql analyze --narrate --review`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#analyze) | A dry run by default. With `--no-dry-run` it costs money and stores findings: what the agent should have done beside what it did, with quotes checked against the steps they cite. It runs after the narrate stage and beside the four default ones, which the same `--skip-*` flags leave out. Needs access to Claude Sonnet 5.5 on Bedrock. |
-| Keep the history refreshed | [`atif-sql cron install --script <path>`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#cron-install) | Crontab lines to review and install by hand. The schedule they set runs paid embedding and analysis unattended ([What costs money](#what-costs-money)). Needs a clone of the repository for `scripts/atif-sql-refresh.sh`. |
+> `analyze` sends session text to a model on Bedrock, and so does `embed` under the default
+> provider. `analyze` sends your turns and the agent's, plus each tool call's name and the first
+> 400 characters of its arguments. A tool result goes as its size only, unless you set
+> `ATIF_SQL_SESSION_TEXT_TOOL_RESULT_BODIES=true` or add `--narrate` or `--review`, which read
+> result text. A secret pasted into a conversation is part of a turn, so it is sent too. On
+> Bedrock, `embed` sends step messages and `search` sends the text you type. With the local
+> provider, neither sends anything.
 
 ## Use it with your agent
 
-Your coding agent can run the CLI itself. Install atif-sql where the agent runs, and run
-`atif-sql materialize` and `atif-sql lake rebuild` once. Paste the guide below into the
-instructions file your agent reads at the start of a session: `CLAUDE.md` for Claude Code,
-`AGENTS.md` for Codex. Then ask about your past sessions in plain language. The agent finds the
-passage, reads it word for word, and answers with a reference you can open.
+The guide is what makes your coding agent a user of the CLI. It names the command for each
+kind of question and gives the rules for answering from the log. `atif-sql guide` prints it,
+and step 4 of the quick start appends it to the instructions file your agent reads.
 
 ```markdown
 ## Past sessions (atif-sql)
@@ -252,22 +236,57 @@ Rules:
    They can call a paid model.
 ```
 
-With the guide in place, ask your agent in your own words:
+With the guide in place, ask in your own words. A question about what happened becomes
+`sessions`, `find`, or `search`, and then `read`. A question that counts or ranks becomes a
+[ready-made question](#ready-made-questions), and anything else becomes SQL the agent writes.
+<!-- readme-only:start -->[Use it with your agent](https://laithalsaadoon.github.io/atif-sql/with-your-agent/)
+on the site works one question from start to finish.<!-- readme-only:end -->
 
-```text
-What did I work on this week? One line per session, with what each one cost.
-Where did the connect timeout come up, how was it fixed, and what did I say about it?
-What did Codex change in this repository last week?
-Find the session about dependency caching. I don't remember the words I used.
-```
+## Ready-made questions
 
-The last question needs `search`, and an `embed` run before it
-([Search by meaning](https://laithalsaadoon.github.io/atif-sql/quickstart/#search-by-meaning)).
-The others are free.
-<!-- readme-only:start -->
-[Use it with your agent](https://laithalsaadoon.github.io/atif-sql/with-your-agent/) on the
-documentation site works the connect-timeout question from start to finish.
-<!-- readme-only:end -->
+You don't need to write SQL to get a count or a ranking out of your sessions. The catalog ships
+macros: queries that are already written and take an argument, such as a number of days or a
+session id from `atif-sql sessions`. Your agent runs one through `atif-sql query`, and so can
+you. A row marked "Paid analysis" reads labels that a model writes, so it needs one paid
+`atif-sql analyze --no-dry-run` run first ([What costs money](#what-costs-money)).
+
+| Question | Run | What comes back | Needs |
+| --- | --- | --- | --- |
+| Which tools does your agent lean on? | `atif-sql query 'SELECT * FROM tool_rank(30) LIMIT 10'` | Tools ranked by calls over the last 30 days. | The corpus |
+| Which skills and slash commands get used? | `atif-sql query 'SELECT * FROM skill_rank(30) LIMIT 10'` | Skills ranked by uses over the last 30 days, each with its plugin and the number of sessions that used it. | The corpus |
+| What did this session cost, and was every step priced? | `atif-sql query "SELECT * FROM cost_estimate('<session-id>')"` | A second estimate in USD, with the count of steps it priced and the count it could not. It leaves cache reads uncharged, so it can be lower than the `cost_usd` that `sessions` prints. | The corpus |
+| Which model ran this session? | `atif-sql query "SELECT model_used('<session-id>')"` | A model's name. For a session that changed models, it is one of them. | The corpus |
+| How many sub-agents did this session start? | `atif-sql query "SELECT subagent_fanout('<session-id>')"` | The number of sub-agent launches in the session. | The corpus |
+| How much of its to-do list did this session finish? | `atif-sql query "SELECT todo_velocity('<session-id>')"` | Completed to-dos divided by distinct ones: 0.5 means half. Empty for a session with no to-do list. | The corpus |
+| What were these sessions about? | `atif-sql query "SELECT * FROM session_briefs(['<session-id>', '<session-id>'])"` | One line per session: start, kind, steps, estimated cost, working directory, and the first thing a person typed. | The corpus |
+| What kind of work do you hand your agent? | `atif-sql query 'SELECT * FROM work_mix(30) LIMIT 10'` | Sessions classified in the last 30 days, counted by category of work. | Paid analysis |
+| How often do you correct your agent, or get confused? | `atif-sql query 'SELECT * FROM friction_counts(30) LIMIT 10'` | Your messages of the last 30 days that show friction, such as a correction or confusion, counted by label. | Paid analysis |
+| What did you say in those moments? | `atif-sql query "SELECT * FROM friction_examples('correction', 10)"` | Up to ten messages labeled as corrections, each with its session, its time, and the reason for the label. | Paid analysis |
+| Which agent errors did you notice? | `atif-sql query 'SELECT * FROM perceived_counts(30) LIMIT 10'` | For each kind of signal, the count of agent errors you pointed out in the last 30 days, split by severity. | Paid analysis |
+| When did you and your agent disagree? | `atif-sql query 'SELECT * FROM conflicts_over_time(30) LIMIT 10'` | The ten newest conflicts of the last 30 days, each with its time, its kind, its severity, and each side's position. | Paid analysis |
+
+For anything else, your agent writes the SQL. `atif-sql schema` lists every view and macro,
+`atif-sql examples` prints a tested statement for each, and `atif-sql describe <view>` shows one
+view's columns and two sample rows, so the agent learns the tables before it writes a query.
+[Views and macros](https://laithalsaadoon.github.io/atif-sql/reference/views-and-macros/) is the
+same catalog as a page. Until `embed` has run, each `query` warns of no embeddings and still runs.
+
+## What you can do
+
+These goals go beyond the quick start and the ready-made questions, and the
+[full list](https://laithalsaadoon.github.io/atif-sql/what-you-can-do/) has every command.
+Unless a row says otherwise, a command is free, sends nothing off your machine, and needs only
+the corpus from step 2.
+
+| Your goal | Command | What you get |
+| --- | --- | --- |
+| Bring in your Codex work | [`atif-sql materialize --agent codex`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#materialize) | Your Codex rollouts in a corpus of their own. `--agent codex` reads it, and `--all-corpora` reads it beside Claude Code once the lake exists. |
+| Know whether your recent work is included | [`atif-sql status`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#status) | Session counts, the age of the last run, and what another `materialize` run would convert. It changes nothing. |
+| See what sessions cost | [`atif-sql query 'SELECT session_id, total_cost_usd, reported_cost_usd FROM sessions'`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#query) | Two figures per session: an estimate priced from token counts, and the cost Claude Code itself recorded, which is empty for Codex. |
+| Search by meaning | [`atif-sql search '<text>'`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#search) | The steps closest in meaning to your text, each with a reference. Free with the local provider, which needs the `local` extra and runs Google's EmbeddingGemma 2 on your machine after downloads of about 1.5 GB and 242 MB. On Amazon Bedrock, the default, each call costs one query embedding. Either way it needs an `atif-sql embed` run first, which is paid on Bedrock. |
+| Get a narrated account of each session | [`atif-sql analyze --narrate`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#analyze) | A dry run that prints the plan and an estimate. With `--no-dry-run` it costs money and writes an account of each stretch of a session and a story per session, which `sessions` then shows. `--narrate` adds a stage to the four default ones, so a real run pays for all five unless you pass `--skip-classify --skip-conflicts --skip-friction --skip-perceived`. Needs AWS credentials and model access on Bedrock. |
+| Review where the agent fell short | [`atif-sql analyze --narrate --review`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#analyze) | A dry run by default. With `--no-dry-run` it costs money and stores findings: what the agent should have done beside what it did, with quotes checked against the steps they cite. It runs after the narrate stage and beside the four default ones, which the same `--skip-*` flags leave out. Needs access to Claude Sonnet 5.5 on Bedrock. |
+| Keep the history refreshed | [`atif-sql cron install --script <path>`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#cron-install) | Crontab lines to review and install by hand. The schedule they set runs paid embedding and analysis unattended ([What costs money](#what-costs-money)). Needs a clone of the repository for `scripts/atif-sql-refresh.sh`. |
 
 ## Why atif-sql
 
@@ -285,8 +304,9 @@ As files on disk, that record is hard to use.
   that fixed a test last week means knowing which file to open.
 
 atif-sql bets that the most useful memory of past agent work is the record itself, kept
-searchable and read when a question comes up. A summary is written before anyone knows the next
-question, so it can leave out the detail that question needs, and the record still holds it.
+searchable and read by the agent when a question comes up. A summary is written before anyone
+knows the next question, so it can leave out the detail that question needs, and the record
+still holds it.
 
 The tool is local and single-user. It has no server and no accounts, it reads the session files
 on the machine where it runs, and it converts a session only when you run `materialize`.
@@ -295,9 +315,12 @@ one outside test of the idea and its limits.
 
 ## How it works
 
-atif-sql converts once, at the boundary. Each session becomes an ATIF trajectory under an
-explicit, tested fidelity policy for what conversion drops. Every view, search, and analysis
-reads the converted form, so no SQL view has to re-derive what a session means from raw JSON.
+atif-sql converts once, at the boundary. Each Claude Code session and Codex CLI rollout (a
+Codex session file) becomes an ATIF trajectory under an explicit, tested fidelity policy for
+what conversion drops. Every view, search, and analysis reads the converted form, so no SQL
+view has to re-derive what a session means from raw JSON. ATIF is a JSON format specified by
+Harbor, an open source project. In it, a trajectory is the ordered record of one agent session:
+every message, tool call, tool result, and token count.
 
 ### From session file to answer
 

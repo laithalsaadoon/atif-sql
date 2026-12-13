@@ -1,32 +1,49 @@
 ---
 title: Use it with your agent
-description: Give your coding agent a short guide to the CLI, then ask about past sessions in plain language and get answers with references you can open.
+description: Hand your coding agent the guide with one command, then ask about past sessions in plain language and get answers with references you can open.
 sidebar:
-  order: -3
+  order: -5
 ---
 
 GENERATED-README-SECTION use-it-with-your-agent
+
+## Put the guide where your agent reads it
+
+`atif-sql guide` prints the guide on standard output and changes no file. Appending it is one
+line, run in the directory of the instructions file:
+
+```bash
+atif-sql guide >> CLAUDE.md    # Claude Code
+atif-sql guide >> AGENTS.md    # Codex
+```
+
+- An instructions file in a project covers the agent's sessions in that project. To cover every
+  project, append the guide to the user-level file: `~/.claude/CLAUDE.md` for Claude Code, and
+  `~/.codex/AGENTS.md` for Codex. A project's file is often committed, so the user-level file
+  also keeps the guide away from people who work on the project without atif-sql.
+- The history is the same from everywhere: the guide in one project lets the agent answer from
+  sessions that ran in any other.
+- A second run appends a second copy. The command prints the guide of the installed release,
+  so after an upgrade delete the section it added from the file and append the guide again.
+- The command is in releases after 0.10.0. If it reports `Unknown command "guide"`, copy the
+  block from this page into the file. The redirect has already created the file, empty, when
+  it did not exist.
 
 ## The commands your agent runs
 
 The agent works with four verbs, and a reference carries it from one to the next.
 
-| Verb | The agent runs | To answer | What comes back |
-| --- | --- | --- | --- |
-| List | `atif-sql sessions --since 7d` | What happened, and when? | One entry per session: id, start, kind, steps, cost, the first thing a person typed, and a `ref`. Pages of 50. |
-| Find | `atif-sql find '<terms>'` by words, or `atif-sql search '<text>'` by meaning | Where did this come up? | `find` returns ranked snippets from messages, tool arguments, and tool results, from the last 30 days and 20 at a time unless told otherwise, with no model call. `search` returns step messages ranked by meaning; it needs `embed` to have run and costs one query embedding on Bedrock. Every hit has a `ref`. |
-| Read | `atif-sql read '<ref>'` | What exactly was said and run there? | The steps in order, word for word. Each step has its tool calls and tool results. At most 60 steps and 32,000 characters a call, with what was cut and how to continue. |
-| Query | `atif-sql query '<sql>'` | Anything the others don't answer | Rows from the views: counts, joins, costs, and the analysis tables. |
+| Verb | The agent runs | What comes back |
+| --- | --- | --- |
+| List | `atif-sql sessions --since 7d` | One entry per session: id, start, kind, steps, cost, the first thing a person typed, and a `ref`. Pages of 50. |
+| Find | `atif-sql find '<terms>'` by words, or `atif-sql search '<text>'` by meaning | `find` scans messages, tool arguments, and tool results with no model call, and returns the steps that hold every term, newest first: the last 30 days and 20 hits unless told otherwise. `search` embeds the text and returns the step messages closest in meaning. It needs `embed` to have run, and it is free with the local provider or costs one query embedding on Bedrock. Every hit has a `ref`. |
+| Read | `atif-sql read '<ref>'` | The steps in order, word for word. Each step has its tool calls and tool results. At most 60 steps and 32,000 characters a call, with what was cut and how to continue. |
+| Query | `atif-sql query '<sql>'` | Rows from the views and macros: a [ready-made question](ready-made-questions.md), or SQL the agent writes for anything the other verbs don't answer. |
 
 The hop is the same everywhere. A `ref` is a step reference of the form
 `atif://<corpus>/<session>#<from>-<to>`, and `read` takes one in place of a session id, so going
 from a hit to the passage is one call with nothing retyped. `read <session> --around <step>`
 shows the steps on each side of a hit.
-
-For SQL, three commands orient the agent. `atif-sql schema` lists every view with its columns
-and every macro with its signature, without opening the corpus. `atif-sql examples` prints
-tested queries to copy. `atif-sql describe <view>` shows one view's row count, time range, and
-two sample rows.
 
 :::tip
 Output is a table on a terminal and JSON on a pipe, so an agent gets JSON without asking. The
@@ -40,9 +57,9 @@ with `"truncated": true`, never as a bare array.
 
 ## One question, end to end
 
-Take the question about the connect timeout: where did it come up, how was it fixed, and what
-did you say about it? An agent with the guide answers it in four moves, the second of them two
-commands. Each of them is free.
+Take a question from the [quick start](quickstart.md): where did the connect timeout come up,
+how was it fixed, and what did you say about it? An agent with the guide answers it in four
+moves, the second of them two commands. None of the commands calls a model.
 
 ```bash
 # 1. Where did the words come up? Bounded by date, at most 3 hits, free.
@@ -154,5 +171,5 @@ The sessions in this example are the ones the [quick start](quickstart.md) uses.
 [For agents](agents.md) gives the reasoning behind the guide's rules for answering from the log,
 and so does the "Agent query workflow" section of the repository's
 [AGENTS.md](https://github.com/laithalsaadoon/atif-sql/blob/main/AGENTS.md#agent-query-workflow).
-[What costs money](quickstart.md#what-costs-money) says what the three paid commands spend and
-send.
+[What costs money](quickstart.md#what-costs-money) says what the three commands that can cost
+money spend and send.

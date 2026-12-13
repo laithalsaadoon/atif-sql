@@ -1,37 +1,58 @@
 ---
 title: What atif-sql is
-description: atif-sql turns the session files Claude Code and Codex write into one history you can search and query on your own machine.
+description: "atif-sql gives your coding agent a memory of past sessions: one CLI it runs to list, search, read and query the Claude Code and Codex sessions on your machine."
 sidebar:
-  order: -7
+  order: -8
 ---
 
-**atif-sql turns the session files your coding agents write into one history you can search and
-query on your own machine.** You or your agent ask that history questions in SQL, by keyword, by
-meaning, or by reading a passage word for word. It reads Claude Code sessions and Codex CLI
-rollouts (the session files Codex writes), converts each one to the
-[Agent Trajectory Interchange Format](https://github.com/harbor-framework/harbor/blob/main/rfcs/0001-trajectory-format.md)
-(ATIF), keeps the converted sessions on disk, and answers questions through DuckDB views. ATIF
-is a JSON format specified by Harbor, an open source project. In it, a trajectory is the ordered
-record of one agent session: every message, tool call, tool result, and token count.
+**atif-sql gives your coding agent a memory of past sessions.** Your agent runs one CLI over the
+Claude Code and Codex sessions on your machine: it lists what happened, finds a passage by its
+words or by its meaning, reads it word for word, and answers questions that count or rank, such
+as which tools it used most or what a session cost. You can run every command yourself at a
+terminal and get the same answers.
+
+## What your agent does with it
+
+With a short guide in its instructions file, your agent answers a question about earlier work
+by running the CLI, and it cites the passage it read:
+
+```bash
+atif-sql sessions --since 7d            # list what happened, newest first
+atif-sql find '<terms>' --since 14d     # find a passage by its words
+atif-sql search '<text>'                # find it by its meaning: free with the local provider
+atif-sql read '<ref>'                   # read that passage word for word
+atif-sql query 'SELECT * FROM tool_rank(30) LIMIT 10'   # a ready-made question: which tools it uses most
+```
+
+The last line is one of the [ready-made questions](ready-made-questions.md): counts and
+rankings that are already written, such as which tools the agent leans on, what a session cost,
+and, after a paid analysis, where you had to correct it. For anything else, the agent writes the
+SQL.
+
+## Get started
+
+Install the CLI, convert your sessions, and give your agent the guide:
 
 ```bash
 uv tool install atif-sql          # install the CLI
 atif-sql materialize              # convert your sessions
 atif-sql lake rebuild             # build the store that later commands read
-atif-sql sessions --since 7d      # list what happened this week
-atif-sql find 'connect timeout'   # find where those words came up
+atif-sql guide >> CLAUDE.md       # give your agent the guide (AGENTS.md for Codex)
 ```
 
-You need Python 3.13 or newer and
+Then ask your agent what you worked on this week. `guide` is in releases after 0.10.0: if the
+last line reports `Unknown command "guide"`, copy the guide from
+[Use it with your agent](with-your-agent.md) into the file. You need Python 3.13 or newer and
 [uv](https://docs.astral.sh/uv/getting-started/installation/). [Quick start](quickstart.md)
 explains each command, shows what it prints, and covers Codex.
 
-**Free and local unless you choose otherwise.** Those commands call no model and need no
-credential, and your sessions stay on your machine. `analyze`, `embed`, and `search` can call a
-paid model on Amazon Bedrock. `analyze` is a dry run unless you pass `--no-dry-run`. `embed`
-refuses to run without `--limit N` or `--all`, and `--dry-run` previews it at no cost. `search`
-costs one query embedding on each call, unless you select the embedding provider that runs on
-your machine. [What costs money](quickstart.md#what-costs-money) has the detail.
+**No model call and no credential to start.** Those four commands are free, and atif-sql sends
+nothing off your machine. What your agent then reads from past sessions goes to its model
+provider as part of its conversation, like any file it opens. `analyze`, `embed`, and `search`
+can call a paid model on Amazon Bedrock. `embed` and `search` are free with the local provider,
+which runs the embedding model on your machine. `analyze` is a dry run unless you pass
+`--no-dry-run`. `embed` refuses to run without `--limit N` or `--all`, and `--dry-run` previews
+it at no cost. [What costs money](quickstart.md#what-costs-money) has the detail.
 
 ```mermaid From session files to answers: Claude Code sessions and Codex CLI rollouts are converted once into a corpus of ATIF trajectories on disk, the lake holds every converted session in DuckDB tables, and the sessions, find, search, read and query commands answer from it.
 flowchart LR
@@ -42,14 +63,23 @@ flowchart LR
   lake --> ask[sessions, find, search, read, query]
 ```
 
+atif-sql converts each Claude Code session and Codex CLI rollout (a Codex session file) to the
+[Agent Trajectory Interchange Format](https://github.com/harbor-framework/harbor/blob/main/rfcs/0001-trajectory-format.md)
+(ATIF), keeps the converted sessions on disk, and answers through DuckDB views. ATIF is a JSON
+format specified by Harbor, an open source project. In it, a trajectory is the ordered record of
+one agent session: every message, tool call, tool result, and token count.
+
 ## What you get
 
+- **Answers with their source.** Every `find` and `search` hit carries a reference to the steps
+  it came from, and `read` prints those steps word for word, so your agent's answer cites a
+  passage you can open.
 - **One history for every agent.** A Claude Code session and a Codex rollout become the same kind
   of record, behind the same views: sessions, steps, tool calls, and costs.
 - **A record that outlasts its source.** The corpus keeps each converted session, and a
   byte-for-byte copy of the file it came from, after the agent deletes the original.
-- **More than one way to ask.** List sessions, find a moment by its words, search by meaning, read
-  a passage word for word, or write SQL.
+- **More than one way to ask.** Your agent lists sessions, finds a passage by its words or by
+  its meaning, reads it word for word, runs a ready-made question, or writes SQL. So can you.
 - **An account of what conversion leaves out.** Each session carries a loss report that counts the
   records converted, captured, and dropped.
 
@@ -57,10 +87,10 @@ flowchart LR
 
 | You are | You want to know | Start with |
 | --- | --- | --- |
-| A developer who works with a coding agent | What you asked for last week, what the agent ran, and what came back | Steps 4 to 6 of the [quick start](quickstart.md) |
-| A lead who reviews how agents are used | What sessions cost, which tools they lean on, and where people had to correct the agent | The cost and tool rows under [Write a query](what-you-can-do.md#write-a-query), and [Analyze with a model](what-you-can-do.md#analyze-with-a-model) for the corrections |
+| A coding agent | What was decided, what a command printed, and what was already tried in earlier sessions | [For agents](agents.md). `atif-sql guide` prints the commands and the rules in short |
+| A developer who works with a coding agent | What you asked for last week, what the agent ran, and what came back, without opening a session file | The [quick start](quickstart.md), then [Use it with your agent](with-your-agent.md) |
+| A lead who reviews how agents are used | What sessions cost, which tools they lean on, and where people had to correct the agent | [Ready-made questions](ready-made-questions.md), and [Analyze with a model](what-you-can-do.md#analyze-with-a-model) for the corrections |
 | A builder of agents or evaluations | Real sessions in a standard format, checked by ATIF's validator, each with a count of what conversion dropped | [Work with one session file](what-you-can-do.md#work-with-one-session-file), and the trajectory files in [Where data lives](how-it-works.md#where-data-lives) |
-| A coding agent | What was decided, what a command printed, and what was already tried in earlier sessions | [Use it with your agent](with-your-agent.md) |
 
 atif-sql is local and single-user. It isn't a hosted service, a team dashboard, or a live
 monitor. It has no server and no accounts, it reads the session files on the machine where it
@@ -68,12 +98,14 @@ runs, and it converts a session only when you run `materialize`.
 
 ## Where to go next
 
-- [Quick start](quickstart.md) takes you from an install to an answer, with the output of each
-  step.
+- [Quick start](quickstart.md) takes you from an install to an agent that answers from your
+  sessions, with what the commands print.
+- [Use it with your agent](with-your-agent.md) has the guide your agent follows, and one question
+  worked from start to finish.
+- [Ready-made questions](ready-made-questions.md) lists the questions that need no SQL, each with
+  the command to run.
 - [What you can do](what-you-can-do.md) lists every task by job, with its command, what it
   costs, and what it needs.
-- [Use it with your agent](with-your-agent.md) has the guide to paste into your agent's
-  instructions, and one question worked from start to finish.
 - [How it works](how-it-works.md) follows a session file to an answer and shows where each layer
   lives on disk.
 - The [CLI reference](../../docs/reference/cli.md) has every command's flags and exit codes.

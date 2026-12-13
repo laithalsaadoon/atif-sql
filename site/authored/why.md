@@ -2,13 +2,13 @@
 title: Why it exists
 description: Why atif-sql keeps agent sessions after their source files are gone and makes them searchable, one outside test of the same idea with its limits, and what the tool leaves to you.
 sidebar:
-  order: -5
+  order: -6
 ---
 
 Your agent sessions hold what you asked for, what the agent tried, what failed, and what you
 decided along the way. As files on disk, that record is hard to search, and Claude Code deletes
-its files after 30 days by default. atif-sql keeps the record on your machine and gives you and
-your agent commands to search it and read it word for word.
+its files after 30 days by default. atif-sql keeps the record on your machine and gives your
+agent commands to search it and read it word for word. You can run the same commands yourself.
 
 ## Session files are hard to use
 
@@ -96,11 +96,13 @@ The names line up, and `atif-sql describe` is the counterpart of the three-tool 
 - Hatchery's log is the agent's own event log, which the post calls lossless. The atif-sql
   commands read a conversion that drops some records.
 - Hatchery's agent had its tools built in. atif-sql is a CLI that your agent runs after you give
-  it a short guide.
+  it a short guide, which `atif-sql guide` prints.
 
-Each of these commands is free and local except `search`. It costs one query embedding on Amazon
-Bedrock after a paid `atif-sql embed`, or nothing with the local embedding provider.
-[What you can do](what-you-can-do.md) lists every command with what it costs.
+Each of these commands is free and local, and so is `search` with the local embedding
+provider. With the default provider, `search` costs one query embedding on Amazon Bedrock, after
+a paid `atif-sql embed`. What your agent reads from any of them goes to its model provider as
+part of its conversation. [What you can do](what-you-can-do.md) lists every command with what
+it costs.
 
 **Derived views that point back.** What atif-sql derives from the log names the steps it came
 from:
