@@ -299,7 +299,7 @@ proofs are out of scope for the workspace.
      session_id.
    - A Claude Code assistant record from the <synthetic> model (an API error
      or an interruption notice) carries no metrics (harbor 0.28.0).
-   - atif_converter.domain.schema_version.CONVERTER_SCHEMA_VERSION (currently 15) is
+   - atif_converter.domain.schema_version.CONVERTER_SCHEMA_VERSION (currently 16) is
      bumped with any change to the converter's output for the same input.
 3. Census + edges + session events are derived from RAW jsonl (never from the
    trajectory). session_events keeps, as rows and NOT as steps: Claude Code

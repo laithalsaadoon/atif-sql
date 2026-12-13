@@ -562,6 +562,33 @@ class TestLocalOverrides:
             assert sources, model
             assert all(url.startswith("https://") for url in sources), model
 
+    @pytest.mark.parametrize(
+        ("shape", "expected"),
+        [
+            # $8 input, $0.40 cached input and $40 output per million tokens.
+            ((1234, 567, 0, 234), (0.0080936, 0.022680000000000002)),
+            # Above 272k prompt tokens: $16, $0.80 and $60.
+            ((300000, 2000, 0, 100000), (3.28, 0.12000000000000001)),
+        ],
+    )
+    def test_the_codex_default_model_is_priced_at_its_published_rates(
+        self, shape: tuple[int, int, int, int], expected: tuple[float, float]
+    ) -> None:
+        # Codex defaults to gpt-6.3-astra from 0.177.3; an override prices it until a
+        # litellm release does. Each expected value is the published rate times the count.
+        prompt, completion, creation, read = shape
+        assert pricing.is_local_override("gpt-6.3-astra")
+        assert (
+            pricing.cost_per_token(
+                model="gpt-6.3-astra",
+                prompt_tokens=prompt,
+                completion_tokens=completion,
+                cache_creation_input_tokens=creation,
+                cache_read_input_tokens=read,
+            )
+            == expected
+        )
+
 
 class TestFrozenPrices:
     @pytest.mark.parametrize(("model", "shape", "tier", "expected"), FROZEN_PRICES)

@@ -59,7 +59,7 @@ Sources, in dispatch order:
   `packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:1015`, reached from the
   seam at `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:138`. For
   Codex, `packages/atif-converter/src/atif_converter/application/convert_codex.py:153` over
-  `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:979`, with a compressed
+  `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:1020`, with a compressed
   rollout decoded at `packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:329`.
   The ATIF data classes and the validator both paths check with
   (`packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:84`) are harbor's,

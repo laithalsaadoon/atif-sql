@@ -179,12 +179,23 @@ History:
   rollout's own records. Claude Code: an assistant record from the
   ``<synthetic>`` model (an API error or an interruption notice) carries no
   ``metrics`` (harbor 0.28.0), so its tokens leave the step.
+* 16: the price table prices ``gpt-6.3-astra``, the model Codex defaults to
+  from 0.177.3, from OpenAI's published rates (a local override, until a
+  litellm release carries the entry). A step on that model gains
+  ``metrics.cost_usd``, where it had none, and its session gains
+  ``total_cost_usd``. Codex: a step priced from a local override carries
+  ``metrics.extra.cost_source`` (``litellm_estimate+local_overrides``), and so
+  does ``final_metrics.extra`` when the session total sums such a step; a step
+  priced from litellm's own data carries no label, as before. No other
+  model's rate changes. The model's Amazon Bedrock ids
+  (``openai.gpt-6.3-astra`` and its ``us.`` and ``global.`` forms) stay
+  unpriced.
 """
 
 from __future__ import annotations
 
 from typing import Final
 
-CONVERTER_SCHEMA_VERSION: Final = 15
+CONVERTER_SCHEMA_VERSION: Final = 16
 
 __all__ = ["CONVERTER_SCHEMA_VERSION"]

@@ -176,9 +176,12 @@ The CLI writes something the allowlist, `conformance/known_shapes.json`, does no
   runs as a model the recorder names, which the table holds). From Codex 0.177.3 that
   default is `gpt-6.3-astra`, for everyone who configures no model. When no litellm
   release prices the model yet, check its rates on the vendor's pricing page and add it to
-  `OVERRIDES` in the script with that source. When the row says steps used tokens and name
-  no model, no price is missing: the conversion lost the model, and the row names the
-  conversion module and the member each agent's sessions carry it in.
+  `OVERRIDES` in the script with that source. A step priced from an override carries
+  `metrics.extra.cost_source`, and the parity oracle expects that label on it and on the
+  session total (`tests/test_codex_override_pricing.py` in atif-converter). When the row
+  says steps used tokens and name no model, no price is missing: the conversion lost the
+  model, and the row names the conversion module and the member each agent's sessions carry
+  it in.
 - **`values`**: the conversion ran, the validator accepted the result, and something the
   session held is not in the trajectory. "No agent step names a model, in N of them" means
   the whole set lost that kind of value, which is what reading a renamed member looks like;
@@ -374,6 +377,13 @@ you suspect the stand-in is hiding a shape the real API produces.
   `codex exec` once with the feature enabled, and read the result with `--source local`.
 - Only non-interactive runs are recorded (`claude --print`, `codex exec`), so a record that
   only an interactive session writes appears in `local` sessions and not in `live` ones.
+- The default-model scenario names the default of the bundled catalog under a custom
+  provider, which is the direct OpenAI id. The ids the same model has on Amazon Bedrock
+  (`openai.gpt-6.3-astra`, and its `us.` and `global.` forms) reach the `price` row only
+  through `local` sessions recorded against Bedrock, and they have no price. On Google
+  Vertex AI Codex keeps the bare id, and a price is keyed by model name alone, so such a
+  session is priced at OpenAI's direct rates; whether Vertex AI bills the same was not
+  checked.
 - The scenarios cover what the list of sources names. A Codex sub-agent, `apply_patch`, MCP calls, web
   search and images are not scripted; a new scenario is a new JSON file under
   `conformance/scenarios/`.
