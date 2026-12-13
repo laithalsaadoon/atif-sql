@@ -50,6 +50,14 @@ the throwaway ``config.toml``. ``files`` are written into the project
 directory before the scenario runs. ``sandbox``, ``config``, ``files`` and
 every ``usage`` field are optional.
 
+``"release_default_model": true`` runs the scenario with no ``model`` in the
+``config.toml``, so the CLI picks the model its release defaults to and the
+rollout names it. Every other scenario runs as the recorder's own model, one
+the price table holds; this one is how a release that changes its default to
+a model the table does not price becomes a ``price`` row. The script cannot
+know that model's name: the recorder reads it off the model call the CLI
+made, and the ``values`` row asks every agent step for that name.
+
 WHAT THE ROLLOUT MUST HOLD. The rollout the CLI writes holds what the
 scenario scripted, and the ``values`` row of the report asks the converted
 trajectory for each scripted value back (:func:`scripted_session`): the
@@ -88,6 +96,8 @@ _OUTPUT_KINDS: Final = (MESSAGE, REASONING, SHELL)
 #: What a ``shell`` entry may say about its command's result.
 RESULT_HOLDS: Final = "result_holds"
 RESULT_IS_ERROR: Final = "result_is_error"
+#: The scenario key that leaves the model to the installed release.
+RELEASE_DEFAULT_MODEL: Final = "release_default_model"
 
 _USAGE_FIELDS: Final = (
     "input_tokens",
@@ -153,6 +163,7 @@ class Scenario:
     sandbox: str = SANDBOX_READ_ONLY
     config: Mapping[str, ConfigValue] = field(default_factory=dict[str, ConfigValue])
     files: Mapping[str, str] = field(default_factory=dict[str, str])
+    release_default_model: bool = False
 
     @property
     def model_calls(self) -> int:
@@ -294,13 +305,24 @@ def load_scenario(path: Path) -> Scenario:
             f"a scenario that runs a command sets `sandbox` to `{SANDBOX_FULL_ACCESS}`, so the "
             "result does not depend on which sandbox the host can set up",
         )
+    release_default_model = document.get(RELEASE_DEFAULT_MODEL, False)
+    if not isinstance(release_default_model, bool):
+        raise _fail(path, f"`{RELEASE_DEFAULT_MODEL}` must be true or false")
+    config = _config(path, document.get("config"))
+    if release_default_model and "model" in config:
+        raise _fail(
+            path,
+            f"`{RELEASE_DEFAULT_MODEL}` leaves the model to the release, and `config.model` "
+            "names one: set one or the other",
+        )
     return Scenario(
         name=path.stem,
         summary=_text(path, document, "summary", "the scenario"),
         turns=turns,
         sandbox=sandbox,
-        config=_config(path, document.get("config")),
+        config=config,
         files=_files(path, document.get("files")),
+        release_default_model=release_default_model,
     )
 
 
@@ -319,7 +341,9 @@ def scripted_session(scenario: Scenario, rollout: Path, *, model: str, file: str
     Each model response becomes one agent step, so the token counts are the
     sums of the scripted ``usage`` over the scenario's responses. A command
     is named the way the installed release names its shell tool, which the
-    script does not say; the command text is what is asked for.
+    script does not say; the command text is what is asked for. ``model`` is
+    the model the scenario ran as: the recorder's own, or for a scenario that
+    left the model to the release, the one its model calls asked for.
     """
     responses = [response for turn in scenario.turns for response in turn.responses]
     outputs = [output for response in responses for output in response.outputs]

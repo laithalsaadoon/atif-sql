@@ -1,0 +1,16 @@
+{
+  "summary": "A plain text turn with no model configured, so the rollout names the model this release defaults to and the price row says whether the price table holds it.",
+  "sandbox": "read-only",
+  "release_default_model": true,
+  "turns": [
+    {
+      "prompt": "Name one file in this project directory.",
+      "responses": [
+        {
+          "output": [{"message": "The project directory holds notes.txt."}],
+          "usage": {"input_tokens": 1100, "cached_input_tokens": 0, "output_tokens": 9}
+        }
+      ]
+    }
+  ]
+}
