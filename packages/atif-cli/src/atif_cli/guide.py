@@ -34,15 +34,20 @@ question is about earlier work: what was asked, what was decided, what a command
 - `atif-sql materialize`: bring the history up to date first. Free. A session still being
   written, this one included, is not in it yet.
 - `atif-sql sessions --since 7d`: list sessions, newest first, one line each.
-- `atif-sql find '<terms>' --since 14d`: find where words, a path, or an error came up. Free.
-  `-k N` sets how many hits come back.
-- `atif-sql search '<text>'`: find by meaning when the words are unknown. It needs embeddings
-  from `atif-sql embed`. Both are free with `ATIF_SQL_EMBED_PROVIDER=gemma` set and paid on
-  Amazon Bedrock without it, so ask first unless the person has said the local provider is on.
-- `atif-sql read '<ref>'`: read a passage word for word. Every `sessions` line and every `find`
-  or `search` hit carries a `ref` to pass here.
+- `atif-sql search '<text>' --since 14d`: the best few passages about a topic, in your own
+  words, ranked. Free: it calls no model. It reads messages, tool arguments, and the start and
+  end of each tool result, and matches word forms (`migrate` finds `migrations`), not typos or
+  phrases. `-k N` sets how many hits come back.
+- `atif-sql find '<terms>' --since 14d`: an exact identifier, path, or error string, and every
+  place it came up. Free. It matches the words as typed, anywhere in a tool result.
+- `atif-sql read '<ref>'`: read a passage word for word. Every `sessions` line and every
+  `search` or `find` hit carries a `ref` to pass here.
 - `atif-sql query --max-rows 50 --max-cell-chars 2000 '<sql>'`: anything else. Run
   `atif-sql schema` and `atif-sql examples` before writing SQL.
+- `atif-sql search '<text>' --mode dense`: rank step messages by meaning. It needs embeddings
+  from `atif-sql embed`. Both are free under the local provider and paid on Amazon Bedrock
+  under the Cohere provider, so ask first unless the person has said the local provider is in
+  use.
 - Codex sessions are a second corpus. Add `--agent codex` to `materialize`, `sessions`, `find`,
   `read`, or `query` to reach it. `search` takes no `--agent`: run
   `ATIF_SQL_AGENT=codex atif-sql search '<text>'`.
@@ -55,10 +60,11 @@ Rules:
 4. A snippet or a summary is a pointer. `read` the steps before saying what happened, and cite
    the `ref` that `read` printed.
 5. Leave `turn_audit` sessions out unless they are the question. They are automated reviews
-   that quote other sessions. `sessions` and `find` leave them out already.
+   that quote other sessions. `sessions`, `search` and `find` leave them out already, and
+   `--kind all` brings them back.
 6. If the log does not hold the answer, say so, and give the dates and terms you tried.
-7. Ask before running `atif-sql analyze --no-dry-run`, `atif-sql embed`, or `atif-sql search`.
-   They can call a paid model.
+7. Ask before running `atif-sql analyze --no-dry-run`, `atif-sql embed`, or
+   `atif-sql search --mode dense`. They can call a paid model.
 """
 
 

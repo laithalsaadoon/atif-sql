@@ -7,7 +7,8 @@ A hint is read by people and followed to the letter by coding agents. One that s
 billed to whoever owns the credentials. So every message the workspace prints that names an
 embedding run (`embed` with `--all` or `--limit`) names the preview (`--dry-run`) with it and
 says the run is paid, every one that names `analyze` with `--no-dry-run` says it is paid, and
-so does every one that names `atif-sql search`, which embeds its query.
+so does every one that names `search` with `--mode dense`, which embeds its query. A plain
+`atif-sql search` ranks text with no model call, so a message may name it freely.
 
 The messages live in three packages that may not import each other, so the rule is checked
 on the source: every string the code holds (an f-string by its literal parts), in every
@@ -46,8 +47,9 @@ EMBED_RUN = re.compile(r"\bembed\b.*--(?:all|limit)\b")
 #: An analysis run for real: the command and the flag that makes it spend, in either order.
 ANALYZE_RUN = re.compile(r"\banalyze\b.*--no-dry-run\b|--no-dry-run\b.*\banalyze\b")
 
-#: The command that embeds its query on every call.
-SEARCH_RUN = "atif-sql search"
+#: The search that embeds its query on every call: the command, then the mode that does it.
+DENSE_SEARCH_RUN = re.compile(r"\bsearch\b.*--mode[ =]dense\b")
+DENSE_SEARCH = "search --mode dense"
 
 #: The refresh script's two paid commands, kept as data and printed by `cron install`.
 LANE_COMMANDS = frozenset({EMBED_LANE_COMMAND, LLM_LANE_COMMAND})
@@ -109,8 +111,8 @@ def problems(source: str) -> list[str]:
                 found.append(f"line {line} names an embedding run and does not say it is paid")
         if ANALYZE_RUN.search(flat) and "paid" not in flat:
             found.append(f"line {line} names `analyze --no-dry-run` and does not say it is paid")
-        if SEARCH_RUN in flat and "paid" not in flat:
-            found.append(f"line {line} names `{SEARCH_RUN}` and does not say it is paid")
+        if DENSE_SEARCH_RUN.search(flat) and "paid" not in flat:
+            found.append(f"line {line} names `{DENSE_SEARCH}` and does not say it is paid")
     return found
 
 
@@ -179,8 +181,18 @@ def test_the_shared_hint_names_the_preview_first_and_the_cost() -> None:
             "names `analyze --no-dry-run` and does not say it is paid",
         ),
         (
-            'hint = "try `atif-sql search <text>` to find it by meaning"\n',
-            "names `atif-sql search` and does not say it is paid",
+            'hint = "try `atif-sql search <text> --mode dense` to find it by meaning"\n',
+            "names `search --mode dense` and does not say it is paid",
+        ),
+        # A flag between the command and the mode that makes it spend.
+        (
+            'hint = "run `atif-sql search -k 5 --mode dense <text>` for the nearest"\n',
+            "names `search --mode dense` and does not say it is paid",
+        ),
+        # The other spelling of the flag that the CLI accepts.
+        (
+            'hint = "try `atif-sql search <text> --mode=dense`"\n',
+            "names `search --mode dense` and does not say it is paid",
         ),
     ],
 )
@@ -193,7 +205,9 @@ def test_a_message_that_follows_the_rule_passes() -> None:
         'hint = "preview with `atif-sql embed --all --dry-run`, then embed; the run is paid"\n'
         'bounded = "`atif-sql embed --limit 500` is paid; `--dry-run` previews it"\n'
         'note = "`atif-sql analyze --no-dry-run` calls paid models"\n'
-        'find = "`atif-sql search` embeds the query, a paid call under the cohere provider"\n'
+        'dense = "`atif-sql search --mode dense` embeds the query, a paid call under cohere"\n'
+        # The default mode calls no model, so naming it needs no warning.
+        'free = "try `atif-sql search <text>`: it ranks the text and calls no model"\n'
         'def f():\n    """``atif-sql embed --all`` embeds every step."""\n'
         # Words that only look like the command.
         'other = "the embedding store holds embeddings for atif_embed --all the time"\n'

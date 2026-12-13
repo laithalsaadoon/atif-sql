@@ -192,7 +192,7 @@ The default install runs every command, so its weight is what every user pays, a
 in the release record. One extra gates a capability: `atif-sql[local]` adds onnxruntime,
 tokenizers, numpy and huggingface-hub for the EmbeddingGemma provider
 (`ATIF_SQL_EMBED_PROVIDER=gemma`), which a corpus with no Cohere store uses unless the variable
-says otherwise. Without the extra, `embed` and `search` under that provider exit 78 with the
+says otherwise. Without the extra, `embed` and `search --mode dense` under that provider exit 78 with the
 install command, and every other command works. The four bring nine packages of their own
 (click, filelock, flatbuffers, fsspec, hf-xet, packaging, protobuf, pyyaml and tqdm), none
 of which the default install holds. The model is not part of the install: the provider downloads

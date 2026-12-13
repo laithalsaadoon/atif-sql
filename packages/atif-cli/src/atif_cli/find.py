@@ -2,9 +2,10 @@
 
 """``atif-sql find``: keyword search over messages, tool arguments and tool results.
 
-``search`` finds a step by meaning and reads step messages only. Commands,
-file paths and error strings mostly sit in what the agent ran and what came
-back, so ``find`` looks for the words themselves in all three places. It is
+``search`` ranks the steps that best match a query and returns the best few,
+from an index that holds only the opening and ending of a long tool result.
+``find`` looks for the words themselves, in messages, tool arguments and
+whole tool results, and returns every step that holds them. It is
 the ``find_text`` table macro (:mod:`atif_duck.infrastructure.find_text`)
 with a default window, a default session-kind rule, a rank and a cap: no
 index, no model call, nothing written.
@@ -371,10 +372,12 @@ def find(
 ) -> None:
     """Find steps by the words in them: messages, tool arguments, and tool results.
 
-    Keyword search, where ``search`` is search by meaning. It reads what was
-    said (step messages), what was run (tool call arguments) and what came back
-    (tool result content), so a command, a file path or an error string is found
-    wherever it sits. It makes no model call and costs nothing.
+    Exact keyword search: use it for an identifier, a path or an error string,
+    and when you need every occurrence. ``search`` is the ranked finder, for a
+    topic in your own words. ``find`` reads what was said (step messages), what
+    was run (tool call arguments) and what came back (whole tool results), so a
+    command, a file path or an error string is found wherever it sits. It makes
+    no model call and costs nothing.
 
     ## Terms
 

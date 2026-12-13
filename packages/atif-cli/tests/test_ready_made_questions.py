@@ -39,7 +39,7 @@ README = ROOT / "README.md"
 SECTION = "## Ready-made questions"
 COLUMNS = ["Question", "Run", "What comes back", "Needs"]
 #: What the Needs cell says for each `requires` value a row's macro can have.
-NEEDS = {"core": "The corpus", "analytics": "Paid analysis"}
+NEEDS = {"core": "The corpus", "analytics": "Paid analysis", "text": "The text index"}
 SIGNATURES = {**MACRO_SIGNATURES, **ANALYTICS_MACRO_SIGNATURES}
 
 _CALL = re.compile(r"\b([a-z_]+)\(")

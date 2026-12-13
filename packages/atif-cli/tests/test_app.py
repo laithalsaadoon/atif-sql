@@ -47,6 +47,7 @@ from atif_cli.output import (
     json_object_keys,
     resolve_format,
 )
+from atif_cli.search_text import SearchMode
 
 EMBED_MODEL = "global.cohere.embed-v4:0"
 EMBED_DIM = 1024
@@ -774,7 +775,9 @@ class TestQueryRefusesRoot:
     ) -> None:
         self._as_root(monkeypatch)
         with pytest.raises(SystemExit) as excinfo:
-            search("anything", corpus_root=query_corpus, fmt=OutputFormat.JSON)
+            search(
+                "anything", mode=SearchMode.DENSE, corpus_root=query_corpus, fmt=OutputFormat.JSON
+            )
         assert excinfo.value.code == EXIT_CODES["root_refused"]
         assert json.loads(capsys.readouterr().err)["error"]["kind"] == "root_refused"
         with pytest.raises(SystemExit) as excinfo:
@@ -1399,7 +1402,9 @@ class TestQueryNeverInstallsExtensions:
     ) -> None:
         _write_lance_store(query_corpus / "embeddings_lance")
         with pytest.raises(SystemExit) as excinfo:
-            search("anything", corpus_root=query_corpus, fmt=OutputFormat.JSON)
+            search(
+                "anything", mode=SearchMode.DENSE, corpus_root=query_corpus, fmt=OutputFormat.JSON
+            )
         assert excinfo.value.code == EXIT_CODES["extension_missing"] == 78
         err = json.loads(capsys.readouterr().err)["error"]
         assert err["kind"] == "extension_missing"
@@ -1497,7 +1502,9 @@ class TestQueryEmbeddingIdentity:
         monkeypatch.setenv("ATIF_SQL_EMBED_MODEL_ID", "fake.model:0")
 
         with pytest.raises(SystemExit) as excinfo:
-            search("anything", corpus_root=query_corpus, fmt=OutputFormat.JSON)
+            search(
+                "anything", mode=SearchMode.DENSE, corpus_root=query_corpus, fmt=OutputFormat.JSON
+            )
         assert excinfo.value.code == EXIT_CODES["embedding_mismatch"]
         assert json.loads(capsys.readouterr().err)["error"]["kind"] == "embedding_mismatch"
 

@@ -30,6 +30,7 @@ from loguru import logger
 from atif_cli.app import embed, query, search
 from atif_cli.errors import EMBED_COST, EMBED_HINT, EXIT_CODES
 from atif_cli.output import OutputFormat
+from atif_cli.search_text import SearchMode
 from atif_embed.infrastructure.gemma_local import (
     DOCUMENT_PROMPT,
     QUERY_PROMPT,
@@ -271,7 +272,7 @@ class TestEmbedCommand:
 class TestSearchCommand:
     def test_empty_store_exits_2(self, corpus: Path, capsys: pytest.CaptureFixture[str]) -> None:
         with pytest.raises(SystemExit) as excinfo:
-            search("anything", corpus_root=corpus, fmt=OutputFormat.JSON)
+            search("anything", mode=SearchMode.DENSE, corpus_root=corpus, fmt=OutputFormat.JSON)
         assert excinfo.value.code == EXIT_CODES["no_embeddings"]
         err = json.loads(capsys.readouterr().err)
         assert err["error"]["kind"] == "no_embeddings"
@@ -283,8 +284,14 @@ class TestSearchCommand:
     ) -> None:
         embed(all_steps=True, corpus_root=corpus, fmt=OutputFormat.JSON)
         capsys.readouterr()  # discard embed output
-        search("what was the qualifying step?", k=5, corpus_root=corpus, fmt=OutputFormat.JSON)
-        hits = json.loads(capsys.readouterr().out)
+        search(
+            "what was the qualifying step?",
+            mode=SearchMode.DENSE,
+            k=5,
+            corpus_root=corpus,
+            fmt=OutputFormat.JSON,
+        )
+        hits = json.loads(capsys.readouterr().out)["hits"]
         assert len(hits) == 1
         hit = hits[0]
         assert hit["uuid"] == "u-1"
@@ -298,8 +305,13 @@ class TestSearchCommand:
     ) -> None:
         embed(all_steps=True, corpus_root=corpus, fmt=OutputFormat.JSON)
         capsys.readouterr()
-        search("what was the qualifying step?", corpus_root=corpus, fmt=OutputFormat.JSON)
-        (hit,) = json.loads(capsys.readouterr().out)
+        search(
+            "what was the qualifying step?",
+            mode=SearchMode.DENSE,
+            corpus_root=corpus,
+            fmt=OutputFormat.JSON,
+        )
+        (hit,) = json.loads(capsys.readouterr().out)["hits"]
         sid = "11111111-1111-1111-1111-111111111111"
         assert list(hit) == [
             "uuid",
@@ -323,8 +335,14 @@ class TestSearchCommand:
     ) -> None:
         embed(all_steps=True, corpus_root=corpus, fmt=OutputFormat.JSON)
         capsys.readouterr()
-        search("anything", session_id="nonexistent", corpus_root=corpus, fmt=OutputFormat.JSON)
-        hits = json.loads(capsys.readouterr().out)
+        search(
+            "anything",
+            mode=SearchMode.DENSE,
+            session_id="nonexistent",
+            corpus_root=corpus,
+            fmt=OutputFormat.JSON,
+        )
+        hits = json.loads(capsys.readouterr().out)["hits"]
         assert hits == []
 
 
@@ -367,7 +385,7 @@ class TestUnreadableStore:
         self, damaged: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         with pytest.raises(SystemExit) as excinfo:
-            search("anything", corpus_root=damaged, fmt=OutputFormat.JSON)
+            search("anything", mode=SearchMode.DENSE, corpus_root=damaged, fmt=OutputFormat.JSON)
         assert excinfo.value.code == EXIT_CODES["terminal_state"]
         err = json.loads(capsys.readouterr().err)["error"]
         assert err["kind"] == "terminal_state"
@@ -483,8 +501,13 @@ class TestGemmaProvider:
         assert (corpus / "embeddings_lance_gemma_q4").is_dir()
         assert sorted(p.name for p in (corpus / "embeddings_lance").rglob("*")) == cohere_files
 
-        search("what was the qualifying step?", corpus_root=corpus, fmt=OutputFormat.JSON)
-        (hit,) = json.loads(capsys.readouterr().out)
+        search(
+            "what was the qualifying step?",
+            mode=SearchMode.DENSE,
+            corpus_root=corpus,
+            fmt=OutputFormat.JSON,
+        )
+        (hit,) = json.loads(capsys.readouterr().out)["hits"]
         assert hit["uuid"] == "u-1"
         assert hit["sim"] == pytest.approx(1.0)
         assert gemma.prompts == [DOCUMENT_PROMPT, QUERY_PROMPT]
@@ -517,7 +540,7 @@ class TestGemmaProvider:
         capsys.readouterr()
 
         with pytest.raises(SystemExit) as excinfo:
-            search("anything", corpus_root=corpus, fmt=OutputFormat.JSON)
+            search("anything", mode=SearchMode.DENSE, corpus_root=corpus, fmt=OutputFormat.JSON)
         assert excinfo.value.code == EXIT_CODES["embedding_mismatch"] == 65
         assert json.loads(capsys.readouterr().err)["error"]["kind"] == "embedding_mismatch"
         assert gemma.prompts == []
@@ -538,7 +561,7 @@ class TestGemmaProvider:
         monkeypatch.setitem(sys.modules, "onnxruntime", None)
 
         with pytest.raises(SystemExit) as excinfo:
-            search("anything", corpus_root=corpus, fmt=OutputFormat.JSON)
+            search("anything", mode=SearchMode.DENSE, corpus_root=corpus, fmt=OutputFormat.JSON)
         assert excinfo.value.code == EXIT_CODES["terminal_state"] == 78
         err = json.loads(capsys.readouterr().err)["error"]
         assert err["kind"] == "terminal_state"
@@ -608,8 +631,13 @@ class TestProviderDefaultByStore:
         assert (corpus / "embeddings_lance_gemma_q4").is_dir()
         assert not (corpus / "embeddings_lance").exists()
 
-        search("what was the qualifying step?", corpus_root=corpus, fmt=OutputFormat.JSON)
-        (hit,) = json.loads(capsys.readouterr().out)
+        search(
+            "what was the qualifying step?",
+            mode=SearchMode.DENSE,
+            corpus_root=corpus,
+            fmt=OutputFormat.JSON,
+        )
+        (hit,) = json.loads(capsys.readouterr().out)["hits"]
         assert hit["uuid"] == "u-1"
         assert local.prompts == [DOCUMENT_PROMPT, QUERY_PROMPT]
 
@@ -645,7 +673,7 @@ class TestProviderDefaultByStore:
     ) -> None:
         monkeypatch.setattr("atif_embed.infrastructure.gemma_local.load_onnx_model", _forbid)
         with pytest.raises(SystemExit) as excinfo:
-            search("anything", corpus_root=corpus, fmt=OutputFormat.JSON)
+            search("anything", mode=SearchMode.DENSE, corpus_root=corpus, fmt=OutputFormat.JSON)
         assert excinfo.value.code == EXIT_CODES["no_embeddings"]
 
     def test_a_cohere_store_keeps_cohere_for_embed_and_search(
@@ -668,8 +696,13 @@ class TestProviderDefaultByStore:
 
         embed(limit=500, corpus_root=corpus, fmt=OutputFormat.JSON)
         assert json.loads(capsys.readouterr().out)["rows_processed"] == 0
-        search("what was the qualifying step?", corpus_root=corpus, fmt=OutputFormat.JSON)
-        (hit,) = json.loads(capsys.readouterr().out)
+        search(
+            "what was the qualifying step?",
+            mode=SearchMode.DENSE,
+            corpus_root=corpus,
+            fmt=OutputFormat.JSON,
+        )
+        (hit,) = json.loads(capsys.readouterr().out)["hits"]
         assert hit["uuid"] == "u-1"
         assert not (corpus / "embeddings_lance_gemma_q4").exists()
 
@@ -694,8 +727,13 @@ class TestProviderDefaultByStore:
         assert (plan["provider"], plan["model"]) == ("gemma", GEMMA_MODEL)
         assert plan["store"] == str(corpus / "embeddings_lance_gemma")
 
-        search("what was the qualifying step?", corpus_root=corpus, fmt=OutputFormat.JSON)
-        (hit,) = json.loads(capsys.readouterr().out)
+        search(
+            "what was the qualifying step?",
+            mode=SearchMode.DENSE,
+            corpus_root=corpus,
+            fmt=OutputFormat.JSON,
+        )
+        (hit,) = json.loads(capsys.readouterr().out)["hits"]
         assert hit["uuid"] == "u-1"
         assert not (corpus / "embeddings_lance_gemma_q4").exists()
 
@@ -846,7 +884,7 @@ class TestNamedStoreThatCannotBeRead:
     ) -> None:
         def run() -> None:
             if command == "search":
-                search("anything", corpus_root=corpus, fmt=OutputFormat.JSON)
+                search("anything", mode=SearchMode.DENSE, corpus_root=corpus, fmt=OutputFormat.JSON)
             else:
                 embed(dry_run=True, corpus_root=corpus, fmt=OutputFormat.JSON)
 

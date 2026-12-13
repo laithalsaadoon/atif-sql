@@ -5,7 +5,9 @@
 The lake is the one DuckLake every corpus is queried through
 (:mod:`atif_duck.infrastructure.lake`). ``materialize`` keeps it current one
 batch of published sessions at a time; these commands build it, check it,
-report on it, and keep its file count down.
+report on it, and keep its file count down. Each does the same for the text
+index ``search`` ranks, which lives under the lake root and is derived from
+the lake's rows (:mod:`atif_duck.infrastructure.text_index`).
 
 Lean by construction like :mod:`atif_cli.cron`: this module loads eagerly with
 ``atif_cli.app`` (sub-apps must exist at registration time), so everything
@@ -90,6 +92,7 @@ def rebuild(
     *,
     corpus_root: Annotated[list[Path] | None, cyclopts.Parameter(consume_multiple=False)] = None,
     lake_root: Path | None = None,
+    text_index: Annotated[bool, cyclopts.Parameter(negative="--no-text-index")] = True,
     fmt: Annotated[OutputFormat, cyclopts.Parameter(name="--format")] = OutputFormat.AUTO,
 ) -> None:
     """Load every corpus's per-session artifacts into a fresh lake, then swap it into place.
@@ -99,10 +102,25 @@ def rebuild(
     per-session artifacts whenever you ask; ``materialize`` keeps it current in
     between. No model is called.
 
-    It installs DuckDB's ``ducklake`` extension first when it is missing, which
-    is the one network fetch the lake needs (``query`` never installs it). The
-    new lake is built beside the old one and renamed into place when it is
-    complete, so a reader sees one lake or the other.
+    It also builds the text index ``search`` ranks, inside the new lake, from
+    the rows it has just loaded: passages of each step's message, tool call
+    arguments and tool results, with a full-text index over them.
+
+    It installs two DuckDB extensions first when they are missing, which are the
+    only network fetches it makes: ``ducklake`` for the lake, and ``lance`` for
+    the text index (93 MB to download and 317 MB on disk on Linux x86_64; it
+    varies by platform). ``query`` and ``search`` never install either. When the
+    lance extension cannot be installed (no network, or a platform DuckDB
+    publishes no build of it for: macOS on Intel, Windows on ARM, musl Linux),
+    the lake is built without a text index and the report
+    says so; everything but ``search``'s default mode works the same. The new
+    lake is built beside the old one and renamed into place when it is complete,
+    so a reader sees one lake or the other.
+
+    The report's ``text_index`` says what the build came to: ``current`` with
+    the passage count, ``extension_missing``, ``behind`` with the error when the
+    build failed (the lake is in place, and the next ``materialize`` builds the
+    index), or null with ``--no-text-index``.
 
     ## Exit codes
 
@@ -119,14 +137,21 @@ def rebuild(
     lake_root
         The lake to rebuild. Default: ``ATIF_SQL_LAKE_ROOT``, else
         ``~/.atif-sql/lake``.
+    text_index
+        Build the text index inside the new lake (the default), installing
+        DuckDB's lance extension first when it is missing. ``--no-text-index``
+        skips both: the lake then has no index until a ``materialize`` pass
+        builds one, which it does only where the extension is installed.
     fmt
         ``auto`` is human lines on a terminal and JSON on a pipe.
     """
+    from atif_cli.text_index import outcome_line, outcome_payload, text_index_config
     from atif_duck.infrastructure.lake import (
         LakeCorpusConflictError,
         install_ducklake_extension,
         rebuild_lake,
     )
+    from atif_duck.infrastructure.text_index import install_lance_for_text_index
 
     layout, settings = lake_layout(lake_root)
     corpora = discover_corpora(layout, settings, corpus_root)
@@ -138,6 +163,16 @@ def rebuild(
             fmt,
         )
     install_ducklake_extension()
+    if text_index:
+        not_installed = install_lance_for_text_index()
+        if not_installed is not None:
+            from loguru import logger
+
+            logger.warning(
+                "lake rebuild: DuckDB's lance extension could not be installed ({}); the "
+                "lake is built without a text index",
+                not_installed,
+            )
     try:
         report = rebuild_lake(
             layout,
@@ -147,6 +182,7 @@ def rebuild(
             memory_limit_bytes=writer_memory_limit(),
             stage_workers=settings.lake_stage_workers,
             stage_worker_setup=stage_worker_setup(),
+            text_index=text_index_config(settings) if text_index else None,
         )
     except LakeCorpusConflictError as exc:
         _fail("invalid_input", str(exc), "give each corpus a distinct directory name", fmt)
@@ -159,11 +195,15 @@ def rebuild(
         ],
         "data_files": report.data_files,
         "seconds": round(report.seconds, 3),
+        "text_index": outcome_payload(report.text_index),
     }
     if resolve_format(fmt) is OutputFormat.TABLE:
         for name, agent, sessions in report.corpora:
             print(f"loaded {name} ({agent}): {sessions} sessions")
         print(f"lake: {report.root}  data files: {report.data_files}  in {report.seconds:.1f}s")
+        line = outcome_line(report.text_index)
+        if line is not None:
+            print(line)
     else:
         emit_json(payload, fmt)
 
@@ -183,11 +223,19 @@ def verify(
     files hold. It changes neither the lake nor a corpus, and calls no model. A
     write that lands while it runs can show up as a difference; run it again.
 
+    It then holds the text index to the lake the same way: for each session,
+    the number of passages the index stores and a hash of them, against the
+    passages the lake's rows make. An index that is ``behind`` differs by the
+    sessions it has not taken yet, and ``atif-sql materialize`` catches it up.
+    With no index, or without DuckDB's lance extension, there is nothing to
+    compare and the report says which.
+
     ## Exit codes
 
-    - 0: every session matches
+    - 0: every session matches, in the lake and in the text index
     - 65 ``lake_mismatch``: at least one session differs; ``atif-sql lake
-      rebuild`` loads every corpus again
+      rebuild`` loads every corpus again, and for a difference in the text
+      index alone ``atif-sql materialize`` is enough when the index is behind
     - 78 ``lake_unavailable``: there is no lake, or its schema is stale; run
       ``atif-sql lake rebuild``
 
@@ -203,12 +251,14 @@ def verify(
     fmt
         ``auto`` is human lines on a terminal and JSON on a pipe.
     """
+    from atif_cli.text_index import VERIFY_REPAIR, text_index_config, verify_payload
     from atif_duck.infrastructure.lake import (
         LakeCorpus,
         LakeError,
         corpus_agent,
         verify_lake,
     )
+    from atif_duck.infrastructure.text_index import verify_text_index
 
     layout, settings = lake_layout(lake_root)
     corpora = (
@@ -235,10 +285,16 @@ def verify(
             "run `atif-sql lake rebuild`",
             fmt,
         )
+    text = verify_text_index(
+        layout,
+        text_index_config(settings),
+        [corpus.name for corpus in corpora] if corpora else None,
+        memory_limit_bytes=writer_memory_limit(),
+    )
     sessions = sorted({(m.corpus, m.session_id) for m in report.mismatches})
     payload = {
         "lake_root": str(layout.root),
-        "clean": report.clean,
+        "clean": report.clean and text.clean,
         "corpora": [{"corpus": name, "sessions": n} for name, n in report.corpora],
         "mismatched_sessions": len(sessions),
         "mismatches": [
@@ -251,6 +307,7 @@ def verify(
             }
             for m in report.mismatches[: max(0, limit)]
         ],
+        "text_index": verify_payload(text, limit),
     }
     if resolve_format(fmt) is OutputFormat.TABLE:
         for name, n in report.corpora:
@@ -262,9 +319,22 @@ def verify(
                 file=sys.stderr,
             )
         print("clean" if report.clean else f"{len(sessions)} session(s) differ")
+        for m in text.mismatches[: max(0, limit)]:
+            print(
+                f"  DIFFERS {m.corpus}/{m.session_id} text index: "
+                f"{m.lake_passages} passage(s) from the lake, {m.stored_passages} stored",
+                file=sys.stderr,
+            )
+        if not text.compared:
+            print(f"text index: {text.state}  ({text.note})")
+        elif text.clean:
+            print(f"text index: clean  ({text.state})")
+        else:
+            print(f"text index: {len(text.mismatches)} session(s) differ  ({text.state})")
+            print(f"  {VERIFY_REPAIR}")
     else:
         emit_json(payload, fmt)
-    if not report.clean:
+    if not (report.clean and text.clean):
         raise SystemExit(EXIT_CODES["lake_mismatch"])
 
 
@@ -279,6 +349,14 @@ def status(
     It reads the published reader catalog, so it never waits on a writer.
     ``atif-sql status`` reports the same state for one corpus.
 
+    ``text search`` is the state of the text index ``search`` ranks: ``ready``,
+    ``behind`` (the lake holds sessions the index has not taken yet, or the
+    index was built with other settings; the next ``atif-sql materialize``
+    brings it up), ``no_index`` or ``extension_missing`` (DuckDB's lance
+    extension is not installed; ``atif-sql lake rebuild`` installs it). The JSON
+    form's ``text_index`` adds the passages per corpus and the lake snapshot
+    the index reflects.
+
     Parameters
     ----------
     lake_root
@@ -286,10 +364,15 @@ def status(
     fmt
         ``auto`` is human lines on a terminal and JSON on a pipe.
     """
+    from atif_cli.text_index import text_index_config
     from atif_duck.infrastructure.lake import lake_status
+    from atif_duck.infrastructure.text_index import text_index_status
 
-    layout, _ = lake_layout(lake_root)
+    layout, settings = lake_layout(lake_root)
     state = lake_status(layout).as_dict()
+    text = text_index_status(layout, text_index_config(settings)).as_dict()
+    state["text_search"] = text["text_search"]
+    state["text_index"] = text
     if resolve_format(fmt) is OutputFormat.TABLE:
         print(f"lake root:    {state['root']}")
         print(
@@ -308,6 +391,7 @@ def status(
                 f"data files:   {state['data_files']} ({state['data_bytes']:,} bytes), {state['delete_files']} delete files"
             )
             print(f"last write:   {state['last_write']}")
+        print(f"text search:  {text['text_search']}  ({text['note']})")
     else:
         emit_json(state, fmt)
 
@@ -327,6 +411,12 @@ def compact(
     older than ``--expire-older-than-days``, and removes files nothing
     references once they are an hour old, so a reader in flight keeps every file
     it names. No model is called.
+
+    The text index gets the same care: it is caught up with the lake first, then
+    its files are merged, the small indexes each ``materialize`` batch added are
+    folded into one, and versions more than an hour old are removed. The
+    report's ``text_index`` says what that came to. A failure there is reported
+    and does not fail the command.
 
     ## Exit codes
 
@@ -353,6 +443,7 @@ def compact(
     fmt
         ``auto`` is human lines on a terminal and JSON on a pipe.
     """
+    from atif_cli.text_index import outcome_line, outcome_payload, text_index_config
     from atif_duck.infrastructure.lake import (
         DEFAULT_WRITER_MEMORY_BYTES,
         LakeError,
@@ -383,6 +474,7 @@ def compact(
             expire_older_than_days=days,
             lock_timeout_seconds=settings.lake_lock_timeout_seconds,
             memory_limit_bytes=budget,
+            text_index=text_index_config(settings),
         )
     except LakeError as exc:
         _fail("lake_unavailable", str(exc), "run `atif-sql lake rebuild`", fmt)
@@ -405,6 +497,7 @@ def compact(
         "snapshots_after": report.snapshots_after,
         "memory_limit_bytes": min(budget, DEFAULT_WRITER_MEMORY_BYTES),
         "seconds": round(report.seconds, 3),
+        "text_index": outcome_payload(report.text_index),
     }
     if resolve_format(fmt) is OutputFormat.TABLE:
         print(
@@ -412,6 +505,9 @@ def compact(
             f"snapshots: {report.snapshots_before} -> {report.snapshots_after}  "
             f"in {report.seconds:.1f}s"
         )
+        line = outcome_line(report.text_index)
+        if line is not None:
+            print(line)
     else:
         emit_json(payload, fmt)
 

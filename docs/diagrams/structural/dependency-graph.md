@@ -110,7 +110,7 @@ atif-models. They hand work to each other in two ways that need no import. One i
 corpus, the analytics Parquet, and the Lance store are each written by one member and read by
 another. The other is a port that one member declares and atif-cli fills with an adapter over a
 sibling, as an in-process call. atif-corpus hands published sessions to atif-duck's lake writer
-through `SessionSink` (`packages/atif-cli/src/atif_cli/app.py:1137-1138`), atif-embed reads the
+through `SessionSink` (`packages/atif-cli/src/atif_cli/app.py:1136-1145`), atif-embed reads the
 lake's steps through `LakeStepsPort` (`packages/atif-cli/src/atif_cli/embed_lake.py:70`), and
 atif-analytics reads the lake's sessions through `SessionSource`
 (`packages/atif-cli/src/atif_cli/lake_sessions.py:95`). Adding an import edge between any two of
@@ -194,14 +194,14 @@ downloads.
 | What | From | When |
 | --- | --- | --- |
 | Calls to Amazon Bedrock through boto3 | `packages/atif-models/src/atif_models/infrastructure/bedrock_common.py:14`, where both atif-models adapters build their client, and `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:136` | `analyze --no-dry-run`, and `embed` and `search` under the Cohere provider |
-| The `ducklake` extension, from DuckDB's extension repository | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:310-318` | `lake rebuild`, when the extension is missing (`packages/atif-cli/src/atif_cli/lake.py:140`) |
-| The `lance` extension, from the same repository, 93 MB to download and 317 MB on disk on Linux x86_64 | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1680-1688` (the size is stated at `:1671`) and `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:66` | A real `embed` run, a real `embed --prune-orphans`, or `embed --install-extension` (`packages/atif-cli/src/atif_cli/app.py:2782-2784`, `:2821`, `:2887`) |
+| The `ducklake` extension, from DuckDB's extension repository | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:310-318` | `lake rebuild`, when the extension is missing (`packages/atif-cli/src/atif_cli/lake.py:165`) |
+| The `lance` extension, from the same repository, 93 MB to download and 317 MB on disk on Linux x86_64 | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1680-1688` (the size is stated at `:1671`) and `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:66` | A real `embed` run, a real `embed --prune-orphans`, or `embed --install-extension` (`packages/atif-cli/src/atif_cli/app.py:2844-2846`, `:2883`, `:2949`) |
 | The EmbeddingGemma 2 model, 207 MB or 1,117 MB by variant, from Hugging Face | `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:239-244`, at a pinned revision | The first `embed` or `search` under the `gemma` provider (`:29-35`) |
 
 No reading command asks for an install. `query` and the retrieval commands switch DuckDB's
 extension auto-install and auto-load off before anything registers
-(`packages/atif-cli/src/atif_cli/app.py:489-490`, called at `:2064` and `:2399`). `search` opens
-its own connection and does not apply those settings (`:3079`). All of them, `search` included,
+(`packages/atif-cli/src/atif_cli/app.py:490-491`, called at `:2113` and `:2456`). `search` opens
+its own connection and does not apply those settings (`:3246`). All of them, `search` included,
 load `ducklake` and `lance` only after checking that the extension is already installed
 (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1111-1112`,
 `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1665-1676`). The anthropic

@@ -88,11 +88,11 @@ from atif_cli.output import (
     emit_cursor,
     emit_error,
     emit_json,
-    emit_rows,
     resolve_format,
 )
 from atif_cli.read import format_ref, format_ts, read
-from atif_cli.scope import KindScope, ScopeError, kind_scope, parse_window, utc_now
+from atif_cli.scope import KindScope, ScopeError, parse_window, utc_now
+from atif_cli.search_text import DEFAULT_MODE, SearchMode
 from atif_cli.sessions import sessions as sessions_command
 
 if TYPE_CHECKING:
@@ -101,6 +101,7 @@ if TYPE_CHECKING:
 
     from atif_corpus.application.materialize import MaterializationReport
     from atif_duck.infrastructure.lake import LakeCorpus
+    from atif_duck.infrastructure.text_index import TextIndexOutcome
     from atif_embed.domain.errors import DomainError as EmbedDomainError
     from atif_embed.infrastructure.settings import EmbedSettings
 
@@ -549,10 +550,14 @@ def _refuse_root(command: str, fmt: OutputFormat) -> None:
 #: statement past this check: COPY and COPY_DATABASE (DuckDB's ``allowed_paths``
 #: grants are read-write, so ``COPY ... TO <granted parquet> (USE_TMP_FILE
 #: false)`` would overwrite corpus data, and root ignores the 0444 mode that
-#: used to stop it), EXPORT, ATTACH, DETACH, LOAD, EXTENSION (INSTALL),
-#: PREPARE and EXECUTE (a prepared COPY parses as PREPARE). An allowlist, so a
-#: statement kind a future DuckDB adds is refused until someone reads what it
-#: does.
+#: used to stop it), EXPORT, ATTACH, DETACH, LOAD, EXTENSION (INSTALL, and
+#: every statement a loaded extension's own parser adds: with lance loaded,
+#: ``CREATE INDEX ... ON '<dataset>'``, ``DROP INDEX``, ``ALTER INDEX ...
+#: OPTIMIZE``, ``OPTIMIZE``, ``VACUUM LANCE`` and ``SHOW INDEXES``, which write
+#: to or describe a Lance dataset named by its path whatever the allowlist
+#: says; ``tests/test_search_cli.py`` pins each), PREPARE and EXECUTE (a
+#: prepared COPY parses as PREPARE). An allowlist, so a statement kind a future
+#: DuckDB adds is refused until someone reads what it does.
 #:
 #: PRAGMA and MULTI are out because DuckDB 2.0's parser no longer says what
 #: they hold. 1.5 expanded a PRAGMA while parsing, so ``PRAGMA table_info``
@@ -889,7 +894,11 @@ def convert(
 # ---------------------------------------------------------------------------
 
 
-def _print_report(report: MaterializationReport, fmt: OutputFormat) -> None:
+def _print_report(
+    report: MaterializationReport,
+    fmt: OutputFormat,
+    text_index: TextIndexOutcome | None = None,
+) -> None:
     """Emit a MaterializationReport: human lines on TTY, JSON otherwise.
 
     An unreadable session lands in no other counter — not materialized, not
@@ -906,7 +915,14 @@ def _print_report(report: MaterializationReport, fmt: OutputFormat) -> None:
     without a source. ``empty`` counts transcripts with nothing to convert,
     which are recorded rather than failed; ``from_archive`` counts
     source-removed sessions re-converted from their raw source archive.
+
+    ``text_index`` is what the pass left the text index as (``None`` when it
+    was not attempted: ``--no-lake``, or no lake yet). An index left behind
+    is a line on stderr, like a pending lake write: the pass itself is fine,
+    and the next one catches the index up.
     """
+    from atif_cli.text_index import outcome_line, outcome_payload
+
     payload = {
         "materialized": report.materialized_count,
         "up_to_date": report.up_to_date_count,
@@ -933,6 +949,7 @@ def _print_report(report: MaterializationReport, fmt: OutputFormat) -> None:
         "lake_pending_session_ids": list(report.sink_pending_session_ids),
         "lake_error": report.sink_error,
         "lake_seconds": round(report.sink_seconds, 3),
+        "text_index": outcome_payload(text_index),
     }
     if resolve_format(fmt) is OutputFormat.TABLE:
         print(
@@ -958,6 +975,10 @@ def _print_report(report: MaterializationReport, fmt: OutputFormat) -> None:
                 f"{report.sink_error}",
                 file=sys.stderr,
             )
+        if text_index is not None and text_index.error is not None:
+            print(f"  TEXT INDEX {text_index.summary()}", file=sys.stderr)
+        elif text_index is not None:
+            print(outcome_line(text_index))
         for failure in report.failures:
             print(f"  FAILED {failure.session_id}: {failure.error}", file=sys.stderr)
         for session_id in report.unreadable_session_ids:
@@ -1014,14 +1035,19 @@ def materialize(
     ``edges.jsonl.zst`` and ``session_events.jsonl.zst`` (zstd),
     ``loss_report.json``, ``meta.json`` and a compressed copy of the source
     files. It then replaces those sessions' rows in the lake, which is what
-    ``query`` and the other reading commands read. A session whose transcript
-    has disappeared keeps its artifacts. No model is called.
+    ``query`` and the other reading commands read, and their passages in the
+    text index under the lake, which is what ``search`` ranks. A session whose
+    transcript has disappeared keeps its artifacts. No model is called.
 
     The report counts what the pass did: ``materialized``, ``up_to_date``,
     ``skipped_live`` (still being written), ``failed`` (each with its error),
     ``empty``, ``removed`` and ``retained`` (source gone, artifacts kept),
     ``from_archive``, ``unreadable``, ``rejected``, and ``lake_synced`` and
-    ``lake_pending``.
+    ``lake_pending``. ``text_index`` says what the pass left the text index as:
+    ``current``, ``behind`` (a write to it failed; the pass is unaffected and
+    the next one catches the index up), ``extension_missing`` (DuckDB's lance
+    extension is not installed, so there is no index; ``atif-sql lake rebuild``
+    installs it), or null when there is no lake or ``--no-lake`` was given.
 
     ## Exit codes
 
@@ -1070,11 +1096,12 @@ def materialize(
         the lake. A failed lake write leaves the sessions in
         ``<corpus>/sink_pending.json`` and the next pass tries them again; the
         report's ``lake_pending`` counts them. ``--no-lake`` skips the lake and
-        leaves that file alone.
+        the text index, and leaves that file alone.
     fmt
         ``auto`` is human lines on a terminal and JSON on a pipe.
     """
     from atif_cli.converter_adapter import RealConverter
+    from atif_cli.text_index import finish_materialize, text_index_config
     from atif_converter.domain.atif import UPSTREAM_VERSION as ATIF_MODELS_VERSION
     from atif_converter.domain.schema_version import CONVERTER_SCHEMA_VERSION
     from atif_corpus.application.materialize import (
@@ -1106,6 +1133,19 @@ def materialize(
             fmt,
         )
         raise SystemExit(EXIT_CODES["invalid_input"])
+    sink = (
+        DuckLakeSessionSink(
+            LakeLayout(lake_settings.lake_root),
+            lock_timeout_seconds=lake_settings.lake_lock_timeout_seconds,
+            load_batch_size=lake_settings.lake_load_batch_size,
+            memory_limit_bytes=_query_memory_limit_bytes(),
+            stage_workers=lake_settings.lake_stage_workers,
+            stage_worker_setup=worker_log_setup,
+            text_index=text_index_config(lake_settings),
+        )
+        if lake
+        else None
+    )
     try:
         report = materialize_use_case(
             source_root=settings.source_root,
@@ -1134,18 +1174,7 @@ def materialize(
             session_ids=session_filter,
             workers=worker_count,
             worker_setup=worker_log_setup,
-            session_sink=(
-                DuckLakeSessionSink(
-                    LakeLayout(lake_settings.lake_root),
-                    lock_timeout_seconds=lake_settings.lake_lock_timeout_seconds,
-                    load_batch_size=lake_settings.lake_load_batch_size,
-                    memory_limit_bytes=_query_memory_limit_bytes(),
-                    stage_workers=lake_settings.lake_stage_workers,
-                    stage_worker_setup=worker_log_setup,
-                )
-                if lake
-                else None
-            ),
+            session_sink=sink,
             sink_batch_size=lake_settings.lake_sync_batch_size,
         )
     except CorpusAgentMismatchError as exc:
@@ -1177,7 +1206,14 @@ def materialize(
             fmt,
         )
         raise SystemExit(EXIT_CODES["suspicious_scan"]) from exc
-    _print_report(report, fmt)
+    # The sink syncs the text index after each batch; this is the catch-up for
+    # a pass that handed nothing over, and the first build.
+    text_outcome = (
+        finish_materialize(sink, lake_settings, _query_memory_limit_bytes())
+        if sink is not None
+        else None
+    )
+    _print_report(report, fmt, text_outcome)
 
 
 # ---------------------------------------------------------------------------
@@ -1487,6 +1523,13 @@ def status(
       ``absent``, ``stale``, ``extension_missing`` or ``corpus_missing``. The
       JSON form adds ``pending``, the sessions of this corpus waiting for a lake
       write.
+    - ``text search``: whether ``search`` and the ``search_text`` macro have a
+      text index to rank: ``ready``, ``behind`` (the lake holds sessions the
+      index has not taken yet; the next ``materialize`` catches it up),
+      ``no_index`` (``atif-sql materialize`` builds it once a lake exists) or
+      ``extension_missing`` (``atif-sql lake rebuild`` installs DuckDB's lance
+      extension). The JSON form adds ``text_index``: the passage counts and the
+      lake snapshot the index reflects.
 
     The JSON form carries the resolved ``agent`` and both roots, so an
     unattended run can confirm which corpus it reported on.
@@ -1587,6 +1630,9 @@ def status(
     storage = storage_layout(settings.corpus_root)
     vector = _vector_surface(settings.corpus_root, fmt)
     lake_block = _lake_surface(settings.corpus_root)
+    from atif_cli.text_index import text_search_surface
+
+    text_block = text_search_surface(settings.corpus_root)
     if resolve_format(fmt) is OutputFormat.TABLE:
         print(f"agent:        {settings.agent.value}")
         print(f"source root:  {settings.source_root}")
@@ -1615,6 +1661,7 @@ def status(
         )
         print(f"vector search: {vector['vector_search']}  ({vector['note']})")
         print(f"lake:         {lake_block['state']}  ({lake_block['note']})")
+        print(f"text search:  {text_block['text_search']}  ({text_block['note']})")
     else:
         emit_json(
             {
@@ -1642,6 +1689,8 @@ def status(
                 "embeddings_store_present": vector["embeddings_store_present"],
                 "vector_search": vector["vector_search"],
                 "lake": lake_block,
+                "text_search": text_block["text_search"],
+                "text_index": text_block,
             },
             fmt,
         )
@@ -2318,6 +2367,8 @@ class RegisteredConnection:
     #: The corpus the views are scoped to (``sessions.corpus`` on every row),
     #: or ``None`` when they span every corpus the lake holds.
     corpus: str | None
+    #: Whether the views read the lake (``False``: the per-session artifacts).
+    from_lake: bool = False
 
 
 @contextmanager
@@ -2331,6 +2382,7 @@ def registered_connection(
     fmt: OutputFormat,
     vss: bool = False,
     corpus: str | None = None,
+    text_index: bool = False,
 ) -> Generator[RegisteredConnection]:
     """Open a sized connection over the corpus for a command that runs its own SQL.
 
@@ -2348,6 +2400,9 @@ def registered_connection(
     ``corpus`` selects one corpus by name, which is how a step reference
     names it (:func:`_named_corpus_root`); it can't be combined with
     ``all_corpora``.
+
+    ``text_index`` binds ``search_text`` over the lake's text index. Off by
+    default for the same reason as ``vss``: it loads the lance extension.
 
     Every failure before the connection is handed over exits with its
     classified code; errors raised by the caller's own statements pass
@@ -2382,8 +2437,10 @@ def registered_connection(
     import duckdb
 
     from atif_cli.duck_errors import REGISTRATION_ERRORS, classify_registration_error
+    from atif_cli.text_index import text_index_layout
     from atif_duck.infrastructure.registry import register
 
+    text = text_index_layout() if text_index else None
     settings = _corpus_settings(None, corpus_root, agent)
     root = _named_corpus_root(
         settings.corpus_root,
@@ -2414,14 +2471,19 @@ def registered_connection(
                         expected_dim=expected_dim,
                         lake=lake_reader,
                         lance_uris=_embedding_stores(lake_reader, embed_settings, command),
+                        text_index=text,
                     )
                 else:
-                    register(con, root, skip_vss=True, lake=lake_reader)
+                    register(con, root, skip_vss=True, lake=lake_reader, text_index=text)
             except REGISTRATION_ERRORS as exc:
                 err = _per_session_memory_hint(classify_registration_error(exc), exc, lake_reader)
                 emit_error(err, fmt)
                 raise SystemExit(err.exit_code) from exc
-            yield RegisteredConnection(con=con, corpus=None if all_corpora else root.name)
+            yield RegisteredConnection(
+                con=con,
+                corpus=None if all_corpora else root.name,
+                from_lake=lake_reader is not None,
+            )
         finally:
             con.close()
 
@@ -2660,7 +2722,7 @@ def embed(
     corpus_root: Path | None = None,
     fmt: Annotated[OutputFormat, cyclopts.Parameter(name="--format")] = OutputFormat.AUTO,
 ) -> None:
-    """Embed step messages so that ``search`` can find them by meaning.
+    """Embed step messages so that ``search --mode dense`` can find them by meaning.
 
     Every step message of 32 characters or more, on the main chain or in a
     subagent, gets one vector, appended to a Lance store inside the corpus
@@ -2915,19 +2977,23 @@ def _prune_orphans(corpus_root: Path | None, *, dry_run: bool, fmt: OutputFormat
 # ---------------------------------------------------------------------------
 
 
-# The steps: embed the query text with the selected provider (Cohere's
-# `search_query` mode, or EmbeddingGemma's `SearchQuery` prompt), run DuckDB's
-# cosine kNN over the Lance-backed `message_embeddings` view (`register_vss`
-# checks the store's provider before it binds, so a store written by another
-# provider raises in place of returning scores that mean nothing), then join
-# back to `steps` on `source_uuids[0]` and look up each hit's session kind in
-# `session_outcomes`.
+# Two rankings behind one command. `--mode lexical` (the default) is
+# atif_cli.search_text: the `search_text` macro over the lake's text index, no
+# model call. `--mode dense` is the body below: embed the query text with the
+# selected provider (Cohere's `search_query` mode, or EmbeddingGemma's
+# `SearchQuery` prompt), run DuckDB's cosine kNN over the Lance-backed
+# `message_embeddings` view (`register_vss` checks the store's provider before
+# it binds, so a store written by another provider raises in place of returning
+# scores that mean nothing), then join back to `steps` on `source_uuids[0]` and
+# look up each hit's session kind in `session_outcomes`.
 @app.command
 def search(
     query_text: str,
     /,
     *,
+    mode: SearchMode = DEFAULT_MODE,
     k: Annotated[int, cyclopts.Parameter(name=["-k", "--k"])] = 10,
+    surfaces: Annotated[str | None, cyclopts.Parameter(name="--in")] = None,
     session_id: str | None = None,
     since: str | None = None,
     until: str | None = None,
@@ -2937,92 +3003,173 @@ def search(
     lake: Annotated[bool, cyclopts.Parameter(negative="--no-lake")] = True,
     fmt: Annotated[OutputFormat, cyclopts.Parameter(name="--format")] = OutputFormat.AUTO,
 ) -> None:
-    """Find steps by meaning: the step messages nearest to a query text.
+    """Find the steps that best match a query, ranked, with no model call by default.
 
-    ``find`` looks for the words themselves. ``search`` embeds ``QUERY_TEXT``
-    and returns the step messages whose embeddings are nearest to it, by exact
-    cosine similarity. It reads step messages only, and only the steps
-    ``atif-sql embed`` has reached.
+    ``search`` ranks: it returns the ``-k`` steps whose text scores highest for
+    ``QUERY_TEXT``, best first, each with a step reference that ``atif-sql
+    read`` opens. Use it with a topic in your own words. ``find`` is the other
+    finder: it looks for the words exactly as typed and returns every
+    occurrence, so use ``find`` for an identifier, a path or an error string,
+    and whenever you need every hit and not the best few.
 
-    ## Cost
+    ## Modes
 
-    One embedding call per search. With the ``cohere`` provider the query text is
-    sent to Cohere Embed v4 on Amazon Bedrock with the AWS credentials in your
-    environment, and your AWS account is billed for that one call. With
+    ``--mode lexical`` (the default) calls no model and costs nothing. It ranks
+    by BM25 over the text index: passages of at most 2,000 characters cut from
+    step messages, tool call arguments, and the opening and ending of each tool
+    result. Words are stemmed, so ``migrate`` finds ``migrations``. A step that
+    holds any of the words can match, and one that holds more of them, or rarer
+    ones, ranks higher. There is no phrase, boolean or fuzzy matching: quotes
+    and operators are ignored, and a misspelled word finds nothing. Stemming and
+    stop words are English. A word is a run of letters and digits of at most
+    255 characters, so a commit hash is one word, and text written without
+    spaces between words (Chinese or Japanese, say) matches only as the whole
+    run: use ``find`` for part of one.
+
+    ``--mode dense`` ranks step messages by the cosine similarity of their
+    embeddings to the query's. It embeds the query first: under the ``cohere``
+    provider that is one call to Cohere Embed v4 on Amazon Bedrock with the AWS
+    credentials in your environment, billed to your AWS account, and with
     ``ATIF_SQL_EMBED_PROVIDER=gemma`` the query is embedded on this machine at
-    no charge. The comparison itself runs on this machine either way.
+    no charge. It reads step messages only, and only the steps ``atif-sql
+    embed`` has reached. One search uses one provider: under ``--all-corpora``
+    a corpus embedded by another is left out and named in a warning, and a mix
+    of providers searches with the local one.
 
     ## Before the first search
 
-    The embeddings store must hold rows. ``atif-sql embed --all --dry-run``
-    previews the run that fills it at no cost, and ``atif-sql embed --limit N``
-    or ``--all`` runs it, which is paid under the ``cohere`` provider (``atif-sql
-    embed --help`` has the detail). With no store or an empty one, ``search``
-    exits 2 with a hint. ``search`` takes no ``--agent``: for the Codex corpus,
-    set ``ATIF_SQL_AGENT=codex`` or pass ``--corpus-root``.
+    Lexical mode reads the text index under the lake. ``atif-sql lake rebuild``
+    creates the lake, installs DuckDB's lance extension when it is missing (93
+    MB to download and 317 MB on disk on Linux x86_64; it varies by platform),
+    and builds the index; ``atif-sql materialize`` keeps it current after that.
+    Neither calls a model. Without an index, or without the extension, ``search``
+    exits 2 (``no_text_index``) and the hint names what to run: without the
+    extension that is ``find``, which works there, and ``atif-sql embed
+    --install-extension`` followed by ``materialize``, which fetch the extension
+    and build the index without rebuilding the lake. DuckDB publishes no build
+    of the lance extension for macOS on Intel, Windows on ARM, or musl Linux;
+    there, ``find`` is the search.
 
-    ## Where the steps come from
+    Dense mode needs the embeddings store to hold rows. ``atif-sql embed --all
+    --dry-run`` previews the run that fills it at no cost, and ``atif-sql embed
+    --limit N`` or ``--all`` runs it, which is paid under the ``cohere`` provider
+    (``atif-sql embed --help`` has the detail). With no store or an empty one,
+    ``--mode dense`` exits 2 (``no_embeddings``).
 
-    The lake's ``steps`` table when the lake holds this corpus, as for
-    ``query``; otherwise, after a one-line warning or with ``--no-lake``, the
-    per-session files. ``--all-corpora`` searches every corpus the lake holds,
-    each through its own store, and adds a ``corpus`` column. One search uses
-    one provider: a corpus embedded by another is left out and named in a
-    warning, and a mix of providers searches with the local one.
+    ## Scope
+
+    ``--since``, ``--until``, ``--session-id``, ``--kind`` and, in lexical mode,
+    ``--in`` narrow what is ranked: each is applied before the ranking, so a
+    step that matches inside the scope is never dropped for one outside it.
+
+    Automated audits (``turn_audit`` sessions) are left out unless ``--kind``
+    asks for them, in both modes, as ``find`` and ``sessions`` leave them out:
+    an audit quotes the turn it reviews, so it repeats the text of real work
+    and outranks it. ``--kind all`` searches every kind, ``--kind turn_audit``
+    the audits alone, and ``--session-id`` searches that one session whatever
+    its kind. The output says which kinds were left out.
+
+    In lexical mode the index returns passages and the command wants steps. It
+    asks for ten passages per step wanted, and when one long step fills that
+    pool it asks again with four times as many, up to 25,600, until it has
+    ``-k`` steps or nothing else matches. A search that stops at 25,600 with
+    fewer than ``-k`` steps says so.
+
+    The rows come from the lake when it holds this corpus, as for ``query``;
+    otherwise, after a one-line warning or with ``--no-lake``, from the
+    per-session files (the text index is read either way). ``--all-corpora``
+    searches every corpus the lake holds and adds a ``corpus`` column. ``search``
+    takes no ``--agent``: for the Codex corpus, set ``ATIF_SQL_AGENT=codex`` or
+    pass ``--corpus-root``.
 
     ## Output
 
-    One row per hit: ``uuid``, ``session_id``, ``snippet`` (the step's first 200
-    characters), ``sim`` (cosine similarity, from -1 to 1), ``corpus`` under
-    ``--all-corpora``, then ``step_id``, ``ts`` and ``source`` (the step the hit
-    is), ``kind`` (its session's kind, null for a session with no main-chain
-    step) and ``ref``, the step reference that ``atif-sql read <ref>`` opens
-    (``atif-sql read <session_id> --around <step_id>`` shows what happened next
-    to it). The highest ``sim`` comes first. Hits with the same ``sim`` come in
-    ``session_id`` order, then ``step_id`` (then ``corpus`` under
-    ``--all-corpora``), so the same search over the same data lists them the
-    same way every time.
+    One row per hit, best first. On a terminal the hits are a table, and a
+    last line names what the search left out. On a pipe, or with ``--format
+    json``, the output is one object, shaped as ``find``'s: ``query`` (the
+    search as it ran: ``text``, ``mode``, ``since``, ``until``, ``session``,
+    ``k``, ``in`` in lexical mode, ``kinds`` and ``excluded_kinds``),
+    ``ranking``, ``more`` and ``hits``, an array of row objects. ``kinds`` is
+    the list ``--kind`` named, ``"all"``, or null when the default rule left
+    out the kinds listed under ``excluded_kinds``. ``more`` is true when a
+    lexical search stopped at its largest candidate pool with fewer than ``-k``
+    steps. CSV is the rows alone. Hits that tie come in ``session_id`` order,
+    then ``step_id`` (then ``corpus`` under ``--all-corpora``), so the same
+    search over the same data lists them the same way every time.
+
+    In lexical mode a row is ``session_id``, ``step_id``, ``ts`` (UTC),
+    ``source``, ``matched_in`` (``message``, ``arguments`` or ``results``: where
+    the step's best passage is), ``tool_name`` (for ``arguments``, null
+    otherwise), ``score`` (it orders the hits of one search and is not
+    comparable across searches), ``kind`` (the session's kind, null for a
+    session with no main-chain step), ``snippet`` (about 200 characters of the
+    best passage, placed by the longest query word it holds that is not a stop
+    word, line breaks as spaces), ``corpus`` under ``--all-corpora``, and
+    ``ref``.
+
+    In dense mode a row is ``uuid``, ``session_id``, ``snippet`` (the step's
+    first 200 characters), ``sim`` (cosine similarity, from -1 to 1),
+    ``corpus`` under ``--all-corpora``, then ``step_id``, ``ts``, ``source``,
+    ``kind`` and ``ref``.
+
+    ``ref`` is the step reference ``atif://<corpus>/<session>#<step>-<step>``:
+    ``atif-sql read <ref>`` opens the hit, and ``atif-sql read <session_id>
+    --around <step_id>`` shows what happened next to it. A snippet is a
+    pointer: read the step before saying what happened.
+
+    The lexical ranking is the ``search_text`` table macro for ``atif-sql
+    query`` (see ``atif-sql examples --requires text``).
 
     ## Exit codes
 
-    - 0: success
-    - 2 ``no_embeddings``: no embeddings store, or an empty one
-    - 64 ``invalid_input``: ``--all-corpora`` with ``--no-lake``, a ``--since``
-      or ``--until`` it can't read, or an unknown ``--kind``; all are checked
-      before the query is embedded
-    - 65 ``embedding_mismatch``: the store was written by another provider
-    - 70 ``runtime_error``: the query embedding failed
+    - 0: success; no hits is success
+    - 2 ``no_text_index``: lexical mode with no text index, or without the lance
+      extension to read it
+    - 2 ``no_embeddings``: dense mode with no embeddings store, or an empty one
+    - 64 ``invalid_input``: no query text, ``-k`` below 1, an unknown ``--in``
+      or ``--kind`` value, ``--in`` with ``--mode dense``,
+      ``--all-corpora`` with ``--no-lake``, or a ``--since`` or ``--until`` it
+      can't read; all are checked before anything is opened or embedded
+    - 65 ``embedding_mismatch``: dense mode, and the store was written by
+      another provider
+    - 70 ``runtime_error``: a DuckDB error, or in dense mode a query embedding
+      that failed
     - 77 ``root_refused``: running as uid 0 without ``ATIF_SQL_ALLOW_ROOT=1``
-    - 78 ``extension_missing``: a store exists and DuckDB's lance extension is
-      not installed; run ``atif-sql embed --install-extension``
+    - 78 ``extension_missing``: dense mode, a store exists and DuckDB's lance
+      extension is not installed; run ``atif-sql embed --install-extension``
     - 78 ``lake_unavailable``: ``--all-corpora`` without a usable lake
-    - 78 ``terminal_state``: the gemma provider is selected and the ``local``
-      extra is not installed, or the store holds a Lance dataset the extension
-      can't open
+    - 78 ``terminal_state``: dense mode, and the gemma provider is selected
+      without the ``local`` extra installed, or the store holds a Lance dataset
+      the extension can't open
 
     Parameters
     ----------
     query_text
         The text to search for, as one argument.
+    mode
+        How to rank: ``lexical`` (BM25 over the text index, no model call) or
+        ``dense`` (cosine similarity over embeddings; embeds the query, which is
+        paid under the ``cohere`` provider).
     k
-        How many hits to return.
+        How many hits to return; at most 100 in lexical mode.
+    surfaces
+        Lexical mode only. Where to look, separated by commas: ``message``,
+        ``arguments``, ``results``. Default: all three.
     session_id
-        Search the steps of this one session only.
+        Search the steps of this one session only: its full id.
     since
         Only steps at or after this time: a span back from now (90m, 12h, 30d,
         2w), an ISO date or timestamp (UTC unless it carries an offset; a bare
         date is its midnight), or ``all``. The forms ``find`` and ``sessions``
-        take.
+        take. Default: no bound.
     until
         Only steps before this time, in the same forms, so one day is ``--since
         2026-08-20 --until 2026-08-21``.
     kind
         Only sessions of these kinds: ``interactive``, ``one_shot_job`` or
         ``turn_audit``, several separated by commas, or ``all``. Default: every
-        kind, because the filter works out every session's kind first, which is
-        a pass over ``steps``; each hit carries its ``kind``. ``--kind
-        interactive,one_shot_job`` leaves out the automated audits, as ``find``
-        and ``sessions`` do unasked.
+        kind but ``turn_audit``, and every kind with ``--session-id``. Each hit
+        carries its ``kind``.
     corpus_root
         The corpus directory, in place of the default: ``ATIF_SQL_CORPUS_ROOT``,
         else the corpus of the agent ``ATIF_SQL_AGENT`` names.
@@ -3033,9 +3180,48 @@ def search(
         Read from the lake when it holds the corpus (the default). ``--no-lake``
         reads the per-session files, which is slow on a large corpus.
     fmt
-        ``auto`` is a table on a terminal and JSON on a pipe.
+        ``auto`` is a table on a terminal and one JSON object on a pipe.
     """
+    from atif_cli.search_text import build_request, default_kinds, emit_hits, run_lexical
+
     _refuse_root("search", fmt)
+
+    def refuse(message: str, hint: str | None = None) -> SystemExit:
+        err = ClassifiedError(
+            kind="invalid_input", exit_code=EXIT_CODES["invalid_input"], message=message, hint=hint
+        )
+        emit_error(err, fmt)
+        return SystemExit(err.exit_code)
+
+    if all_corpora and not lake:
+        problem = "--all-corpora reads the lake, and --no-lake turns it off"
+        raise refuse(problem, "drop one of the two flags")
+    try:
+        since_ts, until_ts = parse_window(since, until, now=utc_now())
+        kinds = default_kinds(kind, session_id)
+        # Both modes: nothing is opened, and no query is embedded, for a
+        # request that can't run.
+        request = build_request(
+            query_text,
+            k=k,
+            surfaces=surfaces,
+            since=since_ts,
+            until=until_ts,
+            session=session_id,
+            kinds=kinds,
+            mode=mode,
+        )
+    except ScopeError as exc:
+        raise refuse(str(exc), "atif-sql search --help lists every flag") from exc
+    if mode is SearchMode.LEXICAL:
+        run_lexical(
+            request,
+            corpus_root=corpus_root,
+            all_corpora=all_corpora,
+            lake=lake,
+            fmt=fmt,
+        )
+        return
 
     import duckdb
 
@@ -3051,25 +3237,6 @@ def search(
     )
     from atif_embed.application.embed import embed_query
     from atif_embed.domain.errors import DomainError
-
-    if all_corpora and not lake:
-        err = ClassifiedError(
-            kind="invalid_input",
-            exit_code=EXIT_CODES["invalid_input"],
-            message="--all-corpora reads the lake, and --no-lake turns it off",
-            hint="drop one of the two flags",
-        )
-        emit_error(err, fmt)
-        raise SystemExit(err.exit_code)
-    try:
-        since_ts, until_ts = parse_window(since, until, now=utc_now())
-        kinds = kind_scope(kind)
-    except ScopeError as exc:
-        err = ClassifiedError(
-            kind="invalid_input", exit_code=EXIT_CODES["invalid_input"], message=str(exc)
-        )
-        emit_error(err, fmt)
-        raise SystemExit(err.exit_code) from exc
 
     settings = _corpus_settings(None, corpus_root)
     embed_settings = _embed_settings(fmt, settings.corpus_root, all_corpora=all_corpora)
@@ -3156,7 +3323,7 @@ def search(
             columns, rows = search_rows(
                 con,
                 qv,
-                k=k,
+                k=request.k,
                 session_id=session_id,
                 with_corpus=all_corpora,
                 since=since_ts,
@@ -3168,7 +3335,7 @@ def search(
             err = classify_duckdb_error(exc)
             emit_error(err, fmt)
             raise SystemExit(err.exit_code) from exc
-        emit_rows(columns, rows, fmt)
+        emit_hits(request, columns, rows, fmt)
     finally:
         con.close()
 
@@ -3226,7 +3393,7 @@ _SEARCH_KIND_EXCLUDED = (
 #: The kind of each session a page of hits came from (param: the session ids
 #: as one list). The list is bound, so the filter reaches the scan of ``steps``
 #: under the view's aggregate and only those sessions are read.
-_HIT_KINDS_SQL = """
+HIT_KINDS_SQL = """
     SELECT session_id, kind
       FROM session_outcomes
      WHERE list_contains(CAST(? AS VARCHAR[]), session_id)
@@ -3292,7 +3459,7 @@ def search_rows(
     hit_kinds: dict[str, str] = {}
     if hits:
         session_ids = sorted({str(hit["session_id"]) for hit in hits})
-        hit_kinds = dict(con.execute(_HIT_KINDS_SQL, [session_ids]).fetchall())
+        hit_kinds = dict(con.execute(HIT_KINDS_SQL, [session_ids]).fetchall())
     rows: list[tuple[Any, ...]] = []
     for hit in hits:
         hit_corpus = hit["corpus"] if with_corpus else corpus

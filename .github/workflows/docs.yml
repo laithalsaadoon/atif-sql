@@ -3,7 +3,7 @@
 # The gate is `mise run docs:gate` — the same task a laptop runs — so nothing here can drift
 # from it. The build is credential-free: it reaches the npm registry at install time and
 # nothing else. No job in this workflow calls Bedrock; `atif-sql analyze`, `embed`, and
-# `search` bill per call and are absent by construction.
+# `search --mode dense` bill per call and are absent by construction.
 #
 # ATIF_SQL_DOCS_COMMIT pins every citation permalink in the generated tree, each a line anchor
 # into a source file. It is set from the SHA under review rather than left to repo.ts's

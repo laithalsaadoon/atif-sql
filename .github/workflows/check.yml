@@ -2,7 +2,7 @@
 #
 # `mise run check` runs every gate `[tasks.check] depends` lists in mise.toml, from ruff to
 # pytest. Credential-free by construction: the three commands that bill —
-# `atif-sql analyze`, `atif-sql embed`, `atif-sql search` — reach Amazon Bedrock and are
+# `atif-sql analyze`, `atif-sql embed`, `atif-sql search --mode dense` — reach Amazon Bedrock and are
 # deliberately absent from every task this job runs, so the pipeline needs no secrets and
 # cannot spend money. Adding one here would make every pull request from every fork a
 # billable event.

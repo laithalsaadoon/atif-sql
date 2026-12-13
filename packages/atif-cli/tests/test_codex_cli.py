@@ -527,10 +527,13 @@ class TestCodexEndToEnd:
     def test_agent_awareness_stops_at_the_four_documented_commands(self) -> None:
         """The ``--agent`` surface is a contract: four commands carry it, two do not.
 
-        ``embed`` and ``search`` resolve one corpus root and spend money against
-        it; routing them by agent would need the Codex corpus threaded through
-        the Lance store too, which is a separate change. This test is what keeps
-        the flag from being added to them by accident.
+        ``embed`` and ``search --mode dense`` resolve one corpus root and can
+        spend money against it; routing them by agent would need the Codex
+        corpus threaded through the Lance store too, which is a separate
+        change. ``search`` is one command whatever its mode, so its default
+        mode takes the corpus the same way: ``ATIF_SQL_AGENT`` or
+        ``--corpus-root``. This test is what keeps the flag from being added to
+        them by accident.
         """
         import inspect
 

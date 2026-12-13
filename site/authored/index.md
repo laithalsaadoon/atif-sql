@@ -6,10 +6,10 @@ sidebar:
 ---
 
 **atif-sql gives your coding agent a memory of past sessions.** Your agent runs one CLI over the
-Claude Code and Codex sessions on your machine: it lists what happened, finds a passage by its
-words or by its meaning, reads it word for word, and answers questions that count or rank, such
-as which tools it used most or what a session cost. You can run every command yourself at a
-terminal and get the same answers.
+Claude Code and Codex sessions on your machine: it lists what happened, ranks the passages that
+best match a question, finds every place an exact string came up, reads a passage word for word,
+and answers questions that count or rank, such as which tools it used most or what a session
+cost. You can run every command yourself at a terminal and get the same answers.
 
 ## What your agent does with it
 
@@ -18,8 +18,8 @@ by running the CLI, and it cites the passage it read:
 
 ```bash
 atif-sql sessions --since 7d            # list what happened, newest first
-atif-sql find '<terms>' --since 14d     # find a passage by its words
-atif-sql search '<text>'                # find it by its meaning: free with the local provider
+atif-sql search '<text>' --since 14d    # rank the passages that best match a topic: no model call
+atif-sql find '<terms>' --since 14d     # find every place an exact string came up
 atif-sql read '<ref>'                   # read that passage word for word
 atif-sql query 'SELECT * FROM tool_rank(30) LIMIT 10'   # a ready-made question: which tools it uses most
 ```
@@ -48,9 +48,10 @@ explains each command, shows what it prints, and covers Codex.
 
 **No model call and no credential to start.** Those four commands are free, and atif-sql sends
 nothing off your machine. What your agent then reads from past sessions goes to its model
-provider as part of its conversation, like any file it opens. `analyze`, `embed`, and `search`
-can call a paid model on Amazon Bedrock. `embed` and `search` are free with the local provider,
-which runs the embedding model on your machine. `analyze` is a dry run unless you pass
+provider as part of its conversation, like any file it opens. `analyze`, `embed`, and
+`search --mode dense` can call a paid model on Amazon Bedrock. A plain `search` calls none.
+`embed` and `search --mode dense` are free with the local provider, which runs the embedding
+model on your machine. `analyze` is a dry run unless you pass
 `--no-dry-run`. `embed` refuses to run without `--limit N` or `--all`, and `--dry-run` previews
 it at no cost. [What costs money](quickstart.md#what-costs-money) has the detail.
 
@@ -78,8 +79,9 @@ one agent session: every message, tool call, tool result, and token count.
   of record, behind the same views: sessions, steps, tool calls, and costs.
 - **A record that outlasts its source.** The corpus keeps each converted session, and a
   byte-for-byte copy of the file it came from, after the agent deletes the original.
-- **More than one way to ask.** Your agent lists sessions, finds a passage by its words or by
-  its meaning, reads it word for word, runs a ready-made question, or writes SQL. So can you.
+- **More than one way to ask.** Your agent lists sessions, ranks the passages about a topic,
+  finds an exact string, reads a passage word for word, runs a ready-made question, or writes
+  SQL. So can you.
 - **An account of what conversion leaves out.** Each session carries a loss report that counts the
   records converted, captured, and dropped.
 
