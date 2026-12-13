@@ -47,7 +47,7 @@ def _protocol_members(protocol: type) -> frozenset[str]:
 
 
 def test_cohere_embedder_satisfies_embedding_provider() -> None:
-    provider: EmbeddingProvider = CohereBedrockEmbedder(EmbedSettings())
+    provider: EmbeddingProvider = CohereBedrockEmbedder(EmbedSettings(embed_provider="cohere"))
     for member in _protocol_members(EmbeddingProvider):
         assert hasattr(provider, member), f"CohereBedrockEmbedder is missing {member}"
 

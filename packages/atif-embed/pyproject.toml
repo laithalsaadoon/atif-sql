@@ -31,18 +31,16 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# EmbeddingGemma 2 on this machine (ATIF_SQL_EMBED_PROVIDER=gemma). Optional because torch
-# alone is hundreds of megabytes and the default provider, Cohere on Bedrock, needs none
-# of it. transformers 5.19.0 is the first release that carries EmbeddingGemma 2's model
-# class. pillow and torchvision load even for text: sentence-transformers builds the
-# model's AutoProcessor, whose image half imports both. torch and torchvision come from
-# PyTorch's CPU index on Linux (see the root `[tool.uv.sources]`).
+# EmbeddingGemma 2 on this machine (ATIF_SQL_EMBED_PROVIDER=gemma). Optional because only
+# `embed` and `search` under that provider load it, and the Cohere provider needs none of
+# it. onnxruntime runs the model's ONNX export, tokenizers reads its tokenizer.json, numpy
+# builds the arrays onnxruntime takes and returns, and huggingface-hub downloads the three
+# files at the pinned revision.
 local = [
-    "pillow>=12.3.0",
-    "sentence-transformers>=6.1.0",
-    "torch>=2.14",
-    "torchvision>=0.29",
-    "transformers>=5.19.0",
+    "huggingface-hub>=2.6.0",
+    "numpy>=2.5.5",
+    "onnxruntime>=1.32.0",
+    "tokenizers>=0.23.3",
 ]
 
 [project.urls]

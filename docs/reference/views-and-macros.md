@@ -40,7 +40,7 @@ that prints a cost estimate first, and the ceilings.
 | --- | --- | --- | --- |
 | `core` | 21 | The corpus is materialized. Free. | Nothing binds. A query exits `70` with a hint to run `atif-sql materialize`. |
 | `analytics` | 12 | `atif-sql analyze --no-dry-run` has written the stage behind the view. The narration views need `--narrate` and the findings views need `--review` as well. Paid. | The view isn't in the corpus's catalog. A query that names it exits `65`, and `atif-sql describe VIEW` says what the view requires. |
-| `vss` | 1 | Always. It holds rows once `atif-sql embed` has written the embeddings store, which is paid under the default provider. | The view is empty. A query on `message_embeddings` or on `semantic_search` returns no rows and exits `0`, so an empty result doesn't say that nothing matched. `atif-sql status` reports `vector search: no_store`, or `extension_missing` when a store exists and DuckDB's `lance` extension isn't installed. |
+| `vss` | 1 | Always. It holds rows once `atif-sql embed` has written the embeddings store, which is paid under the cohere provider. | The view is empty. A query on `message_embeddings` or on `semantic_search` returns no rows and exits `0`, so an empty result doesn't say that nothing matched. `atif-sql status` reports `vector search: no_store`, or `extension_missing` when a store exists and DuckDB's `lance` extension isn't installed. |
 
 ## Views
 

@@ -309,7 +309,7 @@ def render() -> str:
         ),
         (
             f"| `vss` | {counts['vss']} | Always. It holds rows once `atif-sql embed` has written"
-            " the embeddings store, which is paid under the default provider. | The view is"
+            " the embeddings store, which is paid under the cohere provider. | The view is"
             " empty. A query on `message_embeddings` or on `semantic_search` returns no rows"
             " and exits `0`, so an empty result doesn't say that nothing matched."
             " `atif-sql status` reports `vector search: no_store`, or `extension_missing` when"

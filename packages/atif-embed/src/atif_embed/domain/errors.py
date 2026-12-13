@@ -25,6 +25,12 @@ class DomainError(Exception):
     #: True when retrying without operator action cannot succeed.
     terminal: bool = False
 
+    def __init__(self, *args: object, hint: str | None = None) -> None:
+        super().__init__(*args)
+        #: What the operator can do about it, when the raiser knows. The CLI
+        #: prints it as the error's ``hint``, apart from the message.
+        self.hint = hint
+
 
 class EmbeddingProviderMismatch(DomainError):  # noqa: N818 — names a store state, not an "*Error"
     """Raised on a stamped-vs-active ``(model, dim)`` mismatch.
@@ -81,13 +87,31 @@ class EmbeddingProviderUnavailable(DomainError):  # noqa: N818 — names a provi
 class EmbeddingProviderNotInstalled(DomainError):  # noqa: N818 — names an install state, not an "*Error"
     """The selected provider's libraries are not installed.
 
-    EmbeddingGemma 2 runs through the optional ``local`` extra (torch,
-    transformers, sentence-transformers). Selecting it without the extra
+    EmbeddingGemma 2 runs through the optional ``local`` extra (ONNX Runtime,
+    tokenizers, numpy, huggingface-hub). Selecting it without the extra
     cannot succeed on a retry: an operator installs the extra or selects
-    another provider, so the error is terminal.
+    another provider, so the error is terminal. Its ``hint`` names both.
     """
 
     terminal = True
+
+
+class EmbeddingProviderUndecided(DomainError):  # noqa: N818 — names a configuration state, not an "*Error"
+    """Which provider wrote a store can't be read, and nothing else names one.
+
+    With ``ATIF_SQL_EMBED_PROVIDER`` unset the provider follows the store's
+    recorded model. A store that holds vectors and can't be read (DuckDB's
+    lance extension is not installed, or the dataset won't open) leaves that
+    unknown, and a guess can bill the wrong account or refuse the right
+    store. Terminal: an operator installs the extension or names the
+    provider. ``store`` is the directory in question.
+    """
+
+    terminal = True
+
+    def __init__(self, *args: object, hint: str | None = None, store: object = None) -> None:
+        super().__init__(*args, hint=hint)
+        self.store = store
 
 
 class EmbeddingResponseInvalid(DomainError):  # noqa: N818 — names a response state, not an "*Error"
@@ -124,6 +148,7 @@ __all__ = [
     "EmbeddingProviderMismatch",
     "EmbeddingProviderNotInstalled",
     "EmbeddingProviderUnavailable",
+    "EmbeddingProviderUndecided",
     "EmbeddingResponseInvalid",
     "EmbeddingStoreSchemaStale",
     "EmbeddingStoreUnreadable",

@@ -89,7 +89,7 @@ body:
         `core` reads the materialized corpus and needs nothing else. `analytics`
         reads what a real `atif-sql analyze --no-dry-run` wrote, which is model
         spend at Bedrock. `vss` needs embeddings: a cost per call at Bedrock
-        under the default provider, or the `local` extra on this machine.
+        under the `cohere` provider, or the `local` extra on this machine.
       options:
         - "core: reads the materialized corpus only"
         - "analytics: depends on `atif-sql analyze --no-dry-run`"

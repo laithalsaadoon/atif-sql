@@ -95,6 +95,7 @@ class FailingNthBatchClient(StubBedrockClient):
 @pytest.fixture
 def settings(tmp_path: Path) -> EmbedSettings:
     return EmbedSettings(
+        embed_provider="cohere",
         output_dimension=1024,
         batch_size=96,
         embed_concurrency=8,

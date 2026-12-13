@@ -73,7 +73,7 @@ EXIT_CODES: dict[str, int] = {
 
 #: What an embedding run costs, in the words every hint uses.
 EMBED_COST = (
-    "embedding calls a paid model on Amazon Bedrock under the default provider and is free "
+    "embedding calls a paid model on Amazon Bedrock under the cohere provider and is free "
     "with ATIF_SQL_EMBED_PROVIDER=gemma"
 )
 
@@ -84,7 +84,7 @@ EMBED_COST = (
 #: message in the workspace that names such a run to these three parts.
 EMBED_HINT = (
     "preview with `atif-sql embed --all --dry-run`, then embed with `atif-sql embed --limit N` "
-    "or `--all`; embedding calls a paid model on Amazon Bedrock under the default provider and "
+    "or `--all`; embedding calls a paid model on Amazon Bedrock under the cohere provider and "
     "is free with ATIF_SQL_EMBED_PROVIDER=gemma"
 )
 

@@ -7,22 +7,22 @@ lake (`sessions`, `find`, `read`, `describe`), model enrichment (`analyze`), and
 leaves the machine. Only the last two send anything to a model.
 
 Every flow begins as a CLI invocation. The distribution declares one entry point, the console
-script `atif-sql = "atif_cli.app:main"` (`pyproject.toml:74`), and the `main` it names installs a
+script `atif-sql = "atif_cli.app:main"` (`pyproject.toml:71`), and the `main` it names installs a
 loguru sink for warnings and worse and hands control to cyclopts
-(`packages/atif-cli/src/atif_cli/app.py:3242`). There is no HTTP, RPC, or queue surface to enter
+(`packages/atif-cli/src/atif_cli/app.py:3405`). There is no HTTP, RPC, or queue surface to enter
 through.
 
-The other commands are parts of these flows. `convert` (`packages/atif-cli/src/atif_cli/app.py:791`)
+The other commands are parts of these flows. `convert` (`packages/atif-cli/src/atif_cli/app.py:792`)
 is one iteration of flow 1's inner loop whose output is printed or written to a path, not stored
-in the corpus. `status` (`:1349`) replays the
+in the corpus. `status` (`:1449`) replays the
 plan flow 1 would build and reads the lake's vitals without writing anything. `lake rebuild` loads
 the lake from every corpus's files and swaps the new directory in, `lake verify` reads both sides
 and compares them, `lake compact` merges and expires under the writer lock flow 1 takes, and
 `lake status` reads the published catalog copy (`packages/atif-cli/src/atif_cli/lake.py:89`,
 `:172`, `:316`, `:272`). `corpus slim` compresses an old-layout corpus in place and deletes its
 per-session Parquet only after a lake verify without them comes back clean
-(`packages/atif-cli/src/atif_cli/corpus.py:315`). `schema` (`packages/atif-cli/src/atif_cli/app.py:3057`)
-and `examples` (`:2952`) answer from static catalog data. The `cron` commands move no data: they
+(`packages/atif-cli/src/atif_cli/corpus.py:315`). `schema` (`packages/atif-cli/src/atif_cli/app.py:3220`)
+and `examples` (`:3115`) answer from static catalog data. The `cron` commands move no data: they
 print a schedule and read a log. [Processes](../behavior/processes.md) has the steps of each.
 
 ## Flow 1: session files to the corpus and the lake (`atif-sql materialize`)
@@ -30,7 +30,7 @@ print a schedule and read a log. [Processes](../behavior/processes.md) has the s
 1. The `materialize` command resolves `CorpusSettings` (pydantic-settings, env prefix
    `ATIF_SQL_`), then passes in what the pure use case does not own: the
    `ConverterPort` adapter, the wall-clock instant, the version stamps for every `meta.json`,
-   and the lake's `SessionSink` (`packages/atif-cli/src/atif_cli/app.py:1109-1148`).
+   and the lake's `SessionSink` (`packages/atif-cli/src/atif_cli/app.py:1110-1149`).
 2. One pass through the corpus use case runs scan, plan, convert, and write in that order and
    returns a `MaterializationReport` (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1501`).
 3. The scanner discovers every session under the source root and separates unreadable
@@ -135,15 +135,15 @@ sequenceDiagram
 ## Flow 2: a caller's query over the lake (`atif-sql query '<sql>'`)
 
 1. The command refuses to run as uid 0 unless `ATIF_SQL_ALLOW_ROOT=1`, exit 77, before it opens
-   anything (`packages/atif-cli/src/atif_cli/app.py:1720`, `:510`). The corpus artifacts are
+   anything (`packages/atif-cli/src/atif_cli/app.py:1823`, `:511`). The corpus artifacts are
    read-only by file mode, and root ignores file modes.
 2. It resolves the corpus root and reads the active embedder's `(model_id, dim)`
    without constructing the embedder, so the vector store's stamped identity can be checked before
-   anything binds over it (`packages/atif-cli/src/atif_cli/app.py:1754`).
+   anything binds over it (`packages/atif-cli/src/atif_cli/app.py:2866`).
 3. A DuckDB connection is opened with no path or URI, so the engine runs in this process against
-   memory (`:1767`). It is sized to the host before anything registers: a memory cap from available
+   memory (`:1870`). It is sized to the host before anything registers: a memory cap from available
    RAM, a thread count from that cap, a private `mkdtemp` spill directory, and extension
-   auto-install and auto-load off (`:473-489`).
+   auto-install and auto-load off (`:474-490`).
 4. When the DuckLake at `ATIF_SQL_LAKE_ROOT` exists, its recorded schema matches the running code,
    and it holds this corpus at this root, the command loads the ducklake extension (it never
    installs one) and attaches the published `catalog.reader.duckdb` READ_ONLY
@@ -170,24 +170,24 @@ sequenceDiagram
    store's stamped `model` and `dim` back out (`:1823`) before creating any view over it. A store
    written by a different provider or width raises instead of binding, because vectors from
    different models live in incompatible spaces and would return numerically valid but meaningless
-   cosine scores (`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:79`).
+   cosine scores (`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:81`).
 8. The fully registered connection is then sandboxed: a directory allowlist holding only the
    private spill area, a path allowlist holding the individual files the views read lazily (on the
    lake path, each live lake data and delete file, never the lake's data directory, because a
    caller's `ducklake_cleanup_old_files` deletes files under a directory grant),
    `enable_external_access=false`, and `lock_configuration` last so caller SQL cannot widen any of
-   it (`packages/atif-cli/src/atif_cli/app.py:695-704`).
+   it (`packages/atif-cli/src/atif_cli/app.py:696-705`).
 9. The statement's kinds are checked with DuckDB's own parser on the locked connection, against an
    allowlist: `SELECT`, `EXPLAIN`, `SET`, and DDL and DML that stay in memory
-   (`packages/atif-cli/src/atif_cli/app.py:564-583`). Anything else exits 70 (`sandbox_refused`)
-   before anything runs (`:1793-1807`). That covers `COPY`, `EXPORT`, `ATTACH`, `DETACH`,
+   (`packages/atif-cli/src/atif_cli/app.py:565-584`). Anything else exits 70 (`sandbox_refused`)
+   before anything runs (`:1896-1910`). That covers `COPY`, `EXPORT`, `ATTACH`, `DETACH`,
    `INSTALL`, `LOAD`, `PREPARE`, and `EXECUTE`, which name a file or defer a statement past the
    check. It also covers `PRAGMA` and a `PIVOT` without an `IN` list, which the parser hands back
-   unexpanded, and a kind the Python binding has no name for, reported as `UNKNOWN` (`:601-604`).
+   unexpanded, and a kind the Python binding has no name for, reported as `UNKNOWN` (`:602-605`).
 10. The statement executes and the cursor drains in batches to stdout: a JSON array of row objects
    on a pipe, a width-aligned table on a TTY (`packages/atif-cli/src/atif_cli/output.py:374`).
    Under `--max-rows` or `--max-cell-chars`, or their defaults `ATIF_SQL_QUERY_MAX_ROWS` and
-   `ATIF_SQL_QUERY_MAX_CELL_CHARS` (`packages/atif-cli/src/atif_cli/app.py:199-203`), the read
+   `ATIF_SQL_QUERY_MAX_CELL_CHARS` (`packages/atif-cli/src/atif_cli/app.py:200-204`), the read
    stops one row past the cap and long cells lose their middle. A result that was cut says so on
    stdout: a `truncated:` line closes a table or CSV, and JSON becomes an envelope object in place
    of the bare array. `--format json-envelope` writes the envelope on every call
@@ -239,8 +239,8 @@ a model.
 2. `registered_connection` opens what `query` opens, but with no sandbox and no embeddings
    surface. It refuses uid 0, sizes the connection, attaches the lake when it holds the
    corpus or warns and reads the per-session files, and registers the catalog with `skip_vss`
-   (`packages/atif-cli/src/atif_cli/app.py:1967-2068`). A step reference that names another corpus
-   than the selected one is resolved through the lake's list of corpora (`:1922`).
+   (`packages/atif-cli/src/atif_cli/app.py:2114-2216`). A step reference that names another corpus
+   than the selected one is resolved through the lake's list of corpora (`:2069`).
 3. `sessions` selects one page of session ids, newest first, with a cursor keyed on start
    time, session id, and corpus (`packages/atif-cli/src/atif_cli/sessions.py:160-181`). It then
    reads the lines for those ids through the `session_briefs` table macro and adds the first
@@ -296,9 +296,9 @@ sequenceDiagram
 1. The `analyze` command refuses uid 0, loads `AnalyticsSettings`, reuses the corpus-root
    resolution the other commands share, and stamps explicit `--max-sessions` and `--max-cost-usd`
    ceilings over the env defaults so a crontab line carries its spend cap visibly
-   (`packages/atif-cli/src/atif_cli/app.py:2183-2204`).
+   (`packages/atif-cli/src/atif_cli/app.py:2331-2352`).
 2. The command opens the lake's session source when the lake holds the corpus
-   (`packages/atif-cli/src/atif_cli/app.py:2206`, `packages/atif-cli/src/atif_cli/lake_sessions.py:114`),
+   (`packages/atif-cli/src/atif_cli/app.py:2354`, `packages/atif-cli/src/atif_cli/lake_sessions.py:114`),
    and the pipeline runner builds one shared `CorpusReader` over it, or over the file source,
    for every stage (`packages/atif-analytics/src/atif_analytics/application/analyze.py:74`). The
    stages run from one table: classify, conflicts, friction, perceived, then narrate under
@@ -308,7 +308,7 @@ sequenceDiagram
    and every other session from its files (`packages/atif-cli/src/atif_cli/lake_sessions.py:79`).
    Without a lake, rows are read with stdlib `json` over each session's stored trajectory;
    atif-analytics declares no DuckDB dependency, and the `forbidden` import contract puts atif-duck
-   out of its reach (`packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:272`, `pyproject.toml:632`).
+   out of its reach (`packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:272`, `pyproject.toml:618`).
    Either way the steps sit behind the reader's bounded memos
    (`packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:474`), and the
    reader labels each session's kind with the same rule `session_outcomes.kind` applies.
@@ -428,16 +428,21 @@ sequenceDiagram
 ## Flow 5: embeddings (`atif-sql embed`, `atif-sql search`)
 
 `embed` sends step messages to an embedder and stores one vector per step. `search` sends the
-query text to the same embedder and ranks the stored vectors against it. The embedder is Cohere
-Embed v4 on Bedrock by default. Under `ATIF_SQL_EMBED_PROVIDER=gemma` it is EmbeddingGemma 2 on
-this machine, and no text leaves it.
+query text to the same embedder and ranks the stored vectors against it. The embedder is
+EmbeddingGemma 2 on this machine, under which no text leaves it, or Cohere Embed v4 on Bedrock.
+`ATIF_SQL_EMBED_PROVIDER` names one. Unset, a corpus that already holds a Cohere store uses
+Cohere and every other corpus uses the local model
+(`packages/atif-embed/src/atif_embed/domain/provider_default.py:41-60`).
 
 1. A real `embed` run needs a scope, `--limit` or `--all`, or it exits 64
-   (`packages/atif-cli/src/atif_cli/app.py:2425`). It first installs DuckDB's `lance` extension
-   when that is missing, the one download this flow makes besides the model calls (`:2441`). A dry
-   run installs nothing.
-2. The store is `<corpus_root>/embeddings_lance`, or `<corpus_root>/embeddings_lance_gemma` for
-   the local provider (`packages/atif-embed/src/atif_embed/infrastructure/settings.py:133-137`).
+   (`packages/atif-cli/src/atif_cli/app.py:2587`). It first installs DuckDB's `lance` extension
+   when that is missing, the one download this flow makes besides the model calls (`:2611`). A dry
+   run installs nothing. Under the local provider a real run checks before that download that
+   the `local` extra is installed, and exits 78 with the install command when it isn't
+   (`:2603-2610`).
+2. The store is `<corpus_root>/embeddings_lance` for Cohere, and for the local provider
+   `<corpus_root>/embeddings_lance_gemma_q4` or `<corpus_root>/embeddings_lance_gemma`, one for
+   each of the model's two variants (`packages/atif-embed/src/atif_embed/infrastructure/settings.py:430-436`).
 3. Discovery reads the lake's `steps` through `LakeStepsPort`, only the rows a lake snapshot
    changed since the watermark kept in the store directory, and falls back to each session's
    stored trajectory when no lake holds the corpus
@@ -445,14 +450,14 @@ this machine, and no text leaves it.
    `packages/atif-cli/src/atif_cli/embed_lake.py:70`). A step whose stored text hash is absent or
    stale is a candidate.
 4. The provider `ATIF_SQL_EMBED_PROVIDER` selects is built once
-   (`packages/atif-embed/src/atif_embed/application/embed.py:176`), the store's stamped model and
-   width are checked against it (`:185`), and each chunk of texts is embedded and appended
-   (`:202`, `:251`). The Gemma provider downloads its model from Hugging Face on first use, about
-   1.5 GB (`packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:23-25`).
+   (`packages/atif-embed/src/atif_embed/application/embed.py:184`), the store's stamped model and
+   width are checked against it (`:193`), and each chunk of texts is embedded and appended
+   (`:210`, `:259`). The Gemma provider downloads its model from Hugging Face on first use, 207 MB
+   or 1,117 MB by variant, into a directory of plain files (`packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:29-35`).
 5. `search` registers the catalog as flow 2 does, with the embeddings surface bound
-   (`packages/atif-cli/src/atif_cli/app.py:2715`), counts `message_embeddings` so an empty store
-   exits 2 before anything is embedded (`:2744`), embeds the query text (`:2775`), and runs one
-   exact cosine top-k with the vector bound as a parameter (`:2824-2840`). Each hit carries the
+   (`packages/atif-cli/src/atif_cli/app.py:2880`), counts `message_embeddings` so an empty store
+   exits 2 before anything is embedded (`:2909`), embeds the query text (`:2940`), and runs one
+   exact cosine top-k with the vector bound as a parameter (`:2987-3003`). Each hit carries the
    step reference `read` opens.
 
 ```mermaid Flow 5: embed reads changed step texts from the lake, sends them to the embedder (Cohere on Bedrock, or EmbeddingGemma on this machine), and appends vectors to the Lance store; search embeds one query and ranks the store by cosine similarity.

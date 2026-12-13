@@ -1530,6 +1530,9 @@ class TestEmbedExitCodes:
         async def _boom(**_kwargs: Any) -> int:
             raise exc
 
+        # Named, so the error under test is the use case's and not the local
+        # provider's missing extra, which a corpus with no store would select.
+        monkeypatch.setenv("ATIF_SQL_EMBED_PROVIDER", "cohere")
         monkeypatch.setattr(embed_mod, "run_backfill", _boom)
         with pytest.raises(SystemExit) as excinfo:
             embed_cmd(limit=1, corpus_root=corpus_root, fmt=OutputFormat.JSON)

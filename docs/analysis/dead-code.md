@@ -53,16 +53,16 @@ What does each one's job instead:
   `packages/atif-converter/tests/test_vendored_atif.py:98-106`, so deleting the wrapper fails that
   test.
 
-The wheel ships every member as an importable package (`pyproject.toml:93-101`), and
+The wheel ships every member as an importable package (`pyproject.toml:90-98`), and
 [the public API page](../reference/public-api.md) says no symbol in them carries a compatibility
 promise. So "can be deleted" means: nothing in this repository changes behavior, and code outside
 it that imported one of these names was never promised it.
 
 ## Unreferenced exports
 
-The 118 names below appear in their module's `__all__` and are referenced by no other tracked file
+The 114 names below appear in their module's `__all__` and are referenced by no other tracked file
 outside `docs/` and `site/`. Each one is used inside its own module, and the last column cites the
-first such use. By member: atif-analytics 44, atif-duck 26, atif-cli 23, atif-embed 12,
+first such use. By member: atif-analytics 44, atif-duck 26, atif-cli 23, atif-embed 8,
 atif-converter 11, atif-corpus 1, atif-models 1.
 
 | Symbol | Defined at | First use in its module |
@@ -111,11 +111,11 @@ atif-converter 11, atif-corpus 1, atif-models 1.
 | `write_part` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:90` | `:162` |
 | `read_all` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:114` | `:166` |
 | `MAX_ATTEMPTS_DEFAULT` | `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/retry_queue.py:42` | `:150` |
-| `RegisteredConnection` | `packages/atif-cli/src/atif_cli/app.py:1957` | `:1977` |
+| `RegisteredConnection` | `packages/atif-cli/src/atif_cli/app.py:2104` | `:2124` |
 | `StorageLayout` | `packages/atif-cli/src/atif_cli/corpus.py:85` | `:127` |
-| `REFRESH_SCRIPT_NAME` | `packages/atif-cli/src/atif_cli/cron.py:82` | `:260` |
-| `REFRESH_LOG_NAME` | `packages/atif-cli/src/atif_cli/cron.py:90` | `:188` |
-| `LaneStatus` | `packages/atif-cli/src/atif_cli/cron.py:114` | `:528` |
+| `REFRESH_SCRIPT_NAME` | `packages/atif-cli/src/atif_cli/cron.py:82` | `:261` |
+| `REFRESH_LOG_NAME` | `packages/atif-cli/src/atif_cli/cron.py:90` | `:189` |
+| `LaneStatus` | `packages/atif-cli/src/atif_cli/cron.py:114` | `:529` |
 | `SAMPLE_ROWS` | `packages/atif-cli/src/atif_cli/describe.py:32` | `:93` |
 | `describe_view` | `packages/atif-cli/src/atif_cli/describe.py:72` | `:251` |
 | `DuckLakeSteps` | `packages/atif-cli/src/atif_cli/embed_lake.py:70` | `:89` |
@@ -173,17 +173,13 @@ atif-converter 11, atif-corpus 1, atif-models 1.
 | `StepMemberAccess` | `packages/atif-duck/src/atif_duck/infrastructure/projections.py:35` | `:69` |
 | `is_compressed` | `packages/atif-duck/src/atif_duck/infrastructure/stored_artifacts.py:41` | `:58` |
 | `SqlFragment` | `packages/atif-embed/src/atif_embed/domain/sql_literal.py:30` | `:33` |
-| `TEXT_ONLY_CONFIG` | `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:60` | `:167` |
-| `INSTALL_HINT` | `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:68` | `:117` |
-| `pick_device` | `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:121` | `:153` |
-| `pick_dtype` | `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:133` | `:154` |
 | `watermark_position` | `packages/atif-embed/src/atif_embed/infrastructure/lake_text_rows.py:79` | `:149` |
 | `write_schema_version` | `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:359` | `:395` |
 | `migrate_pre_stamp_table` | `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:366` | `:431` |
 | `add_chunk` | `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:469` | `:666` |
-| `PROVIDER_DIMENSIONS` | `packages/atif-embed/src/atif_embed/infrastructure/settings.py:30` | `:99` |
-| `DEFAULT_DIMENSION` | `packages/atif-embed/src/atif_embed/infrastructure/settings.py:36` | `:104` |
-| `STORE_DIRNAME` | `packages/atif-embed/src/atif_embed/infrastructure/settings.py:40` | `:137` |
+| `PROVIDER_DIMENSIONS` | `packages/atif-embed/src/atif_embed/infrastructure/settings.py:47` | `:132` |
+| `DEFAULT_DIMENSION` | `packages/atif-embed/src/atif_embed/infrastructure/settings.py:53` | `:138` |
+| `STORE_DIRNAME` | `packages/atif-embed/src/atif_embed/infrastructure/settings.py:58` | `:283` |
 | `DomainError` | `packages/atif-models/src/atif_models/domain/ports.py:39` | `:43` |
 
 Eleven of these rows have matches elsewhere that name a different object, which is why they stay
@@ -203,9 +199,9 @@ narrow. They are listed so that a later measurement can tell a new one from an o
 
 | Symbol | Defined at | First use in its module | Module's `__all__` |
 | --- | --- | --- | --- |
-| `QUERY_MAX_ROWS_ENV` | `packages/atif-cli/src/atif_cli/app.py:199` | `:466` | leaves it out |
-| `QUERY_MAX_CELL_CHARS_ENV` | `packages/atif-cli/src/atif_cli/app.py:203` | `:468` | leaves it out |
-| `search_rows` | `packages/atif-cli/src/atif_cli/app.py:2863` | `:2783` | leaves it out |
+| `QUERY_MAX_ROWS_ENV` | `packages/atif-cli/src/atif_cli/app.py:200` | `:467` | leaves it out |
+| `QUERY_MAX_CELL_CHARS_ENV` | `packages/atif-cli/src/atif_cli/app.py:204` | `:469` | leaves it out |
+| `search_rows` | `packages/atif-cli/src/atif_cli/app.py:3026` | `:2946` | leaves it out |
 | `SessionLayout` | `packages/atif-cli/src/atif_cli/corpus.py:73` | `:88` | leaves it out |
 | `CorpusSlimReport` | `packages/atif-cli/src/atif_cli/corpus.py:160` | `:232` | leaves it out |
 | `REF_SCHEME` | `packages/atif-cli/src/atif_cli/read.py:93` | `:146` | leaves it out |
@@ -260,7 +256,7 @@ in the wheel. [Tech debt](../insights/tech-debt.md) has its row.
 
 ## Dead imports
 
-`__init__.py` files are the only linted files where `F401` is off (`pyproject.toml:288`), so they
+`__init__.py` files are the only linted files where `F401` is off (`pyproject.toml:274`), so they
 are the only place an import with no consumer survives lint. Two members' `__init__.py` files
 re-export names. atif-converter's vendored `domain/atif/__init__.py` re-exports harbor's model
 classes; the converter imports them through it
@@ -289,7 +285,7 @@ Python file:
   `conformance/tests/test_conformance_leg_engine.py:53`.
 
 Every consumer imports from the module that defines the name, as
-`packages/atif-cli/src/atif_cli/app.py:1750` does for `register`. The package docstring presents
+`packages/atif-cli/src/atif_cli/app.py:1853` does for `register`. The package docstring presents
 the facade as the entry point (`packages/atif-duck/src/atif_duck/__init__.py:6`), so its one
 possible consumer is code outside the repository that imports the installed wheel.
 
@@ -311,7 +307,7 @@ Python over `git ls-files`; the fourth is reading.
    (`from M import NAME`, relative imports included), reads it through that module under any alias
    (`M.NAME`), or spells the dotted path in a string. `ast.walk` descends into function bodies, so
    an import deferred into a command body counts; that matters here because atif-cli defers its
-   heavy imports for the lean-import test (`packages/atif-cli/tests/test_lean_import.py:40`).
+   heavy imports for the lean-import test (`packages/atif-cli/tests/test_lean_import.py:42`).
 4. **Read.** 31 names had matches that resolved to none of those forms, and each match was read.
    Seventeen name another object (a method, a same-named definition in another member, an English
    word) or name this one in prose only, as `CONFORMING.md` names `require_transcript_file`, and are
@@ -330,9 +326,10 @@ What the method cannot see:
   Pass 4 is what separates them.
 - **Dynamic dispatch was swept by hand.** No module under `packages/*/src` is imported by a
   computed string: the two `importlib` uses are
-  `packages/atif-cli/src/atif_cli/app.py:179`, which reads an installed distribution's version, and
-  `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:115`, which imports `torch` and
-  `sentence_transformers` by name. None of the 13 `getattr` calls takes a first-party module; each
+  `packages/atif-cli/src/atif_cli/app.py:180`, which reads an installed distribution's version, and
+  `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:168`, which imports the `local` extra's
+  modules (`onnxruntime`, `tokenizers`, `numpy`, `huggingface_hub`) by name; `:138` looks the same
+  four up with `importlib.util.find_spec` and imports none. None of the 14 `getattr` calls takes a first-party module; each
   takes an instance, `os`, or a third-party object, for example
   `packages/atif-models/src/atif_models/infrastructure/settings.py:116`.
 - **Consumers outside the repository are invisible.** The wheel's modules are importable, so this
@@ -345,10 +342,10 @@ match a signature they replace. It analyzes one file at a time, so it cannot ans
 module imports a name.
 
 The lint gates are why the first table is short. ruff runs `select = ["ALL"]`
-(`pyproject.toml:210`) at zero findings, so no unused import, redefinition, unused local, or
+(`pyproject.toml:196`) at zero findings, so no unused import, redefinition, unused local, or
 commented-out code survives outside the `__init__.py` files and the vendored harbor tree,
-which ruff skips (`pyproject.toml:190`). pyright runs `typeCheckingMode = "strict"`
-(`pyproject.toml:705`) at zero errors, which reports any `_`-prefixed definition unused in its own
+which ruff skips (`pyproject.toml:176`). pyright runs `typeCheckingMode = "strict"`
+(`pyproject.toml:691`) at zero errors, which reports any `_`-prefixed definition unused in its own
 file. Neither gate looks at a public name that no other module imports, and that is the gap this
 page fills.
 

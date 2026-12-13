@@ -22,17 +22,19 @@ from __future__ import annotations
 
 from atif_embed.domain.errors import EmbeddingProviderMismatch
 
-#: Recovery instruction appended to the mismatch message. The store lives at
-#: ``<corpus_root>/embeddings_lance`` by default (see
-#: ``EmbedSettings.resolve_lance_uri``), NOT under a fixed home directory —
-#: naming a path the store isn't at makes the operator delete nothing and
+#: Recovery instruction appended to the mismatch message. Each provider keeps
+#: its own store directory under the corpus root (see
+#: ``EmbedSettings.resolve_lance_uri``), so the hint names no directory: it
+#: points at the one `status` prints for the provider in force. Naming another
+#: provider's store would have the operator delete vectors that are fine and
 #: stay broken. Kept identical to atif-duck's twin copy.
 RECOVERY_HINT = (
-    "To embed again under the new provider, remove the Lance store directory "
-    "(ATIF_SQL_LANCE_URI, or <corpus-root>/embeddings_lance by default), preview with "
+    "To embed again under the new provider, remove the Lance store directory this command "
+    "bound (`atif-sql status --format json` prints it as `embeddings_store`; it is "
+    "ATIF_SQL_LANCE_URI when that is set), preview with "
     "`atif-sql embed --all --dry-run`, then run `atif-sql embed --all` (a bare `atif-sql embed` "
     "exits 64: a real run needs an explicit scope). Embedding calls a paid model on Amazon "
-    "Bedrock under the default provider and is free with ATIF_SQL_EMBED_PROVIDER=gemma."
+    "Bedrock under the cohere provider and is free under the gemma provider."
 )
 
 

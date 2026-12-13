@@ -1667,7 +1667,7 @@ def load_lance_extension(con: duckdb.DuckDBPyConnection) -> bool:
     Returns ``False`` when the extension is absent, and executes no
     ``INSTALL`` in that case whatever ``autoinstall_known_extensions`` says,
     because the installed check runs first. Registration at query time must
-    never reach the network: the extension is 242 MB, fetched by name from
+    never reach the network: the extension is a 93 MB download, fetched by name from
     the default repository, and ``query`` runs unattended.
     """
     if not lance_extension_installed(con):
@@ -1790,7 +1790,7 @@ def register_vss(
                 "manifest may be damaged or partly written), so message_embeddings binds "
                 "empty. Restore the store from a backup, or move it aside and embed again: "
                 "`atif-sql embed --all --dry-run` previews the run, which calls a paid model "
-                "under the default provider.",
+                "under the cohere provider.",
                 lance_uri,
                 LANCE_EXTENSION,
             )
@@ -1799,7 +1799,7 @@ def register_vss(
                 "No Lance embeddings table at {}; creating empty message_embeddings "
                 "table so semantic_search binds. `atif-sql embed --all --dry-run` previews the "
                 "run that fills it; embedding calls a paid model on Amazon Bedrock under the "
-                "default provider and is free with ATIF_SQL_EMBED_PROVIDER=gemma.",
+                "cohere provider and is free with ATIF_SQL_EMBED_PROVIDER=gemma.",
                 lance_uri,
             )
         con.execute(

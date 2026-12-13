@@ -22,6 +22,10 @@
 #       never seen firing is hope, not a guard;
 #   (e2) the removed `structural` lane exits 0 with its one "lane removed"
 #       line and touches nothing: no analyze call, no lock, no memory scope;
+#   (f2) a terminal exit with no store behind it (the local provider without
+#       its extra) is suppressed until the provider in force or its install
+#       changes, and resumes with no store on disk; an unchanged provider and
+#       install keep the suppression;
 #   (g) the Codex pass's own guards fire AND stand down: skipped against a CLI
 #       with no `--agent`, run against one that has it, and refused when
 #       ATIF_SQL_CORPUS_ROOT is pinned to the Claude corpus;
@@ -414,6 +418,107 @@ if [ "$store_dir_before" = "$store_dir_after" ] && [ "$calls_after_5" -gt "$call
   ok "clearance works for an in-place repair: a nested file change lifts the suppression"
 else
   fail "an in-place repair did not lift the suppression (store dir mtime $store_dir_before -> $store_dir_after, calls $calls_after_4 -> $calls_after_5)"
+fi
+
+# (f2) A TERMINAL EXIT WITH NO STORE BEHIND IT MUST CLEAR ITSELF. The local
+#      provider without its `local` extra exits 78 before any store exists,
+#      so the store's mtime stays "absent" for good. The shim's `status`
+#      reports the provider and whether its libraries are installed, and its
+#      `embed` exits 78 until the file standing for the extra exists:
+#        tick 1: TERMINAL once, marker written;
+#        tick 2: nothing changed, so embed is NOT attempted;
+#        tick 3 (the extra is installed): the marker clears and embed runs;
+#        tick 4: embed runs again, since tick 3 succeeded.
+#      A second shim keeps a Cohere machine's case: provider and install never
+#      change, so the suppression holds exactly as in (f).
+extra_dir="$shim_root/extra"
+mkdir -p "$extra_dir"
+cat > "$extra_dir/atif-sql" <<SHIM
+#!/usr/bin/env bash
+installed=false
+[ -e "$extra_dir/extra-installed" ] && installed=true
+case "\${1:-}" in
+  --help)
+    echo "Usage: atif-sql COMMAND"
+    echo "  materialize  status  query  schema  embed"
+    echo "  --limit --format"
+    $LONG_HELP
+    ;;
+  materialize) echo '{"materialize": "ok"}' ;;
+  status)
+    echo "{"
+    echo "  \"corpus_root\": \"$extra_dir/corpus\","
+    echo "  \"embed_provider\": \"\${SHIM_PROVIDER:-gemma}\","
+    echo "  \"embed_provider_installed\": \$installed,"
+    echo "  \"embeddings_store\": \"$extra_dir/corpus/embeddings_lance_gemma_q4\""
+    echo "}"
+    ;;
+  embed)
+    echo "embed \$*" >> "$extra_dir/calls.log"
+    if [ "\$installed" = false ] || [ -n "\${SHIM_ALWAYS_TERMINAL:-}" ]; then
+      echo '{"error": {"kind": "terminal_state", "message": "the gemma embedding provider needs onnxruntime, which is not installed", "hint": "install the local extra"}}' >&2
+      exit 78
+    fi
+    echo '{"pipeline": "embed", "rows_processed": 0, "dry_run": false}'
+    ;;
+  *) exit 0 ;;
+esac
+SHIM
+chmod +x "$extra_dir/atif-sql"
+
+run_extra_tick() {
+  PATH="$extra_dir:$PATH" \
+    ATIF_SQL_CLI="$extra_dir/atif-sql" \
+    ATIF_SQL_REFRESH_RUN_DIR="$1" \
+    bash "$SCRIPT" materialize
+}
+extra_calls() { grep -c '^embed' "$extra_dir/calls.log" 2>/dev/null || true; }
+
+extra_run="$shim_root/extra-run"
+run_extra_tick "$extra_run"
+extra_1="$(extra_calls)"; extra_1="${extra_1:-0}"
+run_extra_tick "$extra_run"
+extra_2="$(extra_calls)"; extra_2="${extra_2:-0}"
+if [ "$extra_1" -ge 1 ] && [ "$extra_2" = "$extra_1" ] \
+   && grep -q 'TERMINAL: embed for' "$extra_run/atif-sql-refresh.log" \
+   && grep -q 'embed suppressed (terminal condition persists: the gemma embedding provider needs' "$extra_run/atif-sql-refresh.log"; then
+  ok "a missing extra is terminal once, and the suppressed line carries its reason"
+else
+  fail "missing extra: expected one attempt then suppression (calls $extra_1 -> $extra_2)"
+fi
+touch "$extra_dir/extra-installed"
+run_extra_tick "$extra_run"
+extra_3="$(extra_calls)"; extra_3="${extra_3:-0}"
+run_extra_tick "$extra_run"
+extra_4="$(extra_calls)"; extra_4="${extra_4:-0}"
+if [ "$extra_3" -gt "$extra_2" ] && [ "$extra_4" -gt "$extra_3" ] \
+   && grep -q "terminal marker cleared (provider, install or store path changed: 'gemma false'" "$extra_run/atif-sql-refresh.log" \
+   && [ ! -e "$extra_run"/atif-sql-embed-terminal-*.marker ]; then
+  ok "installing the extra clears the marker with no store on disk, and embed resumes"
+else
+  fail "installing the extra did not resume embed (calls $extra_2 -> $extra_3 -> $extra_4)"
+fi
+
+# A Cohere machine: the cause state never changes, so only the store can clear it.
+rm -f "$extra_dir/calls.log"
+cohere_run="$shim_root/extra-cohere-run"
+SHIM_PROVIDER=cohere SHIM_ALWAYS_TERMINAL=1 run_extra_tick "$cohere_run"
+cohere_1="$(extra_calls)"; cohere_1="${cohere_1:-0}"
+SHIM_PROVIDER=cohere SHIM_ALWAYS_TERMINAL=1 run_extra_tick "$cohere_run"
+SHIM_PROVIDER=cohere SHIM_ALWAYS_TERMINAL=1 run_extra_tick "$cohere_run"
+cohere_3="$(extra_calls)"; cohere_3="${cohere_3:-0}"
+if [ "$cohere_1" -ge 1 ] && [ "$cohere_3" = "$cohere_1" ]; then
+  ok "an unchanged provider and install keep the suppression, as a store-keyed marker did"
+else
+  fail "suppression did not hold with an unchanged cause state (calls $cohere_1 -> $cohere_3)"
+fi
+# Naming the other provider is the hint's second way out, and it must lift the marker too.
+SHIM_PROVIDER=gemma SHIM_ALWAYS_TERMINAL=1 run_extra_tick "$cohere_run"
+cohere_4="$(extra_calls)"; cohere_4="${cohere_4:-0}"
+if [ "$cohere_4" -gt "$cohere_3" ]; then
+  ok "a changed provider lifts the suppression"
+else
+  fail "a changed provider did not lift the suppression (calls $cohere_3 -> $cohere_4)"
 fi
 
 # ---------------------------------------------------------------------------
