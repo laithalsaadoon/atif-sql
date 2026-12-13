@@ -9,26 +9,38 @@ embedding.
 ## Providers
 
 `ATIF_SQL_EMBED_PROVIDER` selects one, and `providers.build_embedder` is the
-only place that names a concrete adapter.
+only place that names a concrete adapter. With the variable unset,
+`EmbedSettings.for_corpus` decides from the stores the corpus holds
+(`domain/provider_default.py` states the rule): a corpus with a Cohere store
+keeps `cohere`, and every other corpus gets `gemma`. A store counts once
+vectors have been written to it.
 
-| | `cohere` (default) | `gemma` |
+| | `gemma` | `cohere` |
 | --- | --- | --- |
-| Model | `global.cohere.embed-v4:0` on Bedrock | `google/embeddinggemma-2`, text-only, pinned revision |
-| Where it runs | Amazon Bedrock, billed | this machine, free, after a 1.5 GB download |
-| Widths (`ATIF_SQL_OUTPUT_DIMENSION`) | 1024 (default), 256, 512, 1536 | 768 (default), 512, 256, 128 |
-| Default store | `<corpus_root>/embeddings_lance` | `<corpus_root>/embeddings_lance_gemma` |
-| Install | always | the `local` extra (torch, transformers, sentence-transformers, torchvision, pillow) |
+| Model | EmbeddingGemma 2, the ONNX export `onnx-community/embeddinggemma-2-ONNX` at a pinned revision | `global.cohere.embed-v4:0` on Bedrock |
+| Where it runs | this machine, free, after a download of 207 MB (`q4`) or 1,117 MB (`fp32`) | Amazon Bedrock, billed |
+| Widths (`ATIF_SQL_OUTPUT_DIMENSION`) | 768 (default), 512, 256, 128 | 1024 (default), 256, 512, 1536 |
+| Default store | `<corpus_root>/embeddings_lance_gemma_q4` for `q4`, `<corpus_root>/embeddings_lance_gemma` for `fp32` | `<corpus_root>/embeddings_lance` |
+| Model stamp | `google/embeddinggemma-2:q4@daa72c51` for `q4` (the revision's first eight characters), `google/embeddinggemma-2` for `fp32` at the pinned revision | the Bedrock model id |
+| Install | the `local` extra (onnxruntime, tokenizers, numpy, huggingface-hub) | always |
 
-The Gemma adapter loads the model lazily, once, through sentence-transformers
-with the vision and audio encoders dropped. Documents embed under the model's
-`Document` prompt and queries under `SearchQuery`, truncated to the width and
-re-normalized. It runs bfloat16 on a CUDA device that supports it and float32
-everywhere else, never float16, which the model card says returns NaN or
-degraded vectors. Batches form shortest first under a padded-character budget,
-so a long step never pads a whole batch to its length, and the loader caps
-each text at the model's 8,192-token window. torch and its libraries are
-imported by name inside the adapter, so the default path, CI and both type
-checkers run without the extra.
+The Gemma adapter loads the model lazily, once, through ONNX Runtime.
+`ATIF_SQL_GEMMA_VARIANT` picks the file: `q4` holds 4-bit weights, and `fp32`
+holds the published weights and writes the vectors the PyTorch model writes,
+so it reads and extends a store written that way. The two are different
+vector spaces, which is why each has its own stamp and store. Documents embed
+under the model's document prompt and queries under its search prompt,
+truncated to the width and re-normalized. Batches form shortest first under a
+padded-token budget, so a long step never pads a whole batch to its length,
+and the tokenizer caps each text at 2,048 tokens under `q4` and at the model's
+8,192-token window under `fp32` (`ATIF_SQL_GEMMA_MAX_TOKENS`). The files
+download into a plain directory (`ATIF_SQL_GEMMA_MODEL_DIR`, default
+`~/.atif-sql/models`), because `onnxruntime-gpu` refuses a graph whose weights
+file is a symlink out of its directory, which is how the Hugging Face cache
+stores files. The extra's libraries are imported by name inside the adapter,
+so the Cohere path, CI and both type checkers run without it.
+`tests/test_gemma_parity.py` is the opt-in check that `fp32` reproduces
+vectors recorded from the PyTorch model.
 
 ## Layout
 
@@ -39,15 +51,18 @@ atif_embed/
                          LakeStepsPort (+ LakePosition, LakeStepSnapshot)
     discovery.py         PendingSelection — first-wins, hash skip, stale, limit
     embedding_guard.py   ensure_store_matches — fail-loud (model, dim) guard
+    provider_default.py  choose_provider — the provider and variant when the
+                         environment names none
     errors.py            DomainError taxonomy
     sql_literal.py       SqlFragment + sql_literal (quoting for ATTACH and Lance DDL)
     text_stamp.py        text_hash + the 50K cap + PendingText
   infrastructure/
     cohere_bedrock.py    Cohere Embed v4 adapter (batch 96, semaphore 8,
                          int8 docs / float queries, 50K clip, truncate RIGHT)
-    gemma_local.py       EmbeddingGemma 2 adapter (text-only, pinned revision,
-                         Document / SearchQuery prompts, bf16 or fp32)
-    providers.py         build_embedder — the adapter the settings select
+    gemma_local.py       EmbeddingGemma 2 adapter (ONNX Runtime, pinned revision,
+                         document / search prompts, q4 or fp32)
+    providers.py         build_embedder — the adapter the settings select;
+                         ensure_provider_installed — the extra, checked first
     lance_extension.py   load (and on a real run, install) DuckDB's lance extension
     lance_store.py       Lance embeddings table, written as DuckDB SQL
     corpus_text_rows.py  DuckDbTextRows — TextRowsPort over the contract corpus
@@ -118,8 +133,9 @@ implements it over atif-duck's `infrastructure.lake_steps`, and
 ## Store contract
 
 Lance table `embeddings` at `ATIF_SQL_LANCE_URI`
-(default `<corpus_root>/embeddings_lance` for Cohere and
-`<corpus_root>/embeddings_lance_gemma` for Gemma), every column non-null:
+(default `<corpus_root>/embeddings_lance` for Cohere,
+`<corpus_root>/embeddings_lance_gemma_q4` for Gemma's `q4` variant and
+`<corpus_root>/embeddings_lance_gemma` for its `fp32`), every column non-null:
 
 | column      | type                  |
 |-------------|-----------------------|

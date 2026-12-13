@@ -59,7 +59,7 @@ a hash of the source directory's path.
 | Session files | `~/.claude/projects` (`$CLAUDE_CONFIG_DIR/projects` when that variable is set), and `~/.codex/sessions` (`$CODEX_HOME/sessions`) | What the agents wrote | Claude Code, Codex | `materialize`, `convert`, `status` |
 | Corpus | `<corpus>/sessions/<id>/` | `trajectory.json.zst` (the ATIF document), `loss_report.json`, `meta.json`, the edges between source records, the session events, and the source archive under `source/` | `materialize` | `lake rebuild`, `lake verify`, `status`, and the query commands when no lake exists |
 | Lake | `~/.atif-sql/lake/` | One table per kind of row: sessions, steps, tool calls, tool results, session events, edges, loss reports, and session metadata | `materialize`, `lake rebuild`, `lake compact` | `query`, `sessions`, `find`, `read`, `describe`, `search`, `analyze`, `embed` |
-| Embeddings | `<corpus>/embeddings_lance` for the Cohere provider, `<corpus>/embeddings_lance_gemma` for the local one | One vector per step message | `embed` | `search`, and `query` for its `semantic_search` macro |
+| Embeddings | `<corpus>/embeddings_lance` for the Cohere provider, `<corpus>/embeddings_lance_gemma_q4` for the local one (`embeddings_lance_gemma` under its `fp32` variant) | One vector per step message | `embed` | `search`, and `query` for its `semantic_search` macro |
 | Analysis | `<corpus>/analytics/` | Classifications, conflicts, friction, perceived errors, narrations, stories, and findings | `analyze` | `query`, and `sessions` for the story column |
 
 The corpus never deletes a session. When a source file disappears, the session stays and its

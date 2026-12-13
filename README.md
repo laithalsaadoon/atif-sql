@@ -165,7 +165,9 @@ $ atif-sql read 'atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#2
 > [!IMPORTANT]
 > Three commands can call a paid model on Amazon Bedrock, the AWS service that hosts the models:
 > `analyze`, `embed`, and `search`. `embed` and `search` are free with the local provider, which
-> runs the embedding model on your machine, and paid on Bedrock by default. A paid call uses the
+> runs the embedding model on your machine, and paid on Bedrock with the Cohere provider. A
+> history uses the local provider unless it already holds Cohere embeddings or
+> `ATIF_SQL_EMBED_PROVIDER=cohere` is set. A paid call uses the
 > AWS credentials in your environment, and your account needs access to each model in the region
 > the command calls. That region is `us-east-1` unless you set `ATIF_SQL_LLM_REGION` for
 > `analyze`, or `ATIF_SQL_REGION` for `embed` and `search`. The dry-run plans name the models.
@@ -174,8 +176,8 @@ $ atif-sql read 'atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#2
 | Command | What it calls | When it spends |
 | --- | --- | --- |
 | `atif-sql analyze` | Language models on Bedrock. By default these are OpenAI's GPT-6 models, and with `ATIF_SQL_LLM_FAMILY=anthropic` they are Claude 5.5 models. The `--review` stage calls Claude Sonnet 5.5, an Anthropic model, under either family. | Never by default: it's a dry run that prints the plan and an estimate. `--no-dry-run` spends, up to 50 sessions per analysis stage and 25 USD per run unless you raise `--max-sessions` or `--max-cost-usd`. |
-| `atif-sql embed` | Free with the local provider; paid on Amazon Bedrock by default. With `ATIF_SQL_EMBED_PROVIDER=gemma` it runs Google's EmbeddingGemma 2 on your machine. That needs the `local` extra, `uv tool install 'atif-sql[local]' --torch-backend cpu`, which adds PyTorch: about 1.1 GB of packages on Linux. Without the variable, it calls Cohere Embed v4 on Bedrock for the steps it embeds. | Only on Bedrock. Under either provider it refuses to run without `--limit N` or `--all`, and `--dry-run` previews the plan at no cost. The first real run downloads DuckDB's `lance` extension, 242 MB, and the first local run downloads the model, about 1.5 GB. On a CPU, embedding takes time that grows with the history, so start with a small `--limit`. |
-| `atif-sql search` | Free with the local provider; paid on Amazon Bedrock by default, where it calls Cohere Embed v4 for the query text. | On Bedrock, on each successful call, for one query embedding. |
+| `atif-sql embed` | Free with the local provider; paid with the Cohere provider on Amazon Bedrock. The local provider runs Google's EmbeddingGemma 2 on your machine. It needs the `local` extra, `uv tool install 'atif-sql[local]'`, which adds 164 MB of packages on Linux. A history uses the local provider unless it already holds Cohere embeddings or `ATIF_SQL_EMBED_PROVIDER=cohere` is set, and then `embed` calls Cohere Embed v4 on Bedrock for the steps it embeds. | Only on Bedrock. Under either provider it refuses to run without `--limit N` or `--all`, and `--dry-run` previews the plan at no cost and names the provider. The first real run downloads DuckDB's `lance` extension (93 MB, 317 MB on disk on Linux), and the first local run downloads the model, 207 MB. Without the extra, a local run stops with the install command and calls nothing. On a CPU, embedding takes time that grows with the history, so start with a small `--limit`. |
+| `atif-sql search` | Free with the local provider; paid with the Cohere provider on Amazon Bedrock, where it calls Cohere Embed v4 for the query text. | On Bedrock, on each successful call, for one query embedding. |
 
 > [!WARNING]
 > The schedule that `atif-sql cron install` prints spends with nobody present, and the ceilings
@@ -186,7 +188,7 @@ $ atif-sql read 'atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#2
 > the lines: read them before you add them to your crontab.
 
 > [!WARNING]
-> `analyze` sends session text to a model on Bedrock, and so does `embed` under the default
+> `analyze` sends session text to a model on Bedrock, and so does `embed` under the Cohere
 > provider. `analyze` sends your turns and the agent's, plus each tool call's name and the first
 > 400 characters of its arguments. A tool result goes as its size only, unless you set
 > `ATIF_SQL_SESSION_TEXT_TOOL_RESULT_BODIES=true` or add `--narrate` or `--review`, which read
@@ -283,7 +285,7 @@ the corpus from step 2.
 | Bring in your Codex work | [`atif-sql materialize --agent codex`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#materialize) | Your Codex rollouts in a corpus of their own. `--agent codex` reads it, and `--all-corpora` reads it beside Claude Code once the lake exists. |
 | Know whether your recent work is included | [`atif-sql status`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#status) | Session counts, the age of the last run, and what another `materialize` run would convert. It changes nothing. |
 | See what sessions cost | [`atif-sql query 'SELECT session_id, total_cost_usd, reported_cost_usd FROM sessions'`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#query) | Two figures per session: an estimate priced from token counts, and the cost Claude Code itself recorded, which is empty for Codex. |
-| Search by meaning | [`atif-sql search '<text>'`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#search) | The steps closest in meaning to your text, each with a reference. Free with the local provider, which needs the `local` extra and runs Google's EmbeddingGemma 2 on your machine after downloads of about 1.5 GB and 242 MB. On Amazon Bedrock, the default, each call costs one query embedding. Either way it needs an `atif-sql embed` run first, which is paid on Bedrock. |
+| Search by meaning | [`atif-sql search '<text>'`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#search) | The steps closest in meaning to your text, each with a reference. Free with the local provider, which needs the `local` extra and runs Google's EmbeddingGemma 2 on your machine after downloads of 207 MB and 93 MB. On Amazon Bedrock, with the Cohere provider, each call costs one query embedding. Either way it needs an `atif-sql embed` run first, which is paid on Bedrock. |
 | Get a narrated account of each session | [`atif-sql analyze --narrate`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#analyze) | A dry run that prints the plan and an estimate. With `--no-dry-run` it costs money and writes an account of each stretch of a session and a story per session, which `sessions` then shows. `--narrate` adds a stage to the four default ones, so a real run pays for all five unless you pass `--skip-classify --skip-conflicts --skip-friction --skip-perceived`. Needs AWS credentials and model access on Bedrock. |
 | Review where the agent fell short | [`atif-sql analyze --narrate --review`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#analyze) | A dry run by default. With `--no-dry-run` it costs money and stores findings: what the agent should have done beside what it did, with quotes checked against the steps they cite. It runs after the narrate stage and beside the four default ones, which the same `--skip-*` flags leave out. Needs access to Claude Sonnet 5.5 on Bedrock. |
 | Keep the history refreshed | [`atif-sql cron install --script <path>`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#cron-install) | Crontab lines to review and install by hand. The schedule they set runs paid embedding and analysis unattended ([What costs money](#what-costs-money)). Needs a clone of the repository for `scripts/atif-sql-refresh.sh`. |

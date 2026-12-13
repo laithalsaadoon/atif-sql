@@ -137,13 +137,26 @@ wheel bundles every member; members under `packages/*`):
   cluster, terms or community pipeline: outcome is the deterministic
   `session_outcomes` view in atif-duck. Layered: `application` >
   `infrastructure` > `domain`.
-- `packages/atif-embed`: Cohere Embed v4 on Bedrock (the default) or
-  EmbeddingGemma 2 on this machine (`ATIF_SQL_EMBED_PROVIDER=gemma`, the
-  optional `local` extra, its own store `embeddings_lance_gemma`) + a Lance
+- `packages/atif-embed`: two providers, EmbeddingGemma 2 on this machine through ONNX Runtime
+  (`ATIF_SQL_EMBED_PROVIDER=gemma`, the optional `local` extra) or Cohere Embed v4
+  on Bedrock (`cohere`, paid) + a Lance
   store written through DuckDB's lance extension (no `lancedb`; a guard test
-  fails on any import of it) + the backfill and orphan-prune use cases. torch, transformers and
-  sentence-transformers load only inside the Gemma adapter, by name, and
-  the lean-import test forbids them on `import atif_cli.app`. Discovery reads the lake's `steps`
+  fails on any import of it) + the backfill and orphan-prune use cases. With the
+  provider unset, `EmbedSettings.for_corpus` decides from the corpus's stores
+  (`domain.provider_default` states the rule): a corpus that holds a Cohere store keeps
+  `cohere`, and every other corpus gets `gemma`, so nothing is paid unless a store or the
+  variable says so. A store counts once vectors have been written to it, and a store named by
+  `ATIF_SQL_LANCE_URI` that can't be read is never guessed at (exit 78 with what to run). Under
+  `--all-corpora` one provider reads every corpus, a mix reads locally, and a warning names each
+  corpus left out. The local model runs in one of two variants
+  (`ATIF_SQL_GEMMA_VARIANT`), which write different vector spaces and so have a store and a
+  model stamp each: `q4` (`embeddings_lance_gemma_q4`, `google/embeddinggemma-2:q4@daa72c51`) and
+  `fp32` (`embeddings_lance_gemma`, `google/embeddinggemma-2`), which reads a store the
+  PyTorch model wrote. `onnxruntime`, `tokenizers`, `numpy`, and
+  `huggingface-hub` load only inside the Gemma adapter, by name, and
+  the lean-import test forbids them on `import atif_cli.app`. A real run checks the extra is
+  installed before it downloads or writes anything and exits 78 with the install command
+  when it isn't. Discovery reads the lake's `steps`
   through the `LakeStepsPort` port (atif-cli implements it over atif-duck's
   `infrastructure.lake_steps`), and falls back to the per-session reader.
   Layered: `application` > `infrastructure` > `domain`.
@@ -249,7 +262,7 @@ Rules of the road:
   `cron status` reads the lanes' locks and log. The `materialize` lane (every
   10 minutes) converts what moved, which calls no model, and then runs
   `atif-sql embed --limit 500` for each Claude Code corpus, a Bedrock call
-  under the default provider. The `llm` lane (daily) runs `atif-sql analyze --no-dry-run
+  under the `cohere` provider and free under the local one. The `llm` lane (daily) runs `atif-sql analyze --no-dry-run
   --llm-only` with `--max-sessions` and `--max-cost-usd` at 1,000,000 each,
   past anything a corpus reaches: the four default stages, never narrate or
   review. The `compact` lane (nightly) runs `lake compact` and the vector
@@ -550,7 +563,7 @@ SQL over the views. Recall comes first here because it's the common one.
    30 days unless `--since` says otherwise, returns 20 hits (`-k`), and
    says `"more": true` when it cut some off. `atif-sql search '<text>'` is
    the other finder: by meaning, over step messages only. It embeds the
-   query first (a Bedrock call under the default provider) and needs the
+   query first (a Bedrock call under the `cohere` provider) and needs the
    store `atif-sql embed` fills: with no store, or an empty one, it exits 2
    (`no_embeddings`).
 3. `atif-sql read <ref>`: the passage, word for word, each step with its
@@ -676,7 +689,7 @@ values.
    `--max-sessions` of them a stage (50), and `--max-cost-usd` across the
    stages (25.0). A view whose stage has never run doesn't bind, and a query
    that names it exits 65. `requires: vss` needs an `atif-sql embed` run, which is paid under the
-   default provider: `atif-sql embed --all --dry-run` previews it, and `--limit N` or `--all` runs
+   `cohere` provider: `atif-sql embed --all --dry-run` previews it, and `--limit N` or `--all` runs
    it (a bare `embed` exits 64: a real run needs an explicit scope). For semantic search over TEXT,
    prefer `atif-sql search 'query'`, which embeds the text first, then runs
    its own cosine kNN over `message_embeddings` (the ranking `semantic_search`

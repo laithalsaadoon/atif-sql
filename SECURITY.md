@@ -62,8 +62,8 @@ What leaves the machine depends on the command and the stage:
 | `analyze --no-dry-run` | Four stages. `classify`, `conflicts` and `perceived` send a session's main-chain transcript: each step's text (a machine-written line in the user role is cut to 300 characters), the first 400 characters of each tool call's arguments, and each tool result as its size only. `friction` sends a person's short messages (300 characters or fewer) that its rules could not label, one per call. | On every run with `--no-dry-run`. A bare `analyze` is a dry run that prints a plan and a cost estimate and calls nothing. |
 | `analyze --no-dry-run --narrate` | The same, plus every step of every session, subagent steps included: the first 1,200 characters of each tool call's arguments, and the first 300 and last 200 characters of each tool result (the last 300 of a failed one, or of one the harness saved to a file). | One call per window of each session, plus one story call per subagent and per session, so it's the costly stage and it's off unless asked for. |
 | `analyze --no-dry-run --review` | The narrations, the opening of the session's first message (up to 4,000 characters), then the steps of the windows it opens: the first 2,000 characters of each tool call's arguments, and the first 1,500 and last 1,500 characters of each tool result. With `ATIF_SQL_REVIEW_ROUTE=steps` it sends every step and no narration. The goal file goes too, up to 8,000 characters, if `ATIF_SQL_REVIEW_GOAL_FILE` names one. | Off unless asked for. |
-| `embed` | The message text of every step of at least 32 characters that the store doesn't hold yet, each cut at 50,000 characters, to Cohere Embed v4. A step whose text changed is sent again. | On every embedding run that isn't `--dry-run` (`--install-extension` and `--prune-orphans` never call Bedrock). A real run needs a scope: with no `--limit` and no `--all` it exits 64. |
-| `search` | The query string you type, and nothing from a transcript: it embeds that one string, then ranks the stored vectors locally. | One embedding call per search. |
+| `embed` | The message text of every step of at least 32 characters that the store doesn't hold yet, each cut at 50,000 characters, to Cohere Embed v4, under the `cohere` provider. A step whose text changed is sent again. Under the local provider the same text is embedded on this machine and nothing is sent. | On every embedding run under `cohere` that isn't `--dry-run` (`--install-extension` and `--prune-orphans` never call Bedrock). A real run needs a scope: with no `--limit` and no `--all` it exits 64. |
+| `search` | The query string you type, and nothing from a transcript: it embeds that one string, then ranks the stored vectors locally. Under the local provider the string is embedded on this machine and nothing is sent. | One embedding call per search under the `cohere` provider. |
 
 Those bounds are the defaults. `ATIF_SQL_SESSION_TEXT_TOOL_RESULT_BODIES=1` makes `classify`,
 `conflicts` and `perceived` send each tool result's text too, up to 50,000 characters of it, and the
@@ -89,8 +89,8 @@ paste those lines. Once they are in a crontab, `scripts/atif-sql-refresh.sh` run
 calls unattended:
 
 - Every 10 minutes, after each Claude Code corpus materializes, it runs
-  `atif-sql embed --limit 500`: up to 500 steps of new transcript text go to Cohere Embed v4
-  on each pass. The Codex corpus is materialized on the same schedule and is not embedded.
+  `atif-sql embed --limit 500`: under the `cohere` provider, up to 500 steps of new transcript
+  text go to Cohere Embed v4 on each pass. The Codex corpus is materialized on the same schedule and is not embedded.
 - Once a day (10:20 by the crontab's clock) it runs
   `atif-sql analyze --no-dry-run --llm-only --max-sessions 1000000 --max-cost-usd 1000000`
   for each Claude Code corpus. That is the four default stages over every session whose last
@@ -99,9 +99,10 @@ calls unattended:
   `--narrate` nor `--review`.
 
 The third line, the nightly `lake compact`, calls no model. The script has no switch that
-turns the embed pass off: the `materialize` line embeds through whichever provider
-`ATIF_SQL_EMBED_PROVIDER` names in the crontab's environment or in `~/.env`, so it sends
-nothing only when that is `gemma`.
+turns the embed pass off: the `materialize` line embeds through the provider
+`ATIF_SQL_EMBED_PROVIDER` names in the crontab's environment or in `~/.env`. With the variable
+unset, a corpus that already holds a Cohere store embeds through `cohere`, and every other
+corpus embeds through the local provider, `gemma`. The line sends nothing under `gemma`.
 
 Both paid calls take a Bedrock bearer token from a file when one exists: the file
 `ATIF_SQL_BEDROCK_TOKEN_FILE` names, or the script's default,
@@ -110,10 +111,11 @@ non-empty file's contents as `AWS_BEARER_TOKEN_BEDROCK`. With no token file the 
 to the default AWS credential chain. The script unsets `AWS_PROFILE` and `AWS_DEFAULT_PROFILE`,
 so a named profile is never what pays.
 
-With `ATIF_SQL_EMBED_PROVIDER=gemma`, `embed` and `search` run EmbeddingGemma 2 on
+Under the `gemma` provider, `embed` and `search` run EmbeddingGemma 2 on
 this machine instead and send no step text or query anywhere; the only network
 call that provider makes is the one-time model download from Hugging Face, at
-a pinned revision. It needs the `local` extra (`uv tool install 'atif-sql[local]'`).
+a pinned revision. It needs the `local` extra (`uv tool install 'atif-sql[local]'`), and
+without the extra it stops with the install command and never falls back to Bedrock.
 
 Two commands download a DuckDB extension from DuckDB's extension repository
 the first time they need it, and send nothing from a transcript when they do:

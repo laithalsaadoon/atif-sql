@@ -52,7 +52,7 @@ current. Without it, `sessions`, `find`, `read` and `query` still answer, after 
 parsing each session file, which is slow on a large history.
 
 Each command hands the next what it needs. Each is free except `search`, which is free with the
-local embedding provider and pays for one query embedding on Amazon Bedrock by default. The other
+local embedding provider and pays for one query embedding on Amazon Bedrock with the Cohere provider. The other
 two commands that can cost money, `embed` and `analyze --no-dry-run`, are in section 6:
 
 | Move | Command | What comes back | Your next move |
@@ -230,7 +230,7 @@ no embeddings table exists and that
 `` `atif-sql embed --all --dry-run` previews the run that fills it ``. The hints after
 `no_embeddings`, a bare `embed`, `embedding_mismatch` and a store that can't be opened name the same
 preview, then `embed --limit N` or `--all`. Each one says that embedding calls a paid model under
-the default provider. None of them is your next move. Put it to the person with its cost
+the Cohere provider. None of them is your next move. Put it to the person with its cost
 (section 6).
 
 | Exit | What it means | Your next move |
@@ -256,7 +256,7 @@ calls no model.
 | Command | What a real run sends and spends | What is free |
 | --- | --- | --- |
 | `atif-sql analyze --no-dry-run` | Session text to language models, which write labels, and with `--narrate` and `--review` the narrations and findings. By default a run stops at 50 sessions per stage and 25 USD, and the plan's `llm_budget` states the ceilings in force | `atif-sql analyze` with any flags except `--no-dry-run`: a dry run that prints the plan and a cost estimate for the stages those flags select, and writes nothing |
-| `atif-sql embed --limit N`, or `--all` | Step messages to an embedding model, in batches, with no dollar ceiling. The first real run also downloads a DuckDB extension of 242 MB. A bare `atif-sql embed` exits 64, because a real run needs a scope | `atif-sql embed --limit N --dry-run`: the plan, with its `candidates` and `batches` and no dollar figure |
+| `atif-sql embed --limit N`, or `--all` | Step messages to an embedding model, in batches, with no dollar ceiling. The first real run also downloads a DuckDB extension of 93 MB. A bare `atif-sql embed` exits 64, because a real run needs a scope | `atif-sql embed --limit N --dry-run`: the plan, with its `candidates` and `batches` and no dollar figure |
 | `atif-sql search '<text>'` | The query text, for one query embedding per call | With nothing embedded it exits 2 before it embeds the query |
 
 The crontab lines that `atif-sql cron install` prints run `embed` every ten minutes and
@@ -264,8 +264,10 @@ The crontab lines that `atif-sql cron install` prints run `embed` every ten minu
 them. Printing the lines is free. Never add them to a crontab, or turn them back on, without the
 person's say-so.
 
-With `ATIF_SQL_EMBED_PROVIDER=gemma` the embedding model runs on the machine, and `embed` and
-`search` cost nothing and send nothing to Bedrock. That provider is the person's to set up. To see
+Under the local provider, `gemma`, the embedding model runs on the machine, and `embed` and
+`search` cost nothing and send nothing to Bedrock. A history uses it unless it already holds
+Cohere embeddings or `ATIF_SQL_EMBED_PROVIDER=cohere` is set. Its `local` extra is the person's
+to install. To see
 which provider is in force, run `atif-sql embed --limit 1 --dry-run`: its plan names the `provider`,
 and it calls nothing.
 [What costs money](quickstart.md#what-costs-money) has the models and the regions.
