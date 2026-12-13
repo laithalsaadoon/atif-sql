@@ -219,7 +219,7 @@ downloads it into DuckDB's own extension directory, so the recipe above doesn't 
 **Prebuilt wheel coverage is complete on every glibc target.** Every package in the closure
 that ships native code has a wheel CPython 3.13 installs (cp313 or abi3) for manylinux x86_64,
 manylinux aarch64, macOS arm64, and Windows x86_64, so a first `uvx atif-sql` compiles nothing
-on any of them (read off `uv.lock` on 2026-12-12: duckdb, jiter, polars-runtime-32, pyarrow,
+on any of them (read off `uv.lock` on 2026-12-13: duckdb, jiter, polars-runtime-32, pyarrow,
 pydantic-core and zstandard). Check it again when a native package joins the closure. The
 `local` extra's native packages have the same four wheels (read off PyPI on 2026-12-13 for the
 versions `uv.lock` holds: hf-xet, numpy, onnxruntime, protobuf, pyyaml and tokenizers), so
