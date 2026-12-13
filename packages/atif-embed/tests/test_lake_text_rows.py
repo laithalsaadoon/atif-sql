@@ -256,7 +256,9 @@ class TestLakeTextRows:
 
 class TestBackfillCommits:
     def _run(self, tmp_path: Path, rows: LakeTextRows, **kw: Any) -> Any:
-        settings = EmbedSettings(lance_uri=tmp_path / "lance", batch_size=2, embed_concurrency=2)
+        settings = EmbedSettings(
+            embed_provider="cohere", lance_uri=tmp_path / "lance", batch_size=2, embed_concurrency=2
+        )
         return asyncio.run(
             run_backfill(
                 corpus_root=Path("corpus"),

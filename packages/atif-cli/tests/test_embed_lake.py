@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from loguru import logger
 
 from atif_cli.app import embed, materialize, query, search
 from atif_cli.embed_lake import lake_steps_port
@@ -196,8 +197,17 @@ class _FakeCohere:
 
 @pytest.fixture(autouse=True)
 def _fake_cohere(monkeypatch: pytest.MonkeyPatch) -> None:  # pyright: ignore[reportUnusedFunction]
-    for var in ("ATIF_SQL_CORPUS_ROOT", "ATIF_SQL_LANCE_URI", "ATIF_SQL_EMBED_MODEL_ID"):
+    for var in (
+        "ATIF_SQL_CORPUS_ROOT",
+        "ATIF_SQL_LANCE_URI",
+        "ATIF_SQL_EMBED_MODEL_ID",
+        "ATIF_SQL_GEMMA_VARIANT",
+        "ATIF_SQL_OUTPUT_DIMENSION",
+    ):
         monkeypatch.delenv(var, raising=False)
+    # Named: a corpus with no store would otherwise get the local provider.
+    # TestProviderDefaultOverTheLake unsets it.
+    monkeypatch.setenv("ATIF_SQL_EMBED_PROVIDER", "cohere")
     monkeypatch.setattr(
         "atif_embed.infrastructure.cohere_bedrock.CohereBedrockEmbedder", _FakeCohere
     )
@@ -729,6 +739,159 @@ class TestSearchOverTheLake:
             search, "x", corpus_root=corpus, all_corpora=True, lake=False, fmt=OutputFormat.JSON
         )
         assert code == EXIT_CODES["invalid_input"]
+
+
+class TestProviderDefaultOverTheLake:
+    """With no provider named, the corpus's stores decide, on the lake path too."""
+
+    def test_a_corpus_with_no_store_plans_the_local_provider_from_the_lake(
+        self, corpus: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        monkeypatch.delenv("ATIF_SQL_EMBED_PROVIDER")
+        plan = _plan(corpus, capsys)
+        assert plan["discovery"] == "lake-full"
+        assert plan["provider"] == "gemma"
+        assert plan["store"] == str(corpus / "embeddings_lance_gemma_q4")
+        assert not _store(corpus).exists()
+
+    def test_a_cohere_store_keeps_its_provider_and_its_watermark(
+        self, corpus: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _embed_all(corpus, capsys)
+        mark = _watermark(corpus)
+        assert mark is not None
+        monkeypatch.delenv("ATIF_SQL_EMBED_PROVIDER")
+        plan = _plan(corpus, capsys)
+        assert (plan["provider"], plan["store"]) == ("cohere", str(_store(corpus)))
+        assert plan["discovery"] == "lake-unchanged"
+        assert _embed_all(corpus, capsys)["rows_processed"] == 0
+        assert _watermark(corpus) == mark
+        assert _search(corpus, capsys, k=5)
+        assert not (corpus / "embeddings_lance_gemma_q4").exists()
+
+    def test_all_corpora_reads_every_store_under_the_selected_corpus_provider(
+        self,
+        corpus: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        other_source = tmp_path / "src-two" / "projects"
+        _write_session(other_source, SESSION_C, _session_c(SESSION_C))
+        other = tmp_path / "corpus-two"
+        _materialize(other_source, other, capsys)
+        rebuild(corpus_root=[corpus, other], fmt=OutputFormat.JSON)
+        capsys.readouterr()
+        _embed_all(corpus, capsys)
+        _embed_all(other, capsys)
+        monkeypatch.delenv("ATIF_SQL_EMBED_PROVIDER")
+        hits = _search(corpus, capsys, k=50, all_corpora=True)
+        assert {hit["corpus"] for hit in hits} == {"corpus-one", "corpus-two"}
+
+
+class _LocalModel:
+    """A tokenizer and an ONNX session stand-in for the local provider: one unit vector each."""
+
+    def encode_batch(self, texts: list[str]) -> list[Any]:
+        return [type("Encoding", (), {"ids": [2, 10, 1]}) for _ in texts]
+
+    def run(self, _outputs: list[str], feed: dict[str, Any]) -> list[Any]:
+        import numpy as np
+
+        rows = np.zeros((len(feed["input_ids"]), 768), dtype=np.float32)
+        rows[:, 0] = 1.0
+        return [rows]
+
+
+class _ForbiddenCohere:
+    def __init__(self, settings: object) -> None:
+        del settings
+        pytest.fail("the paid provider was built")
+
+
+class TestAllCorporaAcrossProviders:
+    """One corpus embedded with Cohere, one with the local provider, nothing set."""
+
+    @pytest.fixture
+    def mixed(
+        self,
+        corpus: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> tuple[Path, Path]:
+        import numpy as np
+
+        from atif_embed.infrastructure.gemma_local import LoadedModel
+
+        other_source = tmp_path / "src-two" / "projects"
+        _write_session(other_source, SESSION_C, _session_c(SESSION_C))
+        other = tmp_path / "corpus-two"
+        _materialize(other_source, other, capsys)
+        rebuild(corpus_root=[corpus, other], fmt=OutputFormat.JSON)
+        capsys.readouterr()
+        _embed_all(corpus, capsys)  # Cohere, by the module's variable
+
+        model = _LocalModel()
+
+        def load(_settings: object) -> LoadedModel:
+            return LoadedModel(
+                tokenizer=model,
+                session=model,
+                pad_id=0,
+                extra_inputs=(),
+                errors=(RuntimeError,),
+                np=np,
+            )
+
+        monkeypatch.setattr("atif_embed.infrastructure.gemma_local.load_onnx_model", load)
+        monkeypatch.setattr("atif_embed.infrastructure.gemma_local.missing_local_modules", list)
+        monkeypatch.setenv("ATIF_SQL_EMBED_PROVIDER", "gemma")
+        _embed_all(other, capsys)
+        monkeypatch.delenv("ATIF_SQL_EMBED_PROVIDER")
+        monkeypatch.setattr(
+            "atif_embed.infrastructure.cohere_bedrock.CohereBedrockEmbedder", _ForbiddenCohere
+        )
+        return corpus, other
+
+    @pytest.mark.parametrize("selected", [0, 1])
+    def test_the_search_is_local_whichever_corpus_is_selected_and_says_what_it_left_out(
+        self, mixed: tuple[Path, Path], capsys: pytest.CaptureFixture[str], selected: int
+    ) -> None:
+        """Selection order must not decide whether a search bills, and nothing is dropped silently."""
+        lines: list[str] = []
+        sink = logger.add(lambda message: lines.append(str(message)), level="WARNING")
+        try:
+            hits = _search(mixed[selected], capsys, k=50, all_corpora=True)
+        finally:
+            logger.remove(sink)
+        assert {hit["corpus"] for hit in hits} == {"corpus-two"}
+        (line,) = [line for line in lines if "--all-corpora reads embeddings" in line]
+        assert "search --all-corpora reads embeddings with the gemma (q4) provider" in line
+        assert "read corpus-two" in line
+        assert "left out corpus-one (its vectors are Cohere's" in line
+        assert "ATIF_SQL_EMBED_PROVIDER=cohere reads it" in line
+
+    def test_naming_cohere_reads_the_cohere_corpus_and_says_so(
+        self,
+        mixed: tuple[Path, Path],
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        monkeypatch.setattr(
+            "atif_embed.infrastructure.cohere_bedrock.CohereBedrockEmbedder", _FakeCohere
+        )
+        monkeypatch.setenv("ATIF_SQL_EMBED_PROVIDER", "cohere")
+        lines: list[str] = []
+        sink = logger.add(lambda message: lines.append(str(message)), level="WARNING")
+        try:
+            hits = _search(mixed[1], capsys, k=50, all_corpora=True)
+        finally:
+            logger.remove(sink)
+        assert {hit["corpus"] for hit in hits} == {"corpus-one"}
+        assert any(
+            "left out corpus-two (its vectors are the local model's q4" in ln for ln in lines
+        )
 
 
 class TestCompactBudget:

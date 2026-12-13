@@ -33,7 +33,9 @@ DIM = 8
 
 @pytest.fixture
 def settings(tmp_path: Path) -> EmbedSettings:
-    return EmbedSettings(lance_uri=tmp_path / "lance", batch_size=2, embed_concurrency=2)
+    return EmbedSettings(
+        embed_provider="cohere", lance_uri=tmp_path / "lance", batch_size=2, embed_concurrency=2
+    )
 
 
 @pytest.fixture

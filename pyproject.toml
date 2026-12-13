@@ -56,18 +56,15 @@ dependencies = [
 ]
 
 # The one optional extra, held equal to the members' extras by the same test that holds
-# `dependencies` to their union. `local` runs EmbeddingGemma 2 on this machine for `embed`
-# and `search` (ATIF_SQL_EMBED_PROVIDER=gemma); without it every command still works and
-# embedding goes to Cohere on Bedrock. On Linux, `uv tool install 'atif-sql[local]'
-# --torch-backend cpu` keeps PyPI's CUDA torch wheels, and their gigabytes of nvidia
-# libraries, off a machine that will not use them.
+# `dependencies` to their union. `local` runs EmbeddingGemma 2 on this machine through ONNX
+# Runtime for `embed` and `search` (ATIF_SQL_EMBED_PROVIDER=gemma). Without it every other
+# command still works, and embedding needs the extra or the Cohere provider on Bedrock.
 [project.optional-dependencies]
 local = [
-    "pillow>=12.3.0",
-    "sentence-transformers>=6.1.0",
-    "torch>=2.14",
-    "torchvision>=0.29",
-    "transformers>=5.19.0",
+    "huggingface-hub>=2.6.0",
+    "numpy>=2.5.5",
+    "onnxruntime>=1.32.0",
+    "tokenizers>=0.23.3",
 ]
 
 [project.scripts]
@@ -129,25 +126,10 @@ compile-bytecode = true
 link-mode = "clone"
 # litellm caps filelock below 4 (`filelock<4.0` in every release through 1.106.6), and
 # filelock's CVE fixes ship only in 4.2.1. litellm is a dev-only test oracle, and a fresh
-# install of the published package already resolves filelock 4 through huggingface-hub and
-# torch, so the override makes the lock match what users get. Delete it once a litellm
-# release in the cooldown window lifts the cap.
+# install of the published package with its `local` extra already resolves filelock 4
+# through huggingface-hub, so the override makes the lock match what users get. Delete it
+# once a litellm release in the cooldown window lifts the cap.
 override-dependencies = ["filelock>=4.2.1"]
-
-# torch and torchvision on Linux come from PyTorch's CPU-only index, so uv.lock carries
-# no CUDA build and none of the nvidia-* and cuda-* wheels PyPI's Linux torch requires
-# (gigabytes, under NVIDIA's own license). `explicit` keeps every other package on PyPI.
-# The index publishes PEP 700 upload times (`data-upload-time` on each file link), so the
-# cooldown above applies to it as it does to PyPI. macOS and Windows take PyPI's
-# builds, which are CPU-only there. A CUDA machine that wants bf16 installs its own torch.
-[tool.uv.sources]
-torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
-torchvision = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
-
-[[tool.uv.index]]
-name = "pytorch-cpu"
-url = "https://download.pytorch.org/whl/cpu"
-explicit = true
 
 [dependency-groups]
 dev = [
@@ -159,6 +141,10 @@ dev = [
     "harbor>=0.22.0,<1",
     "litellm>=1.92.0",
     "hypothesis>=6.157.0",
+    # The local embedding adapter builds its model inputs with numpy, which only the `local`
+    # extra installs. Here so its tests feed a fake ONNX session real arrays in every
+    # environment, with or without the extra.
+    "numpy>=2.5.5",
     "import-linter>=2.3",
     "lefthook>=2.1.6",
     "pytest>=9.0.3",

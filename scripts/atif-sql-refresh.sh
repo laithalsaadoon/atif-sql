@@ -8,8 +8,8 @@
 #                      quiescence, so the steady-state tick converts only the
 #                      sessions that moved. Embedding PIGGYBACKS here (decision
 #                      record): after each materialize pass the lane runs
-#                      `atif-sql embed --limit 500` per corpus — Cohere embed
-#                      pricing makes 500 steps cost fractions of a cent, the
+#                      `atif-sql embed --limit 500` per corpus — free under the
+#                      local provider, and under Cohere 500 steps cost fractions of a cent, the
 #                      anti-join means a steady-state tick embeds only what
 #                      just materialized, and riding the same lane means no
 #                      third crontab line / lock / failure mode. A dedicated
@@ -526,25 +526,33 @@ fi
 # when the store or its config needs an OPERATOR — a state no retry can clear.
 # Retrying those anyway is how the 2026-08-24 schema-stale condition burned
 # 400+ identical 10-minute ticks over 3 days with zero escalation. On 78 this
-# lane logs ONE loud TERMINAL line, drops a marker keyed on the store path +
-# its mtime, and skips embed for that corpus until the store's directory
-# mtime changes (an rm -rf, a rebuild, a restore — any operator touch clears
-# it). Every other nonzero exit stays transient: next tick retries.
+# lane logs ONE loud TERMINAL line, drops a marker, and skips embed for that
+# corpus until something the failure can depend on changes:
+#   * the store's files (an rm -rf, a rebuild, a restore: any operator touch);
+#   * the store's path, the provider in force, or whether that provider's
+#     libraries are installed. The local provider without its `local` extra
+#     exits 78 with no store on disk at all, so nothing about a store can ever
+#     tell the lane that the extra has since been installed.
+# Every other nonzero exit stays transient: next tick retries.
+
+embed_status_json() {
+  # `atif-sql status` is read-only and fast, and it answers under the SAME
+  # CLAUDE_CONFIG_DIR/ATIF_SQL_SOURCE_ROOT exports this tick runs under.
+  "$ATIF_SQL" status --format json 2>/dev/null 9>&-
+}
 
 embed_store_dir() {
   # Resolve the corpus's Lance store directory the same way atif-embed does:
-  # the ATIF_SQL_LANCE_URI override, else the selected provider's directory
-  # under the corpus root, which `atif-sql status` reports as embeddings_store
-  # (embeddings_lance for Cohere, embeddings_lance_gemma for EmbeddingGemma 2).
-  # `atif-sql status` is read-only and fast, and it answers under the SAME
-  # CLAUDE_CONFIG_DIR/ATIF_SQL_SOURCE_ROOT exports this tick runs under. A
-  # status without embeddings_store (an older CLI) falls back to Cohere's.
+  # the ATIF_SQL_LANCE_URI override, else the directory of the provider in
+  # force under the corpus root, which `atif-sql status` reports as
+  # embeddings_store (embeddings_lance for Cohere; embeddings_lance_gemma_q4 or
+  # embeddings_lance_gemma for EmbeddingGemma 2, by variant). $1 is the status
+  # JSON. A status without embeddings_store (an older CLI) falls back to Cohere's.
   if [ -n "${ATIF_SQL_LANCE_URI:-}" ]; then
     printf '%s\n' "$ATIF_SQL_LANCE_URI"
     return
   fi
-  local status_json store corpus_root
-  status_json="$("$ATIF_SQL" status --format json 2>/dev/null 9>&-)"
+  local status_json="$1" store corpus_root
   store="$(printf '%s\n' "$status_json" \
     | sed -n 's/.*"embeddings_store": *"\([^"]*\)".*/\1/p' | head -n 1)"
   if [ -n "$store" ]; then
@@ -554,6 +562,19 @@ embed_store_dir() {
   corpus_root="$(printf '%s\n' "$status_json" \
     | sed -n 's/.*"corpus_root": *"\([^"]*\)".*/\1/p' | head -n 1)"
   [ -n "$corpus_root" ] && printf '%s/embeddings_lance\n' "$corpus_root"
+}
+
+embed_cause_state() {
+  # The provider in force and whether its libraries are installed, as status
+  # reports them ("gemma false", "cohere true"). $1 is the status JSON. Empty
+  # for a CLI whose status reports neither, and the marker then keys on the
+  # store's files alone, as it did before status carried these.
+  local status_json="$1" provider installed
+  provider="$(printf '%s\n' "$status_json" \
+    | sed -n 's/.*"embed_provider": *"\([^"]*\)".*/\1/p' | head -n 1)"
+  installed="$(printf '%s\n' "$status_json" \
+    | sed -n 's/.*"embed_provider_installed": *\(true\|false\).*/\1/p' | head -n 1)"
+  [ -n "$provider$installed" ] && printf '%s %s\n' "$provider" "$installed"
 }
 
 store_mtime() {
@@ -574,19 +595,30 @@ run_embed_piggyback() {
   # the lane — the corpus write already succeeded.
   local name="$1"
   local marker="$RUN_DIR/atif-sql-embed-terminal-$name.marker"
-  local store_dir
-  store_dir="$(embed_store_dir)"
+  local status_json store_dir cause
+  status_json="$(embed_status_json)"
+  store_dir="$(embed_store_dir "$status_json")"
+  cause="$(embed_cause_state "$status_json")"
 
   if [ -f "$marker" ]; then
-    local recorded_mtime current_mtime
+    # Marker lines: store path, store mtime, reason, cause state. A marker
+    # written before the fourth line existed keys on the mtime alone.
+    local recorded_store recorded_mtime recorded_reason recorded_cause current_mtime
+    recorded_store="$(sed -n '1p' "$marker")"
     recorded_mtime="$(sed -n '2p' "$marker")"
+    recorded_reason="$(sed -n '3p' "$marker")"
+    recorded_cause="$(sed -n '4p' "$marker")"
     current_mtime="$(store_mtime "$store_dir")"
-    if [ "$current_mtime" = "$recorded_mtime" ]; then
-      log "$name: embed suppressed (terminal condition persists; clear by fixing the store at $store_dir)"
+    if [ "$current_mtime" != "$recorded_mtime" ]; then
+      log "$name: terminal marker cleared (store mtime changed at $store_dir) — resuming embed"
+      rm -f "$marker"
+    elif [ -n "$recorded_cause" ] && { [ "$cause" != "$recorded_cause" ] || [ "$store_dir" != "$recorded_store" ]; }; then
+      log "$name: terminal marker cleared (provider, install or store path changed: '$recorded_cause' at $recorded_store -> '$cause' at $store_dir) — resuming embed"
+      rm -f "$marker"
+    else
+      log "$name: embed suppressed (terminal condition persists: $recorded_reason; it clears when the store at $store_dir, the provider in force or its install changes)"
       return 0
     fi
-    log "$name: terminal marker cleared (store mtime changed at $store_dir) — resuming embed"
-    rm -f "$marker"
   fi
 
   local embed_err="$RUN_DIR/atif-sql-embed-$name.stderr"
@@ -599,8 +631,8 @@ run_embed_piggyback() {
     local reason
     reason="$(sed -n 's/.*"message": *"\([^"]*\)".*/\1/p' "$embed_err" | head -n 1 | cut -c1-200)"
     [ -n "$reason" ] || reason="exit 78 with no parseable error envelope"
-    printf '%s\n%s\n%s\n' "$store_dir" "$(store_mtime "$store_dir")" "$reason" > "$marker"
-    log "TERMINAL: embed for $name requires operator action ($reason) — suppressing retries until store mtime changes"
+    printf '%s\n%s\n%s\n%s\n' "$store_dir" "$(store_mtime "$store_dir")" "$reason" "$cause" > "$marker"
+    log "TERMINAL: embed for $name requires operator action ($reason) — suppressing retries until the store, the provider in force or its install changes"
   else
     log "$name: embed FAILED (exit $rc, non-fatal; next tick retries)"
   fi

@@ -146,7 +146,7 @@ def test_the_shared_hint_names_the_preview_first_and_the_cost() -> None:
     assert EMBED_HINT.index("--dry-run") < EMBED_HINT.index("--limit N")
     assert EMBED_HINT.index("--limit N") < EMBED_HINT.index("--all`;")
     assert EMBED_COST in EMBED_HINT
-    assert "paid model on Amazon Bedrock under the default provider" in EMBED_COST
+    assert "paid model on Amazon Bedrock under the cohere provider" in EMBED_COST
     assert "free with ATIF_SQL_EMBED_PROVIDER=gemma" in EMBED_COST
     assert "--no-dry-run" not in EMBED_HINT
 
@@ -193,7 +193,7 @@ def test_a_message_that_follows_the_rule_passes() -> None:
         'hint = "preview with `atif-sql embed --all --dry-run`, then embed; the run is paid"\n'
         'bounded = "`atif-sql embed --limit 500` is paid; `--dry-run` previews it"\n'
         'note = "`atif-sql analyze --no-dry-run` calls paid models"\n'
-        'find = "`atif-sql search` embeds the query, a paid call under the default provider"\n'
+        'find = "`atif-sql search` embeds the query, a paid call under the cohere provider"\n'
         'def f():\n    """``atif-sql embed --all`` embeds every step."""\n'
         # Words that only look like the command.
         'other = "the embedding store holds embeddings for atif_embed --all the time"\n'

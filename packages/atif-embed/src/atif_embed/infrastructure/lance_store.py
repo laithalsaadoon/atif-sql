@@ -324,7 +324,7 @@ def has_table(conn: StoreConnection) -> bool:
             f"can't open ({dataset}); its newest manifest may be damaged or partly written. "
             "Restore the store from a backup, or move it aside and embed again: "
             "`atif-sql embed --all --dry-run` previews the run, which calls a paid model under "
-            "the default provider"
+            "the cohere provider"
         )
         raise EmbeddingStoreUnreadable(msg)
     return False

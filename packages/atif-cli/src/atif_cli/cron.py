@@ -145,10 +145,11 @@ def cost_note() -> str:
     return "\n".join(
         (
             "#",
-            "# Cost: two of these lanes call a paid model on Amazon Bedrock, unattended.",
+            "# Cost: these lanes can call a paid model on Amazon Bedrock, unattended.",
             "#   materialize  After each pass over a Claude Code corpus it runs",
             f"#                `atif-sql {EMBED_LANE_COMMAND}`",
-            "#                (no charge when ATIF_SQL_EMBED_PROVIDER=gemma).",
+            "#                (paid under the cohere provider; free under the local one,",
+            "#                gemma, once `uv tool install 'atif-sql[local]'` has run).",
             "#   llm          Once a day, for each Claude Code corpus, it runs",
             f"#                `atif-sql {LLM_LANE_COMMAND}`.",
             "#                Both ceilings are far above what a corpus reaches, so",

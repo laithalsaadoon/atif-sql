@@ -82,11 +82,14 @@ async def run_backfill(
     corpus_root
         Materialized corpus root (the directory containing ``sessions/``).
     settings
-        Embedding settings (model, batch size, concurrency, lance uri).
+        Embedding settings (model, batch size, concurrency, lance uri). A
+        provider or local variant the environment left unset is decided for
+        this corpus first (``EmbedSettings.for_corpus``).
     embedder
         Optional :class:`EmbeddingProvider`; defaults to the provider
         ``settings.embed_provider`` selects (imported lazily so dry runs never
-        load boto3 or torch).
+        load boto3 or ONNX Runtime). A real run checks that provider's
+        libraries are installed before it reads or writes anything.
     text_rows
         Optional :class:`TextRowsPort`; defaults to the contract-layout
         DuckDB reader.
@@ -108,6 +111,11 @@ async def run_backfill(
     """
     import polars as pl
 
+    settings = settings.for_corpus(corpus_root, install_extension=not dry_run)
+    if not dry_run and embedder is None:
+        from atif_embed.infrastructure.providers import ensure_provider_installed
+
+        ensure_provider_installed(settings)
     lance_uri = settings.resolve_lance_uri(corpus_root)
     if text_rows is None:
         from atif_embed.infrastructure.corpus_text_rows import DuckDbTextRows
@@ -116,9 +124,9 @@ async def run_backfill(
     if store is None:
         from atif_embed.infrastructure.lance_store import LanceVectorStore
 
-        # A real run reaches Bedrock anyway, so it may also download the lance
-        # extension the store is written through. A dry run never reaches the
-        # network.
+        # A real run already reaches the network (Bedrock, or the model's
+        # first download), so it may also download the lance extension the
+        # store is written through. A dry run never reaches the network.
         store = LanceVectorStore(
             lance_uri, dim=settings.embedding_dim, install_extension=not dry_run
         )
@@ -168,7 +176,7 @@ async def run_backfill(
         return 0
 
     # Build the provider once for the whole run. dimension / model_id become
-    # the single contract source. Deferred import keeps boto3 and torch off
+    # the single contract source. Deferred import keeps boto3 and ONNX Runtime off
     # the dry-run / nothing-pending paths above, which return before this point.
     if embedder is None:
         from atif_embed.infrastructure.providers import build_embedder
@@ -263,8 +271,11 @@ async def run_backfill(
 
     # Final compaction on the way out, so the next run starts from few
     # fragments and the old versions this run made don't outlive the
-    # retention window.
-    store.optimize()
+    # retention window. A run that wrote nothing into a store that held
+    # nothing skips it: compacting would create an empty dataset, which a
+    # later reader could take for a store this provider had written.
+    if written or stored:
+        store.optimize()
 
     # A watermark may only move past rows that are all stored: a failed row
     # has to be found again next run, and a run cut short by --limit never
@@ -289,7 +300,8 @@ def embed_query(text: str, *, settings: EmbedSettings) -> list[float]:
     Thin shim over the selected provider (imported lazily): returns a float
     query vector of length ``settings.embedding_dim``. Cohere forces ``float``
     for queries even when documents were stored int8; EmbeddingGemma 2 embeds
-    under its ``SearchQuery`` prompt.
+    under its search prompt. ``settings`` are the ones decided for the corpus
+    being searched (``EmbedSettings.for_corpus``).
     """
     from atif_embed.infrastructure.providers import build_embedder
 

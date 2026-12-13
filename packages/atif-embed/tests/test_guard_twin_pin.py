@@ -32,11 +32,12 @@ from atif_embed.domain.embedding_guard import RECOVERY_HINT
 #: run carries an explicit scope: a bare ``atif-sql embed`` exits 64, so a hint
 #: prescribing it hands the operator a command that fails.
 EXPECTED_RECOVERY_HINT = (
-    "To embed again under the new provider, remove the Lance store directory "
-    "(ATIF_SQL_LANCE_URI, or <corpus-root>/embeddings_lance by default), preview with "
+    "To embed again under the new provider, remove the Lance store directory this command "
+    "bound (`atif-sql status --format json` prints it as `embeddings_store`; it is "
+    "ATIF_SQL_LANCE_URI when that is set), preview with "
     "`atif-sql embed --all --dry-run`, then run `atif-sql embed --all` (a bare `atif-sql embed` "
     "exits 64: a real run needs an explicit scope). Embedding calls a paid model on Amazon "
-    "Bedrock under the default provider and is free with ATIF_SQL_EMBED_PROVIDER=gemma."
+    "Bedrock under the cohere provider and is free under the gemma provider."
 )
 
 #: packages/atif-embed/tests/ -> packages/
@@ -102,7 +103,13 @@ class TestRecoveryHintTwinsAgree:
         assert "~/.atif-sql" not in _duck_guard_source()
         assert "~/.atif-sql" not in _embed_guard_source()
 
-    @pytest.mark.parametrize("fragment", ["ATIF_SQL_LANCE_URI", "<corpus-root>/embeddings_lance"])
+    def test_neither_twin_names_one_providers_directory(self) -> None:
+        """The store to remove is the bound one; `embeddings_lance` is only Cohere's."""
+        assert "embeddings_lance" not in RECOVERY_HINT
+        assert "embeddings_lance" not in _module_constant(_duck_guard_source(), "RECOVERY_HINT")
+        assert "default provider" not in RECOVERY_HINT
+
+    @pytest.mark.parametrize("fragment", ["ATIF_SQL_LANCE_URI", "`embeddings_store`"])
     def test_both_twins_name_the_real_store_locations(self, fragment: str) -> None:
         assert fragment in RECOVERY_HINT
         assert fragment in _module_constant(_duck_guard_source(), "RECOVERY_HINT")

@@ -101,6 +101,7 @@ if TYPE_CHECKING:
 
     from atif_corpus.application.materialize import MaterializationReport
     from atif_duck.infrastructure.lake import LakeCorpus
+    from atif_embed.domain.errors import DomainError as EmbedDomainError
     from atif_embed.infrastructure.settings import EmbedSettings
 
 #: What ``atif-sql --help`` opens with: the product's one-line description. It
@@ -1184,26 +1185,122 @@ def materialize(
 # ---------------------------------------------------------------------------
 
 
-def _embed_settings(fmt: OutputFormat) -> EmbedSettings:
-    """The embedding settings from the environment, or exit 64 naming the bad one.
+def _decided_embed_settings(
+    fmt: OutputFormat,
+    corpus_root: Path,
+    *,
+    install_extension: bool = False,
+    all_corpora: bool = False,
+) -> EmbedSettings:
+    """The embedding settings for one corpus, or exit 64 naming the bad one.
+
+    ``ATIF_SQL_EMBED_PROVIDER`` and ``ATIF_SQL_GEMMA_VARIANT`` are taken from
+    the environment when set. Unset, the stores ``corpus_root`` already holds
+    vectors in decide them (``EmbedSettings.for_corpus``): a corpus with a
+    Cohere store keeps Cohere, and one with no store gets the local provider,
+    so no command reaches the paid provider unless a store or the environment
+    names it. With ``all_corpora`` every corpus the lake holds has a say
+    (``EmbedSettings.for_corpora``), so the answer doesn't depend on which
+    corpus is selected.
 
     A width the selected provider cannot emit (``ATIF_SQL_OUTPUT_DIMENSION=1024``
     with ``ATIF_SQL_EMBED_PROVIDER=gemma``) is malformed input, not a traceback.
     The error is the one :func:`_invalid_setting` builds for every settings
     class, written here in the format the command was given.
+
+    Raises
+    ------
+    atif_embed.domain.errors.EmbeddingProviderUndecided
+        ``ATIF_SQL_LANCE_URI`` names a store whose recorded model can't be
+        read, and no variable names the provider.
     """
     from pydantic import ValidationError
 
     from atif_embed.infrastructure.settings import EmbedSettings
 
     try:
-        return EmbedSettings()
+        settings = EmbedSettings()
+        if all_corpora and settings.lance_uri is None:
+            return settings.for_corpora(_lake_corpus_roots() or [corpus_root])
+        return settings.for_corpus(corpus_root, install_extension=install_extension)
     except ValidationError as exc:
         err = _invalid_setting(exc)
         if err is None:
             raise
         emit_error(err, fmt)
         raise SystemExit(err.exit_code) from exc
+
+
+def _embed_settings(
+    fmt: OutputFormat,
+    corpus_root: Path,
+    *,
+    install_extension: bool = False,
+    all_corpora: bool = False,
+) -> EmbedSettings:
+    """:func:`_decided_embed_settings`, or exit 78 when the provider can't be decided.
+
+    For the commands that embed or rank: with the provider unknown they can
+    neither call the right model nor check the store against it, and a guess
+    could bill. The error says why and what to run.
+    """
+    from atif_embed.domain.errors import EmbeddingProviderUndecided
+
+    try:
+        return _decided_embed_settings(
+            fmt, corpus_root, install_extension=install_extension, all_corpora=all_corpora
+        )
+    except EmbeddingProviderUndecided as exc:
+        err = _embed_error(exc)
+        emit_error(err, fmt)
+        raise SystemExit(err.exit_code) from exc
+
+
+def _vector_binding(
+    fmt: OutputFormat, corpus_root: Path, *, all_corpora: bool = False
+) -> tuple[EmbedSettings | None, Path, str | None, int | None]:
+    """What ``query`` and ``status`` bind: the settings, the store, and the identity to check.
+
+    These two never embed, so an undecided provider doesn't stop them: the
+    settings come back ``None`` with the store ``ATIF_SQL_LANCE_URI`` names
+    and no identity, and the store binds unchecked. It can't be read in that
+    state, so there is nothing a check would protect.
+    """
+    from atif_embed.domain.errors import EmbeddingProviderUndecided
+
+    try:
+        settings = _decided_embed_settings(fmt, corpus_root, all_corpora=all_corpora)
+    except EmbeddingProviderUndecided as exc:
+        return None, Path(str(exc.store)), None, None
+    model, dim = settings.expected_embedding_identity()
+    return settings, settings.resolve_lance_uri(corpus_root), model, dim
+
+
+def _lake_corpus_roots() -> list[Path]:
+    """The root of every corpus the lake holds, in name order (empty without a readable lake)."""
+    from atif_duck.infrastructure.lake import LakeLayout, registered_corpora
+    from atif_duck.infrastructure.lake_settings import LakeSettings
+
+    corpora = registered_corpora(LakeLayout(LakeSettings().lake_root))
+    return [corpora[name].root for name in sorted(corpora)]
+
+
+def _embed_error(exc: EmbedDomainError) -> ClassifiedError:
+    """An embedding ``DomainError`` as the error a command prints.
+
+    Terminal against transient decides the exit code: a terminal state (a
+    provider mismatch, the local provider without its extra) needs an
+    operator and exits 78, which the refresh lane answers by suppressing
+    retries; anything else exits 70 and the next tick tries again. The hint
+    is the error's own, when its raiser gave one.
+    """
+    kind = "terminal_state" if exc.terminal else "runtime_error"
+    return ClassifiedError(
+        kind=kind,
+        exit_code=EXIT_CODES[kind],
+        message=str(exc),
+        hint=exc.hint,
+    )
 
 
 def _vector_surface(corpus_root: Path, fmt: OutputFormat) -> dict[str, Any]:
@@ -1218,9 +1315,9 @@ def _vector_surface(corpus_root: Path, fmt: OutputFormat) -> dict[str, Any]:
     import duckdb
 
     from atif_duck.infrastructure.registry import lance_extension_installed
+    from atif_embed.infrastructure.providers import provider_installed
 
-    embed_settings = _embed_settings(fmt)
-    store = embed_settings.resolve_lance_uri(corpus_root)
+    embed_settings, store, _, _ = _vector_binding(fmt, corpus_root)
     con = duckdb.connect()
     try:
         installed = lance_extension_installed(con)
@@ -1241,7 +1338,10 @@ def _vector_surface(corpus_root: Path, fmt: OutputFormat) -> dict[str, Any]:
             "no embeddings store; `atif-sql embed --help` says how to fill one and what a run costs",
         )
     return {
-        "embed_provider": embed_settings.embed_provider,
+        # None when ATIF_SQL_LANCE_URI names a store whose recorded model can't
+        # be read and no variable names the provider.
+        "embed_provider": embed_settings.embed_provider if embed_settings else None,
+        "embed_provider_installed": provider_installed(embed_settings) if embed_settings else None,
         "embeddings_store": str(store),
         "lance_extension_installed": installed,
         "embeddings_store_present": store_present,
@@ -1297,7 +1397,7 @@ def _emit_vector_probe(corpus_root: Path, fmt: OutputFormat) -> None:
     from atif_cli.vector_probe import PROBE_K, probe_store
     from atif_embed.domain.errors import DomainError, LanceExtensionMissing
 
-    store = _embed_settings(fmt).resolve_lance_uri(corpus_root)
+    store = _embed_settings(fmt, corpus_root).resolve_lance_uri(corpus_root)
     try:
         probe = probe_store(store, corpus=corpus_root.name)
     except LanceExtensionMissing as exc:
@@ -1535,6 +1635,9 @@ def status(
                 "json_sessions": coverage.json_sessions,
                 "query_path": coverage.query_path,
                 "layout": storage.as_dict(),
+                "embed_provider": vector["embed_provider"],
+                "embed_provider_installed": vector["embed_provider_installed"],
+                "embeddings_store": vector["embeddings_store"],
                 "lance_extension_installed": vector["lance_extension_installed"],
                 "embeddings_store_present": vector["embeddings_store_present"],
                 "vector_search": vector["vector_search"],
@@ -1750,9 +1853,9 @@ def query(
     from atif_duck.infrastructure.registry import analytics_roots, register
 
     settings = _corpus_settings(None, corpus_root, agent)
-    embed_settings = _embed_settings(fmt)
-    expected_model, expected_dim = embed_settings.expected_embedding_identity()
-    lance_uri = embed_settings.resolve_lance_uri(settings.corpus_root)
+    embed_settings, lance_uri, expected_model, expected_dim = _vector_binding(
+        fmt, settings.corpus_root, all_corpora=all_corpora
+    )
     if all_corpora and not lake:
         err = ClassifiedError(
             kind="invalid_input",
@@ -1781,7 +1884,7 @@ def query(
                     expected_model=expected_model,
                     expected_dim=expected_dim,
                     lake=lake_reader,
-                    lance_uris=_embedding_stores(lake_reader, embed_settings),
+                    lance_uris=_embedding_stores(lake_reader, embed_settings, "query"),
                 )
                 _harden_query_connection(
                     con,
@@ -1847,28 +1950,72 @@ def _per_session_memory_hint(
     return dataclasses.replace(err, hint=PER_SESSION_MEMORY_HINT)
 
 
-def _embedding_stores(lake_reader: Any, embed_settings: Any) -> list[Path] | None:
+def _embedding_stores(
+    lake_reader: Any, embed_settings: EmbedSettings | None, command: str
+) -> list[Path] | None:
     """Every lake corpus's embeddings store, for a connection scoped to all corpora.
 
     ``None`` (bind the selected corpus's store, as before) unless the lake
     reader spans every corpus and the stores follow the per-corpus layout;
     ``ATIF_SQL_LANCE_URI`` names one store for all of them, so there is
     nothing to join.
+
+    One read uses one provider and variant, so a corpus whose vectors were
+    written by another is left out. That is never silent: one warning names
+    the corpora read and each one left out, with what its store holds and
+    the variable that would read it.
     """
     if (
-        lake_reader is None
+        embed_settings is None
+        or lake_reader is None
         or lake_reader.corpus is not None
         or embed_settings.lance_uri is not None
     ):
         return None
+    from loguru import logger
+
     from atif_duck.infrastructure.lake import LakeLayout, registered_corpora
     from atif_duck.infrastructure.lake_settings import LakeSettings
+    from atif_embed.infrastructure.settings import store_holds_vectors
 
     corpora = registered_corpora(LakeLayout(LakeSettings().lake_root))
-    stores: list[Path] = [
-        embed_settings.resolve_lance_uri(corpora[name].root) for name in sorted(corpora)
-    ]
+    stores: list[Path] = []
+    read: list[str] = []
+    left_out: list[str] = []
+    for name in sorted(corpora):
+        store = embed_settings.resolve_lance_uri(corpora[name].root)
+        stores.append(store)
+        if store_holds_vectors(store):
+            read.append(name)
+            continue
+        others = embed_settings.stores_with_vectors(corpora[name].root)
+        left_out.append(
+            f"{name} ({_OTHER_STORE_NOTES[others[0]]})" if others else f"{name} (nothing embedded)"
+        )
+    if left_out:
+        using = embed_settings.embed_provider
+        if using == "gemma":
+            using = f"gemma ({embed_settings.gemma_variant})"
+        logger.warning(
+            "{} --all-corpora reads embeddings with the {} provider: read {}; left out {}",
+            command,
+            using,
+            ", ".join(read) or "no corpus",
+            "; ".join(left_out),
+        )
     return stores or None
+
+
+#: Why a corpus is left out of an ``--all-corpora`` read, by the store it does
+#: hold vectors in (a ``STORE_DIRNAME`` key), with the variable that reads it.
+_OTHER_STORE_NOTES: dict[str, str] = {
+    "cohere": "its vectors are Cohere's; ATIF_SQL_EMBED_PROVIDER=cohere reads it, and each "
+    "search then pays for one query embedding on Amazon Bedrock",
+    "gemma": "its vectors are the local model's fp32 variant; ATIF_SQL_EMBED_PROVIDER=gemma "
+    "with ATIF_SQL_GEMMA_VARIANT=fp32 reads it",
+    "gemma-q4": "its vectors are the local model's q4 variant; ATIF_SQL_EMBED_PROVIDER=gemma "
+    "with ATIF_SQL_GEMMA_VARIANT=q4 reads it",
+}
 
 
 def _attach_query_lake(
@@ -2046,16 +2193,17 @@ def registered_connection(
                     else None
                 )
                 if vss:
-                    embed_settings = _embed_settings(fmt)
-                    expected_model, expected_dim = embed_settings.expected_embedding_identity()
+                    embed_settings, lance_uri, expected_model, expected_dim = _vector_binding(
+                        fmt, root, all_corpora=all_corpora
+                    )
                     register(
                         con,
                         root,
-                        lance_uri=embed_settings.resolve_lance_uri(root),
+                        lance_uri=lance_uri,
                         expected_model=expected_model,
                         expected_dim=expected_dim,
                         lake=lake_reader,
-                        lance_uris=_embedding_stores(lake_reader, embed_settings),
+                        lance_uris=_embedding_stores(lake_reader, embed_settings, command),
                     )
                 else:
                     register(con, root, skip_vss=True, lake=lake_reader)
@@ -2311,24 +2459,35 @@ def embed(
 
     ## Cost
 
-    With the default provider, each step embedded is sent to Cohere Embed v4 on
-    Amazon Bedrock (``global.cohere.embed-v4:0``) with the AWS credentials in
-    your environment, and your AWS account is billed. So a real run needs an
-    explicit scope, ``--limit N`` or ``--all``: a bare ``atif-sql embed`` exits
-    64, so a mistyped command can't start a full backfill. ``--dry-run`` needs
-    no scope, spends nothing and prints the plan.
+    Free under the ``gemma`` provider, which runs EmbeddingGemma 2 on this
+    machine. It needs the ``local`` extra (``uv tool install
+    'atif-sql[local]'``), and its first run downloads the model into
+    ``~/.atif-sql/models``: 207 MB for the ``q4`` variant, 1,117 MB for
+    ``fp32``.
 
-    ``ATIF_SQL_EMBED_PROVIDER=gemma`` runs EmbeddingGemma 2 on this machine at
-    no charge. It needs the ``local`` extra and downloads about 1.5 GB into the
-    Hugging Face cache on first use.
+    Paid under the ``cohere`` provider: each step embedded is sent to Cohere
+    Embed v4 on Amazon Bedrock (``global.cohere.embed-v4:0``) with the AWS
+    credentials in your environment, and your AWS account is billed.
+
+    ``ATIF_SQL_EMBED_PROVIDER`` names the provider. When it is unset, a corpus
+    that already holds a Cohere store keeps ``cohere`` and every other corpus
+    gets ``gemma``, so a run is paid only where a store or the variable says
+    so. ``--dry-run`` needs no scope, spends nothing and prints the plan, the
+    provider included. A real run needs an explicit scope, ``--limit N`` or
+    ``--all``: a bare ``atif-sql embed`` exits 64, so a mistyped command can't
+    start a full backfill.
 
     ## Stores
 
-    The ``cohere`` provider writes ``<corpus_root>/embeddings_lance`` and
-    ``gemma`` writes ``<corpus_root>/embeddings_lance_gemma``. Each store is
-    stamped with its model and width, and ``search`` reads the store of the
-    provider selected when it runs. ``embed`` takes no ``--agent``: for the
-    Codex corpus, set ``ATIF_SQL_AGENT=codex`` or pass ``--corpus-root``.
+    ``cohere`` writes ``<corpus_root>/embeddings_lance``. ``gemma`` writes
+    ``<corpus_root>/embeddings_lance_gemma_q4`` under its ``q4`` variant and
+    ``<corpus_root>/embeddings_lance_gemma`` under ``fp32``, whose vectors are
+    not interchangeable. ``ATIF_SQL_GEMMA_VARIANT`` names the variant. When it
+    is unset, a corpus that already holds the ``fp32`` store keeps ``fp32``
+    and every other corpus gets ``q4``. Each store is stamped with its model
+    and width, and ``search`` reads the store of the provider selected when
+    it runs. ``embed`` takes no ``--agent``: for the Codex corpus, set
+    ``ATIF_SQL_AGENT=codex`` or pass ``--corpus-root``.
 
     ## Which steps are read
 
@@ -2354,8 +2513,9 @@ def embed(
 
     ## The lance extension
 
-    The store is written and read through DuckDB's lance extension, a 242 MB
-    download from the extension repository. ``query`` and ``search`` never
+    The store is written and read through DuckDB's lance extension, a 93 MB
+    download from the extension repository that takes 317 MB on disk on Linux
+    x86_64 (both vary by platform). ``query`` and ``search`` never
     install it. A real run here installs it first, and ``--install-extension``
     installs it and exits without calling a model or touching the store (output
     ``{"extension": "lance", "installed": true, "install_path": ...}``). A dry
@@ -2378,8 +2538,9 @@ def embed(
     - 70 ``runtime_error``: a Bedrock, local model, DuckDB or Lance failure;
       safe to retry
     - 78 ``terminal_state``: the store or its configuration needs an operator,
-      such as the gemma provider without the ``local`` extra, so a retry can't
-      succeed
+      so a retry can't succeed. The gemma provider without the ``local`` extra
+      is one: the run stops before it downloads or writes anything, and the
+      hint gives the install and ``ATIF_SQL_EMBED_PROVIDER=cohere``
     - 78 ``lake_unavailable``: ``--prune-orphans`` without a usable lake, or a
       real prune while sessions wait for a lake write
 
@@ -2420,6 +2581,7 @@ def embed(
     from atif_embed.application.embed import run_backfill
     from atif_embed.domain.errors import DomainError
     from atif_embed.infrastructure.corpus_text_rows import DuckDbTextRows
+    from atif_embed.infrastructure.providers import ensure_provider_installed
 
     dry_run = bool(dry_run)
     if not dry_run and limit is None and not all_steps:
@@ -2436,8 +2598,16 @@ def embed(
         raise SystemExit(EXIT_CODES["invalid_input"])
 
     settings = _corpus_settings(None, corpus_root)
-    embed_settings = _embed_settings(fmt)
+    embed_settings = _embed_settings(fmt, settings.corpus_root, install_extension=not dry_run)
     if not dry_run:
+        # Before the lance extension's download: a machine without the local
+        # provider's extra can't use what it would fetch.
+        try:
+            ensure_provider_installed(embed_settings)
+        except DomainError as exc:
+            err = _embed_error(exc)
+            emit_error(err, fmt)
+            raise SystemExit(err.exit_code) from exc
         _install_lance_extension(fmt, quiet=True)
     text_rows: Any = DuckDbTextRows()
     if lake:
@@ -2465,16 +2635,9 @@ def embed(
         # (provider mismatch, unhealable schema) needs an operator, and the
         # refresh lane suppresses retries on 78 instead of re-running an
         # identical failure every tick.
-        kind = "terminal_state" if exc.terminal else "runtime_error"
-        emit_error(
-            ClassifiedError(
-                kind=kind,
-                exit_code=EXIT_CODES[kind],
-                message=str(exc),
-            ),
-            fmt,
-        )
-        raise SystemExit(EXIT_CODES[kind]) from exc
+        err = _embed_error(exc)
+        emit_error(err, fmt)
+        raise SystemExit(err.exit_code) from exc
     if isinstance(result, dict):
         emit_json(result, fmt)
     else:
@@ -2491,7 +2654,7 @@ def _prune_orphans(corpus_root: Path | None, *, dry_run: bool, fmt: OutputFormat
     from atif_embed.infrastructure.lance_store import LanceVectorStore
 
     settings = _corpus_settings(None, corpus_root)
-    embed_settings = _embed_settings(fmt)
+    embed_settings = _embed_settings(fmt, settings.corpus_root)
     lance_uri = embed_settings.resolve_lance_uri(settings.corpus_root)
     pending = read_sink_pending(CorpusLayout(corpus_root=settings.corpus_root).sink_pending_path)
     if pending and not dry_run:
@@ -2573,7 +2736,7 @@ def search(
 
     ## Cost
 
-    One embedding call per search. With the default provider the query text is
+    One embedding call per search. With the ``cohere`` provider the query text is
     sent to Cohere Embed v4 on Amazon Bedrock with the AWS credentials in your
     environment, and your AWS account is billed for that one call. With
     ``ATIF_SQL_EMBED_PROVIDER=gemma`` the query is embedded on this machine at
@@ -2583,7 +2746,7 @@ def search(
 
     The embeddings store must hold rows. ``atif-sql embed --all --dry-run``
     previews the run that fills it at no cost, and ``atif-sql embed --limit N``
-    or ``--all`` runs it, which is paid under the default provider (``atif-sql
+    or ``--all`` runs it, which is paid under the ``cohere`` provider (``atif-sql
     embed --help`` has the detail). With no store or an empty one, ``search``
     exits 2 with a hint. ``search`` takes no ``--agent``: for the Codex corpus,
     set ``ATIF_SQL_AGENT=codex`` or pass ``--corpus-root``.
@@ -2593,7 +2756,9 @@ def search(
     The lake's ``steps`` table when the lake holds this corpus, as for
     ``query``; otherwise, after a one-line warning or with ``--no-lake``, the
     per-session files. ``--all-corpora`` searches every corpus the lake holds,
-    each through its own store, and adds a ``corpus`` column.
+    each through its own store, and adds a ``corpus`` column. One search uses
+    one provider: a corpus embedded by another is left out and named in a
+    warning, and a mix of providers searches with the local one.
 
     ## Output
 
@@ -2697,7 +2862,7 @@ def search(
         raise SystemExit(err.exit_code) from exc
 
     settings = _corpus_settings(None, corpus_root)
-    embed_settings = _embed_settings(fmt)
+    embed_settings = _embed_settings(fmt, settings.corpus_root, all_corpora=all_corpora)
     expected_model, expected_dim = embed_settings.expected_embedding_identity()
     lance_uri = embed_settings.resolve_lance_uri(settings.corpus_root)
 
@@ -2711,7 +2876,7 @@ def search(
                 if lake
                 else None
             )
-            stores = _embedding_stores(lake_reader, embed_settings)
+            stores = _embedding_stores(lake_reader, embed_settings, "search")
             register(
                 con,
                 settings.corpus_root,
@@ -2774,11 +2939,9 @@ def search(
         try:
             qv = embed_query(query_text, settings=embed_settings)
         except DomainError as exc:
-            kind = "terminal_state" if exc.terminal else "runtime_error"
-            emit_error(
-                ClassifiedError(kind=kind, exit_code=EXIT_CODES[kind], message=str(exc)), fmt
-            )
-            raise SystemExit(EXIT_CODES[kind]) from exc
+            err = _embed_error(exc)
+            emit_error(err, fmt)
+            raise SystemExit(err.exit_code) from exc
         try:
             columns, rows = search_rows(
                 con,

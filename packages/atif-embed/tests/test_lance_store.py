@@ -773,7 +773,8 @@ class TestRecoveryHint:
     """
 
     def test_hint_names_the_corpus_relative_default(self) -> None:
-        assert "<corpus-root>/embeddings_lance" in RECOVERY_HINT
+        assert "`embeddings_store`" in RECOVERY_HINT
+        assert "embeddings_lance" not in RECOVERY_HINT
 
     def test_hint_does_not_name_a_home_directory_store(self) -> None:
         assert "~/.atif-sql" not in RECOVERY_HINT
@@ -799,11 +800,11 @@ class TestRecoveryHint:
         # pydantic-settings 2.15.0 declares it on `BaseSettings.__init__`, but
         # pydantic's @dataclass_transform makes pyright synthesize a fresh
         # __init__ from the model fields for every subclass, which shadows it.
-        resolved = EmbedSettings(_env_file=None, lance_uri=None).resolve_lance_uri(  # pyright: ignore[reportCallIssue]
-            tmp_path
-        )
+        cohere = EmbedSettings(_env_file=None, embed_provider="cohere", lance_uri=None)  # pyright: ignore[reportCallIssue]
+        resolved = cohere.resolve_lance_uri(tmp_path)
         assert resolved == tmp_path / "embeddings_lance"
-        assert resolved.name in RECOVERY_HINT
+        # No one provider's directory: the hint points at the store `status` prints.
+        assert resolved.name not in RECOVERY_HINT
 
     def test_a_leftover_hnsw_metric_variable_is_ignored(
         self, monkeypatch: pytest.MonkeyPatch

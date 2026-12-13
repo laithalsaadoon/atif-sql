@@ -8,17 +8,17 @@ changing the code.
 
 This repository ships exactly
 one installable distribution, `atif-sql`, whose only console script is
-`atif-sql = "atif_cli.app:main"` (`pyproject.toml:74`). Every workspace member ships inside that
+`atif-sql = "atif_cli.app:main"` (`pyproject.toml:71`). Every workspace member ships inside that
 one wheel rather than as install targets, and the published name is deliberately split from the
 `atif_cli` module that provides the entry point (`pyproject.toml:16-18`). Install with `uvx atif-sql` or
 `uv tool install atif-sql`.
 
 What follows documents the **internal seam**: the symbols that one workspace member imports from
 another. That seam is enforced rather than conventional: the root `pyproject.toml`
-declares `[tool.importlinter]` over every root package at `pyproject.toml:571-572`, with an
-`independence` contract at `pyproject.toml:623-626` forbidding atif-converter, atif-corpus, atif-duck,
+declares `[tool.importlinter]` over every root package at `pyproject.toml:557-558`, with an
+`independence` contract at `pyproject.toml:609-612` forbidding atif-converter, atif-corpus, atif-duck,
 atif-models, and atif-embed from importing each other at all, and a `forbidden` contract at
-`pyproject.toml:628-632` limiting atif-analytics to atif-models alone. Every symbol below is a real
+`pyproject.toml:614-618` limiting atif-analytics to atif-models alone. Every symbol below is a real
 declaration read at the cited line. Every symbol with three or more import sites across a member
 boundary has an entry. The lake seam comes first by that measure: `LakeLayout` and `LakeSettings` have the
 most import sites of any symbol. Below that count the entries are a selection: the settings
@@ -296,7 +296,7 @@ Raised on a stamped-versus-active `(model, dim)` mismatch, and terminal by desig
 embedding models occupy incompatible spaces, so the store must be dropped and re-embedded rather than
 queried across the switch.
 
-`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:34-49`
+`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:36-51`
 
 ### `EmbedSettings`
 
@@ -304,11 +304,14 @@ queried across the switch.
 class EmbedSettings(BaseSettings):
 ```
 
-Env-driven settings for the embedding pipeline: the provider (`cohere` or `gemma`), each provider's
-model, the output width, batch size, concurrency, the AWS Region, and the Lance store directory.
+Env-driven settings for the embedding pipeline: the provider (`gemma` or `cohere`), each provider's
+model, the local model's variant, the output width, batch size, concurrency, the AWS Region, and
+the Lance store directory. `for_corpus` decides a provider or variant the environment left unset
+from the stores a corpus holds vectors in, and `for_corpora` does the same for a read across
+several corpora.
 [Configuration](configuration.md#embeddings) lists each variable.
 
-`packages/atif-embed/src/atif_embed/infrastructure/settings.py:46-146` (`EmbedSettings`)
+`packages/atif-embed/src/atif_embed/infrastructure/settings.py:142-445` (`EmbedSettings`)
 
 ### `EmptySessionError`
 
@@ -523,7 +526,7 @@ The console-script entry point behind the `atif-sql` command; it replaces loguru
 with WARNING-and-up (`ATIF_SQL_LOG_LEVEL` widens it) so routine reads keep stderr quiet, then hands
 off to the cyclopts app and turns a cyclopts usage error into exit `64`.
 
-`packages/atif-cli/src/atif_cli/app.py:3242-3291`
+`packages/atif-cli/src/atif_cli/app.py:3405-3454`
 
 ### `MaterializationReport`
 
@@ -905,7 +908,7 @@ async def run_backfill(
 Discovers unembedded steps, embeds them, and appends to the Lance store; all its ports default to
 None and are constructed lazily so a dry run never loads boto3.
 
-`packages/atif-embed/src/atif_embed/application/embed.py:63-283`
+`packages/atif-embed/src/atif_embed/application/embed.py:63-294`
 
 ### `scan_source_root`
 

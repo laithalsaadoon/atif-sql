@@ -28,12 +28,14 @@ _FORBIDDEN_EAGER_IMPORTS = (
     "atif_embed",
     "boto3",
     "polars",
-    # The local embedding stack (the optional `local` extra): torch alone takes
-    # seconds to import, and only `embed` and `search` with the gemma provider
-    # need it, loaded inside the adapter.
-    "torch",
-    "transformers",
-    "sentence_transformers",
+    # The local embedding stack (the optional `local` extra): only `embed` and
+    # `search` with the gemma provider need it, loaded by name inside the
+    # adapter. numpy is in the dev environment too, so this entry holds on
+    # every run, with or without the extra.
+    "onnxruntime",
+    "tokenizers",
+    "numpy",
+    "huggingface_hub",
 )
 
 

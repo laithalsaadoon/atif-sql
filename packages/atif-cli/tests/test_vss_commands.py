@@ -5,16 +5,24 @@
 NO live Bedrock calls and no model download: the real-embed path swaps a
 FakeEmbedder in for the Cohere adapter via monkeypatch (the deferred in-body
 import resolves the attribute at call time), search's query embedding is
-patched the same way, and the EmbeddingGemma 2 path loads a fake
-SentenceTransformer in place of the real one. Lance runs for real over tmp dirs — it's a local library.
+patched the same way, and the EmbeddingGemma 2 path loads a fake tokenizer
+and ONNX session in place of the real ones. Lance runs for real over tmp
+dirs — it's a local library.
+
+Every test here runs with ``ATIF_SQL_EMBED_PROVIDER=cohere`` unless it sets
+the variable itself, so the Cohere cases don't depend on which store a corpus
+happens to hold. ``TestProviderDefaultByStore`` unsets it and holds the rule
+that decides the provider from the corpus's stores.
 """
 
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
+import numpy as np
 import pytest
 from cli_fixtures import truncate_newest_manifest
 from loguru import logger
@@ -22,7 +30,12 @@ from loguru import logger
 from atif_cli.app import embed, query, search
 from atif_cli.errors import EMBED_COST, EMBED_HINT, EXIT_CODES
 from atif_cli.output import OutputFormat
-from atif_embed.infrastructure.gemma_local import load_sentence_transformer
+from atif_embed.infrastructure.gemma_local import (
+    DOCUMENT_PROMPT,
+    QUERY_PROMPT,
+    LoadedModel,
+    load_onnx_model,
+)
 
 MODEL = "global.cohere.embed-v4:0"
 DIM = 1024
@@ -111,6 +124,20 @@ class _FakeCohere:
 @pytest.fixture
 def corpus(tmp_path: Path) -> Path:
     return _write_contract_corpus(tmp_path / "corpus")
+
+
+@pytest.fixture(autouse=True)
+def _cohere_by_name(monkeypatch: pytest.MonkeyPatch) -> None:  # pyright: ignore[reportUnusedFunction]
+    """Name the Cohere provider, and keep a developer's own embedding variables out."""
+    for var in (
+        "ATIF_SQL_LANCE_URI",
+        "ATIF_SQL_OUTPUT_DIMENSION",
+        "ATIF_SQL_EMBED_MODEL_ID",
+        "ATIF_SQL_GEMMA_VARIANT",
+        "ATIF_SQL_GEMMA_MODEL_ID",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("ATIF_SQL_EMBED_PROVIDER", "cohere")
 
 
 # Requested by name through `@pytest.mark.usefixtures`, never by reference, so
@@ -301,7 +328,10 @@ class TestSearchCommand:
         assert hits == []
 
 
+#: The local provider's two model stamps: the full precision space, which is the
+#: model's own name, and the 4-bit one.
 GEMMA_MODEL = "google/embeddinggemma-2"
+GEMMA_Q4_MODEL = "google/embeddinggemma-2:q4@daa72c51"
 
 
 class TestUnreadableStore:
@@ -364,30 +394,46 @@ class TestUnreadableStore:
         assert not any("the run that fills it" in line for line in store_lines)
 
 
-class _FakeGemmaModel:
-    """A SentenceTransformer stand-in: one unit vector per text, at the asked width."""
+class _FakeGemma:
+    """A tokenizer and an ONNX session stand-in: one unit vector per text, 768 wide.
+
+    ``prompts`` records which of the model's two prompts each call's texts
+    were given under.
+    """
 
     def __init__(self) -> None:
         self.prompts: list[str] = []
 
-    def encode(self, texts: list[str], **kwargs: Any) -> list[list[float]]:
-        self.prompts.append(str(kwargs["prompt_name"]))
-        dim = int(kwargs["truncate_dim"])
-        return [[1.0] + [0.0] * (dim - 1) for _ in texts]
+    def encode_batch(self, texts: list[str]) -> list[Any]:
+        for prompt in (DOCUMENT_PROMPT, QUERY_PROMPT):
+            if all(text.startswith(prompt) for text in texts):
+                self.prompts.append(prompt)
+        return [
+            type("Encoding", (), {"ids": [2, *range(10, 10 + len(text) % 7), 1]}) for text in texts
+        ]
+
+    def run(self, _outputs: list[str], feed: dict[str, Any]) -> list[Any]:
+        rows = np.zeros((len(feed["input_ids"]), 768), dtype=np.float32)
+        rows[:, 0] = 1.0
+        return [rows]
+
+    def loaded(self) -> LoadedModel:
+        return LoadedModel(
+            tokenizer=self, session=self, pad_id=0, extra_inputs=(), errors=(RuntimeError,), np=np
+        )
 
 
 @pytest.fixture
-def gemma(monkeypatch: pytest.MonkeyPatch) -> _FakeGemmaModel:
-    """Select the local provider and load a fake model in place of EmbeddingGemma 2."""
-    model = _FakeGemmaModel()
-    for var in ("ATIF_SQL_LANCE_URI", "ATIF_SQL_OUTPUT_DIMENSION", "ATIF_SQL_EMBED_MODEL_ID"):
-        monkeypatch.delenv(var, raising=False)
+def gemma(monkeypatch: pytest.MonkeyPatch) -> _FakeGemma:
+    """Select the local provider, as if its extra were installed, with a fake model."""
+    model = _FakeGemma()
     monkeypatch.setenv("ATIF_SQL_EMBED_PROVIDER", "gemma")
 
-    def load(_settings: object) -> _FakeGemmaModel:
-        return model
+    def load(_settings: object) -> LoadedModel:
+        return model.loaded()
 
-    monkeypatch.setattr("atif_embed.infrastructure.gemma_local.load_sentence_transformer", load)
+    monkeypatch.setattr("atif_embed.infrastructure.gemma_local.load_onnx_model", load)
+    monkeypatch.setattr("atif_embed.infrastructure.gemma_local.missing_local_modules", list)
     return model
 
 
@@ -395,11 +441,25 @@ class TestGemmaProvider:
     """``ATIF_SQL_EMBED_PROVIDER=gemma`` end to end through the CLI, with no model download."""
 
     def test_dry_run_plans_the_local_store(
-        self, corpus: Path, gemma: _FakeGemmaModel, capsys: pytest.CaptureFixture[str]
+        self, corpus: Path, gemma: _FakeGemma, capsys: pytest.CaptureFixture[str]
     ) -> None:
         embed(dry_run=True, corpus_root=corpus, fmt=OutputFormat.JSON)
         payload = json.loads(capsys.readouterr().out)
         assert payload["provider"] == "gemma"
+        assert (payload["model"], payload["dim"]) == (GEMMA_Q4_MODEL, 768)
+        assert payload["store"] == str(corpus / "embeddings_lance_gemma_q4")
+        assert gemma.prompts == []
+
+    def test_the_full_precision_variant_plans_the_store_existing_installs_have(
+        self,
+        corpus: Path,
+        gemma: _FakeGemma,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        monkeypatch.setenv("ATIF_SQL_GEMMA_VARIANT", "fp32")
+        embed(dry_run=True, corpus_root=corpus, fmt=OutputFormat.JSON)
+        payload = json.loads(capsys.readouterr().out)
         assert (payload["model"], payload["dim"]) == (GEMMA_MODEL, 768)
         assert payload["store"] == str(corpus / "embeddings_lance_gemma")
         assert gemma.prompts == []
@@ -408,7 +468,7 @@ class TestGemmaProvider:
     def test_embed_and_search_use_their_own_store_beside_cohere(
         self,
         corpus: Path,
-        gemma: _FakeGemmaModel,
+        gemma: _FakeGemma,
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
@@ -420,14 +480,14 @@ class TestGemmaProvider:
 
         embed(all_steps=True, corpus_root=corpus, fmt=OutputFormat.JSON)
         assert json.loads(capsys.readouterr().out)["rows_processed"] == 1
-        assert (corpus / "embeddings_lance_gemma").is_dir()
+        assert (corpus / "embeddings_lance_gemma_q4").is_dir()
         assert sorted(p.name for p in (corpus / "embeddings_lance").rglob("*")) == cohere_files
 
         search("what was the qualifying step?", corpus_root=corpus, fmt=OutputFormat.JSON)
         (hit,) = json.loads(capsys.readouterr().out)
         assert hit["uuid"] == "u-1"
         assert hit["sim"] == pytest.approx(1.0)
-        assert gemma.prompts == ["Document", "SearchQuery"]
+        assert gemma.prompts == [DOCUMENT_PROMPT, QUERY_PROMPT]
 
     @pytest.mark.usefixtures("gemma")
     def test_a_width_gemma_cannot_emit_exits_64(
@@ -445,7 +505,7 @@ class TestGemmaProvider:
     def test_search_against_a_cohere_store_exits_65(
         self,
         corpus: Path,
-        gemma: _FakeGemmaModel,
+        gemma: _FakeGemma,
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
@@ -465,25 +525,361 @@ class TestGemmaProvider:
     def test_search_without_the_extra_exits_78_naming_the_install(
         self,
         corpus: Path,
-        gemma: _FakeGemmaModel,
+        gemma: _FakeGemma,
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        import sys
-
         embed(all_steps=True, corpus_root=corpus, fmt=OutputFormat.JSON)
         capsys.readouterr()
-        # The real loader again, now with torch and sentence-transformers unimportable.
+        # The real loader again, now with ONNX Runtime unimportable.
         monkeypatch.setattr(
-            "atif_embed.infrastructure.gemma_local.load_sentence_transformer",
-            load_sentence_transformer,
+            "atif_embed.infrastructure.gemma_local.load_onnx_model", load_onnx_model
         )
-        monkeypatch.setitem(sys.modules, "torch", None)
-        monkeypatch.setitem(sys.modules, "sentence_transformers", None)
+        monkeypatch.setitem(sys.modules, "onnxruntime", None)
 
         with pytest.raises(SystemExit) as excinfo:
             search("anything", corpus_root=corpus, fmt=OutputFormat.JSON)
         assert excinfo.value.code == EXIT_CODES["terminal_state"] == 78
         err = json.loads(capsys.readouterr().err)["error"]
         assert err["kind"] == "terminal_state"
-        assert "--extra local" in err["message"]
+        assert "onnxruntime, which is not installed" in err["message"]
+        assert "uv tool install 'atif-sql[local]'" in err["hint"]
+        assert "ATIF_SQL_EMBED_PROVIDER=cohere" in err["hint"]
+
+
+class _ForbiddenCohere:
+    """Fails the test the moment anything builds the provider that bills."""
+
+    def __init__(self, settings: object) -> None:
+        del settings
+        pytest.fail("the paid provider was built")
+
+
+def _forbid(*_args: object, **_kwargs: object) -> None:
+    pytest.fail("the local model was loaded")
+
+
+class TestProviderDefaultByStore:
+    """``ATIF_SQL_EMBED_PROVIDER`` unset: the corpus's own stores decide who embeds.
+
+    This is the rule that decides who pays, so each case is held through the
+    commands: a corpus with no store, one with a Cohere store, one with a
+    local store, and the variable set by hand.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _unset(self, monkeypatch: pytest.MonkeyPatch) -> None:  # pyright: ignore[reportUnusedFunction]
+        monkeypatch.delenv("ATIF_SQL_EMBED_PROVIDER")
+
+    @pytest.fixture
+    def no_paid_provider(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            "atif_embed.infrastructure.cohere_bedrock.CohereBedrockEmbedder", _ForbiddenCohere
+        )
+
+    @pytest.fixture
+    def local(self, monkeypatch: pytest.MonkeyPatch) -> _FakeGemma:
+        """The local extra as if installed, with a fake model, and no provider named."""
+        model = _FakeGemma()
+
+        def load(_settings: object) -> LoadedModel:
+            return model.loaded()
+
+        monkeypatch.setattr("atif_embed.infrastructure.gemma_local.load_onnx_model", load)
+        monkeypatch.setattr("atif_embed.infrastructure.gemma_local.missing_local_modules", list)
+        return model
+
+    @pytest.mark.usefixtures("no_paid_provider")
+    def test_no_store_plans_the_local_provider(
+        self, corpus: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        embed(dry_run=True, corpus_root=corpus, fmt=OutputFormat.JSON)
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["provider"] == "gemma"
+        assert payload["model"] == GEMMA_Q4_MODEL
+        assert payload["store"] == str(corpus / "embeddings_lance_gemma_q4")
+
+    @pytest.mark.usefixtures("no_paid_provider")
+    def test_no_store_embeds_and_searches_on_this_machine(
+        self, corpus: Path, local: _FakeGemma, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        embed(limit=20, corpus_root=corpus, fmt=OutputFormat.JSON)
+        assert json.loads(capsys.readouterr().out)["rows_processed"] == 1
+        assert (corpus / "embeddings_lance_gemma_q4").is_dir()
+        assert not (corpus / "embeddings_lance").exists()
+
+        search("what was the qualifying step?", corpus_root=corpus, fmt=OutputFormat.JSON)
+        (hit,) = json.loads(capsys.readouterr().out)
+        assert hit["uuid"] == "u-1"
+        assert local.prompts == [DOCUMENT_PROMPT, QUERY_PROMPT]
+
+    @pytest.mark.usefixtures("no_paid_provider")
+    def test_no_store_and_no_extra_stops_with_the_install_and_never_pays(
+        self, corpus: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A machine that never asked for local embeddings: one typed error, nothing fetched."""
+        from atif_duck.infrastructure import registry as registry_mod
+
+        def forbidden_install(con: object) -> str:
+            del con
+            pytest.fail("the lance extension was downloaded for a run that can't embed")
+
+        monkeypatch.setattr(registry_mod, "install_lance_extension", forbidden_install)
+        monkeypatch.setitem(sys.modules, "onnxruntime", None)
+
+        with pytest.raises(SystemExit) as excinfo:
+            embed(limit=500, corpus_root=corpus, fmt=OutputFormat.JSON)
+        assert excinfo.value.code == EXIT_CODES["terminal_state"] == 78
+        err = json.loads(capsys.readouterr().err)["error"]
+        assert err["kind"] == "terminal_state"
+        assert "onnxruntime" in err["message"]
+        assert "not installed" in err["message"]
+        assert "uv tool install 'atif-sql[local]'" in err["hint"]
+        assert "ATIF_SQL_EMBED_PROVIDER=cohere" in err["hint"]
+        assert not (corpus / "embeddings_lance_gemma_q4").exists()
+        assert not (corpus / "embeddings_lance").exists()
+
+    @pytest.mark.usefixtures("no_paid_provider")
+    def test_search_with_no_store_asks_for_an_embed_and_calls_nothing(
+        self, corpus: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        monkeypatch.setattr("atif_embed.infrastructure.gemma_local.load_onnx_model", _forbid)
+        with pytest.raises(SystemExit) as excinfo:
+            search("anything", corpus_root=corpus, fmt=OutputFormat.JSON)
+        assert excinfo.value.code == EXIT_CODES["no_embeddings"]
+
+    def test_a_cohere_store_keeps_cohere_for_embed_and_search(
+        self, corpus: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """What a machine that embedded with Cohere before the rule sees: no change."""
+        monkeypatch.setattr(
+            "atif_embed.infrastructure.cohere_bedrock.CohereBedrockEmbedder", _FakeCohere
+        )
+        monkeypatch.setattr("atif_embed.infrastructure.gemma_local.load_onnx_model", _forbid)
+        monkeypatch.setenv("ATIF_SQL_EMBED_PROVIDER", "cohere")
+        embed(all_steps=True, corpus_root=corpus, fmt=OutputFormat.JSON)
+        monkeypatch.delenv("ATIF_SQL_EMBED_PROVIDER")
+        capsys.readouterr()
+
+        embed(dry_run=True, corpus_root=corpus, fmt=OutputFormat.JSON)
+        plan = json.loads(capsys.readouterr().out)
+        assert (plan["provider"], plan["model"], plan["dim"]) == ("cohere", MODEL, DIM)
+        assert plan["store"] == str(corpus / "embeddings_lance")
+
+        embed(limit=500, corpus_root=corpus, fmt=OutputFormat.JSON)
+        assert json.loads(capsys.readouterr().out)["rows_processed"] == 0
+        search("what was the qualifying step?", corpus_root=corpus, fmt=OutputFormat.JSON)
+        (hit,) = json.loads(capsys.readouterr().out)
+        assert hit["uuid"] == "u-1"
+        assert not (corpus / "embeddings_lance_gemma_q4").exists()
+
+    @pytest.mark.usefixtures("no_paid_provider")
+    def test_a_local_store_written_at_full_precision_keeps_fp32(
+        self,
+        corpus: Path,
+        local: _FakeGemma,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """A store the PyTorch model wrote sits in this directory under this stamp."""
+        monkeypatch.setenv("ATIF_SQL_EMBED_PROVIDER", "gemma")
+        monkeypatch.setenv("ATIF_SQL_GEMMA_VARIANT", "fp32")
+        embed(all_steps=True, corpus_root=corpus, fmt=OutputFormat.JSON)
+        monkeypatch.delenv("ATIF_SQL_EMBED_PROVIDER")
+        monkeypatch.delenv("ATIF_SQL_GEMMA_VARIANT")
+        capsys.readouterr()
+
+        embed(dry_run=True, corpus_root=corpus, fmt=OutputFormat.JSON)
+        plan = json.loads(capsys.readouterr().out)
+        assert (plan["provider"], plan["model"]) == ("gemma", GEMMA_MODEL)
+        assert plan["store"] == str(corpus / "embeddings_lance_gemma")
+
+        search("what was the qualifying step?", corpus_root=corpus, fmt=OutputFormat.JSON)
+        (hit,) = json.loads(capsys.readouterr().out)
+        assert hit["uuid"] == "u-1"
+        assert not (corpus / "embeddings_lance_gemma_q4").exists()
+
+    def test_the_variable_set_by_hand_wins_over_the_store(
+        self, corpus: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        monkeypatch.setattr(
+            "atif_embed.infrastructure.cohere_bedrock.CohereBedrockEmbedder", _FakeCohere
+        )
+        monkeypatch.setenv("ATIF_SQL_EMBED_PROVIDER", "cohere")
+        embed(dry_run=True, corpus_root=corpus, fmt=OutputFormat.JSON)
+        assert json.loads(capsys.readouterr().out)["provider"] == "cohere"
+        embed(all_steps=True, corpus_root=corpus, fmt=OutputFormat.JSON)
+        capsys.readouterr()
+
+        monkeypatch.setenv("ATIF_SQL_EMBED_PROVIDER", "gemma")
+        embed(dry_run=True, corpus_root=corpus, fmt=OutputFormat.JSON)
+        plan = json.loads(capsys.readouterr().out)
+        assert (plan["provider"], plan["store"]) == (
+            "gemma",
+            str(corpus / "embeddings_lance_gemma_q4"),
+        )
+
+    def test_status_names_the_provider_and_store_the_rule_chose(
+        self, corpus: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from atif_cli.app import _vector_surface
+
+        surface = _vector_surface(corpus, OutputFormat.JSON)
+        assert surface["embed_provider"] == "gemma"
+        assert surface["embeddings_store"] == str(corpus / "embeddings_lance_gemma_q4")
+
+        monkeypatch.setattr(
+            "atif_embed.infrastructure.cohere_bedrock.CohereBedrockEmbedder", _FakeCohere
+        )
+        monkeypatch.setenv("ATIF_SQL_EMBED_PROVIDER", "cohere")
+        embed(all_steps=True, corpus_root=corpus, fmt=OutputFormat.JSON)
+        monkeypatch.delenv("ATIF_SQL_EMBED_PROVIDER")
+        capsys.readouterr()
+        surface = _vector_surface(corpus, OutputFormat.JSON)
+        assert surface["embed_provider"] == "cohere"
+        assert surface["embeddings_store"] == str(corpus / "embeddings_lance")
+
+    def test_a_cohere_run_that_wrote_nothing_does_not_make_a_cohere_corpus(
+        self, corpus: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A machine that only ever failed to embed (no credentials) must not stay on Bedrock."""
+
+        class FailingCohere(_FakeCohere):
+            @override
+            async def embed_documents(self, texts: list[str]) -> list[Any]:
+                return [None for _ in texts]
+
+        monkeypatch.setattr(
+            "atif_embed.infrastructure.cohere_bedrock.CohereBedrockEmbedder", FailingCohere
+        )
+        monkeypatch.setenv("ATIF_SQL_EMBED_PROVIDER", "cohere")
+        embed(limit=5, corpus_root=corpus, fmt=OutputFormat.JSON)
+        assert json.loads(capsys.readouterr().out)["rows_processed"] == 0
+        assert not (corpus / "embeddings_lance" / "embeddings.lance").exists()
+        monkeypatch.delenv("ATIF_SQL_EMBED_PROVIDER")
+
+        embed(dry_run=True, corpus_root=corpus, fmt=OutputFormat.JSON)
+        assert json.loads(capsys.readouterr().out)["provider"] == "gemma"
+
+    def test_an_empty_cohere_dataset_left_by_an_older_release_decides_nothing(
+        self, corpus: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Releases through 0.10.0 created the dataset at the end of a run that wrote no row."""
+        from atif_embed.infrastructure.lance_store import LanceVectorStore
+
+        LanceVectorStore(corpus / "embeddings_lance", dim=DIM).optimize()
+        assert (corpus / "embeddings_lance" / "embeddings.lance").is_dir()
+        embed(dry_run=True, corpus_root=corpus, fmt=OutputFormat.JSON)
+        plan = json.loads(capsys.readouterr().out)
+        assert (plan["provider"], plan["store"]) == (
+            "gemma",
+            str(corpus / "embeddings_lance_gemma_q4"),
+        )
+
+    def test_status_prints_the_store_the_refresh_script_keys_its_marker_on(
+        self, corpus: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The script reads `embeddings_store` off `status` to tell when a terminal state cleared."""
+        from atif_cli.app import status
+
+        source = tmp_path / "source"
+        source.mkdir()
+        status(source_root=source, corpus_root=corpus, fmt=OutputFormat.JSON)
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["embed_provider"] == "gemma"
+        assert payload["embeddings_store"] == str(corpus / "embeddings_lance_gemma_q4")
+        assert payload["embeddings_store_present"] is False
+
+    def test_status_says_whether_the_providers_libraries_are_installed(
+        self, corpus: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """What lets the refresh script retry once the extra is installed, with no store to watch."""
+        from atif_cli.app import _vector_surface
+
+        monkeypatch.setattr(
+            "atif_embed.infrastructure.gemma_local.missing_local_modules", lambda: ["onnxruntime"]
+        )
+        assert _vector_surface(corpus, OutputFormat.JSON)["embed_provider_installed"] is False
+        monkeypatch.setattr("atif_embed.infrastructure.gemma_local.missing_local_modules", list)
+        assert _vector_surface(corpus, OutputFormat.JSON)["embed_provider_installed"] is True
+        monkeypatch.setenv("ATIF_SQL_EMBED_PROVIDER", "cohere")
+        assert _vector_surface(corpus, OutputFormat.JSON)["embed_provider_installed"] is True
+
+
+class TestNamedStoreThatCannotBeRead:
+    """``ATIF_SQL_LANCE_URI`` at a Cohere store, the lance extension gone, no provider named.
+
+    The store's recorded model is the only thing that says who wrote it. With
+    it unreadable nothing is guessed: ``gemma`` would stop a paying user's
+    embedding with an error about a provider they never chose.
+    """
+
+    @pytest.fixture
+    def unreadable(
+        self, corpus: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> Path:
+        from atif_embed.domain.errors import LanceExtensionMissing
+
+        uri = corpus / "one-store"
+        monkeypatch.setenv("ATIF_SQL_LANCE_URI", str(uri))
+        monkeypatch.setattr(
+            "atif_embed.infrastructure.cohere_bedrock.CohereBedrockEmbedder", _FakeCohere
+        )
+        embed(all_steps=True, corpus_root=corpus, fmt=OutputFormat.JSON)
+        capsys.readouterr()
+        monkeypatch.delenv("ATIF_SQL_EMBED_PROVIDER")
+
+        def needs_the_extension(_uri: Path, *, install_extension: bool = False) -> tuple[str, int]:
+            if install_extension:
+                return (MODEL, DIM)
+            msg = "the lance DuckDB extension is not installed"
+            raise LanceExtensionMissing(msg)
+
+        monkeypatch.setattr(
+            "atif_embed.infrastructure.lance_store.table_identity", needs_the_extension
+        )
+        return uri
+
+    @pytest.mark.parametrize("command", ["dry-run", "search"])
+    def test_a_command_that_may_not_install_stops_and_says_what_to_run(
+        self, corpus: Path, unreadable: Path, capsys: pytest.CaptureFixture[str], command: str
+    ) -> None:
+        def run() -> None:
+            if command == "search":
+                search("anything", corpus_root=corpus, fmt=OutputFormat.JSON)
+            else:
+                embed(dry_run=True, corpus_root=corpus, fmt=OutputFormat.JSON)
+
+        with pytest.raises(SystemExit) as excinfo:
+            run()
+        assert excinfo.value.code == EXIT_CODES["terminal_state"] == 78
+        err = json.loads(capsys.readouterr().err)["error"]
+        assert err["kind"] == "terminal_state"
+        assert str(unreadable) in err["message"]
+        assert "gemma embedding provider" not in err["message"]
+        assert "atif-sql embed --install-extension" in err["hint"]
+        assert "ATIF_SQL_EMBED_PROVIDER" in err["hint"]
+
+    @pytest.mark.usefixtures("unreadable")
+    def test_a_real_run_installs_the_extension_first_and_stays_on_cohere(
+        self, corpus: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        embed(limit=5, corpus_root=corpus, fmt=OutputFormat.JSON)
+        assert json.loads(capsys.readouterr().out) == {
+            "pipeline": "embed",
+            "rows_processed": 0,
+            "dry_run": False,
+        }
+        assert not (corpus / "embeddings_lance_gemma_q4").exists()
+
+    def test_status_and_query_keep_working_with_the_provider_undecided(
+        self, corpus: Path, unreadable: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from atif_cli.app import _vector_surface
+
+        surface = _vector_surface(corpus, OutputFormat.JSON)
+        assert surface["embed_provider"] is None
+        assert surface["embed_provider_installed"] is None
+        assert surface["embeddings_store"] == str(unreadable)
+        query("SELECT count(*) AS n FROM steps", corpus_root=corpus, fmt=OutputFormat.JSON)
+        assert json.loads(capsys.readouterr().out) == [{"n": 1}]

@@ -4,7 +4,7 @@ One section per package: what the package does, then the files in it that carry 
 with the line to open. The [system overview](system-overview.md) says how the packages fit
 together, and [data flow](data-flow.md) follows a command through them.
 
-The uv workspace members live under `packages/*`, declared at `pyproject.toml:111`. The root is
+The uv workspace members live under `packages/*`, declared at `pyproject.toml:108`. The root is
 both the workspace and the one published distribution: its `[project]` table builds a single
 `atif-sql` wheel carrying all seven module trees, its dependency list is the union of the members'
 third-party requirements, and it also holds the shared dev dependency-group and the shared tool
@@ -12,12 +12,12 @@ config (`pyproject.toml:1`, `:16`, `:34`). The internal import graph is a
 star: atif-cli declares five of its six siblings as `==`-pinned dependencies
 (`packages/atif-cli/pyproject.toml:32-36`) and reaches atif-models only through atif-analytics,
 plus one further edge from atif-analytics to atif-models that a `forbidden` import-linter contract
-leaves open while it closes every other atif-analytics edge (`pyproject.toml:629`), with every pair
-among the other five members closed by an `independence` contract (`pyproject.toml:624`). Outside
+leaves open while it closes every other atif-analytics edge (`pyproject.toml:615`), with every pair
+among the other five members closed by an `independence` contract (`pyproject.toml:610`). Outside
 atif-cli's adapter modules, which `atif_cli.app` imports only inside command bodies, every
 cross-package import sits inside a function body or a `TYPE_CHECKING` block, so the CLI's fast path
 pulls in no duckdb, harbor, boto3, or polars, which is why `PLC0415` is ignored
-workspace-wide (`pyproject.toml:228`).
+workspace-wide (`pyproject.toml:214`).
 
 ## atif-analytics
 
@@ -39,7 +39,7 @@ domain models whose field descriptions are themselves part of the prompt surface
 (`packages/atif-analytics/src/atif_analytics/domain/models.py:3`). Who wrote a user step comes from
 `atif_analytics.domain.authorship`, a pinned twin of the rule table in atif-duck
 (`packages/atif-analytics/src/atif_analytics/domain/authorship.py`). Apart from atif-cli, this
-is the one member permitted to import a sibling: atif-models and nothing else (`pyproject.toml:629`).
+is the one member permitted to import a sibling: atif-models and nothing else (`pyproject.toml:615`).
 
 - `packages/atif-analytics/src/atif_analytics/application/prompts.py`: the system prompts, public
   constants assembled at `packages/atif-analytics/src/atif_analytics/application/prompts.py:1053-1065`
@@ -137,7 +137,7 @@ macros register separately, each only when its backing parquet is populated, bec
 `atif-sql analyze` run is the default state
 (`packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191`). It has `domain/` and
 `infrastructure/` but no `application/`, and unlike atif-models, the other member with that shape,
-it carries no layers contract (`pyproject.toml:571`).
+it carries no layers contract (`pyproject.toml:557`).
 
 - `packages/atif-duck/src/atif_duck/infrastructure/registry.py`: the raw readers
   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:637`), most of the core views
@@ -218,22 +218,22 @@ The composition root: it declares five of its six siblings as `==`-pinned depend
 (`packages/atif-cli/pyproject.toml:32-36`) and wires every cross-package seam: the `ConverterPort`
 adapter, the clock, version pins, the DuckDB connection (`packages/atif-cli/src/atif_cli/app.py:7-9`).
 The commands hang off one cyclopts `App`: nine `@app.command` functions from `convert`
-(`packages/atif-cli/src/atif_cli/app.py:791`) to `schema` (`:3057`); `read`, `find`, `sessions`,
+(`packages/atif-cli/src/atif_cli/app.py:792`) to `schema` (`:3220`); `read`, `find`, `sessions`,
 and `describe`, each registered from its own module; and the `cron`, `lake`, and `corpus` sub-apps
-(`:145-157`), with `main` (`:3242`) exposed as the single console script named `atif-sql`
-(`pyproject.toml:74`). Heavy imports (duckdb, the ATIF models through
+(`:146-158`), with `main` (`:3405`) exposed as the single console script named `atif-sql`
+(`pyproject.toml:71`). Heavy imports (duckdb, the ATIF models through
 atif-converter, pydantic through atif-corpus) are deferred into the command bodies that use them so
 `schema`, `--help`, and `--version` stay on a lean import graph that a fresh-interpreter test pins
 (`packages/atif-cli/src/atif_cli/app.py:56-59`).
 
 `query` is the one command that runs SQL a caller wrote, so it alone sandboxes its connection.
-`_harden_query_connection` (`packages/atif-cli/src/atif_cli/app.py:635`) grants one directory, the
+`_harden_query_connection` (`packages/atif-cli/src/atif_cli/app.py:636`) grants one directory, the
 private spill area, and the individual files the views read, turns external access off, and locks
-the configuration. `_refused_statement_kinds` (`:586`) then holds the statement to an allowlist of
-kinds (`:564`), so a kind outside it, or one the Python binding has no name for, is refused before
-anything runs. `registered_connection` (`:1967`) is the same connection without the sandbox, for
+the configuration. `_refused_statement_kinds` (`:587`) then holds the statement to an allowlist of
+kinds (`:565`), so a kind outside it, or one the Python binding has no name for, is refused before
+anything runs. `registered_connection` (`:2114`) is the same connection without the sandbox, for
 the commands that run statements the CLI wrote. Every command that opens the catalog, and
-`analyze`, first refuses to run as uid 0 (`:510`).
+`analyze`, first refuses to run as uid 0 (`:511`).
 
 Failures resolve to stable exit codes. 64 means the call has to change. 65 means a name or a
 datum isn't there. 70 is a runtime failure or a statement the sandbox refuses, 77 is a run as
@@ -282,7 +282,7 @@ taxonomy module, apart from the driver-dependent classifier
   `fetchmany` batches so the client holds one batch (`:374`). `OutputCaps` (`:119`) is the
   opt-in row and cell cap `query` exposes as `--max-rows` and `--max-cell-chars`, with defaults
   from `ATIF_SQL_QUERY_MAX_ROWS` and `ATIF_SQL_QUERY_MAX_CELL_CHARS`
-  (`packages/atif-cli/src/atif_cli/app.py:199-203`). A JSON result that was cut is an envelope
+  (`packages/atif-cli/src/atif_cli/app.py:200-204`). A JSON result that was cut is an envelope
   object in place of the bare array, and `--format json-envelope` writes the envelope on every
   call (`packages/atif-cli/src/atif_cli/output.py:104`, `:440-447`). `clip_cell` (`:226`) is the
   middle clip `read` and `describe` share with it.
@@ -301,13 +301,15 @@ taxonomy module, apart from the driver-dependent classifier
 
 ## atif-embed
 
-The vector-search write path: an embedder behind `EmbeddingProvider` (Cohere Embed v4 on Bedrock by
-default, or EmbeddingGemma 2 on this machine), a local Lance store written through DuckDB's lance
+The vector-search write path: an embedder behind `EmbeddingProvider` (EmbeddingGemma 2 on this
+machine, or Cohere Embed v4 on Bedrock), a local Lance store written through DuckDB's lance
 extension behind `VectorStorePort`, and a
 corpus reader behind `TextRowsPort`
 (`packages/atif-embed/src/atif_embed/domain/ports.py:37`). Each provider writes a store of its
-own under the corpus root, `embeddings_lance` for Cohere and `embeddings_lance_gemma` for Gemma
-(`packages/atif-embed/src/atif_embed/infrastructure/settings.py:40-43`). `run_backfill` anti-joins step text against
+own under the corpus root, `embeddings_lance` for Cohere and, for the two Gemma variants,
+`embeddings_lance_gemma_q4` and `embeddings_lance_gemma`
+(`packages/atif-embed/src/atif_embed/infrastructure/settings.py:55-62`). With no provider named, the corpus's stores decide which one runs
+(`packages/atif-embed/src/atif_embed/domain/provider_default.py:41-60`). `run_backfill` anti-joins step text against
 the store's uuid-to-text-hash map, embeds the misses, and bounds loss in layers: chunked discovery,
 mid-run checkpoints, and per-batch isolation inside a chunk
 (`packages/atif-embed/src/atif_embed/application/embed.py:63`). Stamps keep the vector space
@@ -333,13 +335,16 @@ per-session reader otherwise.
   adapter under a tenacity retry with botocore retries off, and the document-`int8` / query-`float`
   asymmetry (`packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:285`).
 - `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py`: `EmbeddingGemmaLocalEmbedder`
-  (`packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:193`), EmbeddingGemma 2 loaded
-  text-only through sentence-transformers at a pinned revision. torch, transformers, and
-  sentence-transformers come from the optional `local` extra and are imported by name when the
-  model loads (`:17-21`), and the model downloads once, about 1.5 GB (`:23-25`).
+  (`packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:431`), EmbeddingGemma 2 run
+  through ONNX Runtime at a pinned revision, in a `q4` or an `fp32` variant. `onnxruntime`,
+  `tokenizers`, `numpy`, and `huggingface-hub` come from the optional `local` extra and are imported by
+  name when the model loads (`:23-27`), and the model's files download once into a plain
+  directory, 207 MB or 1,117 MB by variant (`:29-35`).
 - `packages/atif-embed/src/atif_embed/infrastructure/providers.py`: `build_embedder`, the one
   place that names a concrete embedder; it imports only the adapter `ATIF_SQL_EMBED_PROVIDER`
   selects (`packages/atif-embed/src/atif_embed/infrastructure/providers.py:19`).
+  `ensure_provider_installed` checks the selected provider's libraries without importing them
+  (`:30-50`).
 - `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py`: `load_lance_extension`
   loads DuckDB's lance extension and installs it first only when the caller allows, which a real
   embed run does and a read never does
@@ -349,7 +354,7 @@ per-session reader otherwise.
   (`packages/atif-embed/src/atif_embed/infrastructure/lake_text_rows.py:89`, `:56`).
 - `packages/atif-embed/src/atif_embed/application/embed.py`: `discover_unembedded`
   (`packages/atif-embed/src/atif_embed/application/embed.py:45`), `run_backfill` (`:63`), and the sync
-  `embed_query` the search command calls (`:286`).
+  `embed_query` the search command calls (`:297`).
 - `packages/atif-embed/src/atif_embed/application/prune.py`: `prune_orphans`, behind
   `embed --prune-orphans`, counts the stored rows whose uuid no lake step carries and deletes them
   on a real run (`packages/atif-embed/src/atif_embed/application/prune.py:32`).
@@ -361,7 +366,7 @@ per-session reader otherwise.
   (`:65`), `TextRowsPort` (`:89`), and `LakeStepsPort` (`:198`).
 - `packages/atif-embed/src/atif_embed/domain/embedding_guard.py`: `ensure_store_matches`,
   the fail-loud provider and dimension rule
-  (`packages/atif-embed/src/atif_embed/domain/embedding_guard.py:39`).
+  (`packages/atif-embed/src/atif_embed/domain/embedding_guard.py:41`).
 - `packages/atif-embed/src/atif_embed/domain/errors.py`: the `DomainError` taxonomy the CLI
   catches, with `terminal` separating operator-needed states from retryable ones
   (`packages/atif-embed/src/atif_embed/domain/errors.py:14`).
@@ -562,9 +567,9 @@ a dev dependency, for the identity test only.
 A deliberately narrow seam: a system prompt, a user prompt, and a pydantic schema in; a validated
 instance of that schema out (`packages/atif-models/src/atif_models/domain/ports.py:131`). Its only
 in-repo consumer is atif-analytics, the single edge the `forbidden` contract leaves open
-(`pyproject.toml:629`), and the registry is the only place in the workspace where a language model's Bedrock id
+(`pyproject.toml:615`), and the registry is the only place in the workspace where a language model's Bedrock id
 is written down (the embedding model's id is a default in atif-embed's settings,
-`packages/atif-embed/src/atif_embed/infrastructure/settings.py:59`), so a pipeline names a family and a size alias and lets `resolve` pick the id
+`packages/atif-embed/src/atif_embed/infrastructure/settings.py:156`), so a pipeline names a family and a size alias and lets `resolve` pick the id
 (`packages/atif-models/src/atif_models/domain/registry.py:6`, `:239`). Small, medium, and large resolve
 to the GPT-6 models (`gpt-6-luna`, `gpt-6.1-sol`, `gpt-6-astra`) in the openai family, the default,
 and to Claude Haiku 5.5, Sonnet 5.5, and Opus 5.5 in the anthropic family (`:113`). Both families run:

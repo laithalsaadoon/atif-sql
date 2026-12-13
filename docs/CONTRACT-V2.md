@@ -42,7 +42,8 @@ atif-sql 0.10.0 differs from it:
   script still accepts `structural` and does nothing for it. The llm lane
   passes `--max-sessions 1000000 --max-cost-usd 1000000`, so neither ceiling
   binds in the scheduled run, and it passes neither `--narrate` nor `--review`.
-- **Vector search.** The Gemma store is `<corpus-root>/embeddings_lance_gemma`.
+- **Vector search.** The Gemma stores are `<corpus-root>/embeddings_lance_gemma_q4` and
+  `<corpus-root>/embeddings_lance_gemma`, one for each variant of the local model.
   `atif-sql embed --install-extension`, `atif-sql embed --prune-orphans`, and
   `atif-sql status --vector-probe` exist and are not described below.
 
@@ -100,7 +101,7 @@ Settings env: ATIF_SQL_LLM_FAMILY, ATIF_SQL_LLM_SIZE_<PIPELINE> overrides.
 ## Pipeline size assignments (defaults)
 classify=small, perceived=medium, conflicts=large (hardest judgment task),
 friction=small (per-message enum), embed unchanged
-(cohere embed v4 1024-dim int8 by default; EmbeddingGemma 2 768-dim is the
+(cohere embed v4 1024-dim int8; EmbeddingGemma 2 768-dim, on this machine, is the
 second adapter behind EmbeddingProvider).
 
 ## Ports & state: one shape per seam, declared in domain/ports.py
@@ -124,8 +125,8 @@ Structural pipelines (cluster/terms/community): fixed hyperparameters
 (UMAP 50-dim/HDBSCAN 20,5/Leiden k15 floor .3 min 3 seed 42/c-TF-IDF 2,.95,1-2,top10).
 
 ## VSS
-The stack: cohere embed v4 (the default; EmbeddingGemma 2 on this machine with
-ATIF_SQL_EMBED_PROVIDER=gemma, in its own store) -> Lance store written through duckdb lance
+The stack: cohere embed v4 (or EmbeddingGemma 2 on this machine, the gemma
+provider, in its own store) -> Lance store written through duckdb lance
 ATTACH -> message_embeddings view + semantic_search(query_vec,k) macro +
 search CLI (cosine-distance ranking, int8-doc caveat). Embeds messages_text
 analogue = steps text >=32 chars (main+sidechain), uuid-keyed via source_uuids
