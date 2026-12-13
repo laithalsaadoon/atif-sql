@@ -111,13 +111,13 @@ atif-converter 11, atif-corpus 1, atif-models 1.
 | `write_part` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:90` | `:162` |
 | `read_all` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:114` | `:166` |
 | `MAX_ATTEMPTS_DEFAULT` | `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/retry_queue.py:42` | `:150` |
-| `RegisteredConnection` | `packages/atif-cli/src/atif_cli/app.py:2104` | `:2124` |
+| `RegisteredConnection` | `packages/atif-cli/src/atif_cli/app.py:2314` | `:2334` |
 | `StorageLayout` | `packages/atif-cli/src/atif_cli/corpus.py:85` | `:127` |
 | `REFRESH_SCRIPT_NAME` | `packages/atif-cli/src/atif_cli/cron.py:82` | `:261` |
 | `REFRESH_LOG_NAME` | `packages/atif-cli/src/atif_cli/cron.py:90` | `:189` |
 | `LaneStatus` | `packages/atif-cli/src/atif_cli/cron.py:114` | `:529` |
-| `SAMPLE_ROWS` | `packages/atif-cli/src/atif_cli/describe.py:32` | `:93` |
-| `describe_view` | `packages/atif-cli/src/atif_cli/describe.py:72` | `:251` |
+| `SAMPLE_ROWS` | `packages/atif-cli/src/atif_cli/describe.py:32` | `:95` |
+| `describe_view` | `packages/atif-cli/src/atif_cli/describe.py:74` | `:253` |
 | `DuckLakeSteps` | `packages/atif-cli/src/atif_cli/embed_lake.py:70` | `:89` |
 | `DEFAULT_SINCE` | `packages/atif-cli/src/atif_cli/find.py:41` | `:210` |
 | `FindInputError` | `packages/atif-cli/src/atif_cli/find.py:95` | `:155` |
@@ -146,9 +146,9 @@ atif-converter 11, atif-corpus 1, atif-models 1.
 | `ARCHIVE_ZSTD_LEVEL` | `packages/atif-converter/src/atif_converter/infrastructure/source_archive.py:51` | `:119` |
 | `ArchivedSourceFile` | `packages/atif-converter/src/atif_converter/infrastructure/source_archive.py:65` | `:93` |
 | `Compressed` | `packages/atif-corpus/src/atif_corpus/infrastructure/compress_artifacts.py:57` | `:114` |
-| `Requires` | `packages/atif-duck/src/atif_duck/domain/examples.py:54` | `:62` |
-| `Category` | `packages/atif-duck/src/atif_duck/domain/examples.py:60` | `:63` |
-| `Hop` | `packages/atif-duck/src/atif_duck/domain/examples.py:129` | `:162` |
+| `Requires` | `packages/atif-duck/src/atif_duck/domain/examples.py:54` | `:63` |
+| `Category` | `packages/atif-duck/src/atif_duck/domain/examples.py:61` | `:64` |
+| `Hop` | `packages/atif-duck/src/atif_duck/domain/examples.py:135` | `:168` |
 | `IDENTITY_COLUMNS` | `packages/atif-duck/src/atif_duck/domain/lake.py:102` | `:175` |
 | `COLLISION_PREFIX` | `packages/atif-duck/src/atif_duck/domain/lake.py:110` | `:187` |
 | `INFO_SCHEMA_VERSION` | `packages/atif-duck/src/atif_duck/domain/lake.py:113` | `:382` |
@@ -201,7 +201,7 @@ narrow. They are listed so that a later measurement can tell a new one from an o
 | --- | --- | --- | --- |
 | `QUERY_MAX_ROWS_ENV` | `packages/atif-cli/src/atif_cli/app.py:200` | `:467` | leaves it out |
 | `QUERY_MAX_CELL_CHARS_ENV` | `packages/atif-cli/src/atif_cli/app.py:204` | `:469` | leaves it out |
-| `search_rows` | `packages/atif-cli/src/atif_cli/app.py:3026` | `:2946` | leaves it out |
+| `search_rows` | `packages/atif-cli/src/atif_cli/app.py:3236` | `:3156` | leaves it out |
 | `SessionLayout` | `packages/atif-cli/src/atif_cli/corpus.py:73` | `:88` | leaves it out |
 | `CorpusSlimReport` | `packages/atif-cli/src/atif_cli/corpus.py:160` | `:232` | leaves it out |
 | `REF_SCHEME` | `packages/atif-cli/src/atif_cli/read.py:93` | `:146` | leaves it out |
@@ -268,7 +268,7 @@ of those 28 re-exports**:
 | File | Names it re-exports |
 | --- | --- |
 | `packages/atif-duck/src/atif_duck/__init__.py:17-30` | `DEFAULT_PRICING`, `MACRO_NAMES`, `MACRO_SIGNATURES`, `VIEW_NAMES`, `VIEW_SCHEMA`, `RawSources`, `register`, `register_macros`, `register_raw`, `register_views` |
-| `packages/atif-duck/src/atif_duck/domain/__init__.py:11-20` | `DEFAULT_PRICING`, `DESCRIPTIONS`, `MACRO_NAMES`, `MACRO_SIGNATURES`, `TABLE_MACRO_NAMES`, `VIEW_NAMES`, `VIEW_SCHEMA`, `ExampleQuery`, `build_examples` |
+| `packages/atif-duck/src/atif_duck/domain/__init__.py:11-21` | `DEFAULT_PRICING`, `DESCRIPTIONS`, `MACRO_NAMES`, `MACRO_SIGNATURES`, `TABLE_MACRO_NAMES`, `VIEW_NAMES`, `VIEW_SCHEMA`, `ExampleQuery`, `build_examples` |
 | `packages/atif-duck/src/atif_duck/infrastructure/__init__.py:10-22` | `ColumnarArtifactProducer`, `ColumnarCoverage`, `columnar_coverage`, `session_has_columnar`, `RawSources`, `register`, `register_macros`, `register_raw`, `register_views` |
 
 The absence was checked against the import forms a consumer would have to write, over every tracked
@@ -281,11 +281,11 @@ Python file:
   `packages/atif-cli/tests/test_scope.py:15`.
 - `from atif_duck.infrastructure import ...`: sixteen sites, each importing a submodule
   (`analytics`, `authorship`, `find_text`, `lake`, `registry`), for example
-  `packages/atif-duck/tests/test_examples.py:44-49` and
-  `conformance/tests/test_conformance_leg_engine.py:53`.
+  `packages/atif-duck/tests/test_examples.py:44-50` and
+  `conformance/tests/test_conformance_leg_engine.py:54`.
 
 Every consumer imports from the module that defines the name, as
-`packages/atif-cli/src/atif_cli/app.py:1853` does for `register`. The package docstring presents
+`packages/atif-cli/src/atif_cli/app.py:2042` does for `register`. The package docstring presents
 the facade as the entry point (`packages/atif-duck/src/atif_duck/__init__.py:6`), so its one
 possible consumer is code outside the repository that imports the installed wheel.
 

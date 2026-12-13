@@ -61,6 +61,7 @@ from atif_conformance.engine.corpus import (
 )
 from atif_conformance.engine.lake import LakeLoad, load_lake
 from atif_conformance.engine.surface import (
+    TEXT,
     SurfaceError,
     analytics_example_count,
     catalog_problems,
@@ -215,6 +216,8 @@ def _created_in(name: str | None) -> FixHere:
         return FixHere(f"{_DUCK}/infrastructure/authorship.py", "register_authorship", change)
     if name == "message_embeddings":
         return FixHere(_REGISTRY, "register_vss", change)
+    if name == "search_text":
+        return FixHere(f"{_DUCK}/infrastructure/text_search.py", "register_search_text", change)
     if name in MACRO_NAMES:
         return FixHere(_REGISTRY, "register_macros", change)
     return FixHere(_REGISTRY, "register_views", change)
@@ -295,11 +298,19 @@ class _Queried:
 
 
 def _examples_finding(
-    connection: duckdb.DuckDBPyConnection, must_populate: frozenset[str]
+    connection: duckdb.DuckDBPyConnection,
+    must_populate: frozenset[str],
+    no_text_index: str | None = None,
 ) -> _Finding:
-    """Run the examples; ``must_populate`` are the objects that have to return rows here."""
+    """Run the examples; ``must_populate`` are the objects that have to return rows here.
+
+    ``no_text_index`` is why the lake holds no text index, when it holds
+    none: the examples that read it are then left out and counted.
+    """
     finding = _Finding()
-    outcome = run_examples(connection)
+    outcome = run_examples(
+        connection, without=frozenset({TEXT}) if no_text_index is not None else frozenset()
+    )
     if outcome.failures:
         finding.drift(
             clipped([message for _name, message in outcome.failures]),
@@ -327,6 +338,11 @@ def _examples_finding(
         f"{said}; {analytics_example_count()} more read the analyze pipelines' output, which "
         "no session produces, and are not part of this check"
     )
+    if outcome.left_out:
+        finding.evidence.append(
+            f"{len(outcome.left_out)} example(s) read the text index and were not run "
+            f"({', '.join(f'`{name}`' for name in outcome.left_out)}): {no_text_index}"
+        )
     return finding
 
 
@@ -367,7 +383,7 @@ def _query(
                 f"{len(core_views())} view(s) have the columns the catalog declares and "
                 f"{len(MACRO_NAMES)} macro(s) are registered, over the lake"
             )
-        examples = _examples_finding(connection, must_populate)
+        examples = _examples_finding(connection, must_populate, load.text_index)
         facts = _Finding()
         try:
             found = invariants.disagreements(connection, trajectories)

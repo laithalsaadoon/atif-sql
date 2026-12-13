@@ -70,7 +70,7 @@ import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, cast
 
 import cyclopts
 
@@ -1647,6 +1647,176 @@ def status(
         )
 
 
+#: A name that belongs to the lance extension or to an attached Lance store:
+#: ``lance``, ``lance_<anything>`` and ``__lance<anything>``. Every function
+#: the extension registers is one (``lance_fts``, ``lance_vector_search``,
+#: ``lance_hybrid_search``, and the ``__lance_*`` scan and maintenance
+#: functions, which compact a dataset, optimize its index and remove its old
+#: versions from a ``SELECT``), and so are the catalogs the embeddings stores
+#: attach as (``lance_store``, ``lance_store_<n>``). ``tests/
+#: test_search_cli.py`` lists the functions a ``LOAD lance`` adds and fails on
+#: one this does not match.
+_LANCE_NAME = re.compile(r"(?:__)?lance(?:_.*)?|__lance.*")
+
+#: Functions that run SQL, or resolve a table name, built at run time. A
+#: statement that reached Lance through one would name nothing this gate can
+#: read, so they are refused as calls. ``PREPARE`` and ``EXECUTE`` are refused
+#: as statement kinds for the same reason.
+_RUNTIME_SQL_FUNCTIONS: frozenset[str] = frozenset(
+    {"query", "query_table", "json_execute_serialized_sql"}
+)
+
+#: What a table name holds when it is a Lance dataset named by its path: the
+#: extension's replacement scan answers a name that ends this way.
+_LANCE_PATH_MARK = ".lance"
+
+#: What a refused statement is told to use instead.
+_LANCE_REACH_HINT = (
+    "query reads the text index through search_text(...) and the embeddings through "
+    "semantic_search(...) or message_embeddings, and by no other name: a lance function, an "
+    "attached lance_store catalog, a Lance dataset named by its path, and SQL built at run "
+    "time (query, query_table, json_execute_serialized_sql) are refused. `atif-sql schema` "
+    "lists what there is"
+)
+
+_NAME_TOKENS: frozenset[str] = frozenset({"identifier", "keyword"})
+_TABLE_NAME_KEYS: frozenset[str] = frozenset({"table_name", "schema_name", "catalog_name"})
+_FUNCTION_NAME_KEYS: frozenset[str] = frozenset({"function_name"})
+
+
+def _name(token: str) -> str:
+    """An identifier token as DuckDB resolves it: unquoted, and folded to lower case."""
+    text = token.strip()
+    if text != '"' and text.startswith('"') and text.endswith('"'):
+        text = text[1:-1].replace('""', '"')
+    return text.casefold()
+
+
+def _sql_tokens(sql: str) -> list[tuple[str, str]]:
+    """``(kind, text)`` for each token of ``sql`` but its comments, by DuckDB's own tokenizer.
+
+    The tokenizer is the one the parser uses, so a name spelled in upper
+    case, in double quotes, across a line break or beside a comment is the
+    same token here as it is to DuckDB.
+    """
+    import duckdb
+
+    marks = duckdb.tokenize(sql)
+    tokens: list[tuple[str, str]] = []
+    for index, (start, kind) in enumerate(marks):
+        end = marks[index + 1][0] if index + 1 < len(marks) else len(sql)
+        label = str(kind).rpartition(".")[2]
+        if label != "comment":
+            tokens.append((label, sql[start:end].strip()))
+    return tokens
+
+
+def _names_search_text(sql: str) -> bool:
+    """Whether ``sql`` holds ``search_text`` as a name (a comment or a string does not count)."""
+    return any(
+        kind in _NAME_TOKENS and _name(text) == "search_text" for kind, text in _sql_tokens(sql)
+    )
+
+
+def _refused_names(tokens: list[tuple[str, str]]) -> str | None:
+    """The first lance name, or call of a run-time SQL function, among ``tokens``."""
+    for index, (kind, text) in enumerate(tokens):
+        if kind not in _NAME_TOKENS:
+            continue
+        name = _name(text)
+        if _LANCE_NAME.fullmatch(name):
+            return (
+                f"names `{name}`, which belongs to the lance extension or an attached Lance store"
+            )
+        called = index + 1 < len(tokens) and tokens[index + 1][1].startswith("(")
+        if called and name in _RUNTIME_SQL_FUNCTIONS:
+            return f"calls `{name}`, which runs SQL built at run time"
+    return None
+
+
+def _tree_names(node: object, keys: frozenset[str], found: list[str]) -> list[str]:
+    """Every string under one of ``keys`` in a serialized statement, depth first."""
+    if isinstance(node, dict):
+        for key, value in cast("dict[str, object]", node).items():
+            if key in keys and isinstance(value, str) and value:
+                found.append(value)
+            _tree_names(value, keys, found)
+    elif isinstance(node, list):
+        for item in cast("list[object]", node):
+            _tree_names(item, keys, found)
+    return found
+
+
+def _refused_in_select(con: Any, statement_sql: str) -> str | bool | None:
+    """What a SELECT's parse tree names that the sandbox refuses; ``False`` when there is no tree.
+
+    ``json_serialize_sql`` is DuckDB's own parse of the statement, with every
+    table reference and function call in it wherever it is nested, so a
+    string that is only a value (``WHERE message LIKE '%.lance%'``) is told
+    from a string that is a table (``FROM '/x/passages.lance'``).
+    """
+    row = con.execute("SELECT json_serialize_sql(?)", [statement_sql]).fetchone()
+    tree: object = json.loads(row[0]) if row else None
+    if not isinstance(tree, dict) or cast("dict[str, object]", tree).get("error"):
+        return False
+    for name in _tree_names(tree, _FUNCTION_NAME_KEYS, []):
+        folded = name.casefold()
+        if _LANCE_NAME.fullmatch(folded):
+            return f"calls `{folded}`, a lance function"
+        if folded in _RUNTIME_SQL_FUNCTIONS:
+            return f"calls `{folded}`, which runs SQL built at run time"
+    for name in _tree_names(tree, _TABLE_NAME_KEYS, []):
+        if _LANCE_PATH_MARK in name.casefold() or _LANCE_NAME.fullmatch(name.casefold()):
+            return f"names the table `{name}`, a Lance dataset or store"
+    return None
+
+
+def _refused_lance_reach(con: Any, sql: str) -> str | None:
+    """Why the sandbox refuses ``sql`` for the way it reaches Lance data, or ``None``.
+
+    DuckDB's file allowlist does not bind the lance extension: once it is
+    loaded, its functions and its replacement scan open any Lance dataset the
+    user can, and several of the functions write. So the gate lets a
+    statement reach Lance only through what registration created
+    (``search_text``, ``semantic_search``, ``message_embeddings``), whose
+    bodies name the datasets this corpus owns, and refuses:
+
+    * a lance name anywhere in the statement (:data:`_LANCE_NAME`), read
+      from DuckDB's own tokens, so case, quoting, comments and line breaks
+      do not hide one;
+    * a call of a function that runs SQL built at run time
+      (:data:`_RUNTIME_SQL_FUNCTIONS`), which could name anything;
+    * a table whose name holds ``.lance``. In a SELECT (``DESCRIBE`` and
+      ``SUMMARIZE`` included) that is read from the parse tree, so a string
+      that is only a value passes. Any other statement has no tree DuckDB
+      will serialize, so there a string or a quoted name that holds
+      ``.lance`` is refused wherever it stands. A table reference takes a
+      plain string or a quoted name and nothing else (an escape string, a
+      dollar-quoted one and two adjacent ones are syntax errors there), so
+      the text of the token is the name.
+
+    Runs after :func:`_refused_statement_kinds`, so ``sql`` parses.
+    """
+    refused = _refused_names(_sql_tokens(sql))
+    if refused is not None:
+        return refused
+    for statement in con.extract_statements(sql):
+        text = str(statement.query)
+        in_tree: str | bool | None = False
+        if str(statement.type.name) == "SELECT":
+            in_tree = _refused_in_select(con, text)
+        if in_tree is False:
+            for kind, token in _sql_tokens(text):
+                if kind in {"identifier", "string_const"} and _LANCE_PATH_MARK in token.casefold():
+                    return (
+                        "holds a name or a string with `.lance` and is not a plain SELECT, so "
+                        "the string cannot be told from a Lance dataset named by its path"
+                    )
+        elif in_tree is not None:
+            return str(in_tree)
+    return None
+
+
 # ---------------------------------------------------------------------------
 # query
 # ---------------------------------------------------------------------------
@@ -1725,19 +1895,35 @@ def query(
       set, which logs a warning.
     - An embeddings store written by another provider than the selected one does
       not bind (exit 65).
+    - Lance data is reached through ``search_text``, ``semantic_search`` and
+      ``message_embeddings`` and by no other name. A statement is refused
+      (exit 70) when it names a lance function (``lance_fts``,
+      ``__lance_compact_files`` and the rest) or an attached ``lance_store``
+      catalog, when it names a table that holds ``.lance`` (a dataset by its
+      path), and when it calls ``query``, ``query_table`` or
+      ``json_execute_serialized_sql``, which run SQL built at run time. In a
+      statement that is not a plain ``SELECT``, a string that holds ``.lance``
+      is refused wherever it stands. The extension's own statements (``CREATE
+      INDEX ... ON '<path>'``, ``ALTER INDEX``, ``OPTIMIZE``, ``VACUUM LANCE``,
+      ``SHOW INDEXES``) are refused like the rest.
 
     Memory and threads are sized to the host before anything is registered;
     ``ATIF_SQL_QUERY_MEMORY_LIMIT`` and ``ATIF_SQL_QUERY_THREADS`` override
     them. DuckDB's lance extension is loaded only when it is already installed:
     when a store exists and the extension does not, ``message_embeddings`` binds
-    empty with a warning, and ``atif-sql status`` says so.
+    empty with a warning, and ``atif-sql status`` says so. ``search_text`` reads
+    the text index only in a statement that calls it by name, and without an
+    index, or without the extension, the call fails and names the free command
+    that builds one (exit 2, ``no_text_index``). When the index is behind the
+    lake the rows are still printed, after a warning on stderr.
 
-    Two things the sandbox does not stop. ``DELETE`` and ``INSERT`` against
-    ``lance_store.main.embeddings`` reach the embeddings store, which only a
-    paid ``atif-sql embed`` run rebuilds. And ``duckdb_settings()`` shows the
-    sandbox's own configuration, which names the corpus root and every session's
-    files: ``query`` is not a privilege boundary (see SECURITY.md), so don't
-    expose it to a caller who may not know the session ids.
+    Two things the sandbox does not do. The lance rule above is this command's
+    own check of the statement's names: DuckDB's file allowlist does not bind
+    the lance extension, so nothing below that check stops a lance read or
+    write. And ``duckdb_settings()`` shows the sandbox's own configuration,
+    which names the corpus root and every session's files: ``query`` is not a
+    privilege boundary (see SECURITY.md), so don't expose it to a caller who
+    may not know the session ids.
 
     ## Examples
 
@@ -1752,6 +1938,8 @@ def query(
     ## Exit codes
 
     - 0: the rows were printed
+    - 2 ``no_text_index``: the statement calls ``search_text`` and there is no
+      text index to read, or no lance extension to read it with
     - 64 ``parse_error``: malformed SQL, or no SQL and no ``--examples``
     - 64 ``invalid_input``: an ``--agent`` that names no agent, a malformed
       ``ATIF_SQL_QUERY_MEMORY_LIMIT`` or ``ATIF_SQL_QUERY_THREADS``, an output
@@ -1759,9 +1947,9 @@ def query(
       ``--all-corpora`` with ``--no-lake``
     - 65 ``catalog_error``: an unknown view, macro or column (``atif-sql
       schema`` lists them)
-    - 65 ``embedding_mismatch``: the embeddings store was written by another
-      provider
-    - 70 ``sandbox_refused``: a statement kind the sandbox never runs
+    - 65 ``embedding_mismatch``: the store was written by another provider
+    - 70 ``sandbox_refused``: a statement kind the sandbox never runs, or a
+      statement that reaches Lance data by a name outside the catalog
     - 70 ``runtime_error``: everything else, such as an unmaterialized corpus or
       a read the sandbox refused
     - 77 ``root_refused``: running as uid 0 without ``ATIF_SQL_ALLOW_ROOT=1``
@@ -1777,8 +1965,8 @@ def query(
         With ``--examples``, keep one category: ``view``, ``table-macro``,
         ``scalar-macro`` or ``hop``.
     requires
-        With ``--examples``, keep one requirement: ``core``, ``analytics`` or
-        ``vss``.
+        With ``--examples``, keep one requirement: ``core``, ``analytics``,
+        ``vss`` or ``text``.
     agent
         Which agent's corpus to read: ``claude-code`` or ``codex``. Default:
         ``ATIF_SQL_AGENT``, else ``claude-code``. One corpus holds one agent,
@@ -1850,6 +2038,7 @@ def query(
     import duckdb
 
     from atif_cli.duck_errors import REGISTRATION_ERRORS, classify_registration_error
+    from atif_cli.text_index import text_index_layout, warn_if_behind
     from atif_duck.infrastructure.registry import analytics_roots, register
 
     settings = _corpus_settings(None, corpus_root, agent)
@@ -1866,6 +2055,7 @@ def query(
         emit_error(err, fmt)
         raise SystemExit(err.exit_code)
 
+    calls_search_text = _names_search_text(sql)
     with _private_spill_dir() as spill_dir:
         con = duckdb.connect()
         lake_reader = None
@@ -1885,6 +2075,12 @@ def query(
                     expected_dim=expected_dim,
                     lake=lake_reader,
                     lance_uris=_embedding_stores(lake_reader, embed_settings, "query"),
+                    # Only a statement that names the macro pays for loading
+                    # the lance extension. A name, not a mention: a comment or
+                    # a string that says search_text loads nothing, and the
+                    # gate below refuses SQL built at run time, so no
+                    # statement can call it any other way.
+                    text_index=text_index_layout() if calls_search_text else None,
                 )
                 _harden_query_connection(
                     con,
@@ -1901,13 +2097,27 @@ def query(
                         message=f"the query sandbox does not run {', '.join(refused)} statements",
                         hint="query runs SELECT and in-memory DDL/DML only; COPY, EXPORT, "
                         "ATTACH, DETACH, INSTALL, LOAD, PREPARE and EXECUTE are refused "
-                        "because they reach files or defer a statement past this check, and "
+                        "because they reach files or defer a statement past this check, an "
+                        "extension's own statements (EXTENSION: lance's index and "
+                        "maintenance statements over a dataset) because they write to it, and "
                         "PRAGMA and MULTI because the parser no longer says what they hold "
                         "(use pragma_table_info(...), DESCRIBE or SHOW for a PRAGMA, and an "
                         "explicit IN list for a PIVOT)",
                     )
                     emit_error(err, fmt)
                     raise SystemExit(err.exit_code)
+                reach = _refused_lance_reach(con, sql)
+                if reach is not None:
+                    err = ClassifiedError(
+                        kind="sandbox_refused",
+                        exit_code=EXIT_CODES["sandbox_refused"],
+                        message=f"the query sandbox does not run a statement that {reach}",
+                        hint=_LANCE_REACH_HINT,
+                    )
+                    emit_error(err, fmt)
+                    raise SystemExit(err.exit_code)
+                if calls_search_text and lake_reader is not None:
+                    warn_if_behind(con, "query")
                 cursor = con.execute(sql)
             except REGISTRATION_ERRORS as exc:
                 err = _per_session_memory_hint(classify_registration_error(exc), exc, lake_reader)
@@ -3128,7 +3338,7 @@ def examples(
     ## Output
 
     On a terminal, a listing grouped by what each example requires (``core``,
-    ``analytics``, ``vss``). On a pipe or with ``--format json``: ``{"note":
+    ``analytics``, ``vss``, ``text``). On a pipe or with ``--format json``: ``{"note":
     ..., "examples": [{name, sql, description, requires, category}, ...]}``.
 
     ## Exit codes
@@ -3140,11 +3350,13 @@ def examples(
     ----------
     category
         Keep one category: ``view``, ``table-macro``, ``scalar-macro`` or
-        ``hop``. A hop reads a row of one object as steps: a keyword hit or a
-        story, then the ``transcript`` of the steps it points at.
+        ``hop``. A hop reads a row of one object as steps: a keyword hit, a
+        ranked hit or a story, then the ``transcript`` of the steps it points
+        at.
     requires
         Keep what one requirement covers: ``core`` (any corpus), ``analytics``
-        (after ``atif-sql analyze``) or ``vss`` (after ``atif-sql embed``).
+        (after ``atif-sql analyze``), ``vss`` (after ``atif-sql embed``) or
+        ``text`` (the text index ``atif-sql materialize`` keeps under a lake).
     fmt
         ``auto`` is a listing on a terminal and JSON on a pipe.
     """
@@ -3179,7 +3391,7 @@ def examples(
 
     if resolve_format(fmt) is OutputFormat.TABLE:
         print(f"# {len(selected)} examples — {_EXAMPLES_NOTE}")
-        for group in ("core", "analytics", "vss"):
+        for group in REQUIRES_VALUES:
             grouped = [e for e in selected if e.requires == group]
             if not grouped:
                 continue
@@ -3229,9 +3441,12 @@ def schema(
 
     Each object carries ``requires``: ``core`` binds on any corpus,
     ``analytics`` once ``atif-sql analyze`` has written its results, ``vss``
-    once ``atif-sql embed`` has built the store. The output ends by naming the
-    two commands that go further: ``examples`` for a tested statement per
-    object, and ``describe`` for one view's row count and sample rows.
+    once ``atif-sql embed`` has built the store, ``text`` once ``atif-sql
+    materialize`` has built the text index under a lake. A macro's optional
+    parameters are listed after its required ones as ``name := NULL``, and are
+    passed by name. The output ends by naming the two commands that go further:
+    ``examples`` for a tested statement per object, and ``describe`` for one
+    view's row count and sample rows.
 
     Parameters
     ----------
@@ -3241,6 +3456,7 @@ def schema(
     from atif_duck.domain.catalog import (
         ANALYTICS_MACRO_SIGNATURES,
         ANALYTICS_VIEW_SCHEMA,
+        MACRO_OPTIONAL_PARAMS,
         MACRO_SIGNATURES,
         VIEW_SCHEMA,
     )
@@ -3259,7 +3475,8 @@ def schema(
                 print(f"  {col:<28} {col_type}")
         print(f"\nMacros ({len(macros)})")
         for macro, params in macros.items():
-            call = f"{macro}({', '.join(params)})"
+            optional = [f"{name} := NULL" for name in MACRO_OPTIONAL_PARAMS.get(macro, ())]
+            call = f"{macro}({', '.join([*params, *optional])})"
             print(f"  {call:<44} requires: {object_requires(macro)}")
         print(f"\n{examples_hint}")
         print(describe_hint)
@@ -3271,7 +3488,12 @@ def schema(
             },
             "view_requires": {name: object_requires(name) for name in views},
             "macros": [
-                {"name": n, "params": list(p), "requires": object_requires(n)}
+                {
+                    "name": n,
+                    "params": list(p),
+                    "optional_params": list(MACRO_OPTIONAL_PARAMS.get(n, ())),
+                    "requires": object_requires(n),
+                }
                 for n, p in macros.items()
             ],
             "examples_hint": examples_hint,

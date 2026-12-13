@@ -28,6 +28,7 @@ from atif_converter.domain.agents import AgentSource
 from atif_duck.domain.lake import LAKE_ALIAS
 from atif_duck.infrastructure import lake as lake_infrastructure
 from atif_duck.infrastructure.lake import LakeLayout, corpus_session_ids
+from atif_duck.infrastructure.text_index import install_lance_for_text_index
 
 #: The checks the leg reports per session source, in row order.
 SESSION_CHECKS = ("materialize", "lake", "views-bind", "examples", "invariants")
@@ -36,8 +37,16 @@ REFERENCE_CHECKS = ("reference-load", "reference-query")
 
 
 def ensure_ducklake() -> None:
-    """Install DuckDB's ducklake extension when this machine lacks it, as the duck suite does."""
+    """Install the DuckDB extensions a lake and its text index need, as the duck suite does.
+
+    ``ducklake`` for the lake, and ``lance`` for the text index both lake
+    writers keep: without it the leg loads a lake with no index and leaves
+    the examples that read one out, which the tests of that case arrange on
+    purpose.
+    """
     lake_infrastructure.install_ducklake_extension()
+    failed = install_lance_for_text_index()
+    assert failed is None, failed
 
 
 def engine_options(workdir: Path, **overrides: Any) -> Options:

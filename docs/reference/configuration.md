@@ -198,7 +198,7 @@ stages that read transcripts.
 ## The command line
 
 Read by the CLI from the process environment
-(`packages/atif-cli/src/atif_cli/app.py:193-207`, `packages/atif-cli/src/atif_cli/app.py:3290-3300`).
+(`packages/atif-cli/src/atif_cli/app.py:193-207`, `packages/atif-cli/src/atif_cli/app.py:3512-3522`).
 
 | Variable | Default | What it controls | Read by |
 | --- | --- | --- | --- |
@@ -236,7 +236,7 @@ crontab. These are the exceptions:
 - **A ceiling set in the crontab doesn't bound the `llm` lane.** `ATIF_SQL_LLM_MAX_SESSIONS_PER_RUN`
   and `ATIF_SQL_LLM_MAX_COST_USD_PER_RUN` change nothing there. The script passes
   `--max-sessions 1000000 --max-cost-usd 1000000` (`scripts/atif-sql-refresh.sh:680`), and a flag
-  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:2349-2352`). The script has no
+  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:2559-2562`). The script has no
   setting for either number. To bound the lane, change the two numbers on that line in your copy of
   the script, or leave the `llm` line out of the crontab and schedule `analyze` yourself with the
   ceiling on the line. The [`cron`](cli.md#cron) section shows such a line.
@@ -266,7 +266,7 @@ command. Three more belong to the contributor tasks in `mise.toml`: `ATIF_SQL_CI
 
 ## Exit codes
 
-One table serves every command: `EXIT_CODES` at `packages/atif-cli/src/atif_cli/errors.py:30-71`.
+One table serves every command: `EXIT_CODES` at `packages/atif-cli/src/atif_cli/errors.py:30-73`.
 A number is a contract: a kind can be added, and a number is never reassigned. On a terminal an
 error prints as `[kind] message` and a `hint:` line. On a pipe, or with `--format json`, it prints
 on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
@@ -277,6 +277,7 @@ on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
 | `0` | `ok` | The command did what was asked. An empty result is still `0`. | Nothing to clear. |
 | `2` | `empty_session` | `convert` read a session with nothing to convert. | Nothing to clear. The session holds no step. |
 | `2` | `no_embeddings` | `search` or `status --vector-probe` found no stored vector. | Run `atif-sql embed --limit 500`, or `atif-sql embed --all` for everything. Both bill under the `cohere` provider. |
+| `2` | `no_text_index` | `search`, or a `query` that calls `search_text`, found no text index to rank, or DuckDB's `lance` extension isn't installed to read it. | Run the command the hint names. `atif-sql materialize` builds the index once a lake exists, and `atif-sql lake rebuild` creates the lake, installs the extension (93 MB to download and 317 MB on disk on Linux x86_64, and it varies by platform), and builds the index. Neither calls a model. Where a lake exists and only the extension is missing, `atif-sql embed --install-extension` fetches it and the next `materialize` builds the index. On a platform with no build of the extension, use `find`. |
 | `64` | `invalid_input` | A flag, a path, a value or a setting that can't be used, or an option the command doesn't have. | Correct the call or the variable the message names. `atif-sql COMMAND --help` lists the flags. |
 | `64` | `parse_error` | `query` was given SQL that doesn't parse. | Correct the statement. |
 | `64` | `ambiguous_session` | A session id prefix starts more than one id. The message lists them. | Give more of the id. |
@@ -297,9 +298,9 @@ on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
 
 One exit comes from cyclopts and not from a command: a usage error it refuses, such as an unknown
 option, prints the cyclopts error panel and exits `64`
-(`packages/atif-cli/src/atif_cli/app.py:3444-3448`). A setting that fails validation exits `64` too, as `invalid_input` on one line
+(`packages/atif-cli/src/atif_cli/app.py:3666-3670`). A setting that fails validation exits `64` too, as `invalid_input` on one line
 that names the variable and the values it takes, such as `ATIF_SQL_AGENT=claude` or an unknown
-`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:3331-3380`, `:3449-3454`). The line gives the length of the value it
+`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:3553-3602`, `:3671-3676`). The line gives the length of the value it
 refused and never the value, because a variable can hold a secret by mistake and the refresh
 script appends stderr to a log file. Exit `1` is an uncaught Python exception with a traceback,
 and a defect to report.

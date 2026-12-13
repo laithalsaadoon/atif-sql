@@ -30,7 +30,9 @@ from typing import Any
 EXIT_CODES: dict[str, int] = {
     "ok": 0,
     "empty_session": 2,  # convert: session parsed but produced no trajectory
-    "no_embeddings": 2,  # search: the store is empty; the hint is EMBED_HINT
+    "no_embeddings": 2,  # search --mode dense: the store is empty; the hint is EMBED_HINT
+    "no_text_index": 2,  # search (and query's search_text): no text index to rank, or no lance
+    # extension to read it with; the hint names the free command that builds it
     "invalid_input": 64,  # malformed user-supplied flags / paths
     "parse_error": 64,  # malformed SQL
     "catalog_error": 65,  # unknown view/macro/column

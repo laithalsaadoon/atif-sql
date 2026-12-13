@@ -325,7 +325,9 @@ VIEW_SCHEMA: dict[str, tuple[tuple[str, str], ...]] = {
 # always-present transcript-derived views, ``semantic_search``, which needs the
 # embedding store and is skipped when ``skip_vss=True``, ``step_author``
 # and ``session_briefs``, which ``register_authorship`` creates beside its
-# views, and ``find_text``, which ``register_find_text`` creates after them.
+# views, ``find_text``, which ``register_find_text`` creates after them, and
+# ``search_text``, which ``register_search_text`` creates over the text index
+# (or as a macro that refuses with the reason when there is none to read).
 # The analytics macros are NOT here: they live in
 # :data:`ANALYTICS_MACRO_SIGNATURES` and register separately, because their
 # backing views exist only once the pipelines run.
@@ -343,6 +345,7 @@ MACRO_NAMES: tuple[str, ...] = (
     "transcript",
     "find_text",
     "session_briefs",
+    "search_text",
 )
 
 # Hand-maintained signatures for every macro in :data:`MACRO_NAMES`. They are
@@ -373,6 +376,23 @@ MACRO_SIGNATURES: dict[str, tuple[str, ...]] = {
         "only_session",
     ),
     "session_briefs": ("sids",),
+    "search_text": ("query_text", "top_k"),
+}
+
+# Parameters a macro declares with a default (``name := NULL`` in its DDL),
+# after the ones in :data:`MACRO_SIGNATURES`. A call may leave them out, and
+# passes one by name: ``search_text('lake rebuild', 10, since_ts := ago('7
+# days'))``. The derived examples call a macro with its required parameters
+# only; ``atif-sql schema`` prints both, and the DDL drift test holds both.
+MACRO_OPTIONAL_PARAMS: dict[str, tuple[str, ...]] = {
+    "search_text": (
+        "surfaces",
+        "since_ts",
+        "until_ts",
+        "only_session",
+        "excluded_kinds",
+        "pool",
+    ),
 }
 
 # ---------------------------------------------------------------------------
@@ -597,6 +617,7 @@ TABLE_MACRO_NAMES: frozenset[str] = frozenset(
         "transcript",
         "find_text",
         "session_briefs",
+        "search_text",
         *ANALYTICS_MACRO_SIGNATURES,
     }
 )
@@ -706,8 +727,8 @@ DESCRIPTIONS: dict[str, str] = {
     "semantic_search": (
         "Top-k nearest steps by cosine over message_embeddings; sim and distance are "
         "the two halves of one metric (distance = 1 - sim). Two-step for text queries: "
-        "embed the query text first (atif-sql search does both steps, and its embedding "
-        "call is paid under the cohere provider), then pass the "
+        "embed the query text first (atif-sql search --mode dense does both steps, and its "
+        "embedding call is paid under the cohere provider), then pass the "
         "dim-wide vector. Probes must be UNIT-NORM — stored vectors are un-normalized, "
         "so a raw-magnitude probe ranks by length instead of meaning."
     ),
@@ -752,6 +773,35 @@ DESCRIPTIONS: dict[str, str] = {
         "line and cut to 160 characters (NULL when no human turn). Pass a list "
         "literal such as ['<session id>', ...]. `atif-sql sessions` pages through "
         "every session with these columns and filters by date, kind and cwd."
+    ),
+    "search_text": (
+        "Ranked full-text search over step messages, tool call arguments, and tool "
+        "results: the top_k steps whose text scores highest for query_text, best "
+        "first, one row per step: session_id, step_id, ts, source, matched_in "
+        "(message | arguments | results: where the step's best passage is), "
+        "tool_name (arguments hits only), score, kind (the session's kind), snippet "
+        "(about 200 characters of that passage, placed by the query's longest word "
+        "that is in it), corpus, and candidates. It reads the text index that "
+        "materialize keeps under the lake, calls no model, and scans nothing. "
+        "query_text is plain words: a passage that holds any of them can match, and "
+        "more of them, or rarer ones, score higher (BM25 over passages of at most "
+        "2,000 characters). Words are stemmed, so migrate finds migrations; a word is "
+        "a run of letters and digits of at most 255 characters, so text written "
+        "without spaces matches only as a whole run; there is no phrase, boolean, or "
+        "fuzzy matching, and a tool result is indexed by its opening and ending only, "
+        "so use find_text for an exact string and for every occurrence. Six optional "
+        "arguments, passed by name: surfaces := ['message'], since_ts := ago('7 "
+        "days'), until_ts (half-open), only_session := '<id>' and excluded_kinds := "
+        "['turn_audit'] narrow the text before it is ranked, and a WHERE on the "
+        "result filters after the ranking. Every kind is ranked unless "
+        "excluded_kinds names one, and automated audits repeat the text of real "
+        "work, so pass excluded_kinds := ['turn_audit'] as the search command does. "
+        "pool := N is how many passages the index is asked for (10 per step wanted, "
+        "100 at least): candidates equal to the pool on fewer than top_k rows means "
+        "one long step filled it, and a larger pool finds the rest. A score compares "
+        "hits of one call only. The search command runs this and prints a step "
+        "reference per hit. Without a text index the call fails and names the "
+        "command that builds it."
     ),
     # -- analytics views ----------------------------------------------------
     "session_classifications": (

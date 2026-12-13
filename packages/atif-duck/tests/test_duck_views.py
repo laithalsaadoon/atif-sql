@@ -28,11 +28,15 @@ from loguru import logger
 from atif_duck.domain.catalog import (
     DEFAULT_PRICING,
     MACRO_NAMES,
+    MACRO_OPTIONAL_PARAMS,
     MACRO_SIGNATURES,
     VIEW_NAMES,
     VIEW_SCHEMA,
 )
-from atif_duck.infrastructure import find_text as find_text_module
+from atif_duck.infrastructure import (
+    find_text as find_text_module,
+    text_search as text_search_module,
+)
 from atif_duck.infrastructure.authorship import register_authorship
 from atif_duck.infrastructure.registry import register, register_macros
 
@@ -68,27 +72,36 @@ def test_view_names_match_schema_keys() -> None:
 def test_macro_signatures_match_ddl() -> None:
     """``MACRO_SIGNATURES`` must equal the args parsed from the DDL strings.
 
-    The core macros live in three places: ``register_macros``,
-    ``register_authorship`` (``step_author``, beside the views it feeds), and
-    the ``find_text`` module, whose DDL is a module constant.
+    The core macros live in four places: ``register_macros``,
+    ``register_authorship`` (``step_author``, beside the views it feeds), the
+    ``find_text`` module, whose DDL is a module constant, and the
+    ``search_text`` module, which writes the macro twice (over the text index,
+    and as the one that refuses when there is none). A parameter the DDL
+    gives a default (``name := NULL``) is optional, and
+    ``MACRO_OPTIONAL_PARAMS`` must list it.
     """
     source = (
         inspect.getsource(register_macros)
         + inspect.getsource(register_authorship)
         + inspect.getsource(find_text_module)
+        + inspect.getsource(text_search_module)
     )
     pattern = re.compile(
         r"CREATE\s+OR\s+REPLACE\s+MACRO\s+(\w+)\s*\(([^)]*)\)",
         re.IGNORECASE,
     )
     parsed: dict[str, tuple[str, ...]] = {}
+    optional: dict[str, tuple[str, ...]] = {}
     for match in pattern.finditer(source):
         name = match.group(1)
         raw_args = match.group(2).strip()
-        args: tuple[str, ...] = (
-            tuple(arg.strip() for arg in raw_args.split(",")) if raw_args else ()
-        )
-        parsed[name] = args
+        args = [arg.strip() for arg in raw_args.split(",")] if raw_args else []
+        required = tuple(arg for arg in args if ":=" not in arg)
+        defaulted = tuple(arg.split(":=")[0].strip() for arg in args if ":=" in arg)
+        # A macro written more than once is written the same way each time.
+        assert parsed.setdefault(name, required) == required, name
+        assert optional.setdefault(name, defaulted) == defaulted, name
+    assert {name: params for name, params in optional.items() if params} == MACRO_OPTIONAL_PARAMS
     assert parsed == MACRO_SIGNATURES, (
         f"DDL-parsed macro signatures diverge from MACRO_SIGNATURES.\n"
         f"  DDL: {parsed}\n  static: {MACRO_SIGNATURES}"

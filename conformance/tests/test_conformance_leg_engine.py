@@ -13,6 +13,7 @@ run's working directory.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import tempfile
 import time
@@ -52,6 +53,7 @@ from atif_converter.domain.atif import Trajectory
 from atif_duck.domain.examples import ARG_EXEMPLARS, ExampleQuery
 from atif_duck.infrastructure import authorship
 from atif_duck.infrastructure.lake import LakeMismatch, VerifyReport
+from atif_duck.infrastructure.text_index import TextMismatch
 
 _DUCK = "packages/atif-duck/src/atif_duck"
 _CODEX_SESSION_ID = "00000000-0000-7000-8000-000000000003"
@@ -616,6 +618,57 @@ class TestLake:
         assert "ducklake extension is not installed" in by_check(report)["lake"].evidence[0]
         assert _statuses(report, None) == dict.fromkeys(REFERENCE_CHECKS, Status.NOT_RUN)
         assert report.exit_code == EXIT_NOT_RUN
+
+    def test_an_offline_run_without_lance_loads_the_lake_and_leaves_the_text_examples_out(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def never() -> str | None:
+            pytest.fail("an offline run tried to install the lance extension")
+
+        monkeypatch.setattr(lake_module, "lance_extension_installed", _not_installed)
+        monkeypatch.setattr(lake_module, "install_lance_for_text_index", never)
+        without_reference(monkeypatch)
+        report = run_engine(tmp_path)
+        assert set(_statuses(report).values()) == {Status.PASS}
+        lake_row = by_check(report)["lake"]
+        assert any("no text index was built" in line for line in lake_row.evidence)
+        assert any("lance extension is not installed" in line for line in lake_row.evidence)
+        examples = " ".join(by_check(report)["examples"].evidence)
+        assert "2 example(s) read the text index and were not run" in examples
+        assert "`search_text`, `search_text_to_transcript`" in examples
+        # The macro is still on the connection, where it refuses by name.
+        assert "macro(s) are registered" in " ".join(by_check(report)["views-bind"].evidence)
+
+    def test_the_text_index_is_held_to_the_lake_after_each_writer(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        without_reference(monkeypatch)
+        clean = by_check(run_engine(tmp_path / "clean"))["lake"]
+        assert clean.status is Status.PASS
+        assert any("kept the text index" in line for line in clean.evidence)
+
+        real = lake_module.verify_text_index
+
+        def one_passage_short(*arguments: Any, **options: Any) -> Any:
+            return dataclasses.replace(
+                real(*arguments, **options),
+                mismatches=(
+                    TextMismatch(
+                        corpus="codex",
+                        session_id=_CODEX_SESSION_ID,
+                        lake_passages=3,
+                        stored_passages=2,
+                    ),
+                ),
+            )
+
+        monkeypatch.setattr(lake_module, "verify_text_index", one_passage_short)
+        planted = by_check(run_engine(tmp_path / "planted"))["lake"]
+        assert planted.status is Status.DRIFT
+        assert any(
+            "the text index holds 2 passage(s)" in line and "make 3" in line
+            for line in planted.evidence
+        )
 
     def test_a_run_with_the_network_installs_the_extension_and_says_when_it_cannot(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -46,6 +46,8 @@ _REQUIRES_HINT: dict[str, str] = {
     "models on Amazon Bedrock, and a bare `atif-sql analyze` previews it at no cost",
     "vss": f"it needs the embeddings store: {EMBED_HINT}",
     "core": "is the corpus materialized? run `atif-sql materialize`",
+    "text": "it needs the text index: run `atif-sql materialize` over a lake "
+    "(`atif-sql lake rebuild` creates one); neither calls a model",
 }
 
 

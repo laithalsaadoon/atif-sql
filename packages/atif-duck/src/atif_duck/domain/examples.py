@@ -49,9 +49,10 @@ from atif_duck.domain.catalog import (
 )
 
 #: What an example needs registered before it runs: the base corpus views
-#: (``core``), the analytics parquet views (``analytics``), or the
-#: Lance-backed embeddings surface (``vss``).
-Requires = Literal["core", "analytics", "vss"]
+#: (``core``), the analytics parquet views (``analytics``), the Lance-backed
+#: embeddings surface (``vss``), or the text index ``materialize`` keeps under
+#: the lake (``text``).
+Requires = Literal["core", "analytics", "vss", "text"]
 
 #: Structural kind, derived from which catalog the object lives in and
 #: whether its DDL is ``AS TABLE`` (see
@@ -85,6 +86,9 @@ CATEGORY_VALUES: tuple[str, ...] = cast("tuple[str, ...]", get_args(Category))
 #:   text must both hold, every surface, the last 30 days, no upper bound and
 #:   no single session. The window is the part to copy: the macro scans, so a
 #:   call without one reads the whole corpus.
+#: * ``query_text`` and ``top_k``: ``search_text``'s required arguments, a few
+#:   plain words and how many steps to return. Its optional scope arguments
+#:   reuse ``find_text``'s names, and the derived example leaves them out.
 ARG_EXEMPLARS: dict[str, str] = {
     "sid": "(SELECT session_id FROM sessions LIMIT 1)",
     "from_step": "1",
@@ -109,6 +113,8 @@ ARG_EXEMPLARS: dict[str, str] = {
     "since_ts": "ago('30 days')",
     "until_ts": "NULL",
     "only_session": "NULL",
+    "query_text": "'error reading the config file'",
+    "top_k": "10",
     "query_vec": (
         "(SELECT list_transform("
         "me.embedding, lambda v: (v / sqrt(list_sum("
@@ -173,6 +179,18 @@ HOPS: tuple[Hop, ...] = (
         ),
     ),
     Hop(
+        source="search_text",
+        order="score DESC",
+        from_step="step_id - 2",
+        to_step="step_id + 2",
+        description=(
+            "From a ranked hit to what happened around it: the best search_text hit, "
+            "then that step with the two before it and the two after, each with its "
+            "tool calls and tool results. The search command prints a step reference per "
+            "hit and atif-sql read opens one; this is the same hop in one statement."
+        ),
+    ),
+    Hop(
         source="session_stories",
         order="started_at DESC",
         from_step="first_step_id",
@@ -201,7 +219,7 @@ class ExampleQuery:
     description
         Agent-facing prose from :data:`~atif_duck.domain.catalog.DESCRIPTIONS`.
     requires
-        ``core`` | ``analytics`` | ``vss`` — what must be registered/populated.
+        ``core`` | ``analytics`` | ``vss`` | ``text``: what must be registered/populated.
     category
         ``view`` | ``table-macro`` | ``scalar-macro`` | ``hop``.
     """
@@ -216,17 +234,23 @@ class ExampleQuery:
 #: Catalog objects that need the embeddings store (``atif-sql embed``).
 _VSS_OBJECTS: frozenset[str] = frozenset({"message_embeddings", "semantic_search"})
 
+#: Catalog objects that need the text index (``atif-sql materialize`` over a lake).
+_TEXT_OBJECTS: frozenset[str] = frozenset({"search_text"})
+
 
 def object_requires(name: str) -> Requires:
     """What must be registered/populated before catalog object ``name`` binds.
 
     ``analytics`` for the parquet-gated analytics views and macros, ``vss``
-    for the embeddings surface, ``core`` for everything the corpus alone
-    registers (the authorship views included). ``atif-sql schema`` prints
-    this beside every view and macro, and each derived example carries it.
+    for the embeddings surface, ``text`` for ranked full-text search, ``core``
+    for everything the corpus alone registers (the authorship views
+    included). ``atif-sql schema`` prints this beside every view and macro,
+    and each derived example carries it.
     """
     if name in ANALYTICS_VIEW_SCHEMA or name in ANALYTICS_MACRO_SIGNATURES:
         return "analytics"
+    if name in _TEXT_OBJECTS:
+        return "text"
     return "vss" if name in _VSS_OBJECTS else "core"
 
 
