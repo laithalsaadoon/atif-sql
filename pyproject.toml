@@ -39,10 +39,10 @@ classifiers = [
 # equals the members' union exactly, and a member that adds a dependency without
 # adding it here fails that test rather than shipping an ImportError.
 dependencies = [
-    "anthropic>=1.11.0",
+    "anthropic>=2.17.0",
     "anyio>=4.11.0",
-    "boto3>=1.42.91",
-    "cyclopts>=5.1.1",
+    "boto3>=1.44.19",
+    "cyclopts>=5.7.3",
     "duckdb>=2.0.0,<3",
     "imagesize>=2.0",
     "loguru>=0.7.3",
@@ -52,7 +52,7 @@ dependencies = [
     "pydantic>=2.13.2",
     "pytz>=2024.1",
     "tenacity>=9.1.4",
-    "zstandard>=0.25.0",
+    "zstandard>=0.26.0",
 ]
 
 # The one optional extra, held equal to the members' extras by the same test that holds
@@ -139,14 +139,14 @@ dev = [
     # the parity oracle and the vendored-ATIF conformance test, litellm for the
     # pricing identity test.
     "harbor>=0.22.0,<1",
-    "litellm>=1.92.0",
-    "hypothesis>=6.157.0",
+    "litellm>=1.112.2",
+    "hypothesis>=6.170.29",
     # The local embedding adapter builds its model inputs with numpy, which only the `local`
     # extra installs. Here so its tests feed a fake ONNX session real arrays in every
     # environment, with or without the extra.
     "numpy>=2.5.5",
     "import-linter>=2.3",
-    "lefthook>=2.1.6",
+    "lefthook>=2.3.1",
     "pytest>=9.0.3",
     "pytest-cov>=7.1.0",
     "ruff>=0.15.11",

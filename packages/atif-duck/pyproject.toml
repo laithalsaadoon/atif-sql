@@ -33,7 +33,7 @@ dependencies = [
     "pytz>=2024.1",
     # The lake loader decodes compressed trajectories (trajectory.json.zst) in
     # Python, and reads a compressed artifact's size from its frame header.
-    "zstandard>=0.25.0",
+    "zstandard>=0.26.0",
 ]
 
 [project.urls]

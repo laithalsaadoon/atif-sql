@@ -17,7 +17,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "boto3>=1.42.91",
+    "boto3>=1.44.19",
     "duckdb>=2.0.0,<3",
     "loguru>=0.7.3",
     "polars>=1.40.0",
