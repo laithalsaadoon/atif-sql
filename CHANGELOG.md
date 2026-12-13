@@ -1,3 +1,54 @@
+## v0.11.0 (2026-12-13)
+
+### BREAKING CHANGE
+
+- `atif-sql[local]` installs ONNX Runtime in place of PyTorch,
+and with ATIF_SQL_EMBED_PROVIDER unset a corpus with no Cohere store embeds
+and searches with the local provider, where it used Cohere on Bedrock. A
+machine that embedded locally on 0.10.0 or older keeps its store, which
+selects the fp32 variant by itself, and has to: install the extra again
+(`uv tool install --force 'atif-sql[local]'`, no --torch-backend); allow one
+run online, because the first embed or search downloads the 1,117 MB fp32
+files and exits 70 under HF_HUB_OFFLINE=1 until they are on disk (the
+PyTorch checkpoint in the Hugging Face cache is not reused); and unset
+ATIF_SQL_GEMMA_MODEL_ID and ATIF_SQL_GEMMA_REVISION, which name the ONNX
+repository and its commit. ATIF_SQL_GEMMA_DEVICE=mps is accepted and runs on
+the CPU. A machine that relied on the unset default to embed on Bedrock sets
+ATIF_SQL_EMBED_PROVIDER=cohere.
+
+### Feat
+
+- **conformance**: record a Codex turn as the release's default model
+- **cli**: add --mode hybrid to search, and a variable for the default mode
+- add hybrid_search, the lexical and the dense ranking fused by rank
+- **duck**: add the rule that fuses the lexical and the dense ranking
+- **cli**: rank with search by default, and keep and report the text index
+- add search_text, a ranked search macro, and gate what query reaches in Lance
+- **duck**: build the text index in the lake and keep it current
+- **duck**: add the passage rule and state of a text index
+- **embed**: run EmbeddingGemma 2 on ONNX Runtime and pick the provider from the corpus's stores
+- **cli**: add guide, which prints the guide a coding agent follows
+
+### Fix
+
+- **converter**: name Claude Code's model-call record file in the loss report, and verify 2.1.346
+- **conformance**: verify Codex 0.177.4
+- **converter**: price gpt-6.3-astra, the default model of Codex 0.177.3 and later
+- **cli**: list exit 64 in status --help, and correct five help rows
+- **cli**: name the variable for every refused setting, and never print its value
+- **cli**: name the free preview and the cost in every hint that points at a paid run
+- **cli**: render every --help page whole, with a line of help for each flag
+- **cli**: say in cron install's output which lanes call a paid model
+- **cli**: exit 64 with one line on an invalid setting
+- **cli**: keep spawned lake workers' debug lines off standard error
+- **site**: declare the summary card, and raise the live crawl's page floor to 20
+- **site**: remove the directory a pruned page leaves empty
+- **site**: keep the agent page's link to the CLI reference on the site
+
+### Perf
+
+- **duck**: place a search_text snippet for the returned steps only
+
 ## v0.10.0 (2026-12-11)
 
 ### Feat
