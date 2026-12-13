@@ -189,9 +189,14 @@ lock` must land in ONE commit, or CI fails on a lockfile instead of on the renam
 ## Install weight is a property of the release
 
 The default install runs every command, so its weight is what every user pays, and it belongs
-in the release record. One extra gates a capability: `atif-sql[local]` adds torch, torchvision,
-transformers, sentence-transformers and pillow for the EmbeddingGemma provider
-(`ATIF_SQL_EMBED_PROVIDER=gemma`), and without it `embed` and `search` go to Cohere on Bedrock.
+in the release record. One extra gates a capability: `atif-sql[local]` adds onnxruntime,
+tokenizers, numpy and huggingface-hub for the EmbeddingGemma provider
+(`ATIF_SQL_EMBED_PROVIDER=gemma`), which a corpus with no Cohere store uses unless the variable
+says otherwise. Without the extra, `embed` and `search` under that provider exit 78 with the
+install command, and every other command works. The four bring nine packages of their own
+(click, filelock, flatbuffers, fsspec, hf-xet, packaging, protobuf, pyyaml and tqdm), none
+of which the default install holds. The model is not part of the install: the provider downloads
+it on first use (see `ATIF_SQL_GEMMA_VARIANT` in `docs/reference/configuration.md`).
 Measure the default install against `uv.lock` on CPython 3.13, linux x86_64, into a fresh venv (never the workspace one):
 
 ```bash
@@ -205,7 +210,8 @@ du -sk /tmp/weight/lib/python3.13/site-packages          # installed on disk, no
 
 Count the requirement lines for the dependency roster (the `sys_platform == 'win32'` lines
 don't install on linux or macOS), and record both numbers in the release PR rather than
-here, where they would go stale. The weight sits in the analytics and vector paths:
+here, where they would go stale. For the extra's weight, run the recipe again with `--extra
+local` added to `uv export` and a second venv, and record the difference between the two. The weight sits in the analytics and vector paths:
 `polars-runtime-32`, `pyarrow`, and `duckdb` are most of it. DuckDB's `lance` extension, which
 `embed`, `query` and `search` use for the vector store, isn't part of this closure: `atif-sql embed`
 downloads it into DuckDB's own extension directory, so the recipe above doesn't count it.
@@ -214,7 +220,10 @@ downloads it into DuckDB's own extension directory, so the recipe above doesn't 
 that ships native code has a wheel CPython 3.13 installs (cp313 or abi3) for manylinux x86_64,
 manylinux aarch64, macOS arm64, and Windows x86_64, so a first `uvx atif-sql` compiles nothing
 on any of them (read off `uv.lock` on 2026-12-12: duckdb, jiter, polars-runtime-32, pyarrow,
-pydantic-core and zstandard). Check it again when a native package joins the closure.
+pydantic-core and zstandard). Check it again when a native package joins the closure. The
+`local` extra's native packages have the same four wheels (read off PyPI on 2026-12-13 for the
+versions `uv.lock` holds: hf-xet, numpy, onnxruntime, protobuf, pyyaml and tokenizers), so
+installing the extra compiles nothing either.
 
 Alpine and other musl targets are not supported: `duckdb` publishes no musllinux wheel for 2.0.0
 or for 2.0.1 (only an sdist, which means compiling DuckDB from source), and DuckDB's extension
@@ -224,7 +233,8 @@ vector store could not be written or read there even after that build.
 **harbor and litellm are not in the closure.** harbor's agent runtime brings a web server
 (`fastapi`, `uvicorn`, `starlette`), the whole `supabase` client stack, `litellm` and through
 it `openai`, `tiktoken`, `tokenizers`, `huggingface-hub`, and `aiohttp`, and atif-sql needs
-none of it: only the ATIF data classes, the validator, and one price lookup per step. The data
+none of it from harbor: only the ATIF data classes, the validator, and one price lookup per step
+(`tokenizers` and `huggingface-hub` enter an install through the `local` extra alone). The data
 classes and the validator are vendored in `atif_converter.domain.atif` and the prices in
 `atif_converter/domain/model_prices.json` (see CONTRIBUTING), so both distributions are dev
 dependencies only. `uv tree --frozen --no-dev --invert --package harbor` (and `--package
@@ -233,7 +243,8 @@ litellm`) prints nothing, and `test_dev_only_imports_guard.py` fails if `src/` i
 **lancedb is not in the closure.** atif-embed writes its Lance store through DuckDB's `lance`
 extension, the one atif-duck reads it with, so the closure holds neither `lancedb` nor the six
 packages only it would pull in (`deprecation`, `lance-namespace`,
-`lance-namespace-urllib3-client`, `numpy`, `packaging`, `tqdm`). `uv tree --frozen
+`lance-namespace-urllib3-client`, `numpy`, `packaging`, `tqdm`; the last three are in the
+`local` extra's closure and not in the default one). `uv tree --frozen
 --invert --package lancedb` prints nothing, and `packages/atif-cli/tests/test_no_lancedb.py`
 fails if anything under `packages/` imports it or any manifest or the lock brings it back.
 
@@ -292,11 +303,73 @@ against the row being installed:
   usable.
 - **0.5.0 and older open the embeddings store with lancedb.** The next section is the check
   that says whether they still can.
+- **0.10.0 and older run the local provider on PyTorch, and Cohere when nothing is set.** Later
+  releases run it on ONNX Runtime and choose the provider from the corpus's stores. Going back
+  across that line changes three things, and "Rolling back to 0.10.0 or older: the local
+  provider" below says what to do about each: the provider an unset
+  `ATIF_SQL_EMBED_PROVIDER` means, which local stores the release can read, and what the `local`
+  extra installs.
 
 Not checked: whether an install pinned to DuckDB 2.0.0 opens a lake catalog after 2.0.1 has
 written to it. A rollback without the pin installs 2.0.1 today and doesn't meet that case.
 Either way, run `atif-sql lake status` on the rolled-back install; the remedy for a lake it
 can't use is the same `lake rebuild`.
+
+### Rolling back to 0.10.0 or older: the local provider
+
+Releases after 0.10.0 embed locally through ONNX Runtime, in one of two variants with a store
+each, and decide the provider from the corpus's stores when `ATIF_SQL_EMBED_PROVIDER` is unset.
+0.10.0 and older embed locally through sentence-transformers and PyTorch, into one store, and
+use Cohere on Bedrock when the variable is unset. A rollback across that line meets this:
+
+- **An unset `ATIF_SQL_EMBED_PROVIDER` means `cohere` again.** On a corpus with no Cohere store
+  the newer release embeds and searches locally at no charge; the older one sends the same
+  commands to Amazon Bedrock and bills the AWS account, or fails for lack of credentials. Set
+  `ATIF_SQL_EMBED_PROVIDER=gemma` wherever `embed` and `search` run, the crontab included,
+  before the rollback.
+- **A `q4` store is not read.** It sits in `<corpus>/embeddings_lance_gemma_q4` under the
+  recorded model `google/embeddinggemma-2:q4@daa72c51`, a directory and a model the older release never
+  looks for, so its `search` under `gemma` reports no embeddings (exit 2) and its `embed`
+  starts a store of its own in `<corpus>/embeddings_lance_gemma`. Nothing is damaged: keep the
+  `q4` directory and the newer release reads it again on the way forward. Pointing
+  `ATIF_SQL_LANCE_URI` at it from the older release is refused (exit 65 from `search`, 78 from
+  `embed`), because the recorded model differs: its vectors are in another space.
+- **An `fp32` store is read by both.** It keeps the directory (`embeddings_lance_gemma`) and
+  the recorded model (`google/embeddinggemma-2`) the PyTorch path writes, and the vectors agree:
+  `packages/atif-embed/tests/test_gemma_parity.py` compares the ONNX model against vectors
+  recorded from the PyTorch one, and on 2026-12-13 every cosine was above 0.99999. Run it
+  before a release that moves the pinned model revision, onnxruntime or tokenizers
+  (CONTRIBUTING.md has the command).
+- **The `local` extra is the PyTorch one again.** `uv tool install --force
+  'atif-sql[local]==0.10.0' --torch-backend cpu` installs torch, torchvision, transformers,
+  sentence-transformers and pillow, and the first run downloads `google/embeddinggemma-2`
+  (about 1.5 GB) into the Hugging Face cache. The ONNX files under `~/.atif-sql/models` are not
+  used by the older release and can stay for the way forward.
+
+Going forward across the line, a corpus with a Cohere store needs nothing: it keeps `cohere`,
+its directory and its recorded model. A machine that embedded locally on 0.10.0 or older keeps
+its vectors, which the `fp32` variant reads and extends, and needs four things:
+
+1. **The extra, installed again.** `uv tool install --force 'atif-sql[local]'`, with no
+   `--torch-backend` flag. The extra holds ONNX Runtime where it held PyTorch; a tool
+   environment is rebuilt, and in any other environment torch, torchvision, transformers,
+   sentence-transformers and pillow stay installed and unused until they are removed.
+2. **One run that may reach the network.** The store selects `fp32` by itself, and its first
+   `embed` or `search` downloads the `fp32` files, 1,117 MB, into `~/.atif-sql/models`. The
+   PyTorch checkpoint in the Hugging Face cache (`models--google--embeddinggemma-2`, about
+   1.5 GB) is not reused and can be deleted. Under the schedule that download happens
+   unattended. With `HF_HUB_OFFLINE=1` set, as the 0.10.0 pages suggested, that first run exits
+   70 until one run is allowed online; after it no run reaches the network.
+3. **`ATIF_SQL_GEMMA_MODEL_ID` and `ATIF_SQL_GEMMA_REVISION` unset.** They name the ONNX
+   repository and its commit. A value kept from 0.10.0 (`google/embeddinggemma-2`, or its
+   revision) exits 70 on every run, because that repository holds no ONNX files.
+4. **Nothing for `ATIF_SQL_GEMMA_DEVICE=mps`,** which is accepted and runs on the CPU with a
+   warning: ONNX Runtime has no MPS device.
+
+A corpus with no store that relied on the unset default to embed on Bedrock sets
+`ATIF_SQL_EMBED_PROVIDER=cohere`, or installs the extra and embeds locally. An empty Cohere
+dataset, which 0.10.0 and older created at the end of a run that embedded nothing, does not
+count as a store.
 
 ### Rolling back to 0.5.0 or older: the embeddings store
 

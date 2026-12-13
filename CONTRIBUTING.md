@@ -597,8 +597,8 @@ These paths call Amazon Bedrock and bill the caller: `atif-sql analyze` (the LLM
 pipelines), `atif-sql embed` (Cohere Embed v4), and `atif-sql search`, which embeds its
 query the same way. The two bulk paths are guarded, and the guards are part of the
 contract. The local provider (`ATIF_SQL_EMBED_PROVIDER=gemma`) bills nothing but downloads
-1.5 GB on first use, so its tests load a fake SentenceTransformer and fake torch modules
-instead, and pass with or without the `local` extra installed:
+its model on first use, so its tests run a fake ONNX session and a fake of the `tokenizers`
+library instead, and pass with or without the `local` extra installed:
 
 - `analyze` is dry-run by default; `--no-dry-run` is what makes it spend.
 - `embed` refuses a real run with no scope: no `--limit` and no `--all` exits 64.
@@ -606,6 +606,19 @@ instead, and pass with or without the `local` extra installed:
 The test suite must stay offline: fake the port, never the credential. If a
 change makes a Bedrock call reachable from `pytest`, that is a defect in the
 change.
+
+One test runs the real local model, and only when asked: it checks that the `fp32` variant
+writes the vectors recorded from the PyTorch model in
+`packages/atif-embed/tests/fixtures/gemma_pytorch_vectors.json`, which is what lets it read a
+store written through PyTorch. It downloads the pinned model (1,117 MB, and 207 MB more for
+the `q4` case) into `ATIF_SQL_GEMMA_MODEL_DIR`, runs on the CPU, and bills nothing. Run it
+before a release that moves the pinned revision, `onnxruntime`, or `tokenizers`:
+
+```bash
+ATIF_SQL_TEST_GEMMA_PARITY=1 uv run --all-packages --extra local \
+  pytest packages/atif-embed/tests/test_gemma_parity.py -s
+uv sync --all-packages   # afterwards: take the extra back out of the workspace environment
+```
 
 ## Experiments
 
