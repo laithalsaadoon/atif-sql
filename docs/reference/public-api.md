@@ -144,13 +144,15 @@ def compact_lake(
     expire_older_than_days: int = 30,
     lock_timeout_seconds: float = DEFAULT_LOCK_TIMEOUT_SECONDS,
     memory_limit_bytes: int | None = None,
+    text_index: TextIndexConfig | None = None,
 ) -> CompactReport:
 ```
 
 Merges small files, rewrites delete-heavy ones, expires snapshots older than
 `expire_older_than_days`, and removes the files nothing references. A file is removed only once it
 is an hour old, so a reader holding the previous published catalog keeps every file it names.
-`atif-sql lake compact` calls it.
+With `text_index`, the text index is caught up first and compacted after. `atif-sql lake compact`
+calls it.
 
 `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1409-1480`
 
@@ -274,6 +276,7 @@ class DuckLakeSessionSink:
     memory_limit_bytes: int | None = None
     stage_workers: int = 1
     stage_worker_setup: Callable[[], None] | None = None
+    text_index: TextIndexConfig | None = None
 ```
 
 The atif-duck implementation of the atif-corpus `SessionSink` port, satisfied structurally because
@@ -282,7 +285,9 @@ session ids equal their published artifacts under the writer lock. It returns wi
 no lake exists, and raises on anything else, which makes materialize record the sessions as
 pending. `stage_worker_setup` runs once in each staging worker when `stage_workers` is more than one:
 a spawned worker never ran the caller's process setup, and atif-cli passes the function that
-installs its stderr log sink.
+installs its stderr log sink. With `text_index`, each batch that lands also brings the text index
+up to the lake. That step never raises: `text_outcome` records what it came to, and an index it
+could not write stays behind until the next sync.
 
 `packages/atif-duck/src/atif_duck/infrastructure/lake.py:929-1051`
 
@@ -434,10 +439,11 @@ class LakeSettings(BaseSettings):
 ```
 
 Env-driven settings for the lake, read under the `ATIF_SQL_` prefix: its root, the directory
-searched for corpora, the two batch sizes, the staging workers, the writer lock timeout, and the
-snapshot expiry. [Configuration](configuration.md#the-lake) lists each variable.
+searched for corpora, the two batch sizes, the staging workers, the writer lock timeout, the
+snapshot expiry, and how much of a tool result the text index reads.
+[Configuration](configuration.md#the-lake) lists each variable.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:36-61`
+`packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:36-66`
 
 ### `LlmSettings`
 
@@ -505,16 +511,18 @@ MACRO_SIGNATURES: dict[str, tuple[str, ...]] = {
         "only_session",
     ),
     "session_briefs": ("sids",),
+    "search_text": ("query_text", "top_k"),
 }
 ```
 
 Hand-maintained parameter names for every core macro, kept static because DuckDB's
 `duckdb_functions()` returns NULL `parameters` for table macros and cannot recover them at runtime.
+A parameter a macro declares with a default is listed in `MACRO_OPTIONAL_PARAMS`, beside it.
 The eight analytics macros are in `ANALYTICS_MACRO_SIGNATURES` at
 `packages/atif-duck/src/atif_duck/domain/catalog.py:594-603`.
 [Views and macros](views-and-macros.md) lists every signature with a tested call.
 
-`packages/atif-duck/src/atif_duck/domain/catalog.py:357-396`
+`packages/atif-duck/src/atif_duck/domain/catalog.py:357-380`
 
 ### `main`
 
@@ -723,13 +731,16 @@ def rebuild_lake(
     memory_limit_bytes: int | None = None,
     stage_workers: int = 1,
     stage_worker_setup: Callable[[], None] | None = None,
+    text_index: TextIndexConfig | None = None,
 ) -> RebuildReport:
 ```
 
 Loads every corpus's per-session artifacts into a fresh lake built beside the old one, then
 renames it into place. The writer lock is held throughout, so no materialize pass writes to the
 lake being replaced, and a reader sees the whole old lake or the whole new one.
-`stage_worker_setup` is the hook `DuckLakeSessionSink` takes.
+`stage_worker_setup` is the hook `DuckLakeSessionSink` takes. With `text_index`, the text index
+is built inside the fresh lake before the rename, and the report's `text_index` says what the
+build came to.
 
 `packages/atif-duck/src/atif_duck/infrastructure/lake.py:887-920`
 
@@ -758,13 +769,16 @@ def register(
     expected_dim: int | None = None,
     lake: LakeReader | None = None,
     lance_uris: Sequence[Path] | None = None,
+    text_index: TextIndexLayout | None = None,
 ) -> RawSources:
 ```
 
 Registers raw readers, views, VSS, core macros (`transcript` among them), the authorship surface
 (`step_author`, `user_steps`, `human_turns`, `session_outcomes`, `session_briefs`), the `find_text`
-macro, and the analytics views and macros over `corpus_root` in
-dependency order on one DuckDB connection. Without `lake`, every call re-scans the corpus and parses
+macro, the analytics views and macros, and the `search_text` macro over `corpus_root` in
+dependency order on one DuckDB connection. `search_text` reads the text index `text_index` names;
+without one, or without an index there, the macro is still created and a call to it fails with
+the command that builds the index. Without `lake`, every call re-scans the corpus and parses
 each session that has no current per-session parquet into TEMP tables. Materialize writes no
 parquet, so on a corpus it wrote that is every session: the cost is O(sessions)
 per connection and a caller should reuse one connection per process. With `lake`, a `LakeReader`,

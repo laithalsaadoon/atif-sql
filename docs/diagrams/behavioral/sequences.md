@@ -197,7 +197,7 @@ Sources, in dispatch order:
   `:214` called from `:910`, the window read with `WINDOW_SQL` (`:611`) at `:923`, and
   `apply_budget` at `:391` called from `:933`.
 - registered_connection: `packages/atif-cli/src/atif_cli/app.py:2375`; it refuses root at `:2414`,
-  attaches the lake at `:2458`, and registers without the embeddings surface at `:2419`. It applies
+  attaches the lake at `:2458`, and registers without the embeddings surface at `:2209`. It applies
   no sandbox, because the statements are the CLI's own with every value bound; `describe` binds
   none and names only a view the static catalog lists.
 - DuckDB in-process: the `find_text` macro at

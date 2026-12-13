@@ -81,26 +81,32 @@ atif-sql command.
 | To | Hatchery's session tool | atif-sql command |
 | --- | --- | --- |
 | List past sessions | `sessions_list` | [`atif-sql sessions`](reference/cli.md#sessions) |
-| Find where words came up | `sessions_search` | [`atif-sql find`](reference/cli.md#find) |
-| Find by meaning | No counterpart | [`atif-sql search`](reference/cli.md#search) |
+| Rank the passages about a topic | `sessions_search` | [`atif-sql search`](reference/cli.md#search) |
+| Find where exact words came up | `sessions_search` | [`atif-sql find`](reference/cli.md#find) |
+| Find by meaning | No counterpart | [`atif-sql search --mode dense`](reference/cli.md#search) |
 | Read a passage word for word | `sessions_read` | [`atif-sql read`](reference/cli.md#read) |
 | Ask anything else in SQL | `sessions_query` | [`atif-sql query`](reference/cli.md#query) |
 
 The names line up, and `atif-sql describe` is the counterpart of the three-tool form's
 `describe`. The results in the last section don't carry over on that basis, for three reasons:
 
-- Hatchery's search is ranked full-text search over every past session. `find` is a scan with no
-  index and no relevance model. A hit is a message, a tool argument, or a tool result that holds
-  every term, unless you pass `--any`. It looks back 30 days unless you pass `--since`, and
-  `--since all` searches the whole history. Hits come newest first.
+- Hatchery's search is ranked full-text search over every past session, and it is the nearest
+  tool to two atif-sql commands, which is why the table names it twice. `search` is ranked
+  full-text search too. It ranks by BM25 over an index of passages, stems words, and calls no
+  model. It is a different search all the same. It indexes the start and end of a long tool
+  result and not its middle, it has no phrase or fuzzy matching, and nobody has run it on
+  Hatchery's tasks. `find` matches words as typed, as a full-text search can, and it is a scan
+  with no index and no relevance model. A hit is a message, a tool argument, or
+  a tool result that holds every term, unless you pass `--any`. It looks back 30 days unless you
+  pass `--since`, and `--since all` searches the whole history. Hits come newest first.
 - Hatchery's log is the agent's own event log, which the post calls lossless. The atif-sql
   commands read a conversion that drops some records.
 - Hatchery's agent had its tools built in. atif-sql is a CLI that your agent runs after you give
   it a short guide, which `atif-sql guide` prints.
 
-Each of these commands is free and local, and so is `search` with the local embedding
-provider. With the Cohere provider, `search` costs one query embedding on Amazon Bedrock, after
-a paid `atif-sql embed`. What your agent reads from any of them goes to its model provider as
+Each of these commands is free and local, `search` included. `search --mode dense` is free with
+the local embedding provider, and with the Cohere provider it costs one query embedding on
+Amazon Bedrock, after a paid `atif-sql embed`. What your agent reads from any of them goes to its model provider as
 part of its conversation. [What you can do](what-you-can-do.md) lists every command with what
 it costs.
 

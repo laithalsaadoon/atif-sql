@@ -54,7 +54,7 @@ pasting a result into a chat or an issue. `query`, `read`, `find`, `sessions`,
 which writes the whole trajectory to stdout unless `--trajectory-out` names a
 file.
 
-**2. `analyze`, `embed` and `search` send text to Amazon Bedrock and bill your AWS account.**
+**2. `analyze`, `embed` and `search --mode dense` send text to Amazon Bedrock and bill your AWS account.**
 What leaves the machine depends on the command and the stage:
 
 | Command | What it sends | When it spends |
@@ -63,7 +63,7 @@ What leaves the machine depends on the command and the stage:
 | `analyze --no-dry-run --narrate` | The same, plus every step of every session, subagent steps included: the first 1,200 characters of each tool call's arguments, and the first 300 and last 200 characters of each tool result (the last 300 of a failed one, or of one the harness saved to a file). | One call per window of each session, plus one story call per subagent and per session, so it's the costly stage and it's off unless asked for. |
 | `analyze --no-dry-run --review` | The narrations, the opening of the session's first message (up to 4,000 characters), then the steps of the windows it opens: the first 2,000 characters of each tool call's arguments, and the first 1,500 and last 1,500 characters of each tool result. With `ATIF_SQL_REVIEW_ROUTE=steps` it sends every step and no narration. The goal file goes too, up to 8,000 characters, if `ATIF_SQL_REVIEW_GOAL_FILE` names one. | Off unless asked for. |
 | `embed` | The message text of every step of at least 32 characters that the store doesn't hold yet, each cut at 50,000 characters, to Cohere Embed v4, under the `cohere` provider. A step whose text changed is sent again. Under the local provider the same text is embedded on this machine and nothing is sent. | On every embedding run under `cohere` that isn't `--dry-run` (`--install-extension` and `--prune-orphans` never call Bedrock). A real run needs a scope: with no `--limit` and no `--all` it exits 64. |
-| `search` | The query string you type, and nothing from a transcript: it embeds that one string, then ranks the stored vectors locally. Under the local provider the string is embedded on this machine and nothing is sent. | One embedding call per search under the `cohere` provider. |
+| `search --mode dense` | The query string you type, and nothing from a transcript: it embeds that one string, then ranks the stored vectors locally. Under the local provider the string is embedded on this machine and nothing is sent. Without `--mode dense`, `search` ranks a text index on this machine and sends nothing. | One embedding call per search in that mode under the `cohere` provider. |
 
 Those bounds are the defaults. `ATIF_SQL_SESSION_TEXT_TOOL_RESULT_BODIES=1` makes `classify`,
 `conflicts` and `perceived` send each tool result's text too, up to 50,000 characters of it, and the
@@ -111,7 +111,7 @@ non-empty file's contents as `AWS_BEARER_TOKEN_BEDROCK`. With no token file the 
 to the default AWS credential chain. The script unsets `AWS_PROFILE` and `AWS_DEFAULT_PROFILE`,
 so a named profile is never what pays.
 
-Under the `gemma` provider, `embed` and `search` run EmbeddingGemma 2 on
+Under the `gemma` provider, `embed` and `search --mode dense` run EmbeddingGemma 2 on
 this machine instead and send no step text or query anywhere; the only network
 call that provider makes is the one-time model download from Hugging Face, at
 a pinned revision. It needs the `local` extra (`uv tool install 'atif-sql[local]'`), and
@@ -119,9 +119,9 @@ without the extra it stops with the install command and never falls back to Bedr
 
 Two commands download a DuckDB extension from DuckDB's extension repository
 the first time they need it, and send nothing from a transcript when they do:
-`lake rebuild` fetches `ducklake`, and a real `embed` run (or
-`embed --install-extension`) fetches `lance`, under either provider. No other
-command installs an extension.
+`lake rebuild` fetches `ducklake` and, for the text index, `lance`; a real
+`embed` run (or `embed --install-extension`) fetches `lance` when it is still
+missing, under either provider. No other command installs an extension.
 
 Every other command is local-only: `convert`, `materialize`, `status`,
 `query`, `read`, `find`, `sessions`, `describe`, `examples`, `schema`,
@@ -146,8 +146,35 @@ without an `IN` list parses to) are refused before execution, the only granted
 directory is a private per-process spill dir, no extension is ever installed
 at query time, and `query`, `read`, `find`, `sessions`, `describe`, `search`
 and `analyze` refuse to run as root (file modes don't bind uid 0) unless
-`ATIF_SQL_ALLOW_ROOT=1` is set. One write does get through: `DELETE` and
-`INSERT` reach the embeddings store, which is derived data that a paid
-`atif-sql embed` run rebuilds (`atif-sql embed --all --dry-run` previews it). Caller SQL can still read
+`ATIF_SQL_ALLOW_ROOT=1` is set. A `DELETE` or `INSERT` against the attached
+embeddings store, which DuckDB's file grants never covered, is refused by name
+(see the next paragraph). Caller SQL can still read
 `duckdb_settings()`, which lists the granted paths and so every session id;
 that's the local user's own corpus listing, not a leak across a boundary.
+
+DuckDB's `lance` extension does not honor that file allowlist. Once it is
+loaded on the query connection (an embeddings store exists, or the statement
+calls `search_text`), its functions and its replacement scan open any Lance
+dataset the user can open, and some of its functions write: they compact a
+dataset, rebuild its index and remove its old versions from a `SELECT`.
+atif-sql closes this in its own statement gate, not in DuckDB. Before a
+statement runs, the gate refuses it when it:
+
+- names a lance function or an attached Lance store: any name `lance`,
+  `lance_...` or `__lance...`, read from DuckDB's own tokenizer, so upper
+  case, quoting and comments do not hide it;
+- calls `query`, `query_table` or `json_execute_serialized_sql`, which run
+  SQL built at run time;
+- names a table that holds `.lance`, which is a dataset named by its path. In
+  a statement that is not a plain `SELECT`, a string that holds `.lance` is
+  refused wherever it stands.
+
+The extension's own statements (`CREATE INDEX`, `ALTER INDEX`, `OPTIMIZE`,
+`VACUUM LANCE`) are refused with the other statement kinds. What a statement
+can still reach is what registration created. `search_text` reads the text
+index, scoped to the selected corpus, or to every corpus the lake holds under
+`--all-corpora`. `semantic_search` and `message_embeddings` read the
+embeddings stores. The rule is a check of names, and it holds as far as its
+list does: a function that runs SQL built at run time and is not on the list
+would get past it, and nothing below the gate stops the extension. That is
+one more reason `query` is not a privilege boundary.

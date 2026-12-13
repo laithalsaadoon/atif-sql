@@ -85,6 +85,17 @@ scanner walks, and the use case the converter adapter calls.
    `packages/atif-corpus/src/atif_corpus/application/materialize.py:1314`,
    `packages/atif-corpus/src/atif_corpus/infrastructure/atomic.py:72`.
 
+The sink of step 8 also keeps the text index that `search` ranks. After each batch's lake write
+is committed and published, it replaces the passages of the sessions the lake wrote since the
+index's last snapshot and folds them into the index, under the same writer lock
+(`DuckLakeSessionSink` in `packages/atif-duck/src/atif_duck/infrastructure/lake.py`). After step
+9 the command brings the index up to the lake once more (`finish_materialize` in
+`packages/atif-cli/src/atif_cli/text_index.py`): that builds the index on the first pass over a
+lake that has none, and catches up an index an earlier pass left behind. A failed index write
+never fails the batch or the pass. The report says `behind` with the error, the index stays at
+the snapshot it last consumed, and the next pass reads every session the lake changed since.
+Without DuckDB's `lance` extension the report says `extension_missing` and nothing is written.
+
 ### Related
 
 - `packages/atif-corpus/src/atif_corpus/domain/ports.py:101`
@@ -203,6 +214,16 @@ and every reader takes the per-session path.
    delete the old one (`:841-854`). A reader sees the whole old lake or the whole new one, or for
    the instant between the two renames none, and then reads the per-session files (`:900-903`).
 
+Unless `--no-text-index` is given, the command also builds the text index that `search` ranks.
+Before step 3 it installs DuckDB's `lance` extension when that is missing, a second network
+fetch; a failed install is a warning, and the lake is built without an index. Between
+publishing the catalog copy and the renames of step 7, it builds the index inside the new root
+from the published rows: one Lance dataset of passages for every corpus, an inverted index over
+their text, and a state file (`sync_text_index_locked` in
+`packages/atif-duck/src/atif_duck/infrastructure/text_index.py`). The rename then brings the
+lake and its index into place together. A build that fails is reported as `behind` and leaves
+the new lake without an index, which the next `materialize` builds.
+
 ### Related
 
 - `packages/atif-duck/src/atif_duck/domain/lake.py:209`
@@ -272,7 +293,12 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:1881`
    outside it before anything runs (`:2141-2157`). The allowlist is `SELECT`, `EXPLAIN`, `SET`,
    and in-memory DDL and DML, so `COPY`, `EXPORT`, `ATTACH`, `DETACH`, `INSTALL`, `LOAD`,
    `PREPARE`, `EXECUTE`, `PRAGMA`, and a `PIVOT` without an `IN` list are refused, and so is a
-   kind the Python binding has no name for (`:607-610`).
+   kind the Python binding has no name for (`:607-610`). A statement that passes is then checked
+   for the way it reaches Lance data (`_refused_lance_reach` in
+   `packages/atif-cli/src/atif_cli/app.py`): a lance function or an attached `lance_store`
+   catalog named anywhere, a call of `query`, `query_table` or `json_execute_serialized_sql`,
+   and a table whose name holds `.lance` exit 70 too, so the text index and the embeddings are
+   reached through `search_text`, `semantic_search` and `message_embeddings` only.
 9. Execute the caller's statement and stream the cursor: a plain table on a TTY, a JSON
    array of row objects on a pipe (`packages/atif-cli/src/atif_cli/output.py:374`).
    With `--max-rows` or `--max-cell-chars` set (or their `ATIF_SQL_QUERY_MAX_*`
@@ -647,11 +673,49 @@ real prune is refused, exit 78, while any session of the corpus is pending a lak
 - `packages/atif-embed/src/atif_embed/domain/errors.py:35`
 - `packages/atif-cli/src/atif_cli/app.py:2905`
 
-## `search`: semantic top-k over step embeddings
+## `search`: ranked text by default, embeddings on request
 
 Entry point: `packages/atif-cli/src/atif_cli/app.py:2990`
 
-1. Refuse to run as uid 0 (`:3187`). Resolve the corpus root, the Lance URI, and the expected
+Both modes start the same way: refuse to run as uid 0, refuse `--all-corpora` with `--no-lake`,
+and parse `--since`, `--until` and `--kind`, all before anything is opened.
+
+The default mode, `--mode lexical`, calls no model
+(`packages/atif-cli/src/atif_cli/search_text.py`):
+
+1. Resolve the flags into a request, in either mode: the query text must not be blank, `-k` is
+   at least 1 (and at most 100 in lexical mode), `--in` names surfaces, and `--kind` names kinds
+   (`build_request`, `default_kinds`). With no `--kind` and no `--session-id` the request leaves
+   `turn_audit` sessions out. A value it can't use exits 64 before anything is opened.
+2. Open the corpus as `find` does: attach the lake when it holds the corpus, else read the
+   per-session files after a warning, and register the catalog with `search_text` bound over the
+   text index under the lake root.
+3. Ask whether there is an index to rank (`unavailable` in
+   `packages/atif-duck/src/atif_duck/infrastructure/text_search.py`). No dataset, or no `lance`
+   extension, exits 2 with kind `no_text_index`. With the extension the hint names
+   `atif-sql materialize` or `atif-sql lake rebuild`. Without it no index can be built, so the
+   hint names `find`, and `atif-sql embed --install-extension` followed by `materialize`.
+   Nothing is installed here.
+4. With the lake attached, compare the index's state file with the lake's newest snapshot, and
+   warn on stderr when the index is behind. The search still runs.
+5. Call `search_text` with the query, `-k` and a candidate pool, and with the window, the
+   session, the surfaces, and the kinds left out as its scope arguments, all bound as
+   parameters. The macro ranks passages by BM25 inside the `lance` extension with the scope
+   pushed into the scan, keeps each step's best passage, and returns the best steps in order,
+   each with its session's kind and with how many passages the index returned.
+6. Widen the pool when it has to (`lexical_rows`). The pool starts at ten passages per step
+   wanted. When the index returned as many passages as were asked for and they belong to fewer
+   than `-k` steps, ask again with four times as many, up to 25,600.
+7. Emit each hit's session id, step id, time, source, the surface that matched, the tool name for
+   an arguments hit, the score, the session kind, a snippet, `corpus` under `--all-corpora`, and
+   the step reference `read` opens. On a pipe the hits are the `hits` array of one object that
+   also states the search as it ran, and a table ends with a line that names the kinds left out
+   (`emit_hits`).
+
+With `--mode dense` the request is checked the same way first, audits are left out by the same
+rule, and the output has the same shape:
+
+1. Refuse to run as uid 0 (`packages/atif-cli/src/atif_cli/app.py:3187`). Resolve the corpus root, the Lance URI, and the expected
    model and dimension from `EmbedSettings` (`:3241-3244`,
    `packages/atif-embed/src/atif_embed/infrastructure/settings.py:438`).
 2. Attach the lake as `query` does (or fall back to the per-session
@@ -812,7 +876,7 @@ models, the first through its `embed` step under the Cohere provider and the sec
   compares the row count and an order-free content hash of the lake's rows with the same over the
   session's artifacts, reading the published catalog so it needs no lock
   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1204`). A difference exits 65, and no
-  lake or a stale one exits 78 (`packages/atif-cli/src/atif_cli/lake.py:281-287`, `:267-268`).
+  lake or a stale one exits 78 (`packages/atif-cli/src/atif_cli/lake.py:281-287`, `:268-269`).
 - lake status: entry at `packages/atif-cli/src/atif_cli/lake.py:342`. Reads the published
   catalog copy and reports whether the lake is present and current, its corpora, snapshots, files,
   and last write (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1330`).

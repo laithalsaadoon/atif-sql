@@ -1,10 +1,11 @@
 # atif-sql · Data flow
 
-Five flows carry every byte this system moves: session files into the corpus and the lake
+Six flows carry every byte this system moves: session files into the corpus and the lake
 (`materialize`), a caller's SQL over the lake (`query`), the retrieval commands that read the same
-lake (`sessions`, `find`, `read`, `describe`), model enrichment (`analyze`), and embeddings
-(`embed`, `search`). Each is traced here end to end, with what it reads, what it writes, and what
-leaves the machine. Only the last two send anything to a model.
+lake (`sessions`, `find`, `read`, `describe`), model enrichment (`analyze`), embeddings
+(`embed`, `search --mode dense`), and the text index with the ranked search over it (`search`).
+Each is traced here end to end, with what it reads, what it writes, and what leaves the machine.
+Only the fourth and the fifth send anything to a model.
 
 Every flow begins as a CLI invocation. The distribution declares one entry point, the console
 script `atif-sql = "atif_cli.app:main"` (`pyproject.toml:71`), and the `main` it names installs a
@@ -184,6 +185,10 @@ sequenceDiagram
    `INSTALL`, `LOAD`, `PREPARE`, and `EXECUTE`, which name a file or defer a statement past the
    check. It also covers `PRAGMA` and a `PIVOT` without an `IN` list, which the parser hands back
    unexpanded, and a kind the Python binding has no name for, reported as `UNKNOWN` (`:607-610`).
+   A second check reads the statement's names and refuses one that reaches Lance data outside
+   the catalog: a lance function, an attached `lance_store` catalog, a dataset named by its
+   path, or SQL built at run time (`_refused_lance_reach` in
+   `packages/atif-cli/src/atif_cli/app.py`).
 10. The statement executes and the cursor drains in batches to stdout: a JSON array of row objects
    on a pipe, a width-aligned table on a TTY (`packages/atif-cli/src/atif_cli/output.py:374`).
    Under `--max-rows` or `--max-cell-chars`, or their defaults `ATIF_SQL_QUERY_MAX_ROWS` and
@@ -425,10 +430,10 @@ sequenceDiagram
     Ana->>Disk: session_findings rows, session_reviews row, checkpoint
 ```
 
-## Flow 5: embeddings (`atif-sql embed`, `atif-sql search`)
+## Flow 5: embeddings (`atif-sql embed`, `atif-sql search --mode dense`)
 
-`embed` sends step messages to an embedder and stores one vector per step. `search` sends the
-query text to the same embedder and ranks the stored vectors against it. The embedder is
+`embed` sends step messages to an embedder and stores one vector per step. `search --mode dense`
+sends the query text to the same embedder and ranks the stored vectors against it. The embedder is
 EmbeddingGemma 2 on this machine, under which no text leaves it, or Cohere Embed v4 on Bedrock.
 `ATIF_SQL_EMBED_PROVIDER` names one. Unset, a corpus that already holds a Cohere store uses
 Cohere and every other corpus uses the local model
@@ -454,7 +459,7 @@ Cohere and every other corpus uses the local model
    width are checked against it (`:193`), and each chunk of texts is embedded and appended
    (`:210`, `:259`). The Gemma provider downloads its model from Hugging Face on first use, 207 MB
    or 1,117 MB by variant, into a directory of plain files (`packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:29-35`).
-5. `search` registers the catalog as flow 2 does, with the embeddings surface bound
+5. `search --mode dense` registers the catalog as flow 2 does, with the embeddings surface bound
    (`packages/atif-cli/src/atif_cli/app.py:3257`), counts `message_embeddings` so an empty store
    exits 2 before anything is embedded (`:3286`), embeds the query text (`:3317`), and runs one
    exact cosine top-k with the vector bound as a parameter (`:3364-3380`). Each hit carries the
@@ -483,6 +488,64 @@ sequenceDiagram
     Provider-->>CLI: query vector
     CLI->>DB: cosine top-k over message_embeddings joined to steps
     DB-->>CLI: hits with similarity and a step reference
+```
+
+## Flow 6: the text index and ranked search (`atif-sql search`)
+
+`search` in its default mode ranks text and calls no model. What it ranks is the text index: one
+Lance dataset of passages under the lake root, derived from the lake's rows and kept current by
+the lake's own writers. Nothing in this flow leaves the machine.
+
+1. A passage is at most 2,000 characters of one step's text: a window of its message, a window of
+   one tool call's arguments, or the opening and ending of one tool result. Windows of one text
+   overlap by 255 characters, the longest word the index keeps, and each passage carries its
+   session's kind. The rule is pure code
+   and SQL side by side in `packages/atif-duck/src/atif_duck/domain/text_index.py`, and the
+   statements there cut passages straight from the lake's `steps`, `tool_calls` and
+   `tool_results` tables, so no session text passes through Python.
+2. `lake rebuild` installs DuckDB's `lance` extension when it is missing, then builds the dataset
+   inside the fresh lake once its catalog is published and before the directory swap: every
+   corpus's passages, then one inverted index over the `text` column with English stemming and
+   stop words. `<lake root>/text/state.json` records what the dataset was built with and the lake
+   snapshot it reflects (`packages/atif-duck/src/atif_duck/infrastructure/text_index.py`).
+3. `materialize` keeps it current. After each lake batch commits and its catalog is published,
+   the session sink reads which sessions the lake wrote since the state file's snapshot
+   (DuckLake's change feed over `session_meta`), deletes their passages, inserts their new ones,
+   and folds them into the index. The command syncs once more when the pass is over, which builds
+   the dataset the first time and catches up one an earlier pass left behind. A write that fails
+   leaves the state file where it was and the pass unaffected.
+4. `search` opens the corpus as flow 3 does, with `search_text` registered over the path of the
+   dataset,
+   and exits 2 when there is no dataset or no `lance` extension to read it
+   (`packages/atif-cli/src/atif_cli/search_text.py`). The window, the session, the surfaces, and
+   the session kinds left out go to the macro as its scope arguments, where the extension takes
+   them into its own scan. Automated audits are left out unless `--kind` asks for them.
+5. The macro asks the index for the best passages under BM25, keeps each step's best one, and
+   returns the top steps with the surface that matched, the score, and a snippet
+   (`packages/atif-duck/src/atif_duck/infrastructure/text_search.py`). When one long step fills
+   the candidate pool, the command asks again with a larger one. It prints each hit with the
+   step reference `read` opens, and says which kinds it left out.
+
+```mermaid Flow 6: the lake's writers cut passages from lake rows into the text index, and search ranks them with no model call.
+sequenceDiagram
+    participant CLI as atif-cli
+    participant Sink as lake writer
+    participant Lake as published lake
+    participant Index as text index (Lance)
+    participant DB as DuckDB
+
+    CLI->>Sink: materialize batch, lake rebuild, or lake compact
+    Sink->>Lake: sessions written since the index's snapshot
+    Lake-->>Sink: session ids
+    Sink->>Index: delete those sessions' passages
+    Sink->>Index: insert passages cut from steps, tool_calls, tool_results
+    Sink->>Index: fold the new rows into the inverted index, write state.json
+    CLI->>DB: search_text(query, k, scope)
+    DB->>Index: BM25 over passages, scope pushed into the scan
+    Index-->>DB: best passages
+    DB-->>CLI: best step per passage group, with matched_in, score, snippet
+    CLI->>DB: session kinds of the hits
+    DB-->>CLI: hits with kind and a step reference
 ```
 
 ## See also

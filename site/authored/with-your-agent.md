@@ -36,7 +36,7 @@ The agent works with four verbs, and a reference carries it from one to the next
 | Verb | The agent runs | What comes back |
 | --- | --- | --- |
 | List | `atif-sql sessions --since 7d` | One entry per session: id, start, kind, steps, cost, the first thing a person typed, and a `ref`. Pages of 50. |
-| Find | `atif-sql find '<terms>'` by words, or `atif-sql search '<text>'` by meaning | `find` scans messages, tool arguments, and tool results with no model call, and returns the steps that hold every term, newest first: the last 30 days and 20 hits unless told otherwise. `search` embeds the text and returns the step messages closest in meaning. It needs `embed` to have run, and it is free with the local provider or costs one query embedding on Bedrock. Every hit has a `ref`. |
+| Find | `atif-sql search '<text>'` for a topic, or `atif-sql find '<terms>'` for an exact string | `search` ranks: it returns the ten steps that best match the words, best first, from an index over messages, tool arguments, and the start and end of each tool result. It matches word forms, so `migrate` finds `migrations`, and it needs the text index that `lake rebuild` builds. `find` scans messages, tool arguments, and whole tool results, and returns every step that holds every term as typed, newest first: the last 30 days and 20 hits unless told otherwise. Neither calls a model. Every hit has a `ref`. `search --mode dense` ranks step messages by meaning instead. It needs `embed` to have run, and it is free with the local provider or costs one query embedding on Bedrock. |
 | Read | `atif-sql read '<ref>'` | The steps in order, word for word. Each step has its tool calls and tool results. At most 60 steps and 32,000 characters a call, with what was cut and how to continue. |
 | Query | `atif-sql query '<sql>'` | Rows from the views and macros: a [ready-made question](ready-made-questions.md), or SQL the agent writes for anything the other verbs don't answer. |
 
@@ -58,8 +58,11 @@ with `"truncated": true`, never as a bare array.
 ## One question, end to end
 
 Take a question from the [quick start](quickstart.md): where did the connect timeout come up,
-how was it fixed, and what did you say about it? An agent with the guide answers it in four
-moves, the second of them two commands. None of the commands calls a model.
+how was it fixed, and what did you say about it? The question names an exact string, `connect
+timeout`, so the agent starts with `find`. With a topic and no exact words (the session about
+dependency caching, say), it would start with `search` and go on the same way. An agent with
+the guide answers it in four moves, the second of them two commands. None of the commands calls
+a model.
 
 ```bash
 # 1. Where did the words come up? Bounded by date, at most 3 hits, free.

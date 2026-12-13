@@ -1,6 +1,6 @@
 ---
 title: Quick start
-description: Install atif-sql, convert your Claude Code and Codex sessions, and give your agent the guide. Then search by meaning with a model on your machine.
+description: Install atif-sql, convert your Claude Code and Codex sessions, and give your agent the guide. Then search the history, ranked and free, or by meaning with a model on your machine.
 sidebar:
   order: -7
 ---
@@ -37,17 +37,64 @@ ATIF_SQL_AGENT=codex atif-sql embed --limit 100 --dry-run
 atif-sql search --corpus-root ~/.atif-sql/corpus/codex 'wrong port in the test configuration'
 ```
 
+The second line is a ranked search of the Codex corpus, which is free. `--all-corpora` on
+`search` ranks both corpora together.
+
 `materialize --agent codex` reads `$CODEX_HOME/sessions` (`~/.codex/sessions` by default). Codex
 can also store an old rollout zstd-compressed, as `rollout-*.jsonl.zst`. Reading that form needs
 atif-sql 0.10.0 or later, and `atif-sql --version` prints yours.
 
+## Search and find
+
+Your agent finds a passage with one of two commands, and both are free.
+
+`search` is for a topic, in your own words. It ranks: it returns the ten steps that best match
+your text, best first. It reads the text index that step 3 of the quick start built: passages of
+every step's message, of every tool call's arguments, and of the start and end of each tool
+result, at most 2,000 characters each, with a full-text index over them. A step that holds any
+of your words can match, and one that holds more of them, or rarer ones, ranks higher (the
+ranking is BM25). Words match in any of their forms, so `migrate` finds `migrations` and
+`caching` finds `cache`.
+
+```bash
+atif-sql search 'dependency caching' --since 30d
+atif-sql search 'why did the nightly build get slow' -k 5 --in message
+```
+
+Each hit carries its session, step, time, where it matched (`matched_in`), a score that orders
+the hits of that search, the session's kind, a snippet of the passage that matched, and a `ref`
+that `read` opens. `--since` and `--until` bound it, and `--in message` keeps to what was said.
+Automated audit sessions (`turn_audit`) are left out, as `find` and `sessions` leave them out,
+because an audit quotes the work it reviews and would outrank it. `--kind all` brings them
+back, and the output names the kinds it left out.
+
+`find` is for an exact identifier, path, or error string, and for every place it came up. It
+scans step messages, tool arguments, and whole tool results, and returns the steps that hold
+every term as typed, newest first.
+
+What `search` doesn't do, so that you know when to reach for `find`:
+
+- It doesn't match a misspelled word, a phrase in quotes, or a boolean operator. Stemming and
+  stop words are English.
+- It doesn't split text that is written without spaces between words, such as Chinese or
+  Japanese. A word is a run of letters and digits, so such text matches only when you type the
+  whole run. A run longer than 255 characters isn't indexed at all.
+- It doesn't index the middle of a tool result longer than 2,000 characters. `find` reads all
+  of it. `ATIF_SQL_TEXT_INDEX_RESULT_CHARS` moves that cap, and `0` indexes whole results.
+- It doesn't fuse its ranking with the embeddings of the next section. The two are separate
+  modes.
+- It doesn't work without the text index. `search` then exits 2 and names the command that
+  builds it: `atif-sql lake rebuild`, or `atif-sql materialize` once a lake exists. Building it
+  needs DuckDB's `lance` extension, the download of step 3, which DuckDB doesn't publish
+  for macOS on Intel, Windows on ARM, or musl Linux. There, `find` is the search, and the
+  error says so.
+
 ## Search by meaning
 
-Your agent finds a passage in one of two ways. `find` matches words: it scans step messages,
-tool arguments, and tool results, and returns the steps that hold every term, newest first.
-`search` matches meaning: it embeds your text and returns the step messages closest to it, once
-`embed` has turned step messages into vectors. The embedding model runs on your machine or on
-Amazon Bedrock. Your history's own embeddings decide which, unless one variable names it.
+`search --mode dense` matches meaning, for a question that shares no word with the passage: it
+embeds your text and returns the step messages closest to it, once `embed` has turned step
+messages into vectors. The embedding model runs on your machine or on Amazon Bedrock. Your
+history's own embeddings decide which, unless one variable names it.
 
 ### On your machine, free
 
@@ -81,9 +128,10 @@ it already holds embeddings from Cohere.
 
 4. Embed up to 200 steps that have no vector yet. The first run needs the network: it downloads
    the model, 207 MB, into `~/.atif-sql/models`, and DuckDB's `lance` extension, which stores
-   the vectors: 93 MB to download and 317 MB on disk on Linux x86_64. Later runs read both from disk and reach no network. On a CPU,
-   embedding takes time that grows with the number of steps, so start with a limit like this
-   one before you embed a large history.
+   the vectors, unless step 3 of the quick start installed it already: 93 MB to download and
+   317 MB on disk on Linux x86_64. Later runs read both from disk and reach no network. On a
+   CPU, embedding takes time that grows with the number of steps, so start with a limit like
+   this one before you embed a large history.
 
    ```bash
    atif-sql embed --limit 200
@@ -94,7 +142,7 @@ it already holds embeddings from Cohere.
    built from.
 
    ```bash
-   atif-sql search 'wrong port in the test configuration' -k 2
+   atif-sql search --mode dense 'wrong port in the test configuration' -k 2
    ```
 
 ```text
@@ -114,24 +162,25 @@ was written at.
 
 With `ATIF_SQL_EMBED_PROVIDER=cohere` set, or on a history that already holds Cohere
 embeddings, both commands call Cohere Embed v4 on Amazon Bedrock. `embed` sends step
-messages there, `search` sends the text you type, and each call bills your AWS account. This
+messages there, `search --mode dense` sends the text you type, and each call bills your AWS
+account. This
 route needs no model download and no extra, and it needs three things:
 
 - AWS credentials in your environment.
 - Access to Cohere Embed v4 on Bedrock in `us-east-1`, or in the region `ATIF_SQL_REGION` names.
-- The same 93 MB download of DuckDB's `lance` extension, which the first real `embed` run
-  fetches.
+- DuckDB's `lance` extension, the download that step 3 of the quick start makes. Where
+  that step did not install it, the first real `embed` run fetches it.
 
 ```bash
 export ATIF_SQL_EMBED_PROVIDER=cohere
 atif-sql embed --limit 100 --dry-run     # free: the plan, the provider, the model, and the store
 atif-sql embed --limit 100               # costs money: embeds up to 100 steps that have no vector yet
-atif-sql search 'wrong port in the test configuration' -k 2    # costs one query embedding
+atif-sql search --mode dense 'wrong port in the test configuration' -k 2    # costs one query embedding
 ```
 
 Each provider keeps its own store. Gemma writes `embeddings_lance_gemma_q4` beside Cohere's
-`embeddings_lance`, so the two vector spaces never mix, and `search` reads the store of the
-provider selected when it runs. The columns `search` prints are the same under both.
+`embeddings_lance`, so the two vector spaces never mix, and `search --mode dense` reads the store
+of the provider selected when it runs. The columns it prints are the same under both.
 
 Next, [Use it with your agent](with-your-agent.md) has the guide your agent follows,
 [Ready-made questions](ready-made-questions.md) lists the questions that need no SQL, and

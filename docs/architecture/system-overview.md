@@ -174,7 +174,7 @@ source is gone (`packages/atif-corpus/src/atif_corpus/application/materialize.py
 ## How the packages fit
 
 The directories under `packages/` are uv workspace members (`pyproject.toml:108`) and internal
-structure, not separate installs: one wheel carries all seven (`site/authored/how-it-works.md:110-111`).
+structure, not separate installs: one wheel carries all seven (`site/authored/how-it-works.md:114-115`).
 
 | Package | Owns |
 | --- | --- |

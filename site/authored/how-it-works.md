@@ -1,6 +1,6 @@
 ---
 title: How it works
-description: How a session file becomes an answer, where the corpus, the lake and the embeddings live on disk, and which commands call a model.
+description: How a session file becomes an answer, where the corpus, the lake, the text index and the embeddings live on disk, and which commands call a model.
 sidebar:
   order: -2
 ---
@@ -10,10 +10,10 @@ GENERATED-README-SECTION how-it-works
 ## The pipeline in full
 
 This diagram adds what the first one leaves out: the converter for each agent, the files in a
-session's directory, the six pipelines that `analyze` runs, and the two stores they and `embed`
-write.
+session's directory, the text index, the six pipelines that `analyze` runs, and the two stores
+they and `embed` write.
 
-```mermaid The pipeline in full: the converter for each agent writes one directory per session into the corpus, the lake holds every corpus, embed and analyze add the embeddings and the analysis tables, and the views that the commands read sit over all three.
+```mermaid The pipeline in full: the converter for each agent writes one directory per session into the corpus, the lake holds every corpus, the text index is cut from the lake, embed and analyze add the embeddings and the analysis tables, and the views that the commands read sit over all of them.
 flowchart TD
     cc["Claude Code sessions<br/>~/.claude/projects"]
     cx["Codex CLI rollouts<br/>~/.codex/sessions"]
@@ -28,17 +28,20 @@ flowchart TD
 
     lake[("Lake<br/>DuckDB tables over Parquet")]
     views["Views and macros<br/>sessions, steps, tool_calls, human_turns, and more"]
+    text[("Text index<br/>passages in a Lance dataset, with a full-text index")]
     vec[("Embeddings<br/>Lance store, through DuckDB's lance extension")]
     ana["Analysis pipelines<br/>classify, conflicts, friction, perceived, narrate, review"]
     out[("Analysis tables<br/>Parquet")]
-    ask["sessions, find, read, query, describe"]
-    sem["search"]
+    ask["sessions, search, find, read, query, describe"]
+    sem["search --mode dense"]
 
     cc --> conv
     cx --> conv
     conv -->|"materialize, convert"| corpus
     corpus -->|"materialize, lake rebuild"| lake
     lake --> views
+    lake -->|"materialize, lake rebuild"| text
+    text --> views
     lake -->|embed| vec
     lake -->|analyze| ana
     ana --> out
@@ -59,7 +62,8 @@ a hash of the source directory's path.
 | Session files | `~/.claude/projects` (`$CLAUDE_CONFIG_DIR/projects` when that variable is set), and `~/.codex/sessions` (`$CODEX_HOME/sessions`) | What the agents wrote | Claude Code, Codex | `materialize`, `convert`, `status` |
 | Corpus | `<corpus>/sessions/<id>/` | `trajectory.json.zst` (the ATIF document), `loss_report.json`, `meta.json`, the edges between source records, the session events, and the source archive under `source/` | `materialize` | `lake rebuild`, `lake verify`, `status`, and the query commands when no lake exists |
 | Lake | `~/.atif-sql/lake/` | One table per kind of row: sessions, steps, tool calls, tool results, session events, edges, loss reports, and session metadata | `materialize`, `lake rebuild`, `lake compact` | `query`, `sessions`, `find`, `read`, `describe`, `search`, `analyze`, `embed` |
-| Embeddings | `<corpus>/embeddings_lance` for the Cohere provider, `<corpus>/embeddings_lance_gemma_q4` for the local one (`embeddings_lance_gemma` under its `fp32` variant) | One vector per step message | `embed` | `search`, and `query` for its `semantic_search` macro |
+| Text index | `~/.atif-sql/lake/text/` | Passages of at most 2,000 characters cut from every corpus's step messages, tool arguments, and the start and end of each tool result, in one Lance dataset with a full-text index, and a state file that says which lake snapshot it reflects | `lake rebuild`, `materialize`, `lake compact` | `search`, and `query` for its `search_text` macro |
+| Embeddings | `<corpus>/embeddings_lance` for the Cohere provider, `<corpus>/embeddings_lance_gemma_q4` for the local one (`embeddings_lance_gemma` under its `fp32` variant) | One vector per step message | `embed` | `search --mode dense`, and `query` for its `semantic_search` macro |
 | Analysis | `<corpus>/analytics/` | Classifications, conflicts, friction, perceived errors, narrations, stories, and findings | `analyze` | `query`, and `sessions` for the story column |
 
 The corpus never deletes a session. When a source file disappears, the session stays and its
@@ -141,7 +145,9 @@ figure, `sessions.reported_cost_usd`, is the cost Claude Code itself recorded. I
 Codex and for a session with no such record.
 
 A model is called in three places, each behind its own command: `analyze` for the analysis
-tables, `embed` for the vectors, and `search` for one query vector.
+tables, `embed` for the vectors, and `search --mode dense` for one query vector. The text index
+is built and ranked with no model: `search` in its default mode is a full-text ranking that
+DuckDB's `lance` extension computes on your machine.
 [What costs money](quickstart.md#what-costs-money) says what each one spends and sends.
 
 ## Staying in step with upstream formats
