@@ -45,9 +45,11 @@ The v2 analytics pipelines over the materialized ATIF corpus:
   confidence column. Each reviewed session gets a `session_reviews` row with
   what was opened, stored and dropped. `ATIF_SQL_REVIEW_ROUTE=steps` reads
   every step with no narration, `ATIF_SQL_REVIEW_GOAL_FILE` adds the
-  operator's goal (`examples/review-goal.example.md`), and the model
-  defaults to another vendor's than narrate's
-  (`ATIF_SQL_LLM_MODEL_REVIEW`, `ATIF_SQL_LLM_EFFORT_REVIEW`).
+  operator's goal (`examples/review-goal.example.md`), and the stage names
+  its model (`ATIF_SQL_LLM_MODEL_REVIEW`, `ATIF_SQL_LLM_EFFORT_REVIEW`): unset,
+  Claude Sonnet 5.5 on a host that serves it (`bedrock`, `anthropic`), which on
+  the default host is another vendor's model than narrate's, and the host's
+  medium model elsewhere.
 * **Authorship** — `atif_analytics.domain.authorship` decides who wrote a
   user step (`human`, `stop_hook`, `task_notification`, `harness`,
   `audit_prompt`). It's a twin of `atif_duck.domain.authorship`, pinned by

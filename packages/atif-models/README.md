@@ -10,7 +10,9 @@ environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` or
 `GEMINI_API_KEY`; for Bedrock, AWS credentials or `AWS_BEARER_TOKEN_BEDROCK`).
 
 - `atif_models.domain.registry`: frozen `ModelCard` and `ModelSpec`, the
-  models by name, the id each host takes for each model, and the size aliases.
+  models by name, the id each host takes for each model, and the size aliases:
+  four sizes (`small`, `medium`, `large`, `xlarge`), each the same class of
+  model in the `openai`, `anthropic` and `google` families.
   NO other package writes a chat model id down (the embedding model ids are
   atif-embed's).
 - `atif_models.domain.ports`: `LlmStructuredProvider` protocol (one call, and
