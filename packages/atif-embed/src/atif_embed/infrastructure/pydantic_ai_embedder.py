@@ -22,13 +22,24 @@ call; this module owns everything the port asks for around it:
   is halved until the text at fault is alone, so one text the provider will
   not take costs one row and not the run. A text refused as too long is
   halved and sent again. A request that raises an error of no pydantic-ai
-  class (an SDK that can't serialize one text, say) is narrowed the same way.
+  class (an SDK that can't build it, say) is narrowed the same way, until
+  nine texts in a row have failed alone in one call; ``MemoryError`` and
+  ``RecursionError`` are raised as they are.
 * **Vectors.** One per text is asserted, since a response that is short would
   put every later vector on the wrong row. A request answered with another
   number of vectors than texts is not halved: the provider billed all of it,
-  so each of its texts is sent once more alone and no further. Each vector is
-  returned as floats at the configured width, re-normalized when it had to be
-  cut here, and ``None`` when it is not finite.
+  so each of its texts is sent once more alone and no further. Nine such
+  answers in a row within one call stop the run, with what was embedded
+  kept. Each vector is returned as floats at the configured width,
+  re-normalized when it had to be cut here, and ``None`` when it is not
+  finite.
+* **What leaves the process.** A key with whitespace at an end is refused
+  before any request. A lone surrogate in a text is sent as U+FFFD. The
+  OpenAI client sends none of the headers ``OPENAI_CUSTOM_HEADERS`` names. A
+  log line or an error message repeats an error's text only when the text is
+  the provider's answer or this package's own; an error an SDK raised on
+  this side of the wire is named by its class, since its text can quote the
+  request, the key included.
 
 pydantic-ai and the vendor SDKs are imported inside the functions that use
 them, never at module scope: the local and Bedrock providers run without

@@ -61,20 +61,37 @@ Three adapters sit behind the port, one per kind of row:
   Each client is built with the vendor's own endpoint stated
   (`api.openai.com`, `generativelanguage.googleapis.com`, `api.cohere.com`),
   so `OPENAI_BASE_URL`, `GOOGLE_GEMINI_BASE_URL` or `CO_API_URL` set for
-  another tool does not move a request, and no gateway setting exists. A
-  rejected key or an unknown model raises `EmbeddingProviderMisconfigured`,
-  which ends the run. A request refused for another reason is sent again in
-  halves until the text at fault is alone, so one refused text costs one row;
-  a request that raises an error pydantic-ai has no class for is narrowed the
-  same way. A text refused as too long is sent again as its first half, up
+  another tool does not move a request, and no gateway setting exists. The
+  OpenAI client sends none of the headers `OPENAI_CUSTOM_HEADERS` names, as
+  the chat adapter in atif-models sends none; if the installed SDK keeps
+  them anyway, the run ends as misconfigured before any request. A key that
+  begins or ends with whitespace (a line break from a file, say) is refused
+  before any request, and `missing_provider_key` and `provider_ready` call
+  it not ready. A rejected key or an unknown model raises
+  `EmbeddingProviderMisconfigured`, which ends the run. A request refused
+  for another reason is sent again in halves until the text at fault is
+  alone, so one refused text costs one row; a request that raises an error
+  pydantic-ai has no class for is narrowed the same way, until nine texts in
+  a row have failed alone in one call, after which such a request is not
+  narrowed in that call. `MemoryError` and `RecursionError` are raised as
+  they are. A text refused as too long is sent again as its first half, up
   to three times. Three texts refused alone, with nothing answered and no
   request that failed transiently, also end the run as misconfigured: a
   width the model does not serve looks like that. A used-up quota keeps the
   vectors already returned and stops further requests. It asserts one vector
   per text: a request answered with another count has each of its texts sent
-  once more alone, so a request of N bills 2N texts at worst. It
+  once more alone, so a request of N bills 2N texts at worst. Nine such
+  answers in a row within one call stop the run as a used-up quota does
+  (`EmbeddingProviderUnavailable`, the vectors already returned kept): a
+  provider that answers every request short is then billed for one request
+  and eight texts, not twice for every text of the run. A lone surrogate in
+  a text or a query (half an emoji from a cut transcript) is sent as U+FFFD,
+  since the OpenAI and Cohere clients can't encode it. It
   re-normalizes a vector it had to cut to the width, and returns `None` for
-  one that is not finite.
+  one that is not finite. A log line or an error message repeats an error's
+  text only when that text is the provider's answer or the adapter's own; an
+  error an SDK raises before a request leaves is named by its class alone,
+  because its text can quote the request, the key included.
 
 Adding a provider is a row in the table and, for a vendor's API, a model class
 in that last adapter.
