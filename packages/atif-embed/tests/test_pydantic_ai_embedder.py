@@ -18,12 +18,14 @@ checks, logging, and the lazy imports.
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import subprocess
 import sys
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, override
 
+import httpx2
 import pytest
 from embed_fixtures import EXPECTED_EMBEDDABLE_UUIDS, rewrite_step_text
 from loguru import logger
@@ -342,13 +344,35 @@ class TestClient:
         monkeypatch.setenv("GEMINI_API_KEY", "made-up")
         from pydantic_ai.embeddings.google import GoogleEmbeddingModel
 
-        model = build_embedding_model(_settings("google"))
+        bodies: list[dict[str, Any]] = []
+
+        def answer(request: httpx2.Request) -> httpx2.Response:
+            body: dict[str, Any] = json.loads(request.content)
+            bodies.append(body)
+            vectors = [{"values": [0.5] * DIM} for _ in body["requests"]]
+            return httpx2.Response(200, json={"embeddings": vectors})
+
+        http_client = httpx2.AsyncClient(transport=httpx2.MockTransport(answer), timeout=600)
+        settings = _settings("google")
+        model = build_embedding_model(settings, http_client=http_client)
         assert isinstance(model, GoogleEmbeddingModel)
         assert model.model_name == "gemini-embedding-2"
         options = model._client._api_client._http_options
         assert options.retry_options is not None
         assert options.retry_options.attempts == 1
         assert model._client.vertexai is False
+
+        # A plain list of strings would be merged into one content, and one
+        # vector, for the whole request. Each text is its own entry with one
+        # part, read off the request the Gemini API would get.
+        texts = ["first text", "second text", "third text"]
+        embedder = PydanticAiEmbedder(settings, model_factory=lambda _settings: model)
+        assert _docs(embedder, texts) == [[0.5] * DIM] * 3
+        (body,) = bodies
+        assert [entry["content"]["parts"] for entry in body["requests"]] == [
+            [{"text": f"title: none | text: {text}"}] for text in texts
+        ]
+        assert {entry["outputDimensionality"] for entry in body["requests"]} == {DIM}
 
     def test_google_reads_the_first_of_its_two_variables(
         self, monkeypatch: pytest.MonkeyPatch
