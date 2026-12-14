@@ -605,6 +605,39 @@ class TestCharacterCap:
             flags[provider] = bool(rows[0][0])
         assert flags == {"openai": True, "cohere-api": False}
 
+    def test_a_stored_row_shortened_after_a_refusal_is_flagged_though_under_the_cap(
+        self, corpus_root: Path, tmp_path: Path
+    ) -> None:
+        """A dense text can be under the character cap and over the model's token limit.
+
+        The adapter then embeds its first half, so the row's vector can't
+        match content past that, and the stored flag has to say so.
+        """
+        cap = PROVIDERS["openai"].max_chars
+        rewrite_step_text(corpus_root, "ua-1", "y" * (cap - 1))
+
+        def respond(call: Call, _number: int) -> Sequence[Sequence[float]]:
+            if any(len(text) > cap // 2 for text in call.texts):
+                raise _http(ModelContextWindowExceededError, 400, "maximum context length")
+            return [_vector(text) for text in call.texts]
+
+        model = FakeModel(respond)
+        settings = _settings("openai", lance_uri=tmp_path / "store")
+        store = LanceVectorStore(settings.resolve_lance_uri(corpus_root), dim=DIM)
+        embedder = PydanticAiEmbedder(settings, model_factory=lambda _settings: model)
+        written = asyncio.run(
+            run_backfill(corpus_root=corpus_root, settings=settings, embedder=embedder, store=store)
+        )
+        store.close()
+        assert written == len(EXPECTED_EMBEDDABLE_UUIDS)
+        assert max(len(text) for sent in model.sent for text in sent) == cap - 1
+        table = f"{lance_store.STORE_ALIAS}.main.{lance_store.TABLE_NAME}"
+        with lance_store.connect_db(settings.resolve_lance_uri(corpus_root)) as conn:
+            rows = conn.con.execute(f"SELECT uuid, truncated FROM {table}").fetchall()
+        assert {uuid: bool(flag) for uuid, flag in rows} == {
+            uuid: uuid == "ua-1" for uuid in EXPECTED_EMBEDDABLE_UUIDS
+        }
+
 
 class TestRetries:
     @pytest.mark.parametrize(
@@ -899,6 +932,28 @@ class TestRefusedRequests:
             for level, m in messages
         )
 
+    def test_the_slots_shortened_in_a_call_are_reported_for_that_call_only(self) -> None:
+        """The use case reads them after the call to stamp those rows ``truncated``."""
+
+        def respond(call: Call, _number: int) -> Sequence[Sequence[float]]:
+            if any(len(text) > 3_000 for text in call.texts):
+                raise _http(ModelContextWindowExceededError, 400, "maximum context length")
+            return [_vector(text) for text in call.texts]
+
+        embedder = _embedder(FakeModel(respond), "openai", batch_size=2, embed_concurrency=1)
+        assert embedder.shortened_slots() == frozenset()
+        dense = "漢" * 10_000
+        vectors = _docs(embedder, ["a", "b", "c", dense, "e", dense[:4_000]])
+        assert vectors[3] == _vector(dense[:2_500])
+        assert vectors[5] == _vector(dense[:2_000])
+        assert embedder.shortened_slots() == frozenset({3, 5})
+        _docs(embedder, [dense, "b"])
+        assert embedder.shortened_slots() == frozenset({0})
+        _docs(embedder, ["a", "b"])
+        assert embedder.shortened_slots() == frozenset()
+        _docs(embedder, [])
+        assert embedder.shortened_slots() == frozenset()
+
     def test_a_text_still_too_long_after_every_halving_costs_its_own_row_only(self) -> None:
         def respond(call: Call, _number: int) -> Sequence[Sequence[float]]:
             if any(len(text) > 10 for text in call.texts):
@@ -907,9 +962,12 @@ class TestRefusedRequests:
 
         model = FakeModel(respond)
         assert SHRINK_STEPS == 3
-        vectors = _docs(_embedder(model), ["short", "x" * 1_000])
+        embedder = _embedder(model)
+        vectors = _docs(embedder, ["short", "x" * 1_000])
         assert vectors == [_vector("short"), None]
         assert [len(sent[0]) for sent in model.sent[2:]] == [1_000, 500, 250, 125]
+        # It has no vector, and so no row, but its slot was shortened all the same.
+        assert embedder.shortened_slots() == frozenset({1})
 
     def test_a_text_refused_after_others_were_answered_is_not_a_misconfiguration(self) -> None:
         def respond(call: Call, _number: int) -> Sequence[Sequence[float]]:

@@ -442,6 +442,30 @@ class TestTruncationStamp:
         )
         assert not any(_stored_flags(settings.resolve_lance_uri(corpus_root)).values())
 
+    def test_a_text_the_embedder_shortened_is_flagged_on_the_row(
+        self, corpus_root: Path, store: LanceVectorStore, settings: EmbedSettings
+    ) -> None:
+        """An embedder that embedded less than it was given says which slots; those rows are flagged.
+
+        The slots count the texts of the call, failed ones included, so a
+        ``None`` slot before a shortened one must not shift the flag onto a
+        neighbor.
+        """
+        from embed_fixtures import LONG_AGENT_TEXT, LONG_SIDECHAIN_TEXT
+
+        class Shortening(FakeEmbedder):
+            def shortened_slots(self) -> frozenset[int]:
+                return frozenset({self.document_calls[-1].index(LONG_SIDECHAIN_TEXT)})
+
+        embedder = Shortening(dim=DIM, fail_texts={LONG_AGENT_TEXT})
+        asyncio.run(
+            run_backfill(corpus_root=corpus_root, settings=settings, embedder=embedder, store=store)
+        )
+        flags = _stored_flags(settings.resolve_lance_uri(corpus_root))
+        assert flags == {
+            uuid: uuid == "sa-1" for uuid in EXPECTED_EMBEDDABLE_UUIDS if uuid != "aa-1"
+        }
+
 
 class TestBoundedLossInsideAChunk:
     """One failed batch must not discard the sibling batches' billed vectors."""

@@ -6,7 +6,8 @@ Four seams:
 
 * :class:`EmbeddingProvider` — async document embedding (batched,
   float-widened) + sync query embedding, stamped with ``model_id`` /
-  ``dimension``.
+  ``dimension``. :class:`ReportsShortenedTexts` sits beside it for an
+  embedder that can embed less of a text than the character cap allows.
 * :class:`VectorStorePort` — the Lance-backed store surface.
 * :class:`TextRowsPort` — the corpus seam. atif-embed may never import
   atif-duck (import-linter independence contract), so the embeddable text
@@ -22,7 +23,7 @@ Four seams:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol, Self
+from typing import TYPE_CHECKING, Protocol, Self, runtime_checkable
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -59,6 +60,28 @@ class EmbeddingProvider(Protocol):
 
     def embed_query(self, text: str) -> list[float]:
         """Embed one query string as a float vector of length :attr:`dimension`."""
+        ...
+
+
+@runtime_checkable
+class ReportsShortenedTexts(Protocol):
+    """An embedder that can embed less of a text than its provider's character cap allows.
+
+    Optional, beside :class:`EmbeddingProvider`: the use case reads it from
+    an embedder that has it (an ``isinstance`` check, which is why the
+    protocol is runtime-checkable) and takes no text as shortened from one
+    that does not. The cap is in characters and a model's limit is in
+    tokens, so a dense text can pass the first and be refused by the second;
+    an embedder that then sends a shorter copy implements this, and the row
+    is stored with ``truncated`` set, as a capped one is.
+    """
+
+    def shortened_slots(self) -> frozenset[int]:
+        """Positions, in the texts of the last ``embed_documents`` call, of the shortened texts.
+
+        A position counts every text of that call, embedded or not. The
+        set is replaced by each call, so it is read before the next one.
+        """
         ...
 
 
@@ -214,6 +237,7 @@ __all__ = [
     "LakePosition",
     "LakeStepSnapshot",
     "LakeStepsPort",
+    "ReportsShortenedTexts",
     "TextRowsPort",
     "VectorStorePort",
 ]

@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 
 from atif_embed.domain.embedding_guard import ensure_store_matches
+from atif_embed.domain.ports import ReportsShortenedTexts
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -188,7 +189,7 @@ async def run_backfill(
     model_id = embedder.model_id
     dim = embedder.dimension
     # The characters of a text the selected provider is sent; a longer text is
-    # stored with `truncated` set.
+    # stored with `truncated` set, and so is one the embedder shortened.
     max_chars = settings.provider_spec.max_chars
 
     # Fail-loud guard: if the store was written by a different provider/model,
@@ -216,9 +217,17 @@ async def run_backfill(
         vectors = await embedder.embed_documents([p.text for p in chunk])
         elapsed = time.monotonic() - t0
 
+        # An embedder that sent less of a text than the cap allows (the
+        # provider refused it as too long) says which slots; such a vector is
+        # head-only too, so its row is flagged as a capped one is.
+        shortened = (
+            embedder.shortened_slots()
+            if isinstance(embedder, ReportsShortenedTexts)
+            else frozenset[int]()
+        )
         embedded = [
-            (pending_text, vector)
-            for pending_text, vector in zip(chunk, vectors, strict=True)
+            (pending_text, vector, pending_text.cut_at(max_chars) or slot in shortened)
+            for slot, (pending_text, vector) in enumerate(zip(chunk, vectors, strict=True))
             if vector is not None
         ]
         failed = len(chunk) - len(embedded)
@@ -234,7 +243,7 @@ async def run_backfill(
             # Replace before append: a stale row under the same uuid would
             # otherwise sit beside the new vector and fan the kNN join out
             # across both.
-            stale = [p.uuid for p, _ in embedded if p.replaces_existing]
+            stale = [p.uuid for p, _, _ in embedded if p.replaces_existing]
             if stale:
                 deleted = store.delete_uuids(stale)
                 logger.info("Replacing {} stale rows whose source text changed", deleted)
@@ -244,13 +253,13 @@ async def run_backfill(
             # column. A regular pl.List would be a variable-size list.
             df = pl.DataFrame(
                 {
-                    "uuid": [p.uuid for p, _ in embedded],
+                    "uuid": [p.uuid for p, _, _ in embedded],
                     "model": [model_id] * len(embedded),
                     "dim": [dim] * len(embedded),
-                    "embedding": [v for _, v in embedded],
+                    "embedding": [v for _, v, _ in embedded],
                     "embedded_at": [now] * len(embedded),
-                    "text_hash": [p.text_hash for p, _ in embedded],
-                    "truncated": [p.cut_at(max_chars) for p, _ in embedded],
+                    "text_hash": [p.text_hash for p, _, _ in embedded],
+                    "truncated": [cut for _, _, cut in embedded],
                 },
                 schema={
                     "uuid": pl.Utf8,

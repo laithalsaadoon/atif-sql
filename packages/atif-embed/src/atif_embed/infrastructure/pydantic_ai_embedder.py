@@ -403,6 +403,9 @@ class PydanticAiEmbedder:
         self._bound: tuple[asyncio.AbstractEventLoop | None, Embedder] | None = None
         #: True once the provider has answered any request of this embedder.
         self._answered = False
+        #: Positions, in the texts of the last ``embed_documents`` call, of
+        #: the texts sent shortened after the provider refused them as too long.
+        self._shortened: set[int] = set()
         #: Single texts the provider has refused, and the last such refusal.
         self._refusals = 0
         self._last_refusal: Exception | None = None
@@ -420,6 +423,18 @@ class PydanticAiEmbedder:
     def dimension(self) -> int:
         """The width every vector is asked for and returned at."""
         return self._settings.embedding_dim
+
+    def shortened_slots(self) -> frozenset[int]:
+        """Positions, in the texts of the last ``embed_documents`` call, of the shortened texts.
+
+        A text under the character cap can still be over the model's token
+        limit. The provider then refuses it as too long and the adapter sends
+        its first half, up to :data:`SHRINK_STEPS` times. The vector of such
+        a text can't match content past the cut, so the caller stores its
+        row with ``truncated`` set
+        (:class:`~atif_embed.domain.ports.ReportsShortenedTexts`).
+        """
+        return frozenset(self._shortened)
 
     def _embedder(self, loop: asyncio.AbstractEventLoop | None) -> Embedder:
         """The pydantic-ai embedder for ``loop``, built on first use."""
@@ -561,9 +576,13 @@ class PydanticAiEmbedder:
         )
 
     async def _embed_group(
-        self, embedder: Embedder, texts: list[str], *, halvings: int = SHRINK_STEPS
+        self, embedder: Embedder, texts: list[str], *, start: int, halvings: int = SHRINK_STEPS
     ) -> list[list[float] | None]:
         """Embed ``texts`` as one request; one slot per text, ``None`` where it failed for good.
+
+        ``start`` is the position of ``texts[0]`` among the texts of the
+        ``embed_documents`` call, which is how a shortened text is reported
+        by its slot.
 
         Raises
         ------
@@ -595,11 +614,11 @@ class PydanticAiEmbedder:
         ) as exc:
             return self._failed(exc, len(texts))
         if isinstance(problem, _VectorCountError):
-            return await self._embed_miscounted(embedder, texts, problem)
-        return await self._embed_refused(embedder, texts, problem, halvings)
+            return await self._embed_miscounted(embedder, texts, problem, start)
+        return await self._embed_refused(embedder, texts, problem, start, halvings)
 
     async def _embed_miscounted(
-        self, embedder: Embedder, texts: list[str], problem: _VectorCountError
+        self, embedder: Embedder, texts: list[str], problem: _VectorCountError, start: int
     ) -> list[list[float] | None]:
         """Embed ``texts`` after the provider answered them with another number of vectors.
 
@@ -619,20 +638,25 @@ class PydanticAiEmbedder:
             return self._failed(problem, 1)
         logger.warning("{}; sending each of the {} texts once more, alone", problem, len(texts))
         vectors: list[list[float] | None] = []
-        for text in texts:
-            vectors.extend(await self._embed_group(embedder, [text]))
+        for offset, text in enumerate(texts):
+            vectors.extend(await self._embed_group(embedder, [text], start=start + offset))
         return vectors
 
     async def _embed_refused(
-        self, embedder: Embedder, texts: list[str], problem: Exception, halvings: int
+        self,
+        embedder: Embedder,
+        texts: list[str],
+        problem: Exception,
+        start: int,
+        halvings: int,
     ) -> list[list[float] | None]:
         """Embed ``texts`` after the provider refused them as one request.
 
         Several texts are sent again as two halves, so the text at fault ends
         up alone. A refused request embeds nothing, so narrowing it by halves
         costs requests and no embedded text. A text alone that is too long is
-        halved and sent again, ``halvings`` times at most. Any other text
-        alone is left as ``None``.
+        halved and sent again, ``halvings`` times at most, and its slot is
+        recorded as shortened. Any other text alone is left as ``None``.
         """
         from pydantic_ai.exceptions import ModelContextWindowExceededError
 
@@ -646,8 +670,10 @@ class PydanticAiEmbedder:
             )
             middle = len(texts) // 2
             return [
-                *await self._embed_group(embedder, texts[:middle], halvings=halvings),
-                *await self._embed_group(embedder, texts[middle:], halvings=halvings),
+                *await self._embed_group(embedder, texts[:middle], start=start, halvings=halvings),
+                *await self._embed_group(
+                    embedder, texts[middle:], start=start + middle, halvings=halvings
+                ),
             ]
         text = texts[0]
         too_long = isinstance(problem, ModelContextWindowExceededError)
@@ -659,8 +685,9 @@ class PydanticAiEmbedder:
                 len(text),
                 len(text) // 2,
             )
+            self._shortened.add(start)
             return await self._embed_group(
-                embedder, [text[: len(text) // 2]], halvings=halvings - 1
+                embedder, [text[: len(text) // 2]], start=start, halvings=halvings - 1
             )
         if too_long:
             return self._failed(problem, 1)
@@ -668,7 +695,7 @@ class PydanticAiEmbedder:
         return [None]
 
     async def _embed_batch(
-        self, embedder: Embedder, texts: list[str], sem: asyncio.Semaphore
+        self, embedder: Embedder, texts: list[str], start: int, sem: asyncio.Semaphore
     ) -> list[list[float] | None] | None:
         """One planned request under the concurrency limit; ``None`` when it was not sent.
 
@@ -682,7 +709,7 @@ class PydanticAiEmbedder:
                     raise self._halt
                 return None
             try:
-                return await self._embed_group(embedder, texts)
+                return await self._embed_group(embedder, texts, start=start)
             except EmbeddingProviderMisconfigured as exc:
                 self._halt = exc
                 raise
@@ -695,7 +722,8 @@ class PydanticAiEmbedder:
         non-finite. The caller writes the rows it got and lets the next run's
         staleness anti-join re-pick the ``None`` slots. A text over the
         provider's character cap is cut before the call, and the count is
-        logged.
+        logged. A text the provider refuses as too long is sent again
+        shortened, and :meth:`shortened_slots` then names its slot.
 
         Raises
         ------
@@ -709,6 +737,7 @@ class PydanticAiEmbedder:
         EmbeddingProviderNotInstalled
             The provider's client library is not installed.
         """
+        self._shortened = set()
         if not texts:
             return []
         if self._halt is not None:
@@ -746,7 +775,10 @@ class PydanticAiEmbedder:
         )
         t0 = time.monotonic()
         outcomes = await asyncio.gather(
-            *(self._embed_batch(embedder, clipped[start:stop], sem) for start, stop in requests),
+            *(
+                self._embed_batch(embedder, clipped[start:stop], start, sem)
+                for start, stop in requests
+            ),
             return_exceptions=True,
         )
         elapsed = time.monotonic() - t0
