@@ -109,13 +109,22 @@ table above, and for Amazon Bedrock the AWS SDK's default chain. atif-sql has no
 holds a key, writes no key to disk, and reads a key variable from the process environment
 only: a key written in that `.env` file is not read. The check that runs before
 `analyze --no-dry-run`, and before a real `embed` run under a vendor's API, looks at whether
-a variable is set and reports variable names. In `analyze`, a credential the host refuses is
-reported by the error's class and HTTP status, with none of the host's text. Any other error
-from a host keeps the host's text as one line: each credential value the environment holds
-for that host is replaced first (on Amazon Bedrock that includes the AWS access key, secret
-key and session token), and the line is then cut to 500 characters. The adapter logs no
+a variable is set and reports variable names. A key with whitespace at an end (a line break
+from a paste, for one) is refused by that check and by each adapter before any request, since
+no HTTP client will send it as a header; the message names the variable and does not show the
+value. `status` reads less than that check: the key variables and the credentials written in
+the AWS files. It runs no credential helper and calls no service, and prints `not checked`
+for Amazon Bedrock where the rest of the AWS credential chain would have to be asked. In
+`analyze`, a credential the host refuses is reported by the error's class and HTTP status,
+with none of the host's text. Any other error from a host keeps the host's text as one line:
+each credential value of eight characters or more that the environment holds for that host
+is replaced first (on Amazon Bedrock that includes the AWS access key, secret key and
+session token), and the line is then cut to 500 characters. The adapter logs no
 prompt or response text. For a rejected embedding key, the message carries the HTTP status
-and none of the vendor's text.
+and none of the vendor's text. Under a vendor embedding API, a log line or an error message
+repeats an error's text only when the text is the provider's answer; an error an SDK raised
+before a request left is named by its class, and an answer that holds a configured key of
+eight characters or more is reduced to its class and status.
 
 **Endpoints.** A call goes to the host the plan names. atif-sql builds each vendor's client
 with that vendor's own endpoint passed in (`https://api.openai.com/v1`,
@@ -128,13 +137,11 @@ tool does:
   `ANTHROPIC_BEDROCK_BASE_URL`, `AWS_BEDROCK_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`,
   `GOOGLE_VERTEX_BASE_URL`, `CO_API_URL` and `CO_BASE_URL` do not move a call.
 - **Ignored: another tool's credential.** On the `anthropic` host the client is given the key
-  from `ANTHROPIC_API_KEY`, so `ANTHROPIC_AUTH_TOKEN` is not sent. In `analyze`, the headers
-  that `ANTHROPIC_CUSTOM_HEADERS` and `OPENAI_CUSTOM_HEADERS` name are not sent. Under the
-  `openai` embedding provider an `Authorization` header in `OPENAI_CUSTOM_HEADERS` does not
-  replace the key.
-- **Still sent: other headers, for embeddings.** Under the `openai` embedding provider, a
-  header in `OPENAI_CUSTOM_HEADERS` other than `Authorization` goes to the OpenAI API with
-  each request.
+  from `ANTHROPIC_API_KEY`, so `ANTHROPIC_AUTH_TOKEN` is not sent. The headers that
+  `ANTHROPIC_CUSTOM_HEADERS` and `OPENAI_CUSTOM_HEADERS` name are not sent, by `analyze` or
+  by the `openai` embedding provider. Each client's headers are read back after those are
+  dropped, and a client that would still send one is not used: the run exits 78 before any
+  request and names the variable to unset.
 - **Still read: `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID`.** On the `openai` host and under the
   `openai` embedding provider, the OpenAI client sends them, and they choose the organization
   and project a key bills at OpenAI. They move no request. The GPT route on Amazon Bedrock
@@ -153,8 +160,12 @@ On Amazon Bedrock your own AWS endpoint configuration is honored. For `analyze`,
 is the one the AWS SDK resolves for `bedrock-runtime`: `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`,
 `AWS_ENDPOINT_URL`, a profile's `endpoint_url`, `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS`, and
 the FIPS and dual-stack settings all apply, so a VPC interface endpoint keeps working, and
-`AWS_CA_BUNDLE` or a profile's `ca_bundle` replaces the certificate bundle. The `cohere`
-embedding provider calls through boto3, which reads the same configuration.
+`AWS_CA_BUNDLE` or a profile's `ca_bundle` replaces the certificate bundle. A trailing slash on
+a configured endpoint is dropped, and the GPT route adds `/openai/v1` where the endpoint does
+not end in it. An `ATIF_SQL_LLM_REGION` that is not a Region code, and an endpoint setting
+that names another Region's public `bedrock-runtime` host, end the run with exit 78 before
+anything is sent. The `cohere` embedding provider calls through boto3, which reads the same
+configuration.
 
 **Permissions on Amazon Bedrock.** Both Bedrock routes of `analyze` call `bedrock-runtime`
 with each vendor's own protocol and are authorized by `bedrock:InvokeModel`. The Claude route
@@ -206,8 +217,15 @@ For a vendor's own API, the `materialize` and `llm` lanes read keys from a secon
 one `ATIF_SQL_API_KEYS_FILE` names, or `~/.atif-sql/api-keys.env`. The script parses the file
 and does not source it, so nothing in it runs. It takes five names (`OPENAI_API_KEY`,
 `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, `GEMINI_API_KEY`, `CO_API_KEY`) and reports any other
-line by its number alone. It reads the file only when it is a regular file that you own with
-no permission for group or others (`chmod 600`), and it writes no value to the log. Which
+line by its number alone. A value in quotes may be followed by a `#` comment. A line whose
+value cannot be read as one key loads nothing and is reported by its number: an unquoted value
+followed by a comment, a quote that is never closed, other text after a closing quote. It
+reads the file only when it is a regular file that you own with no permission for group or
+others (`chmod 600`), and it writes no value to the log. A file that the variable names and
+that is not there is reported on each run. The script hands the keys to the commands that use
+one, `embed`, `analyze --no-dry-run` and `status`, which reports whether each is set;
+`materialize`, the Codex pass and the `compact` lane are started without a key, an inherited
+one included. Which
 host and provider a lane calls come from `ATIF_SQL_LLM_HOST` and `ATIF_SQL_EMBED_PROVIDER`,
 on crontab lines of their own or in `~/.env`. Keep a key off the crontab itself, which
 `crontab -l` prints.
