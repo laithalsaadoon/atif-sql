@@ -240,10 +240,11 @@ Sources, in dispatch order:
   the lake's session source opened at `:2957`, `run_analyze` called at `:2959`.
 - The credential check: with `--no-dry-run` the command calls `check_analyze_hosts`
   (`packages/atif-analytics/src/atif_analytics/application/analyze.py:103`) before it opens the
-  lake, and exits 78 when a host the selected stages call has no credential. The check is
+  lake, and exits 78 when no credential can be confirmed for a host the selected stages call. The check is
   `check_hosts` at `packages/atif-models/src/atif_models/infrastructure/readiness.py:396`: it
-  reads which key variables are set (`:51-56`) and, for the `bedrock` host with no key variable
-  set, asks the AWS credential chain (`:89-104`). It sends no request to a model host. A dry run
+  reads which key variables are set (`:51-56`), counts one that holds whitespace at an end
+  as not ready, and, for the `bedrock` host with no key variable set, asks the AWS credential
+  chain (`:224-246`). It sends no request to a model host. A dry run
   skips it.
 - run_analyze: `packages/atif-analytics/src/atif_analytics/application/analyze.py:131`; the
   stages of the run chosen at `:168-175`, the table of stage functions at `:224-231`, each stage
@@ -271,20 +272,20 @@ Sources, in dispatch order:
   stage's `ModelSpec`
   (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1044`;
   `classify_structured` at `:1121`, the request sent under the retry policy at `:1189-1205`, usage
-  recorded at `:1066-1071`, and the response text parsed into the schema instance at `:1369-1381`).
+  recorded at `:1347-1352`, and the response text parsed into the schema instance at `:1369-1381`).
   Building it makes no client and reads no credential (`:1053-1057`), so a dry run builds one too.
 - model host: the `host` of the stage's `ModelSpec`, which
   `packages/atif-models/src/atif_models/infrastructure/settings.py:188` resolves from
   `ATIF_SQL_LLM_HOST` (`:56`, `bedrock` when unset) or from a `host:name` value of the stage's
   model setting. The adapter sends one `pydantic_ai.direct.model_request` per attempt
   (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1203`) on the
-  pydantic-ai model that `build_model` builds on the first call (`:833`, `:844-849`). On
+  pydantic-ai model that `build_model` builds on the first call (`:833`, `:1091-1119`). On
   `bedrock` that is the OpenAI Responses API under `/openai/v1` of the `bedrock-runtime`
-  endpoint the AWS SDK resolves for the Region, for a GPT model (`:539-559`, `:541-550`), and
+  endpoint the AWS SDK resolves for the Region, for a GPT model (`:539-559`, `:712-721`), and
   Anthropic Messages through `InvokeModel` on the same endpoint for a Claude model
-  (`:633-648`). On `openai`, `anthropic`, and `google` it is the vendor's own API, at the
+  (`:804-819`). On `openai`, `anthropic`, and `google` it is the vendor's own API, at the
   vendor's own endpoint, with the key from the environment (`:278-282`, `:723-729`,
-  `:599-607`, `:827-830`).
+  `:770-778`, `:827-830`).
 - analytics dir: `<corpus_root>/analytics/`, defined at
   `packages/atif-analytics/src/atif_analytics/domain/layout.py:62`, holding both the sharded parquet
   caches (`write_part`
@@ -306,10 +307,14 @@ A host that rejects a call for a reason no retry changes raises `ProviderMisconf
 unit: `hold_back_misconfigured`
 (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:342`) takes it out
 of the chunk at
-`packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:241`, the stage
+`packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:244`, the stage
 writes and checkpoints what the other units of the chunk returned, and raises the error at
 `:317`, which ends `run_analyze`. Dispatch stops after the batch that drew the rejection
-(`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:321-322`).
+(`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:321-322`). The
+stage's `RejectionWatch` ends the run the same way after a batch that leaves three or more
+units rejected with no named cause, none answered, and none failed another way; those units
+are queued with the attempt counted
+(`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:188-279`, `:323-324`).
 
 ## `analyze --narrate`
 
