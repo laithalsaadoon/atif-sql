@@ -19,6 +19,7 @@ import enum
 import json
 import warnings
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import anyio
@@ -321,7 +322,7 @@ class TestRoute:
     @pytest.mark.parametrize(
         ("target", "model_class", "client_class"),
         [
-            ("bedrock:gpt-6-luna", "OpenAIResponsesModel", "AsyncBedrockOpenAI"),
+            ("bedrock:gpt-6-luna", "OpenAIResponsesModel", "AsyncOpenAI"),
             ("bedrock:claude-haiku-5-5", "BedrockClaudeModel", "AsyncAnthropicBedrock"),
             ("openai:gpt-6-luna", "OpenAIResponsesModel", "AsyncOpenAI"),
             ("anthropic:claude-haiku-5-5", "AnthropicModel", "AsyncAnthropic"),
@@ -1466,6 +1467,154 @@ class TestPinnedEndpoints:
         with pytest.raises(ProviderMisconfigured, match="no API key"):
             run(wire_provider("anthropic:claude-haiku-5-5", wire))
         assert wire.sent == []
+
+
+VPC_ENDPOINT = "https://vpce-0abc-example.bedrock-runtime.us-east-1.vpce.amazonaws.com"
+
+#: The path each Bedrock route appends to the ``bedrock-runtime`` endpoint.
+BEDROCK_PATH = {
+    "bedrock:gpt-6-luna": "/openai/v1/responses",
+    "bedrock:claude-haiku-5-5": "/model/global.anthropic.claude-haiku-5-5/invoke",
+}
+
+
+class TestAwsEndpointSettings:
+    """Both Bedrock routes call the ``bedrock-runtime`` endpoint boto3 would call."""
+
+    @pytest.mark.parametrize("target", BEDROCK_ROUTES)
+    @pytest.mark.parametrize(
+        ("variables", "endpoint"),
+        [
+            ({"AWS_ENDPOINT_URL_BEDROCK_RUNTIME": VPC_ENDPOINT}, VPC_ENDPOINT),
+            (
+                {"AWS_ENDPOINT_URL": "https://aws-proxy.internal:8443"},
+                "https://aws-proxy.internal:8443",
+            ),
+            (
+                {
+                    "AWS_ENDPOINT_URL": "https://aws-proxy.internal:8443",
+                    "AWS_ENDPOINT_URL_BEDROCK_RUNTIME": VPC_ENDPOINT,
+                },
+                VPC_ENDPOINT,
+            ),
+            (
+                {
+                    "AWS_ENDPOINT_URL_BEDROCK_RUNTIME": VPC_ENDPOINT,
+                    "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS": "true",
+                },
+                "https://bedrock-runtime.us-east-1.amazonaws.com",
+            ),
+            (
+                {"AWS_USE_FIPS_ENDPOINT": "true"},
+                "https://bedrock-runtime-fips.us-east-1.amazonaws.com",
+            ),
+            (
+                {"AWS_USE_DUALSTACK_ENDPOINT": "true"},
+                "https://bedrock-runtime.us-east-1.api.aws",
+            ),
+        ],
+        ids=["service-url", "global-url", "service-over-global", "ignored", "fips", "dual-stack"],
+    )
+    def test_the_endpoint_is_the_one_the_aws_sdk_resolves(
+        self,
+        target: str,
+        variables: dict[str, str],
+        endpoint: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        import boto3
+
+        for name, value in variables.items():
+            monkeypatch.setenv(name, value)
+        assert boto3.client("bedrock-runtime", region_name=REGION).meta.endpoint_url == endpoint
+        wire = _sent(target)
+        assert wire.url == endpoint + BEDROCK_PATH[target]
+
+    @pytest.mark.parametrize("target", BEDROCK_ROUTES)
+    def test_a_profiles_endpoint_url_is_honored(
+        self, target: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ):
+        config = tmp_path / "config"
+        config.write_text(
+            "[profile vpc]\nservices = vpc-services\n\n"
+            f"[services vpc-services]\nbedrock_runtime =\n  endpoint_url = {VPC_ENDPOINT}\n"
+        )
+        monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
+        monkeypatch.setenv("AWS_PROFILE", "vpc")
+        assert _sent(target).url == VPC_ENDPOINT + BEDROCK_PATH[target]
+
+    @pytest.mark.parametrize("target", BEDROCK_ROUTES)
+    def test_a_call_to_a_vpc_endpoint_is_signed_for_the_bedrock_service(
+        self, target: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The host name says nothing there, so the signing name must not be read off it."""
+        monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", VPC_ENDPOINT)
+        authorization = _sent(target).headers[-1]["authorization"]
+        assert "/us-east-1/bedrock/aws4_request" in authorization
+
+    @pytest.mark.parametrize("target", BEDROCK_ROUTES)
+    def test_the_endpoint_is_resolved_on_the_first_call_and_never_at_construction(
+        self, target: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        import botocore.session
+
+        resolved: list[str] = []
+        create_client = botocore.session.Session.create_client
+
+        def recording(self: Any, service_name: str, *args: Any, **kwargs: Any) -> Any:
+            resolved.append(service_name)
+            return create_client(self, service_name, *args, **kwargs)
+
+        monkeypatch.setattr(botocore.session.Session, "create_client", recording)
+        wire = Wire((200, ok_reply(target)))
+        provider = wire_provider(target, wire)
+        assert resolved == []
+        run(provider)
+        assert resolved == ["bedrock-runtime"]
+
+    @pytest.mark.parametrize("target", BEDROCK_ROUTES)
+    def test_aws_ca_bundle_is_the_trust_store_of_the_bedrock_client(
+        self, target: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ):
+        import ssl
+
+        import botocore
+
+        bundle = tmp_path / "corporate-ca.pem"
+        bundle.write_bytes((Path(botocore.__file__).parent / "cacert.pem").read_bytes())
+        monkeypatch.setenv("AWS_CA_BUNDLE", str(bundle))
+        loaded: list[object] = []
+        create_default_context = ssl.create_default_context
+
+        def recording(*args: Any, **kwargs: Any) -> ssl.SSLContext:
+            loaded.append(kwargs.get("cafile"))
+            return create_default_context(*args, **kwargs)
+
+        monkeypatch.setattr(ssl, "create_default_context", recording)
+        model: Any = build_model(resolve_model(target), region=REGION)
+        assert str(bundle) in loaded
+        assert model.client.timeout.read == 600
+        assert model.client.max_retries == 0
+
+    @pytest.mark.parametrize("target", BEDROCK_ROUTES)
+    def test_a_ca_bundle_that_cannot_be_read_ends_the_run_naming_the_variable(
+        self, target: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ):
+        monkeypatch.setenv("AWS_CA_BUNDLE", str(tmp_path / "missing.pem"))
+        with pytest.raises(ProviderMisconfigured) as caught:
+            build_model(resolve_model(target), region=REGION)
+        assert "AWS_CA_BUNDLE" in caught.value.hint
+
+    @pytest.mark.parametrize("target", BEDROCK_ROUTES)
+    def test_an_aws_configuration_that_does_not_load_ends_the_run(
+        self, target: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        """A profile that does not exist, with a Bedrock API key standing in for credentials."""
+        monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "bedrock-api-key-not-a-key")
+        monkeypatch.setenv("AWS_PROFILE", "no-such-profile")
+        with pytest.raises(ProviderMisconfigured, match="ProfileNotFound") as caught:
+            build_model(resolve_model(target), region=REGION)
+        assert caught.value.host == "bedrock"
 
 
 def test_the_fixture_reply_is_the_schema_the_tests_validate() -> None:

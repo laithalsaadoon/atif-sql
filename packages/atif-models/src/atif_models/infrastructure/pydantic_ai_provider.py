@@ -11,15 +11,16 @@ Routes. A :class:`~atif_models.domain.registry.ModelSpec` names a host and a
 family, and the pair picks the pydantic-ai model class and the client under
 it:
 
-==========  =========  ========================  ================================
+==========  =========  ========================  ====================================
 host        family     model class               client
-==========  =========  ========================  ================================
+==========  =========  ========================  ====================================
 openai      openai     ``OpenAIResponsesModel``  ``AsyncOpenAI``
 anthropic   anthropic  ``AnthropicModel``        ``AsyncAnthropic``
 google      google     ``GoogleModel``           the Gemini Developer API client
-bedrock     openai     ``OpenAIResponsesModel``  ``AsyncBedrockOpenAI``
+bedrock     openai     ``OpenAIResponsesModel``  ``AsyncOpenAI`` over its Bedrock
+                                                 runtime provider
 bedrock     anthropic  ``AnthropicModel``        ``AsyncAnthropicBedrock``
-==========  =========  ========================  ================================
+==========  =========  ========================  ====================================
 
 Both Bedrock routes speak the vendor's own protocol to ``bedrock-runtime``:
 the OpenAI Responses API under ``/openai/v1``, and Anthropic Messages through
@@ -38,7 +39,11 @@ SDK would read (``OPENAI_BASE_URL``, ``ANTHROPIC_BASE_URL``,
 ``ANTHROPIC_BEDROCK_BASE_URL``, ``AWS_BEDROCK_BASE_URL``,
 ``GOOGLE_GEMINI_BASE_URL``), set for another tool, does not move a call or
 the key that rides on it, and the headers ``ANTHROPIC_CUSTOM_HEADERS`` and
-``OPENAI_CUSTOM_HEADERS`` name are not sent.
+``OPENAI_CUSTOM_HEADERS`` name are not sent. The bedrock host is different in
+one way: its endpoint is the one the AWS SDK resolves for ``bedrock-runtime``
+(:func:`bedrock_runtime_endpoint`), so a person's own AWS configuration, a VPC
+interface endpoint or a FIPS endpoint, is honored as boto3 honors it, and so
+is ``AWS_CA_BUNDLE``.
 
 Request. Every host gets its native structured output with the schema in
 strict mode (``output_mode='native'``), the spec's output cap, and the spec's
@@ -80,8 +85,10 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import json
 import os
+import ssl
 from typing import TYPE_CHECKING, Any, Literal, cast, override
 
 import anyio
@@ -124,6 +131,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     import httpx2
+    from botocore.loaders import Loader
     from pydantic_ai.messages import ModelResponse
     from pydantic_ai.models import Model
     from pydantic_ai.settings import ModelSettings
@@ -366,6 +374,95 @@ def _require_aws_credentials() -> None:
         raise ProviderMisconfigured(msg, host="bedrock", hint=readiness_hint("bedrock"))
 
 
+@functools.cache
+def _botocore_loader() -> Loader:
+    """One loader of botocore's service data for the process.
+
+    The data is the installed botocore's own files, the same for every
+    session, and parsing it is most of what resolving an endpoint costs.
+    """
+    from botocore.loaders import Loader
+
+    return Loader()
+
+
+def _aws_session() -> Any:
+    """A botocore session that reads the AWS configuration as it is now."""
+    from botocore.session import Session
+
+    session = Session()
+    session.register_component("data_loader", _botocore_loader())
+    return session
+
+
+def bedrock_runtime_endpoint(region: str | None) -> str:
+    """The ``bedrock-runtime`` endpoint the AWS SDK resolves for ``region``.
+
+    Resolved by botocore exactly as boto3 resolves it for a client, so the
+    person's own AWS configuration is honored: ``AWS_ENDPOINT_URL_BEDROCK_RUNTIME``
+    and ``AWS_ENDPOINT_URL``, a profile's ``endpoint_url``,
+    ``AWS_IGNORE_CONFIGURED_ENDPOINT_URLS``, and the FIPS and dual-stack
+    settings. Without any of them it is the public
+    ``https://bedrock-runtime.<region>.amazonaws.com`` (or the partition's
+    own suffix).
+
+    It reads the AWS config files and botocore's service data. It asks for
+    no credential (the client is built unsigned) and sends nothing.
+    """
+    from botocore import UNSIGNED
+    from botocore.config import Config
+
+    client = _aws_session().create_client(
+        "bedrock-runtime", region_name=region, config=Config(signature_version=UNSIGNED)
+    )
+    return str(client.meta.endpoint_url)
+
+
+def _aws_tls_context() -> ssl.SSLContext | None:
+    """The TLS trust store the AWS configuration names, or ``None`` for the default.
+
+    ``AWS_CA_BUNDLE``, or a profile's ``ca_bundle``, replaces the default
+    certificate bundle for calls to AWS, as it does for boto3.
+    """
+    bundle = _aws_session().get_config_variable("ca_bundle")
+    if not bundle:
+        return None
+    try:
+        return ssl.create_default_context(cafile=bundle)
+    except OSError as exc:
+        msg = (
+            f"the CA bundle the AWS configuration names could not be loaded ({type(exc).__name__})"
+        )
+        hint = (
+            "point AWS_CA_BUNDLE, or the profile's ca_bundle, at a readable PEM file, or unset it"
+        )
+        raise ProviderMisconfigured(msg, host="bedrock", hint=hint) from exc
+
+
+def _aws_transport(
+    region: str | None, http_client: httpx2.AsyncClient | None
+) -> tuple[str, ssl.SSLContext | None]:
+    """Where a Bedrock client sends, and the trust store of the HTTP client it builds.
+
+    The endpoint is :func:`bedrock_runtime_endpoint`. The trust store is
+    read only when the SDK builds its own HTTP client; a client that was
+    passed in keeps the one it has.
+    """
+    from botocore.exceptions import BotoCoreError
+
+    try:
+        endpoint = bedrock_runtime_endpoint(region)
+        return endpoint, _aws_tls_context() if http_client is None else None
+    except BotoCoreError as exc:
+        # botocore's message can quote the config file; the class says enough.
+        msg = f"the AWS configuration for the bedrock host did not load ({type(exc).__name__})"
+        hint = (
+            "check AWS_PROFILE, the Region and the AWS config file (a profile that does not "
+            "exist, or an endpoint setting botocore refuses)"
+        )
+        raise ProviderMisconfigured(msg, host="bedrock", hint=hint) from exc
+
+
 def _drop_environment_headers(client: Any) -> None:
     """Remove the headers an SDK client took from its ``*_CUSTOM_HEADERS`` variable.
 
@@ -387,7 +484,8 @@ def _openai_model(
     spec: ModelSpec, region: str | None, http_client: httpx2.AsyncClient | None
 ) -> Model:
     """GPT on OpenAI's API, or on ``bedrock-runtime``'s ``/openai/v1`` path."""
-    from openai import AsyncBedrockOpenAI, AsyncOpenAI, Timeout
+    from openai import AsyncOpenAI, DefaultAsyncHttpxClient, Timeout
+    from openai.providers import bedrock
     from pydantic_ai.models.openai import OpenAIResponsesModel
     from pydantic_ai.profiles import merge_profile
     from pydantic_ai.profiles.openai import OpenAIModelProfile
@@ -395,16 +493,20 @@ def _openai_model(
 
     timeout = Timeout(REQUEST_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS)
     if spec.host == "bedrock":
-        # The SDK's Bedrock client defaults to the bedrock-mantle endpoint;
-        # the base URL keeps it on bedrock-runtime. Passed in, it also keeps
-        # AWS_BEDROCK_BASE_URL from choosing another, and this client reads
-        # no OPENAI_ variable at all.
-        client = AsyncBedrockOpenAI(
-            aws_region=region,
-            base_url=f"https://bedrock-runtime.{region}.amazonaws.com/openai/v1",
+        endpoint, tls = _aws_transport(region, http_client)
+        # The runtime endpoint is named outright. Left to read it off the host
+        # name, the SDK takes any host it does not recognize, a VPC endpoint
+        # for one, for bedrock-mantle and signs for that service. With a
+        # provider the client reads no OPENAI_ variable at all.
+        client = AsyncOpenAI(
+            provider=bedrock(
+                endpoint="runtime",
+                region=region,
+                base_url=f"{endpoint}/openai/v1",
+            ),
             timeout=timeout,
             max_retries=0,
-            http_client=http_client,
+            http_client=DefaultAsyncHttpxClient(verify=tls) if tls else http_client,
         )
     else:
         client = AsyncOpenAI(
@@ -438,7 +540,7 @@ def _anthropic_model(
     """Claude on Anthropic's API, or through ``InvokeModel`` on ``bedrock-runtime``."""
     from functools import cached_property
 
-    from anthropic import AsyncAnthropic, Timeout
+    from anthropic import AsyncAnthropic, DefaultAsyncHttpxClient, Timeout
     from anthropic.lib.bedrock import AsyncAnthropicBedrock
     from pydantic_ai.models.anthropic import AnthropicModel
     from pydantic_ai.profiles import merge_profile
@@ -487,14 +589,13 @@ def _anthropic_model(
                 ),
             )
 
-    # The base URL is the SDK's own default, passed in so that
-    # ANTHROPIC_BEDROCK_BASE_URL does not choose another.
+    endpoint, tls = _aws_transport(region, http_client)
     bedrock_client = AsyncAnthropicBedrock(
         aws_region=region,
-        base_url=f"https://bedrock-runtime.{region}.amazonaws.com",
+        base_url=endpoint,
         timeout=timeout,
         max_retries=0,
-        http_client=http_client,
+        http_client=DefaultAsyncHttpxClient(verify=tls) if tls else http_client,
     )
     _drop_environment_headers(bedrock_client)
     if not bedrock_client.api_key:
@@ -528,12 +629,16 @@ def build_model(
 
     Each host's SDK is imported here, inside the branch that needs it, so
     building a model for one host loads no other host's SDK. ``region`` is
-    the AWS Region and is read by the bedrock host alone. ``http_client``
-    replaces the HTTP client the host's SDK would build; tests pass one with
-    a mock transport to read the request off the wire.
+    the AWS Region and is read by the bedrock host alone, which also reads
+    the AWS configuration here, on the first call and never at construction:
+    the ``bedrock-runtime`` endpoint (:func:`bedrock_runtime_endpoint`) and
+    the CA bundle. ``http_client`` replaces the HTTP client the host's SDK
+    would build; tests pass one with a mock transport to read the request
+    off the wire.
 
     Raises :class:`~atif_models.domain.ports.ProviderMisconfigured` when the
-    host has no credential to send or its SDK is not installed.
+    host has no credential to send, its SDK is not installed, or the AWS
+    configuration does not load.
     """
     if spec.host == "bedrock":
         _require_aws_credentials()
@@ -949,6 +1054,7 @@ __all__ = [
     "LengthTruncation",
     "PydanticAiStructuredProvider",
     "aws_credential_failure",
+    "bedrock_runtime_endpoint",
     "build_model",
     "fold_enum_case",
     "is_retryable",
