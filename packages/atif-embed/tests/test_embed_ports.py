@@ -7,6 +7,8 @@ at all: it reads as a contract, the type checker never sees a candidate to
 compare it to, and an adapter can lose a method without a single gate going
 red. The three ports here are satisfied STRUCTURALLY, with no import in either
 direction, so nothing else in the workspace connects them to their adapters.
+The embedding port has three adapters, one per kind of provider, and each is
+held to it.
 
 Two assertions per port, because they fail on different mistakes:
 
@@ -16,8 +18,8 @@ Two assertions per port, because they fail on different mistakes:
   while someone deleted the annotation along with it.
 
 Nothing here reaches the network. Constructing each adapter is cheap and lazy:
-the embedder holds settings, the store binds a path until first use, and the
-text reader is stateless.
+an embedder holds settings and builds no client and loads no model, the store
+binds a path until first use, and the text reader is stateless.
 """
 
 from __future__ import annotations
@@ -27,7 +29,9 @@ from typing import TYPE_CHECKING, get_protocol_members, is_protocol
 from atif_embed.domain.ports import EmbeddingProvider, TextRowsPort, VectorStorePort
 from atif_embed.infrastructure.cohere_bedrock import CohereBedrockEmbedder
 from atif_embed.infrastructure.corpus_text_rows import DuckDbTextRows
+from atif_embed.infrastructure.gemma_local import EmbeddingGemmaLocalEmbedder
 from atif_embed.infrastructure.lance_store import LanceVectorStore
+from atif_embed.infrastructure.pydantic_ai_embedder import PydanticAiEmbedder
 from atif_embed.infrastructure.settings import EmbedSettings
 
 if TYPE_CHECKING:
@@ -50,6 +54,18 @@ def test_cohere_embedder_satisfies_embedding_provider() -> None:
     provider: EmbeddingProvider = CohereBedrockEmbedder(EmbedSettings(embed_provider="cohere"))
     for member in _protocol_members(EmbeddingProvider):
         assert hasattr(provider, member), f"CohereBedrockEmbedder is missing {member}"
+
+
+def test_gemma_embedder_satisfies_embedding_provider() -> None:
+    provider: EmbeddingProvider = EmbeddingGemmaLocalEmbedder(EmbedSettings(embed_provider="gemma"))
+    for member in _protocol_members(EmbeddingProvider):
+        assert hasattr(provider, member), f"EmbeddingGemmaLocalEmbedder is missing {member}"
+
+
+def test_pydantic_ai_embedder_satisfies_embedding_provider() -> None:
+    provider: EmbeddingProvider = PydanticAiEmbedder(EmbedSettings(embed_provider="openai"))
+    for member in _protocol_members(EmbeddingProvider):
+        assert hasattr(provider, member), f"PydanticAiEmbedder is missing {member}"
 
 
 def test_lance_store_satisfies_vector_store_port(tmp_path: Path) -> None:

@@ -1,0 +1,776 @@
+# SPDX-License-Identifier: Apache-2.0
+
+"""A vendor's own embedding API through pydantic-ai: the ``EmbeddingProvider`` adapter.
+
+One adapter serves every provider whose table row is of kind ``api``
+(``openai``, ``google``, ``cohere-api``). pydantic-ai's ``Embedder`` makes the
+call; this module owns everything the port asks for around it:
+
+* **Batches.** pydantic-ai sends the texts it is given as one request and
+  raises when that request fails. The port wants one slot per text, so the
+  adapter cuts the texts into requests of the row's size, runs them under a
+  semaphore, and turns a request that fails for good into ``None`` slots
+  while its siblings keep their vectors.
+* **Retries.** One owner: tenacity here, ten attempts, exponential 2 to 60
+  seconds, over pydantic-ai's transient errors. Each vendor SDK's own retries
+  are turned off where its client is built, so attempts do not multiply.
+* **A refused request.** A rejected key or an unknown model ends the run with
+  :class:`~atif_embed.domain.errors.EmbeddingProviderMisconfigured`: no
+  sibling request can succeed under it. A request refused for another reason
+  is halved until the text at fault is alone, so one text the provider will
+  not take costs one row and not the run. A text refused as too long is
+  halved and sent again.
+* **Vectors.** One per text is asserted, since a response that is short would
+  put every later vector on the wrong row. Each is returned as floats at the
+  configured width, re-normalized when it had to be cut here, and ``None``
+  when it is not finite.
+
+pydantic-ai and the vendor SDKs are imported inside the functions that use
+them, never at module scope: the local and Bedrock providers run without
+loading any of it, and the install and key checks import nothing at all.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import math
+import os
+import time
+from typing import TYPE_CHECKING
+
+from loguru import logger
+from tenacity import (
+    AsyncRetrying,
+    Retrying,
+    retry_if_exception,
+    stop_after_attempt,
+    wait_exponential,
+)
+
+from atif_embed.domain.errors import (
+    DomainError,
+    EmbeddingProviderMisconfigured,
+    EmbeddingProviderNotInstalled,
+    EmbeddingProviderUnavailable,
+    EmbeddingResponseInvalid,
+)
+from atif_embed.domain.provider_table import PROVIDERS, cost_note
+from atif_embed.domain.text_stamp import clip_text
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+
+    from pydantic_ai import Embedder
+    from pydantic_ai.embeddings import EmbeddingModel, EmbeddingResult
+    from pydantic_ai.embeddings.result import EmbedInputType
+    from tenacity import RetryCallState
+    from tenacity.wait import wait_base
+
+    from atif_embed.domain.provider_table import ProviderSpec
+    from atif_embed.infrastructure.settings import EmbedSettings
+
+#: The module each ``api`` provider's client is imported from. ``openai`` and
+#: ``google.genai`` come with the default install; ``cohere`` with the
+#: ``cohere`` extra.
+SDK_MODULES: dict[str, str] = {
+    "openai": "openai",
+    "google": "google.genai",
+    "cohere-api": "cohere",
+}
+
+#: Attempts at one request, the first included, and the wait between them.
+#: The same policy as the Bedrock adapter's: a rate limit's bucket refills
+#: over tens of seconds.
+MAX_ATTEMPTS = 10
+RETRY_WAIT: wait_base = wait_exponential(multiplier=2, min=2, max=60)
+
+#: Seconds one attempt at a document request may take before it counts as a
+#: timeout, which is retried. The same for every vendor, whatever its SDK's
+#: default. A query goes through pydantic-ai's synchronous call, where the
+#: SDK's own timeout is the one in force.
+REQUEST_TIMEOUT_SECONDS = 600.0
+
+#: Times a text the provider refuses as too long is halved and sent again.
+#: The character cap already keeps a text of ordinary density under the
+#: limit, so three halvings (an eighth of the cap) cover text several times
+#: denser than any measured here.
+SHRINK_STEPS = 3
+
+#: Texts refused one at a time, with no request yet answered, before the
+#: refusal is taken to be about the configuration and ends the run.
+_REFUSALS_BEFORE_GIVING_UP = 3
+
+
+def missing_sdk_module(spec: ProviderSpec) -> str | None:
+    """The module ``spec``'s client needs and the install lacks, or ``None``; imports nothing of it."""
+    name = SDK_MODULES.get(spec.name)
+    if name is None:
+        return None
+    try:
+        found = importlib.util.find_spec(name) is not None
+    except ModuleNotFoundError:
+        # The parent package of a dotted name is absent.
+        found = False
+    return None if found else name
+
+
+def missing_key_variables(spec: ProviderSpec) -> tuple[str, ...]:
+    """The variables ``spec``'s API key is read from when none of them is set, else ``()``."""
+    if any(os.environ.get(name) for name in spec.key_variables):
+        return ()
+    return spec.key_variables
+
+
+def _install_hint(spec: ProviderSpec) -> str:
+    """How to get ``spec``'s client, and the other way out."""
+    return (
+        f"install the {spec.extra} extra: `uv tool install 'atif-sql[{spec.extra}]'` (in a "
+        f"checkout, `uv sync --all-packages --extra {spec.extra}`); or select another provider "
+        f"with ATIF_SQL_EMBED_PROVIDER: {cost_note()}"
+    )
+
+
+def _no_key(spec: ProviderSpec) -> EmbeddingProviderMisconfigured:
+    """The terminal error for an API key that is not set, naming the variables that hold it."""
+    names = " or ".join(spec.key_variables)
+    msg = (
+        f"the {spec.name} embedding provider needs an API key for {spec.host}, "
+        f"and {names} is not set"
+    )
+    hint = (
+        f"set {names} in the environment; or select another provider with "
+        f"ATIF_SQL_EMBED_PROVIDER: {cost_note()}"
+    )
+    return EmbeddingProviderMisconfigured(msg, hint=hint)
+
+
+def ensure_api_provider_ready(spec: ProviderSpec) -> None:
+    """Raise unless ``spec``'s client is installed and its API key is set; call nothing.
+
+    Raises
+    ------
+    EmbeddingProviderNotInstalled
+        The client's module is absent.
+    EmbeddingProviderMisconfigured
+        None of the row's key variables is set.
+    """
+    missing = missing_sdk_module(spec)
+    if missing is not None:
+        msg = f"the {spec.name} embedding provider needs {missing}, which is not installed"
+        raise EmbeddingProviderNotInstalled(msg, hint=_install_hint(spec))
+    if missing_key_variables(spec):
+        raise _no_key(spec)
+
+
+def _api_key(spec: ProviderSpec) -> str:
+    """The API key from the first of ``spec``'s variables that is set."""
+    for name in spec.key_variables:
+        value = os.environ.get(name)
+        if value:
+            return value
+    raise _no_key(spec)
+
+
+def _openai_model(model: str, key: str) -> EmbeddingModel:
+    """OpenAI's embeddings endpoint, with the SDK's two retries turned off."""
+    from pydantic_ai.embeddings.openai import OpenAIEmbeddingModel
+    from pydantic_ai.providers.openai import OpenAIProvider
+
+    # The provider builds the client over pydantic-ai's own HTTP client; the
+    # copy shares that client and differs only in making one attempt.
+    client = OpenAIProvider(api_key=key).client.with_options(max_retries=0)
+    return OpenAIEmbeddingModel(model, provider=OpenAIProvider(openai_client=client))
+
+
+def _google_model(model: str, key: str) -> EmbeddingModel:
+    """The Gemini API's embeddings endpoint, held to one attempt a request."""
+    from google.genai.types import HttpRetryOptions
+    from pydantic_ai.embeddings.google import GoogleEmbeddingModel
+    from pydantic_ai.providers.google import GoogleProvider
+
+    # With no retry options the client makes one attempt but still repeats a
+    # dropped connection once on its aiohttp transport; one attempt, stated,
+    # turns that off as well.
+    provider = GoogleProvider(api_key=key, retry_options=HttpRetryOptions(attempts=1))
+    return GoogleEmbeddingModel(model, provider=provider)
+
+
+def _cohere_model(model: str, key: str) -> EmbeddingModel:
+    """Cohere's own embed endpoint, with the SDK's two retries turned off."""
+    from cohere import AsyncClientV2
+    from pydantic_ai.embeddings.cohere import CohereEmbeddingModel
+    from pydantic_ai.providers.cohere import CohereProvider
+
+    # pydantic-ai passes the Cohere SDK no retry option per request, so the
+    # client itself is built to make one attempt.
+    client = AsyncClientV2(api_key=key, max_retries=0, timeout=REQUEST_TIMEOUT_SECONDS)
+    return CohereEmbeddingModel(model, provider=CohereProvider(cohere_client=client))
+
+
+#: The pydantic-ai model class behind each ``api`` provider, by the row's name.
+_MODEL_BUILDERS: dict[str, Callable[[str, str], EmbeddingModel]] = {
+    "openai": _openai_model,
+    "google": _google_model,
+    "cohere-api": _cohere_model,
+}
+
+
+def build_embedding_model(settings: EmbedSettings) -> EmbeddingModel:
+    """The pydantic-ai embedding model for the selected ``api`` provider.
+
+    Builds the vendor's client with the key from the environment and makes no
+    request.
+
+    Raises
+    ------
+    EmbeddingProviderNotInstalled
+        The provider's client library is not installed.
+    EmbeddingProviderMisconfigured
+        No API key is set, or the provider has no model class here.
+    """
+    spec = settings.provider_spec
+    builder = _MODEL_BUILDERS.get(spec.name)
+    if builder is None:
+        msg = f"the {spec.name} embedding provider is not reached through a vendor API"
+        raise EmbeddingProviderMisconfigured(msg)
+    key = _api_key(spec)
+    try:
+        return builder(settings.embed_model, key)
+    except ImportError as exc:
+        msg = f"the {spec.name} embedding provider's client can't be imported: {exc}"
+        raise EmbeddingProviderNotInstalled(msg, hint=_install_hint(spec)) from exc
+
+
+def plan_requests(
+    lengths: Sequence[int], *, max_texts: int, max_chars: int | None
+) -> list[tuple[int, int]]:
+    """Cut texts of ``lengths`` characters into consecutive ``[start, stop)`` requests.
+
+    A request closes at ``max_texts`` texts, or when the next text would take
+    it past ``max_chars`` characters. A text over ``max_chars`` on its own
+    still gets a request of one.
+    """
+    requests: list[tuple[int, int]] = []
+    start = 0
+    chars = 0
+    for position, length in enumerate(lengths):
+        if position > start and (
+            position - start >= max_texts or (max_chars is not None and chars + length > max_chars)
+        ):
+            requests.append((start, position))
+            start = position
+            chars = 0
+        chars += length
+    if start < len(lengths):
+        requests.append((start, len(lengths)))
+    return requests
+
+
+def _is_transient(exc: BaseException) -> bool:
+    """True for a failure that waiting may fix: a rate limit, a 5xx, a dropped connection, a timeout."""
+    from pydantic_ai.capabilities import TRANSIENT_MODEL_ERRORS
+
+    return isinstance(exc, (TimeoutError, *TRANSIENT_MODEL_ERRORS))
+
+
+def _log_retry(state: RetryCallState) -> None:
+    """Log a failed attempt before tenacity sleeps, through loguru."""
+    if state.outcome is None or state.next_action is None:
+        return
+    exc = state.outcome.exception()
+    logger.warning(
+        "Embedding request failed on attempt {} ({}: {}); trying again in {:.3g} seconds",
+        state.attempt_number,
+        type(exc).__name__,
+        exc,
+        state.next_action.sleep,
+    )
+
+
+def _fit(vector: Sequence[float], dim: int) -> list[float] | None:
+    """``vector`` as floats at ``dim``, or ``None`` when it is not finite.
+
+    A vector wider than ``dim`` is one the provider did not shorten itself:
+    it is cut to ``dim`` and re-normalized, which is how a Matryoshka model's
+    shorter widths are defined.
+
+    Raises
+    ------
+    EmbeddingResponseInvalid
+        The vector is narrower than ``dim``.
+    """
+    values = [float(x) for x in vector]
+    if len(values) < dim:
+        msg = f"the provider returned a vector {len(values)} wide for a store {dim} wide"
+        raise EmbeddingResponseInvalid(msg)
+    if len(values) > dim:
+        values = values[:dim]
+        norm = math.sqrt(sum(x * x for x in values))
+        if not (math.isfinite(norm) and norm > 0):
+            return None
+        values = [x / norm for x in values]
+    return values if all(map(math.isfinite, values)) else None
+
+
+class _VectorCountError(EmbeddingResponseInvalid):
+    """A response held another number of vectors than texts were sent.
+
+    Apart from its base class because the adapter answers it differently: a
+    short response to several texts is sent again in halves, so the text
+    whose vector the provider left out ends up alone.
+    """
+
+
+class PydanticAiEmbedder:
+    """``EmbeddingProvider`` over a vendor's own embedding API, through pydantic-ai.
+
+    Constructing it reads no credential and opens no connection, so a dry run
+    and a run with nothing pending cost nothing. The vendor's client is built
+    on the first call. ``model_factory`` replaces
+    :func:`build_embedding_model` (tests pass a fake model).
+    """
+
+    provider = "pydantic-ai"
+
+    def __init__(
+        self,
+        settings: EmbedSettings,
+        *,
+        model_factory: Callable[[EmbedSettings], EmbeddingModel] | None = None,
+    ) -> None:
+        self._settings = settings
+        self._spec = PROVIDERS[settings.embed_provider]
+        self._factory = model_factory or build_embedding_model
+        #: The pydantic-ai embedder with the event loop its HTTP client was
+        #: built in (``None`` for the synchronous query path). A client is
+        #: bound to its loop, so another loop gets another embedder.
+        self._bound: tuple[asyncio.AbstractEventLoop | None, Embedder] | None = None
+        #: True once the provider has answered any request of this embedder.
+        self._answered = False
+        #: Single texts the provider has refused, and the last such refusal.
+        self._refusals = 0
+        self._last_refusal: Exception | None = None
+        #: Set once no further request can succeed: the key or the model was
+        #: rejected, or the account is out of quota. A request not yet sent
+        #: raises it instead of calling the provider, and so does the next call.
+        self._halt: DomainError | None = None
+
+    @property
+    def model_id(self) -> str:
+        """The stamp on every row this embedder writes: the provider, then its model."""
+        return self._settings.active_model_id
+
+    @property
+    def dimension(self) -> int:
+        """The width every vector is asked for and returned at."""
+        return self._settings.embedding_dim
+
+    def _embedder(self, loop: asyncio.AbstractEventLoop | None) -> Embedder:
+        """The pydantic-ai embedder for ``loop``, built on first use."""
+        if self._bound is None or self._bound[0] is not loop:
+            from pydantic_ai import Embedder
+            from pydantic_ai.exceptions import UserError
+
+            try:
+                model = self._factory(self._settings)
+            except UserError as exc:
+                raise self._misconfigured(exc) from exc
+            # `truncate` asks a provider that can cut an over-long text itself
+            # to do so (Cohere sends `truncate: END`); OpenAI and Gemini have
+            # no such request field and ignore it. `instrument=False` keeps
+            # the texts out of any tracing a host process switched on.
+            embedder = Embedder(
+                model,
+                settings={"dimensions": self.dimension, "truncate": True},
+                instrument=False,
+            )
+            self._bound = (loop, embedder)
+        return self._bound[1]
+
+    def _vectors(self, result: EmbeddingResult, expected: int) -> list[list[float] | None]:
+        """The response's vectors, one per text sent, each at :attr:`dimension`.
+
+        Raises
+        ------
+        EmbeddingResponseInvalid
+            The response holds another number of vectors than texts, or a
+            vector narrower than :attr:`dimension`.
+        """
+        if len(result.embeddings) != expected:
+            msg = (
+                f"the {self._spec.name} provider returned {len(result.embeddings)} vectors "
+                f"for {expected} texts"
+            )
+            raise _VectorCountError(msg)
+        self._answered = True
+        return [_fit(vector, self.dimension) for vector in result.embeddings]
+
+    async def _attempt(
+        self, embedder: Embedder, texts: list[str], input_type: EmbedInputType
+    ) -> EmbeddingResult:
+        """One attempt at one request, under the per-attempt deadline."""
+        async with asyncio.timeout(REQUEST_TIMEOUT_SECONDS):
+            return await embedder.embed(texts, input_type=input_type)
+
+    async def _request(self, embedder: Embedder, texts: list[str]) -> list[list[float] | None]:
+        """One document request, retried while it fails transiently.
+
+        Errors are raised as pydantic-ai raised them: the retry predicate
+        reads their class, so wrapping them here would make a rate limit look
+        final.
+        """
+        retrying = AsyncRetrying(
+            stop=stop_after_attempt(MAX_ATTEMPTS),
+            wait=RETRY_WAIT,
+            retry=retry_if_exception(_is_transient),
+            before_sleep=_log_retry,
+            reraise=True,
+        )
+        result = await retrying(self._attempt, embedder, texts, "document")
+        return self._vectors(result, len(texts))
+
+    def _misconfigured(self, exc: Exception) -> EmbeddingProviderMisconfigured:
+        """The terminal error for a request no retry can fix, with what to check."""
+        from pydantic_ai.exceptions import ModelAuthenticationError, ModelNotFoundError
+
+        spec = self._spec
+        model = self._settings.embed_model
+        keys = " or ".join(spec.key_variables)
+        if isinstance(exc, ModelAuthenticationError):
+            # The vendor's own message can echo part of the key, so only the status is kept.
+            status = getattr(exc, "status_code", None)
+            msg = (
+                f"{spec.host} rejected the API key of the {spec.name} embedding provider"
+                f"{f' (HTTP {status})' if status else ''}"
+            )
+            hint = f"check the key in {keys}, and that it may call {model}"
+        elif isinstance(exc, ModelNotFoundError):
+            msg = f"{spec.host} has no embedding model {model!r}: {exc}"
+            hint = (
+                "set ATIF_SQL_EMBED_MODEL_ID to a model the provider serves, or leave it unset "
+                f"for {spec.default_model}"
+            )
+        else:
+            msg = (
+                f"{spec.host} refused the {spec.name} embedding provider's request "
+                f"for {model}: {type(exc).__name__}: {exc}"
+            )
+            hint = (
+                f"check {keys}, ATIF_SQL_EMBED_MODEL_ID and ATIF_SQL_OUTPUT_DIMENSION against "
+                "what the provider accepts"
+            )
+        return EmbeddingProviderMisconfigured(msg, hint=hint)
+
+    def _failed(self, exc: Exception, texts: int) -> list[list[float] | None]:
+        """``None`` slots for a request that failed for good, logged; quota exhaustion is remembered."""
+        from pydantic_ai.exceptions import ModelQuotaExceededError
+
+        logger.error(
+            "A request of {} texts failed for good ({}: {}); keeping the requests that "
+            "succeeded — the next run re-picks these rows",
+            texts,
+            type(exc).__name__,
+            exc,
+        )
+        if isinstance(exc, ModelQuotaExceededError):
+            msg = (
+                f"the account behind the {self._spec.name} embedding provider is out of "
+                f"quota on {self._spec.host}: {exc}"
+            )
+            hint = (
+                "the rows embedded so far are stored; run again once the quota resets or the "
+                "account is topped up"
+            )
+            self._halt = EmbeddingProviderUnavailable(msg, hint=hint)
+        return [None] * texts
+
+    def _refused(self, exc: Exception) -> None:
+        """Record one text the provider refused on its own; its slot is ``None``.
+
+        Raises
+        ------
+        EmbeddingProviderMisconfigured
+            Several texts were refused alone and the provider has answered
+            nothing yet, so the refusal is about the request and not the text.
+        """
+        self._refusals += 1
+        self._last_refusal = exc
+        if not self._answered and self._refusals >= _REFUSALS_BEFORE_GIVING_UP:
+            raise self._misconfigured(exc) from exc
+        logger.error(
+            "The {} provider refused one text ({}: {}); that row stays unembedded",
+            self._spec.name,
+            type(exc).__name__,
+            exc,
+        )
+
+    async def _embed_group(
+        self, embedder: Embedder, texts: list[str], *, halvings: int = SHRINK_STEPS
+    ) -> list[list[float] | None]:
+        """Embed ``texts`` as one request; one slot per text, ``None`` where it failed for good.
+
+        Raises
+        ------
+        EmbeddingProviderMisconfigured
+            The key or the model was rejected, or every text was refused.
+        """
+        from pydantic_ai.exceptions import (
+            ModelAPIError,
+            ModelAuthenticationError,
+            ModelNotFoundError,
+            ModelRequestRejectedError,
+            UnexpectedModelBehavior,
+            UserError,
+        )
+
+        try:
+            return await self._request(embedder, texts)
+        except _VectorCountError as exc:
+            problem: Exception = exc
+        except (ModelAuthenticationError, ModelNotFoundError, UserError) as exc:
+            raise self._misconfigured(exc) from exc
+        except ModelRequestRejectedError as exc:
+            problem = exc
+        except (
+            ModelAPIError,
+            UnexpectedModelBehavior,
+            EmbeddingResponseInvalid,
+            TimeoutError,
+        ) as exc:
+            return self._failed(exc, len(texts))
+        return await self._embed_refused(embedder, texts, problem, halvings)
+
+    async def _embed_refused(
+        self, embedder: Embedder, texts: list[str], problem: Exception, halvings: int
+    ) -> list[list[float] | None]:
+        """Embed ``texts`` after the provider refused them as one request, or answered short.
+
+        Several texts are sent again as two halves, so the text at fault ends
+        up alone. A text alone that is too long is halved and sent again,
+        ``halvings`` times at most. Any other text alone is left as ``None``.
+        """
+        from pydantic_ai.exceptions import ModelContextWindowExceededError
+
+        if len(texts) > 1:
+            logger.warning(
+                "The {} provider refused a request of {} texts ({}: {}); sending it as two halves",
+                self._spec.name,
+                len(texts),
+                type(problem).__name__,
+                problem,
+            )
+            middle = len(texts) // 2
+            return [
+                *await self._embed_group(embedder, texts[:middle], halvings=halvings),
+                *await self._embed_group(embedder, texts[middle:], halvings=halvings),
+            ]
+        text = texts[0]
+        too_long = isinstance(problem, ModelContextWindowExceededError)
+        if too_long and halvings and len(text) > 1:
+            logger.warning(
+                "The {} provider refused a text of {} characters as too long; embedding "
+                "its first {} (content past that will not match a search)",
+                self._spec.name,
+                len(text),
+                len(text) // 2,
+            )
+            return await self._embed_group(
+                embedder, [text[: len(text) // 2]], halvings=halvings - 1
+            )
+        if too_long or isinstance(problem, _VectorCountError):
+            return self._failed(problem, 1)
+        self._refused(problem)
+        return [None]
+
+    async def _embed_batch(
+        self, embedder: Embedder, texts: list[str], sem: asyncio.Semaphore
+    ) -> list[list[float] | None] | None:
+        """One planned request under the concurrency limit; ``None`` when it was not sent.
+
+        A request whose turn comes after the account ran out of quota is not
+        sent. One whose turn comes after the key or the model was rejected
+        raises that error again.
+        """
+        async with sem:
+            if self._halt is not None:
+                if self._halt.terminal:
+                    raise self._halt
+                return None
+            try:
+                return await self._embed_group(embedder, texts)
+            except EmbeddingProviderMisconfigured as exc:
+                self._halt = exc
+                raise
+
+    async def embed_documents(self, texts: list[str]) -> list[list[float] | None]:
+        """Embed corpus documents in parallel; one slot per input text, in order.
+
+        A slot is ``None`` when its request failed for good, when the
+        provider refused that one text, or when its vector came back
+        non-finite. The caller writes the rows it got and lets the next run's
+        staleness anti-join re-pick the ``None`` slots. A text over the
+        provider's character cap is cut before the call, and the count is
+        logged.
+
+        Raises
+        ------
+        EmbeddingProviderMisconfigured
+            The key or the model was rejected, or the provider refused every
+            text it was sent. No sibling request can succeed under that, so
+            the run ends instead of filling its slots with ``None``.
+        EmbeddingProviderUnavailable
+            The account ran out of quota in an earlier call, or in this one
+            before any vector came back.
+        EmbeddingProviderNotInstalled
+            The provider's client library is not installed.
+        """
+        if not texts:
+            return []
+        if self._halt is not None:
+            raise self._halt
+
+        spec = self._spec
+        settings = self._settings
+        clips = [clip_text(text, spec.max_chars) for text in texts]
+        clipped = [sent for sent, _ in clips]
+        cut = sum(1 for _, was_truncated in clips if was_truncated)
+        if cut:
+            logger.warning(
+                "{} of {} texts are over the {} provider's cap of {} characters and were "
+                "embedded up to it (content past the cap will not match a search)",
+                cut,
+                len(texts),
+                spec.name,
+                spec.max_chars,
+            )
+        requests = plan_requests(
+            [len(text) for text in clipped],
+            max_texts=settings.active_batch_size,
+            max_chars=spec.max_request_chars,
+        )
+        embedder = self._embedder(asyncio.get_running_loop())
+        sem = asyncio.Semaphore(settings.active_concurrency)
+
+        logger.info(
+            "Embedding {} texts in {} requests (batch_size={}, concurrency={}, model={})",
+            len(texts),
+            len(requests),
+            settings.active_batch_size,
+            settings.active_concurrency,
+            self.model_id,
+        )
+        t0 = time.monotonic()
+        outcomes = await asyncio.gather(
+            *(self._embed_batch(embedder, clipped[start:stop], sem) for start, stop in requests),
+            return_exceptions=True,
+        )
+        elapsed = time.monotonic() - t0
+
+        vectors: list[list[float] | None] = [None] * len(texts)
+        for (start, stop), outcome in zip(requests, outcomes, strict=True):
+            if isinstance(outcome, DomainError) and outcome.terminal:
+                raise outcome
+            if outcome is None:
+                continue
+            if isinstance(outcome, BaseException):
+                logger.error(
+                    "Request at offset {} ({} texts) failed ({}: {}); keeping the requests "
+                    "that succeeded — the next run re-picks these rows",
+                    start,
+                    stop - start,
+                    type(outcome).__name__,
+                    outcome,
+                )
+                continue
+            vectors[start:stop] = outcome
+
+        embedded = sum(1 for vector in vectors if vector is not None)
+        logger.info(
+            "Embedded {} of {} texts across {} requests in {:.2f}s ({:.1f} vec/s)",
+            embedded,
+            len(texts),
+            len(requests),
+            elapsed,
+            embedded / elapsed if elapsed > 0 else 0.0,
+        )
+        if self._last_refusal is not None and not self._answered:
+            self._halt = self._misconfigured(self._last_refusal)
+            raise self._halt from self._last_refusal
+        if self._halt is not None and embedded == 0:
+            raise self._halt
+        return vectors
+
+    def embed_query(self, text: str) -> list[float]:
+        """Embed one query string for nearest-neighbor search, at :attr:`dimension`.
+
+        Synchronous, through pydantic-ai's ``embed_query_sync``, so it is
+        called from outside an event loop. A query has no sibling to protect,
+        so every failure raises.
+
+        Raises
+        ------
+        EmbeddingProviderMisconfigured
+            The key, the model or the request was rejected.
+        EmbeddingProviderUnavailable
+            The provider could not be reached within the retry budget, the
+            account is out of quota, or the query is longer than the model reads.
+        EmbeddingResponseInvalid
+            The response held no usable vector.
+        EmbeddingProviderNotInstalled
+            The provider's client library is not installed.
+        """
+        from pydantic_ai.exceptions import (
+            ModelAPIError,
+            ModelContextWindowExceededError,
+            ModelRequestRejectedError,
+            UnexpectedModelBehavior,
+            UserError,
+        )
+
+        spec = self._spec
+        sent, was_truncated = clip_text(text, spec.max_chars)
+        if was_truncated:
+            logger.warning(
+                "Clipping query for embedding: {} chars -> {}", len(text), spec.max_chars
+            )
+        embedder = self._embedder(None)
+        retrying = Retrying(
+            stop=stop_after_attempt(MAX_ATTEMPTS),
+            wait=RETRY_WAIT,
+            retry=retry_if_exception(_is_transient),
+            before_sleep=_log_retry,
+            reraise=True,
+        )
+        try:
+            result = retrying(embedder.embed_query_sync, sent)
+        except ModelContextWindowExceededError as exc:
+            msg = f"the query is longer than {self._settings.embed_model} reads: {exc}"
+            raise EmbeddingProviderUnavailable(msg) from exc
+        except (ModelRequestRejectedError, UserError) as exc:
+            raise self._misconfigured(exc) from exc
+        except UnexpectedModelBehavior as exc:
+            msg = f"{spec.host} answered the query in a shape the adapter can't read: {exc}"
+            raise EmbeddingResponseInvalid(msg) from exc
+        except ModelAPIError as exc:
+            msg = f"{spec.host} failed on the query: {type(exc).__name__}: {exc}"
+            raise EmbeddingProviderUnavailable(msg) from exc
+        vector = self._vectors(result, 1)[0]
+        if vector is None:
+            msg = f"the {spec.name} provider returned a non-finite query vector"
+            raise EmbeddingResponseInvalid(msg)
+        return vector
+
+
+__all__ = [
+    "MAX_ATTEMPTS",
+    "REQUEST_TIMEOUT_SECONDS",
+    "SDK_MODULES",
+    "SHRINK_STEPS",
+    "PydanticAiEmbedder",
+    "build_embedding_model",
+    "ensure_api_provider_ready",
+    "missing_key_variables",
+    "missing_sdk_module",
+    "plan_requests",
+]
