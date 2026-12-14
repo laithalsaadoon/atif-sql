@@ -1821,6 +1821,92 @@ else
   fail "keys file: a missing default file changed the lane (exit=$rc) or was reported"
 fi
 
+# A VALUE IS NEVER EVALUATED, ON A KNOWN NAME EITHER. The line that would run
+# a command in the first case above sits on a name the lane ignores, so a
+# parser that evaluated the values it keeps would pass it. These sit on names
+# it keeps: a command substitution, a backquoted one, and a value that closes
+# a quote and starts a command. Each must arrive as the text it is, and no
+# canary file may appear.
+rm -f "$keys_dir/api-keys.env"
+(
+  umask 077
+  {
+    echo "OPENAI_API_KEY=\$(touch $keys_dir/canary-substitution)"
+    echo "ANTHROPIC_API_KEY=\`touch $keys_dir/canary-backquote\`"
+    echo "CO_API_KEY=x\"; touch $keys_dir/canary-quote; echo \"y"
+  } > "$keys_dir/api-keys.env"
+)
+printf '%s' "\$(touch $keys_dir/canary-substitution)" > "$keys_dir/expect-OPENAI_API_KEY"
+printf '%s' "\`touch $keys_dir/canary-backquote\`" > "$keys_dir/expect-ANTHROPIC_API_KEY"
+printf '%s' "x\"; touch $keys_dir/canary-quote; echo \"y" > "$keys_dir/expect-CO_API_KEY"
+run_keys_tick llm "$keys_dir/run-inert"; rc=$?
+inert_seen="$(keys_seen analyze)"
+for name in OPENAI_API_KEY ANTHROPIC_API_KEY CO_API_KEY; do printf '%s' "${made_up[$name]}" > "$keys_dir/expect-$name"; done
+canaries="$(find "$keys_dir" -maxdepth 1 -name 'canary-*' -printf '%f ')"
+if [ "$rc" = 0 ] && [ -z "$canaries" ] \
+   && [ "$inert_seen" = "OPENAI_API_KEY=match ANTHROPIC_API_KEY=match GOOGLE_API_KEY=unset GEMINI_API_KEY=unset CO_API_KEY=match NOT_A_KEY=unset LD_PRELOAD=unset" ]; then
+  ok "keys file: a value on a known name that holds a command arrives as text, and nothing in it runs"
+else
+  fail "keys file: a value was evaluated or changed (lane exit=$rc, saw '$inert_seen', canaries: ${canaries:-none})"
+fi
+rm -f "$keys_dir"/canary-*
+
+# An empty value exports nothing: not an empty variable, which an SDK takes
+# for a key, and not in place of a value the lane inherited.
+rm -f "$keys_dir/api-keys.env"
+(
+  umask 077
+  {
+    echo "OPENAI_API_KEY="
+    echo "ANTHROPIC_API_KEY=\"\""
+    echo "GOOGLE_API_KEY=   "
+    echo "CO_API_KEY=''"
+  } > "$keys_dir/api-keys.env"
+)
+CO_API_KEY="${made_up[CO_API_KEY]}" run_keys_tick llm "$keys_dir/run-empty"; rc=$?
+if [ "$rc" = 0 ] && [ "$(keys_seen analyze)" = "OPENAI_API_KEY=unset ANTHROPIC_API_KEY=unset GOOGLE_API_KEY=unset GEMINI_API_KEY=unset CO_API_KEY=match NOT_A_KEY=unset LD_PRELOAD=unset" ]; then
+  ok "keys file: an empty value exports nothing and leaves an inherited value in place"
+else
+  fail "keys file: an empty value was exported or replaced an inherited one, saw '$(keys_seen analyze)'"
+fi
+
+# Only a regular file this user can read is read. A FIFO under the name would
+# hold the lane for good on its first read, so the run has a time limit and no
+# memory scope (the limit then ends the lane itself). A file whose owner has
+# no read permission is reported the same way and is not opened. A link to a
+# file that is the user's alone is that file, and is read.
+rm -f "$keys_dir/api-keys.env"
+mkfifo -m 600 "$keys_dir/api-keys.env"
+rm -f "$keys_dir/calls.log"
+ATIF_SQL_CLI="$keys_dir/atif-sql" ATIF_SQL_REFRESH_RUN_DIR="$keys_dir/run-fifo" ATIF_SQL_EXTRA_CONFIG_DIRS='' \
+  ATIF_SQL_API_KEYS_FILE="$keys_dir/api-keys.env" ATIF_SQL_REFRESH_MEMORY_MAX_LLM=off timeout 30 bash "$SCRIPT" llm; rc=$?
+if [ "$rc" = 0 ] && [ "$(keys_seen analyze)" = "$none_set" ] \
+   && [ "$(grep -c "WARN: $keys_dir/api-keys.env is not a regular file" "$keys_dir/run-fifo/atif-sql-refresh.log")" = 1 ]; then
+  ok "keys file: a FIFO under the name is reported, not opened, and does not hold the lane"
+else
+  fail "keys file: a FIFO under the name held the lane or was not reported (exit=$rc, 124 is the time limit)"
+fi
+rm -f "$keys_dir/api-keys.env"
+( umask 077; echo "OPENAI_API_KEY=${made_up[OPENAI_API_KEY]}" > "$keys_dir/api-keys.env" )
+chmod 200 "$keys_dir/api-keys.env"
+run_keys_tick llm "$keys_dir/run-unreadable"; rc=$?
+if [ "$rc" = 0 ] && [ "$(keys_seen analyze)" = "$none_set" ] \
+   && [ "$(grep -c "WARN: $keys_dir/api-keys.env is not a regular file this user can read" "$keys_dir/run-unreadable/atif-sql-refresh.log")" = 1 ]; then
+  ok "keys file: a file its owner cannot read is reported and not opened"
+else
+  fail "keys file: a file its owner cannot read was not reported (exit=$rc, saw '$(keys_seen analyze)')"
+fi
+rm -f "$keys_dir/api-keys.env"
+( umask 077; echo "OPENAI_API_KEY=${made_up[OPENAI_API_KEY]}" > "$keys_dir/linked-keys.env" )
+ln -s "$keys_dir/linked-keys.env" "$keys_dir/api-keys.env"
+run_keys_tick llm "$keys_dir/run-link"; rc=$?
+if [ "$rc" = 0 ] && [ "$(keys_seen analyze)" = "OPENAI_API_KEY=match ANTHROPIC_API_KEY=unset GOOGLE_API_KEY=unset GEMINI_API_KEY=unset CO_API_KEY=unset NOT_A_KEY=unset LD_PRELOAD=unset" ]; then
+  ok "keys file: a link to a file that is the user's alone is read, by the mode of the file it names"
+else
+  fail "keys file: a link to a mode 600 file was not read, saw '$(keys_seen analyze)'"
+fi
+rm -f "$keys_dir/api-keys.env" "$keys_dir/linked-keys.env"
+
 # A `stat` that fails (one with no -c, say) leaves the mode unknown. The file
 # is not read, and the line says the mode could not be read, which is what
 # happened, and not that group or others can get at the file. The failing

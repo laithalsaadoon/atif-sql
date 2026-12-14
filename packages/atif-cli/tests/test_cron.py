@@ -947,13 +947,23 @@ class TestTheLanesReadApiKeysFromAFile:
     }
 
     def _run(
-        self, tmp_path: Path, lane: str, keys_text: str | None, mode: int = 0o600, **extra: str
+        self,
+        tmp_path: Path,
+        lane: str,
+        keys_text: str | None,
+        mode: int = 0o600,
+        expect: dict[str, str] | None = None,
+        **extra: str,
     ) -> tuple[str, str]:
-        """Run ``lane`` once; return ``(what the stand-in CLI recorded, the lane log)``."""
+        """Run ``lane`` once; return ``(what the stand-in CLI recorded, the lane log)``.
+
+        ``expect`` replaces the value a name must arrive as, for a case whose
+        file holds something other than the made-up keys.
+        """
         cli = tmp_path / "atif-sql"
         cli.write_text(_KEY_RECORDING_CLI)
         cli.chmod(0o755)
-        for name, value in self.MADE_UP.items():
+        for name, value in {**self.MADE_UP, **(expect or {})}.items():
             (tmp_path / f"expect-{name}").write_text(value)
         home = tmp_path / "home"
         (home / ".claude" / "projects").mkdir(parents=True, exist_ok=True)
@@ -973,12 +983,14 @@ class TestTheLanesReadApiKeysFromAFile:
             f"ATIF_SQL_REFRESH_MEMORY_MAX_{lane.upper()}": "off",
             **extra,
         }
+        # The limit is the lane's, not a slow machine's: a lane that opens a
+        # FIFO for its keys never returns, and the test for that fails here.
         result = subprocess.run(  # noqa: S603 - argv is bash plus the repo's own script
             [shutil.which("bash") or "bash", str(REFRESH_SCRIPT), lane],
             env=env,
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=60,
             check=False,
         )
         assert result.returncode == 0, result.stderr[:500]
@@ -1051,6 +1063,47 @@ class TestTheLanesReadApiKeysFromAFile:
         )
         assert calls.startswith("analyze OPENAI_API_KEY=match ANTHROPIC_API_KEY=unset ")
         assert " CO_API_KEY=match " in calls
+
+    def test_a_value_on_a_known_name_is_text_and_never_a_command(self, tmp_path: Path) -> None:
+        """A parser that evaluated the values it keeps would run these; each arrives as written."""
+        canaries = [tmp_path / f"canary-{n}" for n in ("substitution", "backquote", "quote")]
+        values = {
+            "OPENAI_API_KEY": f"$(touch {canaries[0]})",
+            "ANTHROPIC_API_KEY": f"`touch {canaries[1]}`",
+            "CO_API_KEY": f'x"; touch {canaries[2]}; echo "y',
+        }
+        keys_text = "".join(f"{name}={value}\n" for name, value in values.items())
+        calls, _ = self._run(tmp_path, "llm", keys_text, expect=values)
+        assert [canary.name for canary in canaries if canary.exists()] == []
+        assert calls == (
+            "analyze OPENAI_API_KEY=match ANTHROPIC_API_KEY=match GOOGLE_API_KEY=unset "
+            "GEMINI_API_KEY=unset CO_API_KEY=match NOT_A_KEY=unset\n"
+        )
+
+    def test_an_empty_value_exports_nothing_and_keeps_an_inherited_one(
+        self, tmp_path: Path
+    ) -> None:
+        keys_text = "OPENAI_API_KEY=\nANTHROPIC_API_KEY=\"\"\nGOOGLE_API_KEY=   \nCO_API_KEY=''\n"
+        calls, _ = self._run(tmp_path, "llm", keys_text, CO_API_KEY=self.MADE_UP["CO_API_KEY"])
+        assert calls == (
+            "analyze OPENAI_API_KEY=unset ANTHROPIC_API_KEY=unset GOOGLE_API_KEY=unset "
+            "GEMINI_API_KEY=unset CO_API_KEY=match NOT_A_KEY=unset\n"
+        )
+
+    def test_a_fifo_under_the_name_is_reported_and_does_not_hold_the_lane(
+        self, tmp_path: Path
+    ) -> None:
+        """Reading a FIFO nobody writes to never returns, so only a regular file is opened."""
+        os.mkfifo(tmp_path / "api-keys.env", 0o600)
+        calls, log = self._run(tmp_path, "llm", None)
+        assert calls.startswith("analyze OPENAI_API_KEY=unset ")
+        assert log.count("api-keys.env is not a regular file this user can read") == 1
+
+    def test_a_file_its_owner_cannot_read_is_reported_and_not_opened(self, tmp_path: Path) -> None:
+        keys_text = f"OPENAI_API_KEY={self.MADE_UP['OPENAI_API_KEY']}\n"
+        calls, log = self._run(tmp_path, "llm", keys_text, mode=0o200)
+        assert calls.startswith("analyze OPENAI_API_KEY=unset ")
+        assert log.count("api-keys.env is not a regular file this user can read") == 1
 
     def test_a_comment_after_a_value_never_becomes_part_of_a_key(self, tmp_path: Path) -> None:
         """A quoted value ends at its quote; a line that is no one value loads nothing."""
