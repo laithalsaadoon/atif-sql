@@ -457,6 +457,26 @@ def _with_detail(message: str, exc: BaseException) -> str:
     return message if text is None else f"{message}: {text}"
 
 
+def _encodable(text: str) -> str:
+    """``text`` with every lone surrogate replaced by U+FFFD, so it encodes as UTF-8.
+
+    A transcript can hold half of a surrogate pair: a harness that cuts a
+    string in the middle of an emoji writes the escape of one half, and
+    ``json.loads`` returns it as a lone surrogate. The OpenAI and Cohere
+    SDKs refuse to encode such a string, before anything is sent, so its
+    request would be narrowed to that text and its row never embedded. A
+    whole pair written as two escapes becomes the character it spells. The
+    chat adapter in atif-models has a twin of this function (``_encodable``
+    in its ``pydantic_ai_provider``); the two packages may not import each
+    other.
+    """
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+    return text
+
+
 def _log_retry(state: RetryCallState) -> None:
     """Log a failed attempt before tenacity sleeps, through loguru."""
     exc = None if state.outcome is None else state.outcome.exception()
@@ -929,8 +949,9 @@ class PydanticAiEmbedder:
         non-finite. The caller writes the rows it got and lets the next run's
         staleness anti-join re-pick the ``None`` slots. A text over the
         provider's character cap is cut before the call, and the count is
-        logged. A text the provider refuses as too long is sent again
-        shortened, and :meth:`shortened_slots` then names its slot.
+        logged. A lone surrogate in a text is sent as U+FFFD. A text the
+        provider refuses as too long is sent again shortened, and
+        :meth:`shortened_slots` then names its slot.
 
         Raises
         ------
@@ -958,7 +979,7 @@ class PydanticAiEmbedder:
         spec = self._spec
         settings = self._settings
         clips = [clip_text(text, spec.max_chars) for text in texts]
-        clipped = [sent for sent, _ in clips]
+        clipped = [_encodable(sent) for sent, _ in clips]
         cut = sum(1 for _, was_truncated in clips if was_truncated)
         if cut:
             logger.warning(
@@ -1049,7 +1070,8 @@ class PydanticAiEmbedder:
 
         Synchronous, through pydantic-ai's ``embed_query_sync``, so it is
         called from outside an event loop. A query has no sibling to protect,
-        so every failure raises.
+        so every failure raises, as an error of this package's taxonomy. A
+        lone surrogate in the query is sent as U+FFFD.
 
         Raises
         ------
@@ -1057,11 +1079,14 @@ class PydanticAiEmbedder:
             The key, the model or the request was rejected.
         EmbeddingProviderUnavailable
             The provider could not be reached within the retry budget, the
-            account is out of quota, or the query is longer than the model reads.
+            account is out of quota, the query is longer than the model
+            reads, or the client raised an error of no pydantic-ai class.
         EmbeddingResponseInvalid
             The response held no usable vector.
         EmbeddingProviderNotInstalled
             The provider's client library is not installed.
+        MemoryError, RecursionError
+            Raised by the request; they are about the process, not the query.
         """
         from pydantic_ai.exceptions import (
             ModelAPIError,
@@ -1077,6 +1102,7 @@ class PydanticAiEmbedder:
             logger.warning(
                 "Clipping query for embedding: {} chars -> {}", len(text), spec.max_chars
             )
+        sent = _encodable(sent)
         embedder = self._embedder(None)
         retrying = Retrying(
             stop=stop_after_attempt(MAX_ATTEMPTS),
@@ -1099,6 +1125,16 @@ class PydanticAiEmbedder:
             raise EmbeddingResponseInvalid(msg) from exc
         except ModelAPIError as exc:
             msg = f"{spec.host} failed on the query: {_describe(exc)}"
+            raise EmbeddingProviderUnavailable(msg) from exc
+        except _PROCESS_ERRORS:
+            raise
+        except Exception as exc:
+            # An SDK can raise anything for a query it can't send. Its text
+            # can quote the query or a header, so only its class is named.
+            msg = (
+                f"the {spec.name} embedding provider's client could not send the query, or "
+                f"read the answer to it: {type(exc).__name__}"
+            )
             raise EmbeddingProviderUnavailable(msg) from exc
         vector = self._vectors(result, 1)[0]
         if vector is None:

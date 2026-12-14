@@ -1451,6 +1451,39 @@ class TestQuery:
             _embedder(model).embed_query("q")
         assert isinstance(excinfo.value.__cause__, type(error()))
 
+    def test_an_error_of_no_library_class_is_a_domain_error_without_its_text(self) -> None:
+        """A raw SDK error would reach the command as a traceback; its text can quote the request."""
+
+        def respond(_call: Call, _number: int) -> Sequence[Sequence[float]]:
+            msg = "could not encode the-text-of-a-private-query"
+            raise ValueError(msg)
+
+        model = FakeModel(respond)
+        with pytest.raises(EmbeddingProviderUnavailable) as excinfo:
+            _embedder(model).embed_query("q")
+        assert str(excinfo.value) == (
+            "the openai embedding provider's client could not send the query, or "
+            "read the answer to it: ValueError"
+        )
+        assert isinstance(excinfo.value.__cause__, ValueError)
+        assert len(model.calls) == 1
+
+    @pytest.mark.parametrize("error", [MemoryError, RecursionError])
+    def test_an_error_about_the_process_is_raised_as_it_is(self, error: type[Exception]) -> None:
+        def respond(_call: Call, _number: int) -> Sequence[Sequence[float]]:
+            raise error
+
+        with pytest.raises(error):
+            _embedder(FakeModel(respond)).embed_query("q")
+
+    def test_a_surrogate_pair_written_as_two_halves_is_sent_as_its_character(self) -> None:
+        """Two escapes that spell one character are that character; a half alone is U+FFFD."""
+        model = FakeModel()
+        embedder = _embedder(model)
+        _docs(embedder, ["whole \ud83d\ude00 and half \ude00", "plain"])
+        embedder.embed_query("half \ud83d")
+        assert model.sent == [["whole \U0001f600 and half \ufffd", "plain"], ["half \ufffd"]]
+
     def test_a_short_or_non_finite_answer_is_an_invalid_response(self) -> None:
         with pytest.raises(EmbeddingResponseInvalid, match="returned 0 vectors for 1 texts"):
             _embedder(FakeModel(lambda _call, _number: [])).embed_query("q")

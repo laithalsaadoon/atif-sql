@@ -344,6 +344,13 @@ def _holds_the_key(text: str) -> bool:
     return any(piece in text for piece in (MADE_UP_KEY, MADE_UP_KEY[:11], MADE_UP_KEY[-10:]))
 
 
+def _texts_sent(body: dict[str, Any]) -> list[str]:
+    """The texts of one request body, whichever vendor's it is."""
+    if "requests" in body:
+        return [str(entry["content"]["parts"][0]["text"]) for entry in body["requests"]]
+    return [str(text) for text in body["texts" if "texts" in body else "input"]]
+
+
 @pytest.mark.parametrize("padding", sorted(PADDING))
 @pytest.mark.parametrize("provider", sorted(DOCUMENT_URL))
 def test_a_key_with_whitespace_at_an_end_is_refused_before_any_request(
@@ -493,3 +500,30 @@ def test_an_error_that_quotes_the_key_reaches_no_log_line_and_no_message(
         said.append(f"{exc} {exc.hint}")
     assert not any(_holds_the_key(line) for line in log_lines)
     assert not any(_holds_the_key(text) for text in said)
+
+
+@pytest.mark.parametrize("provider", sorted(DOCUMENT_URL))
+def test_a_lone_surrogate_is_replaced_so_its_text_can_be_sent(
+    provider: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Half of a surrogate pair is what a transcript cut in the middle of an emoji holds.
+
+    The OpenAI and Cohere clients can't encode it as UTF-8, so the request
+    it sits in would never leave. The half is sent as U+FFFD: its text keeps
+    its slot and its request is sent once, whole. A query is treated the same.
+    """
+    wire = Wire()
+    embedder = wire_embedder(provider, wire, monkeypatch)
+    texts = [f"text {index}" for index in range(8)]
+    texts[5] = "cut mid-emoji \ud83d"
+    vectors = _documents(embedder, texts)
+    assert vectors == [[0.5] * DIM] * 8
+    assert len(wire.sent) == 1
+    sent = _texts_sent(wire.sent[0][1])
+    assert len(sent) == 8
+    assert sent[5].endswith("cut mid-emoji \ufffd")
+    assert sent[4].endswith("text 4")
+
+    assert embedder.embed_query("a question \ud83d") == [0.5] * DIM
+    (question,) = _texts_sent(wire.sent[1][1])
+    assert question.endswith("a question \ufffd")
