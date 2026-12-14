@@ -106,8 +106,8 @@ The names line up, and `atif-sql describe` is the counterpart of the three-tool 
 
 Each of these commands is free and local, `search` in its default mode included. In its
 `hybrid` and `dense` modes `search` is free with
-the local embedding provider, and with the Cohere provider it costs one query embedding on
-Amazon Bedrock, after a paid `atif-sql embed`. What your agent reads from any of them goes to its model provider as
+the local embedding provider, and with a hosted provider it costs one query embedding, after
+a paid `atif-sql embed`. What your agent reads from any of them goes to its model provider as
 part of its conversation. [What you can do](what-you-can-do.md) lists every command with what
 it costs.
 
@@ -121,7 +121,8 @@ from:
   it cites. That proves the quote is there and leaves open whether it supports the finding.
 - Tool counts and cost estimates are computed from the same steps with no model.
 
-`analyze` calls paid models on Amazon Bedrock and spends only with `--no-dry-run`.
+`analyze` calls paid models on the host you select, Amazon Bedrock by default, and spends
+only with `--no-dry-run`.
 
 ## One question, answered from the record
 

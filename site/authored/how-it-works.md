@@ -63,7 +63,7 @@ a hash of the source directory's path.
 | Corpus | `<corpus>/sessions/<id>/` | `trajectory.json.zst` (the ATIF document), `loss_report.json`, `meta.json`, the edges between source records, the session events, and the source archive under `source/` | `materialize` | `lake rebuild`, `lake verify`, `status`, and the query commands when no lake exists |
 | Lake | `~/.atif-sql/lake/` | One table per kind of row: sessions, steps, tool calls, tool results, session events, edges, loss reports, and session metadata | `materialize`, `lake rebuild`, `lake compact` | `query`, `sessions`, `find`, `read`, `describe`, `search`, `analyze`, `embed` |
 | Text index | `~/.atif-sql/lake/text/` | Passages of at most 2,000 characters cut from every corpus's step messages, tool arguments, and the start and end of each tool result, in one Lance dataset with a full-text index, and a state file that says which lake snapshot it reflects | `lake rebuild`, `materialize`, `lake compact` | `search`, and `query` for its `search_text` and `hybrid_search` macros |
-| Embeddings | `<corpus>/embeddings_lance` for the Cohere provider, `<corpus>/embeddings_lance_gemma_q4` for the local one (`embeddings_lance_gemma` under its `fp32` variant) | One vector per step message | `embed` | `search --mode hybrid` and `--mode dense`, and `query` for its `semantic_search` and `hybrid_search` macros |
+| Embeddings | One directory per embedding provider under `<corpus>`: `embeddings_lance_gemma_q4` for the local one (`embeddings_lance_gemma` under its `fp32` variant), `embeddings_lance` for `cohere`, and `embeddings_lance_openai`, `embeddings_lance_google`, and `embeddings_lance_cohere_api` for `openai`, `google`, and `cohere-api` | One vector per step message | `embed` | `search --mode hybrid` and `--mode dense`, and `query` for its `semantic_search` and `hybrid_search` macros |
 | Analysis | `<corpus>/analytics/` | Classifications, conflicts, friction, perceived errors, narrations, stories, and findings | `analyze` | `query`, and `sessions` for the story column |
 
 The corpus never deletes a session. When a source file disappears, the session stays and its
@@ -119,7 +119,7 @@ one installable thing is the `atif-sql` CLI, and one wheel carries every package
 | `atif-converter` | The Claude Code and Codex converters, the ATIF models and validator vendored from Harbor, the fidelity policy behind each loss report, and step pricing from a vendored price table | None |
 | `atif-corpus` | Materialization: discovery, watermarks, the five-minute quiet rule, atomic writes, and the source archive | None |
 | `atif-duck` | The catalog of DuckDB views and macros, and the lake | None |
-| `atif-models` | The model alias registry and the structured-output clients for the language models on Bedrock | None |
+| `atif-models` | The model registry, and the structured-output adapter that calls a language model on the selected host, which is Amazon Bedrock or the OpenAI, Anthropic, or Gemini API | None |
 | `atif-embed` | The embedding providers, the Lance store written through DuckDB's lance extension, and the embedding backfill | None |
 | `atif-analytics` | The pipelines `analyze` runs: classify, conflicts, friction, perceived, narrate, and review | `atif-models` only |
 | `atif-cli` | The `atif-sql` command, which wires the others together | All of them |

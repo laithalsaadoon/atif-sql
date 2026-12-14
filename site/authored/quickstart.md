@@ -104,15 +104,16 @@ embed your text first.
   step messages closest in meaning, and it always returns some, however far they are, so read
   the similarity it prints before you trust a hit.
 
-The embedding model runs on your machine or on Amazon Bedrock. Your history's own embeddings
-decide which, unless one variable names it.
+The embedding model runs on your machine or at a hosted provider. Your history's own
+embeddings decide which, unless one variable names it, and
+[Pick an embedding provider](#pick-an-embedding-provider) lists the providers.
 
 ### On your machine, free
 
 The local provider runs Google's
 [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) on this machine. Step text
-and queries stay local, and nothing bills an AWS account. A history uses this provider unless
-it already holds embeddings from Cohere.
+and queries stay local, and nothing is billed. A history uses this provider unless it already
+holds embeddings from a hosted provider or `ATIF_SQL_EMBED_PROVIDER` names one.
 
 1. Install atif-sql with its one optional extra, `local`. It adds ONNX Runtime, which runs the
    model, and three libraries beside it: 164 MB of packages on Linux.
@@ -129,9 +130,9 @@ it already holds embeddings from Cohere.
    ```
 
 3. Check the plan's `provider`. It reads `gemma` for a history with no embeddings yet. If it
-   reads `cohere`, the history already holds Cohere embeddings, and this line selects the local
-   provider in their place. Put it in your shell profile, so that your agent's commands get it
-   too.
+   names a hosted provider, the history already holds that provider's embeddings or the
+   variable names it, and this line selects the local provider in its place. Put it in your
+   shell profile, so that your agent's commands get it too.
 
    ```bash
    export ATIF_SQL_EMBED_PROVIDER=gemma
@@ -169,32 +170,43 @@ cover more of the history. The width is 768 by default. `ATIF_SQL_OUTPUT_DIMENSI
 256, or 128 for a smaller store at some cost in ranking quality, and a store keeps the width it
 was written at.
 
-### On Bedrock, paid
+### With a hosted provider, paid
 
-With `ATIF_SQL_EMBED_PROVIDER=cohere` set, or on a history that already holds Cohere
-embeddings, both commands call Cohere Embed v4 on Amazon Bedrock. `embed` sends step
+With `ATIF_SQL_EMBED_PROVIDER` set to a hosted provider, or on a history that already holds
+embeddings from one hosted provider, both commands call that provider. `embed` sends step
 messages there, `search` in its `hybrid` and `dense` modes sends the text you type, and each
-call bills your AWS account. A `search` in its default mode stays free. This
-route needs no model download and no extra, and it needs three things:
+call bills the account behind your credential. A `search` in its default mode stays free. This
+route needs no model download, and it needs three things:
 
-- AWS credentials in your environment.
-- Access to Cohere Embed v4 on Bedrock in `us-east-1`, or in the region `ATIF_SQL_REGION` names.
+- The provider's credential in your environment, from the table under
+  [Pick an embedding provider](#pick-an-embedding-provider). The `cohere` provider also needs
+  access to Cohere Embed v4 on Amazon Bedrock in `us-east-1`, or in the Region
+  `ATIF_SQL_REGION` names.
+- For the `cohere-api` provider, the `cohere` extra: `uv tool install 'atif-sql[cohere]'`. The
+  other hosted providers need no extra.
 - DuckDB's `lance` extension, the download that step 3 of the quick start makes. Where
   that step did not install it, the first real `embed` run fetches it.
 
 ```bash
-export ATIF_SQL_EMBED_PROVIDER=cohere
+export ATIF_SQL_EMBED_PROVIDER=google    # or cohere, openai, cohere-api
+export GEMINI_API_KEY='<your key>'
 atif-sql embed --limit 100 --dry-run     # free: the plan, the provider, the model, and the store
 atif-sql embed --limit 100               # costs money: embeds up to 100 steps that have no vector yet
 atif-sql search --mode dense 'wrong port in the test configuration' -k 2    # costs one query embedding
 atif-sql search --mode hybrid 'wrong port in the test configuration' -k 2   # costs one query embedding
 ```
 
-Each provider keeps its own store. Gemma writes `embeddings_lance_gemma_q4` beside Cohere's
-`embeddings_lance`, so the two vector spaces never mix, and a search that embeds reads the store
-of the provider selected when it runs. The columns it prints are the same under both. Under the
-local provider a hybrid search counts a step as found by meaning only when its similarity
-clears a floor, so it can come back empty; under the Cohere provider it has no such floor.
+Step messages are session text. On Google's free tier they fall under the terms that
+[Pick a model host](#pick-a-model-host) describes. With no key set for a vendor's API, a real
+`embed` run exits 78 and names the variable before it reads the history or writes a store.
+
+Each provider keeps its own store in the corpus: `embeddings_lance_gemma_q4` for the local
+provider, `embeddings_lance` for `cohere`, and `embeddings_lance_openai`,
+`embeddings_lance_google`, and `embeddings_lance_cohere_api` for `openai`, `google`, and
+`cohere-api`. The vector spaces stay apart, and a search that embeds reads the store of the provider selected
+when it runs. The columns it prints are the same under each. Under the local provider a hybrid
+search counts a step as found by meaning only when its similarity clears a floor, so it can
+come back empty; under a hosted provider it has no such floor.
 
 Next, [Use it with your agent](with-your-agent.md) has the guide your agent follows,
 [Ready-made questions](ready-made-questions.md) lists the questions that need no SQL, and
