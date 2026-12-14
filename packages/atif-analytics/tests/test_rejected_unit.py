@@ -1,0 +1,259 @@
+# SPDX-License-Identifier: Apache-2.0
+
+"""A unit the host rejects is that unit's failure: queued, counted, and retired at the cap.
+
+The real adapter over a mock HTTP transport, on the default route (GPT-6 Luna
+on Amazon Bedrock), through the real ``classify`` pipeline on the two-session
+fixture corpus. Nothing leaves the process and the credentials are made-up
+values that only have to sign.
+
+One provider is built per stage, so every stage of every run starts with a
+provider that has parsed no answer, and pending sessions are walked newest
+first, so the same session is in the first batch of every run. A rejection
+that ended the run there would end every later run at the same session: it
+would never be stamped, never be queued, and no later stage would start.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sqlite3
+from typing import TYPE_CHECKING, Any
+
+import httpx2
+import pytest
+from analytics_fixtures import SESSION_IDS, build_fixture_corpus
+
+from atif_analytics.application.use_cases.classify import classify_sessions
+from atif_analytics.infrastructure.settings import AnalyticsSettings
+from atif_analytics.infrastructure.sqlite_state import retry_queue
+from atif_analytics.infrastructure.sqlite_state.checkpointer import load_as_map
+from atif_models.domain.ports import ProviderMisconfigured
+from atif_models.domain.registry import resolve
+from atif_models.infrastructure.pydantic_ai_provider import (
+    RETRY_WAIT,
+    PydanticAiStructuredProvider,
+    build_model,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+SPEC = resolve("small")  # what classify calls when nothing is set: gpt-6-luna on bedrock
+
+#: Text of session one's transcript and of no other session's.
+SESSION_ONE_MARKER = "flaky auth test"
+
+ANSWER = json.dumps({"work_category": "sde", "goal": "Fix the flaky auth test.", "confidence": 0.9})
+
+#: A rejection with no category of its own: OpenAI's wording for a prompt its policy flags.
+FLAGGED = {
+    "error": {
+        "message": "Invalid prompt: your prompt was flagged as potentially violating our "
+        "usage policy.",
+        "type": "invalid_request_error",
+        "code": "invalid_prompt",
+    }
+}
+
+DENIED = {"message": "User is not authorized to perform: bedrock:InvokeModel"}
+
+LONG_AGO = "2026-01-01T00:00:00+00:00"
+
+
+@pytest.fixture(autouse=True)
+def made_up_aws_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No real credential or AWS setting is read; the made-up pair only has to sign."""
+    for name in [name for name in os.environ if name.startswith(("AWS_", "ATIF_SQL_", "OPENAI_"))]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIAMADEUPMADEUPMADE")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "made-up-not-a-secret")
+    monkeypatch.setenv("AWS_CONFIG_FILE", "/nonexistent/aws/config")
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent/aws/credentials")
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+    monkeypatch.setattr(RETRY_WAIT, "min", 0)
+    monkeypatch.setattr(RETRY_WAIT, "max", 0)
+
+
+def _responses_body(text: str) -> dict[str, Any]:
+    """A Responses API answer holding ``text``."""
+    return {
+        "id": "resp_1",
+        "object": "response",
+        "created_at": 1,
+        "model": "gpt-6-luna",
+        "status": "completed",
+        "incomplete_details": None,
+        "output": [
+            {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "output_text", "text": text, "annotations": []}],
+            }
+        ],
+        "usage": {
+            "input_tokens": 1000,
+            "input_tokens_details": {"cached_tokens": 0},
+            "output_tokens": 30,
+            "output_tokens_details": {"reasoning_tokens": 10},
+            "total_tokens": 1030,
+        },
+    }
+
+
+class Host:
+    """A stand-in for the host: answers a request, or rejects the ones ``rejects`` picks."""
+
+    def __init__(
+        self,
+        rejects: Callable[[str], bool] = lambda _request: False,
+        *,
+        status: int = 400,
+        body: dict[str, Any] = FLAGGED,
+    ) -> None:
+        self._rejects = rejects
+        self._status = status
+        self._body = body
+        self.requests: list[str] = []
+
+    async def _handle(self, request: httpx2.Request) -> httpx2.Response:
+        text = request.content.decode()
+        self.requests.append(text)
+        if self._rejects(text):
+            return httpx2.Response(self._status, json=self._body)
+        # A model takes longer to answer than a host takes to reject.
+        await asyncio.sleep(0.05)
+        return httpx2.Response(200, json=_responses_body(ANSWER))
+
+    def provider(self) -> PydanticAiStructuredProvider:
+        """A provider as a run builds it: new, with no answer parsed yet."""
+        client = httpx2.AsyncClient(transport=httpx2.MockTransport(self._handle), timeout=600)
+        return PydanticAiStructuredProvider(
+            SPEC,
+            region="us-east-1",
+            model_factory=lambda: build_model(SPEC, region="us-east-1", http_client=client),
+        )
+
+    def run(self, settings: AnalyticsSettings) -> int:
+        """One ``classify`` run; returns how many requests it sent."""
+        before = len(self.requests)
+        classify_sessions(settings, dry_run=False, provider=self.provider(), spec=SPEC)
+        return len(self.requests) - before
+
+
+def _settings(tmp_path: Path) -> AnalyticsSettings:
+    return AnalyticsSettings(corpus_root=build_fixture_corpus(tmp_path / "corpus"))
+
+
+def _stamped(settings: AnalyticsSettings) -> set[str]:
+    return set(load_as_map(settings.layout().state_db_path, "classify"))
+
+
+def _attempts(settings: AnalyticsSettings) -> dict[str, int]:
+    """The attempt count of every classify unit in the retry queue that is not done."""
+    if not settings.layout().state_db_path.exists():
+        return {}
+    with sqlite3.connect(settings.layout().state_db_path) as con:
+        rows = con.execute(
+            "SELECT unit_id, attempts FROM retry_queue "
+            "WHERE pipeline = 'classify' AND completed_at IS NULL"
+        ).fetchall()
+    return {str(unit): int(attempts) for unit, attempts in rows}
+
+
+def _make_retries_due(settings: AnalyticsSettings) -> None:
+    """Stand in for the backoff having passed before the next run."""
+    with sqlite3.connect(settings.layout().state_db_path) as con:
+        con.execute("UPDATE retry_queue SET next_attempt_at = ?", [LONG_AGO])
+
+
+def _rejects_session_one(request: str) -> bool:
+    return SESSION_ONE_MARKER in request
+
+
+def test_a_session_the_host_rejects_is_queued_and_the_other_is_stamped(tmp_path: Path):
+    """Both sessions are in the provider's first batch; the rejection arrives first."""
+    settings = _settings(tmp_path)
+    host = Host(_rejects_session_one)
+    assert host.run(settings) == 2
+    assert _stamped(settings) == {SESSION_IDS[1]}
+    assert _attempts(settings) == {SESSION_IDS[0]: 1}
+
+
+def test_the_attempt_count_rises_run_over_run_and_the_cap_retires_the_session(tmp_path: Path):
+    settings = _settings(tmp_path)
+    host = Host(_rejects_session_one)
+    host.run(settings)
+    for attempts in range(2, retry_queue.MAX_ATTEMPTS_DEFAULT + 1):
+        _make_retries_due(settings)
+        assert host.run(settings) == 1, "only the queued session is sent again"
+        assert _attempts(settings) == {SESSION_IDS[0]: attempts}
+    # At the cap the session is retired: due or not, no later run sends it.
+    _make_retries_due(settings)
+    assert host.run(settings) == 0
+    assert _attempts(settings) == {SESSION_IDS[0]: retry_queue.MAX_ATTEMPTS_DEFAULT}
+    assert _stamped(settings) == {SESSION_IDS[1]}
+    blocked = retry_queue.blocked_units(settings.layout().state_db_path, pipeline="classify")
+    assert blocked == {SESSION_IDS[0]}
+
+
+def test_a_session_queued_on_an_earlier_day_is_counted_when_it_is_rejected_again(tmp_path: Path):
+    """The retry is due and the backlog is small, so it is the first call of the new provider."""
+    settings = _settings(tmp_path)
+    db = settings.layout().state_db_path
+    db.parent.mkdir(parents=True, exist_ok=True)
+    retry_queue.enqueue(db, pipeline="classify", unit_id=SESSION_IDS[0], error="day one")
+    _make_retries_due(settings)
+    Host(_rejects_session_one).run(settings)
+    assert _attempts(settings) == {SESSION_IDS[0]: 2}
+    assert _stamped(settings) == {SESSION_IDS[1]}
+
+
+def test_a_session_whose_transcript_holds_a_lone_surrogate_is_classified(tmp_path: Path):
+    """A JavaScript harness that cuts a string mid-emoji writes the escape of half a pair."""
+    settings = _settings(tmp_path)
+    path = settings.corpus_root / "sessions" / SESSION_IDS[0] / "trajectory.json"
+    raw = path.read_text()
+    assert "please fix the flaky auth test" in raw
+    path.write_text(
+        raw.replace("please fix the flaky auth test", "please fix the flaky auth test \\ud83d", 1)
+    )
+    host = Host()
+    assert host.run(settings) == 2
+    assert _stamped(settings) == set(SESSION_IDS)
+    assert _attempts(settings) == {}
+    [session_one] = [request for request in host.requests if SESSION_ONE_MARKER in request]
+    assert "flaky auth test \ufffd" in json.dumps(json.loads(session_one), ensure_ascii=False)
+
+
+def test_a_first_batch_rejected_whole_is_queued_and_does_not_end_the_run(tmp_path: Path):
+    """Nothing has succeeded, and that alone names no configuration to fix.
+
+    A rejection with no named cause is counted against each unit, so the
+    attempt cap, not a guess, is what stops a unit that can never succeed.
+    """
+    settings = _settings(tmp_path)
+    host = Host(lambda _request: True)
+    assert host.run(settings) == 2
+    assert _stamped(settings) == set()
+    assert _attempts(settings) == dict.fromkeys(SESSION_IDS, 1)
+    _make_retries_due(settings)
+    assert host.run(settings) == 2
+    assert _attempts(settings) == dict.fromkeys(SESSION_IDS, 2)
+
+
+def test_a_denied_credential_still_ends_the_run_with_nothing_queued(tmp_path: Path):
+    """The named classes keep their meaning: no unit pays an attempt for a refused key."""
+    settings = _settings(tmp_path)
+    host = Host(lambda _request: True, status=403, body=DENIED)
+    with pytest.raises(ProviderMisconfigured) as caught:
+        host.run(settings)
+    assert caught.value.host == "bedrock"
+    assert "not authorized" not in str(caught.value), "the host's own text stays out"
+    assert _stamped(settings) == set()
+    assert _attempts(settings) == {}
