@@ -184,7 +184,7 @@ import-graph query reaches it.
 
 | Downstream | Type | Edit on change | Citation |
 | --- | --- | --- | --- |
-| `LlmStructuredProvider` ← the atif-analytics use-case modules, every one importing it under `if TYPE_CHECKING:` | direct import | yes | `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:32`, `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:73`, `packages/atif-analytics/src/atif_analytics/application/use_cases/conflicts.py:85`, `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:83`, `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:96`, `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:230`, `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:174` |
+| `LlmStructuredProvider` ← the atif-analytics use-case modules, every one importing it under `if TYPE_CHECKING:` | direct import | yes | `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:39-43`, `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:73`, `packages/atif-analytics/src/atif_analytics/application/use_cases/conflicts.py:85`, `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:83`, `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:96`, `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:230`, `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:174` |
 | `build_structured_provider`: builds the one adapter for the spec and returns it typed as the port, so it's where ty and pyright check the adapter against it | direct import | yes | `packages/atif-models/src/atif_models/infrastructure/providers.py:16` and `packages/atif-models/src/atif_models/infrastructure/providers.py:20-35` |
 | `PydanticAiStructuredProvider`: the one real adapter, which serves the four hosts over five routes; it imports `CallUsage` / `DomainError` / `ProviderMisconfigured` / `ProviderUnavailable` / `RefusalError` / `SchemaT` / `UsageAccumulator` from the port module and NOT the Protocol | indirect | yes | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:127-136` and `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1044` |
 | `test_models_ports.py`: binds `PydanticAiStructuredProvider` to the port on each host by annotation, `isinstance`, and a member sweep, and checks that a class with no `usage` is not the port | test | yes | `packages/atif-models/tests/test_models_ports.py:34-45`, `packages/atif-models/tests/test_models_ports.py:55` |
@@ -224,8 +224,9 @@ import-graph query reaches it.
   for the failures no sibling batch can survive: a rejected key or model raises the terminal
   `EmbeddingProviderMisconfigured`, and so does a call that ends with three or more texts
   refused one at a time, no request answered, and none lost to a transient failure or a
-  used-up quota. An exhausted quota raises `EmbeddingProviderUnavailable` once no vector came
-  back (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:780-793`).
+  used-up quota. An exhausted quota, or nine answers in a row with another number of vectors
+  than texts, raises `EmbeddingProviderUnavailable` once no vector came back
+  (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:1087-1105`).
 
 ## The import-linter contracts
 
@@ -312,7 +313,7 @@ driving the CLI reads, so the dict is the surface, not the individual numbers, a
 | `ClassifiedError.to_payload()`: the JSON error envelope on non-TTY stderr | indirect | likely | `packages/atif-cli/src/atif_cli/errors.py:115-123` |
 | `test_app.py`: asserts against the dict, never against a literal, except where the number itself is the claim | test | yes | `packages/atif-cli/tests/test_app.py:42` and `packages/atif-cli/tests/test_app.py:1575` |
 | `test_cron.py`, `test_integration.py`, `test_vss_commands.py`: more suites keyed off the dict | test | yes | `packages/atif-cli/tests/test_cron.py:45`, `packages/atif-cli/tests/test_integration.py:147`, `packages/atif-cli/tests/test_vss_commands.py:31` |
-| `docs/CONTRACT.md:430-551` §CLI: the documented command surface these codes are raised from | config | likely | `docs/CONTRACT.md:430-551` |
+| `docs/CONTRACT.md:433-554` §CLI: the documented command surface these codes are raised from | config | likely | `docs/CONTRACT.md:433-554` |
 
 ### Blast-radius notes
 

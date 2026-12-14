@@ -128,7 +128,7 @@ whatever keys an `ArtifactProducer` returns into `meta.json`.
   `VARCHAR` (`packages/atif-duck/src/atif_duck/domain/raw_readers.py:105`); the CLI supplies it (`packages/atif-cli/src/atif_cli/app.py:1160`).
 
 **The hand-written contract and the manifests split the job.** Its CLI heading
-(`docs/CONTRACT.md:430`) names atif-cli the package that composes the others. The atif-cli
+(`docs/CONTRACT.md:433`) names atif-cli the package that composes the others. The atif-cli
 manifest declares five siblings (`packages/atif-cli/pyproject.toml:32-36`) and the CLI imports
 every one of them; atif-models reaches it through atif-analytics, which imports atif-models
 (`packages/atif-analytics/pyproject.toml:23`) as the import-linter contracts permit.
@@ -302,7 +302,7 @@ forbidden_modules = ["atif_converter", "atif_corpus", "atif_duck", "atif_embed",
   `grep -rn 'atif_models' packages/atif-cli/` finds one test import
   (`packages/atif-cli/tests/test_analyze_lake.py:46`). The live atif-models edge is
   atif-analytics' alone, its import sites led by
-  `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:32-33`.
+  `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:39-44`.
 - **Every cross-package import under `src/` is INDENTED** (inside a function body or a
   `TYPE_CHECKING` block) because `PLC0415` is ignored workspace-wide to satisfy the lean-import
   test (`pyproject.toml:222`). The exceptions are module-scope imports in atif-cli
@@ -336,7 +336,7 @@ either a `layers` contract or a place in the `independence` list in the same com
   `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:377`)
 - `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:230` and
   `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:174`: the two stages that run on request.
-- `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:32`: the provider
+- `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:39-43`: the provider
   factory and the usage/budget plumbing.
 - `packages/atif-models/src/atif_models/infrastructure/providers.py:20`: `build_structured_provider`,
   which builds the one adapter for the spec it is given and returns it typed as the port
@@ -346,7 +346,7 @@ either a `layers` contract or a place in the `independence` list in the same com
   `anthropic`, `google`). The spec's host and family pick one of five routes, each a pydantic-ai
   model class over a client (the table at
   `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:14-23`, built by
-  `build_model` at `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:662-694`).
+  `build_model` at `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:833-870`).
 - `packages/atif-models/tests/test_models_ports.py:34-45`: binds `PydanticAiStructuredProvider`
   to the port on each host by annotation, `isinstance`, and a member sweep.
 - `packages/atif-analytics/tests/analytics_fixtures.py:311`: the deterministic double.
@@ -372,27 +372,32 @@ class LlmStructuredProvider(Protocol):
 
 **Assumptions consumers make:**
 
-- **The error taxonomy has three classes, and each says what the caller does with the unit that
-  raised it.** `RefusalError` is terminal for the unit, `ProviderUnavailable` is retryable, and
-  `ProviderMisconfigured` is terminal for the run
-  (`packages/atif-models/src/atif_models/domain/ports.py:48-87`). The pipelines route on that
+- **The error taxonomy has three classes and one subclass, and each says what the caller does
+  with the unit that raised it.** `RefusalError` is terminal for the unit, `ProviderUnavailable`
+  is retryable, its subclass `RequestRejected` is a retryable rejection the host gave no
+  category, which the caller also counts, and `ProviderMisconfigured` is terminal for the run
+  (`packages/atif-models/src/atif_models/domain/ports.py:52-111`). The pipelines route on that
   split. A refusal is recorded and checkpointed, and any other exception left in the dispatch
   result goes to the retry queue
   (`packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:250-277`). A
   `ProviderMisconfigured` unit does not reach that loop: `hold_back_misconfigured` drops it from
   the result, so no row and no retry entry is written for it, and the pipeline raises the error
   once the other units of the dispatch are written and stamped
-  (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:219-242`,
-  `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:310-313`). The
+  (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:342-375`,
+  `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:313-317`). A
+  stage's `RejectionWatch` raises the same error when three or more units drew
+  `RequestRejected`, no unit of the stage was answered, and none failed another way; those
+  units do reach the loop, so each is queued with the attempt counted
+  (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:188-279`). The
   adapter maps each response onto the split: a `content_filter` finish reason raises
   `RefusalError` (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1356-1358`),
   and a truncated response is retried once, at the next lower `EFFORT_DEGRADE` effort that
   changes the request the host receives, before it raises `ProviderUnavailable`
   (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1137-1156`).
   A failed request goes through `_domain_error`: a named configuration error is
-  `ProviderMisconfigured` (an authentication or permission failure, a model the host does not have, a feature the model lacks, a used-up quota, a missing key or SDK, or AWS credentials or an AWS configuration that do not resolve), and any other rejected request, a prompt over the
+  `ProviderMisconfigured` (an authentication or permission failure, a model the host does not have, a feature the model lacks, a used-up quota, or AWS credentials or an AWS configuration that do not resolve), and any other rejected request, a prompt over the
   model's context window included, is `ProviderUnavailable`, which belongs to that one unit
-  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:937-975`).
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1207-1251`).
 - **`usage` is a member of the Protocol, and the cost ceiling reads it with no fallback.**
   `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:98` and `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:153` both call `provider.usage.summary()`. The port
   declares the property and says why
@@ -406,11 +411,13 @@ class LlmStructuredProvider(Protocol):
   construction makes no client and reads no credential; the adapter builds its pydantic-ai model
   on the first call, in the event loop that makes the call
   (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1053-1057` and
-  `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:844-849`). A host
-  with no credential therefore fails on that first call, as `ProviderMisconfigured`
-  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:395-414`). A
+  `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1091-1119`). A host
+  with no credential therefore fails on that first call, as `ProviderMisconfigured`, and so
+  does any other client that cannot be built: a key with whitespace at an end, a Region that
+  is not a Region code, an endpoint an SDK refuses
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:449-515`). A
   caller that wants to know before any call asks `check_analyze_hosts`, which reads presence
-  alone (`packages/atif-analytics/src/atif_analytics/application/analyze.py:103-117`).
+  alone (`packages/atif-analytics/src/atif_analytics/application/analyze.py:103-128`).
 - **`CallUsage` counts are PER CALL, and some of them are subsets of others.**
   `reasoning_tokens` is a subset of `output_tokens` and `cached_tokens` a subset of `input_tokens`
   (`packages/atif-models/src/atif_models/domain/ports.py:118-124`), so `estimate_cost` at `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:154-160` prices `input_tokens` and
@@ -434,7 +441,7 @@ class LlmStructuredProvider(Protocol):
   `packages/atif-models/src/atif_models/domain/ports.py:29-31`. The adapter itself awaits
   `model_request` on the event loop and adds the usage there
   (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1203-1205` and
-  `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1066-1071`).
+  `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1347-1352`).
 - **The budget is a stop-dispatch trigger, not a cap.** `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:129-136` documents the
   overshoot bound as `max_cost_usd` plus at most `BUDGET_CHECK_BATCH` units in flight; a consumer
   treating `max_cost_usd` as a hard ceiling is wrong.
@@ -444,7 +451,7 @@ class LlmStructuredProvider(Protocol):
 - **A call over `long_context_threshold` bills WHOLE at the long rates**
   (`packages/atif-models/src/atif_models/domain/registry.py:92-96`). The adapter marks such a
   call through `is_long_context` before it adds the usage
-  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1066-1071`), so
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1347-1352`), so
   an adapter that skipped the mark would price a long call at the standard rate.
 
 - **The adapter names the port in docstrings alone.** It imports `CallUsage`, `DomainError`,
@@ -631,7 +638,7 @@ class TextRowsPort(Protocol):
   (`packages/atif-embed/src/atif_embed/application/embed.py:117-120`), which raises before the
   store is opened when the selected provider's libraries are absent or, for a vendor API, when
   none of its key variables is set
-  (`packages/atif-embed/src/atif_embed/infrastructure/providers.py:64-94`).
+  (`packages/atif-embed/src/atif_embed/infrastructure/providers.py:64-96`).
 
 - **Each file-path adapter is bound to its Protocol by a test**, as `RealConverter` is to
   `ConverterPort`: `packages/atif-embed/tests/test_embed_ports.py:61`, `:67`, `:73`, `:98`, and
@@ -1112,7 +1119,7 @@ rather than skipping a file that no longer contains the current version; the gua
   atif-embed can't import each other, so no symbol ties the three. What counts as retryable is
   declared per adapter: the two pydantic-ai adapters retry on pydantic-ai's
   `TRANSIENT_MODEL_ERRORS`
-  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:746-759`, where
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:965-983`, where
   the `bedrock` host adds its `BEDROCK_RETRY_CODES`,
   `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:472-476`, where a
   timeout is added), and the Bedrock embedder retries on its own `RETRY_CODES` set of Bedrock
