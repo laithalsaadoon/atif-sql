@@ -52,7 +52,8 @@ Retries have one owner, the tenacity policy on
 :meth:`PydanticAiStructuredProvider._request`: ten attempts, exponential 2 to
 60 seconds, over ``pydantic_ai.capabilities.TRANSIENT_MODEL_ERRORS`` (rate
 limit, unavailable or overloaded, server error, connection or timeout, empty
-response). Every SDK's own retries are off, so attempts do not multiply.
+response) and, on the bedrock host, :data:`BEDROCK_RETRY_CODES`. Every SDK's
+own retries are off, so attempts do not multiply.
 
 Errors. A failed request ends the run
 (:class:`~atif_models.domain.ports.ProviderMisconfigured`) only when its
@@ -92,12 +93,7 @@ from pydantic_ai.exceptions import (
 )
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.output import OutputObjectDefinition
-from tenacity import (
-    retry,
-    retry_if_exception_type,
-    stop_after_attempt,
-    wait_exponential,
-)
+from tenacity import retry, stop_after_attempt, wait_exponential
 
 from atif_models.domain.ports import (
     CallUsage,
@@ -124,6 +120,7 @@ if TYPE_CHECKING:
     from pydantic_ai.models import Model
     from pydantic_ai.settings import ModelSettings
     from pydantic_ai.usage import RequestUsage
+    from tenacity import RetryCallState
 
     from atif_models.domain.registry import Host
 
@@ -158,6 +155,30 @@ EFFORT_DEGRADE: dict[ReasoningEffort, ReasoningEffort] = {
     "high": "medium",
     "medium": "low",
 }
+
+#: Bedrock error codes worth another attempt in process, as the Bedrock
+#: adapters before this one retried them. pydantic-ai's transient set covers
+#: most by HTTP status; ``ModelErrorException`` (HTTP 424) and a code sent
+#: under a status that says nothing (400) are covered by this set alone.
+#: TWIN of ``atif_embed.infrastructure.cohere_bedrock.RETRY_CODES`` — the two
+#: packages may not import each other (independence contract), so each pins
+#: this set against the same literal in its own test suite.
+BEDROCK_RETRY_CODES: frozenset[str] = frozenset(
+    {
+        "ThrottlingException",
+        "ServiceUnavailableException",
+        "ModelTimeoutException",
+        "ModelErrorException",
+        "ProvisionedThroughputExceededException",
+        "TooManyRequestsException",
+        "InternalServerException",
+        "InternalFailure",
+    }
+)
+
+#: The HTTP status Bedrock sends ``ModelErrorException`` with. No vendor's own
+#: API uses it.
+_BEDROCK_MODEL_ERROR_STATUS = 424
 
 #: Bedrock error codes that say the credential or its permissions are refused.
 _BEDROCK_CREDENTIAL_CODES = frozenset(
@@ -465,11 +486,34 @@ def _bedrock_error_code(exc: BaseException) -> str | None:
     """The Bedrock error code of a failed request, when the response names one.
 
     Bedrock sends the code in the ``x-amzn-errortype`` header, as
-    ``Code:namespace``, on the ``InvokeModel`` route.
+    ``Code:namespace``, on the ``InvokeModel`` route. A response with no such
+    header and HTTP 424 is ``ModelErrorException``, the one error Bedrock
+    gives that status.
     """
     if not isinstance(exc, ModelHTTPError):
         return None
-    return (exc.headers or {}).get("x-amzn-errortype", "").partition(":")[0] or None
+    code = (exc.headers or {}).get("x-amzn-errortype", "").partition(":")[0]
+    if code:
+        return code
+    return "ModelErrorException" if exc.status_code == _BEDROCK_MODEL_ERROR_STATUS else None
+
+
+def is_retryable(exc: BaseException, host: Host) -> bool:
+    """True when another attempt at the same request may succeed.
+
+    pydantic-ai's transient errors on every host, and on the bedrock host
+    also a response that names one of :data:`BEDROCK_RETRY_CODES`.
+    """
+    if host == "bedrock" and _bedrock_error_code(exc) in BEDROCK_RETRY_CODES:
+        return True
+    return isinstance(exc, TRANSIENT_MODEL_ERRORS)
+
+
+def _retry_this(retry_state: RetryCallState) -> bool:
+    """Tenacity's retry condition: :func:`is_retryable` for the calling provider's host."""
+    failure = retry_state.outcome.exception() if retry_state.outcome else None
+    provider = cast("PydanticAiStructuredProvider", retry_state.args[0])
+    return failure is not None and is_retryable(failure, provider.spec.host)
 
 
 def _encodable(text: str) -> str:
@@ -607,7 +651,7 @@ class PydanticAiStructuredProvider:
     @retry(
         stop=stop_after_attempt(MAX_ATTEMPTS),
         wait=RETRY_WAIT,
-        retry=retry_if_exception_type(TRANSIENT_MODEL_ERRORS),
+        retry=_retry_this,
         before_sleep=_log_before_sleep,
         reraise=True,
     )
@@ -617,7 +661,7 @@ class PydanticAiStructuredProvider:
         settings: ModelSettings,
         parameters: ModelRequestParameters,
     ) -> ModelResponse:
-        """One request to the host, retried on a transient error."""
+        """One request to the host, retried while :func:`is_retryable` says so."""
         return await model_request(
             self._model(), messages, model_settings=settings, model_request_parameters=parameters
         )
@@ -780,6 +824,7 @@ class PydanticAiStructuredProvider:
 
 
 __all__ = [
+    "BEDROCK_RETRY_CODES",
     "CONNECT_TIMEOUT_SECONDS",
     "EFFORT_DEGRADE",
     "MAX_ATTEMPTS",
@@ -789,6 +834,7 @@ __all__ = [
     "PydanticAiStructuredProvider",
     "build_model",
     "fold_enum_case",
+    "is_retryable",
     "provider_tag",
     "request_parameters",
     "request_settings",

@@ -656,6 +656,21 @@ class TestRetry:
         assert run(function_provider(script)).verdict is Verdict.BUG
         assert len(script.calls) == 3
 
+    @pytest.mark.parametrize("target", ["bedrock:gpt-6-luna", "bedrock:claude-haiku-5-5"])
+    def test_bedrocks_model_error_status_is_retried_until_the_host_answers(self, target: str):
+        """HTTP 424 has no category in pydantic-ai, so it is not in the transient set."""
+        failed = ModelHTTPError(424, "fake-model", {"message": "The model returned an error."})
+        script = Script(failed, failed, reply())
+        assert run(function_provider(script, target)).verdict is Verdict.BUG
+        assert len(script.calls) == 3
+
+    def test_a_424_from_another_host_is_not_retried(self):
+        failed = ModelHTTPError(424, "fake-model", {"message": "failed dependency"})
+        script = Script(failed)
+        with pytest.raises(ProviderUnavailable):
+            run(function_provider(script, "openai:gpt-6-luna"))
+        assert len(script.calls) == 1
+
     def test_a_transient_error_that_never_clears_is_wrapped_after_ten_attempts(self):
         script = Script(RATE_LIMIT)
         with pytest.raises(

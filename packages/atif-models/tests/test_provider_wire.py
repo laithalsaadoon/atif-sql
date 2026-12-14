@@ -1117,6 +1117,92 @@ class TestRejectedRequest:
         sent.encode("utf-8")  # no surrogate is left to refuse the encoding
 
 
+class TestBedrockRetryCodes:
+    """The Bedrock failures the adapters before this one retried in process still are."""
+
+    @pytest.mark.parametrize("target", BEDROCK_ROUTES)
+    def test_a_model_error_is_tried_ten_times(self, target: str):
+        """HTTP 424, ``ModelErrorException``: the model failed, and asking again may work."""
+        wire = Wire((424, {"message": "The model returned an error (ModelErrorException)."}))
+        with pytest.raises(ProviderUnavailable):
+            run(wire_provider(target, wire))
+        assert len(wire.sent) == 10
+
+    @pytest.mark.parametrize("target", BEDROCK_ROUTES)
+    def test_a_model_error_that_clears_is_answered_on_the_third_request(self, target: str):
+        failed = (424, {"message": "The model returned an error."})
+        wire = Wire(failed, failed, (200, ok_reply(target)))
+        assert run(wire_provider(target, wire)).verdict is Verdict.BUG
+        assert len(wire.sent) == 3
+
+    @pytest.mark.parametrize("target", BEDROCK_ROUTES)
+    @pytest.mark.parametrize(
+        ("code", "status"),
+        [
+            ("ThrottlingException", 429),
+            ("ServiceUnavailableException", 503),
+            ("ModelTimeoutException", 408),
+            ("ModelErrorException", 424),
+            ("ProvisionedThroughputExceededException", 400),
+            ("TooManyRequestsException", 429),
+            ("InternalServerException", 500),
+            ("InternalFailure", 500),
+        ],
+    )
+    def test_every_code_the_old_adapters_retried_is_retried(
+        self, target: str, code: str, status: int
+    ):
+        """Bedrock names the code in ``x-amzn-errortype``, whatever status carries it."""
+        failed: Reply = (
+            status,
+            {"message": "try again"},
+            {"x-amzn-errortype": f"{code}:http://internal.amazon.com/coral/com.amazon.bedrock/"},
+        )
+        wire = Wire(failed, (200, ok_reply(target)))
+        assert run(wire_provider(target, wire)).verdict is Verdict.BUG
+        assert len(wire.sent) == 2
+
+    def test_the_retried_codes_are_the_old_adapters_list(self):
+        from atif_models.infrastructure.pydantic_ai_provider import BEDROCK_RETRY_CODES
+
+        assert (
+            frozenset(
+                {
+                    "ThrottlingException",
+                    "ServiceUnavailableException",
+                    "ModelTimeoutException",
+                    "ModelErrorException",
+                    "ProvisionedThroughputExceededException",
+                    "TooManyRequestsException",
+                    "InternalServerException",
+                    "InternalFailure",
+                }
+            )
+            == BEDROCK_RETRY_CODES
+        )
+
+    @pytest.mark.parametrize(
+        "target", ["openai:gpt-6-luna", "anthropic:claude-haiku-5-5", "google:gemini-4-hydrogen"]
+    )
+    def test_a_424_from_a_vendors_own_api_is_not_bedrocks_and_is_not_retried(self, target: str):
+        wire = Wire((424, {"error": {"message": "failed dependency", "code": 424}}))
+        with pytest.raises(ProviderUnavailable):
+            run(wire_provider(target, wire))
+        assert len(wire.sent) == 1
+
+    @pytest.mark.parametrize("target", BEDROCK_ROUTES)
+    def test_a_validation_error_is_not_retried(self, target: str):
+        failed: Reply = (
+            400,
+            {"message": "Malformed input request."},
+            {"x-amzn-errortype": "ValidationException:http://internal.amazon.com/coral/"},
+        )
+        wire = Wire(failed)
+        with pytest.raises(ProviderUnavailable):
+            run(wire_provider(target, wire))
+        assert len(wire.sent) == 1
+
+
 OPENAI_KEY = "sk-proj-AAAAbbbbCCCCddddEEEEffffGGGGhhhhIIIIjjjjKKKKllllMMMMnnnn"
 BEDROCK_KEY = "ABSKbedrock-api-key-AAAAbbbbCCCCddddEEEEffffGGGGhhhh"
 
