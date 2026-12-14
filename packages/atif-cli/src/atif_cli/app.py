@@ -16,9 +16,11 @@ commands that live in their own modules (``read``, ``find``, ``sessions``,
 * ``materialize``  sync the materialized corpus (RealConverter behind the port)
 * ``status``       corpus freshness — read-only, fast
 * ``query``        SQL over the atif-duck views/macros with classified errors
-* ``analyze``      run the analytics pipelines — CALLS BEDROCK, spends money
-* ``embed``        backfill step embeddings into the Lance store — CALLS BEDROCK
-* ``search``       embed one query string, then kNN over the store — CALLS BEDROCK
+* ``analyze``      run the analytics pipelines; ``--no-dry-run`` CALLS THE MODEL HOST, spends money
+* ``embed``        backfill step embeddings into the Lance store; CALLS THE EMBEDDING PROVIDER,
+  which is paid unless it is the local one
+* ``search``       rank steps for a query; its ``hybrid`` and ``dense`` modes embed the query,
+  so they CALL THE EMBEDDING PROVIDER too
 * ``read``         one session's steps in order with their tool calls and results
 * ``find``         keyword search over messages, tool arguments and tool results
 * ``examples``     derived, test-executed example queries (also ``query --examples``)
@@ -31,11 +33,14 @@ commands that live in their own modules (``read``, ``find``, ``sessions``,
   the DuckLake every corpus is queried through
 * ``corpus``       sub-app: ``slim`` converts a corpus to the compressed layout
 
-A command that reaches Bedrock is marked above because its spend is not
-recoverable. Each one guards itself differently: ``analyze`` defaults to a DRY
-RUN that only plans and estimates, a bare ``embed`` exits 64 rather than
-choosing a scope for the caller, and ``search`` embeds exactly one query
-string per invocation.
+A command that can reach a paid model is marked above because its spend is not
+recoverable. The model host is the one ``ATIF_SQL_LLM_HOST`` names (Amazon
+Bedrock, or the OpenAI, Anthropic or Gemini API) and the embedding provider
+the one ``ATIF_SQL_EMBED_PROVIDER`` names or the corpus's stores decide. Each
+command guards itself differently: ``analyze`` defaults to a DRY RUN that only
+plans and estimates, a bare ``embed`` exits 64 rather than choosing a scope
+for the caller, and ``search`` embeds one query string per invocation in those
+two modes and none in its default ``lexical`` mode.
 
 Two agents
 ----------
@@ -1232,10 +1237,10 @@ def _decided_embed_settings(
 
     ``ATIF_SQL_EMBED_PROVIDER`` and ``ATIF_SQL_GEMMA_VARIANT`` are taken from
     the environment when set. Unset, the stores ``corpus_root`` already holds
-    vectors in decide them (``EmbedSettings.for_corpus``): a corpus with a
-    Cohere store keeps Cohere, and one with no store gets the local provider,
-    so no command reaches the paid provider unless a store or the environment
-    names it. With ``all_corpora`` every corpus the lake holds has a say
+    vectors in decide them (``EmbedSettings.for_corpus``): a corpus that holds
+    one paid provider's store keeps that provider, and one with no store gets
+    the local provider, so no command reaches a paid provider unless a store
+    or the environment names it. With ``all_corpora`` every corpus the lake holds has a say
     (``EmbedSettings.for_corpora``), so the answer doesn't depend on which
     corpus is selected.
 
@@ -1247,8 +1252,10 @@ def _decided_embed_settings(
     Raises
     ------
     atif_embed.domain.errors.EmbeddingProviderUndecided
+        No variable names the provider, and the stores can't decide it:
         ``ATIF_SQL_LANCE_URI`` names a store whose recorded model can't be
-        read, and no variable names the provider.
+        read or belongs to no provider, or the corpus holds stores from two
+        or more paid providers.
     """
     from pydantic import ValidationError
 
@@ -1292,24 +1299,48 @@ def _embed_settings(
         raise SystemExit(err.exit_code) from exc
 
 
+@dataclass(frozen=True, slots=True)
+class _VectorBinding:
+    """What ``query`` and ``status`` bind for vector search.
+
+    ``settings`` is ``None`` when the provider is undecided, and ``undecided``
+    then says why and what to set. ``store`` is the one store to bind, or
+    ``None`` when the corpus holds several paid providers' stores and nothing
+    names one. ``model`` and ``dim`` are the identity the bound store is
+    checked against, ``None`` to bind it unchecked.
+    """
+
+    settings: EmbedSettings | None
+    store: Path | None
+    model: str | None = None
+    dim: int | None = None
+    undecided: str | None = None
+
+
 def _vector_binding(
     fmt: OutputFormat, corpus_root: Path, *, all_corpora: bool = False
-) -> tuple[EmbedSettings | None, Path, str | None, int | None]:
+) -> _VectorBinding:
     """What ``query`` and ``status`` bind: the settings, the store, and the identity to check.
 
-    These two never embed, so an undecided provider doesn't stop them: the
-    settings come back ``None`` with the store ``ATIF_SQL_LANCE_URI`` names
-    and no identity, and the store binds unchecked. It can't be read in that
-    state, so there is nothing a check would protect.
+    These two never embed, so an undecided provider doesn't stop them. When
+    ``ATIF_SQL_LANCE_URI`` names a store whose provider can't be read, that
+    store binds unchecked: it can't be read in that state, so there is nothing
+    a check would protect. When the corpus holds stores from two or more
+    paid providers, no store binds: reading one of them would be a guess at
+    which vectors a caller's query vector belongs with.
     """
     from atif_embed.domain.errors import EmbeddingProviderUndecided
 
     try:
         settings = _decided_embed_settings(fmt, corpus_root, all_corpora=all_corpora)
     except EmbeddingProviderUndecided as exc:
-        return None, Path(str(exc.store)), None, None
+        why = f"{exc}; {exc.hint}" if exc.hint else str(exc)
+        store = Path(str(exc.store)) if exc.store is not None else None
+        return _VectorBinding(settings=None, store=store, undecided=why)
     model, dim = settings.expected_embedding_identity()
-    return settings, settings.resolve_lance_uri(corpus_root), model, dim
+    return _VectorBinding(
+        settings=settings, store=settings.resolve_lance_uri(corpus_root), model=model, dim=dim
+    )
 
 
 def _lake_corpus_roots() -> list[Path]:
@@ -1325,10 +1356,11 @@ def _embed_error(exc: EmbedDomainError) -> ClassifiedError:
     """An embedding ``DomainError`` as the error a command prints.
 
     Terminal against transient decides the exit code: a terminal state (a
-    provider mismatch, the local provider without its extra) needs an
-    operator and exits 78, which the refresh lane answers by suppressing
-    retries; anything else exits 70 and the next tick tries again. The hint
-    is the error's own, when its raiser gave one.
+    provider mismatch, a provider without its extra, a hosted provider with
+    no API key or one it refuses) needs an operator and exits 78, which the
+    refresh lane answers by suppressing retries; anything else exits 70 and
+    the next tick tries again. The hint is the error's own, when its raiser
+    gave one.
     """
     kind = "terminal_state" if exc.terminal else "runtime_error"
     return ClassifiedError(
@@ -1337,6 +1369,31 @@ def _embed_error(exc: EmbedDomainError) -> ClassifiedError:
         message=str(exc),
         hint=exc.hint,
     )
+
+
+def _require_provider_key(embed_settings: EmbedSettings, fmt: OutputFormat) -> None:
+    """Exit 78 when the selected embedding provider reads an API key and none is set.
+
+    For ``search`` in a mode that embeds its query. Without the key the
+    query can't be embedded whatever the store holds, so the search stops
+    here, before it opens its connection, and the error names the variable.
+    Presence is all that is read: no request is made, and a key the provider
+    refuses surfaces from the embedding call with the same exit code. The
+    local and the Bedrock provider read no such variable and pass.
+    """
+    from atif_embed.domain.errors import DomainError
+    from atif_embed.infrastructure.providers import (
+        ensure_provider_installed,
+        missing_provider_key,
+    )
+
+    try:
+        if missing_provider_key(embed_settings):
+            ensure_provider_installed(embed_settings)
+    except DomainError as exc:
+        err = _embed_error(exc)
+        emit_error(err, fmt)
+        raise SystemExit(err.exit_code) from exc
 
 
 def _vector_surface(corpus_root: Path, fmt: OutputFormat) -> dict[str, Any]:
@@ -1351,16 +1408,25 @@ def _vector_surface(corpus_root: Path, fmt: OutputFormat) -> dict[str, Any]:
     import duckdb
 
     from atif_duck.infrastructure.registry import lance_extension_installed
-    from atif_embed.infrastructure.providers import provider_installed
+    from atif_embed.infrastructure.providers import (
+        missing_provider_key,
+        provider_installed,
+        provider_ready,
+    )
 
-    embed_settings, store, _, _ = _vector_binding(fmt, corpus_root)
+    binding = _vector_binding(fmt, corpus_root)
+    embed_settings, store = binding.settings, binding.store
     con = duckdb.connect()
     try:
         installed = lance_extension_installed(con)
     finally:
         con.close()
-    store_present = store.is_dir()
-    if store_present and installed:
+    store_present = store is not None and store.is_dir()
+    if store is None:
+        # Several paid providers' stores and nothing names one: `search` and
+        # `embed` stop on this, and `query` binds no vectors.
+        state, note = "provider_undecided", str(binding.undecided)
+    elif store_present and installed:
         state, note = "ready", f"store at {store}"
     elif store_present:
         state = "extension_missing"
@@ -1374,16 +1440,141 @@ def _vector_surface(corpus_root: Path, fmt: OutputFormat) -> dict[str, Any]:
             "no embeddings store; `atif-sql embed --help` says how to fill one and what a run costs",
         )
     return {
-        # None when ATIF_SQL_LANCE_URI names a store whose recorded model can't
-        # be read and no variable names the provider.
+        # None when no variable names the provider and the stores can't decide it.
         "embed_provider": embed_settings.embed_provider if embed_settings else None,
         "embed_provider_installed": provider_installed(embed_settings) if embed_settings else None,
-        "embeddings_store": str(store),
+        # Installed, and its API key set where it reads one: what `embed` and
+        # an embedding `search` check before they start. The refresh script
+        # reads it to tell when a missing key has been supplied.
+        "embed_provider_ready": provider_ready(embed_settings) if embed_settings else None,
+        # The variables a vendor API's key is read from when none of them is
+        # set. Empty for the local provider, which needs no credential, and
+        # for the Bedrock one, whose AWS credentials only a call can test.
+        "embed_provider_missing_key": (
+            list(missing_provider_key(embed_settings)) if embed_settings else None
+        ),
+        # None when the corpus holds several paid providers' stores and nothing names one.
+        "embeddings_store": str(store) if store is not None else None,
         "lance_extension_installed": installed,
         "embeddings_store_present": store_present,
         "vector_search": state,
         "note": note,
     }
+
+
+#: How long ``status`` waits for the model hosts' readiness check before it
+#: reports a host as not checked. A vendor API's check reads an environment
+#: variable. Amazon Bedrock's asks the AWS SDK's credential chain, which on a
+#: machine with no AWS credentials ends at the instance metadata service: an
+#: address that answers within milliseconds on EC2 and that some networks
+#: leave unanswered until botocore gives up. Measured 2026-12-14 for the whole
+#: check, botocore's import included: 0.10 s with an instance role, 0.11 s
+#: with the metadata service turned off, 2.1 s against an address that never
+#: answers. The bound is five times the first two. The check runs on a thread
+#: beside the rest of the report and the wait counts from the check's start,
+#: so a report that takes this long anyway waits no longer for it.
+HOST_CHECK_SECONDS = 0.5
+
+
+def _start_host_check(fmt: OutputFormat) -> Any:
+    """Start ``status``'s check of the model hosts; return the call that collects the answer.
+
+    The hosts are the ones the six ``analyze`` stages resolve to under the
+    settings in force: ``ATIF_SQL_LLM_HOST``, and any other host a stage's
+    ``ATIF_SQL_LLM_MODEL_<STAGE>`` names. For each, the check says whether a
+    credential is present, by variable name and never by value, and calls no
+    model. A setting the LLM settings refuse exits 64 here, as an embedding
+    setting does.
+
+    The check runs on a daemon thread so that a credential lookup that hangs
+    (see :data:`HOST_CHECK_SECONDS`) can neither delay the report past the
+    bound nor keep the process alive after it. The returned call waits out
+    what is left of the bound and gives ``llm_host``, ``llm_family`` and
+    ``llm_hosts``, one entry per host with its ``stages``, ``ready``
+    (``None`` when the lookup has not answered), ``missing`` (the variables
+    that are unset, any one of which is enough) and ``note`` (what to do,
+    empty for a ready host).
+    """
+    import threading
+    import time
+
+    from pydantic import ValidationError
+
+    from atif_analytics.application.analyze import STAGES, analyze_models, check_analyze_hosts
+    from atif_analytics.infrastructure.settings import AnalyticsSettings
+
+    try:
+        settings = AnalyticsSettings()
+        llm = settings.llm()
+        models = analyze_models(settings, STAGES)
+    except ValidationError as exc:
+        err = _invalid_setting(exc)
+        if err is None:
+            raise
+        emit_error(err, fmt)
+        raise SystemExit(err.exit_code) from exc
+
+    stages_by_host: dict[str, list[str]] = {}
+    for model in models:
+        stages_by_host.setdefault(model["host"], []).append(model["stage"])
+    outcome: list[Any] = []
+
+    def check() -> None:
+        try:
+            outcome.append(check_analyze_hosts(settings, STAGES))
+        except Exception as exc:  # noqa: BLE001 - handed to the main thread, which raises it
+            outcome.append(exc)
+
+    started = time.monotonic()
+    worker = threading.Thread(target=check, name="atif-sql-host-check", daemon=True)
+    worker.start()
+
+    def collect() -> dict[str, Any]:
+        worker.join(max(0.0, HOST_CHECK_SECONDS - (time.monotonic() - started)))
+        answer = outcome[0] if outcome else []
+        if isinstance(answer, Exception):
+            raise answer
+        checked = {host.host: host for host in answer}
+        hosts: list[dict[str, Any]] = []
+        for host, stages in stages_by_host.items():
+            found = checked.get(host)
+            if found is None:
+                entry = {
+                    "ready": None,
+                    "missing": [],
+                    "note": "the credential lookup for this host did not answer within "
+                    f"{HOST_CHECK_SECONDS:g} s; a paid run makes the same check without the "
+                    "time limit before it calls anything",
+                }
+            else:
+                entry = {"ready": found.ready, "missing": list(found.missing), "note": found.hint}
+            hosts.append({"host": host, "stages": stages, **entry})
+        return {"llm_host": llm.llm_host, "llm_family": llm.llm_family, "llm_hosts": hosts}
+
+    return collect
+
+
+def _host_lines(block: dict[str, Any]) -> list[str]:
+    """``status``'s ``model host`` lines: one per host the ``analyze`` stages call.
+
+    Each says whether the host has a credential and, when it has none, what
+    to set. The line of the host ``ATIF_SQL_LLM_HOST`` names also says which
+    command calls it, because a host that is not ready stops that command and
+    no other.
+    """
+    states = {True: "ready", False: "not ready", None: "not checked"}
+    lines: list[str] = []
+    for entry in block["llm_hosts"]:
+        if entry["host"] == block["llm_host"]:
+            what = (
+                f"{block['llm_family']} models, which only a paid "
+                "`atif-sql analyze --no-dry-run` calls"
+            )
+        else:
+            what = f"the model of the {', '.join(entry['stages'])} stage"
+        detail = f"{what}; {entry['note']}" if entry["note"] else what
+        lines.append(f"model host:   {entry['host']}  {states[entry['ready']]}  ({detail})")
+    return lines
 
 
 def _lake_surface(corpus_root: Path) -> dict[str, Any]:
@@ -1515,10 +1706,12 @@ def status(
       ``json`` when none does, ``mixed`` in between.
     - ``vector search``: whether ``search`` and the ``semantic_search`` macro
       can reach an embeddings store: ``ready``, ``no_store`` (nothing is
-      embedded yet; ``atif-sql embed --help`` says what a run costs), or
+      embedded yet; ``atif-sql embed --help`` says what a run costs),
       ``extension_missing`` (a store exists and DuckDB's lance extension is not
-      installed: run ``atif-sql embed --install-extension``). ``status`` reads
-      DuckDB's local extension listing and installs nothing.
+      installed: run ``atif-sql embed --install-extension``), or
+      ``provider_undecided`` (the corpus holds stores from two or more paid
+      embedding providers: name one with ``ATIF_SQL_EMBED_PROVIDER``).
+      ``status`` reads DuckDB's local extension listing and installs nothing.
     - ``lake``: ``ready`` when ``query`` reads this corpus from the lake, else
       ``absent``, ``stale``, ``extension_missing`` or ``corpus_missing``. The
       JSON form adds ``pending``, the sessions of this corpus waiting for a lake
@@ -1530,6 +1723,30 @@ def status(
       ``extension_missing`` (``atif-sql lake rebuild`` installs DuckDB's lance
       extension). The JSON form adds ``text_index``: the passage counts and the
       lake snapshot the index reflects.
+    - ``model host``: the host a paid ``atif-sql analyze --no-dry-run`` would
+      call (``ATIF_SQL_LLM_HOST``, ``bedrock`` unless set), its model family,
+      and whether a credential for it is present: ``ready``, ``not ready`` with
+      the variable to set, or ``not checked``. No other command calls a model
+      host, so ``not ready`` stops that one command and nothing else. A stage
+      whose model setting names another host adds a line for that host. The
+      JSON form has ``llm_host``, ``llm_family`` and ``llm_hosts``, one entry
+      per host with ``stages``, ``ready`` (null for not checked), ``missing``
+      (the variables that are unset; any one is enough) and ``note``.
+
+    The embedding side is in the JSON form as ``embed_provider``,
+    ``embed_provider_installed``, ``embed_provider_ready`` (installed, and its
+    API key set when it reads one) and ``embed_provider_missing_key``.
+
+    ## What the host check costs
+
+    The check reads whether a credential is present and never its value, and
+    sends nothing to a model host. For the OpenAI, Anthropic and Gemini APIs
+    that is one environment variable. For Amazon Bedrock it is the AWS SDK's
+    credential lookup, which can wait on the network on a machine with no AWS
+    credentials, so ``status`` gives it half a second beside the rest of the
+    report and prints ``not checked`` when it has not answered. A real
+    ``analyze`` run makes the same check with no time limit before it calls
+    anything.
 
     The JSON form carries the resolved ``agent`` and both roots, so an
     unattended run can confirm which corpus it reported on.
@@ -1547,8 +1764,9 @@ def status(
     - 0: the report, or the timing, was printed
     - 2 ``no_embeddings``: ``--vector-probe`` found no store, or one with no
       rows
-    - 64 ``invalid_input``: an ``--agent`` that names no agent, or an embedding
-      setting the provider can't take
+    - 64 ``invalid_input``: an ``--agent`` that names no agent, an embedding
+      setting the provider can't take, or a model host setting that names a
+      host, family or model that does not exist or that the host does not serve
     - 70 ``runtime_error``: a DuckDB error during the probe's scan, classified
       as ``query`` classifies one
     - 78 ``extension_missing``: ``--vector-probe`` without the lance extension,
@@ -1592,6 +1810,8 @@ def status(
     from atif_duck.infrastructure.columnar import columnar_coverage
 
     settings = _corpus_settings(source_root, corpus_root, agent)
+    # Started first: the check runs beside the scan below and is collected last.
+    collect_host_check = _start_host_check(fmt)
     layout = CorpusLayout(corpus_root=settings.corpus_root)
     quiesce = quiesce_seconds if quiesce_seconds is not None else settings.quiesce_seconds
 
@@ -1633,6 +1853,7 @@ def status(
     from atif_cli.text_index import text_search_surface
 
     text_block = text_search_surface(settings.corpus_root)
+    host_block = collect_host_check()
     if resolve_format(fmt) is OutputFormat.TABLE:
         print(f"agent:        {settings.agent.value}")
         print(f"source root:  {settings.source_root}")
@@ -1662,6 +1883,8 @@ def status(
         print(f"vector search: {vector['vector_search']}  ({vector['note']})")
         print(f"lake:         {lake_block['state']}  ({lake_block['note']})")
         print(f"text search:  {text_block['text_search']}  ({text_block['note']})")
+        for line in _host_lines(host_block):
+            print(line)
     else:
         emit_json(
             {
@@ -1684,6 +1907,8 @@ def status(
                 "layout": storage.as_dict(),
                 "embed_provider": vector["embed_provider"],
                 "embed_provider_installed": vector["embed_provider_installed"],
+                "embed_provider_ready": vector["embed_provider_ready"],
+                "embed_provider_missing_key": vector["embed_provider_missing_key"],
                 "embeddings_store": vector["embeddings_store"],
                 "lance_extension_installed": vector["lance_extension_installed"],
                 "embeddings_store_present": vector["embeddings_store_present"],
@@ -1691,6 +1916,7 @@ def status(
                 "lake": lake_block,
                 "text_search": text_block["text_search"],
                 "text_index": text_block,
+                **host_block,
             },
             fmt,
         )
@@ -2101,9 +2327,7 @@ def query(
     from atif_duck.infrastructure.registry import analytics_roots, register
 
     settings = _corpus_settings(None, corpus_root, agent)
-    embed_settings, lance_uri, expected_model, expected_dim = _vector_binding(
-        fmt, settings.corpus_root, all_corpora=all_corpora
-    )
+    binding = _vector_binding(fmt, settings.corpus_root, all_corpora=all_corpora)
     if all_corpora and not lake:
         err = ClassifiedError(
             kind="invalid_input",
@@ -2129,11 +2353,11 @@ def query(
                 sources = register(
                     con,
                     settings.corpus_root,
-                    lance_uri=lance_uri,
-                    expected_model=expected_model,
-                    expected_dim=expected_dim,
+                    lance_uri=binding.store,
+                    expected_model=binding.model,
+                    expected_dim=binding.dim,
                     lake=lake_reader,
-                    lance_uris=_embedding_stores(lake_reader, embed_settings, "query"),
+                    lance_uris=_bound_stores(lake_reader, binding, "query"),
                     # Only a statement that names the macro pays for loading
                     # the lance extension. A name, not a mention: a comment or
                     # a string that says search_text loads nothing, and the
@@ -2259,7 +2483,7 @@ def _embedding_stores(
             continue
         others = embed_settings.stores_with_vectors(corpora[name].root)
         left_out.append(
-            f"{name} ({_OTHER_STORE_NOTES[others[0]]})" if others else f"{name} (nothing embedded)"
+            f"{name} ({_other_store_note(others[0])})" if others else f"{name} (nothing embedded)"
         )
     if left_out:
         using = embed_settings.embed_provider
@@ -2275,16 +2499,45 @@ def _embedding_stores(
     return stores or None
 
 
-#: Why a corpus is left out of an ``--all-corpora`` read, by the store it does
-#: hold vectors in (a ``STORE_DIRNAME`` key), with the variable that reads it.
-_OTHER_STORE_NOTES: dict[str, str] = {
-    "cohere": "its vectors are Cohere's; ATIF_SQL_EMBED_PROVIDER=cohere reads it, and each "
-    "search then pays for one query embedding on Amazon Bedrock",
-    "gemma": "its vectors are the local model's fp32 variant; ATIF_SQL_EMBED_PROVIDER=gemma "
-    "with ATIF_SQL_GEMMA_VARIANT=fp32 reads it",
-    "gemma-q4": "its vectors are the local model's q4 variant; ATIF_SQL_EMBED_PROVIDER=gemma "
-    "with ATIF_SQL_GEMMA_VARIANT=q4 reads it",
-}
+def _bound_stores(lake_reader: Any, binding: _VectorBinding, command: str) -> list[Path] | None:
+    """The stores ``query`` binds in place of ``binding.store``, or ``None`` to bind that one.
+
+    Every lake corpus's store under ``--all-corpora`` (:func:`_embedding_stores`).
+    An empty list when the binding has no store, which binds
+    ``message_embeddings`` empty: the corpus holds several paid providers'
+    stores and nothing names one. One warning says so, because a vector
+    query then finds nothing however much is embedded.
+    """
+    if binding.settings is None and binding.store is None:
+        from loguru import logger
+
+        logger.warning("{} binds no embeddings store: {}", command, binding.undecided)
+        return []
+    return _embedding_stores(lake_reader, binding.settings, command)
+
+
+def _other_store_note(store: str) -> str:
+    """Why a corpus is left out of an ``--all-corpora`` read, and the variable that reads it.
+
+    ``store`` is the key of the store the corpus does hold vectors in (a key
+    of atif-embed's ``STORE_DIRNAME``). The note comes from that store's
+    provider row, so a provider added to the table has one: whose vectors
+    they are, the setting that reads them, and, for a paid provider, what a
+    search that embeds its query then costs and where.
+    """
+    from atif_embed.domain.provider_table import PROVIDERS, STORE_PROVIDER
+
+    spec = PROVIDERS[STORE_PROVIDER[store]]
+    if not spec.paid:
+        variant = "q4" if store.endswith("-q4") else "fp32"
+        return (
+            f"its vectors are the local model's {variant} variant; "
+            f"ATIF_SQL_EMBED_PROVIDER={spec.name} with ATIF_SQL_GEMMA_VARIANT={variant} reads it"
+        )
+    return (
+        f"its vectors are {spec.label}'s; ATIF_SQL_EMBED_PROVIDER={spec.name} reads it, and each "
+        f"search in a mode that embeds its query then pays for one embedding on {spec.host}"
+    )
 
 
 def _attach_query_lake(
@@ -2470,17 +2723,15 @@ def registered_connection(
                     else None
                 )
                 if vss:
-                    embed_settings, lance_uri, expected_model, expected_dim = _vector_binding(
-                        fmt, root, all_corpora=all_corpora
-                    )
+                    binding = _vector_binding(fmt, root, all_corpora=all_corpora)
                     register(
                         con,
                         root,
-                        lance_uri=lance_uri,
-                        expected_model=expected_model,
-                        expected_dim=expected_dim,
+                        lance_uri=binding.store,
+                        expected_model=binding.model,
+                        expected_dim=binding.dim,
                         lake=lake_reader,
-                        lance_uris=_embedding_stores(lake_reader, embed_settings, command),
+                        lance_uris=_bound_stores(lake_reader, binding, command),
                         text_index=text,
                     )
                 else:
@@ -2528,11 +2779,38 @@ def analyze(
 
     A dry run unless ``--no-dry-run`` is given: it prints each stage's plan and
     a cost estimate, and calls no model. With ``--no-dry-run`` the stages call
-    language models on Amazon Bedrock with the AWS credentials in your
-    environment, and your AWS account is billed. A real run stops at 50 sessions
-    per stage and at 25 USD unless ``--max-sessions`` and ``--max-cost-usd`` (or
-    their settings) say otherwise, and a run the dollar ceiling stopped reports
+    language models on the model host ``ATIF_SQL_LLM_HOST`` names, with the
+    credential that host reads from your environment, and the account behind
+    that credential is billed. A real run stops at 50 sessions per stage and at
+    25 USD unless ``--max-sessions`` and ``--max-cost-usd`` (or their settings)
+    say otherwise, and a run the dollar ceiling stopped reports
     ``budget_exhausted`` in its summary.
+
+    ## The model host
+
+    ``ATIF_SQL_LLM_HOST`` names who receives the calls of a real run and bills
+    them:
+
+    - ``bedrock`` (the default): Amazon Bedrock, with the AWS credentials in
+      your environment or a Bedrock API key in ``AWS_BEARER_TOKEN_BEDROCK``.
+      It serves the OpenAI and the Anthropic models.
+    - ``openai``: the OpenAI API, with ``OPENAI_API_KEY``.
+    - ``anthropic``: the Anthropic API, with ``ANTHROPIC_API_KEY``.
+    - ``google``: the Gemini API, with ``GOOGLE_API_KEY`` or
+      ``GEMINI_API_KEY``.
+
+    Each stage calls a model of one size class, ``small``, ``medium``,
+    ``large`` or ``xlarge`` (``ATIF_SQL_LLM_SIZE_<STAGE>``), unless
+    ``ATIF_SQL_LLM_MODEL_<STAGE>`` names a model, as ``name`` or as
+    ``host:name`` to send that one stage to another host. The summary's
+    ``models`` lists the host and the model of every stage of the run, and each
+    stage's dry-run plan carries its ``host`` beside its ``model``.
+
+    A real run first checks that every host its stages call has a credential.
+    A host without one stops the run with exit 78 before a session is read or
+    a model is called, and the error names the host and the variable to set. A
+    dry run makes no such check, since it calls nothing. ``atif-sql status``
+    reports the same readiness.
 
     ``--skip-<stage>`` leaves one of the four default stages out, and
     ``--narrate`` and ``--review`` add the two stages that are off by default.
@@ -2553,7 +2831,17 @@ def analyze(
 
     - 0: the run, or the dry run, finished; the summary on stdout says what each
       stage did
+    - 64 ``invalid_input``: a setting names a host, a model family or a model
+      that does not exist, or one the selected host does not serve
     - 77 ``root_refused``: running as uid 0 without ``ATIF_SQL_ALLOW_ROOT=1``
+    - 78 ``host_not_ready``: with ``--no-dry-run``, a model host has no
+      credential, which is checked before anything is called, or a host
+      answered the run with a named misconfiguration (a refused key or
+      permission, a model it does not have, a feature it does not support, a
+      used-up quota). In the second case the rows finished before it are
+      kept, and no later stage runs. A request rejected for any other reason
+      is its one session's: the session is queued for retry and the run
+      carries on
 
     Parameters
     ----------
@@ -2571,8 +2859,8 @@ def analyze(
         the remaining work stops cleanly and the summary flags
         ``budget_exhausted``.
     no_dry_run
-        Run the stages for real. This calls paid models; without it nothing is
-        spent.
+        Run the stages for real. This calls paid models on the model host;
+        without it nothing is spent.
     llm_only
         Accepted and ignored: every stage is an LLM stage. It stays so that
         existing crontab lines and scripts still parse.
@@ -2614,7 +2902,12 @@ def analyze(
     # A no-op since the structural stages were cut (2026-09-27): every stage is an LLM stage.
     del llm_only
 
-    from atif_analytics.application.analyze import run_analyze
+    from atif_analytics.application.analyze import (
+        ProviderMisconfigured,
+        analyze_models,
+        run_analyze,
+        selected_stages,
+    )
     from atif_analytics.infrastructure.settings import AnalyticsSettings
 
     settings = AnalyticsSettings()
@@ -2633,6 +2926,19 @@ def analyze(
     if max_cost_usd is not None:
         settings = settings.model_copy(update={"llm_max_cost_usd_per_run": max_cost_usd})
 
+    stages = selected_stages(
+        skip_classify=skip_classify,
+        skip_conflicts=skip_conflicts,
+        skip_friction=skip_friction,
+        skip_perceived=skip_perceived,
+        narrate=narrate,
+        review=review,
+    )
+    if no_dry_run:
+        # Before the lake is opened or a session is read: a host with no
+        # credential would fail every call of its stages.
+        _require_ready_hosts(settings, stages, fmt)
+
     source = _analyze_lake_source(settings.corpus_root) if lake else None
     try:
         summary = run_analyze(
@@ -2648,13 +2954,68 @@ def analyze(
             review=review,
             source=source,
         )
+    except ProviderMisconfigured as exc:
+        # A named misconfiguration (a refused key, a model the host does not
+        # have, a used-up quota): no retry of this run can succeed, so it
+        # exits as the missing credential does. The message is the adapter's
+        # one line, which carries no credential value.
+        err = ClassifiedError(
+            kind="host_not_ready",
+            exit_code=EXIT_CODES["host_not_ready"],
+            message=f"the {exc.host} model host ended the run: {exc}",
+            hint=exc.hint or None,
+        )
+        emit_error(err, fmt)
+        raise SystemExit(err.exit_code) from exc
     finally:
         if source is not None:
             source.close()
     if source is not None:
         summary["sessions_read_from_files"] = len(source.from_files)
         summary["lake_read_failed"] = source.failed
+    # Who receives each stage's calls, and which model: a dry run's reader sees
+    # what a real run would bill, and a real run's record says who was billed.
+    summary["models"] = analyze_models(settings, stages)
     emit_json(summary, fmt)
+
+
+def _require_ready_hosts(settings: Any, stages: tuple[str, ...], fmt: OutputFormat) -> None:
+    """Exit 78 unless every model host ``stages`` call has a credential to send.
+
+    The check reads the environment and, for Amazon Bedrock, asks the AWS
+    SDK's credential chain. It calls no model, and the error names variables
+    and never a value. Presence is all it can know: a key the host refuses
+    surfaces from the first call as the same exit code.
+    """
+    from atif_analytics.application.analyze import check_analyze_hosts
+
+    not_ready = [host for host in check_analyze_hosts(settings, stages) if not host.ready]
+    if not not_ready:
+        return
+    lacking = "; ".join(f"{host.host} ({_credential_gap(host)})" for host in not_ready)
+    err = ClassifiedError(
+        kind="host_not_ready",
+        exit_code=EXIT_CODES["host_not_ready"],
+        message=f"no credential for a model host this run calls: {lacking}. Nothing was "
+        "read and no model was called",
+        hint="; ".join(f"for {host.host}, {host.hint}" for host in not_ready)
+        + ". A bare `atif-sql analyze` previews the run at no cost, and ATIF_SQL_LLM_HOST "
+        "selects another host",
+    )
+    emit_error(err, fmt)
+    raise SystemExit(err.exit_code)
+
+
+def _credential_gap(host: Any) -> str:
+    """What a host that is not ready lacks, by variable name: ``OPENAI_API_KEY is not set``.
+
+    ``host`` is one entry of ``check_analyze_hosts``. Amazon Bedrock takes a
+    Bedrock API key or AWS credentials, so its gap names both.
+    """
+    unset = f"{' or '.join(host.missing)} is not set"
+    if host.host == "bedrock":
+        return f"the AWS credential chain found nothing and {unset}"
+    return unset
 
 
 def _analyze_lake_source(corpus_root: Path) -> Any:
@@ -2684,7 +3045,7 @@ def _analyze_lake_source(corpus_root: Path) -> Any:
 def _install_lance_extension(fmt: OutputFormat, *, quiet: bool = False) -> None:
     """``INSTALL lance; LOAD lance`` on a throwaway connection.
 
-    The one network reach outside Bedrock, so it lives behind ``embed``.
+    A download, and no model call, so it lives behind ``embed``.
     With ``quiet`` (a real embed run) a failure is a warning rather than an
     exit: the backfill itself still runs, and ``status`` will keep saying
     the extension is missing until a later attempt succeeds. Without
@@ -2747,24 +3108,40 @@ def embed(
     ``~/.atif-sql/models``: 207 MB for the ``q4`` variant, 1,117 MB for
     ``fp32``.
 
-    Paid under the ``cohere`` provider: each step embedded is sent to Cohere
-    Embed v4 on Amazon Bedrock (``global.cohere.embed-v4:0``) with the AWS
-    credentials in your environment, and your AWS account is billed.
+    Paid under each of the other providers. Each step embedded is sent to a
+    hosted model, and the account behind the credential is billed:
+
+    - ``cohere``: Cohere Embed v4 on Amazon Bedrock
+      (``global.cohere.embed-v4:0``), with the AWS credentials in your
+      environment.
+    - ``openai``: ``text-embedding-3-large`` on the OpenAI API, with
+      ``OPENAI_API_KEY``.
+    - ``google``: ``gemini-embedding-2`` on the Gemini API, with
+      ``GOOGLE_API_KEY`` or ``GEMINI_API_KEY``.
+    - ``cohere-api``: ``embed-v5.0-pro`` on the Cohere API, with
+      ``CO_API_KEY``. It needs the ``cohere`` extra (``uv tool install
+      'atif-sql[cohere]'``).
 
     ``ATIF_SQL_EMBED_PROVIDER`` names the provider. When it is unset, a corpus
-    that already holds a Cohere store keeps ``cohere`` and every other corpus
-    gets ``gemma``, so a run is paid only where a store or the variable says
-    so. ``--dry-run`` needs no scope, spends nothing and prints the plan, the
-    provider included. A real run needs an explicit scope, ``--limit N`` or
-    ``--all``: a bare ``atif-sql embed`` exits 64, so a mistyped command can't
-    start a full backfill.
+    that already holds one paid provider's store keeps that provider and a
+    corpus with no store gets ``gemma``, so a run is paid only where a store
+    or the variable says so. An API key in the environment selects nothing. On
+    a corpus that holds stores from two or more paid providers a run, dry or
+    real, exits 78 until the variable names one. ``--dry-run`` needs no scope, spends nothing and
+    prints the plan, the provider included. A real run needs an explicit
+    scope, ``--limit N`` or ``--all``: a bare ``atif-sql embed`` exits 64, so a
+    mistyped command can't start a full backfill.
 
     ## Stores
 
-    ``cohere`` writes ``<corpus_root>/embeddings_lance``. ``gemma`` writes
-    ``<corpus_root>/embeddings_lance_gemma_q4`` under its ``q4`` variant and
-    ``<corpus_root>/embeddings_lance_gemma`` under ``fp32``, whose vectors are
-    not interchangeable. ``ATIF_SQL_GEMMA_VARIANT`` names the variant. When it
+    Each provider writes a directory of its own under the corpus root, so
+    switching providers never mixes two models' vectors: ``embeddings_lance``
+    for ``cohere``, ``embeddings_lance_openai`` for ``openai``,
+    ``embeddings_lance_google`` for ``google`` and
+    ``embeddings_lance_cohere_api`` for ``cohere-api``. ``gemma`` writes
+    ``embeddings_lance_gemma_q4`` under its ``q4`` variant and
+    ``embeddings_lance_gemma`` under ``fp32``, whose vectors are not
+    interchangeable. ``ATIF_SQL_GEMMA_VARIANT`` names the variant. When it
     is unset, a corpus that already holds the ``fp32`` store keeps ``fp32``
     and every other corpus gets ``q4``. Each store is stamped with its model
     and width, and ``search`` reads the store of the provider selected when
@@ -2817,12 +3194,16 @@ def embed(
     - 0: success
     - 64 ``invalid_input``: a real run with neither ``--limit`` nor ``--all``,
       or an embedding setting the provider can't take
-    - 70 ``runtime_error``: a Bedrock, local model, DuckDB or Lance failure;
-      safe to retry
+    - 70 ``runtime_error``: a failure of the embedding provider, DuckDB or
+      Lance that a later run may not meet (a hosted provider that is
+      unreachable or out of quota, say); safe to retry
     - 78 ``terminal_state``: the store or its configuration needs an operator,
-      so a retry can't succeed. The gemma provider without the ``local`` extra
-      is one: the run stops before it downloads or writes anything, and the
-      hint gives the install and ``ATIF_SQL_EMBED_PROVIDER=cohere``
+      so a retry can't succeed. A provider without its extra (``local`` for
+      ``gemma``, ``cohere`` for ``cohere-api``) and a hosted provider whose
+      API key is not set are two: the run stops before it downloads or writes
+      anything, and the hint gives the install or the variable to set, and the
+      other providers. A key or a model the provider refuses is a third, met
+      on the first request
     - 78 ``lake_unavailable``: ``--prune-orphans`` without a usable lake, or a
       real prune while sessions wait for a lake write
 
@@ -2990,8 +3371,9 @@ def _prune_orphans(corpus_root: Path | None, *, dry_run: bool, fmt: OutputFormat
 # Two rankings and their fusion behind one command. `--mode lexical` (the
 # default) is atif_cli.search_text: the `search_text` macro over the lake's
 # text index, no model call. `--mode dense` is the body below: embed the query
-# text with the selected provider (Cohere's `search_query` mode, or
-# EmbeddingGemma's `SearchQuery` prompt), run DuckDB's cosine kNN over the
+# text with the selected provider, in the form that provider gives a query
+# (Cohere's `search_query` input type, EmbeddingGemma's and Gemini's query
+# prompt; OpenAI has none), run DuckDB's cosine kNN over the
 # Lance-backed `message_embeddings` view (`register_vss` checks the store's
 # provider before it binds, so a store written by another provider raises in
 # place of returning scores that mean nothing), then join back to `steps` on
@@ -3032,7 +3414,9 @@ def search(
     ## What is free
 
     A search is free unless a mode that embeds the query, ``hybrid`` or
-    ``dense``, runs on a corpus whose embedding provider is ``cohere``. The
+    ``dense``, runs on a corpus whose embedding provider is a paid one:
+    ``cohere``, ``openai``, ``google`` or ``cohere-api``. Under ``gemma`` the
+    query is embedded on this machine at no charge. The
     mode comes from ``--mode``, or from ``ATIF_SQL_SEARCH_MODE`` when the flag
     is absent, so check that variable before you call a plain ``search`` free:
     with ``hybrid`` or ``dense`` there, a search with no ``--mode`` embeds its
@@ -3053,12 +3437,15 @@ def search(
     run: use ``find`` for part of one.
 
     ``--mode dense`` ranks step messages by the cosine similarity of their
-    embeddings to the query's. It embeds the query first: under the ``cohere``
-    provider that is one call to Cohere Embed v4 on Amazon Bedrock with the AWS
-    credentials in your environment, billed to your AWS account, and with
-    ``ATIF_SQL_EMBED_PROVIDER=gemma`` the query is embedded on this machine at
-    no charge. It reads step messages only, and only the steps ``atif-sql
-    embed`` has reached. It always returns its nearest steps, however far
+    embeddings to the query's. It embeds the query first, with the provider
+    that embedded the corpus: under ``gemma`` on this machine at no charge,
+    and under a paid provider with one call to that provider's model, billed
+    to the account behind the credential (Cohere Embed v4 on Amazon Bedrock
+    with your AWS credentials under ``cohere``; the OpenAI, Gemini or Cohere
+    API with that vendor's API key under ``openai``, ``google`` or
+    ``cohere-api``). A provider whose API key is not set stops the search
+    with exit 78 before any request is made. It reads step messages only,
+    and only the steps ``atif-sql embed`` has reached. It always returns its nearest steps, however far
     they are from the query: read ``sim`` before you trust one. One search
     uses one provider: under ``--all-corpora`` a corpus embedded by another is
     left out and named in a warning, and a mix of providers searches with the
@@ -3075,12 +3462,12 @@ def search(
     (use ``--mode dense``), and it does not rank tool results or tool
     arguments by meaning: those are matched by their words only. The dense
     side is ``--mode dense``'s in every respect, provider, credentials, errors
-    and exit codes, so under the ``cohere`` provider it is one paid query
-    embedding per search. Under the local provider a step counts as found by
-    meaning only at a similarity of 0.76 or more, so a hybrid search can come
-    back empty; the ``cohere`` provider has no such floor, and a hybrid
-    search there returns its nearest steps as ``dense`` does. ``ranking``
-    names the provider and the floor.
+    and exit codes, so under a paid provider it is one paid query embedding
+    per search. Under the local provider a step counts as found by meaning
+    only at a similarity of 0.76 or more, so a hybrid search can come back
+    empty; no paid provider has such a floor, and a hybrid search there
+    returns its nearest steps as ``dense`` does. ``ranking`` names the
+    provider and the floor.
 
     ## Before the first search
 
@@ -3099,8 +3486,9 @@ def search(
 
     The ``dense`` and ``hybrid`` modes need the embeddings store to hold rows.
     ``atif-sql embed --all --dry-run`` previews the run that fills it at no
-    cost, and ``atif-sql embed --limit N`` or ``--all`` runs it, which is paid
-    under the ``cohere`` provider (``atif-sql embed --help`` has the detail).
+    cost, and ``atif-sql embed --limit N`` or ``--all`` runs it, which is free
+    under ``gemma`` and paid under each of the other providers (``atif-sql
+    embed --help`` has the detail).
     With no store or an empty one, both exit 2 (``no_embeddings``) before the
     query is embedded.
 
@@ -3221,9 +3609,12 @@ def search(
       and DuckDB's lance extension is not installed; run ``atif-sql embed
       --install-extension``
     - 78 ``lake_unavailable``: ``--all-corpora`` without a usable lake
-    - 78 ``terminal_state``: ``dense`` or ``hybrid`` mode, and the gemma
-      provider is selected without the ``local`` extra installed, or the store
-      holds a Lance dataset the extension can't open
+    - 78 ``terminal_state``: ``dense`` or ``hybrid`` mode, and the embedding
+      provider can't run as it is configured (its extra is not installed, a
+      hosted provider's API key is not set or is refused, or the corpus holds
+      stores from two or more paid providers and ``ATIF_SQL_EMBED_PROVIDER``
+      names none), or the store holds a Lance dataset the extension can't
+      open. A key that is not set is found before any request is made
 
     Parameters
     ----------
@@ -3232,10 +3623,9 @@ def search(
     mode
         How to rank: ``lexical`` (BM25 over the text index, no model call),
         ``hybrid`` (the lexical ranking fused with the dense one; embeds the
-        query, which is paid under the ``cohere`` provider) or ``dense``
-        (cosine similarity over embeddings; embeds the query, which is paid
-        under the ``cohere`` provider). Default: ``ATIF_SQL_SEARCH_MODE``,
-        else ``lexical``.
+        query, which is paid under every provider but ``gemma``) or ``dense``
+        (cosine similarity over embeddings; embeds the query, at the same
+        cost). Default: ``ATIF_SQL_SEARCH_MODE``, else ``lexical``.
     k
         How many hits to return; at most 100 in the lexical and hybrid modes.
     surfaces
@@ -3348,6 +3738,7 @@ def search(
     text_index = text_index_layout() if hybrid else None
     settings = _corpus_settings(None, corpus_root)
     embed_settings = _embed_settings(fmt, settings.corpus_root, all_corpora=all_corpora)
+    _require_provider_key(embed_settings, fmt)
     expected_model, expected_dim = embed_settings.expected_embedding_identity()
     lance_uri = embed_settings.resolve_lance_uri(settings.corpus_root)
 
@@ -3548,7 +3939,7 @@ def search_rows(
     """Run ``search``'s kNN on a registered connection; return ``(columns, rows)``.
 
     Separate from the command so the same statement runs over a query vector
-    the caller already has (the tests' fixed vectors; no Bedrock call).
+    the caller already has (the tests' fixed vectors; no model call).
 
     ``since`` and ``until`` bound the step's time (naive UTC, ``since``
     inclusive, ``until`` exclusive) and ``kinds`` its session's kind

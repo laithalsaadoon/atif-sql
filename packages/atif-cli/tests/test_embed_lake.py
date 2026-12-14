@@ -921,8 +921,9 @@ class TestAllCorporaAcrossProviders:
         (line,) = [line for line in lines if "--all-corpora reads embeddings" in line]
         assert "search --all-corpora reads embeddings with the gemma (q4) provider" in line
         assert "read corpus-two" in line
-        assert "left out corpus-one (its vectors are Cohere's" in line
+        assert "left out corpus-one (its vectors are Cohere Embed v4's" in line
         assert "ATIF_SQL_EMBED_PROVIDER=cohere reads it" in line
+        assert "then pays for one embedding on Amazon Bedrock" in line
 
     def test_naming_cohere_reads_the_cohere_corpus_and_says_so(
         self,

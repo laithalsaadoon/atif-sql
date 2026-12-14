@@ -33,9 +33,11 @@ _API_KEY_VARIABLES = (
     "CO_API_KEY",
 )
 
-#: The variables that send an SDK's requests to another endpoint. A developer's
-#: shell can point one at a gateway that holds a real key of its own, so a
-#: missing key variable alone would not keep a test from spending.
+#: The variables that send a vendor SDK's requests to another endpoint when a
+#: client is built without one. atif-sql's adapters name each vendor's own
+#: endpoint, so these do not move its calls; a developer's shell can hold them
+#: for another tool, and the tests run without them all the same, so that a
+#: client built any other way has no gateway to reach.
 _BASE_URL_VARIABLES = (
     "OPENAI_BASE_URL",
     "ANTHROPIC_BASE_URL",

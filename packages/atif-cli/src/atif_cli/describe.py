@@ -43,7 +43,8 @@ _NEAREST = 3
 _REQUIRES_HINT: dict[str, str] = {
     "analytics": "it binds once `atif-sql analyze --no-dry-run` has written its parquet "
     "(the narration views need --narrate, the review views --review); that run calls paid "
-    "models on Amazon Bedrock, and a bare `atif-sql analyze` previews it at no cost",
+    "models on the model host ATIF_SQL_LLM_HOST names (Amazon Bedrock unless it is set), and a "
+    "bare `atif-sql analyze` previews it at no cost",
     "vss": f"it needs the embeddings store: {EMBED_HINT}",
     "core": "is the corpus materialized? run `atif-sql materialize`",
     "text": "it needs the text index: run `atif-sql materialize` over a lake "

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
-"""Time the exact kNN scan ``search`` runs, with no Bedrock call and no network.
+"""Time the exact kNN scan ``search`` runs, with no model call and no network.
 
 ``atif-sql status --vector-probe`` runs this, and the nightly compact lane in
 ``scripts/atif-sql-refresh.sh`` logs the result for each corpus. ``search``
