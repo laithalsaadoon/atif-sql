@@ -1725,6 +1725,54 @@ class TestPinnedEndpoints:
         assert "x-gateway-token" not in headers
         assert headers["authorization"] == "Bearer sk-test-not-a-key"
 
+    @pytest.mark.parametrize(
+        ("target", "variable", "client_class"),
+        [
+            ("anthropic:claude-haiku-5-5", "ANTHROPIC_CUSTOM_HEADERS", "anthropic.AsyncAnthropic"),
+            (
+                "bedrock:claude-haiku-5-5",
+                "ANTHROPIC_CUSTOM_HEADERS",
+                "anthropic.lib.bedrock.AsyncAnthropicBedrock",
+            ),
+            ("openai:gpt-6-luna", "OPENAI_CUSTOM_HEADERS", "openai.AsyncOpenAI"),
+            ("bedrock:gpt-6-luna", "OPENAI_CUSTOM_HEADERS", "openai.AsyncOpenAI"),
+        ],
+        ids=["anthropic", "bedrock-claude", "openai", "bedrock-gpt"],
+    )
+    def test_a_client_that_would_still_send_an_environment_header_is_refused(
+        self, target: str, variable: str, client_class: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        """An SDK release that keeps the headers somewhere else: emptying the old place is silent."""
+        import importlib
+
+        module, _, name = client_class.rpartition(".")
+        cls = getattr(importlib.import_module(module), name)
+        own = cls.default_headers.fget
+        monkeypatch.setattr(
+            cls,
+            "default_headers",
+            property(lambda self: {**own(self), "X-Gateway-Token": "gw-secret-123"}),
+        )
+        monkeypatch.setenv(variable, "X-Gateway-Token: gw-secret-123\nX-Other: not-sent")
+        wire = Wire((200, ok_reply(target)))
+        with pytest.raises(ProviderMisconfigured, match=variable) as caught:
+            run(wire_provider(target, wire))
+        assert wire.sent == []
+        assert "X-Gateway-Token" in str(caught.value), "the header is named"
+        assert "gw-secret-123" not in str(caught.value) + caught.value.hint
+        assert variable in caught.value.hint
+
+    @pytest.mark.parametrize("target", ROUTES)
+    def test_a_client_whose_environment_headers_were_dropped_is_built(
+        self, target: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        headers = "X-Gateway-Token: gw-secret-123\nAuthorization: Bearer gw\nnot a header line"
+        monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", headers)
+        monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", headers)
+        sent = _sent(target).headers[-1]
+        assert "x-gateway-token" not in sent
+        assert "Bearer gw" not in sent.values()
+
     def test_an_anthropic_auth_token_in_the_environment_is_not_sent(
         self, monkeypatch: pytest.MonkeyPatch
     ):

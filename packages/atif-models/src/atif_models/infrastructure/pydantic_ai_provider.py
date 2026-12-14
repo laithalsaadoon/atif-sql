@@ -636,8 +636,18 @@ def _aws_transport(
         raise ProviderMisconfigured(msg, host="bedrock", hint=hint) from exc
 
 
-def _drop_environment_headers(client: Any) -> None:
-    """Remove the headers an SDK client took from its ``*_CUSTOM_HEADERS`` variable.
+def _environment_headers(variable: str) -> dict[str, str]:
+    """The headers ``variable`` holds, parsed as both SDKs parse it: one ``Name: value`` a line."""
+    parsed: dict[str, str] = {}
+    for line in os.environ.get(variable, "").split("\n"):
+        name, colon, value = line.partition(":")
+        if colon:
+            parsed[name.strip()] = value.strip()
+    return parsed
+
+
+def _drop_environment_headers(client: Any, variable: str, host: Host) -> None:
+    """Remove the headers an SDK client took from ``variable``, and check that they are gone.
 
     ``ANTHROPIC_CUSTOM_HEADERS`` and ``OPENAI_CUSTOM_HEADERS`` hold headers a
     person set for another tool, a gateway's token for one, and each SDK adds
@@ -646,11 +656,33 @@ def _drop_environment_headers(client: Any) -> None:
     can replace one by name, and removing one by name would remove the SDK's
     own header of that name too. The clients keep them in one mapping, which
     this empties, since this module passes no default header of its own.
+
+    That mapping is a private attribute, and assigning to a name an SDK
+    release no longer reads changes nothing and raises nothing. So the
+    client's public ``default_headers`` is read back afterward: a header of
+    the variable's that it still holds, with the variable's value, would be
+    sent, and the client is refused with :class:`ProviderMisconfigured`
+    rather than used. A header the variable sets to the very value the SDK
+    sends by itself reads the same as one that was not dropped, and is
+    refused too.
     """
     client._custom_headers = {}  # noqa: SLF001 — the SDKs offer no public way to drop these
     if hasattr(client, "_ambient_authorizations"):
         # The OpenAI client remembers an Authorization it read from the variable.
         client._ambient_authorizations = frozenset()  # noqa: SLF001 — as above
+    kept = {name.lower(): value for name, value in client.default_headers.items()}
+    leaked = sorted(
+        name
+        for name, value in _environment_headers(variable).items()
+        if kept.get(name.lower()) == value
+    )
+    if leaked:
+        msg = (
+            f"the {host} host's client would send headers from {variable} "
+            f"({', '.join(leaked)}), which atif-sql could not remove from it"
+        )
+        hint = f"unset {variable} for atif-sql; it holds headers meant for another endpoint"
+        raise ProviderMisconfigured(msg, host=host, hint=hint)
 
 
 def _openai_model(
@@ -670,7 +702,8 @@ def _openai_model(
         # The runtime endpoint is named outright. Left to read it off the host
         # name, the SDK takes any host it does not recognize, a VPC endpoint
         # for one, for bedrock-mantle and signs for that service. With a
-        # provider the client reads no OPENAI_ variable at all.
+        # provider the client reads no OPENAI_ variable at all; the check
+        # below holds it to that.
         client = AsyncOpenAI(
             provider=bedrock(
                 endpoint="runtime",
@@ -689,7 +722,7 @@ def _openai_model(
             max_retries=0,
             http_client=http_client,
         )
-        _drop_environment_headers(client)
+    _drop_environment_headers(client, "OPENAI_CUSTOM_HEADERS", spec.host)
     provider = OpenAIProvider(openai_client=client)
     # The profile is looked up by the model's own name. pydantic-ai does not
     # recognize a Bedrock inference-profile id, and the fallback profile it
@@ -736,7 +769,7 @@ def _anthropic_model(
             max_retries=0,
             http_client=http_client,
         )
-        _drop_environment_headers(client)
+        _drop_environment_headers(client, "ANTHROPIC_CUSTOM_HEADERS", spec.host)
         return AnthropicModel(spec.model_id, provider=AnthropicProvider(anthropic_client=client))
 
     class BedrockClaudeModel(AnthropicModel):
@@ -770,7 +803,7 @@ def _anthropic_model(
         max_retries=0,
         http_client=DefaultAsyncHttpxClient(verify=tls) if tls else http_client,
     )
-    _drop_environment_headers(bedrock_client)
+    _drop_environment_headers(bedrock_client, "ANTHROPIC_CUSTOM_HEADERS", spec.host)
     if not bedrock_client.api_key:
         # The SDK takes an empty AWS_BEARER_TOKEN_BEDROCK for a key and sends
         # an empty bearer. Readiness counts an empty variable as unset, and so
@@ -810,8 +843,12 @@ def build_model(
     off the wire.
 
     Raises :class:`~atif_models.domain.ports.ProviderMisconfigured` when the
-    host has no credential to send, its SDK is not installed, or the AWS
-    configuration does not load.
+    host has no credential that can be sent, its SDK is not installed, the
+    Region is not a Region code, the AWS configuration does not load or
+    names another Region's endpoint, or a client would still send a header
+    from the environment. An SDK's own refusal to build a client passes
+    through as the SDK raises it; the provider that calls this turns it into
+    the same error.
     """
     if spec.host == "bedrock":
         _require_region(region)
