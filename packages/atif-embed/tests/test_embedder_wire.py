@@ -527,3 +527,55 @@ def test_a_lone_surrogate_is_replaced_so_its_text_can_be_sent(
     assert embedder.embed_query("a question \ud83d") == [0.5] * DIM
     (question,) = _texts_sent(wire.sent[1][1])
     assert question.endswith("a question \ufffd")
+
+
+def test_openai_is_sent_no_header_another_tool_set_in_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``OPENAI_CUSTOM_HEADERS`` holds headers a person set for a gateway, not for OpenAI.
+
+    The chat adapter in atif-models sends none of them to ``api.openai.com``,
+    and neither does this one: the request carries the key from
+    ``OPENAI_API_KEY`` and no header the variable names.
+    """
+    monkeypatch.setenv(
+        "OPENAI_CUSTOM_HEADERS",
+        "X-Gateway-Tenant: made-up-tenant\nAuthorization: Bearer made-up-gateway-token",
+    )
+    wire = Wire()
+    embedder = wire_embedder("openai", wire, monkeypatch)
+    _documents(embedder, ["first text"])
+    embedder.embed_query("a question")
+    assert len(wire.sent) == 2
+    for url, _, headers in wire.sent:
+        assert url == DOCUMENT_URL["openai"]
+        assert "x-gateway-tenant" not in headers
+        assert headers["authorization"] == "Bearer made-up-key"
+
+
+def test_openai_is_not_called_when_its_sdk_keeps_the_environments_headers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The headers are dropped through a private attribute, which a later SDK may rename.
+
+    The stand-in here is a client that keeps the variable's headers whatever
+    that attribute holds. The adapter then builds no model, so no request
+    carries a gateway's header to OpenAI, and the error names the variable
+    and the header without its value.
+    """
+    from openai import AsyncOpenAI
+
+    def kept(_client: AsyncOpenAI) -> dict[str, str]:
+        return {"X-Gateway-Tenant": "made-up-tenant"}
+
+    monkeypatch.setattr(AsyncOpenAI, "default_headers", property(kept))
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "X-Gateway-Tenant: made-up-tenant")
+    wire = Wire()
+    embedder = wire_embedder("openai", wire, monkeypatch)
+    with pytest.raises(EmbeddingProviderMisconfigured, match="OPENAI_CUSTOM_HEADERS") as excinfo:
+        _documents(embedder, ["first text"])
+    assert excinfo.value.terminal is True
+    assert "X-Gateway-Tenant" in str(excinfo.value)
+    assert excinfo.value.hint is not None
+    assert "made-up-tenant" not in f"{excinfo.value} {excinfo.value.hint}"
+    assert wire.sent == []

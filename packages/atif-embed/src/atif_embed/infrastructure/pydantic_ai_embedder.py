@@ -42,7 +42,7 @@ import importlib.util
 import math
 import os
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 from tenacity import (
@@ -145,6 +145,9 @@ _UNSENT_TEXTS_IN_A_ROW = 8
 #: they are: never taken for a text an SDK could not send, never narrowed,
 #: and never turned into ``None`` slots.
 _PROCESS_ERRORS = (MemoryError, RecursionError)
+
+#: The variable the OpenAI SDK reads extra request headers from.
+_OPENAI_HEADERS_VARIABLE = "OPENAI_CUSTOM_HEADERS"
 
 #: The shortest environment value taken for a key when an error's text is
 #: searched for one. A real key is several times longer, and a shorter
@@ -267,6 +270,60 @@ def _api_key(spec: ProviderSpec) -> str:
     return value
 
 
+def _environment_headers() -> dict[str, str]:
+    """The headers ``OPENAI_CUSTOM_HEADERS`` names, read as the OpenAI SDK reads it: one ``Name: value`` a line."""
+    named: dict[str, str] = {}
+    for line in os.environ.get(_OPENAI_HEADERS_VARIABLE, "").split("\n"):
+        name, colon, value = line.partition(":")
+        if colon:
+            named[name.strip()] = value.strip()
+    return named
+
+
+def _drop_environment_headers(client: Any) -> None:
+    """Remove the headers an OpenAI client took from ``OPENAI_CUSTOM_HEADERS``, or refuse the client.
+
+    The variable holds headers a person set for another tool, a gateway's
+    token for one, and the SDK adds them to every request, where an
+    ``Authorization`` among them replaces the key. The SDK has no argument
+    that leaves them out, and reads the variable again in every copy of a
+    client. It keeps them in one mapping, which this empties: the adapter
+    states no default header of its own, and the key then goes out as the
+    SDK's own ``Authorization``. The chat adapter in atif-models has a twin
+    of this function (``_drop_environment_headers`` in its
+    ``pydantic_ai_provider``); the two packages may not import each other.
+
+    The mapping is a private attribute, and an SDK that renamed it would
+    take the assignment and keep the headers. So the client's headers are
+    read back: when every header the variable names is still there with the
+    variable's value, the client is not used. A variable that names only
+    headers the SDK sends with those same values anyway can't be told from
+    that case, and is refused as well.
+
+    Raises
+    ------
+    EmbeddingProviderMisconfigured
+        The client still holds the variable's headers.
+    """
+    client._custom_headers = {}  # noqa: SLF001 — the SDK offers no public way to drop these
+    if hasattr(client, "_ambient_authorizations"):
+        # The client remembers an Authorization it read from the variable.
+        client._ambient_authorizations = frozenset()  # noqa: SLF001 — as above
+    named = _environment_headers()
+    held = {str(name).lower(): value for name, value in client.default_headers.items()}
+    if named and all(held.get(name.lower()) == value for name, value in named.items()):
+        host = PROVIDERS["openai"].host
+        msg = (
+            f"the openai embedding provider can't keep the headers {_OPENAI_HEADERS_VARIABLE} "
+            f"names ({', '.join(sorted(named))}) out of its request to {host}"
+        )
+        hint = (
+            f"unset {_OPENAI_HEADERS_VARIABLE} for this command: its headers are for another "
+            "tool, and the installed openai SDK gives the adapter no way to leave them out"
+        )
+        raise EmbeddingProviderMisconfigured(msg, hint=hint)
+
+
 def _openai_model(
     model: str, key: str, http_client: httpx.AsyncClient | httpx2.AsyncClient | None
 ) -> EmbeddingModel:
@@ -275,14 +332,12 @@ def _openai_model(
     from pydantic_ai.providers.openai import OpenAIProvider
 
     # The provider builds the client over pydantic-ai's own HTTP client; the
-    # copy shares that client and makes one attempt. The copy also states the
-    # `Authorization` header: the SDK reads `OPENAI_CUSTOM_HEADERS`, and an
-    # `Authorization` there (a gateway's credential) would be sent to OpenAI
-    # in place of the key. A stated header wins over that one.
+    # copy shares that client and makes one attempt. Making a copy reads
+    # `OPENAI_CUSTOM_HEADERS` again, so the headers are dropped from the copy:
+    # the embedding model sends through it and makes no further one.
     provider = OpenAIProvider(base_url=ENDPOINTS["openai"], api_key=key, http_client=http_client)
-    client = provider.client.with_options(
-        max_retries=0, default_headers={"Authorization": f"Bearer {key}"}
-    )
+    client = provider.client.with_options(max_retries=0)
+    _drop_environment_headers(client)
     return OpenAIEmbeddingModel(model, provider=OpenAIProvider(openai_client=client))
 
 
@@ -359,8 +414,9 @@ def build_embedding_model(
     EmbeddingProviderNotInstalled
         The provider's client library is not installed.
     EmbeddingProviderMisconfigured
-        No API key is set, the key begins or ends with whitespace, or the
-        provider has no model class here.
+        No API key is set, the key begins or ends with whitespace, the
+        provider has no model class here, or the OpenAI client can't be kept
+        from sending the headers ``OPENAI_CUSTOM_HEADERS`` names.
     TypeError
         ``http_client`` is not of the library the provider's SDK sends through.
     """
