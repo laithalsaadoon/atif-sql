@@ -1188,6 +1188,73 @@ class TestPerTextOutcomes:
         assert len(model.calls) == 5
         assert len([m for level, m in messages if level == "ERROR"]) == 5
 
+    @pytest.mark.parametrize("error", [MemoryError, RecursionError])
+    def test_an_error_about_the_process_is_raised_and_its_request_is_not_narrowed(
+        self, error: type[Exception]
+    ) -> None:
+        """Out of memory, or out of stack, is not about one text: sending halves would only repeat it."""
+
+        def respond(_call: Call, _number: int) -> Sequence[Sequence[float]]:
+            raise error
+
+        model = FakeModel(respond)
+        with pytest.raises(error):
+            _docs(_embedder(model, "openai", embed_concurrency=1), ["a", "b", "c", "d"])
+        assert [len(sent) for sent in model.sent] == [4]
+
+    def test_requests_that_all_raise_an_error_of_no_class_are_not_narrowed_without_end(
+        self, messages: list[tuple[str, str]]
+    ) -> None:
+        """Nine texts in a row that fail alone say the fault is not in the texts.
+
+        Narrowing every request to single texts takes 127 requests for 64
+        texts, 508 for this call. The first request is narrowed until nine
+        of its texts have failed alone with nothing answered between them
+        (23 requests); from there a request that raises is not narrowed, so
+        the seven halves still waiting and the three other requests go once.
+        """
+
+        def respond(_call: Call, _number: int) -> Sequence[Sequence[float]]:
+            msg = "an SDK could not build the request"
+            raise ValueError(msg)
+
+        model = FakeModel(respond)
+        embedder = _embedder(model, "openai", embed_concurrency=1)
+        assert _docs(embedder, [f"text {i:03d}" for i in range(256)]) == [None] * 256
+        assert [len(sent) for sent in model.sent] == [
+            *(64, 32, 16, 8, 4, 2, 1, 1),
+            *(2, 1, 1),
+            *(4, 2, 1, 1, 2, 1, 1),
+            *(8, 4, 2, 1),
+            *(1, 2, 4, 16, 32),
+            *(64, 64, 64),
+        ]
+        stopped = [m for level, m in messages if level == "ERROR" and "not narrowed" in m]
+        assert stopped == [
+            (
+                "9 texts in a row failed alone on an error that is not the openai provider's "
+                "answer; a request that fails that way is not narrowed for the rest of this call"
+            )
+        ]
+        # The count is the call's own: the next call narrows again from the start.
+        assert _docs(embedder, [f"more {i:03d}" for i in range(64)]) == [None] * 64
+        assert len(model.calls) == 30 + 27
+
+    def test_texts_an_sdk_cannot_send_that_lie_apart_cost_one_slot_each(self) -> None:
+        """An answered request between two such texts starts the count again."""
+        texts = [f"text {i:03d}" for i in range(256)]
+        unsendable = set(texts[::20])
+
+        def respond(call: Call, _number: int) -> Sequence[Sequence[float]]:
+            if unsendable & set(call.texts):
+                msg = "an SDK refused to serialize one input"
+                raise ValueError(msg)
+            return [_vector(text) for text in call.texts]
+
+        vectors = _docs(_embedder(FakeModel(respond), "openai", embed_concurrency=1), texts)
+        assert len(unsendable) == 13
+        assert vectors == [None if text in unsendable else _vector(text) for text in texts]
+
     def test_a_failure_in_the_adapters_own_handling_costs_its_request_and_not_the_call(
         self, monkeypatch: pytest.MonkeyPatch, messages: list[tuple[str, str]]
     ) -> None:

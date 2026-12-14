@@ -123,6 +123,19 @@ SHRINK_STEPS = 3
 #: every run it is pending in.
 _REFUSALS_BEFORE_GIVING_UP = 3
 
+#: Texts in a row, within one ``embed_documents`` call, that may fail alone
+#: on an error that is not the provider's answer. Past it, a request that
+#: fails that way is no longer narrowed in that call: an error every request
+#: raises is not about one text, and narrowing each request down to single
+#: texts makes two requests a text. An answered request starts the count
+#: again.
+_UNSENT_TEXTS_IN_A_ROW = 8
+
+#: Errors about this process and not about a request. They are raised as
+#: they are: never taken for a text an SDK could not send, never narrowed,
+#: and never turned into ``None`` slots.
+_PROCESS_ERRORS = (MemoryError, RecursionError)
+
 #: The shortest environment value taken for a key when an error's text is
 #: searched for one. A real key is several times longer, and a shorter
 #: value (a stray character in a key variable) would match ordinary text.
@@ -528,6 +541,11 @@ class PydanticAiEmbedder:
         #: provider never judged that request, so the call can't show that it
         #: refuses everything.
         self._unjudged = False
+        #: Texts in a row, in the current call, that failed alone on an error
+        #: that is not the provider's answer, and whether that count has
+        #: passed :data:`_UNSENT_TEXTS_IN_A_ROW`.
+        self._unsent_run = 0
+        self._narrowing_stopped = False
         #: Set once no further request can succeed: the key or the model was
         #: rejected, or the account is out of quota. A request not yet sent
         #: raises it instead of calling the provider, and so does the next call.
@@ -559,6 +577,8 @@ class PydanticAiEmbedder:
         """Forget what the last ``embed_documents`` call recorded about its own requests."""
         self._shortened = set()
         self._unjudged = False
+        self._unsent_run = 0
+        self._narrowing_stopped = False
 
     def _embedder(self, loop: asyncio.AbstractEventLoop | None) -> Embedder:
         """The pydantic-ai embedder for ``loop``, built on first use."""
@@ -622,7 +642,11 @@ class PydanticAiEmbedder:
             reraise=True,
         )
         result = await retrying(self._attempt, embedder, texts, "document")
-        return self._vectors(result, len(texts))
+        vectors = self._vectors(result, len(texts))
+        # An answered request ends the count of texts in a row that failed
+        # alone on an error of the SDK's: the SDK is sending.
+        self._unsent_run = 0
+        return vectors
 
     def _misconfigured(self, exc: Exception) -> EmbeddingProviderMisconfigured:
         """The terminal error for a request no retry can fix, with what to check."""
@@ -685,14 +709,32 @@ class PydanticAiEmbedder:
             self._halt = EmbeddingProviderUnavailable(msg, hint=hint)
         return [None] * texts
 
-    def _refused(self, exc: Exception) -> None:
-        """Record one text the provider refused on its own; its slot is ``None``."""
+    def _refused(self, exc: Exception) -> list[list[float] | None]:
+        """The ``None`` slot of one text the provider refused on its own, counted and logged."""
         self._refusals += 1
         self._last_refusal = exc
         logger.error(
             "The {} provider refused one text ({}); that row stays unembedded",
             self._spec.name,
             _describe(exc),
+        )
+        return [None]
+
+    def _count_unsent_text(self) -> None:
+        """Count one more text in a row that failed alone on an error that is not the provider's answer.
+
+        Past :data:`_UNSENT_TEXTS_IN_A_ROW`, a request of this call that
+        fails that way is no longer narrowed.
+        """
+        self._unsent_run += 1
+        if self._unsent_run <= _UNSENT_TEXTS_IN_A_ROW or self._narrowing_stopped:
+            return
+        self._narrowing_stopped = True
+        logger.error(
+            "{} texts in a row failed alone on an error that is not the {} provider's answer; "
+            "a request that fails that way is not narrowed for the rest of this call",
+            self._unsent_run,
+            self._spec.name,
         )
 
     def _suspected(self) -> bool:
@@ -722,6 +764,8 @@ class PydanticAiEmbedder:
         ------
         EmbeddingProviderMisconfigured
             The key or the model was rejected.
+        MemoryError, RecursionError
+            Raised by the request; they are about the process, not about a text.
         """
         from pydantic_ai.exceptions import (
             ModelAPIError,
@@ -736,6 +780,8 @@ class PydanticAiEmbedder:
             return await self._request(embedder, texts)
         except _VectorCountError as exc:
             problem: Exception = exc
+        except _PROCESS_ERRORS:
+            raise
         except (ModelAuthenticationError, ModelNotFoundError, UserError) as exc:
             raise self._misconfigured(exc) from exc
         except ModelRequestRejectedError as exc:
@@ -795,7 +841,10 @@ class PydanticAiEmbedder:
         raised for one text before anything was sent (an SDK that can't
         serialize it). Were one raised after the provider answered, every
         level of the narrowing would be billed: N * (log2(N) + 1) texts for a
-        request of N at worst.
+        request of N at worst. Such an error is narrowed only until
+        :data:`_UNSENT_TEXTS_IN_A_ROW` texts in a row have failed alone on
+        one in this call; from there a request that raises one keeps
+        ``None`` in every slot.
 
         A text alone that is too long is halved and sent again, ``halvings``
         times at most, and its slot is recorded as shortened. Any other text
@@ -817,6 +866,8 @@ class PydanticAiEmbedder:
                 _describe(problem),
             )
             return [None] * len(texts)
+        if len(texts) > 1 and not refused and self._narrowing_stopped:
+            return self._failed(problem, len(texts))
         if len(texts) > 1:
             logger.warning(
                 "{} ({}); sending it as two halves",
@@ -846,10 +897,9 @@ class PydanticAiEmbedder:
             return await self._embed_group(
                 embedder, [text[: len(text) // 2]], start=start, halvings=halvings - 1
             )
-        if too_long or not refused:
-            return self._failed(problem, 1)
-        self._refused(problem)
-        return [None]
+        if not refused:
+            self._count_unsent_text()
+        return self._failed(problem, 1) if too_long or not refused else self._refused(problem)
 
     async def _embed_batch(
         self, embedder: Embedder, texts: list[str], start: int, sem: asyncio.Semaphore
@@ -896,6 +946,8 @@ class PydanticAiEmbedder:
             before any vector came back.
         EmbeddingProviderNotInstalled
             The provider's client library is not installed.
+        MemoryError, RecursionError
+            Raised by a request; neither is turned into ``None`` slots.
         """
         self._begin_call()
         if not texts:
@@ -945,7 +997,9 @@ class PydanticAiEmbedder:
 
         vectors: list[list[float] | None] = [None] * len(texts)
         for (start, stop), outcome in zip(requests, outcomes, strict=True):
-            if isinstance(outcome, DomainError) and outcome.terminal:
+            if isinstance(outcome, _PROCESS_ERRORS) or (
+                isinstance(outcome, DomainError) and outcome.terminal
+            ):
                 raise outcome
             if outcome is None:
                 continue
