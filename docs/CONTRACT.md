@@ -417,9 +417,11 @@ proofs are out of scope for the workspace.
 - A real run sends each stage's model calls to the model host the stage's
   settings name (ATIF_SQL_LLM_HOST, bedrock when unset). A host that rejects them
   for a reason no retry changes (a missing or refused credential, a model the
-  host does not serve, a used-up quota) ends the run: the rows of the units
-  that finished are written and checkpointed, a rejected unit gets no row, no
-  checkpoint and no retry entry, and no later stage runs.
+  host does not serve, a feature the model lacks, a used-up quota) ends the
+  run: the rows of the units that finished are written and checkpointed, a
+  rejected unit gets no row, no checkpoint and no retry entry, and no later
+  stage runs. A request rejected for any other reason fails its one unit,
+  which is queued for retry with the attempt counted, and the run carries on.
 - The directory names are declared once per package
   (atif_analytics.domain.layout, atif_duck.infrastructure.analytics); the
   columns of each view are ANALYTICS_VIEW_SCHEMA in atif_duck.domain.catalog,
@@ -533,9 +535,9 @@ atif-sql analyze [--since-days N] [--limit N] [--max-sessions N] [--max-cost-usd
                                        # unless --no-dry-run; refuses uid 0; a real
                                        # run exits 78 host_not_ready when a model host
                                        # its stages call has no credential (checked
-                                       # before a session is read) or rejects the
-                                       # run's calls; the summary's `models` names
-                                       # each stage's host and model
+                                       # before a session is read) or answers with
+                                       # a named configuration error; the summary's
+                                       # `models` names each stage's host and model
 atif-sql cron install [--script P]     # prints the crontab block for the refresh
                                        # lanes (materialize, llm, compact); never
                                        # writes a crontab

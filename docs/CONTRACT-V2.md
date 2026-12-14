@@ -66,7 +66,10 @@ the code differs from it:
   tenacity over pydantic-ai's transient error classes, with the retries of
   each vendor SDK off. The port has a third error, ProviderMisconfigured,
   which ends the run and queues nothing: a missing or rejected credential, a
-  model the host does not serve, or a used-up quota. `usage` is a member of
+  model the host does not serve, a feature the model lacks, or a used-up
+  quota. Any other rejected request is ProviderUnavailable for its one unit.
+  Each client is built with its vendor's own endpoint, and on `bedrock` with
+  the bedrock-runtime endpoint the AWS SDK resolves. `usage` is a member of
   the port.
 - **What a prompt holds.** "Each tool result renders as a size stub, so tool
   output stays on disk" is true of classify, conflicts, and perceived.
