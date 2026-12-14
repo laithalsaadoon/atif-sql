@@ -55,10 +55,10 @@ dependencies = [
     "zstandard>=0.25.0",
 ]
 
-# The one optional extra, held equal to the members' extras by the same test that holds
+# The two optional extras, held equal to the members' extras by the same test that holds
 # `dependencies` to their union. `local` runs EmbeddingGemma 2 on this machine through ONNX
-# Runtime for `embed` and `search` (ATIF_SQL_EMBED_PROVIDER=gemma). Without it every other
-# command still works, and embedding needs the extra or the Cohere provider on Bedrock.
+# Runtime (ATIF_SQL_EMBED_PROVIDER=gemma); `cohere` is the Cohere SDK the `cohere-api` provider
+# calls. With neither, embedding runs under the `cohere`, `openai` or `google` provider.
 [project.optional-dependencies]
 cohere = [
     "pydantic-ai-slim[cohere]>=2.80.0,<3",
@@ -336,7 +336,7 @@ allow-star-arg-any = true
 #                       cyclopts binds; collapsing them into a settings object
 #                       would move the CLI surface out of the signature.
 #   max-branches   39 — `atif_converter.domain.enrichment.enrich_trajectory`
-#   max-returns     5 — `atif_models.domain.schema` / `parquet_cache._shard_may_hold`
+#   max-returns     5 — `atif_duck...text_index.parse_state` / `lake.attach_lake_for_query`
 #   max-statements 119 — `atif_analytics...use_cases.friction._friction_async`
 [tool.ruff.lint.pylint]
 max-args = 19
