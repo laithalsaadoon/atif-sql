@@ -647,9 +647,14 @@ class TestStatusChecksOnlyWhatIsWrittenDown:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """The bound is a second against a helper that sleeps thirty: the helper is not started."""
+        """The bound is a second against a helper that sleeps thirty: the helper is not started.
+
+        The first call pays for the imports the block makes, which a loaded
+        machine can stretch; the second is the check alone, and is the one timed.
+        """
         del corpus
         ran = _helper_profile(tmp_path, monkeypatch, "sleep 30")
+        app_module._host_block()
         began = time.monotonic()
         block = app_module._host_block()
         took = time.monotonic() - began
