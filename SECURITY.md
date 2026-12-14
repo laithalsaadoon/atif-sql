@@ -54,7 +54,34 @@ pasting a result into a chat or an issue. `query`, `read`, `find`, `sessions`,
 which writes the whole trajectory to stdout unless `--trajectory-out` names a
 file.
 
-**2. `analyze`, `embed` and `search --mode dense` send text to Amazon Bedrock and bill your AWS account.**
+**2. Three commands can send text to a model host, and the account behind your credential is billed.**
+`analyze --no-dry-run` sends to the model host `ATIF_SQL_LLM_HOST` names. `embed`, and `search`
+in its `hybrid` and `dense` modes, send to the embedding provider when it is a hosted one, and
+send nothing under the local provider. No other command calls a model. Who receives the text:
+
+| Selected by | Value | Who receives the text and bills | Credential |
+| --- | --- | --- | --- |
+| `ATIF_SQL_LLM_HOST` | `bedrock` (the default) | Amazon Bedrock, at the `bedrock-runtime` endpoint of the Region `ATIF_SQL_LLM_REGION` names (`us-east-1` unless set); your AWS account | The AWS SDK's default credential chain, or a Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK` |
+| `ATIF_SQL_LLM_HOST` | `openai` | The OpenAI API; the account behind the key | `OPENAI_API_KEY` |
+| `ATIF_SQL_LLM_HOST` | `anthropic` | The Anthropic API; the account behind the key | `ANTHROPIC_API_KEY` |
+| `ATIF_SQL_LLM_HOST` | `google` | The Gemini API (Google); the account behind the key | `GOOGLE_API_KEY`, or `GEMINI_API_KEY` when that one is unset |
+| `ATIF_SQL_EMBED_PROVIDER` | `gemma` | Nobody: the model runs on this machine | None |
+| `ATIF_SQL_EMBED_PROVIDER` | `cohere` | Amazon Bedrock, in the Region `ATIF_SQL_REGION` names (`us-east-1` unless set); your AWS account | The AWS SDK's default credential chain, or `AWS_BEARER_TOKEN_BEDROCK` |
+| `ATIF_SQL_EMBED_PROVIDER` | `openai` | The OpenAI API; the account behind the key | `OPENAI_API_KEY` |
+| `ATIF_SQL_EMBED_PROVIDER` | `google` | The Gemini API (Google); the account behind the key | `GOOGLE_API_KEY`, or `GEMINI_API_KEY` when that one is unset |
+| `ATIF_SQL_EMBED_PROVIDER` | `cohere-api` | The Cohere API; the account behind the key | `CO_API_KEY` |
+
+A model setting of the form `host:name`, such as
+`ATIF_SQL_LLM_MODEL_REVIEW=anthropic:claude-sonnet-5-5`, sends that one stage's text to the
+host it names, with that host's credential. With `ATIF_SQL_EMBED_PROVIDER` unset, a corpus
+that holds a store from one hosted provider keeps that provider, a corpus with no store
+embeds locally, and a set API key does not change either answer.
+
+On the Gemini API's free tier, Google's terms as read on 2026-12-14 let Google use submitted
+content to improve its products, and the terms of a paid tier do not. What `analyze` and
+`embed` send is the text of coding sessions, so that choice of tier decides whether Google may
+use it.
+
 What leaves the machine depends on the command and the stage:
 
 | Command | What it sends | When it spends |
@@ -62,8 +89,8 @@ What leaves the machine depends on the command and the stage:
 | `analyze --no-dry-run` | Four stages. `classify`, `conflicts` and `perceived` send a session's main-chain transcript: each step's text (a machine-written line in the user role is cut to 300 characters), the first 400 characters of each tool call's arguments, and each tool result as its size only. `friction` sends a person's short messages (300 characters or fewer) that its rules could not label, one per call. | On every run with `--no-dry-run`. A bare `analyze` is a dry run that prints a plan and a cost estimate and calls nothing. |
 | `analyze --no-dry-run --narrate` | The same, plus every step of every session, subagent steps included: the first 1,200 characters of each tool call's arguments, and the first 300 and last 200 characters of each tool result (the last 300 of a failed one, or of one the harness saved to a file). | One call per window of each session, plus one story call per subagent and per session, so it's the costly stage and it's off unless asked for. |
 | `analyze --no-dry-run --review` | The narrations, the opening of the session's first message (up to 4,000 characters), then the steps of the windows it opens: the first 2,000 characters of each tool call's arguments, and the first 1,500 and last 1,500 characters of each tool result. With `ATIF_SQL_REVIEW_ROUTE=steps` it sends every step and no narration. The goal file goes too, up to 8,000 characters, if `ATIF_SQL_REVIEW_GOAL_FILE` names one. | Off unless asked for. |
-| `embed` | The message text of every step of at least 32 characters that the store doesn't hold yet, each cut at 50,000 characters, to Cohere Embed v4, under the `cohere` provider. A step whose text changed is sent again. Under the local provider the same text is embedded on this machine and nothing is sent. | On every embedding run under `cohere` that isn't `--dry-run` (`--install-extension` and `--prune-orphans` never call Bedrock). A real run needs a scope: with no `--limit` and no `--all` it exits 64. |
-| `search --mode dense` | The query string you type, and nothing from a transcript: it embeds that one string, then ranks the stored vectors locally. Under the local provider the string is embedded on this machine and nothing is sent. Without `--mode dense`, `search` ranks a text index on this machine and sends nothing. | One embedding call per search in that mode under the `cohere` provider. |
+| `embed` | Under a hosted provider, the message text of every step of at least 32 characters that the provider's store doesn't hold yet, each cut at 50,000 characters under `cohere` and `cohere-api` and at 24,000 under `openai` and `google`. A step whose text changed is sent again. Under the local provider the same text is embedded on this machine and nothing is sent. | On every embedding run under a hosted provider that isn't `--dry-run` (`--install-extension` and `--prune-orphans` call no model). A real run needs a scope: with no `--limit` and no `--all` it exits 64. |
+| `search --mode hybrid` and `--mode dense` | The query string you type, and nothing from a transcript: it embeds that one string, then ranks the stored vectors locally. Under the local provider the string is embedded on this machine and nothing is sent. In its default mode, `search` ranks a text index on this machine and sends nothing. | One embedding call per search in either mode under a hosted provider. |
 
 Those bounds are the defaults. `ATIF_SQL_SESSION_TEXT_TOOL_RESULT_BODIES=1` makes `classify`,
 `conflicts` and `perceived` send each tool result's text too, up to 50,000 characters of it, and the
@@ -74,7 +101,34 @@ that a model provider sees.
 Each `ATIF_SQL_*` setting is read from the environment and, when the environment doesn't set
 it, from a `.env` file in the directory the command runs in (the home directory for a cron
 job). Check that file before a real run in a directory you did not write: a setting in it
-moves a bound or a ceiling with nothing on the command line to show it.
+moves a bound or a ceiling, or selects another host or provider, with nothing on the command
+line to show it.
+
+**Keys.** A credential is read where its host's own SDK looks for it: the variables in the
+table above, and for Amazon Bedrock the AWS SDK's default chain. atif-sql has no setting that
+holds a key, writes no key to disk, and reads a key variable from the process environment
+only: a key written in that `.env` file is not read. The check that runs before
+`analyze --no-dry-run`, and before a real `embed` run under a vendor's API, looks at whether
+a variable is set and reports variable names. In `analyze`, an error from a host is cut to
+one bounded line, with the key replaced where the text holds it, before it is printed or
+logged, and the adapter logs no prompt or response text. For a rejected embedding key, the
+message carries the HTTP status and none of the vendor's text.
+
+The SDKs read endpoint variables of their own: `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`,
+`ANTHROPIC_BEDROCK_BASE_URL`, `GOOGLE_GEMINI_BASE_URL` and `CO_API_URL`. atif-sql sets none
+of them. One that is set in your environment can send that host's requests, the session text
+and the key with them, to the address it names. This is read from the SDKs' source at the
+locked versions and isn't tested here, so check for these variables before a paid run.
+
+**Permissions on Amazon Bedrock.** Both Bedrock routes of `analyze` call `bedrock-runtime`
+with each vendor's own protocol and are authorized by `bedrock:InvokeModel`. The Claude route
+uses `InvokeModel`. The GPT route uses the OpenAI Responses API, and the AWS user guide
+(`docs.aws.amazon.com/bedrock/latest/userguide/inference.html`, read 2026-12-14) says that
+API checks `bedrock:InvokeModel` on one resource more: the account's default project,
+`arn:aws:bedrock:<region>:<account>:project/default`, beside the inference profile and its
+foundation models. A policy with `Resource: "*"` covers it, and a policy scoped to model ARNs
+has to name it. This was read in AWS documentation and wasn't tested with a scoped policy:
+the calls made while building it ran under a role with broad Bedrock access.
 
 A run of `analyze` has two ceilings: `--max-sessions` (by default the 50 newest sessions a
 stage) and `--max-cost-usd` (by default 25 dollars across the stages). The dollar ceiling
@@ -89,8 +143,8 @@ paste those lines. Once they are in a crontab, `scripts/atif-sql-refresh.sh` run
 calls unattended:
 
 - Every 10 minutes, after each Claude Code corpus materializes, it runs
-  `atif-sql embed --limit 500`: under the `cohere` provider, up to 500 steps of new transcript
-  text go to Cohere Embed v4 on each pass. The Codex corpus is materialized on the same schedule and is not embedded.
+  `atif-sql embed --limit 500`: under a hosted provider, up to 500 steps of new transcript
+  text go to that provider on each pass. The Codex corpus is materialized on the same schedule and is not embedded.
 - Once a day (10:20 by the crontab's clock) it runs
   `atif-sql analyze --no-dry-run --llm-only --max-sessions 1000000 --max-cost-usd 1000000`
   for each Claude Code corpus. That is the four default stages over every session whose last
@@ -101,27 +155,32 @@ calls unattended:
 The third line, the nightly `lake compact`, calls no model. The script has no switch that
 turns the embed pass off: the `materialize` line embeds through the provider
 `ATIF_SQL_EMBED_PROVIDER` names in the crontab's environment or in `~/.env`. With the variable
-unset, a corpus that already holds a Cohere store embeds through `cohere`, and every other
-corpus embeds through the local provider, `gemma`. The line sends nothing under `gemma`.
+unset, a corpus that already holds a store from one hosted provider embeds through that
+provider, and a corpus with no store embeds through the local provider, `gemma`. The line
+sends nothing under `gemma`.
 
 Both paid calls take a Bedrock bearer token from a file when one exists: the file
 `ATIF_SQL_BEDROCK_TOKEN_FILE` names, or the script's default,
 `~/.cache/bedrock-keys/current.token`, when that variable is unset. The script exports a
 non-empty file's contents as `AWS_BEARER_TOKEN_BEDROCK`. With no token file the calls fall back
 to the default AWS credential chain. The script unsets `AWS_PROFILE` and `AWS_DEFAULT_PROFILE`,
-so a named profile is never what pays.
+so a named profile is never what pays. That handling is for Amazon Bedrock. The script reads
+no file for another host's key and passes the rest of its environment through, so a lane
+calls the OpenAI, Anthropic, Gemini or Cohere API when `ATIF_SQL_LLM_HOST` or
+`ATIF_SQL_EMBED_PROVIDER` selects it and the crontab's environment holds that key variable.
 
-Under the `gemma` provider, `embed` and `search --mode dense` run EmbeddingGemma 2 on
-this machine instead and send no step text or query anywhere; the only network
-call that provider makes is the one-time model download from Hugging Face, at
+Under the `gemma` provider, `embed` and `search` in its `hybrid` and `dense` modes run
+EmbeddingGemma 2 on this machine instead and send no step text or query anywhere; the only
+network call that provider makes is the one-time model download from Hugging Face, at
 a pinned revision. It needs the `local` extra (`uv tool install 'atif-sql[local]'`), and
-without the extra it stops with the install command and never falls back to Bedrock.
+without the extra it stops with the install command and does not fall back to a hosted
+provider.
 
 Two commands download a DuckDB extension from DuckDB's extension repository
 the first time they need it, and send nothing from a transcript when they do:
 `lake rebuild` fetches `ducklake` and, for the text index, `lance`; a real
 `embed` run (or `embed --install-extension`) fetches `lance` when it is still
-missing, under either provider. No other command installs an extension.
+missing, under any provider. No other command installs an extension.
 
 Every other command is local-only: `convert`, `materialize`, `status`,
 `query`, `read`, `find`, `sessions`, `describe`, `examples`, `schema`,
@@ -129,9 +188,9 @@ Every other command is local-only: `convert`, `materialize`, `status`,
 reads a log.
 
 If your transcripts may not be sent to a third-party model provider, do not run
-`analyze` or `embed`, and do not install the `llm` line of the refresh schedule
-or let its `materialize` line embed through Bedrock. The rest of the tool
-stays usable without them.
+`analyze --no-dry-run`, keep the embedding provider local, and do not install the `llm`
+line of the refresh schedule or let its `materialize` line embed through a hosted provider.
+The rest of the tool stays usable without them.
 
 **3. `query` is not a privilege boundary.** `atif-sql query` executes the SQL you hand it, and
 DuckDB can read and write local files. The tool assumes the caller already owns
