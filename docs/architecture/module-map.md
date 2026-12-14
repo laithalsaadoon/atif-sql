@@ -253,7 +253,7 @@ adapter, the clock, version pins, the DuckDB connection (`packages/atif-cli/src/
 The commands hang off one cyclopts `App`: nine `@app.command` functions from `convert`
 (`packages/atif-cli/src/atif_cli/app.py:802`) to `schema` (`:4131`); `read`, `find`, `sessions`,
 and `describe`, each registered from its own module; and the `cron`, `lake`, and `corpus` sub-apps
-(`:152-164`), with `main` (`:4326`) exposed as the single console script named `atif-sql`
+(`:152-164`), with `main` (`:4361`) exposed as the single console script named `atif-sql`
 (`pyproject.toml:74`). Heavy imports (duckdb, the ATIF models through
 atif-converter, pydantic through atif-corpus) are deferred into the command bodies that use them so
 `schema`, `--help`, and `--version` stay on a lean import graph that a fresh-interpreter test pins

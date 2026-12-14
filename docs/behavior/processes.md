@@ -990,7 +990,7 @@ one (`cohere`, `openai`, `google`, or `cohere-api`) and the second through
   each lane's flock nonblocking, so the probe perturbs nothing, and parses the
   last completion and last skip per lane out of the refresh log and the files
   it was rotated into, oldest first (`:416`, `:213`, `:231`).
-- main: entry at `packages/atif-cli/src/atif_cli/app.py:4326`. Replaces
+- main: entry at `packages/atif-cli/src/atif_cli/app.py:4361`. Replaces
   loguru's default DEBUG sink with WARNING-and-up (`ATIF_SQL_LOG_LEVEL` widens
   it) so routine reads keep stderr quiet, then hands control to cyclopts.
 

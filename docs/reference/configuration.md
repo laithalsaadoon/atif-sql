@@ -428,11 +428,13 @@ on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
 
 One exit comes from cyclopts and not from a command: a usage error it refuses, such as an unknown
 option, prints the cyclopts error panel and exits `64`
-(`packages/atif-cli/src/atif_cli/app.py:4365-4369`). A setting that fails validation exits `64` too, as `invalid_input` on one line
+(`packages/atif-cli/src/atif_cli/app.py:4401-4405`). A setting that fails validation exits `64` too, as `invalid_input` on one line
 that names the variable and the values it takes, such as `ATIF_SQL_AGENT=claude` or an unknown
-`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:4252-4301`, `:4370-4375`). The line gives the length of the value it
-refused and never the value, because a variable can hold a secret by mistake and the refresh
-script appends stderr to a log file. Exit `1` is an uncaught Python exception with a traceback,
+`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:4282-4336`, `:4406-4411`). The line gives the length of the value it
+refused in place of the value, because a variable can hold a secret by mistake and the refresh
+script appends stderr to a log file. The exception is a value that is one of the words the
+setting lists as its choices, such as `anthropic` for `ATIF_SQL_LLM_FAMILY`: it is public, and
+the line keeps it (`:4246-4273`). Exit `1` is an uncaught Python exception with a traceback,
 and a defect to report.
 
 ## See also
