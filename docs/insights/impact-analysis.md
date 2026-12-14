@@ -185,16 +185,16 @@ import-graph query reaches it.
 | Downstream | Type | Edit on change | Citation |
 | --- | --- | --- | --- |
 | `LlmStructuredProvider` ← the atif-analytics use-case modules, every one importing it under `if TYPE_CHECKING:` | direct import | yes | `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:32`, `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:72`, `packages/atif-analytics/src/atif_analytics/application/use_cases/conflicts.py:84`, `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:82`, `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:95`, `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:229`, `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:173` |
-| `build_structured_provider`: picks the adapter by `spec.family` and returns it typed as the port, so it's where ty and pyright check both adapters against it | direct import | yes | `packages/atif-models/src/atif_models/infrastructure/providers.py:16` and `packages/atif-models/src/atif_models/infrastructure/providers.py:20-34` |
-| `OpenAiBedrockProvider` / `AnthropicBedrockProvider`: the two real adapters, one per family; each imports `CallUsage` / `ProviderUnavailable` / `RefusalError` / `SchemaT` / `UsageAccumulator` from the port module and NOT the Protocol | indirect | yes | `packages/atif-models/src/atif_models/infrastructure/openai_bedrock.py:41-47` and `packages/atif-models/src/atif_models/infrastructure/openai_bedrock.py:81`, `packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:61-67` and `packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:130` |
-| `test_models_ports.py`: binds `OpenAiBedrockProvider` to the port by annotation and `isinstance`; the Anthropic adapter has no such test | test | yes | `packages/atif-models/tests/test_models_ports.py:29-38` |
+| `build_structured_provider`: builds the one adapter for the spec and returns it typed as the port, so it's where ty and pyright check the adapter against it | direct import | yes | `packages/atif-models/src/atif_models/infrastructure/providers.py:16` and `packages/atif-models/src/atif_models/infrastructure/providers.py:20-35` |
+| `PydanticAiStructuredProvider`: the one real adapter, which serves the four hosts over five routes; it imports `CallUsage` / `DomainError` / `ProviderMisconfigured` / `ProviderUnavailable` / `RefusalError` / `SchemaT` / `UsageAccumulator` from the port module and NOT the Protocol | indirect | yes | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:94-102` and `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:448` |
+| `test_models_ports.py`: binds `PydanticAiStructuredProvider` to the port on each host by annotation, `isinstance`, and a member sweep, and checks that a class with no `usage` is not the port | test | yes | `packages/atif-models/tests/test_models_ports.py:33-44`, `packages/atif-models/tests/test_models_ports.py:54` |
 | `FakeProvider`: the deterministic double, named in prose only | test | yes | `packages/atif-analytics/tests/analytics_fixtures.py:310` |
 | `ConverterPort` ← `materialize` use case, in several signature positions | direct import | yes | `packages/atif-corpus/src/atif_corpus/application/materialize.py:616`, `packages/atif-corpus/src/atif_corpus/application/materialize.py:878`, `packages/atif-corpus/src/atif_corpus/application/materialize.py:1505` |
 | `RealConverter`: the production adapter; imports `ConversionOutput` and three other types from the port module, never `ConverterPort`, which it names only in docstrings | indirect | yes | `packages/atif-cli/src/atif_cli/converter_adapter.py:69-74` and `packages/atif-cli/src/atif_cli/converter_adapter.py:80-81` |
 | `FakeConverter`: shipped in `src/` rather than `tests/`; same shape, same non-import | indirect | yes | `packages/atif-corpus/src/atif_corpus/infrastructure/fake_converter.py:21` and `packages/atif-corpus/src/atif_corpus/infrastructure/fake_converter.py:72` |
 | `ConversionOutput`: the frozen dataclass that DOES cross the boundary as an import | direct import | yes | `packages/atif-corpus/src/atif_corpus/domain/ports.py:65-66` |
 | `EmbeddingProvider` / `VectorStorePort` / `TextRowsPort` ← the one embed use case, under `if TYPE_CHECKING:` | direct import | yes | `packages/atif-embed/src/atif_embed/application/embed.py:37`, `packages/atif-embed/src/atif_embed/application/embed.py:48-49`, `packages/atif-embed/src/atif_embed/application/embed.py:67-69` |
-| The production adapters (two embedding providers, the Lance store, and the corpus text-rows reader), none importing its Protocol | indirect | yes | `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:285`, `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:432`, `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:598`, `packages/atif-embed/src/atif_embed/infrastructure/corpus_text_rows.py:229` |
+| The production adapters (three embedding adapters, the Lance store, and the corpus text-rows reader), none importing its Protocol | indirect | yes | `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:285`, `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:432`, `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:325`, `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:598`, `packages/atif-embed/src/atif_embed/infrastructure/corpus_text_rows.py:229` |
 | `test_converter_adapter.py`: imports `ConverterPort` and binds `RealConverter` to it by annotation; `test_embed_ports.py` and `test_models_ports.py` do the same for the embed and model ports | test | yes | `packages/atif-cli/tests/test_converter_adapter.py:17` and `packages/atif-cli/tests/test_converter_adapter.py:92`, `packages/atif-embed/tests/test_embed_ports.py:29` |
 | `[tool.coverage.report] exclude_also`: a bare `...` line is excluded because a Protocol body is a signature | config | no | `pyproject.toml:664-667` |
 
@@ -208,9 +208,10 @@ import-graph query reaches it.
   `packages/atif-corpus/src/atif_corpus/application/materialize.py:1505`). `FakeConverter` lives in
   `src/`, so a missed update fails the type gate rather than only a test
   (`packages/atif-corpus/src/atif_corpus/infrastructure/fake_converter.py:5-8`). For
-  `LlmStructuredProvider` the call sites are the factory's two return statements, one per adapter
-  (`packages/atif-models/src/atif_models/infrastructure/providers.py:31` and
-  `packages/atif-models/src/atif_models/infrastructure/providers.py:34`).
+  `LlmStructuredProvider` the call site is the factory's return statement
+  (`packages/atif-models/src/atif_models/infrastructure/providers.py:35`), and a
+  test double that lacks a member fails the `isinstance` check in the binding test
+  (`packages/atif-models/tests/test_models_ports.py:54`).
 - **`ConverterPort` deliberately permits any exception to cross it.** The docstring states that
   implementations may raise anything and the materialize use case records the failure against the
   session and continues, because one broken transcript must never abort a corpus sync. Tightening
@@ -219,7 +220,11 @@ import-graph query reaches it.
 - **`EmbeddingProvider.embed_documents` returns one slot per input, `None` for a failure, rather than
   raising.** That is what bounds loss: a terminally failing batch must not discard sibling batches
   whose embeddings were already billed
-  (`packages/atif-embed/src/atif_embed/domain/ports.py:50-57`).
+  (`packages/atif-embed/src/atif_embed/domain/ports.py:50-57`). The vendor API adapter raises
+  for the failures no sibling batch can survive: a rejected key or model, or a provider that
+  refused each text it was sent, raises the terminal `EmbeddingProviderMisconfigured`, and an
+  exhausted quota raises `EmbeddingProviderUnavailable` once no vector came back
+  (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:616-627`).
 
 ## The import-linter contracts
 
@@ -306,7 +311,7 @@ driving the CLI reads, so the dict is the surface, not the individual numbers, a
 | `ClassifiedError.to_payload()`: the JSON error envelope on non-TTY stderr | indirect | likely | `packages/atif-cli/src/atif_cli/errors.py:103-111` |
 | `test_app.py`: asserts against the dict, never against a literal, except where the number itself is the claim | test | yes | `packages/atif-cli/tests/test_app.py:42` and `packages/atif-cli/tests/test_app.py:1575` |
 | `test_cron.py`, `test_integration.py`, `test_vss_commands.py`: more suites keyed off the dict | test | yes | `packages/atif-cli/tests/test_cron.py:44`, `packages/atif-cli/tests/test_integration.py:147`, `packages/atif-cli/tests/test_vss_commands.py:31` |
-| `docs/CONTRACT.md:422-522` §CLI: the documented command surface these codes are raised from | config | likely | `docs/CONTRACT.md:422-522` |
+| `docs/CONTRACT.md:428-549` §CLI: the documented command surface these codes are raised from | config | likely | `docs/CONTRACT.md:428-549` |
 
 ### Blast-radius notes
 
@@ -338,7 +343,8 @@ purpose: the distribution is `atif-sql`, the console script's module is `atif_cl
 
 | Downstream | Type | Edit on change | Citation |
 | --- | --- | --- | --- |
-| `[project.dependencies]`: the union of every member's third-party requirements, and the ONLY thing an installer sees | config | yes | `pyproject.toml:41-56` |
+| `[project.dependencies]`: the union of every member's third-party requirements, and the ONLY thing an installer sees. One line of it, `pydantic-ai-slim[anthropic,google,openai]`, brings the OpenAI, Anthropic, and Google client libraries that the model hosts and the `openai` and `google` embedding providers call through | config | yes | `pyproject.toml:41-56` |
+| `[project.optional-dependencies]`: the `local` extra (ONNX Runtime and the other libraries EmbeddingGemma 2 runs on) and the `cohere` extra (the Cohere SDK the `cohere-api` embedding provider calls through), held equal to the members' extras by the same test | config | yes | `pyproject.toml:62-71` |
 | `[tool.hatch.build.targets.wheel] packages`: the module trees the wheel carries; an omission ships a wheel missing a module | config | yes | `pyproject.toml:93-102` |
 | `test_distribution.py`: asserts the union, the absence of any `atif-*` requirement, and the module list with its `py.typed` markers | test | yes | `packages/atif-cli/tests/test_distribution.py:3-22` |
 | Dev pins in the CLI and analytics manifests, resolved locally through `[tool.uv.sources]` and never published | config | likely | `packages/atif-cli/pyproject.toml:32-36`, `packages/atif-analytics/pyproject.toml:23` |
@@ -375,7 +381,7 @@ it.
 
 | Downstream | Type | Edit on change | Citation |
 | --- | --- | --- | --- |
-| `test_lean_import.py`: a forbidden list checked in a FRESH interpreter via `subprocess` | test | yes | `packages/atif-cli/tests/test_lean_import.py:17-39` and `packages/atif-cli/tests/test_lean_import.py:42-56` |
+| `test_lean_import.py`: a forbidden list checked in a FRESH interpreter via `subprocess` | test | yes | `packages/atif-cli/tests/test_lean_import.py:17-49` and `packages/atif-cli/tests/test_lean_import.py:52-66` |
 | ruff `PLC0415` (import-outside-top-level) ignored workspace-wide, 182 measured sites | config | yes | `pyproject.toml:222` |
 | `atif_cli.errors`: kept `atif_*`-free and duckdb-free so it stays on the lean path | direct import | yes | `packages/atif-cli/src/atif_cli/errors.py:19-21` |
 | `atif_cli.duck_errors`: the concrete `duckdb.Error` classifier, split out for exactly that reason | direct import | yes | `packages/atif-cli/src/atif_cli/duck_errors.py:27` and `packages/atif-cli/src/atif_cli/duck_errors.py:36` |
@@ -397,7 +403,7 @@ it.
   top of one of their modules fails the same test a top-level import in `app.py` would.
 - **A new `atif_*` package imported at `app.py` module scope needs a forbidden-list entry too.** The
   test enumerates modules, so a member absent from `_FORBIDDEN_EAGER_IMPORTS` can regress the fast path
-  without failing anything (`packages/atif-cli/tests/test_lean_import.py:17-39`).
+  without failing anything (`packages/atif-cli/tests/test_lean_import.py:17-49`).
 
 ## Other notable surfaces
 
@@ -406,22 +412,29 @@ it.
   being dropped, and tests pin the table: an exact oracle
   (`packages/atif-duck/tests/test_duck_views.py:540`) and a corpus-coverage gate
   (`packages/atif-duck/tests/test_duck_views.py:614`).
-- **The model alias registry** (`packages/atif-models/src/atif_models/domain/registry.py:113`): the
-  `(family, size)` entries resolved through `resolve()` at
-  `packages/atif-models/src/atif_models/domain/registry.py:239`. `ModelSpec` reaches every
+- **The model registry** (`packages/atif-models/src/atif_models/domain/registry.py:352`, `:355`, and
+  `:408`): `MODELS` holds each model's facts by name, `HOST_MODEL_IDS` the id each host takes
+  for it, and `SIZE_ALIASES` the `(family, size)` entries, which `resolve()` at
+  `packages/atif-models/src/atif_models/domain/registry.py:493` turns into a `ModelSpec` on a host;
+  `resolve_model()` at `packages/atif-models/src/atif_models/domain/registry.py:463` does the same
+  for a model asked for by name or as `host:name`. `ModelSpec` reaches every
   atif-analytics pipeline, narrate and review included, through the shared provider builder
-  (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:36-72`), and more
+  (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:36-74`), and more
   of it than the model id is live: `chars_per_token` turns each `--dry-run` prompt length into
   tokens (`packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:349-351`),
   and the long-context fields price the post-run usage
   (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:143-149`).
-  `spec.model_id` appears in every pipeline's `--dry-run` plan
-  (`packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:376`) and in the
-  provider log line, but no output parquet column records it, so a re-alias changes which model
-  writes the next rows and nothing in the rows shows it. A new family needs a registry entry, a
-  branch in `build_structured_provider`, which sends every family other than `anthropic` to the
-  OpenAI adapter (`packages/atif-models/src/atif_models/infrastructure/providers.py:28-34`), and a
-  `RUNNABLE_FAMILIES` entry (`packages/atif-models/src/atif_models/infrastructure/settings.py:34`).
+  `spec.host` and `spec.model_id` appear in every pipeline's `--dry-run` plan
+  (`packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:375-376`) and in the
+  provider log line, but no output parquet column records either, so a re-alias or a host change
+  moves which model writes the next rows and nothing in the rows shows it. A new family needs a
+  `Family` member, model cards, host ids, and aliases in the registry, an entry in
+  `HOST_DEFAULT_FAMILY` when it comes with a host of its own
+  (`packages/atif-models/src/atif_models/domain/registry.py:73-78`), and a branch in two
+  functions of the adapter, `build_model` and `request_settings`, each of which sends a family
+  that is neither `openai` nor `anthropic` down the Gemini route
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:425-429` and
+  `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:196-204`).
 - **`RECOVERY_HINT`** (`packages/atif-embed/src/atif_embed/domain/embedding_guard.py:31` and its
   atif-duck twin): one operator instruction, pinned by assertions including one that forbids naming a
   home directory and one that forbids inlining the path at the raise site

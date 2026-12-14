@@ -9,7 +9,7 @@ plus the SQL surface `atif-duck` registers into DuckDB. There is no database ser
 migration directory, and no HTTP surface in this repo, so there are no DDL constraints or
 request-validation middlewares to survey; the DuckDB views and macros are the closest
 thing to a "schema", and the rules encoded in their DDL are in scope and captured under
-Calculations and Invariants. LLM-output schemas count as validations here, because each
+Calculations and Invariants. LLM-output schemas count as validations here, because the
 provider adapter re-validates every response with pydantic before it reaches a parquet
 row. The rules of the two stages that run only on request, narrate and review, have a
 section of their own, as do the lake and the retrieval commands. Ruff/pyright/import-linter rules are toolchain policy, not domain logic, and are out
@@ -42,24 +42,26 @@ per run, per pipeline) is stated per row.
 | A scan finding zero sessions while the corpus holds materialized ones (with every source directory listed) is not a deletion | Corpus | `packages/atif-corpus/src/atif_corpus/application/materialize.py:180` and `packages/atif-corpus/src/atif_corpus/application/materialize.py:1665-1671`; test `packages/atif-corpus/tests/test_materialize.py:384` | raise `SuspiciousEmptyScanError`; nothing is marked source-removed |
 | Only a genuine `FileNotFoundError` proves a source vanished; any other `OSError` means unreadable | Corpus | `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:120-132` and `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:269-278`; test `packages/atif-corpus/tests/test_materialize.py:1052` | session lands in `SourceScan.unreadable`, is never ghosted, and its watermark entries are retained |
 | A `pipeline` added to the retry queue must be one of the contract names in `PIPELINE_NAMES` (the tuple the checkpoint module defines) | Analytics | `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/retry_queue.py:96-98`, `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/checkpointer.py:37-44`; tests `packages/atif-analytics/tests/test_state.py:145` and `packages/atif-analytics/tests/test_state.py:150` | raise `ValueError` |
-| Every LLM-output `confidence` is bounded to the closed interval 0.0 to 1.0 (dimensionless, per emitted row) | Analytics | `packages/atif-analytics/src/atif_analytics/domain/models.py:68-71`, `packages/atif-analytics/src/atif_analytics/domain/models.py:148-151`, `packages/atif-analytics/src/atif_analytics/domain/models.py:240-243`, `packages/atif-analytics/src/atif_analytics/domain/models.py:344-347` | pydantic `ValidationError` at `model_validate`, translated to `ProviderUnavailable` by either adapter (`packages/atif-models/src/atif_models/infrastructure/openai_bedrock.py:242-246`, `packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:284-288`); the unit goes to the retry queue |
+| Every LLM-output `confidence` is bounded to the closed interval 0.0 to 1.0 (dimensionless, per emitted row) | Analytics | `packages/atif-analytics/src/atif_analytics/domain/models.py:68-71`, `packages/atif-analytics/src/atif_analytics/domain/models.py:148-151`, `packages/atif-analytics/src/atif_analytics/domain/models.py:240-243`, `packages/atif-analytics/src/atif_analytics/domain/models.py:344-347` | pydantic `ValidationError` at `model_validate`, translated to `ProviderUnavailable` by the adapter (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:658-666`); the unit goes to the retry queue |
 | Every categorical LLM-output field is a closed `Literal` union, and free text is length-capped (goal 280 chars, rationale 200 chars, evidence 280 chars, summary 280 chars, a turn uuid 64 chars) | Analytics | `packages/atif-analytics/src/atif_analytics/domain/models.py:37`, `packages/atif-analytics/src/atif_analytics/domain/models.py:58-61`, `packages/atif-analytics/src/atif_analytics/domain/models.py:84-87`, `packages/atif-analytics/src/atif_analytics/domain/models.py:230-233`, `packages/atif-analytics/src/atif_analytics/domain/models.py:322-325`, `packages/atif-analytics/src/atif_analytics/domain/models.py:333-336` | same pydantic rejection path |
 | A returned `turn_uuid` must be in the session's human-turn header uuid set (main-chain user steps a human wrote) | Analytics | `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:131-139` and `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:301-318`; tests `packages/atif-analytics/tests/test_perceived.py:167`, `packages/atif-analytics/tests/test_resource_guards.py:498` | row dropped with a WARNING; an EMPTY universe drops every row (fails closed) |
 | A returned conflict pair's two uuids must BOTH be real `edges.jsonl` uuids for that session | Analytics | `packages/atif-analytics/src/atif_analytics/application/use_cases/conflicts.py:285-312`; test `packages/atif-analytics/tests/test_resource_guards.py:471` | pair dropped; an unreadable universe drops every pair (fails closed) |
 | An untrusted step body may not present itself as a turn header | Analytics | `packages/atif-analytics/src/atif_analytics/domain/transcript.py:70-91`; tests `packages/atif-analytics/tests/test_resource_guards.py:442` and `packages/atif-analytics/tests/test_resource_guards.py:457` | coerce: `[uuid=` is rewritten to `(uuid=` case-insensitively, length preserved, before any header is built |
 | A friction candidate is a human turn (a main-chain user step whose author is `human`) with a uuid, 1 to `friction_max_chars` characters (default 300, per message); hook feedback, task notifications, retry nudges and image metadata never qualify | Analytics | `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:126-144`, `packages/atif-analytics/src/atif_analytics/domain/transcript.py:290-292`; test `packages/atif-analytics/tests/test_friction_tiers.py:98` | filtered out at the candidate boundary; no LLM call is ever made for it |
-| `ATIF_SQL_LLM_FAMILY` must name a family with a wired provider adapter; both registry families (`openai`, `anthropic`) have one, so the validator guards a family that reaches the registry before its adapter does | Models | `packages/atif-models/src/atif_models/infrastructure/settings.py:34` and `packages/atif-models/src/atif_models/infrastructure/settings.py:50-63`; test `packages/atif-models/tests/test_settings.py:71` (narrows `RUNNABLE_FAMILIES` to prove the refusal) | raise `ValueError` at settings load: a startup refusal instead of a Bedrock 400 on every call |
+| `ATIF_SQL_LLM_HOST`, the host that receives `analyze`'s model calls and bills them, must be `bedrock` (the default), `openai`, `anthropic`, or `google` | Models | `packages/atif-models/src/atif_models/domain/registry.py:45`, `packages/atif-models/src/atif_models/infrastructure/settings.py:54-56`; test `packages/atif-models/tests/test_settings.py:161` | pydantic `ValidationError` at settings load, on `llm_host` alone: the family and model validators pass when the host itself failed |
+| `ATIF_SQL_LLM_FAMILY`, when set, must name a family the host serves: `bedrock` serves `openai` and `anthropic`, and each vendor's API serves that vendor's family. Unset, the family follows the host (`openai` on `bedrock`) | Models | `packages/atif-models/src/atif_models/infrastructure/settings.py:68-85`, `packages/atif-models/src/atif_models/infrastructure/settings.py:168-169`, `packages/atif-models/src/atif_models/domain/registry.py:73-78`; tests `packages/atif-models/tests/test_settings.py:196` and `packages/atif-models/tests/test_settings.py:121` | raise `ValueError` at settings load, naming the hosts that serve the family: a startup refusal instead of a rejected request on every call |
+| A stage's `ATIF_SQL_LLM_MODEL_<STAGE>` value, when set and not empty, must be a model name the registry knows, served by the configured host, or `host:name` with a host that serves it. An empty value is the stage's size alias | Models | `packages/atif-models/src/atif_models/infrastructure/settings.py:133-157`, `packages/atif-models/src/atif_models/domain/registry.py:463-490`; tests `packages/atif-models/tests/test_settings.py:270`, `packages/atif-models/tests/test_settings.py:390`, `packages/atif-models/tests/test_settings.py:282` | raise `ValueError` at settings load, listing the known names, the hosts, or the hosts that serve the model |
 | `size_for` accepts only a pipeline with an `llm_size_<pipeline>` field | Models | `packages/atif-models/src/atif_models/infrastructure/settings.py:176-186`; test `packages/atif-models/tests/test_settings.py:237` | raise `KeyError` |
-| A schema with a schema-valued `additionalProperties` (a `dict[str, X]` field) cannot be expressed in OpenAI strict mode | Models | `packages/atif-models/src/atif_models/domain/schema.py:63-69`; test `packages/atif-models/tests/test_schema.py:71` | raise `ValueError` at body-build time |
-| `finish_reason` of `content_filter` or `refusal`, or a non-empty `message.refusal`, is a decline (openai adapter) | Models | `packages/atif-models/src/atif_models/infrastructure/openai_bedrock.py:60`, `packages/atif-models/src/atif_models/infrastructure/openai_bedrock.py:219-225`; tests `packages/atif-models/tests/test_openai_provider.py:196` and `packages/atif-models/tests/test_openai_provider.py:204` | raise `RefusalError` (terminal, never retried) |
-| `stop_reason` of `refusal` is a decline (anthropic adapter) | Models | `packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:252-257`; test `packages/atif-models/tests/test_anthropic_provider.py:163` | raise `RefusalError` naming the `stop_details.category` (terminal, never retried) |
-| `finish_reason` of `length` gets exactly ONE retry, at `reasoning_effort` degraded one step (openai adapter) | Models | `packages/atif-models/src/atif_models/infrastructure/bedrock_common.py:50-55`, `packages/atif-models/src/atif_models/infrastructure/openai_bedrock.py:149-181`, `packages/atif-models/src/atif_models/infrastructure/openai_bedrock.py:226-232`; tests `packages/atif-models/tests/test_openai_provider.py:143`, `packages/atif-models/tests/test_openai_provider.py:158`, `packages/atif-models/tests/test_openai_provider.py:177` | raise `ProviderUnavailable` when still truncated or already at the floor; the unit goes to the retry queue |
-| `stop_reason` of `max_tokens` gets exactly ONE retry, at `output_config.effort` degraded one step on the same ladder (anthropic adapter) | Models | `packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:185-219`, `packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:258-264`; tests `packages/atif-models/tests/test_anthropic_provider.py:171` and `packages/atif-models/tests/test_anthropic_provider.py:184` | raise `ProviderUnavailable` when still truncated or already at the floor; the unit goes to the retry queue |
-| A response must carry a choice, and its content must be a non-empty string that parses as JSON and validates against the schema (openai adapter) | Models | `packages/atif-models/src/atif_models/infrastructure/openai_bedrock.py:213-216`, `packages/atif-models/src/atif_models/infrastructure/openai_bedrock.py:233-246`; tests `packages/atif-models/tests/test_openai_provider.py:212`, `packages/atif-models/tests/test_openai_provider.py:220`, `packages/atif-models/tests/test_openai_provider.py:226` | raise `ProviderUnavailable` |
-| An anthropic response must stop at `end_turn`, and its `text` blocks (any `thinking` block is skipped) must join into JSON that validates against the schema | Models | `packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:265-288`; tests `packages/atif-models/tests/test_anthropic_provider.py:152`, `packages/atif-models/tests/test_anthropic_provider.py:198`, `packages/atif-models/tests/test_anthropic_provider.py:204`, `packages/atif-models/tests/test_anthropic_provider.py:212` | raise `ProviderUnavailable` |
-| An anthropic string enum value that differs from one declared member only in letter case is that member | Models | `packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:102-127`, `packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:282-283`; tests `packages/atif-models/tests/test_anthropic_provider.py:231`, `packages/atif-models/tests/test_anthropic_provider.py:238`, `packages/atif-models/tests/test_anthropic_provider.py:245`, `packages/atif-models/tests/test_anthropic_provider.py:250` | coerce: folded onto the declared spelling before `model_validate`; a value matching no member, or more than one, passes through for pydantic to reject |
-| A store's stamped `(model, dim)` must match the active embedder before any vector is read or appended | Embeddings | `packages/atif-embed/src/atif_embed/domain/embedding_guard.py:41-83`, `packages/atif-embed/src/atif_embed/application/embed.py:194-204`; tests `packages/atif-embed/tests/test_embed_use_case.py:159`, `packages/atif-embed/tests/test_lance_store.py:724` and `packages/atif-embed/tests/test_lance_store.py:733` | raise `EmbeddingProviderMismatch` (`terminal = True`); `query`/`search` exit 65, `embed` exits 78 |
-| A text over 50,000 characters (per embeddable text) cannot be embedded whole | Embeddings | `packages/atif-embed/src/atif_embed/domain/text_stamp.py:39`, `packages/atif-embed/src/atif_embed/domain/text_stamp.py:43-47`, `packages/atif-embed/src/atif_embed/domain/text_stamp.py:65-68`; tests `packages/atif-embed/tests/test_embed_use_case.py:415` and `packages/atif-embed/tests/test_embed_use_case.py:432` | coerce: sent head-only, and the row stamps `truncated = true` so the search miss is attributable |
+| Each of the nine schemas a pipeline asks for must reach the host in the form that vendor's strict structured output documents: closed objects with every property required for GPT, closed objects with no numeric or length bound for Claude, and the whole schema with its `$defs` for Gemini. The adapter sends pydantic's own JSON schema and pydantic-ai's model class for the host rewrites it | Models | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:208-221`; tests `packages/atif-analytics/tests/test_wire_schemas.py:138`, `packages/atif-analytics/tests/test_wire_schemas.py:153`, `packages/atif-analytics/tests/test_wire_schemas.py:174`, `packages/atif-analytics/tests/test_wire_schemas.py:182` | the suite fails: the tests read the rewritten schema off a mock transport and send nothing, so a schema that grows a shape a host does not take (an open `dict[str, X]` mapping, for one) is caught there |
+| A response whose finish reason is `content_filter` is a decline. pydantic-ai gives that reason to a GPT refusal item or content-filter stop, to Claude's `stop_reason` of `refusal`, and to Gemini's `SAFETY`, `PROHIBITED_CONTENT`, or blocked prompt | Models | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:631-636`; tests `packages/atif-models/tests/test_pydantic_ai_provider.py:413`, `packages/atif-models/tests/test_pydantic_ai_provider.py:419`, `packages/atif-models/tests/test_provider_wire.py:653` | raise `RefusalError` carrying the host's own reason and none of the model's words (terminal, never retried) |
+| A finish reason of `length` gets exactly ONE retry, at the reasoning effort degraded one step on the `EFFORT_DEGRADE` ladder (`max`, `xhigh`, `high`, `medium`, `low`), inside the limiter slot the first attempt took | Models | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:142-147`, `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:515-533`, `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:637-643`; tests `packages/atif-models/tests/test_pydantic_ai_provider.py:436`, `packages/atif-models/tests/test_pydantic_ai_provider.py:458`, `packages/atif-models/tests/test_pydantic_ai_provider.py:466`, `packages/atif-models/tests/test_pydantic_ai_provider.py:872`, `packages/atif-models/tests/test_provider_wire.py:680` | raise `ProviderUnavailable` when still truncated or already at the floor (`low` or `none`); the unit goes to the retry queue |
+| A response must finish at `stop` or state no finish reason, and its text parts, joined with any thinking part skipped, must be a non-empty string that parses as JSON and validates against the schema | Models | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:644-666`; tests `packages/atif-models/tests/test_pydantic_ai_provider.py:392`, `packages/atif-models/tests/test_pydantic_ai_provider.py:482`, `packages/atif-models/tests/test_pydantic_ai_provider.py:489`, `packages/atif-models/tests/test_pydantic_ai_provider.py:496`, `packages/atif-models/tests/test_pydantic_ai_provider.py:501`, `packages/atif-models/tests/test_pydantic_ai_provider.py:922` | raise `ProviderUnavailable`; a schema failure names the field and the error type, and the message carries no response text |
+| A string enum value that differs from one declared member only in letter case is that member. The fold runs on the parsed answer of whichever host sent it; the case variance it absorbs is the one the structured outputs guide from Anthropic documents for Claude | Models | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:240-267`, `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:656-657`; tests `packages/atif-models/tests/test_pydantic_ai_provider.py:518`, `packages/atif-models/tests/test_pydantic_ai_provider.py:522`, `packages/atif-models/tests/test_pydantic_ai_provider.py:528`, `packages/atif-models/tests/test_pydantic_ai_provider.py:533` | coerce: folded onto the declared spelling before `model_validate`; a value matching no member, or more than one, passes through for pydantic to reject |
+| A named configuration error ends the run: an authentication or permission failure, a model the host does not have, a feature the model lacks, a used-up quota, a missing key or SDK, or AWS credentials that do not resolve. Any other rejected request, such as a prompt over the model's context window, is `ProviderUnavailable`: it belongs to that one unit, which goes to the retry queue with the attempt counted, and the run carries on | Models | `packages/atif-models/src/atif_models/domain/ports.py:63-78`, `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:153-159`, `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:568-592`, `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:270-289`, `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:422-433`; tests `packages/atif-models/tests/test_pydantic_ai_provider.py:706`, `packages/atif-models/tests/test_pydantic_ai_provider.py:746`, `packages/atif-models/tests/test_pydantic_ai_provider.py:758`, `packages/atif-models/tests/test_pydantic_ai_provider.py:767`, `packages/atif-models/tests/test_pydantic_ai_provider.py:817`, `packages/atif-models/tests/test_pydantic_ai_provider.py:829` | raise `ProviderMisconfigured` with the host and a hint that says what to change and holds no credential value; what the pipelines do with it is under Invariants, Analytics |
+| A store's stamped `(model, dim)` must match the active embedder before any vector is read or appended | Embeddings | `packages/atif-embed/src/atif_embed/domain/embedding_guard.py:43-85`, `packages/atif-embed/src/atif_embed/application/embed.py:194-204`; tests `packages/atif-embed/tests/test_embed_use_case.py:159`, `packages/atif-embed/tests/test_lance_store.py:724` and `packages/atif-embed/tests/test_lance_store.py:733` | raise `EmbeddingProviderMismatch` (`terminal = True`); `query`/`search` exit 65, `embed` exits 78 |
+| A text over the selected provider's character cap (its `max_chars` row value, per embeddable text) cannot be embedded whole: 50,000 characters under `gemma`, `cohere`, and `cohere-api`, and 24,000 under `openai` and `google`, whose vendors document a limit of 8,192 tokens a text | Embeddings | `packages/atif-embed/src/atif_embed/domain/text_stamp.py:39`, `packages/atif-embed/src/atif_embed/domain/text_stamp.py:47-51`, `packages/atif-embed/src/atif_embed/domain/text_stamp.py:74-76`, `packages/atif-embed/src/atif_embed/domain/provider_table.py:107-113`, `packages/atif-embed/src/atif_embed/application/embed.py:190-192`; tests `packages/atif-embed/tests/test_embed_use_case.py:415`, `packages/atif-embed/tests/test_embed_use_case.py:432`, `packages/atif-embed/tests/test_pydantic_ai_embedder.py:537`, `packages/atif-embed/tests/test_pydantic_ai_embedder.py:560` | coerce: sent head-only, and the row stamps `truncated = true` against the cap of the provider that embedded it, so the search miss is attributable |
+| A real `embed` run under a vendor API provider (`openai`, `google`, `cohere-api`) needs that provider's client library installed and one of its key variables set. Both are checked, by presence, before the lance extension download, the corpus read, or any store write; a dry run checks neither | Embeddings | `packages/atif-embed/src/atif_embed/infrastructure/providers.py:64-94`, `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:148-163`, `packages/atif-embed/src/atif_embed/application/embed.py:115-119`; tests `packages/atif-embed/tests/test_pydantic_ai_embedder.py:1138`, `packages/atif-embed/tests/test_pydantic_ai_embedder.py:1151`, `packages/atif-embed/tests/test_pydantic_ai_embedder.py:1182` | raise `EmbeddingProviderNotInstalled` for the library or `EmbeddingProviderMisconfigured` for the key (both `terminal = True`), with a hint that names the extra or the variables |
+| A vendor API that rejects the key, has no model of the configured name, or refuses the texts it is sent while it has answered nothing ends the run. A request refused for another reason is sent again in halves until the text at fault is alone, and that one text costs its row | Embeddings | `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:433-463`, `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:488-506`, `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:544-584`, `packages/atif-embed/src/atif_embed/domain/errors.py:101-111`; tests `packages/atif-embed/tests/test_pydantic_ai_embedder.py:710`, `packages/atif-embed/tests/test_pydantic_ai_embedder.py:752`, `packages/atif-embed/tests/test_pydantic_ai_embedder.py:767`, `packages/atif-embed/tests/test_pydantic_ai_embedder.py:890`, `packages/atif-embed/tests/test_pydantic_ai_embedder.py:1214` | raise `EmbeddingProviderMisconfigured` (`terminal = True`) instead of filling the slots with `None`; the message keeps the HTTP status of a rejected key and none of the vendor's body |
 | Every macro parameter name must have an `ARG_EXEMPLARS` entry | SQL surface | `packages/atif-duck/src/atif_duck/domain/examples.py:67-93`, `packages/atif-duck/src/atif_duck/domain/examples.py:280-290`; test `packages/atif-duck/tests/test_examples.py:353` | `build_examples()` raises; the drift test fails with it |
 | Every catalog object must yield a runnable example or carry a documented `EXCLUSIONS` entry | SQL surface | `packages/atif-duck/src/atif_duck/domain/examples.py:127-132`; test `packages/atif-duck/tests/test_examples.py:325` | drift test fails |
 | A materialized session dir with no `meta.json` is incomplete | SQL surface | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:679-684`, `packages/atif-duck/src/atif_duck/infrastructure/registry.py:743-749`, `packages/atif-duck/src/atif_duck/infrastructure/registry.py:567-572`; test `packages/atif-duck/tests/test_duck_views.py:711` | excluded from every view, plus one WARNING per skipped dir so the exclusion is observable |
@@ -73,20 +75,29 @@ per run, per pipeline) is stated per row.
 | `read --around N` and `read --uuid U` must name a step of the session | CLI | `packages/atif-cli/src/atif_cli/read.py:892-908` | exit 65, kind `step_not_found` |
 | `sessions --limit` is between 1 and 500 | CLI | `packages/atif-cli/src/atif_cli/sessions.py:50-54`, `packages/atif-cli/src/atif_cli/sessions.py:385-388` | exit 64 |
 
-Notes on two rows above. The strict-JSON transform in
-`packages/atif-models/src/atif_models/domain/schema.py:6-11` is a *rewriting* validation
-rather than a rejecting one: it forces `additionalProperties: false` on every object level
-and moves every property into `required`, expressing optionality by making the field's
-type nullable. Only the open-mapping shape has no representation and raises. Second: the
-provider's structured-output contract and pydantic are two gates in series: the wire
-schema constrains shape, and `model_validate` re-applies the `ge`/`le` bounds the model
-may have ignored (`packages/atif-models/src/atif_models/domain/schema.py:18-21`). The
-anthropic adapter sends the schema through `transform_schema` from the Anthropic SDK
-instead, which moves `minimum`, `maximum`, `minLength`, and `maxLength` into the field
-descriptions because the Claude 5.5 models reject them, so for that family pydantic is the
-only gate that enforces those bounds (`packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:17-22`,
-pinned by `packages/atif-models/tests/test_anthropic_provider.py:112` and
-`packages/atif-models/tests/test_anthropic_provider.py:220`).
+Notes on two rows above. The wire schema is a *rewriting* step rather than a rejecting
+one: the adapter asks for the host's native structured output in strict mode and hands
+pydantic-ai the schema as pydantic emits it
+(`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:208-221`),
+and the pydantic-ai model class for the host rewrites it. For GPT every object is closed
+with `additionalProperties: false` and every property is listed in `required`. For Claude
+every object is closed, and `minimum`, `maximum`, `minLength`, and `maxLength` move into
+the field descriptions, because the Claude 5.5 models reject them. Gemini receives the
+schema whole as `responseJsonSchema`
+(`packages/atif-models/tests/test_provider_wire.py:470`,
+`packages/atif-models/tests/test_provider_wire.py:528`,
+`packages/atif-models/tests/test_provider_wire.py:538`). Those tests read the request
+off a mock transport. A structured-output call in the GPT and the Claude form was
+answered on Amazon Bedrock, for the models the comment at
+`packages/atif-models/src/atif_models/domain/registry.py:356-362` lists. No call to the
+Gemini API has been made from this project, so that Gemini accepts the schema rests on
+Google's documentation and pydantic-ai's profile for the model. Second: the host's
+structured-output contract and pydantic are two gates in series: the wire schema
+constrains shape, and `model_validate` re-applies the `ge`/`le` bounds the host may not
+have enforced
+(`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:656-666`,
+pinned by `packages/atif-models/tests/test_pydantic_ai_provider.py:505`). For Claude
+those bounds are not on the wire, so pydantic is the gate that enforces them.
 
 ## Invariants
 
@@ -129,6 +140,7 @@ pinned by `packages/atif-models/tests/test_anthropic_provider.py:112` and
 | --- | --- |
 | The retry queue is the SINGLE re-admission gate for a failed unit: a live entry blocks dispatch until `drain` says it is due, because a failed unit is never checkpointed and would otherwise be re-admitted fresh every run forever | `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/retry_queue.py:176-193`, `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:170-178`; tests `packages/atif-analytics/tests/test_state.py:124`, `packages/atif-analytics/tests/test_perceived.py:237` |
 | A FAILED unit is not checkpointed; a REFUSED unit is (terminal), and its refusal is durable: an in-band sentinel row for session-keyed `classify`, a `analytics/refusals` sidecar row for the uuid-keyed pipelines | `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:251-274`, `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:250-288`, `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:283-294`; test `packages/atif-analytics/tests/test_perceived.py:258` |
+| A unit whose call raised `ProviderMisconfigured` (the host rejects the request for a reason no retry can fix) is neither checkpointed nor queued for retry. It is left out of the dispatch result as a unit that was never sent is, dispatch stops after the batch that drew the rejection, the other units of that dispatch are written and stamped, and then the error is raised: `run_analyze` starts no later stage, and the next run sends the rejected units again | `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:200-201`, `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:205-242`, `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:241`, `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:310-313`, `packages/atif-analytics/src/atif_analytics/application/analyze.py:143-147`; tests `packages/atif-analytics/tests/test_misconfigured_host.py:116`, `packages/atif-analytics/tests/test_misconfigured_host.py:135`, `packages/atif-analytics/tests/test_misconfigured_host.py:188`, `packages/atif-analytics/tests/test_misconfigured_host.py:194`, `packages/atif-analytics/tests/test_misconfigured_host.py:218`, `packages/atif-analytics/tests/test_misconfigured_host.py:266` |
 | Nothing is stamped (no checkpoint, no cache row, no retry entry) for a unit that was never dispatched | `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:167-202`, `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:251-271`; test `packages/atif-analytics/tests/test_perceived.py:286` |
 | Budget overshoot is bounded by `BUDGET_CHECK_BATCH` units (8, per dispatch batch) on the priciest watched model, and does not scale with the session ceiling or the write chunk size | `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:118-125`, `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:158-164`; test `packages/atif-analytics/tests/test_resource_guards.py:265` (parametrized over classify and conflicts) |
 | A checkpoint skip requires BOTH `last_ts` and `last_mtime` to be non-advancing; either bound moving forward re-admits the session | `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/checkpointer.py:139-179`; tests `packages/atif-analytics/tests/test_state.py:48` and `packages/atif-analytics/tests/test_state.py:57` |
@@ -146,7 +158,7 @@ pinned by `packages/atif-models/tests/test_anthropic_provider.py:112` and
 ### Narration and review
 
 Both stages run only when `analyze` is given `--narrate` or `--review`
-(`packages/atif-analytics/src/atif_analytics/application/analyze.py:118-125`), and review runs after narrate.
+(`packages/atif-analytics/src/atif_analytics/application/analyze.py:62-84`), and review runs after narrate.
 
 | Invariant | Citation |
 | --- | --- |
@@ -176,19 +188,24 @@ Both stages run only when `analyze` is given `--narrate` or `--review`
 
 | Invariant | Citation |
 | --- | --- |
-| The registry is the ONLY place in the workspace where a Bedrock model id is written down, and it is total over family times size. A setting that names a model (`llm_model_review`) holds a name the registry resolves | `packages/atif-models/src/atif_models/domain/registry.py:5-8`, `packages/atif-models/src/atif_models/domain/registry.py:113-183`; test `packages/atif-models/tests/test_registry.py:67` |
+| The registry is the one module where the id a host takes for a chat model is written down. It holds three tables: `MODELS` (what is true of a model on every host, by the model's own name), `HOST_MODEL_IDS` (the id each of the four hosts takes for each model it serves), and `SIZE_ALIASES`, which is total over family times size (three families, four sizes). A setting that names a model (`llm_model_<pipeline>`) holds a name the registry resolves | `packages/atif-models/src/atif_models/domain/registry.py:5-17`, `packages/atif-models/src/atif_models/domain/registry.py:352`, `packages/atif-models/src/atif_models/domain/registry.py:355-402`, `packages/atif-models/src/atif_models/domain/registry.py:408-421`; tests `packages/atif-models/tests/test_registry.py:184`, `packages/atif-models/tests/test_registry.py:82`, `packages/atif-models/tests/test_registry.py:86` |
+| A size is one class of model in every family: `small` is `gpt-6-luna`, `claude-haiku-5-5`, and `gemini-3.5-flash-lite`; `medium` is `gpt-6.1-terra`, `claude-sonnet-5-5`, and `gemini-4-hydrogen`; `large` is `gpt-6.2-sol`, `claude-opus-5-5`, and `gemini-4-neon`; `xlarge` is `gpt-6.3-astra`, `claude-fable-5-2`, and `gemini-4-carbon`. Within a family a larger size costs more. `gpt-6.1-sol` and `gpt-6-astra` sit behind no alias and are reachable by name | `packages/atif-models/src/atif_models/domain/registry.py:404-421`; tests `packages/atif-models/tests/test_registry.py:191`, `packages/atif-models/tests/test_registry.py:220`, `packages/atif-models/tests/test_registry.py:270` |
+| The registry records one set of prices and limits per model, whichever host serves it (where two hosts state different output limits, the lower one). `bedrock` serves the ten `openai` and `anthropic` models under global inference-profile ids, and each vendor's API serves that vendor's models under the model's own name | `packages/atif-models/src/atif_models/domain/registry.py:424-436`, `packages/atif-models/src/atif_models/domain/registry.py:103-104`, `packages/atif-models/src/atif_models/domain/registry.py:363-401`; tests `packages/atif-models/tests/test_registry.py:352`, `packages/atif-models/tests/test_registry.py:116`, `packages/atif-models/tests/test_registry.py:121`, `packages/atif-models/tests/test_registry.py:129`, `packages/atif-models/tests/test_registry.py:90` |
+| `usage` is a member of the `LlmStructuredProvider` port: the cost ceiling prices a run from it, and an object without it is not the port | `packages/atif-models/src/atif_models/domain/ports.py:159-166`; tests `packages/atif-models/tests/test_models_ports.py:54` and `packages/atif-models/tests/test_models_ports.py:33` |
+| Building a provider builds no client, reads no credential, and reaches no network, so a dry run can hold one. The pydantic-ai model and the client under it are built on the first call, in the event loop that makes the call, and built again when a later call arrives on another loop. The adapter's module and pydantic-ai are imported when a provider is built, and a host's SDK when that host's model is built | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:457-461`, `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:497-502`, `packages/atif-models/src/atif_models/infrastructure/providers.py:20-35`; tests `packages/atif-models/tests/test_pydantic_ai_provider.py:231`, `packages/atif-models/tests/test_pydantic_ai_provider.py:900`, `packages/atif-models/tests/test_lazy_imports.py:64`, `packages/atif-models/tests/test_lazy_imports.py:92`, `packages/atif-models/tests/test_lazy_imports.py:111` |
 | `estimate_cost` returns `None`, never `0.0`, when either rate is unknown; callers must render "pricing unavailable" | `packages/atif-models/src/atif_models/domain/registry.py:545-552`; tests `packages/atif-models/tests/test_registry.py:434` and `packages/atif-models/tests/test_registry.py:437` |
-| Usage is accumulated BEFORE any `finish_reason` or `stop_reason` gate, because a truncated or refused call still billed tokens | `packages/atif-models/src/atif_models/infrastructure/openai_bedrock.py:209-212`, `packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:248-251`; tests `packages/atif-models/tests/test_openai_provider.py:265` and `packages/atif-models/tests/test_anthropic_provider.py:184` |
-| `RETRY_CODES` (the retryable Bedrock codes) is a deliberate TWIN of atif-embed's set, pinned against the same literal in each package's own suite because the two may not import each other | `packages/atif-models/src/atif_models/infrastructure/bedrock_common.py:27-42` (shared by both adapters); tests `packages/atif-models/tests/test_openai_provider.py:356` and `packages/atif-models/tests/test_openai_provider.py:360` |
-| Every embeddings row stamps `model`, `dim`, `text_hash`, and `truncated`, so a re-conversion that changes a step's text is detectable under the same uuid | `packages/atif-embed/src/atif_embed/domain/text_stamp.py:7-18`, `packages/atif-embed/src/atif_embed/application/embed.py:239-248`; test `packages/atif-embed/tests/test_embed_use_case.py:95` |
+| Usage is accumulated BEFORE the finish-reason gate, because a truncated or refused call still billed tokens | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:626-630`; tests `packages/atif-models/tests/test_pydantic_ai_provider.py:570`, `packages/atif-models/tests/test_pydantic_ai_provider.py:577`, `packages/atif-models/tests/test_pydantic_ai_provider.py:584` |
+| Retries of a model request have one owner, the adapter's tenacity policy: the set it retries is pydantic-ai's `TRANSIENT_MODEL_ERRORS`, whose five class names a test pins so that a library release that changes the set fails the suite, and the retries of each host's SDK are off (`max_retries=0` on the clients the adapter builds and in the request settings), so attempts do not multiply. atif-embed's Cohere on Amazon Bedrock adapter keeps a `RETRY_CODES` set of its own, pinned in atif-embed's suite | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:550-556`, `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:195`, `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:306-319`, `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:61-72`; tests `packages/atif-models/tests/test_pydantic_ai_provider.py:632`, `packages/atif-models/tests/test_pydantic_ai_provider.py:346`, `packages/atif-models/tests/test_provider_wire.py:702`, `packages/atif-embed/tests/test_cohere_bedrock.py:446` |
+| Every embeddings row stamps `model`, `dim`, `text_hash`, and `truncated`, so a re-conversion that changes a step's text is detectable under the same uuid | `packages/atif-embed/src/atif_embed/domain/text_stamp.py:7-20`, `packages/atif-embed/src/atif_embed/application/embed.py:245-254`; test `packages/atif-embed/tests/test_embed_use_case.py:95` |
 | A uuid never fans out to two vectors: a stale row under the same uuid is DELETED before the new vector is appended | `packages/atif-embed/src/atif_embed/application/embed.py:234-240`, `packages/atif-embed/src/atif_embed/domain/text_stamp.py:54-67`; tests `packages/atif-embed/tests/test_embed_use_case.py:267`, `packages/atif-embed/tests/test_lance_store.py:335` |
 | `_PRE_STAMP_SENTINEL` (`<pre-stamp>`) can never equal a real blake2b hex digest, so every pre-stamp row mismatches its corpus hash and re-embeds through the ordinary staleness path | `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:126-130`; test `packages/atif-embed/tests/test_lance_store.py:392` |
 | ADDITIVE schema drift migrates ONLINE (`ALTER TABLE ... ADD COLUMN ... DEFAULT`, no re-embedding, search stays up); a BREAKING change (provider or dimension switch) stays fail-loud | `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:23-35`, `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:366-402`; tests `packages/atif-embed/tests/test_embed_use_case.py:339` and `packages/atif-embed/tests/test_embed_use_case.py:360` |
-| The write chunk, `max(batch_size * 4, 256)`, is a multiple of `batch_size` at both default batch sizes (96 for Cohere, 32 for Gemma) and at any batch size of 64 or more, so at those sizes a checkpoint boundary never splits a provider batch | `packages/atif-embed/src/atif_embed/application/embed.py:170-172` |
+| The write chunk, `max(batch_size * 4, 256)`, is a multiple of `batch_size` at each provider's default batch size (32 for `gemma`, 64 for `openai`, 96 for `cohere` and `cohere-api`, 100 for `google`) and at any batch size of 64 or more, so at those sizes a checkpoint boundary never splits a provider batch | `packages/atif-embed/src/atif_embed/application/embed.py:170-172`, `packages/atif-embed/src/atif_embed/domain/provider_table.py:115-228`, `packages/atif-embed/src/atif_embed/infrastructure/settings.py:451-464` |
 | The provider/dimension guard exists as two copies (atif-embed and atif-duck) because the independence contract forbids the import; a behavioral change in either must be ported | `packages/atif-embed/src/atif_embed/domain/embedding_guard.py:15-18`, `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:5-11`; tests `packages/atif-embed/tests/test_guard_twin_pin.py:83`, `packages/atif-embed/tests/test_guard_twin_pin.py:86`, `packages/atif-embed/tests/test_guard_twin_pin.py:92` |
-| The recovery hint names the store that was bound (`ATIF_SQL_LANCE_URI`, or the directory `atif-sql status` prints as `embeddings_store`), never a fixed home-directory path and never one provider's directory. The directory is per provider and, for Gemma, per variant: Cohere's store is `embeddings_lance` and the Gemma stores are `embeddings_lance_gemma_q4` and `embeddings_lance_gemma`, so a switch opens another store instead of tripping the guard | `packages/atif-embed/src/atif_embed/domain/embedding_guard.py:25-35`, `packages/atif-embed/src/atif_embed/infrastructure/settings.py:55-62`; tests `packages/atif-embed/tests/test_guard_twin_pin.py:104` and `packages/atif-embed/tests/test_guard_twin_pin.py:130` |
-| With no provider named, the corpus's own stores decide who embeds: a corpus that holds a Cohere store keeps the paid provider, and every other corpus gets the local one, so upgrading never starts a charge and never strands a store. The local variant follows the same rule: `fp32` where a full precision store exists, else `q4`. A store counts once vectors have been written to it; an empty dataset decides nothing, and a named store that can't be read is never guessed at | `packages/atif-embed/src/atif_embed/domain/provider_default.py:41-60`, `packages/atif-embed/src/atif_embed/infrastructure/settings.py:184-212`; tests `packages/atif-embed/tests/test_provider_default.py:305` and `packages/atif-embed/tests/test_provider_default.py:311` |
-| The local provider's two variants write different vector spaces, so each stamps its own model name and keeps its own store; `fp32` stamps the name a store written through PyTorch carries, which is what lets it extend one | `packages/atif-embed/src/atif_embed/infrastructure/settings.py:76-93`, `packages/atif-embed/src/atif_embed/infrastructure/settings.py:235-244`; test `packages/atif-embed/tests/test_gemma_parity.py:114` |
+| The recovery hint names the store that was bound (`ATIF_SQL_LANCE_URI`, or the directory `atif-sql status` prints as `embeddings_store`), never a fixed home-directory path and never one provider's directory. The directory is per provider and, for Gemma, per variant: `cohere`'s store is `embeddings_lance`, the Gemma stores are `embeddings_lance_gemma_q4` and `embeddings_lance_gemma`, and the three vendor API providers write `embeddings_lance_openai`, `embeddings_lance_google`, and `embeddings_lance_cohere_api`, so a switch opens another store instead of tripping the guard | `packages/atif-embed/src/atif_embed/domain/embedding_guard.py:25-40`, `packages/atif-embed/src/atif_embed/domain/provider_table.py:236-255`, `packages/atif-embed/src/atif_embed/infrastructure/settings.py:486-493`; tests `packages/atif-embed/tests/test_guard_twin_pin.py:104`, `packages/atif-embed/tests/test_guard_twin_pin.py:109`, `packages/atif-embed/tests/test_guard_twin_pin.py:130`, and `packages/atif-embed/tests/test_provider_default.py:186` |
+| The embedding providers are five rows of one table: `gemma` (EmbeddingGemma 2 on this machine, not paid), `cohere` (Cohere Embed v4 on Amazon Bedrock), and three that call a vendor's own API through one pydantic-ai adapter, `openai`, `google`, and `cohere-api`. A row holds the provider's default model, widths, store directory, stamp prefix, batch size, concurrency, character cap, key variables, and install extra, and the settings and the embedder factory read it. `ATIF_SQL_EMBED_MODEL_ID` is unset by default and each provider then takes its row's model. The three vendor API rows were read from each vendor's documentation and not measured against a live endpoint | `packages/atif-embed/src/atif_embed/domain/provider_table.py:15-18`, `packages/atif-embed/src/atif_embed/domain/provider_table.py:115-231`, `packages/atif-embed/src/atif_embed/infrastructure/settings.py:153`, `packages/atif-embed/src/atif_embed/infrastructure/settings.py:438-449`, `packages/atif-embed/src/atif_embed/infrastructure/providers.py:42-61`; tests `packages/atif-embed/tests/test_provider_default.py:99`, `packages/atif-embed/tests/test_provider_default.py:104`, `packages/atif-embed/tests/test_provider_default.py:160`, `packages/atif-embed/tests/test_provider_default.py:463` |
+| With no provider named, the corpus's own stores decide who embeds. A corpus that holds a store from exactly one paid provider keeps that provider, whether or not a local store sits beside it. A corpus that holds none gets the local one. A corpus that holds stores from two or more paid providers is undecided, and the error names them. An API key in the environment does not change the answer. The local variant follows the same rule: `fp32` where a full precision store exists, else `q4`. A store counts once vectors have been written to it; an empty dataset decides nothing, and a store under `ATIF_SQL_LANCE_URI` that can't be read, or whose stamp no provider writes, is not guessed at | `packages/atif-embed/src/atif_embed/domain/provider_default.py:44-81`, `packages/atif-embed/src/atif_embed/infrastructure/settings.py:229-256`, `packages/atif-embed/src/atif_embed/infrastructure/settings.py:326-357`, `packages/atif-embed/src/atif_embed/domain/provider_table.py:269-282`; tests `packages/atif-embed/tests/test_provider_default.py:305`, `packages/atif-embed/tests/test_provider_default.py:311`, `packages/atif-embed/tests/test_provider_default.py:364`, `packages/atif-embed/tests/test_provider_default.py:379`, `packages/atif-embed/tests/test_provider_default.py:390`, `packages/atif-embed/tests/test_provider_default.py:558`, `packages/atif-embed/tests/test_provider_default.py:609` |
+| The local provider's two variants write different vector spaces, so each stamps its own model name and keeps its own store; `fp32` stamps the name a store written through PyTorch carries, which is what lets it extend one | `packages/atif-embed/src/atif_embed/infrastructure/settings.py:69-86`, `packages/atif-embed/src/atif_embed/infrastructure/settings.py:400-421`, `packages/atif-embed/src/atif_embed/domain/provider_table.py:236-245`; test `packages/atif-embed/tests/test_gemma_parity.py:114` |
 
 ### SQL surface and CLI
 
@@ -207,21 +224,21 @@ Both stages run only when `analyze` is given `--narrate` or `--review`
 | Calculation | Inputs | Output | Citation |
 | --- | --- | --- | --- |
 | Dry-run dollar projection for a planned batch | measured `input_tokens`, `output_tokens`, and a `(in_rate, out_rate)` pair in USD per 1M tokens | USD for the batch, flat linear at the standard rates, with no minimums, tiers, or long-context rates | `packages/atif-analytics/src/atif_analytics/domain/costs.py:35-49` |
-| Characters to tokens | character count and the resolved spec's `chars_per_token` (3.3 for GPT-6, 2.2 for Claude 5.5, a 4.0 fallback) | token estimate `max(1, int(chars / chars_per_token))`, floor 1 when non-empty | `packages/atif-analytics/src/atif_analytics/domain/costs.py:19-32`, `packages/atif-models/src/atif_models/domain/registry.py:109-111`; test `packages/atif-models/tests/test_registry.py:130` |
-| Input tokens for one call | the provider's usage block | openai: `prompt_tokens`; anthropic: `input_tokens + cache_read_input_tokens + cache_creation_input_tokens`, because Anthropic reports `input_tokens` without the cache; either way `cached_tokens` is the cache-read subset | `packages/atif-models/src/atif_models/infrastructure/openai_bedrock.py:63-78`, `packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:81-99`; test `packages/atif-models/tests/test_anthropic_provider.py:256` |
-| Long-context marking for one call | the call's input tokens and the spec's `long_context_threshold` (272,000 for every GPT-6 size, 100,000 for Haiku 5.5, none for Sonnet and Opus 5.5) | `long_context = True` when input tokens exceed the threshold; the accumulator then adds the call's input and output to `long_input_tokens` and `long_output_tokens`, per pipeline | `packages/atif-models/src/atif_models/domain/registry.py:265-267`, `packages/atif-models/src/atif_models/domain/ports.py:120-130`; tests `packages/atif-models/tests/test_registry.py:409`, `packages/atif-models/tests/test_openai_provider.py:296`, `packages/atif-models/tests/test_openai_provider.py:307`, `packages/atif-models/tests/test_anthropic_provider.py:264`, `packages/atif-models/tests/test_anthropic_provider.py:277` |
-| Accumulated-usage dollar estimate for one `ModelSpec` | `pricing_in`, `pricing_out`, `long_pricing_in`, `long_pricing_out` (USD per 1M tokens), accumulated `input_tokens` and `output_tokens`, and their `long_input_tokens` and `long_output_tokens` shares | USD: the long share at the long rates (the standard rates when the spec has none) plus the rest at the standard rates, or `None` when a standard rate is unknown | `packages/atif-models/src/atif_models/domain/registry.py:270-300`; tests `packages/atif-models/tests/test_registry.py:363`, `packages/atif-models/tests/test_registry.py:369`, `packages/atif-models/tests/test_registry.py:383` |
-| Running actual spend for a run | every watched provider's `UsageAccumulator` summary, long-context shares included, plus its `ModelSpec` | total USD spent this run, across all LLM pipelines | `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:136-154` |
+| Characters to tokens | character count and the resolved spec's `chars_per_token`: 3.3 for the GPT-6 models and 2.2 for the Claude 5.5 models, both measured on rendered transcripts; 2.2 for Claude Fable 5.2, the family's figure and not one measured on that model; 3.0 for the Gemini models, an assumption with no measurement behind it; a 4.0 fallback | token estimate `max(1, int(chars / chars_per_token))`, floor 1 when non-empty | `packages/atif-analytics/src/atif_analytics/domain/costs.py:19-32`, `packages/atif-models/src/atif_models/domain/registry.py:106-111`, `packages/atif-models/src/atif_models/domain/registry.py:144-151`, `packages/atif-models/src/atif_models/domain/registry.py:296-298`; test `packages/atif-models/tests/test_registry.py:419` |
+| Input tokens for one call | the usage pydantic-ai reports for the response, which it normalizes across hosts | `input_tokens` counts cache reads and writes (Anthropic reports the three apart and they are added back), `output_tokens` counts reasoning or thinking tokens (Gemini reports thoughts apart), `cached_tokens` is the cache-read subset, and `reasoning_tokens` the reasoning subset of the output | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:224-237`, `packages/atif-models/src/atif_models/domain/ports.py:81-98`; tests `packages/atif-models/tests/test_pydantic_ai_provider.py:547`, `packages/atif-models/tests/test_provider_wire.py:581`, `packages/atif-models/tests/test_provider_wire.py:595`, `packages/atif-models/tests/test_provider_wire.py:604` |
+| Long-context marking for one call | the call's input tokens and the spec's `long_context_threshold` (272,000 for each of the six GPT-6 models, 100,000 for Haiku 5.5, none for Sonnet 5.5, Opus 5.5, Fable 5.2, and the four Gemini models) | `long_context = True` when input tokens exceed the threshold; the accumulator then adds the call's input and output to `long_input_tokens` and `long_output_tokens`, per pipeline | `packages/atif-models/src/atif_models/domain/registry.py:524-526`, `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:626-629`, `packages/atif-models/src/atif_models/domain/ports.py:120-130`; tests `packages/atif-models/tests/test_registry.py:409`, `packages/atif-models/tests/test_pydantic_ai_provider.py:608`, `packages/atif-models/tests/test_provider_wire.py:612` |
+| Accumulated-usage dollar estimate for one `ModelSpec` | `pricing_in`, `pricing_out`, `long_pricing_in`, `long_pricing_out` (USD per 1M tokens), accumulated `input_tokens` and `output_tokens`, and their `long_input_tokens` and `long_output_tokens` shares | USD: the long share at the long rates (the standard rates when the spec has none) plus the rest at the standard rates, or `None` when a standard rate is unknown | `packages/atif-models/src/atif_models/domain/registry.py:529-559`; tests `packages/atif-models/tests/test_registry.py:363`, `packages/atif-models/tests/test_registry.py:369`, `packages/atif-models/tests/test_registry.py:383` |
+| Running actual spend for a run | every watched provider's `UsageAccumulator` summary, read from the port's `usage` member, long-context shares included, plus its `ModelSpec` | total USD spent this run, across all LLM pipelines; a spec with an unknown rate adds 0 | `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:136-151`, `packages/atif-models/src/atif_models/domain/ports.py:159-166` |
 | `cost_estimate(sid)` SQL macro | a session's `steps` rows (`prompt_tokens`, `cached_tokens`, `completion_tokens`, `model_name`) LEFT JOINed against `DEFAULT_PRICING` | `(est_cost_usd, priced_steps, unpriced_steps)` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2083-2099`; test `packages/atif-duck/tests/test_duck_views.py:446` |
 | Retry backoff delay | attempt counter | `min(2 ** attempts, 60)` MINUTES, per `(pipeline, unit_id)`: 2, 4, 8, 16, 32, capped at 60 | `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/retry_queue.py:78-81`; test `packages/atif-analytics/tests/test_state.py:102` |
-| Bedrock call retry schedule | the raised exception | up to 10 attempts, exponential wait with multiplier 2, minimum 2 SECONDS and maximum 60 SECONDS, only for `RETRY_CODES` and network errors | `packages/atif-models/src/atif_models/infrastructure/openai_bedrock.py:183-189`, `packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:221-227`, `packages/atif-models/src/atif_models/infrastructure/bedrock_common.py:66-73`; tests `packages/atif-models/tests/test_openai_provider.py:324` and `packages/atif-models/tests/test_anthropic_provider.py:288` |
+| Model call retry schedule, on whichever host `analyze` calls | the raised exception | up to 10 attempts, exponential wait with multiplier 2, minimum 2 SECONDS and maximum 60 SECONDS (2, 4, 8, 16, 32, then 60), for the errors in pydantic-ai's `TRANSIENT_MODEL_ERRORS`: rate limit, unavailable, server error, connection, and empty response. An error that outlasts the attempts is wrapped in `ProviderUnavailable` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:131-134`, `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:550-556`; tests `packages/atif-models/tests/test_pydantic_ai_provider.py:622`, `packages/atif-models/tests/test_pydantic_ai_provider.py:627`, `packages/atif-models/tests/test_pydantic_ai_provider.py:653`, `packages/atif-models/tests/test_pydantic_ai_provider.py:658`, `packages/atif-models/tests/test_provider_wire.py:702` |
 | Parquet write chunk size | `batch_size` (default 96 units) | `max(batch_size * 4, 256)` ROWS per part (bounds crash loss, not spend) | `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:301-309` |
 | Quiescence age test | newest source `mtime_ns`, `now_ns`, `quiesce_seconds` | boolean: `now_ns - newest_mtime_ns >= quiesce_seconds * 1_000_000_000` | `packages/atif-corpus/src/atif_corpus/domain/sessions.py:107-115`; test `packages/atif-corpus/tests/test_domain.py:45` |
 | Source delta between two scans | two `path` to `mtime_ns` maps | added / modified / removed sorted tuples; `touched` is added then modified | `packages/atif-corpus/src/atif_corpus/domain/watermark.py:57-76`; test `packages/atif-corpus/tests/test_domain.py:81` |
 | Corpus slug | a corpus root path | `default` for `~/.claude`, `codex` for `~/.codex/sessions`, else `<sanitized-dirname (<= 32 chars)>-<8 hex of sha256>` | `packages/atif-corpus/src/atif_corpus/domain/slug.py:65-72`; test `packages/atif-corpus/tests/test_slug.py:44` |
 | Loss accounting for one session | raw record counts by `RecordType`, side-file classification, and the count of records kept as `session_events` rows | `records_converted` (user plus assistant records), `records_captured`, `records_dropped` (total minus converted minus captured), `gaps_observed` | `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:137-174`, `packages/atif-converter/src/atif_converter/domain/fidelity.py:188-191` |
 | Completed human-to-AI exchange count | a session's `StepEvent` list | integer pair count, the perceived-error eligibility input | `packages/atif-analytics/src/atif_analytics/domain/transcript.py:413-437`; test `packages/atif-analytics/tests/test_perceived.py:63` |
-| Content stamp for an embeddable text | the exact text sent to the embedder | blake2b digest, 16 bytes hex-encoded (128 bits) | `packages/atif-embed/src/atif_embed/domain/text_stamp.py:26-40` |
+| Content stamp for an embeddable text | the exact text sent to the embedder | blake2b digest, 16 bytes hex-encoded (128 bits) | `packages/atif-embed/src/atif_embed/domain/text_stamp.py:28-31`, `packages/atif-embed/src/atif_embed/domain/text_stamp.py:42-44` |
 | `friction_rate(since_days)` | `user_friction` label counts per session; `human_turns` rows as denominator | per-session `rate` plus one counter per friction label | `packages/atif-duck/src/atif_duck/infrastructure/analytics.py:372-405` |
 | `session_outcomes` | a session's main-chain `steps`, each labeled as `user_steps.author` labels it | `kind` from the opening user step's author and the human-turn count (`turn_audit`, `one_shot_job` at one human turn or fewer, else `interactive`); `outcome` is the first that holds of an audit verdict `pass` or `block` as the last agent message, any Stop hook block (`reviewer_blocked`), any interrupt (`interrupted`), else `clean_end` | `packages/atif-duck/src/atif_duck/infrastructure/authorship.py:60-115` |
 | `semantic_search(query_vec, k)` | a unit-norm query vector and `k` | top-`k` `(uuid, sim, distance)` ordered by cosine distance | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2161-2168`; test `packages/atif-duck/tests/test_vss.py:292` |
@@ -261,12 +278,17 @@ perceived pipeline admits a session only at 2 or more pairs
 
 - **Dry-run by default:** every LLM analytics stage treats `dry_run=True` as the default,
   returning a plan dict instead of spending, and `analyze` spends only under `--no-dry-run`.
+  A plan names the host beside the model, and planning builds no client and reads no
+  credential, so a dry run on a vendor's API plans with no key set.
   The embed backfill is the exception: `run_backfill` defaults to `dry_run=False`, so the
   explicit-scope gate under Embeddings and the SQL surface is what keeps a mistyped `embed`
   from spending. `packages/atif-analytics/src/atif_analytics/application/analyze.py:125`,
   `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:372`,
+  `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:436`,
   `packages/atif-cli/src/atif_cli/app.py:2515`,
-  `packages/atif-embed/src/atif_embed/application/embed.py:71`.
+  `packages/atif-embed/src/atif_embed/application/embed.py:71`; tests
+  `packages/atif-analytics/tests/test_analyze_hosts.py:179` and
+  `packages/atif-analytics/tests/test_analyze_hosts.py:192`.
 - **Session ceiling:** each LLM pipeline admits at most `llm_max_sessions_per_run`
   sessions per run (default 50, newest-first so fresh sessions win), enforced DURING the
   admission walk so a deferred session is never rendered or eligibility-probed.
@@ -274,17 +296,21 @@ perceived pipeline admits a session only at 2 or more pairs
   `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:180-200`;
   tests `packages/atif-analytics/tests/test_resource_guards.py:79` and `packages/atif-analytics/tests/test_resource_guards.py:108`.
 - **Cost ceiling:** one `RunBudget` of `llm_max_cost_usd_per_run` (default 25.0 USD per
-  `analyze` run, shared across every LLM pipeline) is priced from running actuals and
-  checked at every dispatch batch boundary; when crossed, remaining LLM work stops and
-  nothing is stamped for unstarted units.
+  `analyze` run, shared across every LLM pipeline) is priced from running actuals, read
+  from each provider's `usage`, and checked at every dispatch batch boundary; when
+  crossed, remaining LLM work stops and nothing is stamped for unstarted units. The
+  prices are the registry's list prices for the model, the same on every host that
+  serves it.
   `packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:89-93`,
   `packages/atif-analytics/src/atif_analytics/application/analyze.py:174-192`,
-  `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:107-158`;
-  test `packages/atif-analytics/tests/test_analyze.py:81`.
+  `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:107-155`,
+  `packages/atif-models/src/atif_models/domain/registry.py:31-33`;
+  tests `packages/atif-analytics/tests/test_analyze.py:81` and
+  `packages/atif-models/tests/test_registry.py:352`.
 - **Budget-skip starvation escalation:** a stage skipped for budget records a durable
   `budget_skips` row, and the log escalates from WARNING to ERROR once the SAME stage has
   been starved 3 consecutive runs; only a stage that runs and finishes inside the budget
-  clears its rows, so the row count IS the streak. `packages/atif-analytics/src/atif_analytics/application/analyze.py:125-162`,
+  clears its rows, so the row count IS the streak. `packages/atif-analytics/src/atif_analytics/application/analyze.py:200-250`,
   `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/checkpointer.py:57-65`,
   `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/checkpointer.py:220-249`; tests `packages/atif-analytics/tests/test_analyze.py:103` and `packages/atif-analytics/tests/test_analyze.py:145`.
 - **Retry attempt cap:** a `(pipeline, unit_id)` stops being drained at 5 attempts, which
@@ -298,8 +324,12 @@ perceived pipeline admits a session only at 2 or more pairs
   `packages/atif-analytics/src/atif_analytics/domain/friction.py:100-114`,
   `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:147-203`;
   tests `packages/atif-analytics/tests/test_friction_tiers.py:47`, `packages/atif-analytics/tests/test_friction_tiers.py:79`, `packages/atif-analytics/tests/test_friction_tiers.py:87`, `packages/atif-analytics/tests/test_friction_tiers.py:92`.
-- **What leaves the machine depends on the stage.** Every stage that runs sends session
-  text to the model provider. What differs is which text and how much of it:
+- **What leaves the machine depends on the stage.** A stage that makes a model call sends
+  session text to the host its model is served by. That host is Amazon Bedrock when no
+  setting names another, or the vendor's API that `ATIF_SQL_LLM_HOST` or a `host:name`
+  model setting selects
+  (`packages/atif-models/src/atif_models/infrastructure/settings.py:188-205`).
+  What differs by stage is which text and how much of it:
 
   | Stage | Message text | Tool call arguments | Tool result |
   | --- | --- | --- | --- |
@@ -337,36 +367,101 @@ perceived pipeline admits a session only at 2 or more pairs
   pays for those two stages. `scripts/atif-sql-refresh.sh:667-680`.
 - **Narrate and review are opt-in:** each runs only when `analyze` is given its flag,
   because narrate makes one model call per window of every session and review reads what
-  narrate wrote. `packages/atif-analytics/src/atif_analytics/application/analyze.py:118-125`,
+  narrate wrote. `packages/atif-analytics/src/atif_analytics/application/analyze.py:62-84`,
   `packages/atif-cli/src/atif_cli/app.py:2613`.
 
 ### Model selection
 
-- **No package hardcodes a Bedrock model id:** every stage names a `(family, size)` pair
-  and the registry resolves it. Narrate and review can also name one model, by a name
-  the registry knows (`ATIF_SQL_LLM_MODEL_NARRATE`, `ATIF_SQL_LLM_MODEL_REVIEW`), with a
-  reasoning effort of their own (`ATIF_SQL_LLM_EFFORT_NARRATE`,
-  `ATIF_SQL_LLM_EFFORT_REVIEW`); the name wins over the size and brings its own family.
-  `packages/atif-models/src/atif_models/domain/registry.py:5-8`,
-  `packages/atif-models/src/atif_models/domain/registry.py:199`,
-  `packages/atif-models/src/atif_models/infrastructure/settings.py:122-134`.
-- **Runnable-family gate:** only families with a wired provider adapter may be selected.
-  `RUNNABLE_FAMILIES` holds `openai` and `anthropic`, and
-  `build_structured_provider` picks the adapter for the resolved spec's family, importing
-  only that adapter's module.
-  `packages/atif-models/src/atif_models/infrastructure/settings.py:29-34`,
-  `packages/atif-models/src/atif_models/infrastructure/settings.py:50-63`,
-  `packages/atif-models/src/atif_models/infrastructure/providers.py:20-34`; tests `packages/atif-models/tests/test_settings.py:62`, `packages/atif-models/tests/test_settings.py:65`, and `packages/atif-models/tests/test_anthropic_provider.py:311`.
-- **Per-pipeline size assignment:** classify, friction, and narrate take `small`,
-  perceived and review take `medium`, conflicts takes `large` (the hardest judgment
-  task), each overridable via `ATIF_SQL_LLM_SIZE_<PIPELINE>`. On the default `openai`
-  family the three sizes are `gpt-6-luna`, `gpt-6.1-sol`, and `gpt-6-astra`; on
-  `anthropic` they're `claude-haiku-5-5`, `claude-sonnet-5-5`, and `claude-opus-5-5`.
-  Review is the exception to the family: it defaults to the named model
-  `claude-sonnet-5-5` whatever the family, so that the reviewer comes from another
-  vendor than the default narrator.
-  `packages/atif-models/src/atif_models/infrastructure/settings.py:65-96`,
-  `packages/atif-models/src/atif_models/domain/registry.py:113-183`; test `packages/atif-models/tests/test_settings.py:26`.
+- **The host is a setting, and Amazon Bedrock is its default:** `ATIF_SQL_LLM_HOST` names
+  who receives `analyze`'s model calls and bills them: `bedrock`, or a vendor's own API
+  (`openai`, `anthropic`, `google`). With no setting, each of the six stages resolves on
+  `bedrock`. One adapter, `PydanticAiStructuredProvider`, serves the four hosts, and the
+  spec's host and family pick the route. On `bedrock`, GPT goes through the OpenAI
+  Responses API under `/openai/v1` on `bedrock-runtime` and Claude through `InvokeModel`,
+  and neither uses Converse or the `bedrock-mantle` endpoint. On a vendor's API the call
+  goes to that vendor's endpoint with the API key from that host's environment variable. The
+  requests on the five routes are pinned by tests that read them off a mock transport. The
+  two Bedrock routes have also answered live calls; no successful call to the OpenAI,
+  Anthropic, or Gemini API has been made from this project.
+  `packages/atif-models/src/atif_models/infrastructure/settings.py:54-56`,
+  `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:10-26`,
+  `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:405-433`,
+  `packages/atif-models/src/atif_models/infrastructure/providers.py:20-35`,
+  `packages/atif-models/src/atif_models/domain/registry.py:356-362`; tests
+  `packages/atif-models/tests/test_settings.py:84`,
+  `packages/atif-models/tests/test_provider_wire.py:325`,
+  `packages/atif-models/tests/test_provider_wire.py:352`,
+  `packages/atif-models/tests/test_provider_wire.py:358`,
+  `packages/atif-models/tests/test_provider_wire.py:368`,
+  `packages/atif-models/tests/test_provider_wire.py:391`,
+  `packages/atif-models/tests/test_provider_wire.py:397`,
+  `packages/atif-models/tests/test_provider_wire.py:402`, and
+  `packages/atif-models/tests/test_pydantic_ai_provider.py:963`.
+- **A stage's model id comes from the registry:** a stage names a size, and the
+  registry resolves it in the configured family on the configured host. Each of the six
+  stages can also name one model (`ATIF_SQL_LLM_MODEL_<STAGE>`), by a name the registry
+  knows or as `host:name`. The name wins over the size and brings its own family, and
+  `host:name` sends that stage's calls to the named host, so two stages of one run can
+  call two hosts. Narrate and review also take a reasoning effort of their own
+  (`ATIF_SQL_LLM_EFFORT_NARRATE`, `ATIF_SQL_LLM_EFFORT_REVIEW`).
+  `packages/atif-models/src/atif_models/domain/registry.py:16-17`,
+  `packages/atif-models/src/atif_models/domain/registry.py:463-490`,
+  `packages/atif-models/src/atif_models/infrastructure/settings.py:100-131`,
+  `packages/atif-models/src/atif_models/infrastructure/settings.py:188-205`; tests
+  `packages/atif-models/tests/test_settings.py:247`,
+  `packages/atif-models/tests/test_settings.py:342`, and
+  `packages/atif-models/tests/test_settings.py:351`.
+- **A host must serve what it is asked for:** a family the host has no model of, and a
+  model the host does not serve, are refused when the settings load, with the hosts that
+  do serve it. An unset family follows the host: `openai` on `bedrock` and on `openai`,
+  `anthropic` on `anthropic`, `google` on `google`.
+  `packages/atif-models/src/atif_models/infrastructure/settings.py:68-85`,
+  `packages/atif-models/src/atif_models/infrastructure/settings.py:133-157`,
+  `packages/atif-models/src/atif_models/infrastructure/settings.py:159-174`,
+  `packages/atif-models/src/atif_models/domain/registry.py:73-78`; tests
+  `packages/atif-models/tests/test_settings.py:196`,
+  `packages/atif-models/tests/test_settings.py:390`, and
+  `packages/atif-models/tests/test_settings.py:121`.
+- **A host's credential is checked by presence, without a call:** `check_host` reports a
+  vendor's API as ready when one of its key variables is set (`OPENAI_API_KEY`,
+  `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` or `GEMINI_API_KEY`), and `bedrock` as ready when
+  `AWS_BEARER_TOKEN_BEDROCK` is set or the default credential chain of the AWS SDK finds
+  credentials. A report holds variable names and a hint, and no value.
+  `check_analyze_hosts` runs the check once for each distinct host the selected stages
+  would call, so a caller can refuse a paid run before any work starts. The check reads
+  presence only: a credential the host refuses surfaces on the first call, as
+  `ProviderMisconfigured`.
+  `packages/atif-models/src/atif_models/infrastructure/readiness.py:32-37`,
+  `packages/atif-models/src/atif_models/infrastructure/readiness.py:101-117`,
+  `packages/atif-analytics/src/atif_analytics/application/analyze.py:103-117`; tests
+  `packages/atif-models/tests/test_readiness.py:60`,
+  `packages/atif-models/tests/test_readiness.py:73`,
+  `packages/atif-models/tests/test_readiness.py:82`,
+  `packages/atif-models/tests/test_readiness.py:106`,
+  `packages/atif-analytics/tests/test_analyze_hosts.py:125`, and
+  `packages/atif-analytics/tests/test_analyze_hosts.py:136`.
+- **Per-pipeline size assignment:** classify, friction, and narrate take `small`, review
+  takes `medium`, perceived takes `large`, and conflicts takes `xlarge` (the hardest
+  judgment task), each overridable via `ATIF_SQL_LLM_SIZE_<PIPELINE>`. A size is one class
+  of model in every family (the table is under Invariants, Models and embeddings). With
+  no setting, which is the `openai` family on `bedrock`, the three `small` stages call
+  `gpt-6-luna`, perceived calls `gpt-6.2-sol`, and conflicts calls `gpt-6.3-astra`.
+  Review is the exception to the family. Unset, `ATIF_SQL_LLM_MODEL_REVIEW` is
+  `claude-sonnet-5-5` where the host serves it (`bedrock` and `anthropic`), so that under
+  the defaults the reviewer comes from another vendor than the narrator. On `openai` and
+  `google` it is the family's `medium` model (`gpt-6.1-terra`, `gemini-4-hydrogen`), and
+  a reviewer from another vendor takes a `host:name` value and that host's credential. A
+  reviewer the environment names is not swapped for a fallback: one the host does not
+  serve is refused at load.
+  `packages/atif-models/src/atif_models/infrastructure/settings.py:87-99`,
+  `packages/atif-models/src/atif_models/infrastructure/settings.py:112-131`,
+  `packages/atif-models/src/atif_models/infrastructure/settings.py:159-174`,
+  `packages/atif-models/src/atif_models/domain/registry.py:408-421`; tests
+  `packages/atif-models/tests/test_settings.py:35`,
+  `packages/atif-models/tests/test_settings.py:50`,
+  `packages/atif-models/tests/test_settings.py:404`,
+  `packages/atif-models/tests/test_settings.py:424`, and
+  `packages/atif-models/tests/test_settings.py:462`.
 
 ### Freshness and data safety
 
@@ -401,6 +496,24 @@ perceived pipeline admits a session only at 2 or more pairs
   ticks. `packages/atif-embed/src/atif_embed/domain/embedding_guard.py:3-18`,
   `packages/atif-embed/src/atif_embed/domain/errors.py:35-47`,
   `packages/atif-cli/src/atif_cli/app.py:2915-2922`.
+- **Embedding is local unless a hosted provider is named or already in use, and a hosted
+  provider that can't be called ends the run:** the provider is `gemma`, which runs on
+  this machine, unless `ATIF_SQL_EMBED_PROVIDER` names another or the corpus's stores
+  decide one (the rule is under Invariants, Models and embeddings). Under a vendor API
+  provider, a key that is not set, a key or a model the vendor rejects, and a request it
+  refuses while it has answered nothing raise `EmbeddingProviderMisconfigured`, which is
+  `terminal`. An account that runs out of quota keeps the rows embedded so far, sends no
+  further request, and raises `EmbeddingProviderUnavailable`, which is not terminal. The
+  three vendor API paths are exercised by tests over a fake model; against the real
+  endpoints the rejection of a made-up key has been run, and no successful call.
+  `packages/atif-embed/src/atif_embed/infrastructure/settings.py:148`,
+  `packages/atif-embed/src/atif_embed/domain/errors.py:77-85`,
+  `packages/atif-embed/src/atif_embed/domain/errors.py:101-111`,
+  `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:433-486`; tests
+  `packages/atif-embed/tests/test_pydantic_ai_embedder.py:386`,
+  `packages/atif-embed/tests/test_pydantic_ai_embedder.py:710`,
+  `packages/atif-embed/tests/test_pydantic_ai_embedder.py:790`, and
+  `packages/atif-embed/tests/test_pydantic_ai_embedder.py:811`.
 - **Embed requires an explicit scope:** a bare `atif-sql embed` is a real run and exits 64,
   so a full backfill cannot happen from a mistyped command; `--dry-run` needs no scope
   because it spends nothing. `packages/atif-cli/src/atif_cli/app.py:2674-2678`, `packages/atif-cli/src/atif_cli/app.py:2868-2878`.
@@ -458,9 +571,12 @@ perceived pipeline admits a session only at 2 or more pairs
 
 ### Scheduling
 
-- **Three cron lanes, two of which spend:** `materialize` every 10 minutes (an incremental
-  pass, then `embed --limit 500` for each corpus, which bills under the Cohere
-  provider and is free under the local one), `llm` once daily at 10:20 (`analyze --no-dry-run`), and `compact` nightly at
+- **Three cron lanes, two of which can call a paid model:** `materialize` every 10 minutes
+  (an incremental pass, then `embed --limit 500` for each corpus, which bills under a
+  hosted embedding provider, `cohere` on Amazon Bedrock or the `openai`, `google`, or
+  `cohere-api` vendor API, and is free under the local one), `llm` once daily at 10:20
+  (`analyze --no-dry-run`, billed by the host `ATIF_SQL_LLM_HOST` selects, Amazon Bedrock
+  when it is unset), and `compact` nightly at
   03:40 (lake maintenance, then one timed vector scan per corpus, no model call).
   [The CLI reference](../reference/cli.md#cron) has the table of what each lane runs and
   how to keep the free lanes alone.

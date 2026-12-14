@@ -128,7 +128,7 @@ whatever keys an `ArtifactProducer` returns into `meta.json`.
   `VARCHAR` (`packages/atif-duck/src/atif_duck/domain/raw_readers.py:105`); the CLI supplies it (`packages/atif-cli/src/atif_cli/app.py:1155`).
 
 **The hand-written contract and the manifests split the job.** Its CLI heading
-(`docs/CONTRACT.md:422`) names atif-cli the package that composes the others. The atif-cli
+(`docs/CONTRACT.md:428`) names atif-cli the package that composes the others. The atif-cli
 manifest declares five siblings (`packages/atif-cli/pyproject.toml:32-36`) and the CLI imports
 every one of them; atif-models reaches it through atif-analytics, which imports atif-models
 (`packages/atif-analytics/pyproject.toml:23`) as the import-linter contracts permit.
@@ -339,13 +339,16 @@ either a `layers` contract or a place in the `independence` list in the same com
 - `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:32`: the provider
   factory and the usage/budget plumbing.
 - `packages/atif-models/src/atif_models/infrastructure/providers.py:20`: `build_structured_provider`,
-  which picks the adapter by `spec.family` and returns it typed as the port (`:20-34`).
-- `packages/atif-models/src/atif_models/infrastructure/openai_bedrock.py:81`: `OpenAiBedrockProvider`,
-  the openai-family adapter (the default family).
-- `packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:130`:
-  `AnthropicBedrockProvider`, the anthropic-family adapter.
-- `packages/atif-models/tests/test_models_ports.py:29-38`: binds `OpenAiBedrockProvider` to the
-  port by annotation, `isinstance`, and a member sweep.
+  which builds the one adapter for the spec it is given and returns it typed as the port
+  (`:20-35`).
+- `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:448`:
+  `PydanticAiStructuredProvider`, the adapter for the four hosts (`bedrock`, `openai`,
+  `anthropic`, `google`). The spec's host and family pick one of five routes, each a pydantic-ai
+  model class over a client (the table at
+  `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:14-22`, built by
+  `build_model` at `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:405-433`).
+- `packages/atif-models/tests/test_models_ports.py:33-44`: binds `PydanticAiStructuredProvider`
+  to the port on each host by annotation, `isinstance`, and a member sweep.
 - `packages/atif-analytics/tests/analytics_fixtures.py:310`: the deterministic double.
 
 **Shape:**
@@ -353,11 +356,14 @@ either a `layers` contract or a place in the `independence` list in the same com
 ```python
 @runtime_checkable
 class LlmStructuredProvider(Protocol):
-    """Port: one structured-output call. One adapter per backend.
+    """Port: one structured-output call.
 
     The seam is deliberately narrow — everything provider-specific is
     fixed at adapter construction.
     """
+
+    @property
+    def usage(self) -> UsageAccumulator: ...
 
     async def classify_structured(
         self, *, system: str, prompt: str, schema: type[SchemaT]
@@ -366,20 +372,45 @@ class LlmStructuredProvider(Protocol):
 
 **Assumptions consumers make:**
 
-- **The error taxonomy is binary and load-bearing.** `RefusalError` is terminal and
-  `ProviderUnavailable` is retryable (`packages/atif-models/src/atif_models/domain/ports.py:45-60`),
-  and the pipelines route on exactly that split: a third error type would fall through to neither
-  the refusal sidecar nor the retry queue. Each adapter maps its own stop signal onto it: a
-  `content_filter` or `refusal` finish reason and Claude's `stop_reason: refusal` raise
-  `RefusalError` (`packages/atif-models/src/atif_models/infrastructure/openai_bedrock.py:219-225`,
-  `packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:253-257`), and a
-  truncated response is retried once at one `EFFORT_DEGRADE` step lower before it raises
+- **The error taxonomy has three classes, and each says what the caller does with the unit that
+  raised it.** `RefusalError` is terminal for the unit, `ProviderUnavailable` is retryable, and
+  `ProviderMisconfigured` is terminal for the run
+  (`packages/atif-models/src/atif_models/domain/ports.py:45-78`). The pipelines route on that
+  split. A refusal is recorded and checkpointed, and any other exception left in the dispatch
+  result goes to the retry queue
+  (`packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:247-274`). A
+  `ProviderMisconfigured` unit does not reach that loop: `hold_back_misconfigured` drops it from
+  the result, so no row and no retry entry is written for it, and the pipeline raises the error
+  once the other units of the dispatch are written and stamped
+  (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:219-242`,
+  `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:310-313`). The
+  adapter maps each response onto the split: a `content_filter` finish reason raises
+  `RefusalError` (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:634-636`),
+  and a truncated response is retried once at one `EFFORT_DEGRADE` step lower before it raises
   `ProviderUnavailable`
-  (`packages/atif-models/src/atif_models/infrastructure/bedrock_common.py:44-63`).
-- **The Protocol says nothing about token accounting, yet every consumer reads it off the concrete
-  provider.** `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:85` and `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:142` both reach for `getattr(provider, "usage", None)` because
-  `usage` is not on the port; a conforming adapter without that attribute silently reports zero
-  spend and the `RunBudget` ceiling never trips.
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:515-533`).
+  A failed request goes through `_domain_error`: a named configuration error is
+  `ProviderMisconfigured` (an authentication or permission failure, a model the host does not have, a feature the model lacks, a used-up quota, a missing key or SDK, or AWS credentials that do not resolve), and any other rejected request, a prompt over the
+  model's context window included, is `ProviderUnavailable`, which belongs to that one unit
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:568-592`).
+- **`usage` is a member of the Protocol, and the cost ceiling reads it with no fallback.**
+  `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:87` and `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:142` both call `provider.usage.summary()`. The port
+  declares the property and says why
+  (`packages/atif-models/src/atif_models/domain/ports.py:159-166`): a provider without it would
+  make the ceiling read zero spend. A class with `classify_structured` and no `usage` fails the
+  `isinstance` check
+  (`packages/atif-models/tests/test_models_ports.py:54`).
+- **Building a provider costs nothing and proves nothing about the host.** `build_provider`
+  builds one for a dry run as well
+  (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:45-47`), which works because
+  construction makes no client and reads no credential; the adapter builds its pydantic-ai model
+  on the first call, in the event loop that makes the call
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:457-461` and
+  `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:497-502`). A host
+  with no credential therefore fails on that first call, as `ProviderMisconfigured`
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:270-289`). A
+  caller that wants to know before any call asks `check_analyze_hosts`, which reads presence
+  alone (`packages/atif-analytics/src/atif_analytics/application/analyze.py:103-117`).
 - **`CallUsage` counts are PER CALL, and some of them are subsets of others.**
   `reasoning_tokens` is a subset of `output_tokens` and `cached_tokens` a subset of `input_tokens`
   (`packages/atif-models/src/atif_models/domain/ports.py:85-91`), so `estimate_cost` at `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:143-149` prices `input_tokens` and
@@ -388,15 +419,22 @@ class LlmStructuredProvider(Protocol):
   the totals and the long split (`packages/atif-models/src/atif_models/domain/ports.py:128-130`),
   and `estimate_cost` bills the split at the long rates in place of the standard ones
   (`packages/atif-models/src/atif_models/domain/registry.py:551-559`).
-- **`input_tokens` is the TOTAL billed input for both families.** The OpenAI adapter maps
-  `prompt_tokens` straight across
-  (`packages/atif-models/src/atif_models/infrastructure/openai_bedrock.py:74`), while the Anthropic
-  `input_tokens` field leaves out cache reads and writes, so the Anthropic adapter adds the three
-  together (`packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:84-99`). An adapter
-  that copied the provider's field as-is would under-report Claude spend.
-- **`UsageAccumulator` must be thread-safe, not task-safe.** The lock is a `threading.Lock`
-  (`packages/atif-models/src/atif_models/domain/ports.py:111`) because adapters dispatch blocking `invoke_model` through `anyio.to_thread`,
-  reasoning stated at `packages/atif-models/src/atif_models/domain/ports.py:16-22`.
+- **`input_tokens` is the TOTAL billed input on each route, and `output_tokens` includes
+  reasoning or thinking tokens.** The adapter copies four counters from pydantic-ai's
+  `RequestUsage` (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:224-237`)
+  and relies on pydantic-ai to normalize the hosts, since Anthropic reports cache reads and writes
+  apart from `input_tokens`, and Gemini reports thought tokens apart from candidate tokens. Three
+  tests feed each vendor's usage JSON through the real model class over a mock transport and
+  check the sums (`packages/atif-models/tests/test_provider_wire.py:581`, `:595`, and `:604`). An
+  adapter that copied a vendor's own field as-is would under-report Claude input or Gemini
+  output.
+- **`UsageAccumulator` is thread-safe.** Its counters sit behind a `threading.Lock`
+  (`packages/atif-models/src/atif_models/domain/ports.py:111`), so an accumulator that is read
+  or fed from another thread stays consistent, as the module docstring states at
+  `packages/atif-models/src/atif_models/domain/ports.py:22-24`. The adapter itself awaits
+  `model_request` on the event loop and adds the usage there
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:564-566` and
+  `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:626-629`).
 - **The budget is a stop-dispatch trigger, not a cap.** `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:118-125` documents the
   overshoot bound as `max_cost_usd` plus at most `BUDGET_CHECK_BATCH` units in flight; a consumer
   treating `max_cost_usd` as a hard ceiling is wrong.
@@ -404,34 +442,39 @@ class LlmStructuredProvider(Protocol):
   `packages/atif-models/src/atif_models/domain/registry.py:89-90`, and `None` when unknown, which
   `estimate_cost` (`packages/atif-models/src/atif_models/domain/registry.py:529`) turns into a `None` cost rather than a zero.
 - **A call over `long_context_threshold` bills WHOLE at the long rates**
-  (`packages/atif-models/src/atif_models/domain/registry.py:60-64`). Each adapter marks such a
+  (`packages/atif-models/src/atif_models/domain/registry.py:92-96`). The adapter marks such a
   call through `is_long_context` before it adds the usage
-  (`packages/atif-models/src/atif_models/infrastructure/openai_bedrock.py:209-212`,
-  `packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:248-251`), so an
-  adapter that skipped the mark would price a long call at the standard rate.
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:626-629`), so
+  an adapter that skipped the mark would price a long call at the standard rate.
 
-- **Neither adapter names the port outside a docstring.** Both import `CallUsage`,
-  `ProviderUnavailable`, `RefusalError`, `SchemaT`, and `UsageAccumulator` from the port module and
-  not the Protocol (`packages/atif-models/src/atif_models/infrastructure/openai_bedrock.py:41-47`,
-  `packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:61-67`). The static
-  link is the factory's annotated return: `packages/atif-models/src/atif_models/infrastructure/providers.py:26`
-  declares `LlmStructuredProvider` and `:31` and `:34` return the two concrete adapters, so ty
-  and pyright check both at those return statements;
+- **The adapter names the port in docstrings alone.** It imports `CallUsage`, `DomainError`,
+  `ProviderMisconfigured`, `ProviderUnavailable`, `RefusalError`, `SchemaT`, and
+  `UsageAccumulator` from the port module and not the Protocol
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:94-102`). The
+  static link is the factory's annotated return:
+  `packages/atif-models/src/atif_models/infrastructure/providers.py:26` declares
+  `LlmStructuredProvider` and `:35` returns the adapter, so ty and pyright check it at that
+  return statement;
   `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:36-38` passes the
-  port type on as `tuple[LlmStructuredProvider, ModelSpec]`. Only `OpenAiBedrockProvider` has a
-  conformance test (`packages/atif-models/tests/test_models_ports.py:29-38`);
-  `packages/atif-models/tests/test_anthropic_provider.py:311-315` checks just that the factory
-  returns each concrete class.
-- **`build_structured_provider` sends every family that isn't `anthropic` to the OpenAI adapter**
-  (`packages/atif-models/src/atif_models/infrastructure/providers.py:28-34`). What keeps a
-  registry family with no adapter from reaching it is `RUNNABLE_FAMILIES`, which settings load
-  checks before any call
-  (`packages/atif-models/src/atif_models/infrastructure/settings.py:34` and `:50-63`).
+  port type on as `tuple[LlmStructuredProvider, ModelSpec]`. The conformance test runs once per
+  host (`packages/atif-models/tests/test_models_ports.py:33-44`), and
+  `packages/atif-models/tests/test_pydantic_ai_provider.py:963` checks that the factory returns
+  the adapter bound to its spec on each of the five routes.
+- **`build_structured_provider` has no branch: it passes the spec to the one adapter**
+  (`packages/atif-models/src/atif_models/infrastructure/providers.py:33-35`), and the
+  adapter picks its route by `spec.host` and `spec.family`
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:422-429`). A
+  spec whose host does not serve its model is not built by either resolver: `resolve` and `resolve_model` raise
+  `KeyError` for such a pair
+  (`packages/atif-models/src/atif_models/domain/registry.py:463-508`), and settings load
+  refuses a family or a model name the host does not serve, naming the hosts that do
+  (`packages/atif-models/src/atif_models/infrastructure/settings.py:68-85` and `:133-157`).
 
-**Drift risk:** the port is `@runtime_checkable`, so an `isinstance` check passes on method names
+**Drift risk:** the port is `@runtime_checkable`, so an `isinstance` check passes on member names
 alone and would accept an adapter with the wrong parameter kinds (positional instead of
-keyword-only), and the only `isinstance` against it is the conformance test's
-(`packages/atif-models/tests/test_models_ports.py:38`); no production code guards on it.
+keyword-only), and the `isinstance` checks against it are the conformance tests'
+(`packages/atif-models/tests/test_models_ports.py:38`, `:51`, and `:61`); no production code
+guards on it.
 Mitigation: the keyword-only signature at
 `packages/atif-models/src/atif_models/domain/ports.py:168-170` is the contract, and the factory's
 annotated return at `packages/atif-models/src/atif_models/infrastructure/providers.py:26` is where
@@ -501,10 +544,15 @@ editing `packages/atif-duck/src/atif_duck/domain/raw_readers.py:62-72` in the sa
 
 - `packages/atif-embed/src/atif_embed/application/embed.py:37`: imports every one of them; annotated at
   `packages/atif-embed/src/atif_embed/application/embed.py:48-49` and `packages/atif-embed/src/atif_embed/application/embed.py:67-69`.
-- `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:285`: the Cohere
-  `EmbeddingProvider` adapter; `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:432`
-  is the local EmbeddingGemma one, and `packages/atif-embed/src/atif_embed/infrastructure/providers.py:42`
-  picks between them.
+- `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:285`: the
+  `EmbeddingProvider` adapter for Cohere Embed v4 on Amazon Bedrock (the `cohere` provider);
+  `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:432` is the local
+  EmbeddingGemma one, and
+  `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:325` is the one for the
+  three vendor API providers (`openai`, `google`, `cohere-api`).
+  `packages/atif-embed/src/atif_embed/infrastructure/providers.py:42` picks among them by the `kind`
+  of the selected provider's row in
+  `packages/atif-embed/src/atif_embed/domain/provider_table.py:115-228`.
 - `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:598`: the `VectorStorePort`
   adapter.
 - `packages/atif-embed/src/atif_embed/infrastructure/corpus_text_rows.py:229`: the `TextRowsPort`
@@ -553,11 +601,15 @@ class TextRowsPort(Protocol):
   `ValueError` instead of misattributing vectors to texts.
 - **A `None` slot means "not embedded this run", not "failed the run".** The port documents bounded
   loss at `packages/atif-embed/src/atif_embed/domain/ports.py:53-56`; `packages/atif-embed/src/atif_embed/application/embed.py:219-225` filters the `None`s, counts them as skipped, and
-  leaves those uuids for the next pass.
+  leaves those uuids for the next pass. The vendor API adapter raises instead for a failure no
+  sibling batch can survive: a rejected key or model, or a provider that refused each text it was
+  sent, raises the terminal `EmbeddingProviderMisconfigured`
+  (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:616-627`), and
+  `run_backfill` does not catch it.
 - **The store's `(model, dim)` stamp is checked BEFORE any append**, `packages/atif-embed/src/atif_embed/application/embed.py:196-204`, using the
   identity `table_identity()` returns; `None` there means empty and any provider may claim it.
 - **`add_chunk` accepts a polars frame with a fixed-size `pl.Array`, not a `pl.List`.**
-  The schema is built at `packages/atif-embed/src/atif_embed/application/embed.py:239-258` and the reason is stated at `packages/atif-embed/src/atif_embed/application/embed.py:242-244`: a variable-size
+  The schema is built at `packages/atif-embed/src/atif_embed/application/embed.py:245-264` and the reason is stated at `packages/atif-embed/src/atif_embed/application/embed.py:242-244`: a variable-size
   list is rejected by Lance for indexing.
 - **`iter_unembedded`'s laziness bounds only the CALLER's residency.** The port says so explicitly
   at `packages/atif-embed/src/atif_embed/domain/ports.py:113-116`: peak resident text inside an implementation is each adapter's own
@@ -570,18 +622,26 @@ class TextRowsPort(Protocol):
 - **The CLI injects only the text-rows port.** `packages/atif-cli/src/atif_cli/app.py:2907-2913` calls
   `run_backfill` with `corpus_root`, `settings`, `text_rows` (`DuckDbTextRows`, wrapped in
   `LakeTextRows` unless `--no-lake` is passed), `limit`, and `dry_run`; the use case constructs the
-  default store and embedder itself under deferred imports (`packages/atif-embed/src/atif_embed/application/embed.py:124-132`, `packages/atif-embed/src/atif_embed/application/embed.py:184-187`),
-  and the embedder only after the dry-run return, so a dry run never loads boto3 or ONNX Runtime.
+  default store and embedder itself under deferred imports (`packages/atif-embed/src/atif_embed/application/embed.py:125-134`, `packages/atif-embed/src/atif_embed/application/embed.py:184-187`),
+  and the embedder only after the dry-run return, so a dry run never loads boto3, ONNX Runtime, or
+  pydantic-ai. A real run with no injected embedder first calls `ensure_provider_installed`
+  (`packages/atif-embed/src/atif_embed/application/embed.py:116-119`), which raises before the
+  store is opened when the selected provider's libraries are absent or, for a vendor API, when
+  none of its key variables is set
+  (`packages/atif-embed/src/atif_embed/infrastructure/providers.py:64-94`).
 
 - **Each file-path adapter is bound to its Protocol by a test**, as `RealConverter` is to
-  `ConverterPort`: `packages/atif-embed/tests/test_embed_ports.py:53`, `:71`, and `:77` assign
-  `CohereBedrockEmbedder`, `LanceVectorStore`, and `DuckDbTextRows` to port-annotated names and
-  sweep the Protocol's members, and `packages/atif-embed/tests/test_gemma_local.py:386` does the
-  same for the Gemma embedder. Inside `run_backfill` each default is assigned to a parameter
+  `ConverterPort`: `packages/atif-embed/tests/test_embed_ports.py:53`, `:59`, `:65`, `:71`, and
+  `:77` assign `CohereBedrockEmbedder`, `EmbeddingGemmaLocalEmbedder`, `PydanticAiEmbedder`,
+  `LanceVectorStore`, and `DuckDbTextRows` to port-annotated names and sweep the Protocol's
+  members, and `packages/atif-embed/tests/test_gemma_local.py:386` sweeps the Gemma embedder
+  again with a fake model. Inside `run_backfill` each default is assigned to a parameter
   already annotated with the port
-  (`packages/atif-embed/src/atif_embed/application/embed.py:124-132` against the
+  (`packages/atif-embed/src/atif_embed/application/embed.py:121-134` and
+  `packages/atif-embed/src/atif_embed/application/embed.py:184-187` against the
   annotations at `packages/atif-embed/src/atif_embed/application/embed.py:67-69`), and
-  `build_embedder` returns both adapters under an `EmbeddingProvider` annotation; ty and pyright
+  `build_embedder` returns each of the three adapters under an `EmbeddingProvider` annotation
+  (`packages/atif-embed/src/atif_embed/infrastructure/providers.py:42-61`); ty and pyright
   check those too. `LakeTextRows` has no member sweep: its one static link is a test passing it as
   `run_backfill`'s `text_rows` argument
   (`packages/atif-embed/tests/test_lake_text_rows.py:267`), which pyright checks and ty doesn't,
@@ -591,8 +651,13 @@ class TextRowsPort(Protocol):
 **Drift risk:** `dimension` is read once per run and stamped on every row (`packages/atif-embed/src/atif_embed/application/embed.py:189`), so
 a provider whose width depends on the input rather than on configuration would write a store whose
 rows disagree with their own `dim` column. Mitigation: `dimension` is a property fixed at adapter
-construction from settings: `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:305-308` reads it from
-`packages/atif-embed/src/atif_embed/infrastructure/settings.py:392-399`, never from a response.
+construction from settings: `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:305-308`,
+`packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:459-462`, and
+`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:364-367` each read it from
+`packages/atif-embed/src/atif_embed/infrastructure/settings.py:428-436`, never from a response. The
+vendor API adapter also holds each returned vector to that width: a wider one is cut and
+re-normalized and a narrower one raises `EmbeddingResponseInvalid`
+(`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:291-313`).
 
 ## `ConverterPort` and `ConversionOutput`
 
@@ -792,8 +857,8 @@ def ensure_store_matches(
   `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:77-84`.
 - **A `None` on either stored value means "empty store, any provider may claim it"**, not
   "unknown, be careful" (`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:65-66`).
-- **`expected_dim=None` trusts `model_id` alone**, and dim is checked only because Cohere's single
-  model id can emit different Matryoshka widths
+- **`expected_dim=None` trusts `model_id` alone**, and dim is checked when supplied because one
+  model id can emit several widths; the docstring names Cohere's Matryoshka widths
   (`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:67-69`).
 - **The two classes have different base classes and that matters at the CLI.** atif-duck's derives
   from `Exception` (`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:38`) while atif-embed's derives from that package's
@@ -802,9 +867,11 @@ def ensure_store_matches(
   reason `REGISTRATION_ERRORS` widens the caught set, stated at
   `packages/atif-cli/src/atif_cli/duck_errors.py:16-20`).
 - **The recovery hint must not name a fixed home directory, or one provider's directory.** The
-  store lives under the corpus root, in `embeddings_lance` for Cohere and
-  `embeddings_lance_gemma_q4` or `embeddings_lance_gemma` for Gemma
-  (`packages/atif-embed/src/atif_embed/infrastructure/settings.py:55-62`), so the hint points at
+  store lives under the corpus root, in one directory per vector space: `embeddings_lance` for
+  `cohere`, `embeddings_lance_gemma_q4` or `embeddings_lance_gemma` for Gemma, and
+  `embeddings_lance_openai`, `embeddings_lance_google`, and `embeddings_lance_cohere_api` for the
+  three vendor API providers
+  (`packages/atif-embed/src/atif_embed/domain/provider_table.py:239-255`), so the hint points at
   the store `atif-sql status` prints as `embeddings_store`, and both copies record that naming
   another provider's store would have the operator delete vectors that are fine
   (`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:20-24` and
@@ -1013,9 +1080,19 @@ rather than skipping a file that no longer contains the current version; the gua
   an operator must act, and unattended lanes suppress retries on it
   (`packages/atif-cli/src/atif_cli/errors.py:51-53`).
 - **`PendingText` and the text stamp**: `packages/atif-embed/src/atif_embed/domain/text_stamp.py:55`,
-  with `MAX_EMBEDDABLE_CHARS = 50_000` at `packages/atif-embed/src/atif_embed/domain/text_stamp.py:39` in CHARACTERS per text; the same constant governs
-  both the row's `truncated` flag and the adapter's wire-level clip so the two can never disagree
-  (`packages/atif-embed/src/atif_embed/domain/text_stamp.py:31-34`).
+  with `MAX_EMBEDDABLE_CHARS = 50_000` at `packages/atif-embed/src/atif_embed/domain/text_stamp.py:39` in CHARACTERS per text. The cap on one text is the selected
+  provider's `max_chars` in its table row: 50,000 for `gemma`, `cohere`, and `cohere-api`, and
+  24,000 for `openai` and `google`
+  (`packages/atif-embed/src/atif_embed/domain/provider_table.py:113`, `:133`, `:154`, `:177`, `:200`,
+  and `:223`). The row's `truncated` flag reads that cap
+  (`packages/atif-embed/src/atif_embed/application/embed.py:192` and
+  `packages/atif-embed/src/atif_embed/application/embed.py:253`), and the vendor API adapter clips at
+  the same value (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:635`);
+  the Bedrock and local adapters clip at the constant, which is their rows' cap
+  (`packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:331`,
+  `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:492`). The comment at
+  `packages/atif-embed/src/atif_embed/domain/text_stamp.py:33-38` states the rule: the flag and
+  the clip read the same cap.
 - **The `steps`-view rendering semantics, mirrored without a shared symbol**:
   `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:30-44` reproduces
   atif-duck's `steps` rules by hand (message-union flattening, `extra.source_uuids[0]` as the
@@ -1023,19 +1100,28 @@ rather than skipping a file that no longer contains the current version; the gua
   `extra.tool_result_metadata.is_error`), and
   `packages/atif-embed/src/atif_embed/infrastructure/corpus_text_rows.py:13-26` reproduces some of
   them again.
-- **The retryable Bedrock error codes, declared twice**: `RETRY_CODES` at
-  `packages/atif-models/src/atif_models/infrastructure/bedrock_common.py:27-42`, which both LLM
-  adapters retry on through `is_retryable` (`:66-73`), and its twin at
-  `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:56-72`. The two packages
-  can't import each other, so each suite pins its copy against the same spelled-out set
-  (`packages/atif-models/tests/test_openai_provider.py:356` and
-  `packages/atif-embed/tests/test_cohere_bedrock.py:446`), and each copy's comment names the other
-  (`packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:56-60`).
+- **The retry policy, declared three times**: ten attempts with an exponential wait of 2 to 60
+  seconds, in the LLM adapter
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:131-134`), in the
+  vendor API embedder (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:85-86`),
+  and in the Bedrock embedder
+  (`packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:159-160`). atif-models and
+  atif-embed can't import each other, so no symbol ties the three. What counts as retryable is
+  declared per adapter: the two pydantic-ai adapters retry on pydantic-ai's
+  `TRANSIENT_MODEL_ERRORS`
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:553`,
+  `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:270-274`, where a
+  timeout is added), and the Bedrock embedder retries on its own `RETRY_CODES` set of Bedrock
+  error codes (`packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:61-72`), which its
+  suite pins against a spelled-out set
+  (`packages/atif-embed/tests/test_cohere_bedrock.py:446`).
 - **The `ATIF_SQL_` settings prefix**: the one env namespace across every member;
   `packages/atif-embed/src/atif_embed/infrastructure/settings.py:159` declares
-  `output_dimension: int | None = None`, and an unset width takes the provider's default from
-  `packages/atif-embed/src/atif_embed/infrastructure/settings.py:53` (1024 for Cohere, 768 for
-  Gemma). Cohere's 1024 is the value the static catalog hardcodes as `FLOAT[1024]`.
+  `output_dimension: int | None = None`, and an unset width takes the provider's `default_width` from its table row
+  (`packages/atif-embed/src/atif_embed/infrastructure/settings.py:434-435`): 768 for `gemma` and
+  `google`, 1024 for `cohere`, `openai`, and `cohere-api`
+  (`packages/atif-embed/src/atif_embed/domain/provider_table.py:128`, `:149`, `:172`, `:195`, and
+  `:218`). 1024 is the value the static catalog hardcodes as `FLOAT[1024]`.
 - **The lean-import contract**: `pyproject.toml:222` and `pyproject.toml:237-240` record that `atif_cli.app` must not
   import duckdb, harbor, boto3, or polars at module scope, asserted in a fresh interpreter
   by `packages/atif-cli/tests/test_lean_import.py`; the deferred-import sites exist because of it.
