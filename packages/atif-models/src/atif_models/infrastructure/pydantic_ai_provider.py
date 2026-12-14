@@ -68,8 +68,9 @@ Retries have one owner, the tenacity policy on
 :meth:`PydanticAiStructuredProvider._request`: ten attempts, exponential 2 to
 60 seconds, over ``pydantic_ai.capabilities.TRANSIENT_MODEL_ERRORS`` (rate
 limit, unavailable or overloaded, server error, connection or timeout, empty
-response) and, on the bedrock host, :data:`BEDROCK_RETRY_CODES`. Every SDK's
-own retries are off, so attempts do not multiply.
+response) and, on the bedrock host, :data:`BEDROCK_RETRY_CODES` and a
+connection, timeout or throttling error from the AWS SDK while it refreshes
+credentials. Every SDK's own retries are off, so attempts do not multiply.
 
 Errors. Two kinds of failure end the run
 (:class:`~atif_models.domain.ports.ProviderMisconfigured`). One is a client
@@ -131,6 +132,9 @@ from atif_models.domain.ports import (
 from atif_models.domain.registry import ModelSpec, ReasoningEffort, is_long_context
 from atif_models.infrastructure.readiness import (
     HOST_KEY_VARIABLES,
+    AwsChainLookup,
+    aws_chain_lookup,
+    aws_error_is_transient,
     check_host,
     host_api_key,
     readiness_hint,
@@ -246,6 +250,9 @@ _BEDROCK_CLIENT_SETTINGS = (
     "AWS_ENDPOINT_URL, the profile's endpoint_url) and AWS_BEARER_TOKEN_BEDROCK"
 )
 
+#: The packages of the AWS SDK for Python, whose frames in a traceback say
+#: the error came out of finding credentials or signing.
+_AWS_SDK_PACKAGES = frozenset({"botocore", "boto3"})
 
 #: How each Bedrock SDK says it found no AWS credential to sign with. Neither
 #: raises a botocore error for it, so the wording is all there is.
@@ -454,9 +461,20 @@ def _require_aws_credentials() -> None:
     key or the AWS default chain, and each fails in its own way when there is
     none (a bare ``RuntimeError`` from one). Asking first gives one error
     with the hint.
+
+    A chain that stops on a transient error (the token service unreachable
+    or throttling) has not said there is no credential. The client is built
+    all the same, and its first request asks the chain again under the retry
+    policy, as a refresh in the middle of a run does.
     """
-    report = check_host("bedrock")
-    if not report.ready:
+    asked: list[AwsChainLookup] = []
+
+    def chain() -> AwsChainLookup:
+        asked.append(aws_chain_lookup())
+        return asked[0]
+
+    report = check_host("bedrock", aws_chain=chain)
+    if not report.ready and not (asked and asked[0].transient):
         raise _no_credential(report)
 
 
@@ -805,6 +823,25 @@ def _from_botocore(exc: BaseException) -> bool:
     return type(exc).__module__.partition(".")[0] == "botocore"
 
 
+def _raised_inside_aws_sdk(exc: BaseException) -> bool:
+    """True when ``exc`` was raised by code the AWS SDK was running.
+
+    botocore lets some errors through as they are: a profile's
+    ``credential_process`` program that is missing is the ``FileNotFoundError``
+    of the process it tried to start, and output it cannot parse is a JSON
+    error. Such an error is no class of botocore's, and its traceback passes
+    through the frames of botocore, or of boto3, which one Bedrock SDK asks
+    for credentials.
+    """
+    step = exc.__traceback__
+    while step is not None:
+        module = str(step.tb_frame.f_globals.get("__name__", ""))
+        if module.partition(".")[0] in _AWS_SDK_PACKAGES:
+            return True
+        step = step.tb_next
+    return False
+
+
 def _bedrock_error_code(exc: BaseException) -> str | None:
     """The Bedrock error code of a failed request, when the response names one.
 
@@ -821,42 +858,71 @@ def _bedrock_error_code(exc: BaseException) -> str | None:
     return "ModelErrorException" if exc.status_code == _BEDROCK_MODEL_ERROR_STATUS else None
 
 
-def aws_credential_failure(exc: BaseException) -> str | None:
-    """The class of the AWS credential failure behind ``exc``, or ``None``.
+def _aws_resolution_failure(exc: BaseException) -> tuple[str, bool] | None:
+    """What went wrong while the AWS SDK found or refreshed credentials, behind ``exc``.
 
+    ``(class name, transient)``, or ``None`` when ``exc`` is no such failure.
     Neither Bedrock SDK calls Bedrock through botocore; both use it to find
-    and refresh credentials and to sign. So a botocore error anywhere in the
-    chain of causes is a credential that did not resolve: a failed retrieval
-    or refresh, an expired or unauthorized IAM Identity Center token, no
-    credentials at all. pydantic-ai wraps some of these as a connection
-    error, which is why the whole chain is read, and botocore's class is the
-    one returned when there is one. The SDKs' own errors for "no credential
-    found" are told by their wording.
+    and refresh credentials and to sign. So the chain of causes is read for,
+    in order of what says most:
+
+    1. a botocore error, which is transient or not by
+       :func:`~atif_models.infrastructure.readiness.aws_error_is_transient`;
+    2. an error raised inside the AWS SDK that is no class of its own
+       (:func:`_raised_inside_aws_sdk`), a helper program's for one;
+    3. an SDK's own error for "no credential found", told by its wording.
+
+    pydantic-ai wraps some of these as a connection error, and one SDK wraps
+    them in an error of its own, which is why the whole chain is read and
+    the innermost name is the one returned.
     """
     seen: set[int] = set()
+    inside: str | None = None
     worded: str | None = None
     current: BaseException | None = exc
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         if _from_botocore(current):
-            return type(current).__name__
-        if worded is None and str(current).startswith(_SDK_NO_AWS_CREDENTIALS):
+            return type(current).__name__, aws_error_is_transient(current)
+        if _raised_inside_aws_sdk(current):
+            inside = type(current).__name__
+        elif worded is None and str(current).startswith(_SDK_NO_AWS_CREDENTIALS):
             worded = type(current).__name__
         current = current.__cause__ or current.__context__
-    return worded
+    name = inside or worded
+    return (name, False) if name is not None else None
+
+
+def aws_credential_failure(exc: BaseException) -> str | None:
+    """The class of the AWS credential failure behind ``exc``, or ``None``.
+
+    A credential that did not resolve, for a reason no wait repairs: a
+    failed retrieval or refresh, an expired or unauthorized IAM Identity
+    Center token, a helper program that is missing or prints what botocore
+    cannot read, no credentials at all. A connection, timeout or throttling
+    error from the AWS SDK on the way is not one: it is retried like any
+    other transient error.
+    """
+    failure = _aws_resolution_failure(exc)
+    return failure[0] if failure is not None and not failure[1] else None
 
 
 def is_retryable(exc: BaseException, host: Host) -> bool:
     """True when another attempt at the same request may succeed.
 
     pydantic-ai's transient errors on every host. On the bedrock host also a
-    response that names one of :data:`BEDROCK_RETRY_CODES`, and never a
-    failure to resolve AWS credentials, which pydantic-ai reports as a
-    connection error but which no wait repairs.
+    response that names one of :data:`BEDROCK_RETRY_CODES`, and a transient
+    failure of the AWS SDK while it refreshes credentials; never a
+    credential that does not resolve (:func:`aws_credential_failure`), which
+    pydantic-ai reports as a connection error but which no wait repairs. A
+    domain error is this module's own verdict and is never retried.
     """
+    if isinstance(exc, DomainError):
+        return False
     if host == "bedrock":
-        if aws_credential_failure(exc) is not None:
-            return False
+        failure = _aws_resolution_failure(exc)
+        if failure is not None:
+            return failure[1]
         if _bedrock_error_code(exc) in BEDROCK_RETRY_CODES:
             return True
     return isinstance(exc, TRANSIENT_MODEL_ERRORS)

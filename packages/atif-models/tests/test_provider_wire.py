@@ -19,6 +19,7 @@ import enum
 import functools
 import json
 import math
+import sys
 import warnings
 from dataclasses import replace
 from pathlib import Path
@@ -1292,6 +1293,169 @@ class TestAwsCredentialsStopResolving:
         assert len(wire.sent) == 1, "the host answered once; the second request never left"
         assert len(asked) == 1, "asked once: no attempt is repeated"
         assert not [line for line in captured_logs if "model request retry" in line]
+
+    @pytest.mark.parametrize("target", BEDROCK_ROUTES)
+    @pytest.mark.parametrize(
+        "kind",
+        ["EndpointConnectionError", "ConnectTimeoutError", "ReadTimeoutError", "Throttling"],
+    )
+    def test_a_refresh_that_fails_for_a_moment_is_retried_and_the_call_answered(
+        self, target: str, kind: str, monkeypatch: pytest.MonkeyPatch, captured_logs: list[str]
+    ):
+        """The token service unreachable or throttling is the kind of failure a wait repairs."""
+        import botocore.exceptions as boto
+        import botocore.session
+
+        sts = "https://sts.us-east-1.amazonaws.com/"
+        real = botocore.session.Session.get_credentials
+        asked: list[int] = []
+
+        def flaky(self: botocore.session.Session, *args: object, **kwargs: object) -> object:
+            asked.append(1)
+            if len(asked) <= 2:
+                if kind == "Throttling":
+                    raise boto.ClientError(
+                        {"Error": {"Code": "Throttling", "Message": "Rate exceeded"}}, "AssumeRole"
+                    )
+                raise getattr(boto, kind)(endpoint_url=sts)
+            return real(self, *args, **kwargs)
+
+        wire = Wire((200, ok_reply(target)))
+        provider = wire_provider(target, wire)
+        verdict = _run_twice(
+            provider,
+            lambda: monkeypatch.setattr(botocore.session.Session, "get_credentials", flaky),
+        )
+        assert verdict.verdict is Verdict.BUG
+        assert len(wire.sent) == 2, "the second call left once the refresh worked"
+        assert len(asked) == 3
+        assert len([line for line in captured_logs if "model request retry" in line]) == 2
+
+    @pytest.mark.parametrize("target", BEDROCK_ROUTES)
+    def test_an_error_of_no_aws_class_out_of_the_credential_lookup_ends_the_run(
+        self, target: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Raised by the lookup itself: one SDK reaches it through boto3, the other wraps it."""
+        import botocore.session
+
+        def gone(*_: object, **__: object) -> None:
+            raise FileNotFoundError(2, "No such file or directory: '/nonexistent/bin/helper'")
+
+        wire = Wire((200, ok_reply(target)))
+        provider = wire_provider(target, wire)
+        with pytest.raises(ProviderMisconfigured, match="AWS credentials") as caught:
+            _run_twice(
+                provider,
+                lambda: monkeypatch.setattr(botocore.session.Session, "get_credentials", gone),
+            )
+        assert "/nonexistent" not in str(caught.value)
+        assert len(wire.sent) == 1
+
+    @pytest.mark.parametrize("target", BEDROCK_ROUTES)
+    def test_a_lookup_that_fails_for_a_moment_before_the_first_call_is_retried_too(
+        self, target: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Each stage builds its client anew, so each stage's first call asks the chain."""
+        import botocore.exceptions as boto
+        import botocore.session
+
+        real = botocore.session.Session.get_credentials
+        asked: list[int] = []
+
+        def flaky(self: botocore.session.Session, *args: object, **kwargs: object) -> object:
+            asked.append(1)
+            if len(asked) <= 2:
+                raise boto.ConnectTimeoutError(endpoint_url="https://sts.us-east-1.amazonaws.com/")
+            return real(self, *args, **kwargs)
+
+        monkeypatch.setattr(botocore.session.Session, "get_credentials", flaky)
+        wire = Wire((200, ok_reply(target)))
+        assert run(wire_provider(target, wire)).verdict is Verdict.BUG
+        assert len(wire.sent) == 1
+        assert len(asked) == 3, "once before the client is built, then once per attempt"
+
+    @pytest.mark.parametrize("target", BEDROCK_ROUTES)
+    def test_a_credential_that_does_not_resolve_before_the_first_call_ends_the_run(
+        self, target: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        import botocore.exceptions as boto
+        import botocore.session
+
+        def expired(*_: object, **__: object) -> None:
+            raise boto.UnauthorizedSSOTokenError
+
+        monkeypatch.setattr(botocore.session.Session, "get_credentials", expired)
+        wire = Wire((200, ok_reply(target)))
+        with pytest.raises(ProviderMisconfigured, match="no AWS credentials") as caught:
+            run(wire_provider(target, wire))
+        assert wire.sent == []
+        assert "UnauthorizedSSOTokenError" in caught.value.hint
+
+    @pytest.mark.parametrize("target", BEDROCK_ROUTES)
+    def test_a_refresh_that_keeps_failing_for_a_transient_reason_is_queued_and_not_run_ending(
+        self, target: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        import botocore.exceptions as boto
+        import botocore.session
+
+        asked: list[int] = []
+
+        def unreachable(*_: object, **__: object) -> None:
+            asked.append(1)
+            raise boto.EndpointConnectionError(endpoint_url="https://sts.us-east-1.amazonaws.com/")
+
+        wire = Wire((200, ok_reply(target)))
+        provider = wire_provider(target, wire)
+        with pytest.raises(ProviderUnavailable) as caught:
+            _run_twice(
+                provider,
+                lambda: monkeypatch.setattr(
+                    botocore.session.Session, "get_credentials", unreachable
+                ),
+            )
+        assert type(caught.value) is ProviderUnavailable
+        assert len(asked) == 10
+        assert len(wire.sent) == 1
+
+    @pytest.mark.parametrize("target", BEDROCK_ROUTES)
+    @pytest.mark.parametrize(
+        ("command", "kind"),
+        [
+            ("/nonexistent/bin/helper --json", "FileNotFoundError"),
+            (f"{sys.executable} -c \"print('HELPER-OUTPUT')\"", "JSONDecodeError"),
+        ],
+        ids=["missing-program", "output-that-is-not-json"],
+    )
+    def test_a_credential_helper_that_starts_failing_ends_the_run_on_both_routes(
+        self, target: str, command: str, kind: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        """botocore lets the helper's own error through: not its class, and still a credential's."""
+        import botocore.session
+        from botocore.credentials import ProcessProvider
+
+        asked: list[int] = []
+
+        def helper(*_: object, **__: object) -> object:
+            asked.append(1)
+            profiles = {"profiles": {"helper": {"credential_process": command}}}
+            return ProcessProvider(profile_name="helper", load_config=lambda: profiles).load()
+
+        wire = Wire((200, ok_reply(target)))
+        provider = wire_provider(target, wire)
+        with pytest.raises(ProviderMisconfigured) as caught:
+            _run_twice(
+                provider,
+                lambda: monkeypatch.setattr(botocore.session.Session, "get_credentials", helper),
+            )
+        assert caught.value.host == "bedrock"
+        assert "AWS credentials" in str(caught.value)
+        assert kind in str(caught.value)
+        assert "HELPER-OUTPUT" not in str(caught.value)
+        assert "/nonexistent" not in str(caught.value)
+        assert len(wire.sent) == 1
+        assert len(asked) == 1, (
+            "asked once: a helper that is missing is missing on the next attempt"
+        )
 
 
 OPENAI_KEY = "sk-proj-AAAAbbbbCCCCddddEEEEffffGGGGhhhhIIIIjjjjKKKKllllMMMMnnnn"

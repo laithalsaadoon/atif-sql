@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import enum
 import os
+import sys
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -71,6 +72,7 @@ from atif_models.infrastructure.pydantic_ai_provider import (
     PydanticAiStructuredProvider,
     build_model,
     fold_enum_case,
+    is_retryable,
     provider_tag,
     request_parameters,
     request_settings,
@@ -221,6 +223,65 @@ def _attempt(number: int) -> RetryCallState:
     state = RetryCallState(retry_object=Retrying(), fn=None, args=(), kwargs={})
     state.attempt_number = number
     return state
+
+
+#: botocore failures a wait can repair, by the name each test is known by.
+BOTOCORE_TRANSIENT = {
+    "EndpointConnectionError",
+    "ConnectTimeoutError",
+    "ReadTimeoutError",
+    "ConnectionClosedError",
+    "ThrottledClientError",
+    "ServerClientError",
+}
+
+
+def _botocore_transient(kind: str) -> Exception:
+    import botocore.exceptions as boto
+
+    sts = "https://sts.us-east-1.amazonaws.com/"
+    if kind == "ThrottledClientError":
+        return boto.ClientError(
+            {"Error": {"Code": "Throttling", "Message": "Rate exceeded"}}, "AssumeRole"
+        )
+    if kind == "ServerClientError":
+        return boto.ClientError(
+            {
+                "Error": {"Code": "InternalFailure", "Message": "try again"},
+                "ResponseMetadata": {"HTTPStatusCode": 500},
+            },
+            "AssumeRole",
+        )
+    network: dict[str, Exception] = {
+        "EndpointConnectionError": boto.EndpointConnectionError(endpoint_url=sts),
+        "ConnectTimeoutError": boto.ConnectTimeoutError(endpoint_url=sts),
+        "ReadTimeoutError": boto.ReadTimeoutError(endpoint_url=sts),
+        "ConnectionClosedError": boto.ConnectionClosedError(endpoint_url=sts),
+    }
+    return network[kind]
+
+
+def _refresh_failure(kind: str, *, wrapped: bool = True) -> Exception:
+    """A credential refresh that failed for a transient reason, as each SDK surfaces it.
+
+    ``wrapped`` is pydantic-ai's connection error with botocore's as its
+    cause; otherwise botocore's own error, which the Anthropic SDK lets
+    through.
+    """
+    cause = _botocore_transient(kind)
+    if not wrapped:
+        return cause
+    outer = ModelConnectionError("fake-model", "Failed to resolve AWS credentials for Bedrock.")
+    outer.__cause__ = cause
+    return outer
+
+
+def _run_credential_helper(command: str) -> None:
+    """Run ``command`` as botocore runs a profile's ``credential_process``; raises as it does."""
+    from botocore.credentials import ProcessProvider
+
+    profiles = {"profiles": {"helper": {"credential_process": command}}}
+    ProcessProvider(profile_name="helper", load_config=lambda: profiles).load()
 
 
 def _effort_of(settings: dict[str, Any]) -> Any:
@@ -998,6 +1059,85 @@ class TestErrorMapping:
             run(function_provider(script, "bedrock:gpt-6-luna"))
         assert len(script.calls) == 1
         assert "stderr" not in str(caught.value)
+
+    @pytest.mark.parametrize("wrapped", [True, False], ids=["inside-a-connection-error", "raw"])
+    @pytest.mark.parametrize("kind", sorted(BOTOCORE_TRANSIENT))
+    def test_a_transient_botocore_error_while_refreshing_credentials_is_retried(
+        self, kind: str, wrapped: bool, captured_logs: list[str]
+    ):
+        """The token service being unreachable for a moment is no fault of the configuration."""
+        script = Script(_refresh_failure(kind, wrapped=wrapped), _refresh_failure(kind), reply())
+        assert run(function_provider(script, "bedrock:claude-haiku-5-5")).verdict is Verdict.BUG
+        assert len(script.calls) == 3
+        assert len([line for line in captured_logs if "model request retry" in line]) == 2
+
+    @pytest.mark.parametrize("kind", sorted(BOTOCORE_TRANSIENT))
+    def test_a_transient_refresh_failure_that_never_clears_goes_to_the_retry_queue(self, kind: str):
+        script = Script(_refresh_failure(kind))
+        with pytest.raises(ProviderUnavailable) as caught:
+            run(function_provider(script, "bedrock:gpt-6-luna"))
+        assert type(caught.value) is ProviderUnavailable
+        assert len(script.calls) == MAX_ATTEMPTS
+
+    def test_a_denied_client_error_while_refreshing_credentials_still_ends_the_run(self):
+        from botocore.exceptions import ClientError
+
+        denied = ClientError(
+            {"Error": {"Code": "AccessDenied", "Message": "not authorized to assume the role"}},
+            "AssumeRole",
+        )
+        script = Script(denied)
+        with pytest.raises(ProviderMisconfigured, match="ClientError") as caught:
+            run(function_provider(script, "bedrock:gpt-6-luna"))
+        assert len(script.calls) == 1
+        assert "not authorized" not in str(caught.value)
+
+    def test_a_transient_botocore_error_from_another_host_is_not_this_rules_business(self):
+        script = Script(_refresh_failure("EndpointConnectionError", wrapped=False))
+        with pytest.raises(ProviderUnavailable):
+            run(function_provider(script, "openai:gpt-6-luna"))
+        assert len(script.calls) == 1
+
+    @pytest.mark.parametrize("target", ["bedrock:claude-haiku-5-5", "bedrock:gpt-6-luna"])
+    @pytest.mark.parametrize(
+        ("command", "kind"),
+        [
+            ("/nonexistent/bin/helper --json", "FileNotFoundError"),
+            (f"{sys.executable} -c \"print('HELPER-OUTPUT')\"", "JSONDecodeError"),
+        ],
+        ids=["missing-program", "output-that-is-not-json"],
+    )
+    def test_a_credential_helper_that_fails_ends_the_run_on_both_routes(
+        self, target: str, command: str, kind: str
+    ):
+        """botocore lets a helper's own error through; raised from inside it, it is a credential's."""
+        calls: list[int] = []
+
+        def script(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+            calls.append(1)
+            _run_credential_helper(command)
+            raise AssertionError
+
+        with pytest.raises(ProviderMisconfigured, match="AWS credentials") as caught:
+            run(function_provider(script, target))
+        assert kind in str(caught.value)
+        assert "HELPER-OUTPUT" not in str(caught.value)
+        assert "/nonexistent" not in str(caught.value)
+        assert caught.value.host == "bedrock"
+        assert calls == [1]
+
+    def test_the_same_error_raised_outside_botocore_is_about_its_one_request(self):
+        script = Script(FileNotFoundError(2, "No such file or directory"))
+        with pytest.raises(ProviderUnavailable) as caught:
+            run(function_provider(script, "bedrock:claude-haiku-5-5"))
+        assert type(caught.value) is ProviderUnavailable
+
+    def test_a_domain_error_is_never_retried(self):
+        from botocore.exceptions import EndpointConnectionError
+
+        error = ProviderMisconfigured("the AWS configuration did not load", host="bedrock")
+        error.__cause__ = EndpointConnectionError(endpoint_url="https://sts.amazonaws.com/")
+        assert is_retryable(error, "bedrock") is False
 
     def test_a_feature_the_model_lacks_names_the_model_and_not_the_key(self):
         error = ModelFeatureUnsupportedError("fake-model", "native_output", "no JSON schema output")
