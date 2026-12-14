@@ -160,8 +160,8 @@ prints the lines and never writes a crontab (`:7-9`).
 
 | Lane | Schedule | Runs | Calls a paid model |
 | --- | --- | --- | --- |
-| `materialize` | Every 10 minutes | `materialize`, then `embed --limit 500`, for each Claude Code corpus, and one `materialize --agent codex` pass (`scripts/atif-sql-refresh.sh:745`, `:908`, `:993`) | Yes, for the embedding step under a paid provider (`cohere`, `openai`, `google`, or `cohere-api`); no under `gemma` |
-| `llm` | Daily at 10:20 | `analyze --no-dry-run` with both caps set out of reach, which runs classify, conflicts, friction, and perceived, and neither narrate nor review (`scripts/atif-sql-refresh.sh:805`) | Yes |
+| `materialize` | Every 10 minutes | `materialize`, then `embed --limit 500`, for each Claude Code corpus, and one `materialize --agent codex` pass (`scripts/atif-sql-refresh.sh:908`, `:889`, `:993`) | Yes, for the embedding step under a paid provider (`cohere`, `openai`, `google`, or `cohere-api`); no under `gemma` |
+| `llm` | Daily at 10:20 | `analyze --no-dry-run` with both caps set out of reach, which runs classify, conflicts, friction, and perceived, and neither narrate nor review (`scripts/atif-sql-refresh.sh:949`) | Yes |
 | `compact` | Daily at 03:40 | `lake compact`, then `status --vector-probe` for each corpus (`scripts/atif-sql-refresh.sh:655`, `:695`) | No |
 
 ## Where data lives

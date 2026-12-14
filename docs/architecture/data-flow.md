@@ -310,10 +310,11 @@ stage would call.
    (`packages/atif-cli/src/atif_cli/app.py:2916-2942`).
    On a real run it then asks whether each host the selected stages call has a credential. The
    check reads presence alone (a key variable, or for Bedrock also the AWS credential chain) and
-   calls no model, and when a host has none the command exits 78, kind `host_not_ready`,
-   before a session is read (`packages/atif-cli/src/atif_cli/app.py:3018-3039`,
-   `packages/atif-analytics/src/atif_analytics/application/analyze.py:103-117`,
-   `packages/atif-models/src/atif_models/infrastructure/readiness.py:107-123`).
+   calls no model. When no credential can be confirmed for a host, a key with whitespace at an
+   end included, the command exits 78, kind `host_not_ready`,
+   before a session is read (`packages/atif-cli/src/atif_cli/app.py:2997-3039`,
+   `packages/atif-analytics/src/atif_analytics/application/analyze.py:103-128`,
+   `packages/atif-models/src/atif_models/infrastructure/readiness.py:348-393`).
 2. The command opens the lake's session source when the lake holds the corpus
    (`packages/atif-cli/src/atif_cli/app.py:2957`, `packages/atif-cli/src/atif_cli/lake_sessions.py:114`),
    and the pipeline runner builds one shared `CorpusReader` over it, or over the file source,
@@ -374,18 +375,22 @@ stage would call.
    one place it calls a host: a single `pydantic_ai.direct.model_request` under tenacity retry,
    with each response's token usage accumulated against the budget
    (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1196-1205`,
-   `:1066-1071`). The spec's host and family pick the route the request leaves by: the OpenAI
+   `:1347-1352`). The spec's host and family pick the route the request leaves by: the OpenAI
    Responses API or Anthropic Messages through `InvokeModel`, both on `bedrock-runtime`, for the
    `bedrock` host; the same two protocols on the vendor's own API for `openai` and `anthropic`;
    and the Gemini Developer API for `google` (`:14-27`). A truncated response is retried once at
    the next lower reasoning effort that changes the request (`:188`, `:1162-1172`), and a refusal raises the terminal `RefusalError`
    (`:1356-1358`). A named configuration error (a missing or refused credential, a model the
    host does not serve, a feature the model lacks, a used-up quota) raises
-   `ProviderMisconfigured`, and any other rejected request fails its one unit, which is
-   queued for retry with the attempt counted. On `ProviderMisconfigured` the stage writes and
+   `ProviderMisconfigured`, as does a client that cannot be built (`:1091-1119`), and any
+   other rejected request fails its one unit, which is queued for retry with the attempt
+   counted. On `ProviderMisconfigured` the stage writes and
    stamps what its other units produced, puts no rejected unit on the retry queue, and raises
-   the error, which ends the run before a later stage starts (`:937-975`,
-   `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:342`).
+   the error, which ends the run before a later stage starts (`:1207-1251`,
+   `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:342`). A stage
+   in which three or more units are rejected with no named cause, none is answered, and none
+   fails another way raises the same error after that batch. Those units are queued, and the
+   attempt is counted (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:188-279`).
 10. Results land as sharded `part-<ns>.parquet` files under `<corpus_root>/analytics/`, one
    directory per output (`packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:90`,
    `packages/atif-analytics/src/atif_analytics/domain/layout.py:25-39`), and each completed session
@@ -474,7 +479,7 @@ names them (`packages/atif-embed/src/atif_embed/domain/provider_default.py:44-81
    The check covers the provider's libraries (the `local` extra under `gemma`, the `cohere`
    extra under `cohere-api`) and, under `openai`, `google`, or `cohere-api`, that one of the
    provider's key variables is set. It imports none of the libraries and makes no request
-   (`packages/atif-embed/src/atif_embed/infrastructure/providers.py:64-94`).
+   (`packages/atif-embed/src/atif_embed/infrastructure/providers.py:64-96`).
 2. The store is a directory of the provider's own under the corpus root:
    `<corpus_root>/embeddings_lance` for `cohere`; `embeddings_lance_openai`,
    `embeddings_lance_google`, and `embeddings_lance_cohere_api` for the three vendor APIs; and
@@ -497,7 +502,7 @@ names them (`packages/atif-embed/src/atif_embed/domain/provider_default.py:44-81
    (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:928-929`), and so
    does a call that ends with three or more texts refused one at a time, no request answered,
    and none lost to a transient failure (`:1181-1185`); a request that fails for good for another
-   reason leaves its rows unembedded for the next run (`:551-578`). The Gemma provider downloads its model from Hugging Face on first use, 207 MB
+   reason leaves its rows unembedded for the next run (`:802-829`). The Gemma provider downloads its model from Hugging Face on first use, 207 MB
    or 1,117 MB by variant, into a directory of plain files (`packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:29-35`).
 5. `search --mode dense` registers the catalog as flow 2 does, with the embeddings surface bound
    (`packages/atif-cli/src/atif_cli/app.py:3802`), counts `message_embeddings` so an empty store

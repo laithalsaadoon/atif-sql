@@ -33,7 +33,10 @@ a `host:name` model setting names for that stage
 (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:67-75`). When a
 host rejects a call for a reason no retry can change, the stage writes and stamps what its other
 units produced, queues nothing for the rejected ones, and raises `ProviderMisconfigured`, which
-ends the run (`:342`, `packages/atif-analytics/src/atif_analytics/application/analyze.py:143-147`).
+ends the run (`:342`, `packages/atif-analytics/src/atif_analytics/application/analyze.py:154-159`).
+A stage in which three or more units are rejected with no named cause, none is answered, and none
+fails another way ends the run too. Those units are queued, and the attempt is counted
+(`RejectionWatch`, `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:188-279`).
 The first four stages judge.
 Classify and conflicts admit only interactive sessions, and friction and perceived read only
 human turns. Narrate describes what happened and takes every
@@ -393,12 +396,15 @@ per-session reader otherwise.
   (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:604`), the one
   adapter for the `openai`, `google`, and `cohere-api` providers, over pydantic-ai's `Embedder`.
   It cuts the texts into requests of the row's size (`plan_requests`, `:447`), retries a
-  transient failure under tenacity with the retries of each vendor SDK off (`:502-517`), ends the
+  transient failure under tenacity with the retries of each vendor SDK off (`:748-768`), ends the
   run with `EmbeddingProviderMisconfigured` on a rejected key or an unknown model (`:928-929`),
   and when a call ends with three or more texts refused one at a time, no request answered,
   and none lost to a transient failure (`:1181-1185`), sends a request refused for another
   reason again in halves (`:979`), and checks that a
-  response holds one vector per text (`:723-739`). Its tests answer from a fake model behind
+  response holds one vector per text (`:723-739`), stopping the call at the ninth answer in a
+  row that holds another count (`:842-864`). It refuses a key with whitespace at an end before
+  any request (`:261-281`), sends a lone surrogate as U+FFFD (`:537-554`), and drops the headers
+  `OPENAI_CUSTOM_HEADERS` names from the OpenAI client (`:294-335`). Its tests answer from a fake model behind
   `model_factory` and reach no network, so what each vendor's API accepts is taken from the
   vendor's documentation and from pydantic-ai's source, not from a call that succeeded
   (`packages/atif-embed/tests/test_pydantic_ai_embedder.py:137`).
@@ -417,7 +423,7 @@ per-session reader otherwise.
   adapter's module is imported (`packages/atif-embed/src/atif_embed/infrastructure/providers.py:42`).
   `ensure_provider_installed` checks, importing none of the libraries, that the selected
   provider's are installed and, for a vendor API, that one of its key variables is set
-  (`:64-94`).
+  (`:64-96`).
 - `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py`: `load_lance_extension`
   loads DuckDB's lance extension and installs it first only when the caller allows, which a real
   embed run does and a read never does
@@ -676,7 +682,7 @@ capacity limiter, with tenacity owning the retry loop (ten attempts, exponential
 seconds, over pydantic-ai's transient errors and, on `bedrock`, the Bedrock retry codes) and
 the retries of each host SDK turned off
 (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1076`, `:1189-1195`,
-`:746-759`, `:358`). Constructing a provider builds no client and reads no credential, and the model is
+`:965-983`, `:358`). Constructing a provider builds no client and reads no credential, and the model is
 built on the first call (`:1053-1057`). The registry records which Bedrock ids answered a call
 through this adapter (`packages/atif-models/src/atif_models/domain/registry.py:356-362`). It
 records no answered call for the `openai`, `anthropic`, or `google` host: their ids were read
@@ -686,27 +692,34 @@ HTTP transport (`packages/atif-models/tests/test_provider_wire.py:411`, `:417`, 
 - `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py`:
   `PydanticAiStructuredProvider`
   (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1044`), which
-  records a response's usage first (`:1066-1071`), raises `RefusalError` on a `content_filter`
+  records a response's usage first (`:1347-1352`), raises `RefusalError` on a `content_filter`
   finish (`:1356-1358`), retries a `length` finish once, at the next lower effort that changes
   the request, inside the same limiter slot (`:1139-1156`), joins the text parts and skips a thinking part (`:1369`), and folds a
   string enum value that differs from the schema only in letter case onto the declared one
   (`fold_enum_case`, `:419`) before pydantic validates it (`:1381`). `_domain_error` turns a
-  failed request into `ProviderMisconfigured` for a named configuration error (an authentication or permission failure, a model the host does not have, a feature the model lacks, a used-up quota, a missing key or SDK, or AWS credentials or an AWS configuration that do not resolve),
-  and into `ProviderUnavailable` otherwise, which fails that one unit and leaves the run going
-  (`:937-975`). `build_model`
+  failed request into `ProviderMisconfigured` for a named configuration error (an authentication or permission failure, a model the host does not have, a feature the model lacks, a used-up quota, or AWS credentials or an AWS configuration that do not resolve),
+  and into `ProviderUnavailable` otherwise, which fails that one unit and leaves the run going;
+  a rejection the host gives no category is the subclass `RequestRejected`, which the pipelines
+  count (`:1207-1251`). A client that cannot be built ends the run as well: `_model` wraps what
+  stops it, a key with whitespace at an end, a Region that is not a Region code or an endpoint
+  an SDK refuses, as `ProviderMisconfigured` (`:1091-1119`, `:449-515`). `build_model`
   (`:833`) imports the SDK of a host inside the branch that needs it and passes each client its
   vendor's own endpoint (`:278-282`). On `bedrock` the endpoint is the one the AWS SDK resolves
   for `bedrock-runtime` (`:539-559`). There a GPT model is reached through `AsyncOpenAI` over
-  the Bedrock runtime provider of the OpenAI SDK (`:541-550`), and a Claude model through
-  `AsyncAnthropicBedrock` (`:804-810`). Beside them: the settings and
+  the Bedrock runtime provider of the OpenAI SDK (`:712-721`), and a Claude model through
+  `AsyncAnthropicBedrock` (`:804-810`). The headers `ANTHROPIC_CUSTOM_HEADERS` and
+  `OPENAI_CUSTOM_HEADERS` name are dropped from each client, and a client that would still send
+  one is refused (`:654-690`). Beside them: the settings and
   parameters of one call (`:326`, `:387`), usage extraction (`:403`), the one-step effort ladder
   for a truncated response (`:188`), the `LengthTruncation` marker (`:313`), and the backoff log
   line (`:1032`).
 - `packages/atif-models/src/atif_models/infrastructure/readiness.py`: `check_host`
   (`packages/atif-models/src/atif_models/infrastructure/readiness.py:348`) and `check_hosts`
   (`:396`) report, by presence alone, whether a host has a credential: one of the host's key
-  variables is set (`:51`), or, for `bedrock`, the default AWS credential chain yields
-  credentials (`:249`). No model is called. `host_api_key` hands a key's value to the adapter and to nothing
+  variables is set (`:51`), to a value with no whitespace at an end, or, for `bedrock`, the
+  default AWS credential chain yields credentials (`:224-246`). With `static_only` the chain is
+  not asked: the check reads what is written in the environment and the AWS files and reports
+  not checked otherwise (`:284-345`). No model is called. `host_api_key` hands a key's value to the adapter and to nothing
   else (`:186`).
 - `packages/atif-models/src/atif_models/domain/registry.py`: `ModelCard`
   (`packages/atif-models/src/atif_models/domain/registry.py:82`), whose long-context threshold and
@@ -719,7 +732,8 @@ HTTP transport (`packages/atif-models/tests/test_provider_wire.py:411`, `:417`, 
 - `packages/atif-models/src/atif_models/domain/ports.py`: the `LlmStructuredProvider`
   Protocol (`packages/atif-models/src/atif_models/domain/ports.py:185`), whose members are
   `classify_structured` and the read-only `usage` the cost ceiling prices a run from (`:192-199`);
-  the error split, terminal for the unit, retryable, and terminal for the run (`:48-87`); and
+  the error split, terminal for the unit, retryable (with `RequestRejected`, a rejection the
+  host gave no category), and terminal for the run (`:52-111`); and
   lock-guarded usage accumulation that keeps the long-context share apart (`:134`).
 - `packages/atif-models/src/atif_models/infrastructure/settings.py`: `LlmSettings` carries
   the host, family, region, concurrency, and per-pipeline size, model, and effort overrides
