@@ -19,7 +19,7 @@ For what atif-sql does, read these instead:
 
 The imperative phrasing ("port X", "use Y") is the original instruction, left
 as written apart from a few lines patched in place. These are the places where
-atif-sql 0.10.0 differs from it:
+the code differs from it:
 
 - **Pipelines.** The trajectory pipeline and the structural pipelines
   (cluster, terms, community) were removed on 2026-09-27 with their views,
@@ -28,11 +28,46 @@ atif-sql 0.10.0 differs from it:
   (0.7.0) and review (0.8.0). `atif-sql analyze` runs classify, conflicts,
   friction, and perceived, and runs narrate and review only when asked with
   `--narrate` and `--review`.
-- **Sizes and models.** Narrate runs on small and review on medium.
-  Review names a model of its own, `claude-sonnet-5-5` by default, whatever
-  the family. `ATIF_SQL_LLM_MODEL_NARRATE`, `ATIF_SQL_LLM_MODEL_REVIEW`,
-  `ATIF_SQL_LLM_EFFORT_NARRATE`, and `ATIF_SQL_LLM_EFFORT_REVIEW` pick a named
-  model and a reasoning effort for those two stages.
+- **Model host.** `ATIF_SQL_LLM_HOST` names who receives the model calls of
+  `atif-sql analyze --no-dry-run` and bills them: `bedrock` (the default),
+  `openai`, `anthropic`, or `google`. The text below names bedrock-runtime as
+  the one host. `bedrock` serves the openai and anthropic families, and each
+  of the other three hosts serves the family of its own name. With
+  `ATIF_SQL_LLM_FAMILY` unset the family follows the host, openai on
+  `bedrock`. A family the host serves no model of is refused when the settings
+  load. Each host's credential is the one its SDK reads from the environment.
+- **Sizes and models.** There are four sizes and three families. `small` is
+  `gpt-6-luna`, `claude-haiku-5-5`, and `gemini-3.5-flash-lite`. `medium` is
+  `gpt-6.1-terra`, `claude-sonnet-5-5`, and `gemini-4-hydrogen`. `large` is
+  `gpt-6.2-sol`, `claude-opus-5-5`, and `gemini-4-neon`. `xlarge` is
+  `gpt-6.3-astra`, `claude-fable-5-2`, and `gemini-4-carbon`. `gpt-6.1-sol`
+  and `gpt-6-astra`, the medium and large models of the table below, are in
+  the registry behind no size and are selected by name. The registry keeps
+  models by name and, in a second table, the id each host takes: a GLOBAL
+  inference profile id on `bedrock`, the vendor's own name on the other hosts.
+  It records which Bedrock ids answered a live call. The ids of the other
+  three hosts, and the prices and limits of the google family, are recorded
+  as read from each vendor's documentation.
+- **Stage defaults.** Classify, friction, and narrate run on `small`, review
+  on `medium`, perceived on `large`, and conflicts on `xlarge`. Each of the
+  six stages has an `ATIF_SQL_LLM_MODEL_<STAGE>` setting that names a model,
+  as `name` or as `host:name` to send that stage to another host, and wins
+  over the stage's size. Narrate and review also have `ATIF_SQL_LLM_EFFORT_<STAGE>`.
+  With `ATIF_SQL_LLM_MODEL_REVIEW` unset, review calls `claude-sonnet-5-5` on
+  a host that serves it (`bedrock`, `anthropic`) and its size alias on a host
+  that does not.
+- **Client.** One adapter, `PydanticAiStructuredProvider`, implements the port
+  for every host through pydantic-ai, where the text below has one adapter per
+  family. On `bedrock` it calls a GPT model through the OpenAI Responses API
+  under `/openai/v1` of bedrock-runtime, not a chat-completions body through
+  invoke_model, and a Claude model through Anthropic Messages on InvokeModel.
+  The pydantic-ai model classes transform the schema for each host, and
+  atif-models holds no schema transform of its own. The retry policy is
+  tenacity over pydantic-ai's transient error classes, with the retries of
+  each vendor SDK off. The port has a third error, ProviderMisconfigured,
+  which ends the run and queues nothing: a missing or rejected credential, a
+  model the host does not serve, or a used-up quota. `usage` is a member of
+  the port.
 - **What a prompt holds.** "Each tool result renders as a size stub, so tool
   output stays on disk" is true of classify, conflicts, and perceived.
   Narrate sends the first 300 and last 200 characters of each tool result and
@@ -42,6 +77,19 @@ atif-sql 0.10.0 differs from it:
   script still accepts `structural` and does nothing for it. The llm lane
   passes `--max-sessions 1000000 --max-cost-usd 1000000`, so neither ceiling
   binds in the scheduled run, and it passes neither `--narrate` nor `--review`.
+- **Embedding providers.** There are five, the rows of one table: `gemma`
+  (EmbeddingGemma 2 on this machine), `cohere` (Cohere Embed v4 on Amazon
+  Bedrock), and `openai`, `google`, and `cohere-api`, which call the vendor's
+  own API with an API key through one pydantic-ai adapter. `cohere-api` needs
+  the `cohere` install extra. Each provider has its own default model and
+  each vector space its own store directory, and `ATIF_SQL_EMBED_MODEL_ID` is
+  unset by default.
+  With `ATIF_SQL_EMBED_PROVIDER` unset, a corpus with no store gets `gemma`
+  and a corpus holding one hosted provider's store keeps that provider. A
+  corpus holding stores from two or more hosted providers is undecided, which
+  is a terminal error that names them. The limits in the three vendor API
+  rows are recorded from each vendor's documentation, and none of the three
+  was measured against a live endpoint.
 - **Vector search.** The Gemma stores are `<corpus-root>/embeddings_lance_gemma_q4` and
   `<corpus-root>/embeddings_lance_gemma`, one for each variant of the local model.
   `atif-sql embed --install-extension`, `atif-sql embed --prune-orphans`, and

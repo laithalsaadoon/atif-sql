@@ -20,7 +20,7 @@ here resolves to the code it names or the tree does not ship.
 | Understand how it fits together | [System overview](architecture/system-overview.md) |
 | Run it | [CLI](reference/cli.md), with the commands grouped by job |
 | Find what was said, run, or returned in a past session and read it word for word | [Find and read](reference/cli.md#find-and-read) in the CLI reference: [`sessions`](reference/cli.md#sessions), [`find`](reference/cli.md#find), [`read`](reference/cli.md#read), then [`query`](reference/cli.md#query) for what those three don't answer |
-| Know what leaves the machine and what costs money | [What costs money](reference/cli.md#what-costs-money) names the three commands that bill, and [`cron`](reference/cli.md#cron) says what the schedule spends with nobody present. [Business logic: cost and spend](insights/business-logic.md#cost-and-spend) has the table of what each analysis stage sends to a model. [Configuration](reference/configuration.md) has the variables that pick the provider, the models, and the ceilings |
+| Know what leaves the machine and what costs money | [What costs money](reference/cli.md#what-costs-money) names the three commands that can call a paid model and says when each one does, and [`cron`](reference/cli.md#cron) says what the schedule spends with nobody present. [Business logic: cost and spend](insights/business-logic.md#cost-and-spend) has the table of what each analysis stage sends to a model. [What reaches the network](diagrams/structural/dependency-graph.md#what-reaches-the-network) lists where a request goes for each model host and each embedding provider. [Configuration](reference/configuration.md) has the variables that pick the model host, the embedding provider, the models, and the ceilings |
 | Look up a view, a macro, an environment variable, or an exit code | [Views and macros](reference/views-and-macros.md) and [Configuration](reference/configuration.md) |
 | Know what happens when a command runs | [Processes](behavior/processes.md) |
 | Change something without breaking it | [Impact analysis](insights/impact-analysis.md) |
@@ -74,7 +74,8 @@ Both pages state the date they were measured and the method, so either can be re
 - [Components](diagrams/architecture/components.md): one class per package with its entry points,
   and one edge per import that exists.
 - [Dependency graph](diagrams/structural/dependency-graph.md): which package imports which, the
-  third-party distributions each declares, and what reaches the network at run time.
+  third-party distributions each declares, and what reaches the network at run time, with the
+  destination of each model host and each embedding provider.
 - [Sequences](diagrams/behavioral/sequences.md): six call sequences at the level of the functions
   that make the calls: `materialize`, `query`, `find` and `read`, one judgment stage of `analyze`,
   `narrate`, and `review`.
