@@ -12,9 +12,10 @@ and whether a call bills. Settings, the embedder factory, the install and key
 checks, and atif-cli's labels and cost notes read the row, so adding a
 provider is a row here plus a model class in the adapter.
 
-Every model id, limit and width below was read from the vendor's own
-documentation on 2026-12-14; a row's comment names the page. Nothing here was
-measured against a live endpoint.
+The ``gemma`` and ``cohere`` rows hold the values those two adapters run
+with. The three vendor API rows were read from each vendor's own
+documentation on 2026-12-14; a row's comment names the page, and none of
+them was measured against a live endpoint.
 """
 
 from __future__ import annotations
