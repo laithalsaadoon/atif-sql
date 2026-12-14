@@ -143,7 +143,7 @@ Three downloads also reach the network, each once, and send no session data. `la
 installs DuckDB's `ducklake` extension when it is missing
 (`packages/atif-cli/src/atif_cli/lake.py:165`). A real `embed` run, a real
 `embed --prune-orphans`, or `embed --install-extension` installs DuckDB's `lance` extension
-(`packages/atif-cli/src/atif_cli/app.py:3243-3245`, `:3282`, `:3348`). The first Gemma run
+(`packages/atif-cli/src/atif_cli/app.py:3282`, `:3348`, `:3243-3245`). The first Gemma run
 downloads the model, 207 MB or 1,117 MB by variant, from Hugging Face
 (`packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:29-35`). No command that reads
 asks for an install: each one loads `ducklake` and `lance` only after checking that the

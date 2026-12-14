@@ -167,7 +167,7 @@ stateDiagram-v2
   A code upgrade is what moves them.
 - `stale --> ready` is the writer's job. The first sink call that finds the lake stale rebuilds it
   from every corpus it held plus the one being synced
-  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:930-944`, `:1033-1041`). A reader falls
+  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:969-984`, `:1033-1041`). A reader falls
   back to the per-session files in the meantime and says why (`:1121-1122`).
 - `corpus_missing` has no incoming edge. It is the state of a corpus materialized after the lake
   was built from others. Its first sink call loads the whole corpus (`:992-993`, `:1042-1044`), and
