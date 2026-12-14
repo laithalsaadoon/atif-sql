@@ -3,35 +3,43 @@
 """Env-driven LLM settings for atif-models (CONTRACT-V2 §Model registry).
 
 Pydantic v2 ``BaseSettings`` under the workspace-wide ``ATIF_SQL_`` prefix.
-Carries the family/region/concurrency knobs plus the per-pipeline size
-overrides — ``ATIF_SQL_LLM_SIZE_CLASSIFY`` and friends. Reading process env
-is I/O, so this lives in ``infrastructure``.
+Carries the host, family, region and concurrency knobs plus the per-pipeline
+size, model and effort overrides — ``ATIF_SQL_LLM_SIZE_CLASSIFY`` and
+friends. Reading process env is I/O, so this lives in ``infrastructure``.
+
+The host is who receives the calls and bills them: ``bedrock`` (the default)
+or a vendor's own API (``openai``, ``anthropic``, ``google``). Each host's
+credential is the one its SDK reads from the environment, and is not a
+setting here (:mod:`atif_models.infrastructure.readiness` lists the
+variables).
 """
 
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import cast
+from typing import Self, cast
 
-from pydantic import field_validator
+from pydantic import Field, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from atif_models.domain.registry import (
     DEFAULT_FAMILY,
+    DEFAULT_HOST,
+    HOST_DEFAULT_FAMILY,
     Family,
+    Host,
     ModelSpec,
     ReasoningEffort,
     Size,
+    host_serves,
+    hosts_for_family,
     resolve,
     resolve_model,
 )
 
-#: Families with a wired provider adapter
-#: (:func:`atif_models.infrastructure.providers.build_structured_provider`).
-#: A family the registry knows but no adapter serves would send another
-#: family's body shape to its model ids, a Bedrock 400 on every call, so
-#: settings load refuses it up front.
-RUNNABLE_FAMILIES: frozenset[Family] = frozenset({"openai", "anthropic"})
+#: The reviewer when ``ATIF_SQL_LLM_MODEL_REVIEW`` is unset and the host
+#: serves it: another vendor's model than the default narrator's.
+REVIEW_DEFAULT_MODEL = "claude-sonnet-5-5"
 
 
 class LlmSettings(BaseSettings):
@@ -43,22 +51,36 @@ class LlmSettings(BaseSettings):
         extra="ignore",
     )
 
-    llm_family: Family = DEFAULT_FAMILY
+    # Who receives the calls. Env: ATIF_SQL_LLM_HOST. The default keeps an
+    # install with no setting on Amazon Bedrock.
+    llm_host: Host = DEFAULT_HOST
+    # The vendor whose models the size aliases resolve to. Unset, it follows
+    # the host: a vendor's API runs that vendor's models, and Bedrock runs
+    # OpenAI's. Env: ATIF_SQL_LLM_FAMILY. The default is left unvalidated so
+    # that the validator below sees only a value the environment set; the
+    # unset case is `_unset_values_follow_the_host`'s.
+    llm_family: Family = Field(default=DEFAULT_FAMILY, validate_default=False)
+    # The AWS Region of the bedrock-runtime endpoint. Only the bedrock host
+    # reads it. Env: ATIF_SQL_LLM_REGION.
     llm_region: str = "us-east-1"
     llm_concurrency: int = 16
 
     @field_validator("llm_family")
     @classmethod
-    def _family_must_be_runnable(cls, value: Family) -> Family:
-        """Refuse a family that has no provider adapter behind it."""
-        if value in RUNNABLE_FAMILIES:
+    def _host_must_serve_the_family(cls, value: Family, info: ValidationInfo) -> Family:
+        """Refuse a family the host has no model of, naming the hosts that do.
+
+        A host that itself failed validation is absent from ``info.data``;
+        its own error is the one to report, so the family passes.
+        """
+        host = cast("Host | None", info.data.get("llm_host"))
+        if host is None or host in hosts_for_family(value):
             return value
-        runnable = ", ".join(sorted(RUNNABLE_FAMILIES))
+        serving = ", ".join(hosts_for_family(value))
         msg = (
-            f"llm_family={value!r} has no provider adapter, so every pipeline call "
-            f"would send an OpenAI chat-completions body to a {value} model id and "
-            f"get a Bedrock 400. Runnable families: {runnable}. "
-            f"Unset ATIF_SQL_LLM_FAMILY or set it to one of those."
+            f"the {host} host serves no {value} model. Hosts that do: {serving}. "
+            f"Set ATIF_SQL_LLM_HOST to one of those, or unset ATIF_SQL_LLM_FAMILY "
+            f"to run the host's own models."
         )
         raise ValueError(msg)
 
@@ -79,33 +101,61 @@ class LlmSettings(BaseSettings):
     # narrate can also be pointed at one model by name, and at a reasoning
     # effort of its own, without moving any other pipeline: the model wins
     # over the size alias (and brings its own family), and the effort
-    # replaces the registry's default for narrate's calls only. Names are
-    # the ones :func:`atif_models.domain.registry.resolve_model` accepts
-    # (``gpt-6.1-terra``, ``gpt-6-luna``, ...). Env:
+    # replaces the registry's default for narrate's calls only. A name is
+    # one :func:`atif_models.domain.registry.resolve_model` accepts
+    # (``gpt-6.1-terra``, ``gpt-6-luna``, ...), served by the configured
+    # host, or ``host:name`` (``anthropic:claude-haiku-5-5``) to send that
+    # pipeline's calls to another host. Env:
     # ATIF_SQL_LLM_MODEL_NARRATE / ATIF_SQL_LLM_EFFORT_NARRATE.
-    llm_model_narrate: str | None = None
+    llm_model_narrate: str | None = Field(default=None, validate_default=False)
     llm_effort_narrate: ReasoningEffort | None = None
     # review judges whether the agent fell short, from narrations another
     # model wrote. It names its model so that it defaults to a different
     # vendor's than narrate's default: a reviewer from the narrator's own
-    # family tends to share its blind spots. An empty value falls back to the
-    # size alias in the configured family. Env: ATIF_SQL_LLM_MODEL_REVIEW /
+    # family tends to share its blind spots. Unset on a host that does not
+    # serve that model, and whenever the value is empty, review runs its size
+    # alias in the configured family; ``host:name`` reaches another vendor
+    # with a second credential. Env: ATIF_SQL_LLM_MODEL_REVIEW /
     # ATIF_SQL_LLM_EFFORT_REVIEW / ATIF_SQL_LLM_SIZE_REVIEW.
     llm_size_review: Size = "medium"
-    llm_model_review: str | None = "claude-sonnet-5-5"
+    llm_model_review: str | None = Field(default=REVIEW_DEFAULT_MODEL, validate_default=False)
     llm_effort_review: ReasoningEffort | None = None
 
     @field_validator("llm_model_narrate", "llm_model_review")
     @classmethod
-    def _model_must_be_known(cls, value: str | None) -> str | None:
-        """Refuse a model name the registry can't resolve, with the names it can."""
+    def _model_must_be_served(cls, value: str | None, info: ValidationInfo) -> str | None:
+        """Refuse a model the registry or the host can't resolve, with the choices.
+
+        As with the family, a host that failed validation reports its own
+        error and the model passes.
+        """
         if not value:
             return None
+        host = cast("Host | None", info.data.get("llm_host"))
+        if host is None:
+            return value
         try:
-            resolve_model(value)
+            resolve_model(value, host)
         except KeyError as exc:
             raise ValueError(str(exc.args[0])) from None
         return value
+
+    @model_validator(mode="after")
+    def _unset_values_follow_the_host(self) -> Self:
+        """Give the family and the reviewer their host-dependent defaults.
+
+        A value the environment set is already validated against the host
+        and stays. An unset family becomes the host's own; an unset reviewer
+        stays :data:`REVIEW_DEFAULT_MODEL` where the host serves it and
+        becomes ``None`` elsewhere, which is the size alias.
+        """
+        if "llm_family" not in self.model_fields_set:
+            self.llm_family = HOST_DEFAULT_FAMILY[self.llm_host]
+        if "llm_model_review" not in self.model_fields_set and not host_serves(
+            self.llm_host, REVIEW_DEFAULT_MODEL
+        ):
+            self.llm_model_review = None
+        return self
 
     def size_for(self, pipeline: str) -> Size:
         """The configured size alias for ``pipeline``.
@@ -122,15 +172,21 @@ class LlmSettings(BaseSettings):
     def spec_for(self, pipeline: str) -> ModelSpec:
         """Resolve ``pipeline`` to its :class:`~atif_models.domain.registry.ModelSpec`.
 
-        The pipeline's size alias in the configured family, unless the
-        pipeline has a ``llm_model_<pipeline>`` setting that names a model;
-        a ``llm_effort_<pipeline>`` setting then replaces the spec's
-        reasoning effort. Narrate and review have both.
+        The pipeline's size alias in the configured family on the configured
+        host, unless the pipeline has a ``llm_model_<pipeline>`` setting that
+        names a model (and, as ``host:name``, a host of its own); a
+        ``llm_effort_<pipeline>`` setting then replaces the spec's reasoning
+        effort. Narrate and review have both. The spec carries the host and
+        the id that host takes.
         """
         name = getattr(self, f"llm_model_{pipeline}", None)
-        spec = resolve_model(name) if name else resolve(self.size_for(pipeline), self.llm_family)
+        spec = (
+            resolve_model(name, self.llm_host)
+            if name
+            else resolve(self.size_for(pipeline), self.llm_family, self.llm_host)
+        )
         effort = getattr(self, f"llm_effort_{pipeline}", None)
         return replace(spec, reasoning_effort=effort) if effort else spec
 
 
-__all__ = ["LlmSettings"]
+__all__ = ["REVIEW_DEFAULT_MODEL", "LlmSettings"]

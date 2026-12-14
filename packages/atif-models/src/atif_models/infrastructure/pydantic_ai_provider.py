@@ -1,0 +1,653 @@
+# SPDX-License-Identifier: Apache-2.0
+
+"""The structured-output adapter for every model host, over pydantic-ai.
+
+Implements :class:`atif_models.domain.ports.LlmStructuredProvider` with one
+``pydantic_ai.direct.model_request`` per call: a single request with no agent
+loop, whose raw response comes back to this module to classify, parse and
+validate.
+
+Routes. A :class:`~atif_models.domain.registry.ModelSpec` names a host and a
+family, and the pair picks the pydantic-ai model class and the client under
+it:
+
+==========  =========  ========================  ================================
+host        family     model class               client
+==========  =========  ========================  ================================
+openai      openai     ``OpenAIResponsesModel``  ``AsyncOpenAI``
+anthropic   anthropic  ``AnthropicModel``        ``AsyncAnthropic``
+google      google     ``GoogleModel``           the Gemini Developer API client
+bedrock     openai     ``OpenAIResponsesModel``  ``AsyncBedrockOpenAI``
+bedrock     anthropic  ``AnthropicModel``        ``AsyncAnthropicBedrock``
+==========  =========  ========================  ================================
+
+Both Bedrock routes speak the vendor's own protocol to ``bedrock-runtime``:
+the OpenAI Responses API under ``/openai/v1``, and Anthropic Messages through
+``InvokeModel``. Neither uses Converse or the ``bedrock-mantle`` endpoint.
+Both are authorized by ``bedrock:InvokeModel``. The Responses API checks it
+on one resource more than ``InvokeModel`` does: the account's default Bedrock
+project (``arn:aws:bedrock:<region>:<account>:project/default``), beside the
+inference profile and its foundation models. A policy with ``Resource: "*"``
+covers it; a policy scoped to model ARNs has to name it
+(docs.aws.amazon.com/bedrock/latest/userguide/inference.html, read
+2026-12-14).
+
+Request. Every host gets its native structured output with the schema in
+strict mode (``output_mode='native'``), the spec's output cap, and the spec's
+reasoning effort sent alone: ``output_config.effort`` for Claude with no
+``thinking`` block, ``reasoning.effort`` for GPT with no stored response and
+no encrypted reasoning, and a thinking level for Gemini with no thought
+summaries. No ``temperature``, ``top_p`` or assistant prefill is sent; the
+Claude 5.5 models reject all three.
+
+Response. Usage is recorded first, because a refused or truncated call still
+billed tokens. Then the finish reason gates: a content filter is a
+:class:`~atif_models.domain.ports.RefusalError`, and a length stop is retried
+once at one effort step lower, inside the same limiter slot. Then the text
+parts are joined (a thinking part is skipped), parsed as JSON, folded onto
+the schema's enum spellings, and validated by pydantic, which is the second
+gate behind the host's own schema enforcement.
+
+Retries have one owner, the tenacity policy on
+:meth:`PydanticAiStructuredProvider._request`: ten attempts, exponential 2 to
+60 seconds, over ``pydantic_ai.capabilities.TRANSIENT_MODEL_ERRORS`` (rate
+limit, unavailable or overloaded, server error, connection or timeout, empty
+response). Every SDK's own retries are off, so attempts do not multiply.
+
+Nothing here logs prompt or response text.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import json
+import os
+from typing import TYPE_CHECKING, Any, cast
+
+import anyio
+from loguru import logger
+from pydantic import ValidationError
+from pydantic_ai import ModelRequest, TextPart
+from pydantic_ai.capabilities import TRANSIENT_MODEL_ERRORS
+from pydantic_ai.direct import model_request
+from pydantic_ai.exceptions import (
+    ModelAPIError,
+    ModelAuthenticationError,
+    ModelContextWindowExceededError,
+    ModelFeatureUnsupportedError,
+    ModelNotFoundError,
+    ModelQuotaExceededError,
+    ModelRequestRejectedError,
+    UnexpectedModelBehavior,
+    UserError,
+)
+from pydantic_ai.models import ModelRequestParameters
+from pydantic_ai.output import OutputObjectDefinition
+from tenacity import (
+    retry,
+    retry_if_exception_type,
+    stop_after_attempt,
+    wait_exponential,
+)
+
+from atif_models.domain.ports import (
+    CallUsage,
+    DomainError,
+    ProviderMisconfigured,
+    ProviderUnavailable,
+    RefusalError,
+    SchemaT,
+    UsageAccumulator,
+)
+from atif_models.domain.registry import ModelSpec, ReasoningEffort, is_long_context
+from atif_models.infrastructure.readiness import check_host, host_api_key, readiness_hint
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    import httpx2
+    from pydantic_ai.messages import ModelResponse
+    from pydantic_ai.models import Model
+    from pydantic_ai.settings import ModelSettings
+    from pydantic_ai.usage import RequestUsage
+
+    from atif_models.domain.registry import Host
+
+# pydantic-ai can print a banner on a process's first agent run and, from the
+# banner, start a daily request for its latest version. This adapter never
+# runs an agent, so neither happens on this path; the two switches keep it
+# that way for the whole process, so the CLI's output is its own and no call
+# goes out that the user did not ask for. Both are read by presence.
+os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
+os.environ.setdefault("PYDANTIC_AI_NO_VERSION_CHECK", "1")
+
+#: How long one attempt may take to answer. High reasoning effort can hold a
+#: connection for minutes before the first byte.
+REQUEST_TIMEOUT_SECONDS = 600.0
+#: How long one attempt may take to connect, on the clients this module
+#: builds. Google's is built by pydantic-ai and connects within 5 seconds.
+CONNECT_TIMEOUT_SECONDS = 10.0
+#: Attempts per request, the first one included.
+MAX_ATTEMPTS = 10
+#: The pause before each further attempt: exponential, 2 to 60 seconds.
+RETRY_WAIT = wait_exponential(multiplier=2, min=2, max=60)
+
+#: One-step reasoning-effort degradation ladder for the truncation retry.
+#: Truncation is DETERMINISTIC for a fixed (prompt, parameters) pair —
+#: resending the same request would truncate identically and just double the
+#: bill — so the single retry changes a parameter: less reasoning leaves more
+#: of the completion budget for the answer. Efforts at "low" or below don't
+#: retry (nothing left to degrade to).
+EFFORT_DEGRADE: dict[ReasoningEffort, ReasoningEffort] = {
+    "max": "xhigh",
+    "xhigh": "high",
+    "high": "medium",
+    "medium": "low",
+}
+
+#: Failures that are about the account or the configuration whatever the
+#: prompt holds: a credential the host refuses, a model it does not have, a
+#: quota or balance that is used up, a feature the model lacks, or a request
+#: pydantic-ai itself refuses to send (``UserError``).
+_RUN_ENDING_ERRORS = (
+    ModelAuthenticationError,
+    ModelNotFoundError,
+    ModelQuotaExceededError,
+    ModelFeatureUnsupportedError,
+    UserError,
+)
+
+#: How much of a host's error text a domain error carries.
+_ERROR_TEXT_LIMIT = 500
+
+
+class LengthTruncation(ProviderUnavailable):
+    """Internal marker for a response cut off at the output-token cap.
+
+    Callers only ever see :class:`ProviderUnavailable`; the adapter catches
+    this one to run the one-shot effort-degrade retry.
+    """
+
+
+def provider_tag(spec: ModelSpec) -> str:
+    """The stable tag for logs: ``<family>-bedrock`` on Bedrock, else the host's name."""
+    return f"{spec.family}-{spec.host}" if spec.host == "bedrock" else spec.host
+
+
+def request_settings(spec: ModelSpec, effort: ReasoningEffort) -> ModelSettings:
+    """The model settings of one call on ``spec`` at ``effort`` (pure; unit-testable).
+
+    Every family gets the spec's output cap and ``max_retries=0``, which
+    turns the host SDK's own retries off. The effort goes in the family's own
+    field so that nothing rides along with it:
+
+    * Claude: ``anthropic_effort``. The unified ``thinking`` setting would
+      add a ``thinking`` block that asks for thinking summaries.
+    * GPT: ``openai_reasoning_effort``, and ``openai_store=False``, since no
+      call here ever reads a stored response back.
+    * Gemini: the unified ``thinking`` level, which pydantic-ai snaps to the
+      levels the model has (``none`` becomes its lowest), with
+      ``thinking_summary=False`` so no thought summaries come back. Its
+      request timeout goes here too, as a number, because pydantic-ai builds
+      that client.
+    """
+    settings: dict[str, Any] = {"max_tokens": spec.max_completion_tokens, "max_retries": 0}
+    if spec.family == "anthropic":
+        settings["anthropic_effort"] = effort
+    elif spec.family == "openai":
+        settings["openai_reasoning_effort"] = effort
+        settings["openai_store"] = False
+    else:
+        settings["thinking"] = False if effort == "none" else effort
+        settings["thinking_summary"] = False
+        settings["timeout"] = REQUEST_TIMEOUT_SECONDS
+    return cast("ModelSettings", settings)
+
+
+def request_parameters(schema: type[SchemaT]) -> ModelRequestParameters:
+    """Ask for the host's native structured output of ``schema``, in strict mode.
+
+    The schema is pydantic's own; each model class transforms it for its
+    host (closed objects and every property required for OpenAI, constraints
+    moved into descriptions for Anthropic).
+    """
+    return ModelRequestParameters(
+        output_mode="native",
+        output_object=OutputObjectDefinition(
+            json_schema=schema.model_json_schema(), name=schema.__name__, strict=True
+        ),
+        allow_text_output=True,
+    )
+
+
+def to_call_usage(usage: RequestUsage) -> CallUsage:
+    """One response's usage in the port's terms.
+
+    pydantic-ai normalizes every host to the port's own convention:
+    ``input_tokens`` includes cache reads and writes (Anthropic reports them
+    apart, and they are added back), and ``output_tokens`` includes reasoning
+    or thinking tokens (Gemini reports thoughts apart, likewise).
+    """
+    return CallUsage(
+        input_tokens=usage.input_tokens,
+        output_tokens=usage.output_tokens,
+        reasoning_tokens=usage.output_reasoning_tokens,
+        cached_tokens=usage.cache_read_tokens,
+    )
+
+
+def fold_enum_case(value: Any, node: dict[str, Any], defs: dict[str, Any]) -> Any:
+    """Return ``value`` with each string enum member spelled as ``node`` declares it.
+
+    ``node`` is the pydantic JSON schema for ``value`` (``defs`` its
+    ``$defs``). A string that matches exactly one declared member when case
+    is ignored is replaced by that member; anything else passes through for
+    pydantic to judge. Claude may return an enum value that differs from the
+    schema only in letter case (documented under "Invalid outputs" in
+    Anthropic's structured outputs guide).
+    """
+    ref = node.get("$ref")
+    if isinstance(ref, str):
+        node = defs.get(ref.rsplit("/", 1)[-1], {})
+    enum, props, items = node.get("enum"), node.get("properties"), node.get("items")
+    if isinstance(value, str) and isinstance(enum, list):
+        matches = [m for m in enum if isinstance(m, str) and m.casefold() == value.casefold()]
+        folded = matches[0] if value not in enum and len(matches) == 1 else value
+    elif isinstance(value, dict) and isinstance(props, dict):
+        folded = {k: fold_enum_case(v, props.get(k, {}), defs) for k, v in value.items()}
+    elif isinstance(value, list) and isinstance(items, dict):
+        folded = [fold_enum_case(v, items, defs) for v in value]
+    else:
+        # An optional field's schema is an anyOf of the real shape and null;
+        # the first branch that changes the value wins.
+        branches = [b for b in node.get("anyOf") or () if isinstance(b, dict)]
+        candidates = (fold_enum_case(value, b, defs) for b in branches)
+        folded = next((c for c in candidates if c != value), value)
+    return folded
+
+
+def _require_key(host: Host) -> str:
+    """The API key in ``host``'s variable, or :class:`ProviderMisconfigured`."""
+    key = host_api_key(host)
+    if key is None:
+        msg = f"no API key for the {host} host"
+        raise ProviderMisconfigured(msg, host=host, hint=readiness_hint(host))
+    return key
+
+
+def _require_aws_credentials() -> None:
+    """Raise :class:`ProviderMisconfigured` unless the bedrock host has a credential.
+
+    Both Bedrock clients find their credential by themselves, a Bedrock API
+    key or the AWS default chain, and each fails in its own way when there is
+    none (a bare ``RuntimeError`` from one). Asking first gives one error
+    with the hint.
+    """
+    if not check_host("bedrock").ready:
+        msg = "no AWS credentials for the bedrock host"
+        raise ProviderMisconfigured(msg, host="bedrock", hint=readiness_hint("bedrock"))
+
+
+def _openai_model(
+    spec: ModelSpec, region: str | None, http_client: httpx2.AsyncClient | None
+) -> Model:
+    """GPT on OpenAI's API, or on ``bedrock-runtime``'s ``/openai/v1`` path."""
+    from openai import AsyncBedrockOpenAI, AsyncOpenAI, Timeout
+    from pydantic_ai.models.openai import OpenAIResponsesModel
+    from pydantic_ai.profiles import merge_profile
+    from pydantic_ai.profiles.openai import OpenAIModelProfile
+    from pydantic_ai.providers.openai import OpenAIProvider
+
+    timeout = Timeout(REQUEST_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS)
+    if spec.host == "bedrock":
+        # The SDK's Bedrock client defaults to the bedrock-mantle endpoint;
+        # the base URL keeps it on bedrock-runtime.
+        client = AsyncBedrockOpenAI(
+            aws_region=region,
+            base_url=f"https://bedrock-runtime.{region}.amazonaws.com/openai/v1",
+            timeout=timeout,
+            max_retries=0,
+            http_client=http_client,
+        )
+    else:
+        client = AsyncOpenAI(
+            api_key=_require_key(spec.host),
+            timeout=timeout,
+            max_retries=0,
+            http_client=http_client,
+        )
+    provider = OpenAIProvider(openai_client=client)
+    # The profile is looked up by the model's own name. pydantic-ai does not
+    # recognize a Bedrock inference-profile id, and the fallback profile it
+    # gives one says the model cannot reason, which drops the effort from the
+    # request without a warning. The two overrides keep a single-shot call
+    # lean: no encrypted reasoning in the response and no multi-turn
+    # reasoning context, both of which serve only a later turn.
+    profile = merge_profile(
+        provider.model_profile(spec.name),
+        OpenAIModelProfile(
+            openai_supports_encrypted_reasoning_content=False,
+            openai_responses_supports_reasoning_context=False,
+        ),
+    )
+    return OpenAIResponsesModel(spec.model_id, provider=provider, profile=profile)
+
+
+def _anthropic_model(
+    spec: ModelSpec, region: str | None, http_client: httpx2.AsyncClient | None
+) -> Model:
+    """Claude on Anthropic's API, or through ``InvokeModel`` on ``bedrock-runtime``."""
+    from anthropic import AsyncAnthropic, Timeout
+    from anthropic.lib.bedrock import AsyncAnthropicBedrock
+    from pydantic_ai.models.anthropic import AnthropicModel
+    from pydantic_ai.providers.anthropic import AnthropicProvider
+
+    # A timeout of the client's own also keeps a call at the model's full
+    # output cap on the non-streaming route: with the SDK's default timeout
+    # the SDK refuses such a call and pydantic-ai falls back to streaming,
+    # which on Bedrock is a second IAM action
+    # (``bedrock:InvokeModelWithResponseStream``).
+    timeout = Timeout(REQUEST_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS)
+    if spec.host == "bedrock":
+        client = AsyncAnthropicBedrock(
+            aws_region=region, timeout=timeout, max_retries=0, http_client=http_client
+        )
+    else:
+        client = AsyncAnthropic(
+            api_key=_require_key(spec.host),
+            timeout=timeout,
+            max_retries=0,
+            http_client=http_client,
+        )
+    return AnthropicModel(spec.model_id, provider=AnthropicProvider(anthropic_client=client))
+
+
+def _google_model(spec: ModelSpec, http_client: httpx2.AsyncClient | None) -> Model:
+    """Gemini on the Gemini Developer API."""
+    from pydantic_ai.models.google import GoogleModel
+    from pydantic_ai.providers.google import GoogleProvider
+
+    provider = GoogleProvider(api_key=_require_key(spec.host), http_client=http_client)
+    return GoogleModel(spec.model_id, provider=provider)
+
+
+def build_model(
+    spec: ModelSpec,
+    *,
+    region: str | None = None,
+    http_client: httpx2.AsyncClient | None = None,
+) -> Model:
+    """Build the pydantic-ai model for ``spec``'s host and family.
+
+    Each host's SDK is imported here, inside the branch that needs it, so
+    building a model for one host loads no other host's SDK. ``region`` is
+    the AWS Region and is read by the bedrock host alone. ``http_client``
+    replaces the HTTP client the host's SDK would build; tests pass one with
+    a mock transport to read the request off the wire.
+
+    Raises :class:`~atif_models.domain.ports.ProviderMisconfigured` when the
+    host has no credential to send or its SDK is not installed.
+    """
+    if spec.host == "bedrock":
+        _require_aws_credentials()
+    try:
+        if spec.family == "openai":
+            return _openai_model(spec, region, http_client)
+        if spec.family == "anthropic":
+            return _anthropic_model(spec, region, http_client)
+        return _google_model(spec, http_client)
+    except ImportError as exc:
+        msg = f"the SDK for the {spec.host} host is not installed ({exc})"
+        hint = "reinstall atif-sql; its default install carries every host's SDK"
+        raise ProviderMisconfigured(msg, host=spec.host, hint=hint) from exc
+
+
+def _log_before_sleep(retry_state: Any) -> None:
+    """Log one WARNING per backoff (loguru — stdlib logging is banned)."""
+    exc = retry_state.outcome.exception() if retry_state.outcome else None
+    logger.warning(
+        "model request retry {}/{} in {:.1f}s after {}",
+        retry_state.attempt_number,
+        MAX_ATTEMPTS,
+        getattr(retry_state.next_action, "sleep", 0.0),
+        type(exc).__name__ if exc else "?",
+    )
+
+
+class PydanticAiStructuredProvider:
+    """The :class:`~atif_models.domain.ports.LlmStructuredProvider` for every host.
+
+    Everything provider-specific is fixed at construction: the resolved
+    :class:`~atif_models.domain.registry.ModelSpec` (which names the host and
+    the id it takes), the AWS Region for the bedrock host, the concurrency
+    ceiling, and (optionally) a shared per-pipeline
+    :class:`~atif_models.domain.ports.UsageAccumulator`.
+
+    Construction is free: it builds no client, reads no credential and
+    reaches no network, so a dry run can hold a provider. The model, and the
+    client under it, is built on the first call, in the event loop that makes
+    the call, and built again if a later call arrives on another loop,
+    because an HTTP client's connections belong to the loop that opened them.
+
+    ``model_factory`` replaces :func:`build_model`; tests pass one that
+    returns a pydantic-ai ``FunctionModel``.
+    """
+
+    def __init__(
+        self,
+        spec: ModelSpec,
+        *,
+        region: str | None = None,
+        concurrency: int = 16,
+        usage: UsageAccumulator | None = None,
+        model_factory: Callable[[], Model] | None = None,
+    ) -> None:
+        if spec.host == "bedrock" and region is None and model_factory is None:
+            msg = "the bedrock host needs an AWS Region"
+            raise ValueError(msg)
+        self._spec = spec
+        self._limiter = anyio.CapacityLimiter(concurrency)
+        self.usage = usage if usage is not None else UsageAccumulator()
+        self._model_factory = model_factory or (lambda: build_model(spec, region=region))
+        self._bound: tuple[asyncio.AbstractEventLoop, Model] | None = None
+        #: True once the host has answered a request from this provider.
+        self._answered = False
+
+    @property
+    def provider(self) -> str:
+        """Stable provider tag for logs: ``openai-bedrock``, ``anthropic``, ..."""
+        return provider_tag(self._spec)
+
+    @property
+    def spec(self) -> ModelSpec:
+        """The resolved model spec this adapter is bound to."""
+        return self._spec
+
+    def _model(self) -> Model:
+        """The model for the running event loop, built on first use in that loop."""
+        loop = asyncio.get_running_loop()
+        if self._bound is None or self._bound[0] is not loop:
+            self._bound = (loop, self._model_factory())
+        return self._bound[1]
+
+    async def classify_structured(
+        self, *, system: str, prompt: str, schema: type[SchemaT]
+    ) -> SchemaT:
+        """One structured-output call under the concurrency limiter.
+
+        A length stop retries ONCE with the effort degraded one step
+        (high→medium→low): truncation is deterministic for a fixed (prompt,
+        parameters) pair, so the second chance must change a parameter, not
+        resend. Still truncated, or already at the floor, raises
+        :class:`ProviderUnavailable` for the retry queue.
+        """
+        effort = self._spec.reasoning_effort
+        async with self._limiter:
+            try:
+                return await self._call(system, prompt, schema, effort)
+            except LengthTruncation as first:
+                degraded = EFFORT_DEGRADE.get(effort)
+                if degraded is None:
+                    raise ProviderUnavailable(str(first)) from first
+                logger.warning(
+                    "{}: length stop at effort={} — retrying once at effort={} "
+                    "(deterministic truncation needs a parameter change, not a resend)",
+                    self.provider,
+                    effort,
+                    degraded,
+                )
+                try:
+                    return await self._call(system, prompt, schema, degraded)
+                except LengthTruncation as second:
+                    raise ProviderUnavailable(str(second)) from second
+
+    async def _call(
+        self, system: str, prompt: str, schema: type[SchemaT], effort: ReasoningEffort
+    ) -> SchemaT:
+        """Send one request at ``effort`` and turn its response into a ``schema`` instance."""
+        messages = [ModelRequest.user_text_prompt(prompt, instructions=system)]
+        try:
+            response = await self._request(
+                messages, request_settings(self._spec, effort), request_parameters(schema)
+            )
+        except DomainError:
+            raise
+        except Exception as exc:  # the port raises domain errors only, whatever an SDK raises
+            raise self._domain_error(exc) from exc
+        return self._parse(response, schema)
+
+    @retry(
+        stop=stop_after_attempt(MAX_ATTEMPTS),
+        wait=RETRY_WAIT,
+        retry=retry_if_exception_type(TRANSIENT_MODEL_ERRORS),
+        before_sleep=_log_before_sleep,
+        reraise=True,
+    )
+    async def _request(
+        self,
+        messages: list[ModelRequest],
+        settings: ModelSettings,
+        parameters: ModelRequestParameters,
+    ) -> ModelResponse:
+        """One request to the host, retried on a transient error."""
+        return await model_request(
+            self._model(), messages, model_settings=settings, model_request_parameters=parameters
+        )
+
+    def _domain_error(self, exc: Exception) -> DomainError:
+        """The port's error for a failure of one request.
+
+        A failure that names the account or the configuration ends the run
+        (:class:`ProviderMisconfigured`). Two kinds of failure say less: a
+        rejection with no more specific category, such as Bedrock's 400 for
+        a model id it does not know, and an error that is not pydantic-ai's
+        at all, which an SDK raises before any exchange, as when a credential
+        fails to resolve. Either ends the run as long as the host has
+        answered nothing from this provider yet. Once it has answered one
+        request the configuration is known to work, and the failure is about
+        the one request that drew it. An input over the context window is
+        always about its one request. Everything else, an exhausted transient
+        error included, is :class:`ProviderUnavailable`.
+        """
+        text = self._describe(exc)
+        if isinstance(exc, _RUN_ENDING_ERRORS):
+            return ProviderMisconfigured(text, host=self._spec.host, hint=self._hint(exc))
+        unspecific = (
+            isinstance(exc, ModelRequestRejectedError)
+            and not isinstance(exc, ModelContextWindowExceededError)
+        ) or not isinstance(exc, ModelAPIError | UnexpectedModelBehavior)
+        if unspecific and not self._answered:
+            return ProviderMisconfigured(text, host=self._spec.host, hint=self._hint(exc))
+        return ProviderUnavailable(text)
+
+    def _describe(self, exc: Exception) -> str:
+        """``exc`` as one bounded line that cannot carry the host's credential."""
+        text = f"{type(exc).__name__}: {exc}"[:_ERROR_TEXT_LIMIT]
+        key = host_api_key(self._spec.host)
+        return text.replace(key, "[credential]") if key else text
+
+    def _hint(self, exc: Exception) -> str:
+        """What to change after a run-ending rejection from this spec's host."""
+        host, model_id = self._spec.host, self._spec.model_id
+        if isinstance(exc, ModelAuthenticationError):
+            hint = f"{readiness_hint(host)}, and check that it may call {model_id}"
+            if host == "bedrock" and self._spec.family == "openai":
+                hint += (
+                    ": bedrock:InvokeModel on the inference profile, on its foundation models "
+                    "and on the account's default project (project/default)"
+                )
+            return hint
+        if isinstance(exc, ModelQuotaExceededError):
+            return f"the account's quota or credit on the {host} host is used up"
+        if isinstance(exc, ModelAPIError):
+            return f"check that the {host} host serves {model_id} to this account"
+        return readiness_hint(host)
+
+    def _parse(self, response: ModelResponse, schema: type[SchemaT]) -> SchemaT:
+        """Text parts → json → enum-case fold → ``schema.model_validate``.
+
+        Usage is accumulated FIRST (a truncated or refused call still billed
+        tokens), then the finish reason gates: ``content_filter`` →
+        :class:`RefusalError`, ``length`` → truncation (one retry, see
+        :meth:`classify_structured`), anything but ``stop`` →
+        :class:`ProviderUnavailable`.
+        """
+        usage = to_call_usage(response.usage)
+        if is_long_context(self._spec, usage.input_tokens):
+            usage = dataclasses.replace(usage, long_context=True)
+        self.usage.add(usage)
+        self._answered = True
+        finish = response.finish_reason
+        details = response.provider_details or {}
+        raw_reason = details.get("finish_reason") or ("refusal" if "refusal" in details else None)
+        if finish == "content_filter":
+            msg = f"model declined the input (finish_reason=content_filter, host reason={raw_reason!r})"
+            raise RefusalError(msg)
+        if finish == "length":
+            msg = (
+                f"response truncated (finish_reason=length, host reason={raw_reason!r}) — raise "
+                f"max_completion_tokens (currently {self._spec.max_completion_tokens}), "
+                "lower the effort, or shrink the prompt"
+            )
+            raise LengthTruncation(msg)
+        if finish not in ("stop", None):
+            msg = f"unexpected finish_reason={finish!r} (host reason={raw_reason!r})"
+            raise ProviderUnavailable(msg)
+        text = "".join(part.content for part in response.parts if isinstance(part, TextPart))
+        if not text:
+            msg = f"no text content (part kinds: {[part.part_kind for part in response.parts]})"
+            raise ProviderUnavailable(msg)
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as exc:
+            msg = f"content is not valid JSON: {exc.msg} at character {exc.pos}"
+            raise ProviderUnavailable(msg) from exc
+        json_schema = schema.model_json_schema()
+        data = fold_enum_case(data, json_schema, json_schema.get("$defs") or {})
+        try:
+            return schema.model_validate(data)
+        except ValidationError as exc:
+            problems = "; ".join(
+                f"{'.'.join(str(part) for part in error['loc'])}: {error['type']}"
+                for error in exc.errors(include_input=False, include_url=False)
+            )
+            msg = f"structured output failed pydantic validation ({exc.error_count()} errors): {problems}"
+            raise ProviderUnavailable(msg) from exc
+
+
+__all__ = [
+    "CONNECT_TIMEOUT_SECONDS",
+    "EFFORT_DEGRADE",
+    "MAX_ATTEMPTS",
+    "REQUEST_TIMEOUT_SECONDS",
+    "RETRY_WAIT",
+    "LengthTruncation",
+    "PydanticAiStructuredProvider",
+    "build_model",
+    "fold_enum_case",
+    "provider_tag",
+    "request_parameters",
+    "request_settings",
+    "to_call_usage",
+]

@@ -1,66 +1,88 @@
 # SPDX-License-Identifier: Apache-2.0
 
-"""The model alias registry (CONTRACT-V2 §Model registry).
+"""The model registry (CONTRACT-V2 §Model registry).
 
-Size aliases (small/medium/large) resolve to concrete Bedrock GLOBAL
-inference-profile ids per family. This module is the ONLY place in the
-atif-sql workspace where a model id is written down — every pipeline
-names a (family, size) pair and lets :func:`resolve` pick the id.
+Three tables, and the functions that join them:
 
-The families follow each vendor's own tiers: OpenAI's GPT-6 family is Luna
-(fast, high volume), 6.1 Sol (balanced) and Astra (highest intelligence);
-Anthropic's Claude 5.5 family is Haiku, Sonnet and Opus. Every id below
-answered an ``invoke_model`` structured-output call in us-east-1 on
-2026-10-12.
+* :data:`MODELS` holds what is true of a model wherever it runs: its vendor
+  family, its prices, its output limit and its tokenizer density, keyed by the
+  model's own name (``gpt-6-luna``, ``claude-sonnet-5-5``).
+* :data:`HOST_MODEL_IDS` holds, for each host, the id that host takes for each
+  model it serves. A host is who receives the request and bills it: Amazon
+  Bedrock, or a vendor's own API.
+* :data:`SIZE_ALIASES` maps a (family, size) pair to a model name, so a
+  pipeline asks for ``small``, ``medium`` or ``large`` and never for a model.
 
-Pricing (USD per 1M tokens, standard tier). These are the vendors' list
-prices, read 2026-10-12 at developers.openai.com/api/docs/pricing and
-platform.claude.com/docs/en/about-claude/pricing. Bedrock's GLOBAL profiles
-bill list price (litellm's Bedrock entry for global.openai.gpt-6-astra agrees
-at $10/$50) and its US geo profiles add 10%:
+This module is the ONLY place in the atif-sql workspace where a chat model id
+is written down. Every id and price carries where and when it was read.
 
-* openai gpt-6: luna $0.10/$0.50, 6.1 sol $2/$10, astra $10/$50. A request
-  over 272K input tokens bills 2x input and 1.5x output for the whole request.
-* anthropic claude 5.5: haiku $0.10/$0.50, sonnet $2/$10, opus $4/$20. A
-  Haiku 5.5 request over 100K input tokens bills $0.50/$2.50 for the whole
-  request; Sonnet and Opus price the full 1M window at the standard rate.
+Sizes follow each vendor's own tiers: OpenAI's Luna (fast, high volume), Sol
+(balanced) and Astra (highest intelligence); Anthropic's Haiku, Sonnet and
+Opus; Google's Flash-Lite, Hydrogen and Carbon.
 
-Pure domain: frozen value objects, no I/O, no env. Env-driven family /
-size selection lives in :mod:`atif_models.infrastructure.settings`.
+Pricing is USD per 1M tokens, standard tier, at the vendor's list price. A
+vendor's own API bills list price, and so do Bedrock's GLOBAL inference
+profiles, the only Bedrock ids used here (its US geo profiles add 10%).
+
+Pure domain: frozen value objects, no I/O, no env. Env-driven host, family
+and size selection lives in :mod:`atif_models.infrastructure.settings`.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from typing import Literal
 
-Family = Literal["openai", "anthropic"]
+Family = Literal["openai", "anthropic", "google"]
+Host = Literal["bedrock", "openai", "anthropic", "google"]
 Size = Literal["small", "medium", "large"]
 
-#: Reasoning levels. GPT-6 Luna accepts all six; GPT-6.1 Sol, GPT-6 Astra and
-#: the Claude 5.5 models accept ``low`` through ``max`` (no ``none``).
+#: Reasoning levels, in atif-sql's own words; each adapter route translates
+#: them. GPT-6 Luna and GPT-6.1 Terra accept all six. The Sol and Astra models
+#: and the Claude 5.5 models accept ``low`` through ``max`` (no ``none``).
+#: Gemini has thinking levels instead: ``minimal`` to ``high`` on 3.5
+#: Flash-Lite, ``low`` to ``xhigh`` on 4 Hydrogen and 4 Neon, ``low`` to
+#: ``high`` on 4 Carbon, so ``none`` becomes the lowest level the model has
+#: and a level above its highest becomes its highest (levels read 2026-12-14
+#: on each model's page at ai.google.dev or aistudio.google.com).
 ReasoningEffort = Literal["none", "low", "medium", "high", "xhigh", "max"]
 
+#: Every host, in the order messages list them.
+HOSTS: tuple[Host, ...] = ("bedrock", "openai", "anthropic", "google")
+
+#: A host by the text that names it, for a ``host:name`` model setting.
+_HOST_BY_NAME: dict[str, Host] = {host: host for host in HOSTS}
+
+DEFAULT_HOST: Host = "bedrock"
 DEFAULT_FAMILY: Family = "openai"
 DEFAULT_REASONING_EFFORT: ReasoningEffort = "high"
 DEFAULT_MAX_COMPLETION_TOKENS = 32_000
 
+#: The family a host runs when none is named: a vendor's API runs that
+#: vendor's models, and Bedrock, which serves two vendors, runs OpenAI's.
+HOST_DEFAULT_FAMILY: dict[Host, Family] = {
+    "bedrock": DEFAULT_FAMILY,
+    "openai": "openai",
+    "anthropic": "anthropic",
+    "google": "google",
+}
+
 
 @dataclass(frozen=True, slots=True)
-class ModelSpec:
-    """One concrete model behind a (family, size) alias.
+class ModelCard:
+    """What is true of one model on every host that serves it.
+
+    ``name`` is the model's own name, the key of :data:`MODELS`. ``size`` is
+    the tier it sits in or nearest; only :data:`SIZE_ALIASES` decides which
+    model a size resolves to.
 
     ``pricing_in`` / ``pricing_out`` are USD per 1M tokens (``None`` when
     unknown — :func:`estimate_cost` tolerates that by returning ``None``).
-    ``supports_strict_json`` marks native OpenAI strict structured outputs
-    (``response_format.json_schema.strict``); the anthropic entries are
-    ``False`` because Bedrock-Anthropic enforces schemas through
-    ``output_config.format``, a different contract with its own adapter.
 
     ``long_context_threshold`` is the input-token count above which the
     vendor bills the WHOLE request at ``long_pricing_in`` /
     ``long_pricing_out``; ``None`` means one rate across the context window.
-    The adapters mark each call that crosses it, so the totals can be priced
+    The adapter marks each call that crosses it, so the totals can be priced
     at the right rate.
 
     ``max_output_tokens`` is the most output one call to the model can
@@ -68,34 +90,24 @@ class ModelSpec:
     ``max_completion_tokens`` is the cap a call actually sends. A pipeline
     whose answer must never be cut short (narrate) sends the limit itself
     through :func:`with_full_output`; the judgment pipelines keep the smaller
-    default. Each value is the "Max output tokens" line of the model's Amazon
-    Bedrock model card, read 2026-11-15
-    (docs.aws.amazon.com/bedrock/latest/userguide/model-card-<vendor>-<model>.html):
-    128,000 for GPT-6 Luna, GPT-6 Astra and the three Claude 5.5 models, and
-    131,072 for GPT-6.1 Sol. Probed the same day on ``invoke_model`` in
-    us-east-1: the Claude models reject ``max_tokens`` 128,001 by name
-    ("128001 > 128000, which is the maximum allowed number of output
-    tokens"), and the GPT models accept a value above their card's figure
-    without an error, so for them the card is the only statement of the
-    limit. OpenAI's own page for GPT-6.1 Sol says 128,000; the Bedrock card is
-    used because Bedrock is what serves the call.
+    default. Where two hosts state different limits for one model, the lower
+    one is recorded, because one figure has to hold on every host.
 
     ``chars_per_token`` is the family's tokenizer density on rendered
     coding-agent transcripts, which the ``--dry-run`` plans use to turn a
     measured prompt length into tokens. Measured 2026-10-12 over 19 sessions
     and 63 messages (about 5.3M characters): GPT-6 averaged 3.3 characters
     per token and Claude 5.5 averaged 2.2, so the same transcript costs a
-    Claude model about 1.5x the input tokens.
+    Claude model about 1.5x the input tokens. Gemini's is not measured.
     """
 
     family: Family
     size: Size
-    model_id: str
+    name: str
     pricing_in: float | None
     pricing_out: float | None
     max_completion_tokens: int = DEFAULT_MAX_COMPLETION_TOKENS
     reasoning_effort: ReasoningEffort = DEFAULT_REASONING_EFFORT
-    supports_strict_json: bool = True
     long_context_threshold: int | None = None
     long_pricing_in: float | None = None
     long_pricing_out: float | None = None
@@ -103,18 +115,54 @@ class ModelSpec:
     max_output_tokens: int | None = None
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ModelSpec(ModelCard):
+    """One model on one host: what a pipeline run calls and what it is billed.
+
+    ``host`` is who receives the request, and ``model_id`` is the id that
+    host takes for the model (a Bedrock inference-profile id, or the vendor's
+    own id). Everything else is the model's :class:`ModelCard`.
+    """
+
+    host: Host
+    model_id: str
+
+
 #: GPT-6's long-context step: over 272K input tokens, 2x input and 1.5x output.
 _GPT6_LONG_CONTEXT = 272_000
 
-#: Measured tokenizer densities (see :class:`ModelSpec`).
+#: Measured tokenizer densities (see :class:`ModelCard`).
 _GPT6_CHARS_PER_TOKEN = 3.3
 _CLAUDE55_CHARS_PER_TOKEN = 2.2
+#: An assumption, not a measurement: no Gemini call has been made from this
+#: project. It sits on the conservative side of GPT-6's measured 3.3, so a
+#: dry-run plan estimates more input tokens, and a higher cost, than GPT-6
+#: would for the same transcript.
+_GEMINI_CHARS_PER_TOKEN = 3.0
 
-REGISTRY: dict[tuple[Family, Size], ModelSpec] = {
-    ("openai", "small"): ModelSpec(
+#: Gemini's output limit, thinking included: 65,536 on each of the four model
+#: pages (ai.google.dev or aistudio.google.com, read 2026-12-14). The Gemini 4
+#: models produce more only under long decode, which no call here asks for.
+_GEMINI_MAX_OUTPUT = 65_536
+
+_CARDS: tuple[ModelCard, ...] = (
+    # --- OpenAI ------------------------------------------------------------
+    # Prices and the long-context step: developers.openai.com/api/docs/pricing
+    # and developers.openai.com/api/docs/models/<name>. Luna, 6.1 Sol and 6
+    # Astra were read 2026-10-12 and again 2026-12-14; 6.1 Terra 2026-11-15;
+    # 6.2 Sol and 6.3 Astra 2026-12-14. The Bedrock model cards
+    # (docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-<name>.html)
+    # give the same Global prices for 6.2 Sol and 6.3 Astra (read 2026-12-14).
+    #
+    # Max output tokens: 128,000 on OpenAI's page for every model here. The
+    # Bedrock cards agree for Luna, 6 Astra, 6.1 Terra (read 2026-11-15) and
+    # 6.2 Sol (read 2026-12-14), and state more for 6.1 Sol (131,072, read
+    # 2026-11-15) and 6.3 Astra (130,000, read 2026-12-14); 128,000 is the
+    # figure both hosts accept.
+    ModelCard(
         family="openai",
         size="small",
-        model_id="global.openai.gpt-6-luna",
+        name="gpt-6-luna",
         max_output_tokens=128_000,
         pricing_in=0.10,
         pricing_out=0.50,
@@ -123,11 +171,11 @@ REGISTRY: dict[tuple[Family, Size], ModelSpec] = {
         long_pricing_out=0.75,
         chars_per_token=_GPT6_CHARS_PER_TOKEN,
     ),
-    ("openai", "medium"): ModelSpec(
+    ModelCard(
         family="openai",
         size="medium",
-        model_id="global.openai.gpt-6.1-sol",
-        max_output_tokens=131_072,
+        name="gpt-6.1-sol",
+        max_output_tokens=128_000,
         pricing_in=2.00,
         pricing_out=10.00,
         long_context_threshold=_GPT6_LONG_CONTEXT,
@@ -135,10 +183,24 @@ REGISTRY: dict[tuple[Family, Size], ModelSpec] = {
         long_pricing_out=15.00,
         chars_per_token=_GPT6_CHARS_PER_TOKEN,
     ),
-    ("openai", "large"): ModelSpec(
+    # GPT-6.2 Sol: in OpenAI's API since 2026-11-17, the vendor's current
+    # balanced model.
+    ModelCard(
+        family="openai",
+        size="medium",
+        name="gpt-6.2-sol",
+        max_output_tokens=128_000,
+        pricing_in=2.00,
+        pricing_out=10.00,
+        long_context_threshold=_GPT6_LONG_CONTEXT,
+        long_pricing_in=4.00,
+        long_pricing_out=15.00,
+        chars_per_token=_GPT6_CHARS_PER_TOKEN,
+    ),
+    ModelCard(
         family="openai",
         size="large",
-        model_id="global.openai.gpt-6-astra",
+        name="gpt-6-astra",
         max_output_tokens=128_000,
         pricing_in=10.00,
         pricing_out=50.00,
@@ -147,60 +209,26 @@ REGISTRY: dict[tuple[Family, Size], ModelSpec] = {
         long_pricing_out=75.00,
         chars_per_token=_GPT6_CHARS_PER_TOKEN,
     ),
-    ("anthropic", "small"): ModelSpec(
-        family="anthropic",
-        size="small",
-        model_id="global.anthropic.claude-haiku-5-5",
-        max_output_tokens=128_000,
-        pricing_in=0.10,
-        pricing_out=0.50,
-        supports_strict_json=False,
-        chars_per_token=_CLAUDE55_CHARS_PER_TOKEN,
-        long_context_threshold=100_000,
-        long_pricing_in=0.50,
-        long_pricing_out=2.50,
-    ),
-    ("anthropic", "medium"): ModelSpec(
-        family="anthropic",
-        size="medium",
-        model_id="global.anthropic.claude-sonnet-5-5",
-        max_output_tokens=128_000,
-        pricing_in=2.00,
-        pricing_out=10.00,
-        supports_strict_json=False,
-        chars_per_token=_CLAUDE55_CHARS_PER_TOKEN,
-    ),
-    ("anthropic", "large"): ModelSpec(
-        family="anthropic",
+    # GPT-6.3 Astra: in OpenAI's API since 2026-12-11, the vendor's current
+    # highest tier, at a lower price than GPT-6 Astra.
+    ModelCard(
+        family="openai",
         size="large",
-        model_id="global.anthropic.claude-opus-5-5",
+        name="gpt-6.3-astra",
         max_output_tokens=128_000,
-        pricing_in=4.00,
-        pricing_out=20.00,
-        supports_strict_json=False,
-        chars_per_token=_CLAUDE55_CHARS_PER_TOKEN,
+        pricing_in=8.00,
+        pricing_out=40.00,
+        long_context_threshold=_GPT6_LONG_CONTEXT,
+        long_pricing_in=16.00,
+        long_pricing_out=60.00,
+        chars_per_token=_GPT6_CHARS_PER_TOKEN,
     ),
-}
-
-
-#: Models a pipeline can ask for by name that sit behind no size alias. A
-#: pipeline names one through its ``ATIF_SQL_LLM_MODEL_<PIPELINE>`` setting
-#: (narrate has one); the size aliases above stay the default path.
-#:
-#: GPT-6.1 Terra: launched on Bedrock 2026-10-26, between Luna and 6.1 Sol in
-#: price. Its Bedrock model card
-#: (docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-1-terra.html,
-#: read 2026-11-15) gives a 1,050,000-token window and 128,000 max output
-#: tokens. OpenAI's pricing page (developers.openai.com/api/docs/pricing, read
-#: the same day) lists $1.00 / $5.00 per 1M tokens, and its model page the
-#: family's long-context step: over 272K input tokens, 2x input and 1.5x
-#: output. ``size`` is the tier it sits nearest; nothing reads it for a named
-#: model.
-NAMED_MODELS: dict[str, ModelSpec] = {
-    "gpt-6.1-terra": ModelSpec(
+    # GPT-6.1 Terra sits between Luna and Sol in price. ``size`` is the tier
+    # it sits nearest.
+    ModelCard(
         family="openai",
         size="medium",
-        model_id="global.openai.gpt-6.1-terra",
+        name="gpt-6.1-terra",
         max_output_tokens=128_000,
         pricing_in=1.00,
         pricing_out=5.00,
@@ -209,50 +237,246 @@ NAMED_MODELS: dict[str, ModelSpec] = {
         long_pricing_out=7.50,
         chars_per_token=_GPT6_CHARS_PER_TOKEN,
     ),
+    # --- Anthropic ---------------------------------------------------------
+    # Prices: platform.claude.com/docs/en/about-claude/pricing, read
+    # 2026-10-12 and again 2026-12-14. A Haiku 5.5 request over 100K input
+    # tokens bills $0.50/$2.50 for the whole request; Sonnet and Opus price
+    # the full 1M window at the standard rate. Max output tokens: 128,000 on
+    # each model's Bedrock card (read 2026-11-15) and on
+    # platform.claude.com/docs/en/about-claude/models/overview (read
+    # 2026-12-14); probed 2026-11-15 on Bedrock, the models reject 128,001 by
+    # name.
+    ModelCard(
+        family="anthropic",
+        size="small",
+        name="claude-haiku-5-5",
+        max_output_tokens=128_000,
+        pricing_in=0.10,
+        pricing_out=0.50,
+        chars_per_token=_CLAUDE55_CHARS_PER_TOKEN,
+        long_context_threshold=100_000,
+        long_pricing_in=0.50,
+        long_pricing_out=2.50,
+    ),
+    ModelCard(
+        family="anthropic",
+        size="medium",
+        name="claude-sonnet-5-5",
+        max_output_tokens=128_000,
+        pricing_in=2.00,
+        pricing_out=10.00,
+        chars_per_token=_CLAUDE55_CHARS_PER_TOKEN,
+    ),
+    ModelCard(
+        family="anthropic",
+        size="large",
+        name="claude-opus-5-5",
+        max_output_tokens=128_000,
+        pricing_in=4.00,
+        pricing_out=20.00,
+        chars_per_token=_CLAUDE55_CHARS_PER_TOKEN,
+    ),
+    # --- Google ------------------------------------------------------------
+    # Prices: ai.google.dev/gemini-api/docs/pricing, paid tier, read
+    # 2026-12-14. One rate across the 1,048,576-token window: no
+    # long-context step. Thinking tokens bill as output.
+    ModelCard(
+        family="google",
+        size="small",
+        name="gemini-3.5-flash-lite",
+        max_output_tokens=_GEMINI_MAX_OUTPUT,
+        pricing_in=0.30,
+        pricing_out=2.50,
+        chars_per_token=_GEMINI_CHARS_PER_TOKEN,
+    ),
+    ModelCard(
+        family="google",
+        size="medium",
+        name="gemini-4-hydrogen",
+        max_output_tokens=_GEMINI_MAX_OUTPUT,
+        pricing_in=1.50,
+        pricing_out=7.50,
+        chars_per_token=_GEMINI_CHARS_PER_TOKEN,
+    ),
+    ModelCard(
+        family="google",
+        size="large",
+        name="gemini-4-carbon",
+        max_output_tokens=_GEMINI_MAX_OUTPUT,
+        pricing_in=4.00,
+        pricing_out=20.00,
+        chars_per_token=_GEMINI_CHARS_PER_TOKEN,
+    ),
+    # Gemini 4 Neon sits between Hydrogen and Carbon in price. ``size`` is
+    # the tier it sits nearest.
+    ModelCard(
+        family="google",
+        size="large",
+        name="gemini-4-neon",
+        max_output_tokens=_GEMINI_MAX_OUTPUT,
+        pricing_in=3.00,
+        pricing_out=15.00,
+        chars_per_token=_GEMINI_CHARS_PER_TOKEN,
+    ),
+)
+
+#: Every model, by its own name.
+MODELS: dict[str, ModelCard] = {card.name: card for card in _CARDS}
+
+#: The id each host takes for each model it serves.
+HOST_MODEL_IDS: dict[Host, dict[str, str]] = {
+    # Bedrock GLOBAL inference-profile ids. Every one is listed ACTIVE by
+    # ``aws bedrock list-inference-profiles --region us-east-1`` on
+    # 2026-12-14. Luna, 6.1 Sol, 6 Astra and the three Claude ids answered a
+    # structured-output call in us-east-1 on 2026-10-12, 6.1 Terra on
+    # 2026-11-15, and 6.2 Sol on 2026-12-14 (as did Luna, Haiku and Sonnet
+    # again, through the pydantic-ai adapter).
+    "bedrock": {
+        "gpt-6-luna": "global.openai.gpt-6-luna",
+        "gpt-6.1-sol": "global.openai.gpt-6.1-sol",
+        "gpt-6.2-sol": "global.openai.gpt-6.2-sol",
+        "gpt-6-astra": "global.openai.gpt-6-astra",
+        "gpt-6.3-astra": "global.openai.gpt-6.3-astra",
+        "gpt-6.1-terra": "global.openai.gpt-6.1-terra",
+        "claude-haiku-5-5": "global.anthropic.claude-haiku-5-5",
+        "claude-sonnet-5-5": "global.anthropic.claude-sonnet-5-5",
+        "claude-opus-5-5": "global.anthropic.claude-opus-5-5",
+    },
+    # OpenAI's API takes the model's own name
+    # (developers.openai.com/api/docs/models/<name>, read 2026-12-14).
+    "openai": {
+        "gpt-6-luna": "gpt-6-luna",
+        "gpt-6.1-sol": "gpt-6.1-sol",
+        "gpt-6.2-sol": "gpt-6.2-sol",
+        "gpt-6-astra": "gpt-6-astra",
+        "gpt-6.3-astra": "gpt-6.3-astra",
+        "gpt-6.1-terra": "gpt-6.1-terra",
+    },
+    # Anthropic's API takes the model's own name
+    # (platform.claude.com/docs/en/about-claude/models/overview, read
+    # 2026-12-14).
+    "anthropic": {
+        "claude-haiku-5-5": "claude-haiku-5-5",
+        "claude-sonnet-5-5": "claude-sonnet-5-5",
+        "claude-opus-5-5": "claude-opus-5-5",
+    },
+    # The Gemini Developer API takes the model's own name; all four are
+    # stable ids (ai.google.dev/gemini-api/docs/models, read 2026-12-14).
+    "google": {
+        "gemini-3.5-flash-lite": "gemini-3.5-flash-lite",
+        "gemini-4-hydrogen": "gemini-4-hydrogen",
+        "gemini-4-carbon": "gemini-4-carbon",
+        "gemini-4-neon": "gemini-4-neon",
+    },
+}
+
+#: The model each (family, size) pair resolves to. A model behind no alias
+#: (``gpt-6.1-terra``, ``gemini-4-neon``) is reachable by name only, through a
+#: pipeline's ``ATIF_SQL_LLM_MODEL_<PIPELINE>`` setting.
+SIZE_ALIASES: dict[tuple[Family, Size], str] = {
+    ("openai", "small"): "gpt-6-luna",
+    ("openai", "medium"): "gpt-6.1-sol",
+    ("openai", "large"): "gpt-6-astra",
+    ("anthropic", "small"): "claude-haiku-5-5",
+    ("anthropic", "medium"): "claude-sonnet-5-5",
+    ("anthropic", "large"): "claude-opus-5-5",
+    ("google", "small"): "gemini-3.5-flash-lite",
+    ("google", "medium"): "gemini-4-hydrogen",
+    ("google", "large"): "gemini-4-carbon",
+}
+
+
+def _on_host(card: ModelCard, host: Host, model_id: str) -> ModelSpec:
+    """``card`` as the spec of a call to ``host``."""
+    facts = {field.name: getattr(card, field.name) for field in fields(card)}
+    return ModelSpec(**facts, host=host, model_id=model_id)
+
+
+#: Every (host, model name) pair a host serves, built once so that resolving
+#: the same pair twice returns the same object.
+_SPECS: dict[tuple[Host, str], ModelSpec] = {
+    (host, name): _on_host(MODELS[name], host, model_id)
+    for host, ids in HOST_MODEL_IDS.items()
+    for name, model_id in ids.items()
 }
 
 
 def model_names() -> tuple[str, ...]:
-    """Every name :func:`resolve_model` accepts, sorted."""
-    aliased = (spec.model_id.split(".", 2)[-1] for spec in REGISTRY.values())
-    return tuple(sorted({*NAMED_MODELS, *aliased}))
+    """Every model name :func:`resolve_model` knows, sorted."""
+    return tuple(sorted(MODELS))
 
 
-def resolve_model(name: str) -> ModelSpec:
+def hosts_for_model(name: str) -> tuple[Host, ...]:
+    """The hosts that serve the model called ``name``, in :data:`HOSTS` order."""
+    return tuple(host for host in HOSTS if name in HOST_MODEL_IDS[host])
+
+
+def hosts_for_family(family: Family) -> tuple[Host, ...]:
+    """The hosts that serve at least one ``family`` model, in :data:`HOSTS` order."""
+    return tuple(
+        host
+        for host in HOSTS
+        if any(MODELS[name].family == family for name in HOST_MODEL_IDS[host])
+    )
+
+
+def host_serves(host: Host, name: str) -> bool:
+    """True when ``host`` serves the model called ``name``."""
+    return (host, name) in _SPECS
+
+
+def resolve_model(name: str, host: Host = DEFAULT_HOST) -> ModelSpec:
     """The :class:`ModelSpec` for a model asked for by name.
 
-    ``name`` is the model's own name without the profile and vendor prefix
-    (``gpt-6.1-terra``, ``gpt-6-luna``, ``claude-haiku-5-5``): a
-    :data:`NAMED_MODELS` key, or the name of a model one of the size aliases
-    already resolves to. Raises ``KeyError`` naming the choices otherwise, so
-    a typo fails at settings load instead of as a Bedrock 400 on every call.
+    ``name`` is the model's own name (``gpt-6.1-terra``, ``claude-haiku-5-5``),
+    resolved on ``host``, or ``host:name`` (``anthropic:claude-sonnet-5-5``),
+    which names its own host and ignores the argument. Raises ``KeyError``
+    with the choices for an unknown host, an unknown name, or a name the host
+    does not serve, so a typo fails at settings load instead of as a rejected
+    request on every call.
     """
-    if name in NAMED_MODELS:
-        return NAMED_MODELS[name]
-    for spec in REGISTRY.values():
-        if spec.model_id.split(".", 2)[-1] == name:
-            return spec
-    msg = f"no model named {name!r}; known names: {', '.join(model_names())}"
-    raise KeyError(msg)
+    prefix, colon, rest = name.partition(":")
+    if colon:
+        named = _HOST_BY_NAME.get(prefix)
+        if named is None:
+            msg = f"no host named {prefix!r}; hosts: {', '.join(HOSTS)}"
+            raise KeyError(msg)
+        host, name = named, rest
+    if name not in MODELS:
+        msg = f"no model named {name!r}; known names: {', '.join(model_names())}"
+        raise KeyError(msg)
+    spec = _SPECS.get((host, name))
+    if spec is None:
+        msg = (
+            f"the {host} host does not serve {name}; "
+            f"hosts that do: {', '.join(hosts_for_model(name))}"
+        )
+        raise KeyError(msg)
+    return spec
 
 
-def resolve(size: Size, family: Family = DEFAULT_FAMILY) -> ModelSpec:
-    """Return the :class:`ModelSpec` behind a (family, size) alias.
+def resolve(size: Size, family: Family = DEFAULT_FAMILY, host: Host = DEFAULT_HOST) -> ModelSpec:
+    """The :class:`ModelSpec` behind a (family, size) alias, on ``host``.
 
-    Default family is openai (the operator's choice, CONTRACT-V2); anthropic
-    runs through its own adapter when ``ATIF_SQL_LLM_FAMILY=anthropic``.
+    The defaults are the ones an install with no setting gets: OpenAI's
+    models on Amazon Bedrock. Raises ``KeyError`` naming the hosts that serve
+    the family when ``host`` is not one of them.
     """
-    try:
-        return REGISTRY[(family, size)]
-    except KeyError:  # pragma: no cover — Literal types make this unreachable from typed code
-        msg = f"no model registered for family={family!r} size={size!r}"
-        raise KeyError(msg) from None
+    name = SIZE_ALIASES[(family, size)]
+    spec = _SPECS.get((host, name))
+    if spec is None:
+        msg = (
+            f"the {host} host serves no {family} model; "
+            f"hosts that do: {', '.join(hosts_for_family(family))}"
+        )
+        raise KeyError(msg)
+    return spec
 
 
 def with_full_output(spec: ModelSpec) -> ModelSpec:
     """``spec`` with its output cap raised to the model's own limit.
 
-    The adapters send ``max_completion_tokens`` on every call, and reasoning
+    The adapter sends ``max_completion_tokens`` on every call, and reasoning
     tokens count toward it, so a cap below the model's limit can end a call
     on a length stop with the answer unwritten. A spec whose limit isn't
     recorded is returned unchanged.
@@ -262,13 +486,13 @@ def with_full_output(spec: ModelSpec) -> ModelSpec:
     return replace(spec, max_completion_tokens=spec.max_output_tokens)
 
 
-def is_long_context(spec: ModelSpec, input_tokens: int) -> bool:
+def is_long_context(spec: ModelCard, input_tokens: int) -> bool:
     """True when one request of ``input_tokens`` bills at the long-context rate."""
     return spec.long_context_threshold is not None and input_tokens > spec.long_context_threshold
 
 
 def estimate_cost(
-    spec: ModelSpec,
+    spec: ModelCard,
     *,
     input_tokens: int,
     output_tokens: int,
@@ -302,15 +526,24 @@ def estimate_cost(
 
 __all__ = [
     "DEFAULT_FAMILY",
+    "DEFAULT_HOST",
     "DEFAULT_MAX_COMPLETION_TOKENS",
     "DEFAULT_REASONING_EFFORT",
-    "NAMED_MODELS",
-    "REGISTRY",
+    "HOSTS",
+    "HOST_DEFAULT_FAMILY",
+    "HOST_MODEL_IDS",
+    "MODELS",
+    "SIZE_ALIASES",
     "Family",
+    "Host",
+    "ModelCard",
     "ModelSpec",
     "ReasoningEffort",
     "Size",
     "estimate_cost",
+    "host_serves",
+    "hosts_for_family",
+    "hosts_for_model",
     "is_long_context",
     "model_names",
     "resolve",

@@ -2,8 +2,8 @@
 
 """Infrastructure layer for atif-models.
 
-bedrock-runtime adapters (OpenAI chat-completions, the default family, and
-Anthropic Messages with ``output_config.format``), the factory that picks one
-per model spec, and the ``ATIF_SQL_``-prefixed env settings. Everything here
-imports DOWN into ``domain`` only.
+The pydantic-ai adapter that serves every model host, the factory that
+builds it for a model spec, the check that a host has a credential, and the
+``ATIF_SQL_``-prefixed env settings. Everything here imports DOWN into
+``domain`` only.
 """

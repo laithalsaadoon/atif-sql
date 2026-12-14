@@ -1,0 +1,847 @@
+# SPDX-License-Identifier: Apache-2.0
+
+"""What each host receives, and how each host's own answers map: the adapter on the wire.
+
+Each test builds the adapter over the host's real pydantic-ai model class and
+real SDK client, with an HTTP mock transport where the network would be. The
+request is read as the bytes the host would get; the reply is written in the
+host's own JSON, error statuses included. Nothing is sent anywhere, and the
+credentials are made-up values that only have to sign.
+
+This is the gate on pydantic-ai's behavior per host: a release that stops
+sending the effort for a model, moves a schema out of strict mode, or turns a
+host's refusal into something else fails here.
+"""
+
+from __future__ import annotations
+
+import enum
+import json
+import warnings
+from dataclasses import replace
+from typing import Any
+
+import anyio
+import httpx2
+import pytest
+from pydantic import BaseModel, Field
+
+from atif_models.domain.ports import (
+    ProviderMisconfigured,
+    ProviderUnavailable,
+    RefusalError,
+)
+from atif_models.domain.registry import (
+    HOST_MODEL_IDS,
+    MODELS,
+    ModelSpec,
+    ReasoningEffort,
+    resolve_model,
+    with_full_output,
+)
+from atif_models.infrastructure.pydantic_ai_provider import (
+    PydanticAiStructuredProvider,
+    build_model,
+)
+
+pytestmark = pytest.mark.usefixtures("host_credentials")
+
+REGION = "us-east-1"
+
+#: One model per route the adapter has, as ``host:name``.
+ROUTES = (
+    "bedrock:gpt-6-luna",
+    "bedrock:claude-haiku-5-5",
+    "openai:gpt-6-luna",
+    "anthropic:claude-haiku-5-5",
+    "google:gemini-4-hydrogen",
+)
+
+OK_JSON = '{"verdict":"bug","reason":"crash on empty table","inner":{"n":2,"note":null},"tags":[]}'
+
+
+class Verdict(enum.StrEnum):
+    BUG = "bug"
+    FEATURE = "feature"
+    QUESTION = "question"
+
+
+class Inner(BaseModel):
+    n: int = Field(ge=0, le=5)
+    note: str | None = None
+
+
+class Triage(BaseModel):
+    """A schema with an enum behind ``$defs``, a nested object, bounds and defaults."""
+
+    verdict: Verdict
+    reason: str = Field(max_length=200, description="One short sentence.")
+    inner: Inner
+    tags: list[str] = []
+
+
+class Wire:
+    """A mock HTTP transport that records each request and answers from a list.
+
+    Each entry is ``(status, json body)``; the last entry repeats. ``sent``
+    holds one ``(url, body)`` pair per request.
+    """
+
+    def __init__(self, *replies: tuple[int, dict[str, Any]]) -> None:
+        self._replies = list(replies)
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+        self.headers: list[dict[str, str]] = []
+
+    def _handle(self, request: httpx2.Request) -> httpx2.Response:
+        self.sent.append((str(request.url), json.loads(request.content)))
+        self.headers.append({name.lower(): value for name, value in request.headers.items()})
+        status, body = self._replies[min(len(self.sent), len(self._replies)) - 1]
+        return httpx2.Response(status, json=body)
+
+    def client(self) -> httpx2.AsyncClient:
+        return httpx2.AsyncClient(transport=httpx2.MockTransport(self._handle), timeout=600)
+
+    @property
+    def url(self) -> str:
+        return self.sent[-1][0]
+
+    @property
+    def body(self) -> dict[str, Any]:
+        return self.sent[-1][1]
+
+
+def wire_provider(
+    target: str | ModelSpec, wire: Wire, *, concurrency: int = 2
+) -> PydanticAiStructuredProvider:
+    """The adapter over the host's real model class and SDK client, on a mock transport."""
+    spec = resolve_model(target) if isinstance(target, str) else target
+    return PydanticAiStructuredProvider(
+        spec,
+        region=REGION,
+        concurrency=concurrency,
+        model_factory=lambda: build_model(spec, region=REGION, http_client=wire.client()),
+    )
+
+
+def run(provider: PydanticAiStructuredProvider, schema: type[BaseModel] = Triage) -> Any:
+    """One ``classify_structured`` call in a fresh event loop."""
+    return anyio.run(
+        lambda: provider.classify_structured(
+            system="sys prompt", prompt="user prompt", schema=schema
+        )
+    )
+
+
+# --- Each host's own response JSON ------------------------------------------------
+
+
+def openai_reply(
+    text: str = OK_JSON,
+    *,
+    status: str = "completed",
+    incomplete_reason: str | None = None,
+    refusal: str | None = None,
+    tokens_in: int = 1000,
+    cached: int = 800,
+) -> dict[str, Any]:
+    """A Responses API body: 1,000 input tokens (800 cached), 300 output (250 reasoning)."""
+    content: dict[str, Any] = (
+        {"type": "refusal", "refusal": refusal}
+        if refusal is not None
+        else {"type": "output_text", "text": text, "annotations": []}
+    )
+    return {
+        "id": "resp_1",
+        "object": "response",
+        "created_at": 1,
+        "model": "gpt-6-luna",
+        "status": status,
+        "incomplete_details": {"reason": incomplete_reason} if incomplete_reason else None,
+        "output": [
+            {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": status,
+                "content": [content],
+            }
+        ],
+        "usage": {
+            "input_tokens": tokens_in,
+            "input_tokens_details": {"cached_tokens": cached},
+            "output_tokens": 300,
+            "output_tokens_details": {"reasoning_tokens": 250},
+            "total_tokens": tokens_in + 300,
+        },
+    }
+
+
+def anthropic_reply(
+    text: str | None = OK_JSON,
+    *,
+    stop_reason: str = "end_turn",
+    tokens_in: int = 200,
+    cache_read: int = 800,
+    cache_write: int = 50,
+) -> dict[str, Any]:
+    """A Messages API body that opens with a thinking block.
+
+    Raw input 200 with 800 cache-read and 50 cache-write tokens apart, which
+    is 1,050 billed input tokens; 300 output, 250 of them thinking.
+    """
+    content: list[dict[str, Any]] = [{"type": "thinking", "thinking": "hmm", "signature": "sig"}]
+    if text is not None:
+        content.append({"type": "text", "text": text})
+    return {
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-haiku-5-5",
+        "content": content,
+        "stop_reason": stop_reason,
+        "stop_sequence": None,
+        "usage": {
+            "input_tokens": tokens_in,
+            "cache_read_input_tokens": cache_read,
+            "cache_creation_input_tokens": cache_write,
+            "output_tokens": 300,
+            "output_tokens_details": {"thinking_tokens": 250},
+        },
+    }
+
+
+def google_reply(text: str | None = OK_JSON, *, finish_reason: str = "STOP") -> dict[str, Any]:
+    """A generateContent body: 1,000 prompt tokens (800 cached), 50 candidate + 250 thought."""
+    parts = [{"text": text}] if text is not None else []
+    return {
+        "candidates": [
+            {
+                "content": {"role": "model", "parts": parts},
+                "finishReason": finish_reason,
+                "index": 0,
+            }
+        ],
+        "usageMetadata": {
+            "promptTokenCount": 1000,
+            "cachedContentTokenCount": 800,
+            "candidatesTokenCount": 50,
+            "thoughtsTokenCount": 250,
+            "totalTokenCount": 1300,
+        },
+        "modelVersion": "gemini-4-hydrogen",
+        "responseId": "r1",
+    }
+
+
+def ok_reply(target: str) -> dict[str, Any]:
+    """A successful body in the JSON of ``target``'s vendor."""
+    family = resolve_model(target).family
+    builders = {"openai": openai_reply, "anthropic": anthropic_reply, "google": google_reply}
+    return builders[family]()
+
+
+#: Every (host, model) pair the registry serves, as ``host:name``.
+EVERY_MODEL = [f"{host}:{name}" for host, ids in HOST_MODEL_IDS.items() for name in ids]
+GPT_MODELS = [target for target in EVERY_MODEL if MODELS[target.split(":")[1]].family == "openai"]
+CLAUDE_MODELS = [
+    target for target in EVERY_MODEL if MODELS[target.split(":")[1]].family == "anthropic"
+]
+
+#: A host's JSON for a failed request, by family.
+ERROR_BODY: dict[str, dict[str, Any]] = {
+    "openai": {"error": {"message": "failed", "type": "server_error", "code": None}},
+    "anthropic": {"type": "error", "error": {"type": "api_error", "message": "failed"}},
+    "google": {"error": {"code": 503, "message": "failed", "status": "UNAVAILABLE"}},
+}
+
+
+def _sent(target: str, *, effort: ReasoningEffort = "high", full: bool = False) -> Wire:
+    """Make one successful call on ``target`` and return what went over the wire."""
+    spec = replace(resolve_model(target), reasoning_effort=effort)
+    wire = Wire((200, ok_reply(target)))
+    verdict = run(wire_provider(with_full_output(spec) if full else spec, wire))
+    assert verdict.verdict is Verdict.BUG
+    assert len(wire.sent) == 1
+    return wire
+
+
+def _family(target: str) -> str:
+    return resolve_model(target).family
+
+
+def _wire_effort(body: dict[str, Any]) -> str:
+    """The effort one request body carries, in atif-sql's lowercase spelling."""
+    if "reasoning" in body:
+        return str(body["reasoning"]["effort"])
+    if "output_config" in body:
+        return str(body["output_config"]["effort"])
+    return str(body["generationConfig"]["thinkingConfig"]["thinking_level"]).lower()
+
+
+def _objects(node: Any) -> list[dict[str, Any]]:
+    """Every object schema inside ``node``."""
+    found: list[dict[str, Any]] = []
+    if isinstance(node, dict):
+        if node.get("type") == "object" or "properties" in node:
+            found.append(node)
+        for value in node.values():
+            found.extend(_objects(value))
+    elif isinstance(node, list):
+        for value in node:
+            found.extend(_objects(value))
+    return found
+
+
+def _keys(node: Any) -> set[str]:
+    """Every schema keyword used anywhere inside ``node`` (property names excluded)."""
+    found: set[str] = set()
+    if isinstance(node, dict):
+        for key, value in node.items():
+            found.add(key)
+            if key in ("properties", "$defs"):
+                for sub in value.values():
+                    found |= _keys(sub)
+            else:
+                found |= _keys(value)
+    elif isinstance(node, list):
+        for value in node:
+            found |= _keys(value)
+    return found
+
+
+class TestRoute:
+    """Which endpoint each host's call goes to, with which model class, client and id."""
+
+    @pytest.mark.parametrize(
+        ("target", "model_class", "client_class"),
+        [
+            ("bedrock:gpt-6-luna", "OpenAIResponsesModel", "AsyncBedrockOpenAI"),
+            ("bedrock:claude-haiku-5-5", "AnthropicModel", "AsyncAnthropicBedrock"),
+            ("openai:gpt-6-luna", "OpenAIResponsesModel", "AsyncOpenAI"),
+            ("anthropic:claude-haiku-5-5", "AnthropicModel", "AsyncAnthropic"),
+            ("google:gemini-4-hydrogen", "GoogleModel", "Client"),
+        ],
+    )
+    def test_each_route_builds_its_model_class_over_its_client(
+        self, target: str, model_class: str, client_class: str
+    ):
+        spec = resolve_model(target)
+        model: Any = build_model(spec, region="us-east-1")
+        assert type(model).__name__ == model_class
+        assert type(model.client).__name__ == client_class
+        assert model.model_name == spec.model_id
+
+    @pytest.mark.parametrize(
+        "target",
+        [
+            "bedrock:gpt-6-luna",
+            "bedrock:claude-haiku-5-5",
+            "openai:gpt-6-luna",
+            "anthropic:claude-haiku-5-5",
+        ],
+    )
+    def test_each_sdk_client_waits_ten_minutes_connects_in_ten_seconds_and_never_retries(
+        self, target: str
+    ):
+        """High reasoning effort can hold a connection for minutes; retries are the adapter's."""
+        model: Any = build_model(resolve_model(target), region="us-east-1")
+        assert model.client.timeout.read == 600
+        assert model.client.timeout.connect == 10
+        assert model.client.max_retries == 0
+
+    def test_gpt_on_bedrock_calls_the_responses_api_on_bedrock_runtime(self):
+        wire = _sent("bedrock:gpt-6-luna")
+        assert wire.url == "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1/responses"
+        assert wire.body["model"] == "global.openai.gpt-6-luna"
+        assert wire.headers[-1]["authorization"].startswith("AWS4-HMAC-SHA256 ")
+
+    def test_claude_on_bedrock_calls_invoke_model_on_bedrock_runtime(self):
+        wire = _sent("bedrock:claude-haiku-5-5")
+        assert wire.url == (
+            "https://bedrock-runtime.us-east-1.amazonaws.com"
+            "/model/global.anthropic.claude-haiku-5-5/invoke"
+        )
+        assert wire.body["anthropic_version"] == "bedrock-2023-05-31"
+        assert wire.headers[-1]["authorization"].startswith("AWS4-HMAC-SHA256 ")
+
+    @pytest.mark.parametrize("target", ["bedrock:gpt-6-luna", "bedrock:claude-haiku-5-5"])
+    def test_neither_bedrock_route_uses_converse_or_bedrock_mantle(self, target: str):
+        wire = _sent(target)
+        assert "bedrock-mantle" not in wire.url
+        assert "/converse" not in wire.url
+
+    @pytest.mark.parametrize("target", ["bedrock:gpt-6-luna", "bedrock:claude-haiku-5-5"])
+    def test_the_region_argument_picks_the_bedrock_endpoint(self, target: str):
+        spec = resolve_model(target)
+        wire = Wire((200, ok_reply(target)))
+        model: Any = build_model(spec, region="eu-west-1", http_client=wire.client())
+        assert "bedrock-runtime.eu-west-1.amazonaws.com" in str(model.client.base_url)
+
+    @pytest.mark.parametrize("target", ["bedrock:gpt-6-luna", "bedrock:claude-haiku-5-5"])
+    def test_a_bedrock_api_key_alone_authenticates_a_bedrock_call(
+        self, target: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.delenv("AWS_ACCESS_KEY_ID")
+        monkeypatch.delenv("AWS_SECRET_ACCESS_KEY")
+        monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "bedrock-api-key-not-a-key")
+        wire = _sent(target)
+        assert wire.headers[-1]["authorization"] == "Bearer bedrock-api-key-not-a-key"
+        assert "bedrock-runtime.us-east-1.amazonaws.com" in wire.url
+
+    def test_gpt_on_openai_calls_the_responses_api(self):
+        wire = _sent("openai:gpt-6-luna")
+        assert wire.url == "https://api.openai.com/v1/responses"
+        assert wire.body["model"] == "gpt-6-luna"
+        assert wire.headers[-1]["authorization"] == "Bearer sk-test-not-a-key"
+
+    def test_claude_on_anthropic_calls_the_messages_api(self):
+        wire = _sent("anthropic:claude-haiku-5-5")
+        assert wire.url == "https://api.anthropic.com/v1/messages"
+        assert wire.body["model"] == "claude-haiku-5-5"
+
+    def test_gemini_calls_generate_content_on_the_gemini_developer_api(self):
+        wire = _sent("google:gemini-4-hydrogen")
+        assert wire.url == (
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent"
+        )
+        assert wire.headers[-1]["x-goog-api-key"] == "g-test-not-a-key"
+
+    def test_gemini_reads_the_legacy_key_variable_too(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.delenv("GOOGLE_API_KEY")
+        monkeypatch.setenv("GEMINI_API_KEY", "gemini-legacy-not-a-key")
+        wire = _sent("google:gemini-4-hydrogen")
+        assert wire.headers[-1]["x-goog-api-key"] == "gemini-legacy-not-a-key"
+
+    @pytest.mark.parametrize("target", EVERY_MODEL)
+    def test_every_registry_model_goes_out_under_the_id_its_host_takes(self, target: str):
+        spec = resolve_model(target)
+        wire = _sent(target)
+        assert spec.model_id in (
+            wire.body.get("model"),
+            *wire.url.split("/"),
+            wire.url.split("/")[-1].split(":")[0],
+        )
+
+
+class TestGptBody:
+    @pytest.mark.parametrize("target", ["bedrock:gpt-6-luna", "openai:gpt-6-luna"])
+    def test_the_body_carries_the_effort_the_cap_and_a_strict_schema_and_nothing_extra(
+        self, target: str
+    ):
+        body = _sent(target).body
+        assert body["reasoning"] == {"effort": "high"}
+        assert body["max_output_tokens"] == 32_000
+        assert body["store"] is False
+        assert body["stream"] is False
+        assert body["text"]["format"]["type"] == "json_schema"
+        assert body["text"]["format"]["strict"] is True
+        assert body["text"]["format"]["name"] == "Triage"
+        # No encrypted reasoning is asked for, and no sampling parameter is sent.
+        assert not {"include", "temperature", "top_p", "tools", "previous_response_id"} & set(body)
+
+    @pytest.mark.parametrize("target", ["bedrock:gpt-6-luna", "openai:gpt-6-luna"])
+    def test_the_system_prompt_and_the_user_prompt_both_reach_the_host(self, target: str):
+        body = _sent(target).body
+        system = [body.get("instructions")] + [
+            item["content"] for item in body["input"] if item["role"] in ("system", "developer")
+        ]
+        assert "sys prompt" in system
+        assert [item["content"] for item in body["input"] if item["role"] == "user"] == [
+            "user prompt"
+        ]
+
+    @pytest.mark.parametrize("target", GPT_MODELS)
+    def test_the_effort_reaches_the_wire_for_every_gpt_model_on_both_hosts(self, target: str):
+        """pydantic-ai drops the effort, with no warning, for a model its profile does not know.
+
+        A Bedrock inference-profile id is one such name, which is why the
+        adapter looks the profile up by the model's own name.
+        """
+        assert _sent(target, effort="xhigh").body["reasoning"] == {"effort": "xhigh"}
+
+    @pytest.mark.parametrize("effort", ["none", "low", "medium", "high", "xhigh", "max"])
+    def test_every_effort_level_is_sent_as_it_is_spelled(self, effort: ReasoningEffort):
+        assert _sent("bedrock:gpt-6-luna", effort=effort).body["reasoning"] == {"effort": effort}
+
+    def test_a_full_output_spec_sends_the_models_limit(self):
+        assert _sent("bedrock:gpt-6.2-sol", full=True).body["max_output_tokens"] == 128_000
+
+    @pytest.mark.parametrize("target", ["bedrock:gpt-6-luna", "openai:gpt-6.3-astra"])
+    def test_the_schema_is_valid_for_openai_strict_mode(self, target: str):
+        """Every object is closed and lists every property as required; ``$defs`` are kept."""
+        schema = _sent(target).body["text"]["format"]["schema"]
+        objects = _objects(schema)
+        assert len(objects) == 2
+        for node in objects:
+            assert node["additionalProperties"] is False
+            assert set(node["required"]) == set(node["properties"])
+        assert set(schema["$defs"]) == {"Inner", "Verdict"}
+        assert schema["properties"]["verdict"] == {"$ref": "#/$defs/Verdict"}
+
+
+class TestClaudeBody:
+    @pytest.mark.parametrize("target", ["bedrock:claude-haiku-5-5", "anthropic:claude-haiku-5-5"])
+    def test_the_body_carries_the_effort_alone_the_cap_and_the_schema(self, target: str):
+        body = _sent(target).body
+        assert body["output_config"]["effort"] == "high"
+        assert body["output_config"]["format"]["type"] == "json_schema"
+        assert body["max_tokens"] == 32_000
+        assert body["system"] == [{"type": "text", "text": "sys prompt"}]
+        assert body["messages"] == [
+            {"role": "user", "content": [{"type": "text", "text": "user prompt"}]}
+        ]
+        # No thinking block (which would ask for summaries), no sampling
+        # parameter and no assistant prefill: the Claude 5.5 models reject the
+        # last three.
+        assert not {"thinking", "temperature", "top_p", "top_k", "tools"} & set(body)
+
+    @pytest.mark.parametrize("target", CLAUDE_MODELS)
+    def test_the_effort_reaches_the_wire_for_every_claude_model_on_both_hosts(self, target: str):
+        assert _sent(target, effort="max").body["output_config"]["effort"] == "max"
+
+    def test_a_call_at_the_full_output_cap_stays_on_invoke_model(self):
+        """Streaming is a second IAM action on Bedrock; the cap alone must not switch routes."""
+        wire = _sent("bedrock:claude-sonnet-5-5", full=True)
+        assert wire.body["max_tokens"] == 128_000
+        assert wire.url.endswith("/model/global.anthropic.claude-sonnet-5-5/invoke")
+
+    def test_a_call_at_the_full_output_cap_is_not_streamed_on_anthropics_api(self):
+        wire = _sent("anthropic:claude-opus-5-5", full=True)
+        assert wire.body["max_tokens"] == 128_000
+        assert wire.body["stream"] is False
+
+    @pytest.mark.parametrize("target", ["bedrock:claude-haiku-5-5", "anthropic:claude-haiku-5-5"])
+    def test_the_schema_is_closed_and_its_constraints_leave_the_wire(self, target: str):
+        """Claude rejects numeric and length bounds in a schema; pydantic still enforces them."""
+        schema = _sent(target).body["output_config"]["format"]["schema"]
+        for node in _objects(schema):
+            assert node["additionalProperties"] is False
+        assert not {"minimum", "maximum", "minLength", "maxLength"} & _keys(schema)
+        assert "maxLength: 200" in schema["properties"]["reason"]["description"]
+
+
+class TestGeminiBody:
+    def test_the_body_carries_the_level_the_cap_and_a_json_schema(self):
+        body = _sent("google:gemini-4-hydrogen").body
+        config = body["generationConfig"]
+        assert config["maxOutputTokens"] == 32_000
+        assert config["responseMimeType"] == "application/json"
+        assert config["thinkingConfig"] == {"include_thoughts": False, "thinking_level": "HIGH"}
+        assert set(config["responseJsonSchema"]["$defs"]) == {"Inner", "Verdict"}
+        assert body["systemInstruction"]["parts"] == [{"text": "sys prompt"}]
+        assert body["contents"] == [{"parts": [{"text": "user prompt"}], "role": "user"}]
+        assert not {"temperature", "topP", "topK"} & set(config)
+
+    @pytest.mark.parametrize(
+        ("target", "effort", "level"),
+        [
+            ("google:gemini-3.5-flash-lite", "none", "MINIMAL"),
+            ("google:gemini-3.5-flash-lite", "max", "HIGH"),
+            ("google:gemini-4-hydrogen", "none", "LOW"),
+            ("google:gemini-4-hydrogen", "medium", "MEDIUM"),
+            ("google:gemini-4-hydrogen", "xhigh", "XHIGH"),
+            ("google:gemini-4-hydrogen", "max", "XHIGH"),
+            ("google:gemini-4-carbon", "none", "LOW"),
+            ("google:gemini-4-carbon", "xhigh", "HIGH"),
+            ("google:gemini-4-neon", "max", "XHIGH"),
+        ],
+    )
+    def test_an_effort_becomes_the_nearest_thinking_level_the_model_has(
+        self, target: str, effort: ReasoningEffort, level: str
+    ):
+        with warnings.catch_warnings():
+            # google-genai 2.34 predates the XHIGH level and warns as it passes it through.
+            warnings.simplefilter("ignore", UserWarning)
+            thinking = _sent(target, effort=effort).body["generationConfig"]["thinkingConfig"]
+        assert thinking["thinking_level"] == level
+        assert not thinking.get("include_thoughts"), "no thought summaries are asked for"
+
+    def test_a_full_output_spec_sends_geminis_limit(self):
+        config = _sent("google:gemini-4-carbon", full=True).body["generationConfig"]
+        assert config["maxOutputTokens"] == 65_536
+
+
+class TestHostAnswers:
+    """Each host's own JSON for a refusal, a length stop and its usage."""
+
+    def test_openai_usage_counts_cached_input_and_reasoning_output(self):
+        provider = wire_provider("openai:gpt-6-luna", Wire((200, openai_reply())))
+        run(provider)
+        assert provider.usage.summary() == {
+            "calls": 1,
+            "input_tokens": 1000,
+            "output_tokens": 300,
+            "reasoning_tokens": 250,
+            "cached_tokens": 800,
+            "long_input_tokens": 0,
+            "long_output_tokens": 0,
+        }
+
+    @pytest.mark.parametrize("target", ["bedrock:claude-haiku-5-5", "anthropic:claude-haiku-5-5"])
+    def test_anthropic_input_tokens_include_cache_reads_and_writes(self, target: str):
+        """Anthropic reports the three apart; the request billed their sum."""
+        provider = wire_provider(target, Wire((200, anthropic_reply())))
+        run(provider)
+        summary = provider.usage.summary()
+        assert summary["input_tokens"] == 200 + 800 + 50
+        assert (summary["cached_tokens"], summary["output_tokens"]) == (800, 300)
+        assert summary["reasoning_tokens"] == 250
+
+    def test_gemini_output_tokens_include_the_thought_tokens(self):
+        """Gemini reports candidates and thoughts apart; both bill as output."""
+        provider = wire_provider("google:gemini-4-hydrogen", Wire((200, google_reply())))
+        run(provider)
+        summary = provider.usage.summary()
+        assert (summary["input_tokens"], summary["cached_tokens"]) == (1000, 800)
+        assert (summary["output_tokens"], summary["reasoning_tokens"]) == (300, 250)
+
+    def test_a_long_bedrock_haiku_call_is_marked_long_from_the_hosts_own_usage(self):
+        heavy = anthropic_reply(tokens_in=60_000, cache_read=40_000, cache_write=1)
+        provider = wire_provider("bedrock:claude-haiku-5-5", Wire((200, heavy)))
+        run(provider)
+        assert provider.usage.summary()["long_input_tokens"] == 100_001
+
+    def test_claudes_answer_is_read_past_its_thinking_block(self):
+        assert _sent("anthropic:claude-haiku-5-5").sent  # anthropic_reply opens with thinking
+
+    @pytest.mark.parametrize(
+        ("target", "body"),
+        [
+            ("openai:gpt-6-luna", openai_reply(refusal="I can't help with that.")),
+            ("bedrock:gpt-6-luna", openai_reply(refusal="I can't help with that.")),
+            (
+                "openai:gpt-6-luna",
+                openai_reply("", status="incomplete", incomplete_reason="content_filter"),
+            ),
+            ("anthropic:claude-haiku-5-5", anthropic_reply(None, stop_reason="refusal")),
+            ("bedrock:claude-haiku-5-5", anthropic_reply("I won't.", stop_reason="refusal")),
+            ("google:gemini-4-hydrogen", google_reply(None, finish_reason="SAFETY")),
+            ("google:gemini-4-hydrogen", google_reply(None, finish_reason="PROHIBITED_CONTENT")),
+            (
+                "google:gemini-4-hydrogen",
+                {
+                    "promptFeedback": {"blockReason": "SAFETY"},
+                    "usageMetadata": {"promptTokenCount": 9, "totalTokenCount": 9},
+                },
+            ),
+        ],
+        ids=[
+            "openai-refusal-item",
+            "bedrock-gpt-refusal-item",
+            "openai-content-filter",
+            "anthropic-refusal",
+            "bedrock-claude-refusal-with-text",
+            "gemini-safety",
+            "gemini-prohibited",
+            "gemini-blocked-prompt",
+        ],
+    )
+    def test_each_hosts_refusal_is_a_terminal_refusal_error(
+        self, target: str, body: dict[str, Any]
+    ):
+        wire = Wire((200, body))
+        provider = wire_provider(target, wire)
+        with pytest.raises(RefusalError, match="model declined the input"):
+            run(provider)
+        assert len(wire.sent) == 1, "never retried"
+        assert provider.usage.summary()["calls"] == 1, "counted before the refusal is raised"
+
+    @pytest.mark.parametrize(
+        ("target", "truncated"),
+        [
+            (
+                "openai:gpt-6-luna",
+                openai_reply('{"verd', status="incomplete", incomplete_reason="max_output_tokens"),
+            ),
+            (
+                "bedrock:gpt-6-luna",
+                openai_reply('{"verd', status="incomplete", incomplete_reason="max_output_tokens"),
+            ),
+            ("anthropic:claude-haiku-5-5", anthropic_reply('{"verd', stop_reason="max_tokens")),
+            ("bedrock:claude-haiku-5-5", anthropic_reply(None, stop_reason="max_tokens")),
+            ("google:gemini-4-hydrogen", google_reply('{"verd', finish_reason="MAX_TOKENS")),
+        ],
+        ids=["openai", "bedrock-gpt", "anthropic", "bedrock-claude", "gemini"],
+    )
+    def test_each_hosts_length_stop_is_retried_once_one_effort_step_lower(
+        self, target: str, truncated: dict[str, Any]
+    ):
+        wire = Wire((200, truncated), (200, ok_reply(target)))
+        provider = wire_provider(target, wire)
+        assert run(provider).verdict is Verdict.BUG
+        assert [_wire_effort(body) for _, body in wire.sent] == ["high", "medium"]
+        assert provider.usage.summary()["calls"] == 2, "the truncated call billed tokens too"
+
+    @pytest.mark.parametrize("target", ROUTES)
+    def test_a_host_answer_that_fails_the_schema_is_provider_unavailable(self, target: str):
+        family = _family(target)
+        builders = {"openai": openai_reply, "anthropic": anthropic_reply, "google": google_reply}
+        wire = Wire((200, builders[family]('{"verdict":"bug"}')))
+        with pytest.raises(ProviderUnavailable, match="failed pydantic validation"):
+            run(wire_provider(target, wire))
+
+
+class TestHostErrors:
+    """HTTP failures through each host's SDK: who retries, and what ends the run."""
+
+    @pytest.mark.parametrize("target", ROUTES)
+    def test_an_unavailable_host_is_tried_ten_times_and_no_sdk_adds_attempts(self, target: str):
+        """Ten requests on the wire: the adapter's policy, with every SDK's own retries off."""
+        wire = Wire((503, ERROR_BODY[_family(target)]))
+        with pytest.raises(ProviderUnavailable):
+            run(wire_provider(target, wire))
+        assert len(wire.sent) == 10
+
+    @pytest.mark.parametrize("target", ROUTES)
+    def test_a_throttled_host_that_recovers_is_answered_on_the_third_request(self, target: str):
+        family = _family(target)
+        throttled = {
+            "openai": {
+                "error": {
+                    "message": "slow down",
+                    "type": "rate_limit_exceeded",
+                    "code": "rate_limit_exceeded",
+                }
+            },
+            "anthropic": {
+                "type": "error",
+                "error": {"type": "rate_limit_error", "message": "slow down"},
+            },
+            "google": {
+                "error": {"code": 429, "message": "slow down", "status": "RESOURCE_EXHAUSTED"}
+            },
+        }[family]
+        wire = Wire((429, throttled), (429, throttled), (200, ok_reply(target)))
+        assert run(wire_provider(target, wire)).verdict is Verdict.BUG
+        assert len(wire.sent) == 3
+
+    @pytest.mark.parametrize(
+        ("target", "status", "body"),
+        [
+            (
+                "openai:gpt-6-luna",
+                401,
+                {
+                    "error": {
+                        "message": "Incorrect API key provided.",
+                        "type": "invalid_request_error",
+                        "code": "invalid_api_key",
+                    }
+                },
+            ),
+            (
+                "anthropic:claude-haiku-5-5",
+                401,
+                {
+                    "type": "error",
+                    "error": {"type": "authentication_error", "message": "invalid x-api-key"},
+                },
+            ),
+            (
+                "google:gemini-4-hydrogen",
+                400,
+                {
+                    "error": {
+                        "code": 400,
+                        "message": "API key not valid. Please pass a valid API key.",
+                        "status": "INVALID_ARGUMENT",
+                        "details": [
+                            {
+                                "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                                "reason": "API_KEY_INVALID",
+                                "domain": "googleapis.com",
+                            }
+                        ],
+                    }
+                },
+            ),
+            (
+                "bedrock:gpt-6-luna",
+                403,
+                {"message": "The security token included in the request is invalid."},
+            ),
+            (
+                "bedrock:claude-haiku-5-5",
+                403,
+                {"message": "You don't have access to the model with the specified model ID."},
+            ),
+        ],
+        ids=["openai", "anthropic", "google", "bedrock-gpt", "bedrock-claude"],
+    )
+    def test_a_rejected_credential_ends_the_run_after_one_request(
+        self, target: str, status: int, body: dict[str, Any]
+    ):
+        wire = Wire((status, body))
+        with pytest.raises(ProviderMisconfigured) as caught:
+            run(wire_provider(target, wire))
+        assert len(wire.sent) == 1
+        assert caught.value.host == resolve_model(target).host
+        assert "may call" in caught.value.hint
+
+    @pytest.mark.parametrize("target", ["bedrock:gpt-6.3-astra", "bedrock:claude-opus-5-5"])
+    def test_a_model_id_bedrock_does_not_know_ends_the_run(self, target: str):
+        wire = Wire((400, {"message": "The provided model identifier is invalid."}))
+        with pytest.raises(ProviderMisconfigured, match="model identifier is invalid") as caught:
+            run(wire_provider(target, wire))
+        assert len(wire.sent) == 1
+        assert resolve_model(target).model_id in caught.value.hint
+
+    @pytest.mark.parametrize(
+        ("target", "body"),
+        [
+            (
+                "openai:gpt-6-luna",
+                {
+                    "error": {
+                        "message": "The model `gpt-6-luna` does not exist",
+                        "type": "invalid_request_error",
+                        "code": "model_not_found",
+                    }
+                },
+            ),
+            (
+                "anthropic:claude-haiku-5-5",
+                {
+                    "type": "error",
+                    "error": {"type": "not_found_error", "message": "model: claude-haiku-5-5"},
+                },
+            ),
+            (
+                "google:gemini-4-hydrogen",
+                {
+                    "error": {
+                        "code": 404,
+                        "message": "models/gemini-4-hydrogen is not found",
+                        "status": "NOT_FOUND",
+                    }
+                },
+            ),
+        ],
+        ids=["openai", "anthropic", "google"],
+    )
+    def test_a_model_the_vendors_api_does_not_have_ends_the_run(
+        self, target: str, body: dict[str, Any]
+    ):
+        wire = Wire((404, body))
+        with pytest.raises(ProviderMisconfigured):
+            run(wire_provider(target, wire))
+        assert len(wire.sent) == 1
+
+    def test_a_rejection_after_the_host_has_answered_goes_to_the_retry_queue(self):
+        wire = Wire(
+            (200, ok_reply("bedrock:claude-haiku-5-5")),
+            (
+                400,
+                {"message": "Malformed input request, please reformat your input and try again."},
+            ),
+        )
+        provider = wire_provider("bedrock:claude-haiku-5-5", wire)
+        run(provider)
+        with pytest.raises(ProviderUnavailable) as caught:
+            run(provider)
+        assert not isinstance(caught.value, ProviderMisconfigured)
+
+
+def test_the_fixture_reply_is_the_schema_the_tests_validate() -> None:
+    """Anti-vacuity: the canned answer parses, so a refusal or failure test fails for its reason."""
+    assert Triage.model_validate_json(OK_JSON).verdict is Verdict.BUG
