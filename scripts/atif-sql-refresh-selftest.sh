@@ -1676,6 +1676,14 @@ if [ "$rc" = 0 ] && [ "$(keys_seen analyze)" = "$all_match" ] && [ ! -e "$keys_d
 else
   fail "keys file: llm lane exit=$rc saw '$(keys_seen analyze)' (want '$all_match'; command run from the file: $([ -e "$keys_dir/ran-a-command" ] && echo yes || echo no))"
 fi
+# The lane's first `status` is the one that asks which host a stage calls
+# (there is no token file here). Every `status` report a lane asks for is
+# given the keys, so that what it says of a key is the same each time.
+if [ "$(keys_seen status)" = "$all_match" ]; then
+  ok "keys file: the llm lane's status reports are given the keys they report on"
+else
+  fail "keys file: the llm lane's first status saw '$(keys_seen status)' (want the five keys)"
+fi
 if grep -q "WARN: $keys_dir/api-keys.env: ignored line(s) 8 9 10 11 " "$keys_log" && no_value_in "$keys_log" \
    && ! grep -q 'just-a-pasted-secret' "$keys_log"; then
   ok "keys file: ignored lines are reported by number, and no value or line text reaches the log"

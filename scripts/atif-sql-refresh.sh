@@ -740,10 +740,9 @@ fi
 # no model host at all comes from a CLI older than the choice of host, whose
 # analyze calls Amazon Bedrock and nothing else, so that warns too. When
 # status prints no report the host is unknown and the lane says nothing:
-# analyze reports a host with no credential itself, as exit 78. status is
-# given no key here: it is asked which host, not whether a key is present.
+# analyze reports a host with no credential itself, as exit 78.
 if [ "$MODE" = llm ] && [ "$bedrock_token_loaded" = 0 ]; then
-  host_report="$("$ATIF_SQL" status --format json 2>/dev/null 9>&-)"
+  host_report="$(with_api_keys "$ATIF_SQL" status --format json 2>/dev/null 9>&-)"
   if grep -q '"host": *"bedrock"' <<< "$host_report"; then
     log "WARN: no Bedrock token at $TOKEN_FILE, and \`atif-sql status\` lists Amazon Bedrock as a model host of the analyze stages: a call to it uses what the AWS credential chain finds, and fails if that is nothing"
   elif grep -q '"corpus_root": *"' <<< "$host_report" && ! grep -q '"llm_hosts"' <<< "$host_report"; then
