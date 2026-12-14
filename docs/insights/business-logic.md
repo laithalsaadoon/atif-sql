@@ -65,10 +65,10 @@ per run, per pipeline) is stated per row.
 | Every macro parameter name must have an `ARG_EXEMPLARS` entry | SQL surface | `packages/atif-duck/src/atif_duck/domain/examples.py:67-93`, `packages/atif-duck/src/atif_duck/domain/examples.py:280-290`; test `packages/atif-duck/tests/test_examples.py:353` | `build_examples()` raises; the drift test fails with it |
 | Every catalog object must yield a runnable example or carry a documented `EXCLUSIONS` entry | SQL surface | `packages/atif-duck/src/atif_duck/domain/examples.py:127-132`; test `packages/atif-duck/tests/test_examples.py:325` | drift test fails |
 | A materialized session dir with no `meta.json` is incomplete | SQL surface | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:683-688`, `packages/atif-duck/src/atif_duck/infrastructure/registry.py:747-753`, `packages/atif-duck/src/atif_duck/infrastructure/registry.py:571-576`; test `packages/atif-duck/tests/test_duck_views.py:711` | excluded from every view, plus one WARNING per skipped dir so the exclusion is observable |
-| A real `embed` run needs an explicit scope: `--limit N` or `--all` | CLI | `packages/atif-cli/src/atif_cli/app.py:3258-3269` | exit 64 with the hint naming both flags and `--dry-run` |
-| `search --mode dense` against an empty embeddings store is not a zero-result query | CLI | `packages/atif-cli/src/atif_cli/app.py:3794-3822` | exit 2 with a hint that names the free preview, `atif-sql embed --all --dry-run`, and says the run is paid |
-| `query` runs a statement only when its kind is on an allowlist (`SELECT`, `EXPLAIN`, `SET`, and in-memory DDL and DML). `COPY`, `EXPORT`, `ATTACH`, `DETACH`, `INSTALL`, `LOAD`, `PREPARE`, `EXECUTE`, any `PRAGMA`, a `PIVOT` with no `IN` list, and a kind the list does not name are refused before anything in the batch executes | CLI | `packages/atif-cli/src/atif_cli/app.py:548-589`, `packages/atif-cli/src/atif_cli/app.py:597-618`, `packages/atif-cli/src/atif_cli/app.py:2383-2387`; tests `packages/atif-cli/tests/test_app.py:663`, `packages/atif-cli/tests/test_app.py:677`, `packages/atif-cli/tests/test_app.py:698` | exit 70, kind `sandbox_refused`, naming the kinds |
-| `query`, `search`, `analyze`, `read`, `find`, `sessions`, and `describe` do not run as uid 0 unless `ATIF_SQL_ALLOW_ROOT=1`, because root ignores the 0444 file modes that protect the corpus from caller SQL | CLI | `packages/atif-cli/src/atif_cli/app.py:517-545`, called at `packages/atif-cli/src/atif_cli/app.py:2304`, `packages/atif-cli/src/atif_cli/app.py:2685`, `packages/atif-cli/src/atif_cli/app.py:2909`, and `packages/atif-cli/src/atif_cli/app.py:3682`; test `packages/atif-cli/tests/test_app.py:769` | exit 77, kind `root_refused`; with the override a WARNING is logged |
+| A real `embed` run needs an explicit scope: `--limit N` or `--all` | CLI | `packages/atif-cli/src/atif_cli/app.py:3286-3297` | exit 64 with the hint naming both flags and `--dry-run` |
+| `search --mode dense` against an empty embeddings store is not a zero-result query | CLI | `packages/atif-cli/src/atif_cli/app.py:3822-3850` | exit 2 with a hint that names the free preview, `atif-sql embed --all --dry-run`, and says the run is paid |
+| `query` runs a statement only when its kind is on an allowlist (`SELECT`, `EXPLAIN`, `SET`, and in-memory DDL and DML). `COPY`, `EXPORT`, `ATTACH`, `DETACH`, `INSTALL`, `LOAD`, `PREPARE`, `EXECUTE`, any `PRAGMA`, a `PIVOT` with no `IN` list, and a kind the list does not name are refused before anything in the batch executes | CLI | `packages/atif-cli/src/atif_cli/app.py:548-589`, `packages/atif-cli/src/atif_cli/app.py:597-618`, `packages/atif-cli/src/atif_cli/app.py:2411-2415`; tests `packages/atif-cli/tests/test_app.py:663`, `packages/atif-cli/tests/test_app.py:677`, `packages/atif-cli/tests/test_app.py:698` | exit 70, kind `sandbox_refused`, naming the kinds |
+| `query`, `search`, `analyze`, `read`, `find`, `sessions`, and `describe` do not run as uid 0 unless `ATIF_SQL_ALLOW_ROOT=1`, because root ignores the 0444 file modes that protect the corpus from caller SQL | CLI | `packages/atif-cli/src/atif_cli/app.py:517-545`, called at `packages/atif-cli/src/atif_cli/app.py:2332`, `packages/atif-cli/src/atif_cli/app.py:2713`, `packages/atif-cli/src/atif_cli/app.py:2937`, and `packages/atif-cli/src/atif_cli/app.py:3710`; test `packages/atif-cli/tests/test_app.py:769` | exit 77, kind `root_refused`; with the override a WARNING is logged |
 | `--since` and `--until` take a span back from now (`90m`, `12h`, `30d`, `2w`), an ISO 8601 date or timestamp (UTC unless it carries an offset), or `all`; `--until` must be after `--since`; the instant must fall in the years 1 to 9999. `sessions`, `find`, and `search` parse them with one function | CLI | `packages/atif-cli/src/atif_cli/scope.py:58-105`; tests `packages/atif-cli/tests/test_scope.py` | exit 64, kind `invalid_input`, naming the flag |
 | `--kind` takes `interactive`, `one_shot_job`, `turn_audit`, several separated by commas, or `all`; the names are the values of `session_outcomes.kind`, declared once | CLI | `packages/atif-cli/src/atif_cli/scope.py:127-148`, `packages/atif-duck/src/atif_duck/domain/authorship.py:69` | exit 64, naming the accepted values |
 | A session argument is a full id or a prefix that exactly one session id starts with; a full id wins over longer ids that start with it | CLI | `packages/atif-cli/src/atif_cli/read.py:650-676` | exit 65 `session_not_found` when nothing matches; exit 64 `ambiguous_session`, listing up to five candidates, when more than one does |
@@ -217,7 +217,7 @@ Both stages run only when `analyze` is given `--narrate` or `--review`
 | Both `cost_estimate` counters filter on `model_name IS NOT NULL`, because user steps carry no model and would otherwise make every session look like a pricing gap | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2103-2108`; test `packages/atif-duck/tests/test_duck_views.py:446` |
 | An absent or unattachable Lance store degrades to an empty `message_embeddings` TABLE with the right schema, so `semantic_search` always binds | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1788-1811`; tests `packages/atif-duck/tests/test_vss.py:209` and `packages/atif-duck/tests/test_vss.py:345` |
 | Exit codes are a stable wire contract: `EXIT_CODES` is the workspace's one table, atif-converter carries no codes of its own (`convert` translates its typed errors), and no number is ever reassigned, so the retired `harbor_missing` keeps 127 | `packages/atif-cli/src/atif_cli/errors.py:5-17`, `packages/atif-cli/src/atif_cli/errors.py:29-79` |
-| `terminal` versus transient decides the `embed` exit code, so an unattended lane can stop retrying instead of burning identical ticks | `packages/atif-embed/src/atif_embed/domain/errors.py:17-26`, `packages/atif-cli/src/atif_cli/app.py:1355-1371`, `packages/atif-cli/src/atif_cli/app.py:3304-3311` |
+| `terminal` versus transient decides the `embed` exit code, so an unattended lane can stop retrying instead of burning identical ticks | `packages/atif-embed/src/atif_embed/domain/errors.py:17-26`, `packages/atif-cli/src/atif_cli/app.py:1355-1371`, `packages/atif-cli/src/atif_cli/app.py:3332-3339` |
 
 ## Calculations
 
@@ -285,7 +285,7 @@ perceived pipeline admits a session only at 2 or more pairs
   from spending. `packages/atif-analytics/src/atif_analytics/application/analyze.py:125`,
   `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:372`,
   `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:436`,
-  `packages/atif-cli/src/atif_cli/app.py:2774`,
+  `packages/atif-cli/src/atif_cli/app.py:2802`,
   `packages/atif-embed/src/atif_embed/application/embed.py:72`; tests
   `packages/atif-analytics/tests/test_analyze_hosts.py:179` and
   `packages/atif-analytics/tests/test_analyze_hosts.py:192`.
@@ -364,11 +364,11 @@ perceived pipeline admits a session only at 2 or more pairs
   lane passes `--max-sessions 1000000 --max-cost-usd 1000000`, values the corpus cannot
   reach, so the session and cost ceilings bind only a run someone starts by hand with the
   defaults. The same line passes neither `--narrate` nor `--review`, so the cron never
-  pays for those two stages. `scripts/atif-sql-refresh.sh:772-791`.
+  pays for those two stages. `scripts/atif-sql-refresh.sh:786-805`.
 - **Narrate and review are opt-in:** each runs only when `analyze` is given its flag,
   because narrate makes one model call per window of every session and review reads what
   narrate wrote. `packages/atif-analytics/src/atif_analytics/application/analyze.py:62-84`,
-  `packages/atif-cli/src/atif_cli/app.py:2909`.
+  `packages/atif-cli/src/atif_cli/app.py:2937`.
 
 ### Model selection
 
@@ -495,7 +495,7 @@ perceived pipeline admits a session only at 2 or more pairs
   so an unattended lane exits 78 and suppresses retries instead of burning identical
   ticks. `packages/atif-embed/src/atif_embed/domain/embedding_guard.py:3-18`,
   `packages/atif-embed/src/atif_embed/domain/errors.py:35-47`,
-  `packages/atif-cli/src/atif_cli/app.py:3304-3311`.
+  `packages/atif-cli/src/atif_cli/app.py:3332-3339`.
 - **Embedding is local unless a hosted provider is named or already in use, and a hosted
   provider that can't be called ends the run:** the provider is `gemma`, which runs on
   this machine, unless `ATIF_SQL_EMBED_PROVIDER` names another or the corpus's stores
@@ -518,7 +518,7 @@ perceived pipeline admits a session only at 2 or more pairs
   `packages/atif-embed/tests/test_pydantic_ai_embedder.py:975`.
 - **Embed requires an explicit scope:** a bare `atif-sql embed` is a real run and exits 64,
   so a full backfill cannot happen from a mistyped command; `--dry-run` needs no scope
-  because it spends nothing. `packages/atif-cli/src/atif_cli/app.py:3043-3047`, `packages/atif-cli/src/atif_cli/app.py:3257-3267`.
+  because it spends nothing. `packages/atif-cli/src/atif_cli/app.py:3071-3075`, `packages/atif-cli/src/atif_cli/app.py:3285-3295`.
 - **`skip_vss` escape hatch:** registration can skip both the `message_embeddings` view
   and the `semantic_search` macro, because the backfill writes the store the view reads
   and binding it first would be circular. `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2374-2380`;
@@ -566,7 +566,7 @@ perceived pipeline admits a session only at 2 or more pairs
   and snippet; `search` orders equal distances by session and step; `sessions` breaks
   ties by session id and corpus, so a cursor names one position.
   `packages/atif-cli/src/atif_cli/scope.py:9-13`, `packages/atif-cli/src/atif_cli/find.py:61-67`,
-  `packages/atif-cli/src/atif_cli/app.py:3909-3911`, `packages/atif-cli/src/atif_cli/sessions.py:63-65`.
+  `packages/atif-cli/src/atif_cli/app.py:3937-3939`, `packages/atif-cli/src/atif_cli/sessions.py:63-65`.
 - **A step reference is one string everywhere:** `atif://<corpus>/<session>#<from>-<to>`.
   `sessions`, `find`, `search`, and `read` print it, and `read` takes it in place of a
   session id. `packages/atif-cli/src/atif_cli/read.py:144-149`, `packages/atif-cli/src/atif_cli/read.py:157-172`.
@@ -582,7 +582,7 @@ perceived pipeline admits a session only at 2 or more pairs
   03:40 (lake maintenance, then one timed vector scan per corpus, no model call).
   [The CLI reference](../reference/cli.md#cron) has the table of what each lane runs and
   how to keep the free lanes alone.
-  `packages/atif-cli/src/atif_cli/cron.py:49-57`, `scripts/atif-sql-refresh.sh:731`.
+  `packages/atif-cli/src/atif_cli/cron.py:49-57`, `scripts/atif-sql-refresh.sh:745`.
 - **`cron install` never writes a crontab:** it prints the block for a human to paste,
   after checking `crontab -l`. `packages/atif-cli/src/atif_cli/cron.py:495-538`.
 
