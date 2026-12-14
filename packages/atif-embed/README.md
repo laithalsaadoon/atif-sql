@@ -57,13 +57,24 @@ Three adapters sit behind the port, one per kind of row:
 - `infrastructure/pydantic_ai_embedder.py` calls the three vendor APIs through
   pydantic-ai's `Embedder`. It cuts the texts into requests of the row's size,
   runs them under a semaphore, and retries a transient failure itself (ten
-  attempts, exponential 2 to 60 seconds) with each SDK's own retries off. A
+  attempts, exponential 2 to 60 seconds) with each SDK's own retries off.
+  Each client is built with the vendor's own endpoint stated
+  (`api.openai.com`, `generativelanguage.googleapis.com`, `api.cohere.com`),
+  so `OPENAI_BASE_URL`, `GOOGLE_GEMINI_BASE_URL` or `CO_API_URL` set for
+  another tool does not move a request, and no gateway setting exists. A
   rejected key or an unknown model raises `EmbeddingProviderMisconfigured`,
   which ends the run. A request refused for another reason is sent again in
-  halves until the text at fault is alone, so one refused text costs one row.
-  A used-up quota keeps the vectors already returned and stops further
-  requests. It asserts one vector per text, re-normalizes a vector it had to
-  cut to the width, and returns `None` for one that is not finite.
+  halves until the text at fault is alone, so one refused text costs one row;
+  a request that raises an error pydantic-ai has no class for is narrowed the
+  same way. A text refused as too long is sent again as its first half, up
+  to three times. Three texts refused alone, with nothing answered and no
+  request that failed transiently, also end the run as misconfigured: a
+  width the model does not serve looks like that. A used-up quota keeps the
+  vectors already returned and stops further requests. It asserts one vector
+  per text: a request answered with another count has each of its texts sent
+  once more alone, so a request of N bills 2N texts at worst. It
+  re-normalizes a vector it had to cut to the width, and returns `None` for
+  one that is not finite.
 
 Adding a provider is a row in the table and, for a vendor's API, a model class
 in that last adapter.
@@ -249,7 +260,11 @@ permanent and search would rank against pre-fix text undetectably.
 `truncated` marks rows whose source text exceeded the selected provider's
 character cap (50,000, or 24,000 under `openai` and `google`) and embedded
 head-only, so a search that never matches content past the cap is
-attributable rather than mysterious.
+attributable rather than mysterious. It also marks a row whose text was
+under the cap and that a vendor's API still refused as too long: the adapter
+embeds the first half of such a text and reports its slot
+(`ReportsShortenedTexts` in `domain/ports.py`), and the backfill sets the
+flag.
 
 ## Bounded loss
 
@@ -319,7 +334,8 @@ already paid for is thrown away:
   pydantic-ai's transient errors under the same policy;
 - a rejected key or an unknown model ends the run
   (`EmbeddingProviderMisconfigured`) instead of filling every slot with
-  `None`, since no sibling batch can succeed under it.
+  `None`, since no sibling batch can succeed under it. One or two texts a
+  vendor's API refuses do not: each costs its own row.
 
 Every adapter failure surfaces as a `DomainError` subclass
 (`EmbeddingProviderUnavailable` / `EmbeddingResponseInvalid` /
