@@ -67,21 +67,6 @@ lists every variable.
 
 `packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:68-197`
 
-### `AnthropicBedrockProvider`
-
-```py
-class AnthropicBedrockProvider:
-```
-
-The `anthropic`-family `LlmStructuredProvider` adapter. It sends an Anthropic Messages body whose
-`output_config.format` carries the schema after the Anthropic SDK's `transform_schema`, joins only
-the `text` blocks of the response (it may open with a `thinking` block), and folds a string enum
-value that differs from the schema only in letter case onto the declared member before pydantic
-validation. A `refusal` stop reason raises `RefusalError`, a `max_tokens` stop retries once at one
-effort step lower, and any other stop reason but `end_turn` raises `ProviderUnavailable`.
-
-`packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:130-288`
-
 ### `build_examples`
 
 ```py
@@ -123,17 +108,18 @@ is stale even though no source byte moved.
 def build_structured_provider(
     spec: ModelSpec,
     *,
-    region: str,
+    region: str | None = None,
     concurrency: int = 16,
     usage: UsageAccumulator | None = None,
 ) -> LlmStructuredProvider:
 ```
 
-Returns the adapter for `spec.family`, bound to `spec` at construction: `AnthropicBedrockProvider`
-for `anthropic` and `OpenAiBedrockProvider` otherwise. Each adapter module is imported only when
-its family is asked for, so building one provider never loads the other SDK.
+Returns the one adapter, `PydanticAiStructuredProvider`, bound to `spec` at construction, whichever
+host `spec` names. `region` is the AWS Region of the `bedrock-runtime` endpoint: the `bedrock` host
+needs it and no other host reads it. The adapter's module, and pydantic-ai with it, is imported when
+a provider is built, so importing atif-models or loading its settings loads neither.
 
-`packages/atif-models/src/atif_models/infrastructure/providers.py:20-34`
+`packages/atif-models/src/atif_models/infrastructure/providers.py:20-35`
 
 ### `compact_lake`
 
@@ -309,14 +295,16 @@ queried across the switch.
 class EmbedSettings(BaseSettings):
 ```
 
-Env-driven settings for the embedding pipeline: the provider (`gemma` or `cohere`), each provider's
-model, the local model's variant, the output width, batch size, concurrency, the AWS Region, and
-the Lance store directory. `for_corpus` decides a provider or variant the environment left unset
-from the stores a corpus holds vectors in, and `for_corpora` does the same for a read across
-several corpora.
+Env-driven settings for the embedding pipeline: the provider (`gemma`, `cohere`, `openai`,
+`google`, or `cohere-api`), a paid provider's model when it is not its row's default, the local
+model's variant, the output width, batch size, concurrency, the AWS Region, and the Lance store
+directory. What the selected provider embeds with, which widths it emits, and where its store
+lives come from its row of the provider table (`provider_spec`). `for_corpus` decides a provider
+or variant the environment left unset from the stores a corpus holds vectors in, and
+`for_corpora` does the same for a read across several corpora.
 [Configuration](configuration.md#embeddings) lists each variable.
 
-`packages/atif-embed/src/atif_embed/infrastructure/settings.py:142-445` (`EmbedSettings`)
+`packages/atif-embed/src/atif_embed/infrastructure/settings.py:135-502` (`EmbedSettings`)
 
 ### `EmptySessionError`
 
@@ -332,7 +320,7 @@ The conversion produced no trajectory because the session held no convertible ev
 
 ```py
 def estimate_cost(
-    spec: ModelSpec,
+    spec: ModelCard,
     *,
     input_tokens: int,
     output_tokens: int,
@@ -347,7 +335,7 @@ zero. `long_input_tokens` and `long_output_tokens` are the part of the totals fr
 spec's long-context threshold; they bill at the long rates, the rest at the standard rates, and a
 spec without long rates bills them at the standard rates.
 
-`packages/atif-models/src/atif_models/domain/registry.py:270-300`
+`packages/atif-models/src/atif_models/domain/registry.py:529-559`
 
 ### `fence_id`
 
@@ -451,16 +439,20 @@ snapshot expiry, and how much of a tool result the text index reads.
 class LlmSettings(BaseSettings):
 ```
 
-Env-driven model selection for the LLM analytics pipelines, and the only place a Bedrock model id is
-resolved from configuration. Settings load refuses an `llm_family` outside `RUNNABLE_FAMILIES`
-(`openai` and `anthropic`), the families with a wired adapter. Each of the six stages has a size
-field, `llm_size_classify` through `llm_size_review`. Narrate and review also have an
-`llm_model_*` and an `llm_effort_*` field, and the review model defaults to `claude-sonnet-5-5`.
+Env-driven model selection for the LLM analytics pipelines, and where a stage's host and model id
+are resolved from configuration. `llm_host` is who receives the calls and bills them: `bedrock`,
+the default, or `openai`, `anthropic`, or `google`. Each of the six stages has a size field,
+`llm_size_classify` through `llm_size_review`, and a model field, `llm_model_classify` through
+`llm_model_review`, that takes a model's `name` or `host:name`. Narrate and review also have an
+`llm_effort_*` field. Settings load refuses an `llm_family` the host serves no model of and a
+model the registry or the host can't resolve, each with the choices. A family the environment
+left unset follows the host, and an unset review model is `claude-sonnet-5-5` where the host
+serves it and the stage's size elsewhere.
 `spec_for(pipeline)` resolves a stage to its `ModelSpec`: the named model when one is set, else the
-stage's size in the configured family, with the stage's effort applied.
+stage's size in the configured family on the configured host, with the stage's effort applied.
 [Configuration](configuration.md#models-for-analysis) lists each variable.
 
-`packages/atif-models/src/atif_models/infrastructure/settings.py:37-133`
+`packages/atif-models/src/atif_models/infrastructure/settings.py:45-205`
 
 ### `LlmStructuredProvider`
 
@@ -469,11 +461,13 @@ stage's size in the configured family, with the stage's effort applied.
 class LlmStructuredProvider(Protocol):
 ```
 
-The port for one structured-output call, one adapter per backend, deliberately narrow: its single
-`classify_structured` method takes system text, a prompt, and a schema type, and raises `RefusalError`
-terminally or `ProviderUnavailable` retryably.
+The port for one structured-output call, deliberately narrow. Its `classify_structured` method
+takes system text, a prompt, and a schema type, and raises `RefusalError` (terminal for the unit),
+`ProviderUnavailable` (retryable), or `ProviderMisconfigured` (terminal for the run). Its read-only
+`usage` member holds the running token totals of the provider's calls, which the cost ceiling
+prices a run from.
 
-`packages/atif-models/src/atif_models/domain/ports.py:130-147`
+`packages/atif-models/src/atif_models/domain/ports.py:151-178`
 
 ### `MACRO_NAMES`
 
@@ -601,36 +595,45 @@ id is `fence_id(message)`, then the `FRICTION_REQUEST` line.
 
 ```py
 @dataclass(frozen=True, slots=True)
-class ModelSpec:
+class ModelCard:
     family: Family
     size: Size
-    model_id: str
+    name: str
     pricing_in: float | None
     pricing_out: float | None
     max_completion_tokens: int = DEFAULT_MAX_COMPLETION_TOKENS
     reasoning_effort: ReasoningEffort = DEFAULT_REASONING_EFFORT
-    supports_strict_json: bool = True
     long_context_threshold: int | None = None
     long_pricing_in: float | None = None
     long_pricing_out: float | None = None
     chars_per_token: float = 4.0
     max_output_tokens: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ModelSpec(ModelCard):
+    host: Host
+    model_id: str
 ```
 
 `max_output_tokens` is the model's own output limit (reasoning tokens included), where
 `max_completion_tokens` is the cap a call sends; `with_full_output(spec)` returns the spec with the
-cap raised to the limit, which is what the narrate stage sends. `NAMED_MODELS` holds models that
-sit behind no size alias (`gpt-6.1-terra`); `resolve_model(name)` returns one, and
-`LlmSettings.spec_for` uses it when a pipeline has a `llm_model_<pipeline>` setting.
+cap raised to the limit, which is what the narrate stage sends. `MODELS` holds each model under its
+own name, the two behind no size alias included (`gpt-6.1-sol` and `gpt-6-astra`).
+`resolve_model(name, host)` returns a model by its `name` on `host`, or by `host:name` on the host
+that text names, and `LlmSettings.spec_for` uses it when a pipeline has a `llm_model_<pipeline>`
+setting.
 
-One concrete model behind a `(family, size)` alias, carrying its Bedrock model id, USD-per-1M-token
-prices that may be `None`, and whether the family supports native strict-JSON structured output.
+One model on one host. A `ModelCard` holds what is true of the model on each host that serves it:
+its family, its size class, its name, USD-per-1M-token prices that may be `None`, and its limits.
+`ModelSpec` adds the `host` that receives the call and the `model_id` that host takes, a Bedrock
+inference-profile id or the vendor's own id.
 Past `long_context_threshold` input tokens the vendor bills the whole request at `long_pricing_in`
 and `long_pricing_out`, and `None` means one rate across the window. `chars_per_token` is the
-family's measured characters per token on rendered transcripts, which the dry-run plans use to turn
-a prompt length into tokens.
+family's characters per token on rendered transcripts, measured for GPT-6 and Claude 5.5 and an
+assumption for Gemini, which the dry-run plans use to turn a prompt length into tokens.
 
-`packages/atif-models/src/atif_models/domain/registry.py:49-102`
+`packages/atif-models/src/atif_models/domain/registry.py:81-138`
 
 ### `narration_prompt`
 
@@ -655,18 +658,6 @@ text and can repeat it.
 
 `packages/atif-analytics/src/atif_analytics/application/prompts.py:1114-1170`
 
-### `OpenAiBedrockProvider`
-
-```py
-class OpenAiBedrockProvider:
-```
-
-The default `LlmStructuredProvider` adapter, for the `openai` family, satisfying the port structurally
-rather than by inheritance. It sends a chat-completions body with a strict `response_format` JSON
-schema, and a `length` finish reason retries once at one `reasoning_effort` step lower.
-
-`packages/atif-models/src/atif_models/infrastructure/openai_bedrock.py:81-246`
-
 ### `prompt_digest`
 
 ```py
@@ -679,6 +670,42 @@ column of the narration, story, finding and review rows, so two rows with differ
 written by the same instructions.
 
 `packages/atif-analytics/src/atif_analytics/application/prompts.py:1593-1607`
+
+### `ProviderMisconfigured`
+
+```py
+class ProviderMisconfigured(DomainError):
+    def __init__(self, message: str, *, host: str, hint: str = "") -> None:
+```
+
+Terminal error for the run: a named configuration error that no retry can fix. The adapter
+raises it for an authentication or permission failure, a model the host does not have, a
+feature the model lacks, an exhausted quota, a missing key or SDK, or AWS credentials that do
+not resolve. Any other rejected request raises `ProviderUnavailable` for its one unit. A pipeline queues nothing
+for a unit that failed this way and ends the run. `host` is the host that was called, and `hint`
+says what to change and holds no credential value. `atif_analytics.application.analyze` re-exports
+the class for atif-cli.
+
+`packages/atif-models/src/atif_models/domain/ports.py:63-78`
+
+### `PydanticAiStructuredProvider`
+
+```py
+class PydanticAiStructuredProvider:
+```
+
+The `LlmStructuredProvider` adapter for every host, satisfying the port structurally rather than by
+inheritance. Each call is one `pydantic_ai.direct.model_request` that asks for the host's native
+structured output with the schema in strict mode, at the spec's output cap and reasoning effort.
+The spec's host and family pick one of five routes: the OpenAI Responses API or Anthropic Messages
+on `bedrock-runtime`, the same two protocols on the vendor's own API, or the Gemini Developer API.
+It records usage first, raises `RefusalError` on a `content_filter` finish, retries a `length`
+finish once at one effort step lower, joins the text parts past any thinking part, and folds a
+string enum value that differs from the schema only in letter case onto the declared member before
+pydantic validation. A transient error is retried under tenacity, ten attempts at most, and then
+raised as `ProviderUnavailable`. Constructing it builds no client and reads no credential.
+
+`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:448-666`
 
 ### `QuiescencePolicy`
 
@@ -903,9 +930,14 @@ Runs the LLM stages in order (classify, conflicts, friction, perceived, narrate 
 `narrate=True`, and review when `review=True`) over one shared corpus
 reader and one run budget, returning a per-stage summary dict; the `skip_*` flags subtract individual
 stages, and `source` says where session data comes from (atif-cli passes the lake's when the lake
-holds the corpus; the default reads the per-session files).
+holds the corpus; the default reads the per-session files). It raises `ProviderMisconfigured` when
+a model host rejects a stage's calls for a reason no retry can fix: the rows finished before it are
+written and stamped, nothing is queued for the rejected units, and no later stage runs. Three
+functions beside it read the settings and call no model: `selected_stages` lists the stages a set
+of flags runs, `analyze_models` gives the host and model each stage calls, and
+`check_analyze_hosts` says whether each of those hosts has a credential.
 
-`packages/atif-analytics/src/atif_analytics/application/analyze.py:45-171`
+`packages/atif-analytics/src/atif_analytics/application/analyze.py:120-259`
 
 ### `run_backfill`
 
@@ -923,9 +955,11 @@ async def run_backfill(
 ```
 
 Discovers unembedded steps, embeds them, and appends to the Lance store; all its ports default to
-None and are constructed lazily so a dry run never loads boto3.
+None and are constructed lazily, so a dry run loads none of boto3, ONNX Runtime, and pydantic-ai. A
+real run that was given no embedder first checks that the selected provider's libraries are
+installed and, for a vendor API, that one of its key variables is set.
 
-`packages/atif-embed/src/atif_embed/application/embed.py:63-294`
+`packages/atif-embed/src/atif_embed/application/embed.py:63-300`
 
 ### `scan_source_root`
 
