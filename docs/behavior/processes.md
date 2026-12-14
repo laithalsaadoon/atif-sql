@@ -263,7 +263,7 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:2121`
 2. Refuse to run as uid 0 unless `ATIF_SQL_ALLOW_ROOT=1`, exit 77 (`:2304`, `:517`), then resolve
    the output caps from the flags and their env defaults (`:2318`).
 3. Resolve the corpus root and the expected embedder identity, then open an
-   in-memory DuckDB connection (`:2103-2115`).
+   in-memory DuckDB connection (`:2337-2347`).
 4. Attach the lake when it exists, its schema is current, and it holds the
    corpus: every raw relation is then a view over the lake's tables scoped to
    that corpus, and nothing loads before the statement runs
@@ -403,9 +403,14 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:2766`
 6. When a host rejects a stage's call for a reason no retry can change (a missing or refused
    credential, a model the host does not serve, a used-up quota), the stage raises
    `ProviderMisconfigured` out of `run_analyze`. The rows finished before it are written and
-   stamped, no rejected unit is queued for retry, no later stage runs, and the command exits 78
+   stamped, no rejected unit is queued for retry, no later stage runs, and the command exits 78,
+   kind `host_not_ready`
    (`packages/atif-analytics/src/atif_analytics/application/analyze.py:143-147`,
-   `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:219`).
+   `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:219`,
+   `packages/atif-cli/src/atif_cli/app.py:2965-2976`). A request the host rejects for any other
+   reason, an input over the context window for one, is that one unit's: it goes to the retry
+   queue with the attempt counted and the run carries on
+   (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:937-975`).
 7. Emit the per-stage summary carrying `budget_exhausted` and, on a real run,
    `llm_spent_usd`:
    `packages/atif-analytics/src/atif_analytics/application/analyze.py:254-256`,
@@ -695,10 +700,13 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:3093`
    API a rejected key or an unknown model is not a failed row: the adapter raises
    `EmbeddingProviderMisconfigured`, which is terminal, and the command exits 78
    (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:632-633`,
-   `packages/atif-embed/src/atif_embed/domain/errors.py:101-111`).
+   `packages/atif-embed/src/atif_embed/domain/errors.py:101-111`). The adapter raises the same
+   error when a call ends with three or more texts refused one at a time, no request answered,
+   and none lost to a transient failure or a used-up quota; one or two refused texts are
+   failed rows (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:868-872`).
 9. Delete stale rows under the same uuid before appending the fixed-size
    float32 array frame, so text that changed cannot leave two rows fanning the
-   kNN join out: `packages/atif-embed/src/atif_embed/application/embed.py:234-239`,
+   kNN join out: `packages/atif-embed/src/atif_embed/application/embed.py:243-248`,
    `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:660`.
 10. Compact every eight chunks to bound fragment count, and once more on the
    way out. Each compaction is `OPTIMIZE` and then `VACUUM LANCE`, which drops
@@ -883,10 +891,10 @@ one (`cohere`, `openai`, `google`, or `cohere-api`) and the second through
    `embed --limit 500` (`:750`, `:731`). The `llm` lane runs
    `analyze --no-dry-run --llm-only --max-sessions 1000000 --max-cost-usd 1000000`,
    the only line in the file that makes `analyze` spend, with both caps set out of reach on
-   purpose (`:680`). That line passes neither `--narrate` nor `--review`, so the lane runs the
+   purpose (`:791`). That line passes neither `--narrate` nor `--review`, so the lane runs the
    four judgment stages. When it exits 78, which `analyze` does when a model host the run calls
-   has no credential or rejects the run's calls, the lane logs one `TERMINAL` line and fails
-   after it. The `materialize` lane then runs one extra
+   has no credential or answers with a named configuration error, the lane logs one `TERMINAL`
+   line and fails after it (`:792-794`). The `materialize` lane then runs one extra
    `materialize --agent codex` pass over the Codex rollouts, with no embed
    step (`:835`).
 8. On embed exit 78, write a terminal marker that records the store path, its
@@ -894,7 +902,7 @@ one (`cohere`, `openai`, `google`, or `cohere-api`) and the second through
    installed and whether it is ready to call (for a vendor API, its key set),
    and suppress further embeds for that corpus until one of them
    changes; every other nonzero exit stays transient and retries next tick
-   (`:630-635`, `:603-622`).
+   (`:735-740`, `:708-727`).
 9. The `compact` lane runs `atif-sql lake compact --memory-limit 2GiB` once
    (not per corpus; `ATIF_SQL_REFRESH_COMPACT_MEMORY_LIMIT` changes the
    budget) under a 4G scope, after taking the materialize lane's lock too (waiting up to
