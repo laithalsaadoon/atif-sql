@@ -637,10 +637,85 @@ class TestHostAnswers:
         run(provider)
         summary = provider.usage.summary()
         assert summary["calls"] == 1
-        # Gemini's density in the registry is 3.0 characters per token.
+        # Three UTF-8 bytes to a token at most, and this text is one byte per character.
         assert summary["input_tokens"] == math.ceil(len("sys prompt" + "user prompt") / 3.0)
         assert summary["output_tokens"] == math.ceil(len(OK_JSON) / 3.0)
-        assert len([line for line in captured_logs if "reported no token usage" in line]) == 1
+        assert len([line for line in captured_logs if "counting an estimate" in line]) == 1
+
+    @pytest.mark.parametrize(
+        ("target", "reply"),
+        [
+            ("openai:gpt-6-luna", {k: v for k, v in openai_reply().items() if k != "usage"}),
+            ("bedrock:gpt-6-luna", {k: v for k, v in openai_reply().items() if k != "usage"}),
+            (
+                "google:gemini-4-hydrogen",
+                {k: v for k, v in google_reply().items() if k != "usageMetadata"},
+            ),
+            (
+                "anthropic:claude-haiku-5-5",
+                anthropic_reply() | {"usage": {"input_tokens": 0, "output_tokens": 0}},
+            ),
+        ],
+        ids=["openai", "bedrock-gpt", "google", "anthropic"],
+    )
+    def test_the_estimate_does_not_undercount_text_that_is_a_token_per_character(
+        self, target: str, reply: dict[str, Any]
+    ):
+        """Kanji and kana run about a token each, at three UTF-8 bytes each."""
+        prompt = "漢字仮名" * 1000
+        provider = wire_provider(target, Wire((200, reply)))
+        anyio.run(lambda: provider.classify_structured(system="系統", prompt=prompt, schema=Triage))
+        assert provider.usage.summary()["input_tokens"] >= len(prompt) + len("系統")
+
+    def test_the_estimate_is_never_below_the_models_measured_density(self):
+        """Claude's 2.2 characters per token is denser than three bytes per token."""
+        reply = anthropic_reply() | {"usage": {"input_tokens": 0, "output_tokens": 0}}
+        provider = wire_provider("anthropic:claude-haiku-5-5", Wire((200, reply)))
+        run(provider)
+        summary = provider.usage.summary()
+        assert summary["input_tokens"] == math.ceil(len("sys prompt" + "user prompt") / 2.2)
+        assert summary["output_tokens"] == math.ceil(len(OK_JSON) / 2.2)
+
+    def test_a_response_that_reports_output_and_no_input_has_its_input_estimated(
+        self, captured_logs: list[str]
+    ):
+        reply = openai_reply()
+        reply["usage"] = {
+            "input_tokens": 0,
+            "input_tokens_details": {"cached_tokens": 0},
+            "output_tokens": 300,
+            "output_tokens_details": {"reasoning_tokens": 250},
+            "total_tokens": 300,
+        }
+        provider = wire_provider("openai:gpt-6-luna", Wire((200, reply)))
+        run(provider)
+        summary = provider.usage.summary()
+        assert summary["input_tokens"] == math.ceil(len("sys prompt" + "user prompt") / 3.0)
+        assert (summary["output_tokens"], summary["reasoning_tokens"]) == (300, 250)
+        assert len([line for line in captured_logs if "counting an estimate" in line]) == 1
+
+    def test_a_response_that_reports_input_and_no_output_has_its_output_estimated(self):
+        reply = openai_reply()
+        reply["usage"] = {
+            "input_tokens": 1000,
+            "input_tokens_details": {"cached_tokens": 800},
+            "output_tokens": 0,
+            "output_tokens_details": {"reasoning_tokens": 0},
+            "total_tokens": 1000,
+        }
+        provider = wire_provider("openai:gpt-6-luna", Wire((200, reply)))
+        run(provider)
+        summary = provider.usage.summary()
+        assert (summary["input_tokens"], summary["cached_tokens"]) == (1000, 800)
+        assert summary["output_tokens"] == math.ceil(len(OK_JSON) / 3.0)
+
+    def test_a_response_that_reports_both_sides_is_counted_as_reported(
+        self, captured_logs: list[str]
+    ):
+        provider = wire_provider("openai:gpt-6-luna", Wire((200, openai_reply())))
+        run(provider)
+        assert provider.usage.summary()["input_tokens"] == 1000
+        assert not [line for line in captured_logs if "counting an estimate" in line]
 
     def test_a_long_bedrock_haiku_call_is_marked_long_from_the_hosts_own_usage(self):
         heavy = anthropic_reply(tokens_in=60_000, cache_read=40_000, cache_write=1)

@@ -304,6 +304,11 @@ _ERROR_TEXT_LIMIT = 500
 #: set to one space) would match all through ordinary words.
 _MIN_SECRET_LENGTH = 8
 
+#: UTF-8 bytes per token at most, for the size-based usage estimate. English
+#: runs near four bytes to a token and kanji or kana near three (one token
+#: for a three-byte character), so three does not under-count either.
+_ESTIMATE_BYTES_PER_TOKEN = 3.0
+
 
 class LengthTruncation(ProviderUnavailable):
     """Internal marker for a response cut off at the output-token cap.
@@ -1179,7 +1184,7 @@ class PydanticAiStructuredProvider:
             raise
         except Exception as exc:  # the port raises domain errors only, whatever an SDK raises
             raise self._domain_error(exc) from exc
-        return self._parse(response, schema, sent_characters=len(system) + len(prompt))
+        return self._parse(response, schema, sent=(system, prompt))
 
     @retry(
         stop=stop_after_attempt(MAX_ATTEMPTS),
@@ -1325,7 +1330,7 @@ class PydanticAiStructuredProvider:
         )
 
     def _parse(
-        self, response: ModelResponse, schema: type[SchemaT], *, sent_characters: int
+        self, response: ModelResponse, schema: type[SchemaT], *, sent: tuple[str, str]
     ) -> SchemaT:
         """Text parts → json → enum-case fold → ``schema.model_validate``.
 
@@ -1335,13 +1340,13 @@ class PydanticAiStructuredProvider:
         :meth:`classify_structured`), anything but ``stop`` →
         :class:`ProviderUnavailable`.
 
-        ``sent_characters`` is the length of the system prompt and the
-        prompt, read only when the response reports no usage
+        ``sent`` is the system prompt and the prompt, read only when the
+        response leaves a side of its usage at zero
         (:meth:`_estimated_usage`).
         """
         usage = to_call_usage(response.usage)
-        if usage.input_tokens == 0 and usage.output_tokens == 0:
-            usage = self._estimated_usage(response, sent_characters)
+        if usage.input_tokens == 0 or usage.output_tokens == 0:
+            usage = self._estimated_usage(response, usage, sent)
         if is_long_context(self._spec, usage.input_tokens):
             usage = dataclasses.replace(usage, long_context=True)
         self.usage.add(usage)
@@ -1382,29 +1387,47 @@ class PydanticAiStructuredProvider:
             msg = f"structured output failed pydantic validation ({exc.error_count()} errors): {problems}"
             raise ProviderUnavailable(msg) from exc
 
-    def _estimated_usage(self, response: ModelResponse, sent_characters: int) -> CallUsage:
-        """Usage for a response whose host reported none, estimated from its size.
+    def _estimated_usage(
+        self, response: ModelResponse, reported: CallUsage, sent: tuple[str, str]
+    ) -> CallUsage:
+        """``reported`` with each side the host left at zero estimated from the text's size.
 
         An answered call billed tokens, so counting zero would hide it from
-        the cost ceiling and the usage line. What is known is how much text
-        went out and how much came back: each is divided by the model's
-        measured characters per token. Thinking the host did and did not
-        return is not in the estimate, so it is a floor, and the WARNING says
-        an estimate was counted.
+        the cost ceiling and the usage line. A host can leave out all of its
+        usage, or the input alone. What is known is the text that went out
+        and the text that came back. Each is measured in UTF-8 bytes and
+        divided by the smaller of the model's measured characters per token
+        and :data:`_ESTIMATE_BYTES_PER_TOKEN`: a character count would
+        under-count kanji and kana, which run about a token each, some three
+        times over. A side the host did report is kept as it is.
+
+        Thinking the host did and did not return is not in the estimate of
+        the output, and the WARNING says an estimate was counted. A response
+        with no text and no reported output has an output of zero, and
+        nothing is said when no side changes.
         """
-        received = sum(len(part.content) for part in response.parts if isinstance(part, TextPart))
-        density = self._spec.chars_per_token
-        usage = CallUsage(
-            input_tokens=math.ceil(sent_characters / density),
-            output_tokens=math.ceil(received / density),
-        )
-        logger.warning(
-            "{}: the host reported no token usage for a response; counting an estimate from "
-            "the text sent and received (in={} out={}), which leaves out any thinking",
-            self.provider,
-            usage.input_tokens,
-            usage.output_tokens,
-        )
+        divisor = min(self._spec.chars_per_token, _ESTIMATE_BYTES_PER_TOKEN)
+
+        def tokens(*texts: str) -> int:
+            return math.ceil(sum(len(text.encode("utf-8")) for text in texts) / divisor)
+
+        usage = reported
+        if reported.input_tokens == 0:
+            usage = dataclasses.replace(usage, input_tokens=tokens(*sent))
+        if reported.output_tokens == 0:
+            received = (part.content for part in response.parts if isinstance(part, TextPart))
+            usage = dataclasses.replace(usage, output_tokens=tokens(*received))
+        if usage != reported:
+            logger.warning(
+                "{}: the host reported no token usage for a side of a response (in={} out={}); "
+                "counting an estimate from the size of the text (in={} out={}), which leaves "
+                "out any thinking",
+                self.provider,
+                reported.input_tokens,
+                reported.output_tokens,
+                usage.input_tokens,
+                usage.output_tokens,
+            )
         return usage
 
 
