@@ -316,7 +316,7 @@ class TestRoute:
         ("target", "model_class", "client_class"),
         [
             ("bedrock:gpt-6-luna", "OpenAIResponsesModel", "AsyncBedrockOpenAI"),
-            ("bedrock:claude-haiku-5-5", "AnthropicModel", "AsyncAnthropicBedrock"),
+            ("bedrock:claude-haiku-5-5", "BedrockClaudeModel", "AsyncAnthropicBedrock"),
             ("openai:gpt-6-luna", "OpenAIResponsesModel", "AsyncOpenAI"),
             ("anthropic:claude-haiku-5-5", "AnthropicModel", "AsyncAnthropic"),
             ("google:gemini-4-hydrogen", "GoogleModel", "Client"),
@@ -510,7 +510,21 @@ class TestClaudeBody:
         assert wire.body["max_tokens"] == 128_000
         assert wire.body["stream"] is False
 
-    @pytest.mark.parametrize("target", ["bedrock:claude-haiku-5-5", "anthropic:claude-haiku-5-5"])
+    def test_fable_keeps_native_output_on_bedrock_where_pydantic_ai_alone_switches_it_off(self):
+        """The reason for the Bedrock subclass; when the plain class agrees, the subclass can go."""
+        from pydantic_ai.models.anthropic import AnthropicModel
+
+        spec = resolve_model("bedrock:claude-fable-5-2")
+        ours: Any = build_model(spec, region="us-east-1")
+        assert isinstance(ours, AnthropicModel)
+        assert ours.profile.get("supports_json_schema_output") is True
+        plain = AnthropicModel(spec.model_id, provider=ours._provider)
+        assert plain.profile.get("supports_json_schema_output") is False
+        sent = _sent("bedrock:claude-fable-5-2").body["output_config"]["format"]
+        assert sent["type"] == "json_schema"
+        assert sent == _sent("bedrock:claude-haiku-5-5").body["output_config"]["format"]
+
+    @pytest.mark.parametrize("target", CLAUDE_MODELS)
     def test_the_schema_is_closed_and_its_constraints_leave_the_wire(self, target: str):
         """Claude rejects numeric and length bounds in a schema; pydantic still enforces them."""
         schema = _sent(target).body["output_config"]["format"]["schema"]

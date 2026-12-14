@@ -11,14 +11,22 @@ Three tables, and the functions that join them:
   model it serves. A host is who receives the request and bills it: Amazon
   Bedrock, or a vendor's own API.
 * :data:`SIZE_ALIASES` maps a (family, size) pair to a model name, so a
-  pipeline asks for ``small``, ``medium`` or ``large`` and never for a model.
+  pipeline asks for a size and never for a model.
 
 This module is the ONLY place in the atif-sql workspace where a chat model id
 is written down. Every id and price carries where and when it was read.
 
-Sizes follow each vendor's own tiers: OpenAI's Luna (fast, high volume), Sol
-(balanced) and Astra (highest intelligence); Anthropic's Haiku, Sonnet and
-Opus; Google's Flash-Lite, Hydrogen and Carbon.
+A size is a class of model that means the same on every vendor, so a
+pipeline's size picks a comparable model whichever family runs it:
+
+==========  ==============  ===================  ======================
+size        openai          anthropic            google
+==========  ==============  ===================  ======================
+``small``   GPT-6 Luna      Claude Haiku 5.5     Gemini 3.5 Flash-Lite
+``medium``  GPT-6.1 Terra   Claude Sonnet 5.5    Gemini 4 Hydrogen
+``large``   GPT-6.2 Sol     Claude Opus 5.5      Gemini 4 Neon
+``xlarge``  GPT-6.3 Astra   Claude Fable 5.2     Gemini 4 Carbon
+==========  ==============  ===================  ======================
 
 Pricing is USD per 1M tokens, standard tier, at the vendor's list price. A
 vendor's own API bills list price, and so do Bedrock's GLOBAL inference
@@ -35,11 +43,13 @@ from typing import Literal
 
 Family = Literal["openai", "anthropic", "google"]
 Host = Literal["bedrock", "openai", "anthropic", "google"]
-Size = Literal["small", "medium", "large"]
+Size = Literal["small", "medium", "large", "xlarge"]
 
 #: Reasoning levels, in atif-sql's own words; each adapter route translates
-#: them. GPT-6 Luna and GPT-6.1 Terra accept all six. The Sol and Astra models
-#: and the Claude 5.5 models accept ``low`` through ``max`` (no ``none``).
+#: them. GPT-6 Luna and GPT-6.1 Terra accept all six. The Sol and Astra
+#: models, the Claude 5.5 models and Claude Fable 5.2 accept ``low`` through
+#: ``max`` (no ``none``; Claude's five levels are listed at
+#: platform.claude.com/docs/en/build-with-claude/effort, read 2026-12-14).
 #: Gemini has thinking levels instead: ``minimal`` to ``high`` on 3.5
 #: Flash-Lite, ``low`` to ``xhigh`` on 4 Hydrogen and 4 Neon, ``low`` to
 #: ``high`` on 4 Carbon, so ``none`` becomes the lowest level the model has
@@ -73,8 +83,8 @@ class ModelCard:
     """What is true of one model on every host that serves it.
 
     ``name`` is the model's own name, the key of :data:`MODELS`. ``size`` is
-    the tier it sits in or nearest; only :data:`SIZE_ALIASES` decides which
-    model a size resolves to.
+    the class it belongs to; only :data:`SIZE_ALIASES` decides which model of
+    a class a size resolves to.
 
     ``pricing_in`` / ``pricing_out`` are USD per 1M tokens (``None`` when
     unknown — :func:`estimate_cost` tolerates that by returning ``None``).
@@ -173,7 +183,7 @@ _CARDS: tuple[ModelCard, ...] = (
     ),
     ModelCard(
         family="openai",
-        size="medium",
+        size="large",
         name="gpt-6.1-sol",
         max_output_tokens=128_000,
         pricing_in=2.00,
@@ -184,10 +194,10 @@ _CARDS: tuple[ModelCard, ...] = (
         chars_per_token=_GPT6_CHARS_PER_TOKEN,
     ),
     # GPT-6.2 Sol: in OpenAI's API since 2026-11-17, the vendor's current
-    # balanced model.
+    # Sol model.
     ModelCard(
         family="openai",
-        size="medium",
+        size="large",
         name="gpt-6.2-sol",
         max_output_tokens=128_000,
         pricing_in=2.00,
@@ -199,7 +209,7 @@ _CARDS: tuple[ModelCard, ...] = (
     ),
     ModelCard(
         family="openai",
-        size="large",
+        size="xlarge",
         name="gpt-6-astra",
         max_output_tokens=128_000,
         pricing_in=10.00,
@@ -210,10 +220,10 @@ _CARDS: tuple[ModelCard, ...] = (
         chars_per_token=_GPT6_CHARS_PER_TOKEN,
     ),
     # GPT-6.3 Astra: in OpenAI's API since 2026-12-11, the vendor's current
-    # highest tier, at a lower price than GPT-6 Astra.
+    # highest class, at a lower price than GPT-6 Astra.
     ModelCard(
         family="openai",
-        size="large",
+        size="xlarge",
         name="gpt-6.3-astra",
         max_output_tokens=128_000,
         pricing_in=8.00,
@@ -223,8 +233,7 @@ _CARDS: tuple[ModelCard, ...] = (
         long_pricing_out=60.00,
         chars_per_token=_GPT6_CHARS_PER_TOKEN,
     ),
-    # GPT-6.1 Terra sits between Luna and Sol in price. ``size`` is the tier
-    # it sits nearest.
+    # GPT-6.1 Terra sits between Luna and Sol in price.
     ModelCard(
         family="openai",
         size="medium",
@@ -244,8 +253,8 @@ _CARDS: tuple[ModelCard, ...] = (
     # the full 1M window at the standard rate. Max output tokens: 128,000 on
     # each model's Bedrock card (read 2026-11-15) and on
     # platform.claude.com/docs/en/about-claude/models/overview (read
-    # 2026-12-14); probed 2026-11-15 on Bedrock, the models reject 128,001 by
-    # name.
+    # 2026-12-14); probed 2026-11-15 on Bedrock, the three 5.5 models reject
+    # 128,001 by name.
     ModelCard(
         family="anthropic",
         size="small",
@@ -276,6 +285,26 @@ _CARDS: tuple[ModelCard, ...] = (
         pricing_out=20.00,
         chars_per_token=_CLAUDE55_CHARS_PER_TOKEN,
     ),
+    # Claude Fable 5.2, the class above Opus: $8/$40 with the full 1M window
+    # at the standard rate ("Claude 4.6 and later models (except Claude Haiku
+    # 5.5) ... include the full 1M token context window at standard pricing"),
+    # 128K max output, five effort levels with ``high`` the API default and
+    # adaptive thinking always on, and JSON outputs through
+    # ``output_config.format`` ("available on every model"). Read 2026-12-14
+    # at platform.claude.com/docs/en/about-claude/models/overview,
+    # /about-claude/pricing, /build-with-claude/effort and
+    # /build-with-claude/structured-outputs. Its tokenizer density is the
+    # family's measured figure, not one measured on this model: the pricing
+    # page puts every Claude model from 4.7 on under one tokenizer.
+    ModelCard(
+        family="anthropic",
+        size="xlarge",
+        name="claude-fable-5-2",
+        max_output_tokens=128_000,
+        pricing_in=8.00,
+        pricing_out=40.00,
+        chars_per_token=_CLAUDE55_CHARS_PER_TOKEN,
+    ),
     # --- Google ------------------------------------------------------------
     # Prices: ai.google.dev/gemini-api/docs/pricing, paid tier, read
     # 2026-12-14. One rate across the 1,048,576-token window: no
@@ -300,15 +329,14 @@ _CARDS: tuple[ModelCard, ...] = (
     ),
     ModelCard(
         family="google",
-        size="large",
+        size="xlarge",
         name="gemini-4-carbon",
         max_output_tokens=_GEMINI_MAX_OUTPUT,
         pricing_in=4.00,
         pricing_out=20.00,
         chars_per_token=_GEMINI_CHARS_PER_TOKEN,
     ),
-    # Gemini 4 Neon sits between Hydrogen and Carbon in price. ``size`` is
-    # the tier it sits nearest.
+    # Gemini 4 Neon sits between Hydrogen and Carbon in price.
     ModelCard(
         family="google",
         size="large",
@@ -327,10 +355,11 @@ MODELS: dict[str, ModelCard] = {card.name: card for card in _CARDS}
 HOST_MODEL_IDS: dict[Host, dict[str, str]] = {
     # Bedrock GLOBAL inference-profile ids. Every one is listed ACTIVE by
     # ``aws bedrock list-inference-profiles --region us-east-1`` on
-    # 2026-12-14. Luna, 6.1 Sol, 6 Astra and the three Claude ids answered a
-    # structured-output call in us-east-1 on 2026-10-12, 6.1 Terra on
-    # 2026-11-15, and 6.2 Sol on 2026-12-14 (as did Luna, Haiku and Sonnet
-    # again, through the pydantic-ai adapter).
+    # 2026-12-14. Luna, 6.1 Sol, 6 Astra and the three Claude 5.5 ids
+    # answered a structured-output call in us-east-1 on 2026-10-12, and 6.1
+    # Terra on 2026-11-15. Through the pydantic-ai adapter on 2026-12-14:
+    # Luna, 6.1 Terra, 6.2 Sol, Haiku, Sonnet and Fable 5.2 (which also took
+    # ``max_tokens`` 128,000 there).
     "bedrock": {
         "gpt-6-luna": "global.openai.gpt-6-luna",
         "gpt-6.1-sol": "global.openai.gpt-6.1-sol",
@@ -341,6 +370,7 @@ HOST_MODEL_IDS: dict[Host, dict[str, str]] = {
         "claude-haiku-5-5": "global.anthropic.claude-haiku-5-5",
         "claude-sonnet-5-5": "global.anthropic.claude-sonnet-5-5",
         "claude-opus-5-5": "global.anthropic.claude-opus-5-5",
+        "claude-fable-5-2": "global.anthropic.claude-fable-5-2",
     },
     # OpenAI's API takes the model's own name
     # (developers.openai.com/api/docs/models/<name>, read 2026-12-14).
@@ -359,6 +389,7 @@ HOST_MODEL_IDS: dict[Host, dict[str, str]] = {
         "claude-haiku-5-5": "claude-haiku-5-5",
         "claude-sonnet-5-5": "claude-sonnet-5-5",
         "claude-opus-5-5": "claude-opus-5-5",
+        "claude-fable-5-2": "claude-fable-5-2",
     },
     # The Gemini Developer API takes the model's own name; all four are
     # stable ids (ai.google.dev/gemini-api/docs/models, read 2026-12-14).
@@ -370,19 +401,23 @@ HOST_MODEL_IDS: dict[Host, dict[str, str]] = {
     },
 }
 
-#: The model each (family, size) pair resolves to. A model behind no alias
-#: (``gpt-6.1-terra``, ``gemini-4-neon``) is reachable by name only, through a
-#: pipeline's ``ATIF_SQL_LLM_MODEL_<PIPELINE>`` setting.
+#: The model each (family, size) pair resolves to: the vendor's current
+#: model of that class. A model behind no alias (``gpt-6.1-sol`` and
+#: ``gpt-6-astra``, which 6.2 Sol and 6.3 Astra succeed) is reachable by name
+#: only, through a pipeline's ``ATIF_SQL_LLM_MODEL_<PIPELINE>`` setting.
 SIZE_ALIASES: dict[tuple[Family, Size], str] = {
     ("openai", "small"): "gpt-6-luna",
-    ("openai", "medium"): "gpt-6.1-sol",
-    ("openai", "large"): "gpt-6-astra",
+    ("openai", "medium"): "gpt-6.1-terra",
+    ("openai", "large"): "gpt-6.2-sol",
+    ("openai", "xlarge"): "gpt-6.3-astra",
     ("anthropic", "small"): "claude-haiku-5-5",
     ("anthropic", "medium"): "claude-sonnet-5-5",
     ("anthropic", "large"): "claude-opus-5-5",
+    ("anthropic", "xlarge"): "claude-fable-5-2",
     ("google", "small"): "gemini-3.5-flash-lite",
     ("google", "medium"): "gemini-4-hydrogen",
-    ("google", "large"): "gemini-4-carbon",
+    ("google", "large"): "gemini-4-neon",
+    ("google", "xlarge"): "gemini-4-carbon",
 }
 
 

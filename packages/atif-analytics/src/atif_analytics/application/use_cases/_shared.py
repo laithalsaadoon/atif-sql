@@ -39,7 +39,7 @@ def build_provider(
     """One provider per pipeline run, sized per atif-models settings.
 
     Size assignments (atif-models ``LlmSettings``): classify=small,
-    conflicts=large, friction=small, perceived=medium, narrate=small, and
+    conflicts=xlarge, friction=small, perceived=large, narrate=small, and
     review by model name (medium, another vendor's where the host serves
     one) — all resolved through the atif-models registry (no model id is
     written down here), on the host the settings name. The adapter is the

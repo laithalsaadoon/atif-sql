@@ -4,7 +4,7 @@
 
 Reads complete session transcripts from the MATERIALIZED corpus and emits one
 row per session into the ``session_classifications`` sharded cache with
-work_category, goal, and confidence fields. It runs on the SMALL model tier.
+work_category, goal, and confidence fields. It runs on the SMALL model size.
 
 Only ``interactive`` sessions are classified (``session_kind`` in
 :mod:`atif_analytics.domain.transcript`, the rule atif-duck's

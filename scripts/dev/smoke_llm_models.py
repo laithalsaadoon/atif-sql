@@ -7,7 +7,7 @@ Calls each named model once through the adapter
 builds, with a tiny schema at the registry defaults (reasoning effort high,
 output cap 32,000), verifies the output parses through pydantic, and prints
 per-model latency, usage and estimated cost. With no ``--model`` it calls the
-small, medium and large model of the host's own family.
+model of each size in the host's own family.
 
 Costs real money (fractions of a cent per call) and needs the host's
 credential in the environment: ``OPENAI_API_KEY``, ``ANTHROPIC_API_KEY``,
@@ -53,6 +53,7 @@ from atif_models.domain.registry import (
     Host,
     ModelSpec,
     ReasoningEffort,
+    Size,
     estimate_cost,
     resolve,
     resolve_model,
@@ -208,12 +209,12 @@ async def _smoke_one(spec: ModelSpec, options: Options) -> bool:
 
 
 def _specs(options: Options) -> list[ModelSpec]:
-    """The named models on the host, or the three sizes of the host's own family."""
+    """The named models on the host, or each size's model in the host's own family."""
     if options.models:
         specs = [resolve_model(name, options.host) for name in options.models]
     else:
         family = HOST_DEFAULT_FAMILY[options.host]
-        specs = [resolve(size, family, options.host) for size in ("small", "medium", "large")]
+        specs = [resolve(size, family, options.host) for size in get_args(Size)]
     specs = [replace(spec, reasoning_effort=options.effort) for spec in specs]
     return [with_full_output(spec) for spec in specs] if options.full_output else specs
 
@@ -225,7 +226,7 @@ def _options(argv: list[str]) -> Options:
         "--model",
         action="append",
         default=[],
-        help="a model name the host serves (repeatable); default: the host's three sizes",
+        help="a model name the host serves (repeatable); default: one model per size",
     )
     parser.add_argument("--region", default="us-east-1", help="AWS Region, for --host bedrock")
     parser.add_argument(

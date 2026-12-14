@@ -4,7 +4,7 @@
 
 Runs classify + friction + conflicts + perceived with ``--no-dry-run
 --limit 3`` against the real materialized corpus at ``/tmp/atif-e2e``
-(small for classify and friction, large for conflicts, medium for
+(small for classify and friction, xlarge for conflicts, large for
 perceived, in the family the host and ``ATIF_SQL_LLM_FAMILY`` select — the
 size assignments through the atif-models registry). ``--host`` names who
 receives the calls, and ``--model`` sends every pipeline to one model by

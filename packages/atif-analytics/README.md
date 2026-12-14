@@ -8,8 +8,8 @@ The v2 analytics pipelines over the materialized ATIF corpus:
   render session transcripts under the documented caps, and classify through
   `atif_models.domain.ports.LlmStructuredProvider` (structured outputs from
   the host `ATIF_SQL_LLM_HOST` names: Amazon Bedrock by default, or OpenAI's,
-  Anthropic's or Google's own API; sizes classify=small, conflicts=large,
-  friction=small, perceived=medium). `classify` labels `work_category` and `goal` only.
+  Anthropic's or Google's own API; sizes classify=small, conflicts=xlarge,
+  friction=small, perceived=large). `classify` labels `work_category` and `goal` only.
   `classify` and `conflicts` skip non-interactive sessions (`turn_audit`,
   `one_shot_job`), and `friction` and `perceived` read human turns only.
   The transcripts carry user and agent turns and tool calls with their

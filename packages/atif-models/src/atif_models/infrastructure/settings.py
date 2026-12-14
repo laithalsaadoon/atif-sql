@@ -84,17 +84,19 @@ class LlmSettings(BaseSettings):
         )
         raise ValueError(msg)
 
-    # Per-pipeline size assignments (CONTRACT-V2 §Pipeline size assignments):
-    # conflicts is the hardest judgment task (large), friction is a
-    # per-message enum (small). classify moved to small on 2026-09-27 when
-    # its schema shrank to work category + goal; the trajectory pipeline (and
-    # its size) left the same day.
+    # Per-pipeline size assignments (CONTRACT-V2 §Pipeline size assignments).
+    # A size is a class of model, the same class in every family
+    # (:data:`atif_models.domain.registry.SIZE_ALIASES`): conflicts is the
+    # hardest judgment task (xlarge, the Astra class), friction is a
+    # per-message enum (small, the Luna class). classify moved to small on
+    # 2026-09-27 when its schema shrank to work category + goal; the
+    # trajectory pipeline (and its size) left the same day.
     llm_size_classify: Size = "small"
-    llm_size_conflicts: Size = "large"
+    llm_size_conflicts: Size = "xlarge"
     llm_size_friction: Size = "small"
-    # perceived judges user-visible evidence over full transcripts — medium.
-    # Env: ATIF_SQL_LLM_SIZE_PERCEIVED.
-    llm_size_perceived: Size = "medium"
+    # perceived judges user-visible evidence over full transcripts: large,
+    # the Sol class. Env: ATIF_SQL_LLM_SIZE_PERCEIVED.
+    llm_size_perceived: Size = "large"
     # Any pipeline can be pointed at one model by name without moving another:
     # the model wins over the pipeline's size alias and brings its own family.
     # A name is one :func:`atif_models.domain.registry.resolve_model` accepts

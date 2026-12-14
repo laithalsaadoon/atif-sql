@@ -224,7 +224,7 @@ async def _conflicts_async(
         t0 = time.monotonic()
         # Budget-checked sub-batches; ``i`` advances by what was actually
         # SENT so a mid-chunk stop leaves the remainder unstamped. Conflicts
-        # runs on the LARGE model over full transcripts, so this is the
+        # runs on the XLARGE model over full transcripts, so this is the
         # stage where one unchecked gather overshoots hardest.
         chunk, results = await gather_under_budget(
             pending[i : i + chunk_size],

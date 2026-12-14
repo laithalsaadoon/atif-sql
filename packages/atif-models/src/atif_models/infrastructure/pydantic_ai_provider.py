@@ -63,7 +63,7 @@ import asyncio
 import dataclasses
 import json
 import os
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, cast, override
 
 import anyio
 from loguru import logger
@@ -338,9 +338,13 @@ def _anthropic_model(
     spec: ModelSpec, region: str | None, http_client: httpx2.AsyncClient | None
 ) -> Model:
     """Claude on Anthropic's API, or through ``InvokeModel`` on ``bedrock-runtime``."""
+    from functools import cached_property
+
     from anthropic import AsyncAnthropic, Timeout
     from anthropic.lib.bedrock import AsyncAnthropicBedrock
     from pydantic_ai.models.anthropic import AnthropicModel
+    from pydantic_ai.profiles import merge_profile
+    from pydantic_ai.profiles.anthropic import AnthropicModelProfile
     from pydantic_ai.providers.anthropic import AnthropicProvider
 
     # A timeout of the client's own also keeps a call at the model's full
@@ -349,18 +353,44 @@ def _anthropic_model(
     # which on Bedrock is a second IAM action
     # (``bedrock:InvokeModelWithResponseStream``).
     timeout = Timeout(REQUEST_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS)
-    if spec.host == "bedrock":
-        client = AsyncAnthropicBedrock(
-            aws_region=region, timeout=timeout, max_retries=0, http_client=http_client
-        )
-    else:
+    if spec.host != "bedrock":
         client = AsyncAnthropic(
             api_key=_require_key(spec.host),
             timeout=timeout,
             max_retries=0,
             http_client=http_client,
         )
-    return AnthropicModel(spec.model_id, provider=AnthropicProvider(anthropic_client=client))
+        return AnthropicModel(spec.model_id, provider=AnthropicProvider(anthropic_client=client))
+
+    class BedrockClaudeModel(AnthropicModel):
+        """``AnthropicModel`` for a registry model on Bedrock, with native output left on.
+
+        pydantic-ai switches native structured output off for some Claude
+        models on the Bedrock client, by name prefix, after it has applied
+        any ``profile=`` argument, so only a subclass can switch it back.
+        Its prefix ``claude-fable-5`` covers Claude Fable 5.2, which does
+        take ``output_config.format`` through ``InvokeModel`` (answered with
+        schema-valid JSON in us-east-1 on 2026-12-14). Every Claude model
+        the registry gives a Bedrock id has answered such a call, so the
+        flag is on for all of them.
+        """
+
+        @cached_property
+        @override
+        def profile(self) -> AnthropicModelProfile:
+            return cast(
+                "AnthropicModelProfile",
+                merge_profile(
+                    super().profile, AnthropicModelProfile(supports_json_schema_output=True)
+                ),
+            )
+
+    bedrock_client = AsyncAnthropicBedrock(
+        aws_region=region, timeout=timeout, max_retries=0, http_client=http_client
+    )
+    return BedrockClaudeModel(
+        spec.model_id, provider=AnthropicProvider(anthropic_client=bedrock_client)
+    )
 
 
 def _google_model(spec: ModelSpec, http_client: httpx2.AsyncClient | None) -> Model:

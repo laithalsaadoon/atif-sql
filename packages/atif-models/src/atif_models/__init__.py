@@ -3,7 +3,7 @@
 """atif-models: model registry + structured-output LLM client.
 
 Owns CONTRACT-V2.md §Model registry and §Client contract — size aliases
-(small/medium/large) resolve, per family and per host, to the id that host
+(small/medium/large/xlarge) resolve, per family and per host, to the id that host
 takes for a model (a Bedrock GLOBAL inference-profile id, or a vendor's own),
 and the ``LlmStructuredProvider`` port turns (system, prompt, pydantic
 schema) into a validated schema instance. NO other atif-sql package

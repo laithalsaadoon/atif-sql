@@ -40,12 +40,46 @@ class TestDefaults:
         assert settings.llm_concurrency == 16
         assert settings.llm_size_classify == "small"
         assert not hasattr(settings, "llm_size_trajectory")
-        assert settings.llm_size_conflicts == "large"
+        assert settings.llm_size_conflicts == "xlarge"
         assert settings.llm_size_friction == "small"
-        assert settings.llm_size_perceived == "medium"
+        assert settings.llm_size_perceived == "large"
         assert settings.llm_size_narrate == "small"
         assert settings.llm_size_review == "medium"
         assert settings.llm_model_review == "claude-sonnet-5-5" == REVIEW_DEFAULT_MODEL
+
+    def test_each_pipelines_default_model_on_bedrock_and_on_openais_api(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        """classify, friction and narrate are small; perceived is large; conflicts is xlarge."""
+        settings = _settings()
+        assert {
+            name: settings.spec_for(name).model_id for name in PIPELINES if name != "review"
+        } == {
+            "classify": "global.openai.gpt-6-luna",
+            "friction": "global.openai.gpt-6-luna",
+            "narrate": "global.openai.gpt-6-luna",
+            "perceived": "global.openai.gpt-6.2-sol",
+            "conflicts": "global.openai.gpt-6.3-astra",
+        }
+        monkeypatch.setenv("ATIF_SQL_LLM_HOST", "openai")
+        settings = _settings()
+        assert {name: settings.spec_for(name).model_id for name in PIPELINES} == {
+            "classify": "gpt-6-luna",
+            "friction": "gpt-6-luna",
+            "narrate": "gpt-6-luna",
+            "perceived": "gpt-6.2-sol",
+            "review": "gpt-6.1-terra",
+            "conflicts": "gpt-6.3-astra",
+        }
+
+    def test_the_models_the_sizes_named_before_stay_one_setting_away(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("ATIF_SQL_LLM_MODEL_PERCEIVED", "gpt-6.1-sol")
+        monkeypatch.setenv("ATIF_SQL_LLM_MODEL_CONFLICTS", "gpt-6-astra")
+        settings = _settings()
+        assert settings.spec_for("perceived").model_id == "global.openai.gpt-6.1-sol"
+        assert settings.spec_for("conflicts").model_id == "global.openai.gpt-6-astra"
 
     def test_an_install_with_no_setting_calls_bedrock_for_every_pipeline(self):
         """Nobody's billing moves on upgrade: unset, every call goes where it went before."""
@@ -101,8 +135,8 @@ class TestHost:
                 "anthropic",
                 {
                     "classify": "claude-haiku-5-5",
-                    "conflicts": "claude-opus-5-5",
-                    "perceived": "claude-sonnet-5-5",
+                    "conflicts": "claude-fable-5-2",
+                    "perceived": "claude-opus-5-5",
                     "review": "claude-sonnet-5-5",
                 },
             ),
@@ -111,7 +145,7 @@ class TestHost:
                 {
                     "classify": "gemini-3.5-flash-lite",
                     "conflicts": "gemini-4-carbon",
-                    "perceived": "gemini-4-hydrogen",
+                    "perceived": "gemini-4-neon",
                     "review": "gemini-4-hydrogen",
                 },
             ),
@@ -141,7 +175,14 @@ class TestFamily:
         monkeypatch.setenv("ATIF_SQL_LLM_FAMILY", "anthropic")
         settings = _settings()
         assert settings.llm_family == "anthropic"
-        assert settings.spec_for("conflicts").model_id == "global.anthropic.claude-opus-5-5"
+        assert {name: settings.spec_for(name).model_id for name in PIPELINES} == {
+            "classify": "global.anthropic.claude-haiku-5-5",
+            "friction": "global.anthropic.claude-haiku-5-5",
+            "narrate": "global.anthropic.claude-haiku-5-5",
+            "perceived": "global.anthropic.claude-opus-5-5",
+            "conflicts": "global.anthropic.claude-fable-5-2",
+            "review": "global.anthropic.claude-sonnet-5-5",
+        }
 
     @pytest.mark.parametrize(
         ("host", "family", "serving"),
@@ -177,9 +218,9 @@ class TestFamily:
 class TestSpecFor:
     def test_spec_for_resolves_pipeline_to_model(self):
         settings = _settings()
-        assert settings.spec_for("conflicts") is resolve("large")
+        assert settings.spec_for("conflicts") is resolve("xlarge")
         assert settings.spec_for("friction") is resolve("small")
-        assert settings.spec_for("perceived") is resolve("medium")
+        assert settings.spec_for("perceived") is resolve("large")
         assert settings.spec_for("friction").model_id == "global.openai.gpt-6-luna"
 
     def test_narrate_runs_on_the_small_tier_and_takes_an_override(
@@ -190,8 +231,8 @@ class TestSpecFor:
         assert _settings().spec_for("narrate") is resolve("medium")
 
     def test_perceived_size_env_override(self, monkeypatch: pytest.MonkeyPatch):
-        monkeypatch.setenv("ATIF_SQL_LLM_SIZE_PERCEIVED", "large")
-        assert _settings().spec_for("perceived") is resolve("large")
+        monkeypatch.setenv("ATIF_SQL_LLM_SIZE_PERCEIVED", "xlarge")
+        assert _settings().spec_for("perceived") is resolve("xlarge")
 
     def test_unknown_pipeline_raises_keyerror(self):
         settings = _settings()
@@ -240,7 +281,7 @@ class TestModelPerPipeline:
 
     def test_an_empty_value_is_the_size_alias(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setenv("ATIF_SQL_LLM_MODEL_CONFLICTS", "")
-        assert _settings().spec_for("conflicts") is resolve("large")
+        assert _settings().spec_for("conflicts") is resolve("xlarge")
 
 
 class TestNarrateModelAndEffort:
@@ -259,7 +300,7 @@ class TestNarrateModelAndEffort:
         assert (spec.pricing_in, spec.pricing_out, spec.max_output_tokens) == (1.0, 5.0, 128_000)
         # Every other pipeline still resolves through its size alias.
         assert settings.spec_for("classify") is resolve("small")
-        assert settings.spec_for("perceived") is resolve("medium")
+        assert settings.spec_for("perceived") is resolve("large")
 
     def test_a_named_model_brings_its_own_family(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setenv("ATIF_SQL_LLM_MODEL_NARRATE", "claude-haiku-5-5")
@@ -369,7 +410,7 @@ class TestReviewModel:
         assert review.size != "small"
         # The run's family setting is untouched, and so is every other pipeline.
         assert settings.llm_family == "openai"
-        assert settings.spec_for("perceived") is resolve("medium")
+        assert settings.spec_for("perceived") is resolve("large")
 
     @pytest.mark.parametrize(
         ("host", "setting", "model_id"),
@@ -394,7 +435,7 @@ class TestReviewModel:
     ):
         monkeypatch.setenv("ATIF_SQL_LLM_HOST", "google")
         monkeypatch.setenv("ATIF_SQL_LLM_SIZE_REVIEW", "large")
-        assert _settings().spec_for("review").model_id == "gemini-4-carbon"
+        assert _settings().spec_for("review").model_id == "gemini-4-neon"
 
     def test_the_model_and_the_effort_can_be_set_for_review_alone(
         self, monkeypatch: pytest.MonkeyPatch

@@ -36,7 +36,7 @@ from atif_models.domain.registry import (
 )
 
 FAMILIES: tuple[Family, ...] = ("openai", "anthropic", "google")
-SIZES: tuple[Size, ...] = ("small", "medium", "large")
+SIZES: tuple[Size, ...] = ("small", "medium", "large", "xlarge")
 
 
 def _unpriced(pricing_in: float | None = None) -> ModelSpec:
@@ -110,6 +110,7 @@ class TestModelIds:
             ("claude-haiku-5-5", "global.anthropic.claude-haiku-5-5"),
             ("claude-sonnet-5-5", "global.anthropic.claude-sonnet-5-5"),
             ("claude-opus-5-5", "global.anthropic.claude-opus-5-5"),
+            ("claude-fable-5-2", "global.anthropic.claude-fable-5-2"),
         ],
     )
     def test_bedrock_takes_a_global_inference_profile_id(self, name: str, model_id: str):
@@ -117,8 +118,8 @@ class TestModelIds:
         assert (spec.host, spec.name, spec.model_id) == ("bedrock", name, model_id)
         assert set(HOST_MODEL_IDS["bedrock"]) >= {name}
 
-    def test_bedrock_serves_nothing_but_those_nine(self):
-        assert len(HOST_MODEL_IDS["bedrock"]) == 9
+    def test_bedrock_serves_nothing_but_those_ten(self):
+        assert len(HOST_MODEL_IDS["bedrock"]) == 10
         assert all(
             model_id == f"global.{MODELS[name].family}.{name}"
             for name, model_id in HOST_MODEL_IDS["bedrock"].items()
@@ -158,14 +159,17 @@ class TestResolve:
         ("family", "size", "name"),
         [
             ("openai", "small", "gpt-6-luna"),
-            ("openai", "medium", "gpt-6.1-sol"),
-            ("openai", "large", "gpt-6-astra"),
+            ("openai", "medium", "gpt-6.1-terra"),
+            ("openai", "large", "gpt-6.2-sol"),
+            ("openai", "xlarge", "gpt-6.3-astra"),
             ("anthropic", "small", "claude-haiku-5-5"),
             ("anthropic", "medium", "claude-sonnet-5-5"),
             ("anthropic", "large", "claude-opus-5-5"),
+            ("anthropic", "xlarge", "claude-fable-5-2"),
             ("google", "small", "gemini-3.5-flash-lite"),
             ("google", "medium", "gemini-4-hydrogen"),
-            ("google", "large", "gemini-4-carbon"),
+            ("google", "large", "gemini-4-neon"),
+            ("google", "xlarge", "gemini-4-carbon"),
         ],
     )
     def test_each_size_alias_names_its_model_on_every_host_that_serves_it(
@@ -183,6 +187,41 @@ class TestResolve:
         assert set(SIZE_ALIASES.values()) <= set(MODELS)
         for (family, size), name in SIZE_ALIASES.items():
             assert (MODELS[name].family, MODELS[name].size) == (family, size)
+
+    def test_a_size_is_the_same_class_of_model_in_every_family(self):
+        """Luna, Haiku, Flash-Lite; Terra, Sonnet, Hydrogen; Sol, Opus, Neon; Astra, Fable, Carbon."""
+        by_size = {
+            size: {family: SIZE_ALIASES[(family, size)] for family in FAMILIES} for size in SIZES
+        }
+        assert by_size == {
+            "small": {
+                "openai": "gpt-6-luna",
+                "anthropic": "claude-haiku-5-5",
+                "google": "gemini-3.5-flash-lite",
+            },
+            "medium": {
+                "openai": "gpt-6.1-terra",
+                "anthropic": "claude-sonnet-5-5",
+                "google": "gemini-4-hydrogen",
+            },
+            "large": {
+                "openai": "gpt-6.2-sol",
+                "anthropic": "claude-opus-5-5",
+                "google": "gemini-4-neon",
+            },
+            "xlarge": {
+                "openai": "gpt-6.3-astra",
+                "anthropic": "claude-fable-5-2",
+                "google": "gemini-4-carbon",
+            },
+        }
+
+    @pytest.mark.parametrize("family", FAMILIES)
+    def test_a_larger_size_always_costs_more_within_a_family(self, family: Family):
+        cards = [MODELS[SIZE_ALIASES[(family, size)]] for size in SIZES]
+        prices = [(card.pricing_in or 0.0, card.pricing_out or 0.0) for card in cards]
+        assert prices == sorted(prices)
+        assert len(set(prices)) == len(SIZES)
 
     def test_a_family_the_host_does_not_serve_names_the_hosts_that_do(self):
         with pytest.raises(
@@ -228,9 +267,12 @@ class TestResolveModel:
         assert resolve_model("gpt-6-luna") is resolve("small")
         assert resolve_model("bedrock:gpt-6-luna") is resolve_model("gpt-6-luna", "bedrock")
 
-    def test_terra_and_neon_are_reachable_by_name_and_behind_no_alias(self):
-        """Naming a model is opt-in: the aliases every pipeline defaults to don't reach it."""
-        assert {"gpt-6.1-terra", "gemini-4-neon"} <= set(MODELS) - set(SIZE_ALIASES.values())
+    def test_the_models_behind_no_alias_are_the_two_that_6_2_sol_and_6_3_astra_succeed(self):
+        """Naming a model is opt-in: the aliases every pipeline defaults to don't reach these."""
+        assert set(MODELS) - set(SIZE_ALIASES.values()) == {"gpt-6.1-sol", "gpt-6-astra"}
+        assert (MODELS["gpt-6.1-sol"].size, MODELS["gpt-6-astra"].size) == ("large", "xlarge")
+
+    def test_terra_and_neon_carry_their_own_prices(self):
         terra = resolve_model("gpt-6.1-terra")
         assert terra.model_id == "global.openai.gpt-6.1-terra"
         assert (terra.family, terra.pricing_in, terra.pricing_out) == ("openai", 1.0, 5.0)
@@ -287,6 +329,7 @@ class TestPricing:
             ("claude-haiku-5-5", (0.10, 0.50), (0.50, 2.50)),
             ("claude-sonnet-5-5", (2.0, 10.0), (None, None)),
             ("claude-opus-5-5", (4.0, 20.0), (None, None)),
+            ("claude-fable-5-2", (8.0, 40.0), (None, None)),
             ("gemini-3.5-flash-lite", (0.30, 2.50), (None, None)),
             ("gemini-4-hydrogen", (1.50, 7.50), (None, None)),
             ("gemini-4-carbon", (4.0, 20.0), (None, None)),
@@ -304,7 +347,7 @@ class TestPricing:
         assert (card.long_pricing_in, card.long_pricing_out) == long_pricing
 
     def test_the_table_above_covers_every_model(self):
-        assert len(MODELS) == 13
+        assert len(MODELS) == 14
 
     def test_a_model_costs_the_same_on_every_host_that_serves_it(self):
         """Bedrock's GLOBAL profiles and the vendors' own APIs both bill list price."""
@@ -352,12 +395,15 @@ class TestEstimateCost:
             ("openai", "small", 272_000),
             ("openai", "medium", 272_000),
             ("openai", "large", 272_000),
+            ("openai", "xlarge", 272_000),
             ("anthropic", "small", 100_000),
             ("anthropic", "medium", None),
             ("anthropic", "large", None),
+            ("anthropic", "xlarge", None),
             ("google", "small", None),
             ("google", "medium", None),
             ("google", "large", None),
+            ("google", "xlarge", None),
         ],
     )
     def test_long_context_thresholds(self, family: Family, size: Size, threshold: int | None):

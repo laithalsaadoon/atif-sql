@@ -5,12 +5,12 @@
 Stage order (materializing is atif-corpus's job and embedding is
 atif-embed's, so neither appears here):
 
-1. classify    (small tier; interactive sessions only)
-2. conflicts   (large tier; interactive sessions only)
-3. friction    (small tier; human turns only)
-4. perceived   (medium tier; >= 2 human-AI pairs)
-5. narrate     (small tier; every session; runs only when asked for)
-6. review      (another vendor's medium tier where the host serves one;
+1. classify    (small size; interactive sessions only)
+2. conflicts   (xlarge size; interactive sessions only)
+3. friction    (small size; human turns only)
+4. perceived   (large size; >= 2 human-AI pairs)
+5. narrate     (small size; every session; runs only when asked for)
+6. review      (another vendor's medium size where the host serves one;
                 every session but turn audits; reads the narrations; runs
                 only when asked for)
 
