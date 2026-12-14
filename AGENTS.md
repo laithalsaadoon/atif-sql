@@ -86,10 +86,16 @@ wheel bundles every member; members under `packages/*`):
   each vendor's own protocol to `bedrock-runtime` (the OpenAI Responses API
   for GPT, Anthropic Messages through `InvokeModel` for Claude) and uses
   neither Converse nor the `bedrock-mantle` endpoint. Retries have one owner,
-  the adapter's tenacity policy, with each SDK's own retries off. A request no
-  retry can fix (a rejected or missing credential, an unknown model, a used-up
-  quota) raises `ProviderMisconfigured`, which ends the run instead of filling
-  the retry queue. `infrastructure.readiness` says whether a host has a
+  the adapter's tenacity policy, with each SDK's own retries off. A named
+  configuration error (an authentication or permission failure, a model the host
+  does not have, a feature the model lacks, a used-up quota, a missing key or
+  SDK, AWS credentials that do not resolve) raises `ProviderMisconfigured`,
+  which ends the run instead of filling the retry queue. Any other rejected
+  request, such as a prompt over the model's context window, fails its one
+  unit, which is queued for retry, and the run carries on. Each client is
+  built with its vendor's own endpoint, so an endpoint variable set for
+  another tool (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`) does not move a call;
+  on Bedrock the AWS endpoint configuration is honored as boto3 honors it. `infrastructure.readiness` says whether a host has a
   credential, by presence alone and without calling the host, and its report
   holds variable names and no value. The credential is the one each host's SDK
   reads from the environment (`HOST_KEY_VARIABLES`); no `ATIF_SQL_` setting
@@ -343,10 +349,10 @@ Rules of the road:
   executable code, and `scripts/atif-sql-refresh-selftest.sh` counts it and
   holds every flag the script passes to the installed CLI's `--help`, so run
   the selftest after a change to the script or to a flag it passes. The
-  script exports a Bedrock bearer token from a file and reads no other key:
-  a lane that calls a vendor's own API needs that key variable in the
-  crontab's environment. SECURITY.md says what each paid call sends, and to
-  whom.
+  script exports a Bedrock bearer token from one file and the vendors' API
+  keys from another (`ATIF_SQL_API_KEYS_FILE`, parsed and never sourced), so
+  a key does not sit on a crontab line. SECURITY.md says what each paid call
+  sends, and to whom.
 - loguru only, never stdlib logging (ruff banned-api enforces it).
 - SQL text is constants only. No corpus path may be spliced into a statement:
   `read_json(?)` takes globs and file lists as bound parameters, parquet file
