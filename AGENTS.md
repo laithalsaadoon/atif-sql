@@ -89,13 +89,18 @@ wheel bundles every member; members under `packages/*`):
   the adapter's tenacity policy, with each SDK's own retries off. A named
   configuration error (an authentication or permission failure, a model the host
   does not have, a feature the model lacks, a used-up quota, a missing key or
-  SDK, AWS credentials that do not resolve) raises `ProviderMisconfigured`,
-  which ends the run instead of filling the retry queue. Any other rejected
-  request, such as a prompt over the model's context window, fails its one
-  unit, which is queued for retry, and the run carries on. Each client is
-  built with its vendor's own endpoint, so an endpoint variable set for
-  another tool (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`) does not move a call;
-  on Bedrock the AWS endpoint configuration is honored as boto3 honors it. `infrastructure.readiness` says whether a host has a
+  SDK, AWS credentials or an AWS configuration that do not resolve) raises
+  `ProviderMisconfigured`, which ends the run instead of filling the retry
+  queue. Any other rejected request, such as a prompt over the model's
+  context window, fails its one unit, which is queued for retry with the
+  attempt counted, and the run carries on. Each client is built with its
+  vendor's own endpoint, so a base-URL variable set for another tool
+  (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`) does not move a call, and the
+  headers `ANTHROPIC_CUSTOM_HEADERS` and `OPENAI_CUSTOM_HEADERS` name are not
+  sent. On Bedrock the endpoint is the one the AWS SDK resolves for
+  `bedrock-runtime`, so a person's AWS endpoint configuration and
+  `AWS_CA_BUNDLE` are honored. SECURITY.md lists the variables that still
+  reach a client (`OPENAI_ORG_ID`, the proxy variables). `infrastructure.readiness` says whether a host has a
   credential, by presence alone and without calling the host, and its report
   holds variable names and no value. The credential is the one each host's SDK
   reads from the environment (`HOST_KEY_VARIABLES`); no `ATIF_SQL_` setting
@@ -213,9 +218,13 @@ wheel bundles every member; members under `packages/*`):
   change the answer, so nothing is paid unless a store or the variable says
   so. A store counts once vectors have been written to it, and a store named by
   `ATIF_SQL_LANCE_URI` that can't be read, or whose stamp no row claims, is
-  never guessed at (exit 78 with what to run). A rejected or missing key ends
-  the run (`EmbeddingProviderMisconfigured`, exit 78) instead of leaving every
-  row unembedded. Under
+  never guessed at (exit 78 with what to run). A rejected or missing key, or
+  a model the vendor does not have, ends the run
+  (`EmbeddingProviderMisconfigured`, exit 78) instead of leaving every row
+  unembedded. So does a call under a vendor API that ends with three or more
+  texts refused one at a time, no request answered since the embedder was
+  built, and no request lost to a transient failure or a used-up quota. One
+  or two refused texts cost their own rows and the run carries on. Under
   `--all-corpora` one provider reads every corpus, a mix reads locally, and a warning names each
   corpus left out. The local model runs in one of two variants
   (`ATIF_SQL_GEMMA_VARIANT`), which write different vector spaces and so have a store and a
@@ -863,8 +872,9 @@ values.
    classification, conflict, friction and perceived-error views; add
    `--narrate` for `session_narration`, `session_stories` and
    `subagent_stories`, and `--review` for `session_findings` and
-   `session_reviews`. Each real run spends at the model host
-   `ATIF_SQL_LLM_HOST` names (Amazon Bedrock by default), within three bounds:
+   `session_reviews`. A real run calls the model host
+   `ATIF_SQL_LLM_HOST` names (Amazon Bedrock by default; a stage whose model
+   setting is `host:name` calls that host), within three bounds:
    sessions whose last step is inside `--since-days` (30), the newest
    `--max-sessions` of them a stage (50), and `--max-cost-usd` across the
    stages (25.0). A view whose stage has never run doesn't bind, and a query
