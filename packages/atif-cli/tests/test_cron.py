@@ -1143,3 +1143,133 @@ class TestTheLanesReadApiKeysFromAFile:
         assert calls.startswith("analyze OPENAI_API_KEY=unset ")
         assert "api-keys.env" not in log
         assert "API_KEYS_FILE" not in log
+
+
+#: A stand-in CLI for the embed step of the materialize lane. ``status`` reports
+#: the ``openai`` provider, ready whenever its key variable is set, and prints
+#: nothing and exits 64 while a ``status-fails`` file sits beside it. ``embed``
+#: is counted in ``embed-calls`` and exits 78, as the CLI does for a key the
+#: vendor refuses, unless the key is the one made-up value that works.
+_EMBED_LANE_CLI = """#!/usr/bin/env bash
+here="$(dirname "$0")"
+case "${1:-}" in
+  --help) echo "  materialize  status  embed" ;;
+  status)
+    if [ -e "$here/status-fails" ]; then
+      echo '{"error": {"kind": "invalid_input", "message": "invalid setting", "hint": null}}' >&2
+      exit 64
+    fi
+    ready=false; [ -n "${OPENAI_API_KEY:-}" ] && ready=true
+    printf '{\\n  "corpus_root": "%s/corpus",\\n  "embed_provider": "openai",\\n' "$here"
+    printf '  "embed_provider_installed": true,\\n  "embed_provider_ready": %s,\\n' "$ready"
+    printf '  "embeddings_store": "%s/corpus/embeddings_lance_openai"\\n}\\n' "$here"
+    ;;
+  embed)
+    echo embed >> "$here/embed-calls"
+    if [ "${OPENAI_API_KEY:-}" != made-up-key-that-works-0008 ]; then
+      echo '{"error": {"kind": "terminal_state", "message": "the vendor rejected the API key", "hint": null}}' >&2
+      exit 78
+    fi
+    ;;
+esac
+exit 0
+"""
+
+
+@pytest.mark.skipif(
+    shutil.which("bash") is None or shutil.which("flock") is None,
+    reason="the refresh script needs bash and util-linux flock",
+)
+class TestTheEmbedStepStopsAndResumes:
+    """After ``embed`` exits 78 the lane skips it until what the failure can depend on changes.
+
+    Runs the real refresh script's materialize lane, tick after tick, against
+    a stand-in CLI. The selftest covers the store, the provider and its
+    install; these are the causes a key or a setting changes, and the tick
+    on which ``status`` has nothing to say. Every key is made up.
+    """
+
+    REFUSED = "made-up-key-the-vendor-refuses-0007"
+    WORKS = "made-up-key-that-works-0008"
+
+    @staticmethod
+    def _tick(tmp_path: Path, **extra: str) -> int:
+        """Run one materialize tick; return how many times ``embed`` has run so far."""
+        cli = tmp_path / "atif-sql"
+        cli.write_text(_EMBED_LANE_CLI)
+        cli.chmod(0o755)
+        home = tmp_path / "home"
+        (home / ".claude" / "projects").mkdir(parents=True, exist_ok=True)
+        env = {
+            "HOME": str(home),
+            "PATH": os.environ["PATH"],
+            "ATIF_SQL_CLI": str(cli),
+            "ATIF_SQL_REFRESH_RUN_DIR": str(tmp_path / "run"),
+            "ATIF_SQL_API_KEYS_FILE": str(tmp_path / "api-keys.env"),
+            "ATIF_SQL_BEDROCK_TOKEN_FILE": str(tmp_path / "no-token"),
+            "ATIF_SQL_REFRESH_MEMORY_MAX_MATERIALIZE": "off",
+            **extra,
+        }
+        result = subprocess.run(  # noqa: S603 - argv is bash plus the repo's own script
+            [shutil.which("bash") or "bash", str(REFRESH_SCRIPT), "materialize"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr[:500]
+        calls = tmp_path / "embed-calls"
+        return len(calls.read_text().splitlines()) if calls.exists() else 0
+
+    @staticmethod
+    def _write_key(tmp_path: Path, key: str) -> None:
+        keys = tmp_path / "api-keys.env"
+        keys.write_text(f"OPENAI_API_KEY={key}\n")
+        keys.chmod(0o600)
+
+    def test_a_refused_key_stops_the_step_and_a_replaced_key_resumes_it(
+        self, tmp_path: Path
+    ) -> None:
+        """The provider reads as ready with either key, so the keys file is what changes."""
+        self._write_key(tmp_path, self.REFUSED)
+        assert self._tick(tmp_path) == 1
+        assert self._tick(tmp_path) == 1
+        self._write_key(tmp_path, self.WORKS)
+        assert self._tick(tmp_path) == 2
+        log = (tmp_path / "run" / "atif-sql-refresh.log").read_text()
+        assert log.count("TERMINAL: embed for primary") == 1
+        assert "primary: terminal marker cleared" in log
+        assert "primary: embed ok" in log
+        assert not (tmp_path / "run" / "atif-sql-embed-terminal-primary.marker").exists()
+        assert self.REFUSED not in log
+        assert self.WORKS not in log
+
+    def test_a_changed_model_or_width_lets_the_step_try_once_more(self, tmp_path: Path) -> None:
+        self._write_key(tmp_path, self.REFUSED)
+        first = {"ATIF_SQL_EMBED_MODEL_ID": "made-up-model-a"}
+        second = {"ATIF_SQL_EMBED_MODEL_ID": "made-up-model-b"}
+        third = {**second, "ATIF_SQL_OUTPUT_DIMENSION": "256"}
+        counts = [self._tick(tmp_path, **env) for env in (first, first, second, second, third)]
+        assert counts == [1, 1, 2, 2, 3]
+        run_dir = tmp_path / "run"
+        written = (run_dir / "atif-sql-refresh.log").read_text()
+        written += (run_dir / "atif-sql-embed-terminal-primary.marker").read_text()
+        # The lane records that the setting changed, as a checksum, and not what it holds.
+        assert "made-up-model" not in written
+
+    def test_a_tick_on_which_status_prints_no_report_leaves_the_marker_as_it_was(
+        self, tmp_path: Path
+    ) -> None:
+        marker = tmp_path / "run" / "atif-sql-embed-terminal-primary.marker"
+        assert self._tick(tmp_path) == 1
+        before = marker.read_text()
+        assert before.splitlines()[3], "the marker records a cause"
+        (tmp_path / "status-fails").touch()
+        assert self._tick(tmp_path) == 1
+        assert marker.read_text() == before
+        log = (tmp_path / "run" / "atif-sql-refresh.log").read_text()
+        assert log.count("primary: embed skipped this tick: `atif-sql status` printed no") == 1
+        (tmp_path / "status-fails").unlink()
+        self._write_key(tmp_path, self.WORKS)
+        assert self._tick(tmp_path) == 2
