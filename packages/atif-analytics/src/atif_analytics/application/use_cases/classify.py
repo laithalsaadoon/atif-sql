@@ -28,7 +28,9 @@ Error routing (CONTRACT-V2 taxonomy): :class:`RefusalError` is terminal —
 the session is checkpointed with a DOCUMENTED sentinel audit row
 (``work_category='unknown'``, ``goal='[refused]'``, ``confidence=0.0``) so the refusal is queryable and never re-billed;
 :class:`ProviderUnavailable` (and any other exception) goes to the retry
-queue for a later run.
+queue for a later run. ``ProviderMisconfigured`` is the exception to that:
+the host rejects every call, so the session is neither stamped nor queued
+and the error ends the run.
 """
 
 from __future__ import annotations
@@ -53,6 +55,7 @@ from atif_analytics.application.use_cases._shared import (
     build_provider,
     build_retry_queue,
     gather_under_budget,
+    hold_back_misconfigured,
     pipeline_usage,
     write_chunk_size,
 )
@@ -235,6 +238,7 @@ async def _classify_async(
             )
             break
         i += len(chunk)
+        chunk, results, misconfigured = hold_back_misconfigured(chunk, results)
 
         now = datetime.now(UTC)
         ok_rows: list[dict[str, Any]] = []
@@ -303,6 +307,10 @@ async def _classify_async(
             errors,
             elapsed,
         )
+        if misconfigured is not None:
+            # What the other units produced is written and stamped above; the
+            # host rejects every call, so the run ends here.
+            raise misconfigured
 
     logger.info("classify: wrote {} total rows", written)
     return written
@@ -364,6 +372,7 @@ def _dry_run_plan(
         "estimated_cost_usd": round(cost, 4),
         "max_sessions_per_run": max_sessions,
         "max_cost_usd_per_run": settings.llm_max_cost_usd_per_run,
+        "host": spec.host,
         "model": spec.model_id,
         "since_days": since_days,
         "limit": limit,
@@ -389,8 +398,9 @@ def classify_sessions(
 
     ``dry_run`` defaults to True (CONTRACT-V2 cost guard). The storage
     ports and the reader default to the settings-derived adapters;
-    ``provider`` defaults to the registry-resolved OpenAI Bedrock adapter
-    (one instance per run, usage logged at the end). ``budget`` is the
+    ``provider`` defaults to the adapter atif-models builds for the
+    pipeline's model on the configured host (one instance per run, usage
+    logged at the end). ``budget`` is the
     cross-pipeline cost ceiling from ``run_analyze``; it is re-checked every
     :data:`~atif_analytics.application.use_cases._shared.BUDGET_CHECK_BATCH`
     sessions, and when it trips the remaining sessions are left unstamped.

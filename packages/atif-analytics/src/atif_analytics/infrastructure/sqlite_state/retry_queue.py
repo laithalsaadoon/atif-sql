@@ -107,7 +107,7 @@ def enqueue(
         # BEGIN IMMEDIATE, not DEFERRED: the counter is a read-modify-write, so
         # two concurrent enqueues of the SAME (pipeline, unit_id) must not both
         # read `attempts` = N and both write N + 1. Under-counting here does not
-        # lose a row, it raises the ceiling `max_attempts` puts on Bedrock
+        # lose a row, it raises the ceiling `max_attempts` puts on model
         # spend for a unit that keeps failing. DEFERRED would start read-only
         # and upgrade mid-transaction, which is exactly the window that lets
         # both sides read the pre-increment value.

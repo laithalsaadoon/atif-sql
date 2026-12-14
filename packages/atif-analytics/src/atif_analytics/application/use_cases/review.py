@@ -134,6 +134,7 @@ from atif_analytics.application.use_cases._shared import (
     build_provider,
     build_retry_queue,
     gather_under_budget,
+    hold_back_misconfigured,
     pipeline_usage,
 )
 from atif_analytics.domain.costs import estimate_cost_tokens, tokens_for_chars
@@ -891,6 +892,7 @@ async def _review_async(
             )
             break
         i += len(batch)
+        batch, results, misconfigured = hold_back_misconfigured(batch, results)
         done: list[str] = []
         for sid, res in zip(batch, results, strict=True):
             if isinstance(res, BaseException):
@@ -917,6 +919,10 @@ async def _review_async(
             )
             retry.mark_done(pipeline=PIPELINE, unit_ids=done)
         completed += len(done)
+        if misconfigured is not None:
+            # The rows the other sessions produced are flushed and stamped
+            # above; the host rejects every call, so the run ends here.
+            raise misconfigured
     logger.info(
         "review: completed {} sessions, stored {} findings, dropped {} on citations ({}), "
         "{} left unnarrated",
@@ -1002,6 +1008,7 @@ def _dry_run_plan(
         "max_sessions_per_run": settings.llm_max_sessions_per_run,
         "max_cost_usd_per_run": settings.llm_max_cost_usd_per_run,
         "max_output_tokens": spec.max_completion_tokens,
+        "host": spec.host,
         "model": spec.model_id,
         "prompt_digest": reviewer.prompt_digest,
         "rubric_digest": reviewer.rubric_digest,

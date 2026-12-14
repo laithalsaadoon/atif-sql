@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from atif_analytics.infrastructure.settings import AnalyticsSettings
-    from atif_models.domain.ports import LlmStructuredProvider
+    from atif_models.domain.ports import LlmStructuredProvider, ProviderMisconfigured
     from atif_models.domain.registry import ModelSpec
 
 
@@ -40,9 +40,11 @@ def build_provider(
 
     Size assignments (atif-models ``LlmSettings``): classify=small,
     conflicts=large, friction=small, perceived=medium, narrate=small, and
-    review by model name (medium, another vendor's) — all resolved through
-    the atif-models registry (no model id is written down here), and the
-    adapter is the one atif-models wires for the spec's family.
+    review by model name (medium, another vendor's where the host serves
+    one) — all resolved through the atif-models registry (no model id is
+    written down here), on the host the settings name. The adapter is the
+    one atif-models builds for the spec's host and family; building it makes
+    no client and reads no credential, so a dry run holds one too.
 
     ``full_output`` sends the model's own output limit as the cap on every
     call instead of the registry's default (narrate asks for it, so a
@@ -61,9 +63,9 @@ def build_provider(
         concurrency=llm.llm_concurrency,
     )
     logger.info(
-        "{}: provider={} model={} concurrency={} max_output_tokens={} effort={}",
+        "{}: host={} model={} concurrency={} max_output_tokens={} effort={}",
         pipeline,
-        getattr(provider, "provider", spec.family),
+        spec.host,
         spec.model_id,
         llm.llm_concurrency,
         spec.max_completion_tokens,
@@ -82,26 +84,24 @@ def pipeline_usage(
     try:
         yield
     finally:
-        usage = getattr(provider, "usage", None)
-        if usage is not None:
-            summary = usage.summary()
-            cost = spec_cost(
-                spec,
-                input_tokens=summary["input_tokens"],
-                output_tokens=summary["output_tokens"],
-                long_input_tokens=summary.get("long_input_tokens", 0),
-                long_output_tokens=summary.get("long_output_tokens", 0),
-            )
-            logger.info(
-                "{}: usage calls={} in={} out={} reasoning={} cached={} est_cost={}",
-                pipeline,
-                summary["calls"],
-                summary["input_tokens"],
-                summary["output_tokens"],
-                summary["reasoning_tokens"],
-                summary["cached_tokens"],
-                f"${cost:.4f}" if cost is not None else "n/a",
-            )
+        summary = provider.usage.summary()
+        cost = spec_cost(
+            spec,
+            input_tokens=summary["input_tokens"],
+            output_tokens=summary["output_tokens"],
+            long_input_tokens=summary.get("long_input_tokens", 0),
+            long_output_tokens=summary.get("long_output_tokens", 0),
+        )
+        logger.info(
+            "{}: usage calls={} in={} out={} reasoning={} cached={} est_cost={}",
+            pipeline,
+            summary["calls"],
+            summary["input_tokens"],
+            summary["output_tokens"],
+            summary["reasoning_tokens"],
+            summary["cached_tokens"],
+            f"${cost:.4f}" if cost is not None else "n/a",
+        )
 
 
 class RunBudget:
@@ -139,10 +139,7 @@ class RunBudget:
 
         total = 0.0
         for provider, spec in self._watched:
-            usage = getattr(provider, "usage", None)
-            if usage is None:
-                continue
-            summary = usage.summary()
+            summary = provider.usage.summary()
             cost = spec_cost(
                 spec,
                 input_tokens=summary["input_tokens"],
@@ -181,6 +178,11 @@ async def gather_under_budget[T, R](
     first batch boundary where the budget is exhausted, so the caller's
     zip over the pair never stamps a unit that was never sent.
 
+    Dispatch also stops after a batch in which a unit failed on a
+    misconfigured host (:func:`misconfiguration`): the next batch would be
+    rejected the same way. The caller separates those units with
+    :func:`hold_back_misconfigured` and ends the run.
+
     ``make_coro`` is called lazily per batch: a coroutine built for a unit
     that never gets dispatched would be an un-awaited coroutine warning.
     """
@@ -195,7 +197,49 @@ async def gather_under_budget[T, R](
         )
         dispatched.extend(batch)
         results.extend(batch_results)
+        if any(misconfiguration(result) is not None for result in batch_results):
+            break
     return dispatched, results
+
+
+def misconfiguration(result: object) -> ProviderMisconfigured | None:
+    """The run-ending error one dispatch result is or carries, if any.
+
+    A pipeline that calls the provider once per unit gets the error itself
+    as the result. Narrate and review make several calls per session and
+    catch a failure into their session result's ``error``, so that is read
+    too.
+    """
+    from atif_models.domain.ports import ProviderMisconfigured
+
+    error = result if isinstance(result, BaseException) else getattr(result, "error", None)
+    return error if isinstance(error, ProviderMisconfigured) else None
+
+
+def hold_back_misconfigured[T, R](
+    units: Sequence[T], results: Sequence[R | BaseException]
+) -> tuple[list[T], list[R | BaseException], ProviderMisconfigured | None]:
+    """Split one dispatch into the units to stamp and the error that ends the run.
+
+    A missing key, a model id the host does not serve or an exhausted quota
+    fails every unit alike, and no retry can fix it. So a unit that failed
+    that way is left out of the returned pair: the caller's loop writes no
+    row for it and queues no retry, exactly as for a unit that was never
+    sent, and the next run picks it up. The first such error comes back as
+    the third value; the caller raises it once it has written and stamped
+    what the other units of the dispatch produced, which were paid for.
+    """
+    kept_units: list[T] = []
+    kept_results: list[R | BaseException] = []
+    first: ProviderMisconfigured | None = None
+    for unit, result in zip(units, results, strict=True):
+        error = misconfiguration(result)
+        if error is None:
+            kept_units.append(unit)
+            kept_results.append(result)
+        elif first is None:
+            first = error
+    return kept_units, kept_results, first
 
 
 def build_cache(target: Path) -> ParquetCache:
@@ -273,6 +317,8 @@ __all__ = [
     "build_provider",
     "build_retry_queue",
     "gather_under_budget",
+    "hold_back_misconfigured",
+    "misconfiguration",
     "pipeline_usage",
     "write_chunk_size",
     "write_refusal_audit",

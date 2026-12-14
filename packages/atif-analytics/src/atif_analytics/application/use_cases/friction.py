@@ -60,6 +60,7 @@ from atif_analytics.application.use_cases._shared import (
     build_provider,
     build_retry_queue,
     gather_under_budget,
+    hold_back_misconfigured,
     pipeline_usage,
     write_chunk_size,
 )
@@ -207,6 +208,54 @@ def deterministic_stamps(
 # ---------------------------------------------------------------------------
 
 
+def _fast_tiers(
+    candidates: list[tuple[str, str, _dt | None, str]],
+    stamps: dict[str, tuple[str, float, str]],
+) -> tuple[list[dict[str, Any]], list[tuple[str, str, _dt | None, str]]]:
+    """Label what needs no model call; return ``(rows, the messages left for the model)``."""
+    # Tier 1: regex fast-path; tier 2: deterministic stamps; rest → LLM.
+    now = datetime.now(UTC)
+    fast_rows: list[dict[str, Any]] = []
+    llm_pending: list[tuple[str, str, _dt | None, str]] = []
+    for uuid, session_id, ts, text in candidates:
+        hit = regex_fast_path(text or "")
+        if hit is not None:
+            label, conf = hit
+            fast_rows.append(
+                {
+                    "uuid": uuid,
+                    "session_id": session_id,
+                    "ts": ts,
+                    "text_snippet": (text or "")[:200],
+                    "label": label,
+                    "rationale": "regex match",
+                    "source": "regex",
+                    "confidence": conf,
+                    "classified_at": now,
+                }
+            )
+            continue
+        stamp = stamps.get(uuid)
+        if stamp is not None:
+            label, conf, source = stamp
+            fast_rows.append(
+                {
+                    "uuid": uuid,
+                    "session_id": session_id,
+                    "ts": ts,
+                    "text_snippet": (text or "")[:200],
+                    "label": label,
+                    "rationale": "sql stamp",
+                    "source": source,
+                    "confidence": conf,
+                    "classified_at": now,
+                }
+            )
+            continue
+        llm_pending.append((uuid, session_id, ts, text))
+    return fast_rows, llm_pending
+
+
 async def _friction_async(
     settings: AnalyticsSettings,
     *,
@@ -321,46 +370,7 @@ async def _friction_async(
         logger.info("user_friction: nothing pending")
         return 0
 
-    # Tier 1: regex fast-path; tier 2: deterministic stamps; rest → LLM.
-    now = datetime.now(UTC)
-    fast_rows: list[dict[str, Any]] = []
-    llm_pending: list[tuple[str, str, _dt | None, str]] = []
-    for uuid, session_id, ts, text in candidates:
-        hit = regex_fast_path(text or "")
-        if hit is not None:
-            label, conf = hit
-            fast_rows.append(
-                {
-                    "uuid": uuid,
-                    "session_id": session_id,
-                    "ts": ts,
-                    "text_snippet": (text or "")[:200],
-                    "label": label,
-                    "rationale": "regex match",
-                    "source": "regex",
-                    "confidence": conf,
-                    "classified_at": now,
-                }
-            )
-            continue
-        stamp = stamps.get(uuid)
-        if stamp is not None:
-            label, conf, source = stamp
-            fast_rows.append(
-                {
-                    "uuid": uuid,
-                    "session_id": session_id,
-                    "ts": ts,
-                    "text_snippet": (text or "")[:200],
-                    "label": label,
-                    "rationale": "sql stamp",
-                    "source": source,
-                    "confidence": conf,
-                    "classified_at": now,
-                }
-            )
-            continue
-        llm_pending.append((uuid, session_id, ts, text))
+    fast_rows, llm_pending = _fast_tiers(candidates, stamps)
 
     logger.info(
         "user_friction: {} regex, {} sql-stamped, {} pending LLM",
@@ -388,6 +398,7 @@ async def _friction_async(
     written = len(fast_rows)
 
     aborted_sessions: set[str] = set()
+    misconfigured = None
     i = 0
     chunk_index = 0
     total_chunks = (len(llm_pending) + chunk_size - 1) // chunk_size
@@ -418,6 +429,17 @@ async def _friction_async(
             aborted_sessions = {session_id for _, session_id, _, _ in llm_pending[i:]}
             break
         i += len(chunk)
+        sent = chunk
+        chunk, results, misconfigured = hold_back_misconfigured(sent, results)
+        if misconfigured is not None:
+            # A held-back message and a message never sent are both
+            # unstamped, so their sessions must NOT be checkpointed either.
+            kept = {uuid for uuid, _, _, _ in chunk}
+            aborted_sessions = {
+                session_id
+                for uuid, session_id, _, _ in (*sent, *llm_pending[i:])
+                if uuid not in kept
+            }
         now = datetime.now(UTC)
 
         ok_rows: list[dict[str, Any]] = []
@@ -470,7 +492,7 @@ async def _friction_async(
             retry.mark_done(pipeline="user_friction", unit_ids=done_uuids)
             # Checkpoint only sessions with no messages left to dispatch —
             # stamping early would let a budget abort strand their remainder.
-            still_pending = {sid for _, sid, _, _ in llm_pending[i:]}
+            still_pending = {sid for _, sid, _, _ in llm_pending[i:]} | aborted_sessions
             chunk_sessions = {r["session_id"] for r in ok_rows} - still_pending
             if chunk_sessions:
                 checkpoint.mark_completed(
@@ -487,6 +509,8 @@ async def _friction_async(
             errors,
             time.monotonic() - t0,
         )
+        if misconfigured is not None:
+            break
 
     completed_sessions = processed_sessions - aborted_sessions
     if completed_sessions:
@@ -494,6 +518,10 @@ async def _friction_async(
             pipeline="user_friction",
             rows=[(sid, *bounds.get(sid, (None, None))) for sid in completed_sessions],
         )
+    if misconfigured is not None:
+        # The sessions that finished are stamped above; the host rejects
+        # every call, so the run ends here.
+        raise misconfigured
     logger.info("user_friction: wrote {} total rows", written)
     return written
 
@@ -579,6 +607,7 @@ def detect_user_friction(
             "estimated_cost_usd": round(cost, 4),
             "max_sessions_per_run": max_sessions,
             "max_cost_usd_per_run": settings.llm_max_cost_usd_per_run,
+            "host": spec.host,
             "model": spec.model_id,
             "since_days": since_days,
             "limit": limit,

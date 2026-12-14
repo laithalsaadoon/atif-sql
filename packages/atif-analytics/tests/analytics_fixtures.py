@@ -40,7 +40,12 @@ from atif_analytics.domain.models import (
     UserFrictionSignal,
     WindowNarration,
 )
-from atif_models.domain.ports import ProviderUnavailable, RefusalError, UsageAccumulator
+from atif_models.domain.ports import (
+    ProviderMisconfigured,
+    ProviderUnavailable,
+    RefusalError,
+    UsageAccumulator,
+)
 
 SESSION_IDS = [
     "aaaaaaaa-1111-1111-1111-111111111111",
@@ -307,8 +312,10 @@ class FakeProvider:
 
     ``fail_prompts_containing`` raises :class:`ProviderUnavailable` when the
     marker appears in the prompt; ``refuse_prompts_containing`` raises
-    :class:`RefusalError`. Otherwise a canned instance of the requested
-    schema comes back and the call is recorded.
+    :class:`RefusalError`; ``misconfigured_prompts_containing`` raises
+    :class:`ProviderMisconfigured` (the empty string is in every prompt, so
+    it rejects every call, as a host with a bad key does). Otherwise a canned
+    instance of the requested schema comes back and the call is recorded.
     """
 
     provider = "fake"
@@ -318,6 +325,7 @@ class FakeProvider:
         *,
         fail_prompts_containing: str | None = None,
         refuse_prompts_containing: str | None = None,
+        misconfigured_prompts_containing: str | None = None,
         triage: ReviewTriage | None = None,
         findings: ReviewFindings | None = None,
     ) -> None:
@@ -329,6 +337,7 @@ class FakeProvider:
         self.calls: list[tuple[str, str]] = []  # (schema name, prompt)
         self._fail_marker = fail_prompts_containing
         self._refuse_marker = refuse_prompts_containing
+        self._misconfigured_marker = misconfigured_prompts_containing
 
     async def classify_structured(self, *, system: str, prompt: str, schema: type) -> Any:
         del system
@@ -339,6 +348,9 @@ class FakeProvider:
         if self._refuse_marker is not None and self._refuse_marker in prompt:
             msg = "scripted refusal"
             raise RefusalError(msg)
+        if self._misconfigured_marker is not None and self._misconfigured_marker in prompt:
+            msg = "scripted rejection: the host refused the key"
+            raise ProviderMisconfigured(msg, host="openai", hint="set OPENAI_API_KEY")
         if schema is SessionClassification:
             return SessionClassification(
                 work_category="sde",

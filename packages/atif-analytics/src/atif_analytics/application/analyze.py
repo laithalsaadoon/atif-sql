@@ -10,8 +10,9 @@ atif-embed's, so neither appears here):
 3. friction    (small tier; human turns only)
 4. perceived   (medium tier; >= 2 human-AI pairs)
 5. narrate     (small tier; every session; runs only when asked for)
-6. review      (another vendor's medium tier; every session but turn audits;
-                reads the narrations; runs only when asked for)
+6. review      (another vendor's medium tier where the host serves one;
+                every session but turn audits; reads the narrations; runs
+                only when asked for)
 
 Every stage honors ``dry_run``, which defaults to True (cost guard): the
 stages then return plan dicts instead of running. ``skip_*`` flags opt out
@@ -27,8 +28,17 @@ community) were removed on 2026-09-27: no program read their output, the
 trajectory labels were 91% neutral, clustering left 48.5% of messages as
 noise, and the structural lane peaked near 17 GB every hour.
 
+Which host a stage calls is atif-models' to decide, from ``ATIF_SQL_LLM_HOST``
+and the per-stage model settings. :func:`analyze_models` reports it for a
+run's stages and :func:`check_analyze_hosts` says whether each of those hosts
+has a credential, so a caller can refuse a paid run before any work starts.
+A host that rejects a call anyway raises
+:class:`~atif_models.domain.ports.ProviderMisconfigured` out of
+:func:`run_analyze`; it is re-exported here for atif-cli, which reaches
+atif-models through this package alone.
+
 Heavy pipeline imports are DEFERRED into the body so importing this module
-never drags boto3 onto the CLI's fast path.
+never drags pydantic-ai or a model host's SDK onto the CLI's fast path.
 """
 
 from __future__ import annotations
@@ -37,9 +47,74 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
+from atif_models.domain.ports import ProviderMisconfigured
+
 if TYPE_CHECKING:
     from atif_analytics.domain.ports import SessionSource
     from atif_analytics.infrastructure.settings import AnalyticsSettings
+    from atif_models.infrastructure.readiness import HostReadiness
+
+#: The stages in run order. Each name is also the pipeline name atif-models'
+#: settings resolve to a model (``ATIF_SQL_LLM_SIZE_<STAGE>``).
+STAGES: tuple[str, ...] = ("classify", "conflicts", "friction", "perceived", "narrate", "review")
+
+
+def selected_stages(
+    *,
+    skip_classify: bool = False,
+    skip_conflicts: bool = False,
+    skip_friction: bool = False,
+    skip_perceived: bool = False,
+    narrate: bool = False,
+    review: bool = False,
+) -> tuple[str, ...]:
+    """The stages a run with these flags executes, in run order.
+
+    The four judgment stages run unless skipped; narrate and review run only
+    when asked for.
+    """
+    skipped = {
+        "classify": skip_classify,
+        "conflicts": skip_conflicts,
+        "friction": skip_friction,
+        "perceived": skip_perceived,
+        "narrate": not narrate,
+        "review": not review,
+    }
+    return tuple(stage for stage in STAGES if not skipped[stage])
+
+
+def analyze_models(settings: AnalyticsSettings, stages: tuple[str, ...]) -> list[dict[str, str]]:
+    """The model each of ``stages`` calls and the host that serves it.
+
+    One dict per stage, in the order given: ``stage``, ``host`` (who
+    receives the calls and bills them), ``model`` (the model's own name) and
+    ``model_id`` (the id that host takes). Read from the settings alone:
+    nothing is built and nothing is called.
+    """
+    llm = settings.llm()
+    specs = [(stage, llm.spec_for(stage)) for stage in stages]
+    return [
+        {"stage": stage, "host": spec.host, "model": spec.name, "model_id": spec.model_id}
+        for stage, spec in specs
+    ]
+
+
+def check_analyze_hosts(
+    settings: AnalyticsSettings, stages: tuple[str, ...]
+) -> list[HostReadiness]:
+    """Whether each host ``stages`` would call has a credential to send.
+
+    One entry per distinct host. An entry that is not ``ready`` names the
+    variables that are unset (``missing``; any one of them is enough) and
+    says what to do (``hint``). The check reads the environment and, for
+    Amazon Bedrock, asks the AWS SDK's credential chain; it calls no model
+    and never returns a credential value.
+    """
+    from atif_models.infrastructure.readiness import check_hosts
+
+    llm = settings.llm()
+    return check_hosts(llm.spec_for(stage).host for stage in stages)
 
 
 def run_analyze(
@@ -64,8 +139,22 @@ def run_analyze(
     data comes from (atif-cli passes the lake's when the lake holds the
     corpus); the default reads the per-session files. The summary's
     ``session_source`` names which one ran.
+
+    Raises :class:`~atif_models.domain.ports.ProviderMisconfigured` when a
+    model host rejects a stage's calls for a reason no retry can fix (a
+    missing or refused key, a model the host does not serve, an exhausted
+    quota). The rows finished before it are written and stamped; nothing is
+    queued for the rejected units, and no later stage runs.
     """
     summary: dict[str, Any] = {"dry_run": dry_run}
+    wanted = selected_stages(
+        skip_classify=skip_classify,
+        skip_conflicts=skip_conflicts,
+        skip_friction=skip_friction,
+        skip_perceived=skip_perceived,
+        narrate=narrate,
+        review=review,
+    )
 
     # One shared corpus reader across every stage: the parsed-steps memo is
     # the expensive part, and every LLM stage walks the same sessions.
@@ -114,17 +203,16 @@ def run_analyze(
     max_consecutive_budget_skips = 3
 
     state_db = settings.layout().state_db_path
-    stages = [
-        ("classify", classify_sessions, skip_classify),
-        ("conflicts", detect_conflicts, skip_conflicts),
-        ("friction", detect_user_friction, skip_friction),
-        ("perceived", detect_perceived_errors, skip_perceived),
-        ("narrate", narrate_sessions, not narrate),
-        ("review", review_sessions, not review),
-    ]
-    for name, fn, skip in stages:
-        if skip:
-            continue
+    run_stage = {
+        "classify": classify_sessions,
+        "conflicts": detect_conflicts,
+        "friction": detect_user_friction,
+        "perceived": detect_perceived_errors,
+        "narrate": narrate_sessions,
+        "review": review_sessions,
+    }
+    for name in wanted:
+        fn = run_stage[name]
         if not dry_run and budget.exhausted():
             # Starvation visibility: persist the skip so consecutive
             # streaks survive across runs, and escalate to ERROR when
@@ -171,4 +259,11 @@ def run_analyze(
     return summary
 
 
-__all__ = ["run_analyze"]
+__all__ = [
+    "STAGES",
+    "ProviderMisconfigured",
+    "analyze_models",
+    "check_analyze_hosts",
+    "run_analyze",
+    "selected_stages",
+]
