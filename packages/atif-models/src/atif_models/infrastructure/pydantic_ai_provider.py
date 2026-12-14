@@ -84,7 +84,10 @@ feature the model lacks, a used-up quota. Every other failure belongs to the
 one request that drew it
 (:class:`~atif_models.domain.ports.ProviderUnavailable`): the caller queues
 that unit with its attempt counted, so the queue's attempt cap retires a unit
-that can never succeed, and the run carries on.
+that can never succeed, and the run carries on. A rejection the host gives no
+category is the subclass :class:`~atif_models.domain.ports.RequestRejected`,
+which the caller counts: one is a unit's own, and several from a host that
+has answered nothing are the account's.
 
 Nothing here logs prompt or response text.
 """
@@ -126,6 +129,7 @@ from atif_models.domain.ports import (
     ProviderMisconfigured,
     ProviderUnavailable,
     RefusalError,
+    RequestRejected,
     SchemaT,
     UsageAccumulator,
 )
@@ -1133,12 +1137,14 @@ class PydanticAiStructuredProvider:
         cause is named and is about the account or the configuration: AWS
         credentials that do not resolve, or one of :meth:`_run_ending`'s
         classes. Everything else is :class:`ProviderUnavailable`, which is
-        about the one request: an input over the context window, any other
-        rejection the host gives no category, an error an SDK raises while
-        building the request, an exhausted transient error. Whether the host
-        has answered anything yet plays no part. The first call of a provider
-        is one unit's call like any other, and a unit that can never succeed
-        is retired by the retry queue's attempt cap, not by a guess here.
+        about the one request: an input over the context window, an error an
+        SDK raises while sending the request, an exhausted transient error.
+        A rejection the host gives no category, and any other HTTP status no
+        wait repairs, is the subclass :class:`RequestRejected`. Whether the
+        host has answered anything yet plays no part here: the first call of
+        a provider is one unit's call like any other. Telling a host that
+        rejects everything from a unit it will not take needs more than one
+        request, so that is the caller's to decide, by counting.
         """
         host = self._spec.host
         if host == "bedrock" and (failure := aws_credential_failure(exc)) is not None:
@@ -1164,6 +1170,10 @@ class PydanticAiStructuredProvider:
         )
         if overflow:
             text = f"the input is over the model's context window ({text})"[:_ERROR_TEXT_LIMIT]
+            return ProviderUnavailable(text)
+        rejected = isinstance(exc, (ModelHTTPError, ModelRequestRejectedError))
+        if rejected and not is_retryable(exc, host):
+            return RequestRejected(text, host=host)
         return ProviderUnavailable(text)
 
     def _run_ending(self, exc: Exception) -> _RunEnding | None:

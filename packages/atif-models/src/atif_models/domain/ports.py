@@ -16,11 +16,15 @@ class says what the caller does with the unit of work that raised it:
 * :class:`ProviderUnavailable` is retryable: the caller's retry queue owns
   the second chance after the adapter's in-process retry budget is spent. It
   is also what a request the host rejects for its own content raises, so the
-  queue's attempt cap, and nothing else, retires a unit that can never
-  succeed.
+  queue's attempt cap retires a unit that can never succeed.
+* :class:`RequestRejected` is the :class:`ProviderUnavailable` for a request
+  the host rejected without naming a cause. One is about its unit and is
+  queued like any other. The caller counts them: several, from a host that
+  has answered nothing, are about the account, and end the run.
 * :class:`ProviderMisconfigured` is terminal for the run: the host rejects
-  the request for a named reason no unit and no retry can change, so the
-  caller stops and tells the person what to fix.
+  the request for a named reason no unit and no retry can change, or the
+  client cannot be built at all, so the caller stops and tells the person
+  what to fix.
 
 Usage accounting: each call yields one frozen :class:`CallUsage`;
 :class:`UsageAccumulator` sums them per pipeline behind a ``threading.Lock``,
@@ -66,16 +70,36 @@ class ProviderUnavailable(DomainError):  # noqa: N818 — names a provider state
     """
 
 
+class RequestRejected(ProviderUnavailable):
+    """Retryable through the queue: the host rejected this request and named no cause.
+
+    An HTTP 400, 413 or 422 with no category, or any other status no wait
+    repairs. The host may mean the request (a prompt its policy flags, a
+    string over a limit) or the account (a location its terms exclude, an
+    effort the model lacks, a schema its strict mode refuses); the one
+    response does not say which. Callers queue the unit like any
+    :class:`ProviderUnavailable`, with the attempt counted, and count these
+    across a stage to tell the two apart.
+
+    ``host`` is the host that rejected the request.
+    """
+
+    def __init__(self, message: str, *, host: str) -> None:
+        super().__init__(message)
+        self.host = host
+
+
 class ProviderMisconfigured(DomainError):  # noqa: N818 — names a provider state, not an "*Error"
     """Terminal for the run: the host rejects the request, and no retry can fix it.
 
-    A missing or rejected credential, AWS credentials that do not resolve, a
-    model id the host does not know or the account may not call, a feature
-    the model lacks, an exhausted quota or unpaid bill, or a host SDK that is
-    not installed. Only a cause with such a name raises this; a rejection
-    that names none is :class:`ProviderUnavailable`. The next unit would fail
-    the same way, so callers queue nothing, stop the run, and report ``host``
-    and ``hint``.
+    A missing, malformed or rejected credential, AWS credentials that do not
+    resolve, a model id the host does not know or the account may not call, a
+    feature the model lacks, an exhausted quota or unpaid bill, a host SDK
+    that is not installed, or a setting no client can be built from. Only a
+    cause with such a name raises this from a provider; a rejection that
+    names none is :class:`RequestRejected`. The next unit would fail the same
+    way, so callers queue nothing, stop the run, and report ``host`` and
+    ``hint``.
 
     ``host`` is the host that was called. ``hint`` says what to change, and
     never holds a credential value.
@@ -194,6 +218,7 @@ __all__ = [
     "ProviderMisconfigured",
     "ProviderUnavailable",
     "RefusalError",
+    "RequestRejected",
     "SchemaT",
     "UsageAccumulator",
 ]

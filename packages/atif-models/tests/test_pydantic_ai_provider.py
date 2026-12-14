@@ -50,6 +50,7 @@ from pydantic_ai.profiles.google import GoogleModelProfile
 from pydantic_ai.usage import RequestUsage
 from tenacity import RetryCallState, Retrying, wait_exponential
 
+from atif_models.domain import ports
 from atif_models.domain.ports import (
     CallUsage,
     ProviderMisconfigured,
@@ -933,7 +934,7 @@ class TestErrorMapping:
         )
         with pytest.raises(ProviderUnavailable) as caught:
             run(function_provider(Script(rejected), "openai:gpt-6-luna"))
-        assert type(caught.value) is ProviderUnavailable
+        assert type(caught.value) is ports.RequestRejected
 
     @pytest.mark.parametrize("target", ROUTES)
     def test_a_rejection_with_no_named_cause_is_about_its_one_request_on_a_first_call(
@@ -943,8 +944,51 @@ class TestErrorMapping:
         script = Script(ModelRequestRejectedError("fake-model", "400 input rejected"))
         with pytest.raises(ProviderUnavailable, match="ModelRequestRejectedError") as caught:
             run(function_provider(script, target))
-        assert type(caught.value) is ProviderUnavailable
+        assert type(caught.value) is ports.RequestRejected, "queued like any failure, and countable"
+        assert caught.value.host == resolve_model(target).host
         assert len(script.calls) == 1
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ModelHTTPError(424, "fake-model", {"message": "dependency failed"}),
+            ModelHTTPError(409, "fake-model", {"message": "conflict"}),
+            ModelHTTPError.for_category(
+                ModelRequestRejectedError,
+                status_code=400,
+                model_name="fake-model",
+                body={"message": "Operation not allowed"},
+            ),
+        ],
+        ids=["424", "409", "400"],
+    )
+    def test_a_status_the_host_gives_no_category_and_no_wait_repairs_is_a_rejection(
+        self, error: Exception
+    ):
+        with pytest.raises(ProviderUnavailable) as caught:
+            run(function_provider(Script(error), "openai:gpt-6-luna"))
+        assert type(caught.value) is ports.RequestRejected
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ModelRateLimitError("fake-model", "429"),
+            ModelUnavailableError("fake-model", "503"),
+            ModelServerError("fake-model", "500"),
+            ModelConnectionError("fake-model", "connection reset"),
+            ModelEmptyResponseError("fake-model", "empty"),
+            ModelInvalidResponseError("fake-model", "garbled"),
+            ModelContextWindowExceededError("fake-model", "prompt is too long"),
+        ],
+        ids=lambda error: type(error).__name__,
+    )
+    def test_a_transient_failure_an_overflow_and_an_unusable_answer_are_not_rejections(
+        self, error: Exception
+    ):
+        """Only a rejection with no name counts toward "the host takes nothing"."""
+        with pytest.raises(ProviderUnavailable) as caught:
+            run(function_provider(Script(error), "openai:gpt-6-luna"))
+        assert type(caught.value) is ProviderUnavailable
 
     def test_an_input_over_the_context_window_never_ends_the_run(self):
         script = Script(ModelContextWindowExceededError("fake-model", "prompt is too long"))

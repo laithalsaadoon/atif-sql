@@ -30,6 +30,7 @@ import httpx2
 import pytest
 from pydantic import BaseModel, Field
 
+from atif_models.domain import ports
 from atif_models.domain.ports import (
     ProviderMisconfigured,
     ProviderUnavailable,
@@ -1031,6 +1032,61 @@ CONTENT_REJECTIONS: list[tuple[str, int, dict[str, Any]]] = [
 ]
 
 
+#: Rejections that are about the account or the stage's settings and that pydantic-ai gives
+#: no class of their own: (route, status, body).
+ACCOUNT_WIDE: list[tuple[str, int, dict[str, Any]]] = [
+    (
+        "google:gemini-4-hydrogen",
+        400,
+        {
+            "error": {
+                "code": 400,
+                "message": "User location is not supported for the API use.",
+                "status": "FAILED_PRECONDITION",
+            }
+        },
+    ),
+    (
+        "openai:gpt-6-luna",
+        400,
+        {
+            "error": {
+                "message": "Unsupported value: 'reasoning.effort' does not support 'max' with "
+                "this model.",
+                "type": "invalid_request_error",
+                "param": "reasoning.effort",
+                "code": "unsupported_value",
+            }
+        },
+    ),
+    (
+        "anthropic:claude-haiku-5-5",
+        400,
+        {
+            "type": "error",
+            "error": {
+                "type": "invalid_request_error",
+                "message": "output_config.effort: 'max' is not supported for this model.",
+            },
+        },
+    ),
+    ("bedrock:claude-haiku-5-5", 400, {"message": "Operation not allowed"}),
+    ("bedrock:gpt-6-luna", 400, {"message": "Operation not allowed"}),
+    (
+        "openai:gpt-6.3-astra",
+        400,
+        {
+            "error": {
+                "message": "Invalid schema for response_format 'Triage': ...",
+                "type": "invalid_request_error",
+                "param": "text.format.schema",
+                "code": "invalid_json_schema",
+            }
+        },
+    ),
+]
+
+
 def _case_ids(cases: list[tuple[str, int, dict[str, Any]]]) -> list[str]:
     return [f"{target}-{status}-{index}" for index, (target, status, _) in enumerate(cases)]
 
@@ -1073,8 +1129,29 @@ class TestRejectedRequest:
         wire = Wire((status, body))
         with pytest.raises(ProviderUnavailable) as caught:
             run(wire_provider(target, wire))
-        assert type(caught.value) is ProviderUnavailable
+        assert type(caught.value) is ports.RequestRejected
+        assert caught.value.host == resolve_model(target).host
         assert len(wire.sent) == 1
+
+    @pytest.mark.parametrize(
+        ("target", "status", "body"), ACCOUNT_WIDE, ids=[case[0] for case in ACCOUNT_WIDE]
+    )
+    def test_a_rejection_about_the_account_that_has_no_class_is_a_countable_rejection(
+        self, target: str, status: int, body: dict[str, Any]
+    ):
+        """One alone says nothing; the pipeline counts them and ends the run at three."""
+        wire = Wire((status, body))
+        with pytest.raises(ProviderUnavailable) as caught:
+            run(wire_provider(target, wire))
+        assert type(caught.value) is ports.RequestRejected
+        assert len(wire.sent) == 1
+
+    @pytest.mark.parametrize("target", ROUTES)
+    def test_a_host_that_stays_unavailable_is_not_a_rejection(self, target: str):
+        wire = Wire((503, ERROR_BODY[_family(target)]))
+        with pytest.raises(ProviderUnavailable) as caught:
+            run(wire_provider(target, wire))
+        assert type(caught.value) is ProviderUnavailable
 
     def test_one_rejected_request_among_a_first_batch_of_eight_fails_alone(self):
         """A host rejects faster than a model answers, so the rejection arrives first."""
@@ -1118,7 +1195,7 @@ class TestRejectedRequest:
             return results
 
         results = anyio.run(main)
-        assert type(results[3]) is ProviderUnavailable
+        assert type(results[3]) is ports.RequestRejected
         assert sum(isinstance(result, Triage) for result in results) == 7
 
     @pytest.mark.parametrize("target", BEDROCK_ROUTES)

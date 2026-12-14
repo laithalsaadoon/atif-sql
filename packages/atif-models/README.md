@@ -17,8 +17,8 @@ environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` or
   atif-embed's).
 - `atif_models.domain.ports`: `LlmStructuredProvider` protocol (one call, and
   the `usage` the cost ceiling reads), error taxonomy (`RefusalError` /
-  `ProviderUnavailable` / `ProviderMisconfigured`), `CallUsage` +
-  `UsageAccumulator` token accounting.
+  `ProviderUnavailable` and its subclass `RequestRejected` /
+  `ProviderMisconfigured`), `CallUsage` + `UsageAccumulator` token accounting.
 - `atif_models.infrastructure.pydantic_ai_provider`: the one adapter, over
   pydantic-ai's `direct.model_request`: native structured output in strict
   mode on every host, the reasoning effort sent alone, one retry policy with

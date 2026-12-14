@@ -23,7 +23,8 @@ from typing import get_protocol_members, is_protocol
 
 import pytest
 
-from atif_models.domain.ports import LlmStructuredProvider, UsageAccumulator
+from atif_models.domain import ports
+from atif_models.domain.ports import LlmStructuredProvider, ProviderUnavailable, UsageAccumulator
 from atif_models.domain.registry import HOST_DEFAULT_FAMILY, HOSTS, Host, resolve
 from atif_models.infrastructure.providers import build_structured_provider
 from atif_models.infrastructure.pydantic_ai_provider import PydanticAiStructuredProvider
@@ -59,3 +60,15 @@ def test_a_provider_with_no_usage_is_not_the_port() -> None:
             raise NotImplementedError
 
     assert not isinstance(NoUsage(), LlmStructuredProvider)
+
+
+def test_an_unnamed_rejection_is_a_retryable_failure_that_names_its_host() -> None:
+    """A caller that only knows ``ProviderUnavailable`` queues it; one that counts can tell it."""
+    rejected = ports.RequestRejected(
+        "status_code: 400, body: Operation not allowed", host="bedrock"
+    )
+    assert isinstance(rejected, ProviderUnavailable)
+    assert not isinstance(rejected, ports.ProviderMisconfigured)
+    assert rejected.host == "bedrock"
+    assert str(rejected) == "status_code: 400, body: Operation not allowed"
+    assert "RequestRejected" in ports.__all__
