@@ -4,14 +4,14 @@
 agent, or the person it works for, lists, searches, reads, and queries them on the same machine.
 It reads Claude Code sessions and Codex CLI rollouts, converts each one once to ATIF (the Agent
 Trajectory Interchange Format, a JSON format specified by the open source Harbor project), and
-keeps the converted sessions on disk as a corpus (`README.md:9-17`, `README.md:360-365`). It loads the corpus into one lake of
+keeps the converted sessions on disk as a corpus (`README.md:9-17`, `README.md:436-441`). It loads the corpus into one lake of
 DuckDB tables and answers through views over that lake
 (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:3-15`). Nothing here is a server. One console script, `atif-sql = "atif_cli.app:main"` (`pyproject.toml:74`), runs every
 command in its own process, and every store is a file under the home directory.
 
 The design bet is to convert once, at the boundary, under a fidelity policy that is explicit
 and tested, so that no SQL view has to work out again what a session means from raw JSON
-(`README.md:360-363`).
+(`README.md:436-439`).
 
 ## From session file to answer
 
@@ -102,15 +102,18 @@ give the same rows, and no model is in the path. That covers which steps a perso
 (`human_turns`), each session's kind, tool use, token counts, and cost estimates, which come from
 a price table shipped in the package (`packages/atif-converter/src/atif_converter/domain/pricing.py`).
 
-A model is called in three places, each behind its own command.
+A model is called in three places, each behind its own command. A call leaves the machine from
+`analyze` on a real run, and from `embed` and from `search` in its `dense` and `hybrid` modes
+when the embedding provider is a hosted one. Under the `gemma` provider those two commands run
+the model on this machine.
 
 | Command | Calls | Sends | Guard |
 | --- | --- | --- | --- |
-| `analyze` (classify, conflicts, friction, perceived) | A language model on Amazon Bedrock | The person's turns and the agent's, each tool call's name and the first 400 characters of its arguments, and each tool result as its length only (`packages/atif-analytics/src/atif_analytics/domain/transcript.py:68`, `:396`) | A dry run unless `--no-dry-run` (`packages/atif-cli/src/atif_cli/app.py:2642`), then at most 50 sessions per stage, and no new call once spend passes 25 USD per run (`packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:88`, `:93`, `packages/atif-analytics/src/atif_analytics/application/analyze.py:183`) |
-| `analyze --narrate` | The same | Each window's steps, with tool arguments at 1,200 characters and the first 300 and last 200 characters of each tool result (`packages/atif-analytics/src/atif_analytics/domain/narration.py:205-220`) | Off unless the flag is given (`packages/atif-analytics/src/atif_analytics/application/analyze.py:122`) |
-| `analyze --review` | The same, by default a model from another vendor than the narrate stage uses (`packages/atif-models/src/atif_models/infrastructure/settings.py:95`) | A session's narrations, then the steps of the windows it opens, with tool arguments at 2,000 characters and the first 1,500 and last 1,500 characters of each tool result (`packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:161-165`) | Off unless the flag is given (`packages/atif-analytics/src/atif_analytics/application/analyze.py:123`) |
-| `embed` | EmbeddingGemma 2 on this machine, or Cohere Embed v4 on Bedrock | Step messages, to Bedrock only under Cohere | Refuses a real run without `--limit` or `--all` (`packages/atif-cli/src/atif_cli/app.py:2869`) |
-| `search` | The same embedder | The query text | One embedding per call (`packages/atif-embed/src/atif_embed/application/embed.py:303`) |
+| `analyze` (classify, conflicts, friction, perceived) | A language model on the host `ATIF_SQL_LLM_HOST` selects, which is Amazon Bedrock by default and can be the OpenAI, Anthropic, or Gemini API (`packages/atif-models/src/atif_models/infrastructure/settings.py:56`) | The person's turns and the agent's, each tool call's name and the first 400 characters of its arguments, and each tool result as its length only (`packages/atif-analytics/src/atif_analytics/domain/transcript.py:68`, `:396`) | A dry run unless `--no-dry-run` (`packages/atif-cli/src/atif_cli/app.py:2642`), then at most 50 sessions per stage, and no new call once spend passes 25 USD per run (`packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:88`, `:93`, `packages/atif-analytics/src/atif_analytics/application/analyze.py:183`) |
+| `analyze --narrate` | The same | Each window's steps, with tool arguments at 1,200 characters and the first 300 and last 200 characters of each tool result (`packages/atif-analytics/src/atif_analytics/domain/narration.py:205-220`) | Off unless the flag is given (`packages/atif-analytics/src/atif_analytics/application/analyze.py:81`) |
+| `analyze --review` | The same host. With no model or family set on the default host, the review model is `claude-sonnet-5-5` and the narrate model is `gpt-6-luna`, so the reviewer comes from another vendor than the narrator. On a host that does not serve that review model, review runs its size in the configured family (`packages/atif-models/src/atif_models/infrastructure/settings.py:130`, `:159-174`) | A session's narrations, then the steps of the windows it opens, with tool arguments at 2,000 characters and the first 1,500 and last 1,500 characters of each tool result (`packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:161-165`) | Off unless the flag is given (`packages/atif-analytics/src/atif_analytics/application/analyze.py:82`) |
+| `embed` | The selected one of five embedding providers, which are EmbeddingGemma 2 on this machine (`gemma`), Cohere Embed v4 on Amazon Bedrock (`cohere`), and the OpenAI, Gemini, and Cohere API (`openai`, `google`, `cohere-api`) (`packages/atif-embed/src/atif_embed/domain/provider_table.py:115-228`) | Step messages. Under `gemma` they stay on this machine, and under each of the other four they go to that provider's host | Refuses a real run without `--limit` or `--all` (`packages/atif-cli/src/atif_cli/app.py:2869`) |
+| `search --mode dense`, `search --mode hybrid` | The same provider | The query text, which stays on this machine under `gemma` | One embedding per call (`packages/atif-embed/src/atif_embed/application/embed.py:303`). The default `lexical` mode embeds nothing |
 
 `ATIF_SQL_SESSION_TEXT_TOOL_RESULT_BODIES=true` makes the first row send tool result text too,
 each result clipped at 50,000 characters
@@ -121,11 +124,20 @@ bodies, each under an author label and clipped to 300 characters
 result that the harness saved to a file as its first 300 and last 300 characters, read from the
 session's source archive
 (`packages/atif-analytics/src/atif_analytics/domain/narration.py:576-579`). With
-the local provider, `embed` and `search` send nothing off the machine, and the
-vectors go to a store of their own so the vector spaces never mix
-(`packages/atif-embed/src/atif_embed/infrastructure/settings.py:55-62`). A corpus uses the local provider unless it already holds a Cohere store or
-`ATIF_SQL_EMBED_PROVIDER=cohere` is set
-(`packages/atif-embed/src/atif_embed/domain/provider_default.py:41-60`).
+the local provider, `embed` and `search` send nothing off the machine. Each provider's
+vectors go to a store of its own, so the vectors of two providers don't share one
+(`packages/atif-embed/src/atif_embed/domain/provider_table.py:250-255`). A corpus uses the
+local provider unless `ATIF_SQL_EMBED_PROVIDER` names another or the corpus already holds a
+paid provider's store
+(`packages/atif-embed/src/atif_embed/domain/provider_default.py:44-81`).
+
+Not every hosted route has answered a call from this project. The registry's notes record
+answered calls for the Bedrock model ids
+(`packages/atif-models/src/atif_models/domain/registry.py:356-362`) and none for the OpenAI,
+Anthropic, or Gemini API, whose ids were read from each vendor's documentation (`:375-401`).
+The `openai`, `google`, and `cohere-api` embedding rows hold values read from each vendor's
+documentation, none measured against a live endpoint
+(`packages/atif-embed/src/atif_embed/domain/provider_table.py:15-18`).
 
 Three downloads also reach the network, each once, and send no session data. `lake rebuild`
 installs DuckDB's `ducklake` extension when it is missing
@@ -143,12 +155,12 @@ extension is already installed
 does not apply that setting (`:3354`).
 
 The schedule that `cron install` prints has three lanes
-(`packages/atif-cli/src/atif_cli/cron.py:53-57`), and two of them call paid models. `cron install`
+(`packages/atif-cli/src/atif_cli/cron.py:53-57`), and two of them can call a paid model. `cron install`
 prints the lines and never writes a crontab (`:7-9`).
 
 | Lane | Schedule | Runs | Calls a paid model |
 | --- | --- | --- | --- |
-| `materialize` | Every 10 minutes | `materialize`, then `embed --limit 500`, for each Claude Code corpus, and one `materialize --agent codex` pass (`scripts/atif-sql-refresh.sh:626`, `:645`, `:720`) | Yes, for the embedding step under the Cohere provider |
+| `materialize` | Every 10 minutes | `materialize`, then `embed --limit 500`, for each Claude Code corpus, and one `materialize --agent codex` pass (`scripts/atif-sql-refresh.sh:626`, `:645`, `:720`) | Yes, for the embedding step under a paid provider (`cohere`, `openai`, `google`, or `cohere-api`); no under `gemma` |
 | `llm` | Daily at 10:20 | `analyze --no-dry-run` with both caps set out of reach, which runs classify, conflicts, friction, and perceived, and neither narrate nor review (`scripts/atif-sql-refresh.sh:680`) | Yes |
 | `compact` | Daily at 03:40 | `lake compact`, then `status --vector-probe` for each corpus (`scripts/atif-sql-refresh.sh:447`, `:487`) | No |
 
@@ -163,7 +175,7 @@ Everything is a file under the home directory. `<corpus>` is one agent's corpus 
 | Session files | `~/.claude/projects`, `~/.codex/sessions` | What the agents wrote | Claude Code, Codex (`packages/atif-corpus/src/atif_corpus/infrastructure/settings.py:37`, `:52`) |
 | Corpus | `<corpus>/sessions/<id>/` | The ATIF trajectory, the loss report, `meta.json`, the edges between source records, the session events, and the source archive | `materialize` (`packages/atif-corpus/src/atif_corpus/domain/layout.py:65`) |
 | Lake | `~/.atif-sql/lake/` | One table per kind of row: sessions, steps, tool calls, tool results, session events, edges, loss reports, and session metadata | `materialize`, `lake rebuild`, `lake compact` (`packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:26`, `packages/atif-duck/src/atif_duck/domain/lake.py:209`) |
-| Embeddings | `<corpus>/embeddings_lance` for Cohere; `<corpus>/embeddings_lance_gemma_q4` or `<corpus>/embeddings_lance_gemma` for the local provider, by variant | One vector per step message | `embed` (`packages/atif-embed/src/atif_embed/infrastructure/settings.py:55-62`) |
+| Embeddings | One directory per provider under `<corpus>`: `embeddings_lance` for `cohere`; `embeddings_lance_openai`, `embeddings_lance_google`, and `embeddings_lance_cohere_api` for the three vendor API providers; `embeddings_lance_gemma_q4` or `embeddings_lance_gemma` for the local provider, by variant | One vector per step message | `embed` (`packages/atif-embed/src/atif_embed/domain/provider_table.py:250-255`) |
 | Analysis | `<corpus>/analytics/` | Classifications, conflicts, friction, perceived errors, narrations, stories, findings, and the SQLite checkpoint `state.db` | `analyze` (`packages/atif-analytics/src/atif_analytics/domain/layout.py:25-52`) |
 
 The corpus is the source of truth, and the lake is rebuilt from it. The corpus never deletes a
@@ -181,9 +193,9 @@ structure, not separate installs: one wheel carries all seven (`site/authored/ho
 | `atif-converter` | The Claude Code and Codex converters, ported from Harbor and held to parity with Harbor 0.28.0; the ATIF models and validator vendored from Harbor; the fidelity policy behind each loss report; and step pricing (`packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:2`, `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:2-3`) |
 | `atif-corpus` | Materialization: discovery, watermarks, the quiet rule, atomic writes, and the source archive (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1501`) |
 | `atif-duck` | The catalog of views and macros, the registry that binds them, and the lake (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2319`) |
-| `atif-models` | The model alias registry and the structured-output clients for the language models on Bedrock; no other package writes down a language model id (`packages/atif-models/src/atif_models/__init__.py:9`) |
+| `atif-models` | The model registry (the sizes, the models, and the id each host takes for a model), the one structured-output adapter for the model hosts (Amazon Bedrock and the OpenAI, Anthropic, and Gemini API), and the check that a host has a credential; its package docstring states that no other package hardcodes a chat model id (`packages/atif-models/src/atif_models/__init__.py:9-10`) |
 | `atif-embed` | The embedding providers, the Lance store written through DuckDB's `lance` extension, and the backfill (`packages/atif-embed/src/atif_embed/application/embed.py:63`) |
-| `atif-analytics` | The pipelines `analyze` runs: classify, conflicts, friction, perceived, narrate, and review (`packages/atif-analytics/src/atif_analytics/application/analyze.py:117-124`) |
+| `atif-analytics` | The pipelines `analyze` runs: classify, conflicts, friction, perceived, narrate, and review (`packages/atif-analytics/src/atif_analytics/application/analyze.py:59`) |
 | `atif-cli` | The `atif-sql` command, which wires the others together (`packages/atif-cli/src/atif_cli/app.py:133`) |
 
 The direction of the imports is enforced. `[tool.importlinter]` (`pyproject.toml:565`) declares
@@ -238,8 +250,9 @@ flowchart LR
 | Lake | DuckLake, through DuckDB's `ducklake` extension, with a DuckDB file as its catalog | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:124` |
 | Trajectory models | Vendored from harbor 0.28.0 (`pydantic>=2.13.2`) | `packages/atif-converter/src/atif_converter/domain/atif/__init__.py` |
 | Vector store | Lance files written and read through DuckDB's `lance` extension | `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:30` |
-| Model access | `boto3>=1.42.91` for Bedrock | `packages/atif-models/pyproject.toml:24` |
-| Local embeddings | The optional `local` extra: `onnxruntime`, `tokenizers`, `numpy`, `huggingface-hub` | `pyproject.toml:62-71` |
+| Model access | `pydantic-ai-slim[anthropic,google,openai]>=2.80.0,<3` for the model hosts and the vendor API embedding providers, and `boto3>=1.42.91` for the calls to Bedrock | `packages/atif-models/pyproject.toml:31`, `:24` |
+| Local embeddings | The optional `local` extra: `onnxruntime`, `tokenizers`, `numpy`, `huggingface-hub` | `pyproject.toml:66-71` |
+| Cohere API embeddings | The optional `cohere` extra: `pydantic-ai-slim[cohere]>=2.80.0,<3` | `pyproject.toml:63-65` |
 | Analysis state | Parquet shards plus one SQLite `state.db` | `packages/atif-analytics/src/atif_analytics/domain/layout.py:52` |
 | Dataframes | `polars>=1.40.0` | `packages/atif-embed/pyproject.toml:23` |
 | Compression | `zstandard>=0.25.0` | `packages/atif-corpus/pyproject.toml:22` |

@@ -296,19 +296,30 @@ sequenceDiagram
 
 ## Flow 4: model enrichment (`atif-sql analyze --no-dry-run`)
 
-`analyze` is the flow that sends session text to a language model on Amazon Bedrock. Without
-`--no-dry-run` it sends nothing and prints a plan with a cost estimate.
+`analyze --no-dry-run` is the flow that sends session text to a language model. The text goes to
+the model host the settings select, which is Amazon Bedrock when `ATIF_SQL_LLM_HOST` is unset
+and the OpenAI, Anthropic, or Gemini API when it names `openai`, `anthropic`, or `google`. A stage whose
+model setting is written `host:name` sends its calls to that host instead
+(`packages/atif-models/src/atif_models/infrastructure/settings.py:56`, `:188-205`). Without
+`--no-dry-run` the command sends nothing and prints a plan with a cost estimate and the host each
+stage would call.
 
 1. The `analyze` command refuses uid 0, loads `AnalyticsSettings`, reuses the corpus-root
    resolution the other commands share, and stamps explicit `--max-sessions` and `--max-cost-usd`
    ceilings over the env defaults so a crontab line carries its spend cap visibly
    (`packages/atif-cli/src/atif_cli/app.py:2613-2634`).
+   On a real run it then asks whether each host the selected stages call has a credential. The
+   check reads presence alone (a key variable, or for Bedrock also the AWS credential chain) and
+   calls no model, and when a host has none the command exits 78 before a session is read
+   (`packages/atif-analytics/src/atif_analytics/application/analyze.py:103-117`,
+   `packages/atif-models/src/atif_models/infrastructure/readiness.py:101-117`).
 2. The command opens the lake's session source when the lake holds the corpus
    (`packages/atif-cli/src/atif_cli/app.py:2636`, `packages/atif-cli/src/atif_cli/lake_sessions.py:114`),
    and the pipeline runner builds one shared `CorpusReader` over it, or over the file source,
    for every stage (`packages/atif-analytics/src/atif_analytics/application/analyze.py:163`). The
    stages run from one table: classify, conflicts, friction, perceived, then narrate under
-   `--narrate` and review under `--review`; the `skip_*` flags subtract stages (`:117-124`).
+   `--narrate` and review under `--review`; the `skip_*` flags subtract stages (`:206-213`,
+   `:62-84`).
 3. On the lake, a session whose lake rows match its current `meta.json` is read with batched
    statements over the step-level tables (`packages/atif-duck/src/atif_duck/infrastructure/lake_sessions.py:82`),
    and every other session from its files (`packages/atif-cli/src/atif_cli/lake_sessions.py:79`).
@@ -356,16 +367,24 @@ sequenceDiagram
    there is dropped and counted, never stored
    (`packages/atif-analytics/src/atif_analytics/domain/review.py:291`). The `steps` route sends
    every step and makes no triage call.
-9. `build_structured_provider` picks the adapter by the resolved spec's family and imports only that
-   adapter's module: `OpenAiBedrockProvider` for openai, the default, and `AnthropicBedrockProvider`
-   for anthropic (`packages/atif-models/src/atif_models/infrastructure/providers.py:20`). Each
-   one's synchronous `_invoke_sync` is the only place it issues a Bedrock `invoke_model` call,
-   under tenacity retry with token usage accumulated against the budget
-   (`packages/atif-models/src/atif_models/infrastructure/openai_bedrock.py:190`,
-   `packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:228`). A truncated
-   response is retried once at one reasoning-effort step lower
-   (`packages/atif-models/src/atif_models/infrastructure/bedrock_common.py:50`), and a refusal raises
-   the terminal `RefusalError`.
+9. `build_structured_provider` returns one adapter for every host, `PydanticAiStructuredProvider`,
+   bound to the resolved spec, which names the host and the id that host takes
+   (`packages/atif-models/src/atif_models/infrastructure/providers.py:20`). Its `_request` is the
+   one place it calls a host: a single `pydantic_ai.direct.model_request` under tenacity retry,
+   with each response's token usage accumulated against the budget
+   (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:557-566`,
+   `:626-629`). The spec's host and family pick the route the request leaves by: the OpenAI
+   Responses API or Anthropic Messages through `InvokeModel`, both on `bedrock-runtime`, for the
+   `bedrock` host; the same two protocols on the vendor's own API for `openai` and `anthropic`;
+   and the Gemini Developer API for `google` (`:14-26`). A truncated response is retried once at
+   one reasoning-effort step lower (`:142`), and a refusal raises the terminal `RefusalError`
+   (`:634-636`). A named configuration error (a missing or refused credential, a model the
+   host does not serve, a feature the model lacks, a used-up quota) raises
+   `ProviderMisconfigured`, and any other rejected request fails its one unit, which is
+   queued for retry. On `ProviderMisconfigured` the stage writes and
+   stamps what its other units produced, puts no rejected unit on the retry queue, and raises
+   the error, which ends the run before a later stage starts (`:568-592`,
+   `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:219`).
 10. Results land as sharded `part-<ns>.parquet` files under `<corpus_root>/analytics/`, one
    directory per output (`packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:90`,
    `packages/atif-analytics/src/atif_analytics/domain/layout.py:25-39`), and each completed session
@@ -376,25 +395,25 @@ sequenceDiagram
    `session_stories`, `subagent_stories`, `session_findings`, and `session_reviews`
    (`packages/atif-duck/src/atif_duck/domain/catalog.py:429-442`).
 
-```mermaid Flow 4, the judgment stages: analyze reads sessions from the lake, and each stage renders a transcript with tool results as size stubs, sends it to a model on Bedrock under one run budget, and writes Parquet rows and a checkpoint.
+```mermaid Flow 4, the judgment stages: analyze reads sessions from the lake, and each stage renders a transcript with tool results as size stubs, sends it to a model on the selected host under one run budget, and writes Parquet rows and a checkpoint.
 sequenceDiagram
     participant CLI as atif-cli
     participant Ana as atif-analytics
     participant Src as session source
     participant Models as atif-models
-    participant Bedrock as Bedrock
+    participant Host as model host
     participant Disk as analytics dir
 
     CLI->>Ana: run_analyze(settings, dry_run=false, source)
     Ana->>Src: session bounds, then steps (lake batch, or the stored trajectory)
     Src-->>Ana: StepEvent rows
     loop classify, conflicts, friction, perceived under one RunBudget
-        Ana->>Models: build_structured_provider(spec), the family's adapter
+        Ana->>Models: build_structured_provider(spec), the one adapter
         Ana->>Disk: filter_unchanged against state.db
         Ana->>Ana: render transcript, tool results as size stubs
         Ana->>Models: classify_structured(system, fenced transcript + request, schema)
-        Models->>Bedrock: invoke_model, chat-completions or Messages body (tenacity retry)
-        Bedrock-->>Models: structured JSON + usage
+        Models->>Host: model_request to the selected host, Bedrock or a vendor API (tenacity retry)
+        Host-->>Models: structured JSON + usage
         Models-->>Ana: parsed rows, cost accrued
         Ana->>Disk: write_part parquet, mark_completed
     end
@@ -406,15 +425,15 @@ sequenceDiagram
     participant Ana as atif-analytics
     participant Src as session source
     participant Models as atif-models
-    participant Bedrock as Bedrock
+    participant Host as model host
     participant Disk as analytics dir
 
     Ana->>Src: full steps, declared subagents, task notices
     Ana->>Ana: split_streams, link_subagents, plan_windows from each read position
     loop each stream, subagents first, each window in order
         Ana->>Models: narration call: window steps, previous narration, subagent digests
-        Models->>Bedrock: invoke_model
-        Bedrock-->>Models: intent, actions, outcome
+        Models->>Host: model_request
+        Host-->>Models: intent, actions, outcome
         Ana->>Disk: session_narration row
     end
     Ana->>Models: story calls over the narrations
@@ -424,8 +443,8 @@ sequenceDiagram
     Models-->>Ana: windows to open
     loop each review call, about one window
         Ana->>Models: review call: labeled steps, checklist, goal
-        Models->>Bedrock: invoke_model
-        Bedrock-->>Models: findings with quotes and step numbers
+        Models->>Host: model_request
+        Host-->>Models: findings with quotes and step numbers
         Ana->>Ana: check_citations, drop a finding whose quote is not in its step
     end
     Ana->>Disk: session_findings rows, session_reviews row, checkpoint
@@ -435,38 +454,59 @@ sequenceDiagram
 
 `embed` sends step messages to an embedder and stores one vector per step. `search --mode dense`
 sends the query text to the same embedder and ranks the stored vectors against it. The embedder is
-EmbeddingGemma 2 on this machine, under which no text leaves it, or Cohere Embed v4 on Bedrock.
-`ATIF_SQL_EMBED_PROVIDER` names one. Unset, a corpus that already holds a Cohere store uses
-Cohere and every other corpus uses the local model
-(`packages/atif-embed/src/atif_embed/domain/provider_default.py:41-60`).
+one of five providers, each a row of one table
+(`packages/atif-embed/src/atif_embed/domain/provider_table.py:115-228`). Under `gemma`,
+EmbeddingGemma 2 on this machine, no text leaves it. Under each of the other four the text goes
+to the provider's host, which is Amazon Bedrock for `cohere` (Cohere Embed v4), the OpenAI API
+for `openai`, the Gemini API for `google`, and the Cohere API for `cohere-api`.
+`ATIF_SQL_EMBED_PROVIDER` names one. Unset, a corpus that holds a store from one paid provider
+uses that provider, a corpus that holds none uses the local model, and a corpus that holds
+stores from two or more paid providers raises the terminal `EmbeddingProviderUndecided`, which
+names them (`packages/atif-embed/src/atif_embed/domain/provider_default.py:44-81`).
 
 1. A real `embed` run needs a scope, `--limit` or `--all`, or it exits 64
    (`packages/atif-cli/src/atif_cli/app.py:2869`). It first installs DuckDB's `lance` extension
    when that is missing, the one download this flow makes besides the model calls (`:2893`). A dry
-   run installs nothing. Under the local provider a real run checks before that download that
-   the `local` extra is installed, and exits 78 with the install command when it isn't
+   run installs nothing. A real run checks before that download that the selected provider can
+   run, and exits 78 with what to install or set when it can't
    (`:2885-2892`).
-2. The store is `<corpus_root>/embeddings_lance` for Cohere, and for the local provider
-   `<corpus_root>/embeddings_lance_gemma_q4` or `<corpus_root>/embeddings_lance_gemma`, one for
-   each of the model's two variants (`packages/atif-embed/src/atif_embed/infrastructure/settings.py:430-436`).
+   The check covers the provider's libraries (the `local` extra under `gemma`, the `cohere`
+   extra under `cohere-api`) and, under `openai`, `google`, or `cohere-api`, that one of the
+   provider's key variables is set. It imports none of the libraries and makes no request
+   (`packages/atif-embed/src/atif_embed/infrastructure/providers.py:64-94`).
+2. The store is a directory of the provider's own under the corpus root:
+   `<corpus_root>/embeddings_lance` for `cohere`; `embeddings_lance_openai`,
+   `embeddings_lance_google`, and `embeddings_lance_cohere_api` for the three vendor APIs; and
+   for the local provider `<corpus_root>/embeddings_lance_gemma_q4` or
+   `<corpus_root>/embeddings_lance_gemma`, one for each of the model's two variants
+   (`packages/atif-embed/src/atif_embed/infrastructure/settings.py:486-493`,
+   `packages/atif-embed/src/atif_embed/domain/provider_table.py:250-255`).
 3. Discovery reads the lake's `steps` through `LakeStepsPort`, only the rows a lake snapshot
    changed since the watermark kept in the store directory, and falls back to each session's
    stored trajectory when no lake holds the corpus
    (`packages/atif-embed/src/atif_embed/infrastructure/lake_text_rows.py:108`,
    `packages/atif-cli/src/atif_cli/embed_lake.py:70`). A step whose stored text hash is absent or
    stale is a candidate.
-4. The provider `ATIF_SQL_EMBED_PROVIDER` selects is built once
+4. The selected provider's embedder is built once
    (`packages/atif-embed/src/atif_embed/application/embed.py:187`), the store's stamped model and
    width are checked against it (`:199`), and each chunk of texts is embedded and appended
-   (`:216`, `:265`). The Gemma provider downloads its model from Hugging Face on first use, 207 MB
+   (`:216`, `:265`). A text over the provider's character cap is sent cut to the cap, and its
+   stored row records the cut (`:192`, `:253`). Under a vendor API a rejected key or an unknown
+   model raises `EmbeddingProviderMisconfigured` and ends the run
+   (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:531-532`); a
+   request that fails for good for another reason leaves its rows unembedded for the next run
+   (`:465-486`). The Gemma provider downloads its model from Hugging Face on first use, 207 MB
    or 1,117 MB by variant, into a directory of plain files (`packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:29-35`).
 5. `search --mode dense` registers the catalog as flow 2 does, with the embeddings surface bound
    (`packages/atif-cli/src/atif_cli/app.py:3365`), counts `message_embeddings` so an empty store
    exits 2 before anything is embedded (`:3395`), embeds the query text (`:3435`), and runs one
    exact cosine top-k with the vector bound as a parameter (`:3497-3513`). Each hit carries the
    step reference `read` opens.
+   Under `gemma` the query is embedded on this machine. Under each of the other four providers
+   the query text is one request to the provider's host
+   (`packages/atif-embed/src/atif_embed/application/embed.py:303-315`).
 
-```mermaid Flow 5: embed reads changed step texts from the lake, sends them to the embedder (Cohere on Bedrock, or EmbeddingGemma on this machine), and appends vectors to the Lance store; search embeds one query and ranks the store by cosine similarity.
+```mermaid Flow 5: embed reads changed step texts from the lake, sends them to the embedder (EmbeddingGemma on this machine, or the selected hosted provider), and appends vectors to the Lance store; search embeds one query and ranks the store by cosine similarity.
 sequenceDiagram
     participant CLI as atif-cli
     participant Embed as atif-embed
@@ -528,7 +568,8 @@ the lake's own writers. Nothing in this flow leaves the machine.
    step reference `read` opens, and says which kinds it left out.
 6. `search --mode hybrid` embeds the query as flow 5 does, after flow 5's store checks and
    after the check for an index, and calls `hybrid_search` in place of `search_text`. Under the
-   `cohere` provider that is flow 5's one paid query embedding. With an `--in` that leaves
+   `cohere`, `openai`, `google`, or `cohere-api` provider that is flow 5's one paid query
+   embedding, sent to that provider's host. With an `--in` that leaves
    `message` out there is no dense ranking to fuse, so nothing is embedded and the search is
    step 4's.
 7. `hybrid_search` ranks twice and fuses by rank
