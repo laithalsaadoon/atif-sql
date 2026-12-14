@@ -680,13 +680,17 @@ class ProviderMisconfigured(DomainError):
 
 Terminal error for the run: a named configuration error that no retry can fix. The adapter
 raises it for an authentication or permission failure, a model the host does not have, a
-feature the model lacks, an exhausted quota, a missing key or SDK, or AWS credentials that do
-not resolve. Any other rejected request raises `ProviderUnavailable` for its one unit. A pipeline queues nothing
-for a unit that failed this way and ends the run. `host` is the host that was called, and `hint`
+feature the model lacks, an exhausted quota, AWS credentials that do not resolve, or a client
+that cannot be built (a missing key or SDK, a key with whitespace at an end, a Region that is
+not a Region code, an endpoint an SDK refuses). Any other rejected request raises
+`ProviderUnavailable` for its one unit. A pipeline queues nothing for a unit that failed this
+way and ends the run. A pipeline also raises it when three or more units of a stage drew
+`RequestRejected`, none was answered, and none failed another way; those units are queued with
+the attempt counted. `host` is the host that was called, and `hint`
 says what to change and holds no credential value. `atif_analytics.application.analyze` re-exports
 the class for atif-cli.
 
-`packages/atif-models/src/atif_models/domain/ports.py:69-87`
+`packages/atif-models/src/atif_models/domain/ports.py:92-111`
 
 ### `PydanticAiStructuredProvider`
 
@@ -705,7 +709,7 @@ string enum value that differs from the schema only in letter case onto the decl
 pydantic validation. A transient error is retried under tenacity, ten attempts at most, and then
 raised as `ProviderUnavailable`. Constructing it builds no client and reads no credential.
 
-`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:797-1132`
+`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1044-1431`
 
 ### `QuiescencePolicy`
 
@@ -782,6 +786,20 @@ Terminal error for a model refusal (a content filter, or a refusal `finish_reaso
 as distinct from a retryable provider fault.
 
 `packages/atif-models/src/atif_models/domain/ports.py:52-57`
+
+### `RequestRejected`
+
+```py
+class RequestRejected(ProviderUnavailable):
+    def __init__(self, message: str, *, host: str) -> None:
+```
+
+A retryable rejection the host gave no category: an HTTP 400, 413 or 422 with no named cause, or
+another status no wait repairs. The caller queues the unit as for any `ProviderUnavailable`, with
+the attempt counted, and counts these across a stage, since one response does not say whether the
+host means the request or the account. `host` is the host that rejected the request.
+
+`packages/atif-models/src/atif_models/domain/ports.py:73-89`
 
 ### `register`
 
@@ -937,7 +955,7 @@ functions beside it read the settings and call no model: `selected_stages` lists
 of flags runs, `analyze_models` gives the host and model each stage calls, and
 `check_analyze_hosts` says whether each of those hosts has a credential.
 
-`packages/atif-analytics/src/atif_analytics/application/analyze.py:120-259`
+`packages/atif-analytics/src/atif_analytics/application/analyze.py:131-277`
 
 ### `run_backfill`
 

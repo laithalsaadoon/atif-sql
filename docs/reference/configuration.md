@@ -314,7 +314,7 @@ crontab. These are the exceptions:
 
 - **A ceiling set in the crontab doesn't bound the `llm` lane.** `ATIF_SQL_LLM_MAX_SESSIONS_PER_RUN`
   and `ATIF_SQL_LLM_MAX_COST_USD_PER_RUN` change nothing there. The script passes
-  `--max-sessions 1000000 --max-cost-usd 1000000` (`scripts/atif-sql-refresh.sh:805`), and a flag
+  `--max-sessions 1000000 --max-cost-usd 1000000` (`scripts/atif-sql-refresh.sh:949`), and a flag
   wins over its variable (`packages/atif-cli/src/atif_cli/app.py:2939-2942`). The script has no
   setting for either number. To bound the lane, change the two numbers on that line in your copy of
   the script, or leave the `llm` line out of the crontab and schedule `analyze` yourself with the
@@ -385,14 +385,16 @@ embeddings and `ATIF_SQL_LLM_REGION` for analysis.
 Each client is built with its vendor's own endpoint. So `ANTHROPIC_BASE_URL`,
 `ANTHROPIC_BEDROCK_BASE_URL`, `AWS_BEDROCK_BASE_URL`, `OPENAI_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`,
 and `CO_API_URL`, set for another tool, don't move the calls `atif-sql` makes, and there is no
-setting that sends them through a gateway. `analyze` sends none of the headers that
-`ANTHROPIC_CUSTOM_HEADERS` and `OPENAI_CUSTOM_HEADERS` name. Some variables still reach a
+setting that sends them through a gateway. No call sends the headers that
+`ANTHROPIC_CUSTOM_HEADERS` and `OPENAI_CUSTOM_HEADERS` name, and a client that would still send
+one is refused with exit `78`. Some variables still reach a
 client: `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID`, which choose the organization and project a
 key bills at OpenAI, and the proxy variables the HTTP libraries read, such as `HTTPS_PROXY`.
 [SECURITY.md](https://github.com/laithalsaadoon/atif-sql/blob/main/SECURITY.md) has the full
 list. On the `bedrock` host the endpoint is the one the AWS SDK resolves for `bedrock-runtime`,
 so `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`, `AWS_ENDPOINT_URL`, a profile's `endpoint_url`, and
-`AWS_CA_BUNDLE` are honored.
+`AWS_CA_BUNDLE` are honored. An endpoint setting that names another Region's public
+`bedrock-runtime` host exits `78`.
 
 ## Exit codes
 
@@ -433,17 +435,22 @@ on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
   only the extension is missing, `atif-sql embed --install-extension` fetches it and the next
   `materialize` builds the index. On a platform with no build of the extension, use `find`.
 - **`terminal_state`.** The cases: a provider without its extra (`local` for `gemma`, `cohere` for
-  `cohere-api`); a vendor API whose key isn't set or is refused, or that doesn't have the model;
+  `cohere-api`); a vendor API whose key isn't set, begins or ends with whitespace, or is
+  refused, or that doesn't have the model;
   a vendor API that refused three or more texts one at a time and answered no request, with no
   request lost to a transient failure; a corpus that holds stores from two or more paid providers
   with none named; a store written by another provider's model; a store named by
   `ATIF_SQL_LANCE_URI` whose recorded model can't be read; a store the extension can't open.
-- **`host_not_ready`.** With no credential, the run stops before a session is read or a model is
+- **`host_not_ready`.** With no credential that can be confirmed (a key variable that is unset
+  or holds whitespace at an end counts), the run stops before a session is read or a model is
   called. During a run, the named faults are an authentication or permission failure, a model the
-  host doesn't have, a feature it doesn't support, a used-up quota, a missing key or SDK, and AWS
-  credentials or an AWS configuration that don't resolve. The rows finished before that are kept.
-  A request rejected for another reason belongs to its one session, which is queued for retry with
-  the attempt counted while the run goes on.
+  host doesn't have, a feature it doesn't support, a used-up quota, and AWS credentials or an AWS
+  configuration that don't resolve. A client that can't be built ends the run too: a missing
+  SDK, an `ATIF_SQL_LLM_REGION` that isn't a Region code, an endpoint an SDK refuses. The rows
+  finished before that are kept. A request rejected for another reason belongs to its one
+  session, which is queued for retry with the attempt counted while the run goes on. When three
+  or more sessions of a stage are rejected that way, none is answered, and none fails another
+  way, they are queued and the run then exits `78`.
 
 One exit comes from cyclopts and not from a command: a usage error it refuses, such as an unknown
 option, prints the cyclopts error panel and exits `64`
