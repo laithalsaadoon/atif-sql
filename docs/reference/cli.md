@@ -612,14 +612,7 @@ Run the LLM analytics pipelines: classify, conflicts, friction, and perceived, p
 
 A bare `atif-sql analyze` is a dry run: it prints the plan and a cost estimate for each stage and calls no model. `--no-dry-run` runs the stages and bills the account behind the model host's credential. Two ceilings bound a real run: `--max-sessions` (50 sessions for each stage) and `--max-cost-usd` (25 USD for the run). The schedule that [`cron install`](#cron-install) prints sets both out of reach.
 
-`ATIF_SQL_LLM_HOST` names the model host, which receives the calls of a real run and bills them:
-
-| Host | Who is called | Credential |
-| --- | --- | --- |
-| `bedrock`, the default | Amazon Bedrock, in `us-east-1` or the Region `ATIF_SQL_LLM_REGION` names | The default credential chain of the AWS SDK, or a Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK`. The account needs access to the models a run calls. |
-| `openai` | The OpenAI API | `OPENAI_API_KEY` |
-| `anthropic` | The Anthropic API | `ANTHROPIC_API_KEY` |
-| `google` | The Gemini API | `GOOGLE_API_KEY` or `GEMINI_API_KEY` |
+`ATIF_SQL_LLM_HOST` names the model host, which receives the calls of a real run and bills them: `bedrock` (Amazon Bedrock, the default, in `us-east-1` or the Region `ATIF_SQL_LLM_REGION` names), `openai`, `anthropic`, or `google`. [Models for analysis](configuration.md#models-for-analysis) has the credential each host reads.
 
 The stages run on the model family `ATIF_SQL_LLM_FAMILY` names: `openai` (GPT-6), `anthropic`
 (Claude), or `google` (Gemini). Unset, the family is the host's own, and on `bedrock` it is
