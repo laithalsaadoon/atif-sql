@@ -371,12 +371,13 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:2773`
    env ceilings so a crontab line carries its spend cap visibly (`:2939-2942`).
    `--llm-only` is accepted and dropped, since every stage is an LLM stage.
 2. On a real run, ask whether each model host the selected stages call has a credential, and
-   exit 78 naming the host and its variables when one has none, before the lake is opened or a
-   session is read. The check reads presence alone: one of the host's key variables is set, or
-   for `bedrock` the AWS credential chain yields credentials. It calls no model, so a key the
+   exit 78 naming the host when no credential can be confirmed for one, before the lake is
+   opened or a session is read. The check reads presence alone: one of the host's key variables
+   is set, to a value with no whitespace at an end, or for `bedrock` the AWS credential chain
+   yields credentials. It calls no model, so a key the
    host refuses surfaces from the first call instead
-   (`packages/atif-analytics/src/atif_analytics/application/analyze.py:103-117`,
-   `packages/atif-models/src/atif_models/infrastructure/readiness.py:107-123`). A dry run skips
+   (`packages/atif-analytics/src/atif_analytics/application/analyze.py:103-128`,
+   `packages/atif-models/src/atif_models/infrastructure/readiness.py:348-393`). A dry run skips
    the check.
 3. Open the lake's session source when the lake holds the corpus, else warn
    once and read the files (`--no-lake` forces the files):
@@ -401,16 +402,24 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:2773`
    `packages/atif-analytics/src/atif_analytics/application/analyze.py:234-250`,
    `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/checkpointer.py:220`.
 6. When a host rejects a stage's call for a reason no retry can change (a missing or refused
-   credential, a model the host does not serve, a used-up quota), the stage raises
+   credential, a model the host does not serve, a used-up quota), or the client for a host
+   cannot be built, the stage raises
    `ProviderMisconfigured` out of `run_analyze`. The rows finished before it are written and
    stamped, no rejected unit is queued for retry, no later stage runs, and the command exits 78,
    kind `host_not_ready`
-   (`packages/atif-analytics/src/atif_analytics/application/analyze.py:143-147`,
+   (`packages/atif-analytics/src/atif_analytics/application/analyze.py:154-159`,
    `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:342`,
    `packages/atif-cli/src/atif_cli/app.py:2972-2983`). A request the host rejects for any other
    reason, an input over the context window for one, is that one unit's: it goes to the retry
    queue with the attempt counted and the run carries on
-   (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:937-975`).
+   (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1207-1251`).
+   One case of that ends the run all the same. When three or more units of a stage are
+   rejected with no named cause, no unit of the stage was answered, and none failed another
+   way, the stage stops dispatching after that batch, queues those units with the attempt
+   counted, and raises `ProviderMisconfigured`; one or two such units are queued and the run
+   carries on
+   (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:188-279`,
+   `packages/atif-analytics/src/atif_analytics/application/analyze.py:161-165`).
 7. Emit the per-stage summary carrying `budget_exhausted` and, on a real run,
    `llm_spent_usd`:
    `packages/atif-analytics/src/atif_analytics/application/analyze.py:272-274`,
@@ -481,7 +490,7 @@ the same table and do not share the shape; each has its own section after this o
    (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:321-322`).
 7. Hold back the units whose call failed with `ProviderMisconfigured`: each gets no row and
    no retry entry, as a unit that was never sent, so the next run picks it up
-   (`packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:241`,
+   (`packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:244`,
    `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:342`). Route
    each remaining result: a `RefusalError` is terminal and writes the documented
    `goal='[refused]'` sentinel row so the refusal is queryable and never
@@ -492,7 +501,7 @@ the same table and do not share the shape; each has its own section after this o
    `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:160`,
    `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:295-301`.
    Then, when step 7 held a unit back, raise its `ProviderMisconfigured`, which ends the stage
-   and the run (`:310-313`).
+   and the run (`:313-317`).
 
 ### Related
 
@@ -554,10 +563,10 @@ session kind. It writes three views: `session_narration` (one row per window),
 10. Per batch of sessions, write the buffered rows before stamping anything, then checkpoint the
    sessions that completed and clear them from the retry queue. A failed session goes on the retry
    queue and keeps the windows it wrote. A session the ceiling stopped is not checkpointed and
-   continues from its windows on the next run (`:1011-1072`).
+   continues from its windows on the next run (`:1013-1074`).
    A session whose call failed with `ProviderMisconfigured` is neither queued nor checkpointed:
    once the batch's other sessions are stamped, the error is raised and ends the run
-   (`:1031`, `:1069-1072`).
+   (`:1033`, `:1069-1072`).
 
 ### Related
 
@@ -616,7 +625,7 @@ per finding, an `expected` and an `actual` under one of nine checklist headings)
    rows says the session was read and nothing was found.
    A session whose call failed with `ProviderMisconfigured` is neither queued nor checkpointed:
    once the batch's other sessions are stamped, the error is raised and ends the run
-   (`:895`, `:924-927`).
+   (`:897`, `:924-927`).
 
 On the `steps` route (`ATIF_SQL_REVIEW_ROUTE=steps`), steps 4 and 5 are replaced: every stream is
 cut into windows by the narrate planner and every window is opened. No narration is read and
@@ -646,10 +655,11 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:3131`
    `packages/atif-embed/src/atif_embed/domain/provider_default.py:44-81`). On a real
    run, exit 78 with what to install or set when the selected provider can't run: the `local`
    extra is absent under `gemma`, the `cohere` extra is absent under `cohere-api`, or none of
-   the provider's key variables is set under `openai`, `google`, or `cohere-api`. The check
+   the provider's key variables is set under `openai`, `google`, or `cohere-api`, or the one
+   that is set holds whitespace at an end. The check
    comes before anything is downloaded or written, imports none of the libraries, and makes
    no request
-   (`packages/atif-embed/src/atif_embed/infrastructure/providers.py:64-94`,
+   (`packages/atif-embed/src/atif_embed/infrastructure/providers.py:64-96`,
    `packages/atif-cli/src/atif_cli/app.py:3312-3319`). Then install the lance
    extension when it is missing; a failed install is
    logged as a warning and the run goes on (`:3320`, `:3110-3120`). A dry run installs nothing
@@ -888,21 +898,25 @@ one (`cohere`, `openai`, `google`, or `cohere-api`) and the second through
    is absent, so an armed crontab line against an older CLI is a no-op instead
    of a nightly error (`:725-731`).
 7. Run the lane per corpus. The `materialize` lane runs `materialize` and then a bounded
-   `embed --limit 500` (`:908`, `:745`). The `llm` lane runs
+   `embed --limit 500` (`:908`, `:889`). The `llm` lane runs
    `analyze --no-dry-run --llm-only --max-sessions 1000000 --max-cost-usd 1000000`,
    the only line in the file that makes `analyze` spend, with both caps set out of reach on
-   purpose (`:805`). That line passes neither `--narrate` nor `--review`, so the lane runs the
-   four judgment stages. When it exits 78, which `analyze` does when a model host the run calls
-   has no credential or answers with a named configuration error, the lane logs one `TERMINAL`
-   line and fails after it (`:806-808`). The `materialize` lane then runs one extra
+   purpose (`:949`). That line passes neither `--narrate` nor `--review`, so the lane runs the
+   four judgment stages. When it exits 78, which `analyze` does when no credential can be
+   confirmed for a model host the run calls, or a host ends the run, the lane logs one
+   `TERMINAL` line and fails after it (`:950-952`). The script holds the vendors' API keys
+   out of its own environment and hands them to `embed`, to `analyze --no-dry-run` and to
+   `status` alone (`:380-408`). The `materialize` lane then runs one extra
    `materialize --agent codex` pass over the Codex rollouts, with no embed
    step (`:993`).
 8. On embed exit 78, write a terminal marker that records the store path, its
-   mtime, the reason, and the provider in force with whether its libraries are
-   installed and whether it is ready to call (for a vendor API, its key set),
-   and suppress further embeds for that corpus until one of them
-   changes; every other nonzero exit stays transient and retries next tick
-   (`:749-754`, `:722-741`). A tick on which `atif-sql status` prints no report runs no
+   mtime, the reason, and a cause line: the provider in force with whether its
+   libraries are installed and whether it is ready to call (for a vendor API, its
+   key set), the keys file's time and size, and a checksum of
+   `ATIF_SQL_EMBED_MODEL_ID` and of `ATIF_SQL_OUTPUT_DIMENSION` as the lane's
+   environment holds them. Suppress further embeds for that corpus until the
+   store or that line changes; every other nonzero exit stays transient and
+   retries next tick (`:893-898`, `:864-885`, `:498-520`, `:808-826`). A tick on which `atif-sql status` prints no report runs no
    embed and neither reads nor writes the marker, since the store and the provider in force
    are then unknown (`:849-860`).
 9. The `compact` lane runs `atif-sql lake compact --memory-limit 2GiB` once

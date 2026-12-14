@@ -257,7 +257,7 @@ stateDiagram-v2
   out of the batch's results before any is routed, so it is neither queued nor checkpointed, and
   the windows it wrote before the rejection stay. Once the batch's other sessions are stamped the
   error is raised and ends the run. The session was not checkpointed, so the next run admits it
-  again and continues from those windows (`:1031`, `:1069-1072`).
+  again and continues from those windows (`:1033`, `:1069-1072`).
 - `complete --> pending` is a session that grew: a resume hours later, or a background subagent
   that finished late. Its checkpoint bounds move, it is admitted again, and every stream continues
   from its own last row. A story is told again when the windows under it grew, and the views keep
@@ -302,7 +302,7 @@ stateDiagram-v2
 - `pending --> pending: hold_back_misconfigured` is a call that failed with
   `ProviderMisconfigured`. The session gets no review row, no retry entry, and no checkpoint, and
   the error is raised once the batch's other sessions are stamped, which ends the run
-  (`:895`, `:924-927`).
+  (`:897`, `:924-927`).
 - A session whose kind `review_skip_kinds` names never enters the machine. It is checkpointed at
   admission without a review row, so later runs don't load it again to learn its kind
   (`:1098-1108`).
@@ -344,12 +344,17 @@ stateDiagram-v2
   rejects the request for a reason no unit and no retry can change (a missing or refused
   credential, a model the host does not serve, a used-up quota), so `hold_back_misconfigured`
   drops the unit from the dispatch result before the loop that calls `enqueue`
-  (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:219-242`). The
+  (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:342-375`). The
   unit is not checkpointed either, so the next run admits it through the checkpoint path. A unit
   that was already `due` when it was rejected keeps its row as it was, `attempts` included,
   because `drain` only reads
   (`packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/retry_queue.py:145-173`),
   and is `due` again on the next run.
+- One `ProviderMisconfigured` leaves rows behind. A stage's `RejectionWatch` raises it when
+  three or more units were rejected with no named cause, no unit of the stage was answered,
+  and none failed another way. Those units were not held back: each took the ordinary route
+  through `enqueue`, so its row exists and its attempt is counted, and five such runs retire it
+  (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:188-279`).
 - `exhausted` is terminal in effect and has no outgoing edge. `drain` never returns it, so the
   pipeline never dispatches it, so it never fails again and is never marked done. The guard is
   `keep -= blocked` at
@@ -386,12 +391,12 @@ that routing, and raises the error after it has stamped the rest:
 
 | pipeline | `hold_back_misconfigured` | raise |
 | --- | --- | --- |
-| `classify` | `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:241` | `:317` |
-| `conflicts` | `packages/atif-analytics/src/atif_analytics/application/use_cases/conflicts.py:248` | `:355` |
-| `user_friction` | `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:433` | `:528` |
-| `perceived` | `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:272` | `:360` |
-| `narrate` | `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:1031` | `:1072` |
-| `review` | `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:895` | `:927` |
+| `classify` | `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:244` | `:317` |
+| `conflicts` | `packages/atif-analytics/src/atif_analytics/application/use_cases/conflicts.py:251` | `:355` |
+| `user_friction` | `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:436` | `:528` |
+| `perceived` | `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:275` | `:360` |
+| `narrate` | `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:1033` | `:1072` |
+| `review` | `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:897` | `:927` |
 
 Defined at: `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/retry_queue.py:12`
 
