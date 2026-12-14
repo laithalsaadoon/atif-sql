@@ -9,7 +9,8 @@ carries this small helper instead of reusing atif-duck's twin in
 
 Installing reaches the network (the extension is a download of a few hundred
 megabytes from DuckDB's repository), so only a caller that already reaches
-the network may ask for it: a real embed run, which calls Bedrock anyway. A
+the network may ask for it: a real embed run, which calls its provider's
+endpoint or downloads the local model anyway. A
 read-only caller gets :class:`~atif_embed.domain.errors.LanceExtensionMissing`
 instead.
 """

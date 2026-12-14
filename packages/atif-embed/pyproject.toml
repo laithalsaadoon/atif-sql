@@ -1,7 +1,7 @@
 [project]
 name = "atif-embed"
 version = "0.11.0"
-description = "Embedding providers (Cohere Embed v4 on Bedrock, or EmbeddingGemma 2 on this machine) + a Lance vector store written through DuckDB + embed backfill over the ATIF corpus."
+description = "Embedding providers (EmbeddingGemma 2 on this machine, Cohere Embed v4 on Bedrock, or the OpenAI, Gemini and Cohere APIs) + a Lance vector store written through DuckDB + embed backfill over the ATIF corpus."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -40,7 +40,7 @@ cohere = [
     "pydantic-ai-slim[cohere]>=2.80.0,<3",
 ]
 # EmbeddingGemma 2 on this machine (ATIF_SQL_EMBED_PROVIDER=gemma). Optional because only
-# `embed` and `search` under that provider load it, and the Cohere provider needs none of
+# `embed` and `search` under that provider load it, and no other provider needs any of
 # it. onnxruntime runs the model's ONNX export, tokenizers reads its tokenizer.json, numpy
 # builds the arrays onnxruntime takes and returns, and huggingface-hub downloads the three
 # files at the pinned revision.
