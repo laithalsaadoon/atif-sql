@@ -329,8 +329,9 @@ crontab. These are the exceptions:
 - **Which host and which provider a lane calls come from the crontab.** `ATIF_SQL_LLM_HOST` and
   `ATIF_SQL_EMBED_PROVIDER` aren't secrets, so set each on a line of its own, ahead of the lane lines.
 - **A lane that can't be served stops retrying or says so.** `embed` exits `78` for a provider with
-  no key, and the `materialize` lane then leaves embedding alone until the store, the provider, its
-  install, or its key changes. `analyze` exits `78` for a model host with no credential or with
+  no key or one the vendor refuses, and the `materialize` lane then leaves embedding alone until the
+  store, the provider, its install, its key, the keys file, or the embedding model or width set in
+  the crontab changes. `analyze` exits `78` for a model host with no credential or with
   a named configuration fault, and the `llm` lane logs a `TERMINAL` line each day until someone
   acts.
 

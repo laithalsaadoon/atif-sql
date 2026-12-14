@@ -407,6 +407,30 @@ load_api_keys() {
 if [ "$MODE" != compact ]; then
   load_api_keys
 fi
+
+# WHAT AN EMBED FAILURE CAN DEPEND ON BESIDE THE STORE AND THE PROVIDER (see
+# TERMINAL vs TRANSIENT below): the keys file, the embedding model and the
+# vector width. Each is recorded as a state that differs when the thing
+# changes and never as the thing:
+#   * the keys file by its modification time and size, read with stat and
+#     never from its content, so a replaced key is seen though a refused key
+#     and a good one are both "present";
+#   * ATIF_SQL_EMBED_MODEL_ID and ATIF_SQL_OUTPUT_DIMENSION by a checksum and
+#     length of the value, because the CLI never repeats a setting's value in
+#     the lane log (a variable can hold a secret by mistake) and the marker's
+#     cause is logged when it clears.
+# Read here, where tracing is off, because a traced shell would print the
+# values as it hashed them.
+setting_state() {
+  # $1 = a variable's name. "-" when it is unset or empty.
+  if [ -z "${!1:-}" ]; then
+    printf -- '-\n'
+  else
+    printf '%s' "${!1}" | cksum | tr ' ' '/'
+  fi
+}
+API_KEYS_STATE="$(stat -L -c '%.9Y %s' "$API_KEYS_FILE" 2>/dev/null)"
+EMBED_SETTINGS_STATE="keys file ${API_KEYS_STATE:-absent}; model $(setting_state ATIF_SQL_EMBED_MODEL_ID); width $(setting_state ATIF_SQL_OUTPUT_DIMENSION)"
 if [ "$xtrace_was_on" = 1 ]; then set -x; fi
 
 # CORPUS ROOTS, in tick order: the primary root first, then every
@@ -631,7 +655,15 @@ fi
 #     for a vendor's API, its key). The local provider without its `local`
 #     extra and a vendor API with no key both exit 78 with no store on disk at
 #     all, so nothing about a store can ever tell the lane that the extra has
-#     since been installed or the key supplied.
+#     since been installed or the key supplied;
+#   * the keys file, the embedding model or the vector width, as
+#     EMBED_SETTINGS_STATE holds them. A key the vendor refuses, a model it
+#     does not have and a width the model cannot emit all exit 78 while the
+#     provider reads as ready, so readiness cannot tell the lane that the
+#     key was replaced or the setting corrected. Only the lane's own
+#     environment is read for the two settings: one corrected in a `.env`
+#     file the CLI reads is not seen here, and the store or the marker has
+#     to be touched for the lane to try again.
 # Every other nonzero exit stays transient: next tick retries.
 
 embed_status_json() {
@@ -670,17 +702,20 @@ embed_cause_state() {
   # The provider in force, whether its libraries are installed, and whether it
   # is ready to call (installed, and its API key set where it reads one), as
   # status reports them ("gemma false false", "openai true false",
-  # "cohere true true"). $1 is the status JSON. A CLI whose status lacks the
-  # third reports two ("gemma false"), and one that reports none gives
-  # nothing: the marker then keys on the store's files alone.
-  local status_json="$1" provider installed ready
+  # "cohere true true"), then EMBED_SETTINGS_STATE. $1 is the status JSON. A
+  # CLI whose status lacks the third reports two ("gemma false"), and one
+  # that reports none is written "provider not reported". The line is never
+  # empty, so every marker this lane writes has a cause to compare.
+  local status_json="$1" provider installed ready provider_state
   provider="$(printf '%s\n' "$status_json" \
     | sed -n 's/.*"embed_provider": *"\([^"]*\)".*/\1/p' | head -n 1)"
   installed="$(printf '%s\n' "$status_json" \
     | sed -n 's/.*"embed_provider_installed": *\(true\|false\).*/\1/p' | head -n 1)"
   ready="$(printf '%s\n' "$status_json" \
     | sed -n 's/.*"embed_provider_ready": *\(true\|false\).*/\1/p' | head -n 1)"
-  [ -n "$provider$installed" ] && printf '%s %s%s\n' "$provider" "$installed" "${ready:+ $ready}"
+  provider_state="provider not reported"
+  [ -n "$provider$installed" ] && provider_state="$provider $installed${ready:+ $ready}"
+  printf '%s; %s\n' "$provider_state" "$EMBED_SETTINGS_STATE"
 }
 
 store_mtime() {
@@ -721,7 +756,9 @@ run_embed_piggyback() {
 
   if [ -f "$marker" ]; then
     # Marker lines: store path, store mtime, reason, cause state. A marker
-    # written before the fourth line existed keys on the mtime alone.
+    # written before the fourth line existed keys on the mtime alone. One
+    # whose fourth line predates EMBED_SETTINGS_STATE differs from today's
+    # cause and so clears once, which costs one embed attempt.
     local recorded_store recorded_mtime recorded_reason recorded_cause current_mtime
     recorded_store="$(sed -n '1p' "$marker")"
     recorded_mtime="$(sed -n '2p' "$marker")"
@@ -732,10 +769,10 @@ run_embed_piggyback() {
       log "$name: terminal marker cleared (store mtime changed at $store_dir) — resuming embed"
       rm -f "$marker"
     elif [ -n "$recorded_cause" ] && { [ "$cause" != "$recorded_cause" ] || [ "$store_dir" != "$recorded_store" ]; }; then
-      log "$name: terminal marker cleared (provider, install, key or store path changed: '$recorded_cause' at $recorded_store -> '$cause' at $store_dir) — resuming embed"
+      log "$name: terminal marker cleared (the provider, its install or readiness, the keys file, the embedding model or width, or the store path changed: '$recorded_cause' at $recorded_store -> '$cause' at $store_dir); resuming embed"
       rm -f "$marker"
     else
-      log "$name: embed suppressed (terminal condition persists: $recorded_reason; it clears when the store at $store_dir, the provider in force, its install or its API key changes)"
+      log "$name: embed suppressed (terminal condition persists: $recorded_reason; it clears when the store at $store_dir, the provider in force, its install or readiness, the keys file, or the embedding model or width changes)"
       return 0
     fi
   fi
@@ -751,7 +788,7 @@ run_embed_piggyback() {
     reason="$(sed -n 's/.*"message": *"\([^"]*\)".*/\1/p' "$embed_err" | head -n 1 | cut -c1-200)"
     [ -n "$reason" ] || reason="exit 78 with no parseable error envelope"
     printf '%s\n%s\n%s\n%s\n' "$store_dir" "$(store_mtime "$store_dir")" "$reason" "$cause" > "$marker"
-    log "TERMINAL: embed for $name requires operator action ($reason) — suppressing retries until the store, the provider in force, its install or its API key changes"
+    log "TERMINAL: embed for $name requires operator action ($reason); suppressing retries until the store, the provider in force, its install or readiness, the keys file, or the embedding model or width changes"
   else
     log "$name: embed FAILED (exit $rc, non-fatal; next tick retries)"
   fi

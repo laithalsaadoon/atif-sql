@@ -31,6 +31,10 @@
 #   (f4) a tick whose `status` prints no report skips embed with one line
 #       and leaves the marker as it was, so the next working tick can still
 #       see what changed;
+#   (f5) a key the vendor refuses is terminal once, and replacing it in the
+#       keys file lifts the suppression though the provider reads as ready
+#       throughout; so does a changed embedding model or width, whose values
+#       stay out of the log and the marker;
 #   (g) the Codex pass's own guards fire AND stand down: skipped against a CLI
 #       with no `--agent`, run against one that has it, and refused when
 #       ATIF_SQL_CORPUS_ROOT is pinned to the Claude corpus;
@@ -508,7 +512,7 @@ extra_3="$(extra_calls)"; extra_3="${extra_3:-0}"
 run_extra_tick "$extra_run"
 extra_4="$(extra_calls)"; extra_4="${extra_4:-0}"
 if [ "$extra_3" -gt "$extra_2" ] && [ "$extra_4" -gt "$extra_3" ] \
-   && grep -q "terminal marker cleared (provider, install, key or store path changed: 'gemma false'" "$extra_run/atif-sql-refresh.log" \
+   && grep -q "terminal marker cleared (the provider, its install or readiness, the keys file, the embedding model or width, or the store path changed: 'gemma false; keys file " "$extra_run/atif-sql-refresh.log" \
    && [ ! -e "$extra_run"/atif-sql-embed-terminal-*.marker ]; then
   ok "installing the extra clears the marker with no store on disk, and embed resumes"
 else
@@ -594,7 +598,7 @@ touch "$key_dir/key-supplied"
 run_key_tick
 key_3="$(key_calls)"; key_3="${key_3:-0}"
 if [ "$key_1" -ge 1 ] && [ "$key_2" = "$key_1" ] && [ "$key_3" -gt "$key_2" ] \
-   && grep -q "terminal marker cleared (provider, install, key or store path changed: 'openai true false'" "$key_dir/run/atif-sql-refresh.log"; then
+   && grep -q "terminal marker cleared (the provider, its install or readiness, the keys file, the embedding model or width, or the store path changed: 'openai true false; keys file " "$key_dir/run/atif-sql-refresh.log"; then
   ok "a vendor API with no key is terminal once, and supplying the key resumes embed"
 else
   fail "missing API key: expected one attempt, a suppressed tick, then a retry once the key is there (calls $key_1 -> $key_2 -> $key_3)"
@@ -679,6 +683,108 @@ if [ "$blind_3" -gt "$blind_2" ] && grep -q 'primary: embed ok' "$blind_log"; th
   ok "once status reports again and the key is there, the marker clears and embed resumes"
 else
   fail "after a failing status tick, a supplied key did not resume embed (calls $blind_2 -> $blind_3)"
+fi
+
+# (f5) A REFUSED KEY MUST CLEAR ITSELF ONCE THE KEY IS REPLACED. A key the
+#      vendor refuses is as present as one it takes, so `status` reports the
+#      provider ready before and after the correction and the store never
+#      existed. What changes is the keys file, so its modification time and
+#      size are part of what the marker records. The shim's `status` reports
+#      ready whenever the variable is set, and its `embed` exits 78 with the
+#      CLI's "rejected the API key" error unless the key is the one that works:
+#        tick 1 (a key the vendor refuses): TERMINAL once, marker written;
+#        tick 2: nothing changed, so embed is NOT attempted;
+#        tick 3 (the key is replaced in the keys file): the marker clears and
+#                embed runs.
+#      Both keys are made up, and neither may appear in the log or the marker.
+refused_dir="$shim_root/refused"
+mkdir -p "$refused_dir"
+cat > "$refused_dir/atif-sql" <<SHIM
+#!/usr/bin/env bash
+ready=false
+[ -n "\${OPENAI_API_KEY:-}" ] && ready=true
+case "\${1:-}" in
+  --help)
+    echo "Usage: atif-sql COMMAND"
+    echo "  materialize  status  query  schema  embed"
+    echo "  --limit --format"
+    $LONG_HELP
+    ;;
+  materialize) echo '{"materialize": "ok"}' ;;
+  status)
+    echo "{"
+    echo "  \"corpus_root\": \"$refused_dir/corpus\","
+    echo "  \"embed_provider\": \"openai\","
+    echo "  \"embed_provider_installed\": true,"
+    echo "  \"embed_provider_ready\": \$ready,"
+    echo "  \"embeddings_store\": \"$refused_dir/corpus/embeddings_lance_openai\""
+    echo "}"
+    ;;
+  embed)
+    echo "embed \$*" >> "$refused_dir/calls.log"
+    if [ "\${OPENAI_API_KEY:-}" != made-up-key-that-works-0008 ]; then
+      echo '{"error": {"kind": "terminal_state", "message": "api.openai.com rejected the API key of the openai embedding provider (HTTP 401)", "hint": "check the key in OPENAI_API_KEY"}}' >&2
+      exit 78
+    fi
+    echo '{"pipeline": "embed", "rows_processed": 3, "dry_run": false}'
+    ;;
+  *) exit 0 ;;
+esac
+SHIM
+chmod +x "$refused_dir/atif-sql"
+run_refused_tick() {
+  PATH="$refused_dir:$PATH" ATIF_SQL_CLI="$refused_dir/atif-sql" ATIF_SQL_REFRESH_RUN_DIR="$refused_dir/run" \
+    ATIF_SQL_API_KEYS_FILE="$refused_dir/api-keys.env" bash "$SCRIPT" materialize
+}
+refused_calls() { grep -c '^embed' "$refused_dir/calls.log" 2>/dev/null || true; }
+refused_log="$refused_dir/run/atif-sql-refresh.log"
+( umask 077; echo 'OPENAI_API_KEY=made-up-key-the-vendor-refuses-0007' > "$refused_dir/api-keys.env" )
+run_refused_tick
+refused_1="$(refused_calls)"; refused_1="${refused_1:-0}"
+run_refused_tick
+refused_2="$(refused_calls)"; refused_2="${refused_2:-0}"
+( umask 077; echo 'OPENAI_API_KEY=made-up-key-that-works-0008' > "$refused_dir/api-keys.env" )
+run_refused_tick
+refused_3="$(refused_calls)"; refused_3="${refused_3:-0}"
+if [ "$refused_1" = 1 ] && [ "$refused_2" = 1 ] && [ "$refused_3" = 2 ] \
+   && grep -q 'TERMINAL: embed for primary requires operator action (api.openai.com rejected the API key' "$refused_log" \
+   && grep -q 'primary: terminal marker cleared' "$refused_log" && grep -q 'primary: embed ok' "$refused_log" \
+   && [ ! -e "$refused_dir/run/atif-sql-embed-terminal-primary.marker" ]; then
+  ok "a refused key is terminal once, and replacing it in the keys file resumes embed"
+else
+  fail "refused key: expected one attempt, a suppressed tick, then a retry once the key is replaced (calls $refused_1 -> $refused_2 -> $refused_3)"
+fi
+if ! grep -qF -e 'made-up-key-the-vendor-refuses-0007' -e 'made-up-key-that-works-0008' "$refused_log" "$refused_dir"/run/*.stderr 2>/dev/null; then
+  ok "neither key reaches the lane log across the refusal and the correction"
+else
+  fail "a key value reached the lane log or a stderr capture"
+fi
+
+# The model and the width are part of the cause too: a model the vendor does
+# not have, or a width it cannot emit under that model, exits 78 with a store
+# and a readiness that never change. Naming another model, and then another
+# width, each lift the suppression once. Their values are settings, and the
+# CLI never repeats a setting's value in this log, so neither does the lane.
+rm -f "$extra_dir/calls.log"
+model_run="$shim_root/extra-model-run"
+SHIM_PROVIDER=cohere SHIM_ALWAYS_TERMINAL=1 ATIF_SQL_EMBED_MODEL_ID=made-up-model-a run_extra_tick "$model_run"
+SHIM_PROVIDER=cohere SHIM_ALWAYS_TERMINAL=1 ATIF_SQL_EMBED_MODEL_ID=made-up-model-a run_extra_tick "$model_run"
+model_2="$(extra_calls)"; model_2="${model_2:-0}"
+SHIM_PROVIDER=cohere SHIM_ALWAYS_TERMINAL=1 ATIF_SQL_EMBED_MODEL_ID=made-up-model-b run_extra_tick "$model_run"
+SHIM_PROVIDER=cohere SHIM_ALWAYS_TERMINAL=1 ATIF_SQL_EMBED_MODEL_ID=made-up-model-b run_extra_tick "$model_run"
+model_4="$(extra_calls)"; model_4="${model_4:-0}"
+SHIM_PROVIDER=cohere SHIM_ALWAYS_TERMINAL=1 ATIF_SQL_EMBED_MODEL_ID=made-up-model-b ATIF_SQL_OUTPUT_DIMENSION=256 run_extra_tick "$model_run"
+SHIM_PROVIDER=cohere SHIM_ALWAYS_TERMINAL=1 ATIF_SQL_EMBED_MODEL_ID=made-up-model-b ATIF_SQL_OUTPUT_DIMENSION=256 run_extra_tick "$model_run"
+model_6="$(extra_calls)"; model_6="${model_6:-0}"
+if [ "$model_2" = 1 ] && [ "$model_4" = 2 ] && [ "$model_6" = 3 ]; then
+  ok "a changed ATIF_SQL_EMBED_MODEL_ID, and then a changed ATIF_SQL_OUTPUT_DIMENSION, each lift the suppression once"
+else
+  fail "model and width: expected embed attempts 1, 2, 3 after ticks 2, 4, 6, got $model_2, $model_4, $model_6"
+fi
+if ! grep -q 'made-up-model' "$model_run/atif-sql-refresh.log" "$model_run"/*.marker 2>/dev/null; then
+  ok "the marker and the log record that the model setting changed, and not its value"
+else
+  fail "the value of ATIF_SQL_EMBED_MODEL_ID was written to the lane log or the marker"
 fi
 
 # ---------------------------------------------------------------------------
