@@ -636,8 +636,9 @@ fi
 
 embed_status_json() {
   # `atif-sql status` is read-only and fast, and it answers under the SAME
-  # CLAUDE_CONFIG_DIR/ATIF_SQL_SOURCE_ROOT exports this tick runs under.
-  "$ATIF_SQL" status --format json 2>/dev/null 9>&-
+  # CLAUDE_CONFIG_DIR/ATIF_SQL_SOURCE_ROOT exports this tick runs under. Its
+  # stderr goes to the file $1, which the caller logs when no report came.
+  "$ATIF_SQL" status --format json 2>"$1" 9>&-
 }
 
 embed_store_dir() {
@@ -700,8 +701,21 @@ run_embed_piggyback() {
   # the lane — the corpus write already succeeded.
   local name="$1"
   local marker="$RUN_DIR/atif-sql-embed-terminal-$name.marker"
-  local status_json store_dir cause
-  status_json="$(embed_status_json)"
+  local status_json status_rc=0 store_dir cause
+  local status_err="$RUN_DIR/atif-sql-status-$name.stderr"
+  status_json="$(embed_status_json "$status_err")" || status_rc=$?
+  # NO REPORT, NO EMBED THIS TICK. Every CLI's status report names the corpus
+  # root, so output without it is no report: status failed (a setting it
+  # refuses exits 64 with nothing on stdout) or printed something else.
+  # Without the report the store and the provider in force are unknown. A
+  # marker compared against nothing would clear, and one written from
+  # nothing would record no cause for a later tick to differ from, so the
+  # marker is neither read nor written and the next tick looks again.
+  if ! grep -q '"corpus_root": *"' <<< "$status_json"; then
+    cat "$status_err" >> "$LOG" 2>/dev/null
+    log "$name: embed skipped this tick: \`atif-sql status\` printed no report (exit $status_rc), so the store and the provider in force are unknown; any terminal marker is left as it is"
+    return 0
+  fi
   store_dir="$(embed_store_dir "$status_json")"
   cause="$(embed_cause_state "$status_json")"
 

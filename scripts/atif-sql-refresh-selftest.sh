@@ -28,6 +28,9 @@
 #       install keep the suppression;
 #   (f3) a vendor API with no key is terminal once, and supplying the key
 #       lifts the suppression with nothing else changed;
+#   (f4) a tick whose `status` prints no report skips embed with one line
+#       and leaves the marker as it was, so the next working tick can still
+#       see what changed;
 #   (g) the Codex pass's own guards fire AND stand down: skipped against a CLI
 #       with no `--agent`, run against one that has it, and refused when
 #       ATIF_SQL_CORPUS_ROOT is pinned to the Claude corpus;
@@ -595,6 +598,87 @@ if [ "$key_1" -ge 1 ] && [ "$key_2" = "$key_1" ] && [ "$key_3" -gt "$key_2" ] \
   ok "a vendor API with no key is terminal once, and supplying the key resumes embed"
 else
   fail "missing API key: expected one attempt, a suppressed tick, then a retry once the key is there (calls $key_1 -> $key_2 -> $key_3)"
+fi
+
+# (f4) A TICK WHOSE `status` PRINTS NO REPORT MUST LEAVE THE MARKER ALONE. The
+#      lane reads the store, the provider and its readiness from `atif-sql
+#      status --format json`. A `status` that fails (a setting it refuses)
+#      prints nothing on stdout, and a marker rewritten from nothing would
+#      record no cause, which nothing could ever differ from again. The shim's
+#      `status` exits 64 with an error and no report while a file says so:
+#        tick 1: no key, so TERMINAL once and a marker;
+#        tick 2 (status fails): embed is NOT attempted, one skip line, and the
+#                marker is byte for byte what tick 1 wrote;
+#        tick 3 (status works again and the key is supplied): embed runs.
+blind_dir="$shim_root/blind"
+mkdir -p "$blind_dir"
+cat > "$blind_dir/atif-sql" <<SHIM
+#!/usr/bin/env bash
+ready=false
+[ -e "$blind_dir/key-supplied" ] && ready=true
+case "\${1:-}" in
+  --help)
+    echo "Usage: atif-sql COMMAND"
+    echo "  materialize  status  query  schema  embed"
+    echo "  --limit --format"
+    $LONG_HELP
+    ;;
+  materialize) echo '{"materialize": "ok"}' ;;
+  status)
+    if [ -e "$blind_dir/status-fails" ]; then
+      echo '{"error": {"kind": "invalid_input", "message": "invalid setting ATIF_SQL_EMBEDDING_TYPE: not a type", "hint": null}}' >&2
+      exit 64
+    fi
+    echo "{"
+    echo "  \"corpus_root\": \"$blind_dir/corpus\","
+    echo "  \"embed_provider\": \"openai\","
+    echo "  \"embed_provider_installed\": true,"
+    echo "  \"embed_provider_ready\": \$ready,"
+    echo "  \"embeddings_store\": \"$blind_dir/corpus/embeddings_lance_openai\""
+    echo "}"
+    ;;
+  embed)
+    echo "embed \$*" >> "$blind_dir/calls.log"
+    if [ "\$ready" = false ]; then
+      echo '{"error": {"kind": "terminal_state", "message": "the openai embedding provider needs an API key for the OpenAI API, and OPENAI_API_KEY is not set", "hint": "set OPENAI_API_KEY"}}' >&2
+      exit 78
+    fi
+    echo '{"pipeline": "embed", "rows_processed": 0, "dry_run": false}'
+    ;;
+  *) exit 0 ;;
+esac
+SHIM
+chmod +x "$blind_dir/atif-sql"
+run_blind_tick() {
+  PATH="$blind_dir:$PATH" ATIF_SQL_CLI="$blind_dir/atif-sql" ATIF_SQL_REFRESH_RUN_DIR="$blind_dir/run" \
+    bash "$SCRIPT" materialize
+}
+blind_calls() { grep -c '^embed' "$blind_dir/calls.log" 2>/dev/null || true; }
+blind_log="$blind_dir/run/atif-sql-refresh.log"
+run_blind_tick
+blind_1="$(blind_calls)"; blind_1="${blind_1:-0}"
+blind_marker="$blind_dir/run/atif-sql-embed-terminal-primary.marker"
+cp "$blind_marker" "$blind_dir/marker-after-tick-1" 2>/dev/null
+touch "$blind_dir/status-fails"
+run_blind_tick; blind_rc=$?
+blind_2="$(blind_calls)"; blind_2="${blind_2:-0}"
+if [ "$blind_rc" = 0 ] && [ "$blind_1" -ge 1 ] && [ "$blind_2" = "$blind_1" ] \
+   && cmp -s "$blind_marker" "$blind_dir/marker-after-tick-1" \
+   && [ -n "$(sed -n '4p' "$blind_marker")" ] \
+   && [ "$(grep -c 'primary: embed skipped this tick: .atif-sql status. printed no report (exit 64)' "$blind_log")" = 1 ] \
+   && grep -q 'invalid setting ATIF_SQL_EMBEDDING_TYPE' "$blind_log"; then
+  ok "a status that prints no report skips embed for the tick with one line, and the marker is untouched"
+else
+  fail "a failing status: embed calls $blind_1 -> $blind_2 (want no new call), lane exit=$blind_rc, marker cause now '$(sed -n '4p' "$blind_marker" 2>/dev/null)', skip lines: $(grep -c 'embed skipped this tick' "$blind_log" 2>/dev/null)"
+fi
+rm -f "$blind_dir/status-fails"
+touch "$blind_dir/key-supplied"
+run_blind_tick
+blind_3="$(blind_calls)"; blind_3="${blind_3:-0}"
+if [ "$blind_3" -gt "$blind_2" ] && grep -q 'primary: embed ok' "$blind_log"; then
+  ok "once status reports again and the key is there, the marker clears and embed resumes"
+else
+  fail "after a failing status tick, a supplied key did not resume embed (calls $blind_2 -> $blind_3)"
 fi
 
 # ---------------------------------------------------------------------------
@@ -1396,7 +1480,7 @@ case "\${1:-}" in
     echo "  --limit --format"
     $LONG_HELP
     ;;
-  status) [ "\${2:-}" = --help ] && exit 0; echo '{"status": "ok"}' ;;
+  status) [ "\${2:-}" = --help ] && exit 0; echo '{"corpus_root": "$keys_dir/corpus"}' ;;
   materialize) echo '{"materialize": "ok"}' ;;
   analyze) record analyze; exit "\${SHIM_ANALYZE_EXIT:-0}" ;;
   embed) record embed ;;

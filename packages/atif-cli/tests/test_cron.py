@@ -909,7 +909,7 @@ _KEY_RECORDING_CLI = """#!/usr/bin/env bash
 here="$(dirname "$0")"
 case "${1:-}" in
   --help) echo "  materialize  status  embed  analyze" ;;
-  status) echo '{}' ;;
+  status) printf '{"corpus_root": "%s/corpus"}\n' "$here" ;;
   embed|analyze)
     line="$1"
     for name in OPENAI_API_KEY ANTHROPIC_API_KEY GOOGLE_API_KEY GEMINI_API_KEY CO_API_KEY NOT_A_KEY; do

@@ -20,6 +20,7 @@ import io
 import json
 import threading
 import time
+import typing
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -389,19 +390,105 @@ class TestStatusReportsTheModelHost:
             ),
         ]
 
-    def test_a_setting_the_llm_settings_refuse_exits_64_and_names_the_variable(
+    def test_the_block_has_no_settings_error_when_the_settings_load(
+        self, corpus: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert _status(capsys, corpus)["llm_settings_error"] is None
+
+
+#: A value long enough that the message would cut it bare, shaped like a pasted key.
+MADE_UP_SECRET = "made-up-secret-0002-in-the-wrong-variable"
+
+
+class TestStatusReportsARefusedSettingAndStillExitsZero:
+    """``status`` is a diagnostic: a setting ``analyze`` would refuse is one more fact it reports.
+
+    The refresh script reads ``status --format json`` on every tick, and a
+    ``status`` that printed nothing gave it nothing to read.
+    """
+
+    REFUSED: typing.ClassVar[list[tuple[dict[str, str], str]]] = [
+        ({"ATIF_SQL_LLM_HOST": "nope"}, "ATIF_SQL_LLM_HOST"),
+        ({"ATIF_SQL_REVIEW_ROUTE": "bogus"}, "ATIF_SQL_REVIEW_ROUTE"),
+        (
+            {"ATIF_SQL_LLM_HOST": "openai", "ATIF_SQL_LLM_MODEL_REVIEW": "claude-sonnet-5-5"},
+            "ATIF_SQL_LLM_MODEL_REVIEW",
+        ),
+        ({"ATIF_SQL_LLM_HOST": MADE_UP_SECRET}, "ATIF_SQL_LLM_HOST"),
+    ]
+
+    @pytest.mark.parametrize(("variables", "named"), REFUSED)
+    def test_the_json_report_is_whole_and_names_the_variable_in_the_host_block(
         self,
         corpus: tuple[Path, Path],
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
+        variables: dict[str, str],
+        named: str,
     ) -> None:
-        monkeypatch.setenv("ATIF_SQL_LLM_HOST", "no-such-host")
-        with pytest.raises(SystemExit) as excinfo:
-            status(source_root=corpus[0], corpus_root=corpus[1], fmt=OutputFormat.JSON)
+        for name, value in variables.items():
+            monkeypatch.setenv(name, value)
+        # Returning at all is exit 0: a refusal would raise SystemExit.
+        status(source_root=corpus[0], corpus_root=corpus[1], fmt=OutputFormat.JSON)
+        printed = capsys.readouterr()
+        assert printed.err == ""
+        report = json.loads(printed.out)
+        # Everything that is not about the model host is still reported.
+        assert report["staleness"]["up_to_date"] == 1
+        assert report["corpus_root"] == str(corpus[1])
+        assert "embed_provider_ready" in report
+        assert (report["llm_host"], report["llm_family"], report["llm_hosts"]) == (None, None, [])
+        refused = report["llm_settings_error"]
+        assert refused["message"].startswith(f"invalid setting {named}: ")
+        assert ".env" in refused["hint"]
+        # The variable is named and its value is not.
+        assert variables[named] not in printed.out
+        assert "(the value given has " in refused["message"]
+
+    @pytest.mark.parametrize(("variables", "named"), REFUSED)
+    def test_the_readable_report_says_so_on_the_model_host_line(
+        self,
+        corpus: tuple[Path, Path],
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        variables: dict[str, str],
+        named: str,
+    ) -> None:
+        for name, value in variables.items():
+            monkeypatch.setenv(name, value)
+        status(source_root=corpus[0], corpus_root=corpus[1], fmt=OutputFormat.TABLE)
+        printed = capsys.readouterr()
+        assert printed.err == ""
+        (line,) = [ln for ln in printed.out.splitlines() if ln.startswith("model host:")]
+        assert line.startswith(f"model host:   not known  (invalid setting {named}: ")
+        assert line.endswith("`atif-sql analyze` exits 64 on this setting)")
+        assert variables[named] not in printed.out
+        assert any(ln.startswith("staleness:") for ln in printed.out.splitlines())
+
+    @pytest.mark.parametrize(("variables", "named"), REFUSED)
+    def test_analyze_exits_64_on_the_same_setting(
+        self,
+        corpus: tuple[Path, Path],
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        variables: dict[str, str],
+        named: str,
+    ) -> None:
+        """What the ``status`` line says of ``analyze`` is so, for a dry run as well."""
+        from loguru import logger
+
+        for name, value in variables.items():
+            monkeypatch.setenv(name, value)
+        argv = ["atif-sql", "analyze", "--no-lake", "--corpus-root", str(corpus[1])]
+        monkeypatch.setattr("sys.argv", [*argv, "--format", "json"])
+        try:
+            with pytest.raises(SystemExit) as excinfo:
+                app_module.main()
+        finally:
+            logger.remove()
         assert excinfo.value.code == EXIT_CODES["invalid_input"] == 64
         err = json.loads(capsys.readouterr().err)["error"]
-        assert err["message"].startswith("invalid setting ATIF_SQL_LLM_HOST: ")
-        assert "no-such-host" not in err["message"]
+        assert err["message"].startswith(f"invalid setting {named}: ")
 
 
 class TestStatusNeverWaitsLongForTheCheck:

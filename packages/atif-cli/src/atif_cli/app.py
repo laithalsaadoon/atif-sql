@@ -1476,25 +1476,32 @@ def _vector_surface(corpus_root: Path, fmt: OutputFormat) -> dict[str, Any]:
 HOST_CHECK_SECONDS = 0.5
 
 
-def _start_host_check(fmt: OutputFormat) -> Any:
+def _start_host_check() -> Any:
     """Start ``status``'s check of the model hosts; return the call that collects the answer.
 
     The hosts are the ones the six ``analyze`` stages resolve to under the
     settings in force: ``ATIF_SQL_LLM_HOST``, and any other host a stage's
     ``ATIF_SQL_LLM_MODEL_<STAGE>`` names. For each, the check says whether a
     credential is present, by variable name and never by value, and calls no
-    model. A setting the LLM settings refuse exits 64 here, as an embedding
-    setting does.
+    model.
+
+    A model or analytics setting that ``analyze`` would refuse is reported in
+    the block and does not end the command: ``status`` is how a person, and
+    the refresh script on every tick, finds out what is wrong, so it prints
+    its whole report either way. The block then has no host, and
+    ``llm_settings_error`` holds the message and hint ``analyze`` prints,
+    which name the variable and never its value.
 
     Each host's check runs on a daemon thread of its own, so that a
     credential lookup that hangs (see :data:`HOST_CHECK_SECONDS`) can neither
     delay the report past the bound, nor keep the process alive after it, nor
     hide another host's answer. The returned call waits out
-    what is left of the bound and gives ``llm_host``, ``llm_family`` and
-    ``llm_hosts``, one entry per host with its ``stages``, ``ready``
-    (``None`` when the lookup has not answered), ``missing`` (the variables
-    that are unset, any one of which is enough) and ``note`` (what to do,
-    empty for a ready host).
+    what is left of the bound and gives ``llm_host``, ``llm_family``,
+    ``llm_hosts`` and ``llm_settings_error``. ``llm_hosts`` has one entry per
+    host with its ``stages``, ``ready`` (``None`` when the lookup has not
+    answered), ``missing`` (the variables that are unset, any one of which is
+    enough) and ``note`` (what to do, empty for a ready host).
+    ``llm_settings_error`` is ``None`` when the settings load.
     """
     import threading
     import time
@@ -1512,8 +1519,13 @@ def _start_host_check(fmt: OutputFormat) -> Any:
         err = _invalid_setting(exc)
         if err is None:
             raise
-        emit_error(err, fmt)
-        raise SystemExit(err.exit_code) from exc
+        refused: dict[str, Any] = {
+            "llm_host": None,
+            "llm_family": None,
+            "llm_hosts": [],
+            "llm_settings_error": {"message": err.message, "hint": err.hint},
+        }
+        return lambda: refused
 
     stages_by_host: dict[str, list[str]] = {}
     for model in models:
@@ -1557,7 +1569,12 @@ def _start_host_check(fmt: OutputFormat) -> Any:
             else:
                 entry = {"ready": found.ready, "missing": list(found.missing), "note": found.hint}
             hosts.append({"host": host, "stages": stages, **entry})
-        return {"llm_host": llm.llm_host, "llm_family": llm.llm_family, "llm_hosts": hosts}
+        return {
+            "llm_host": llm.llm_host,
+            "llm_family": llm.llm_family,
+            "llm_hosts": hosts,
+            "llm_settings_error": None,
+        }
 
     return collect
 
@@ -1568,8 +1585,16 @@ def _host_lines(block: dict[str, Any]) -> list[str]:
     Each says whether the host has a credential and, when it has none, what
     to set. The line of the host ``ATIF_SQL_LLM_HOST`` names also says which
     command calls it, because a host that is not ready stops that command and
-    no other.
+    no other. When a setting was refused there is no host to name, and the
+    one line says which variable to fix.
     """
+    refused = block["llm_settings_error"]
+    if refused is not None:
+        line = (
+            f"model host:   not known  ({refused['message']}; {refused['hint']}; "
+            "`atif-sql analyze` exits 64 on this setting)"
+        )
+        return [line]
     states = {True: "ready", False: "not ready", None: "not checked"}
     lines: list[str] = []
     for entry in block["llm_hosts"]:
@@ -1739,7 +1764,11 @@ def status(
       whose model setting names another host adds a line for that host. The
       JSON form has ``llm_host``, ``llm_family`` and ``llm_hosts``, one entry
       per host with ``stages``, ``ready`` (null for not checked), ``missing``
-      (the variables that are unset; any one is enough) and ``note``.
+      (the variables that are unset; any one is enough) and ``note``. A model
+      or analytics setting that ``analyze`` refuses with exit 64 does not stop
+      ``status``: the line reads ``not known`` with the variable to fix, and
+      the JSON form has the same message and hint in ``llm_settings_error``
+      (null otherwise), with no host listed.
 
     The embedding side is in the JSON form as ``embed_provider``,
     ``embed_provider_installed``, ``embed_provider_ready`` (installed, and its
@@ -1772,9 +1801,8 @@ def status(
     - 0: the report, or the timing, was printed
     - 2 ``no_embeddings``: ``--vector-probe`` found no store, or one with no
       rows
-    - 64 ``invalid_input``: an ``--agent`` that names no agent, an embedding
-      setting the provider can't take, or a model host setting that names a
-      host, family or model that does not exist or that the host does not serve
+    - 64 ``invalid_input``: an ``--agent`` that names no agent, or an
+      embedding setting the provider can't take
     - 70 ``runtime_error``: a DuckDB error during the probe's scan, classified
       as ``query`` classifies one
     - 78 ``extension_missing``: ``--vector-probe`` without the lance extension,
@@ -1819,7 +1847,7 @@ def status(
 
     settings = _corpus_settings(source_root, corpus_root, agent)
     # Started first: the check runs beside the scan below and is collected last.
-    collect_host_check = _start_host_check(fmt)
+    collect_host_check = _start_host_check()
     layout = CorpusLayout(corpus_root=settings.corpus_root)
     quiesce = quiesce_seconds if quiesce_seconds is not None else settings.quiesce_seconds
 
