@@ -16,10 +16,6 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    # The Anthropic SDK for one function: `transform_schema`, Anthropic's own
-    # mapping of a pydantic schema onto the JSON Schema subset Claude's
-    # structured outputs accept. The adapter calls Bedrock through boto3.
-    "anthropic>=1.11.0",
     "anyio>=4.11.0",
     # Same floor as atif-embed, which reaches the same Bedrock runtime. Two
     # floors for one client meant the union a single distribution declares had
@@ -28,6 +24,11 @@ dependencies = [
     "boto3>=1.42.91",
     "loguru>=0.7.3",
     "pydantic>=2.13.2",
+    # The one client behind the structured-output port. The three extras install the
+    # OpenAI, Anthropic and Google SDKs, so every chat host runs on the default install;
+    # the Bedrock host reuses the OpenAI and Anthropic SDKs' Bedrock clients, which sign
+    # with botocore (boto3 above).
+    "pydantic-ai-slim[anthropic,google,openai]>=2.80.0,<3",
     "pydantic-settings>=2.13.1",
     "tenacity>=9.1.4",
 ]

@@ -39,7 +39,6 @@ classifiers = [
 # equals the members' union exactly, and a member that adds a dependency without
 # adding it here fails that test rather than shipping an ImportError.
 dependencies = [
-    "anthropic>=1.11.0",
     "anyio>=4.11.0",
     "boto3>=1.42.91",
     "cyclopts>=5.1.1",
@@ -48,6 +47,7 @@ dependencies = [
     "loguru>=0.7.3",
     "polars>=1.40.0",
     "pyarrow>=23.0.1",
+    "pydantic-ai-slim[anthropic,google,openai]>=2.80.0,<3",
     "pydantic-settings>=2.13.1",
     "pydantic>=2.13.2",
     "pytz>=2024.1",
@@ -60,6 +60,9 @@ dependencies = [
 # Runtime for `embed` and `search` (ATIF_SQL_EMBED_PROVIDER=gemma). Without it every other
 # command still works, and embedding needs the extra or the Cohere provider on Bedrock.
 [project.optional-dependencies]
+cohere = [
+    "pydantic-ai-slim[cohere]>=2.80.0,<3",
+]
 local = [
     "huggingface-hub>=2.6.0",
     "numpy>=2.5.5",

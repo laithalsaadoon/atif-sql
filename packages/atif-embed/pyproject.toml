@@ -23,6 +23,9 @@ dependencies = [
     "polars>=1.40.0",
     "pyarrow>=23.0.1",
     "pydantic>=2.13.2",
+    # The client behind the hosted embedding providers (openai, google, cohere-api). Same
+    # requirement string as atif-models, because one distribution declares the union.
+    "pydantic-ai-slim[anthropic,google,openai]>=2.80.0,<3",
     "pydantic-settings>=2.13.1",
     "tenacity>=9.1.4",
     # The per-session reader sizes its batches from a compressed trajectory's
@@ -31,6 +34,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Cohere's own API (ATIF_SQL_EMBED_PROVIDER=cohere-api). Optional because the Cohere SDK is
+# the one hosted provider's client the default install does not already carry.
+cohere = [
+    "pydantic-ai-slim[cohere]>=2.80.0,<3",
+]
 # EmbeddingGemma 2 on this machine (ATIF_SQL_EMBED_PROVIDER=gemma). Optional because only
 # `embed` and `search` under that provider load it, and the Cohere provider needs none of
 # it. onnxruntime runs the model's ONNX export, tokenizers reads its tokenizer.json, numpy
