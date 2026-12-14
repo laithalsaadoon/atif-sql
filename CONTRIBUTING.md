@@ -632,7 +632,7 @@ provider takes the shallowest one that can fail on the defect it guards:
 | --- | --- | --- |
 | A fake of the port | The pipeline tests in `packages/atif-analytics/tests` and the command tests in `packages/atif-cli/tests` | What a pipeline or a command does with an answer or an error. No adapter runs. |
 | A scripted pydantic-ai model behind the adapter's factory | `packages/atif-models/tests/test_pydantic_ai_provider.py` passes a `FunctionModel` as `model_factory`, and `packages/atif-embed/tests/test_pydantic_ai_embedder.py` passes a fake `EmbeddingModel` | What the adapter asks for, and how it maps a response or one of pydantic-ai's errors: retries, refusals, truncation, usage, the error taxonomy. |
-| The host's real model class and SDK client over a mock HTTP transport | `packages/atif-models/tests/test_provider_wire.py` | The request each host would receive, read as bytes, and each host's own response and error JSON. It is the gate on what pydantic-ai puts on the wire for each host. |
+| The host's real model class and SDK client over a mock HTTP transport | `packages/atif-models/tests/test_provider_wire.py`, `packages/atif-embed/tests/test_embedder_wire.py`, and `packages/atif-analytics/tests/test_rejected_unit.py`, which runs the real `classify` pipeline over that adapter | The request each host would receive, read as bytes, the URL it goes to, and each host's own response and error JSON. It is the gate on what pydantic-ai puts on the wire for each host. |
 
 Those suites start every test with no credential. A fixture that every test gets, in
 `packages/atif-models/tests/conftest.py` and in `packages/atif-cli/tests/conftest.py`, removes
