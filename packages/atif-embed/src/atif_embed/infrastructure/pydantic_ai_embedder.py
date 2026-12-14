@@ -21,9 +21,11 @@ call; this module owns everything the port asks for around it:
   not take costs one row and not the run. A text refused as too long is
   halved and sent again.
 * **Vectors.** One per text is asserted, since a response that is short would
-  put every later vector on the wrong row. Each is returned as floats at the
-  configured width, re-normalized when it had to be cut here, and ``None``
-  when it is not finite.
+  put every later vector on the wrong row. A request answered with another
+  number of vectors than texts is not halved: the provider billed all of it,
+  so each of its texts is sent once more alone and no further. Each vector is
+  returned as floats at the configured width, re-normalized when it had to be
+  cut here, and ``None`` when it is not finite.
 
 pydantic-ai and the vendor SDKs are imported inside the functions that use
 them, never at module scope: the local and Bedrock providers run without
@@ -369,9 +371,9 @@ def _fit(vector: Sequence[float], dim: int) -> list[float] | None:
 class _VectorCountError(EmbeddingResponseInvalid):
     """A response held another number of vectors than texts were sent.
 
-    Apart from its base class because the adapter answers it differently: a
-    short response to several texts is sent again in halves, so the text
-    whose vector the provider left out ends up alone.
+    Apart from its base class because the adapter answers it differently: the
+    texts of such a response are each sent again alone, so the text whose
+    vector the provider left out is the only one without a vector.
     """
 
 
@@ -592,16 +594,45 @@ class PydanticAiEmbedder:
             TimeoutError,
         ) as exc:
             return self._failed(exc, len(texts))
+        if isinstance(problem, _VectorCountError):
+            return await self._embed_miscounted(embedder, texts, problem)
         return await self._embed_refused(embedder, texts, problem, halvings)
+
+    async def _embed_miscounted(
+        self, embedder: Embedder, texts: list[str], problem: _VectorCountError
+    ) -> list[list[float] | None]:
+        """Embed ``texts`` after the provider answered them with another number of vectors.
+
+        The vectors of such an answer can't be matched to texts, so none is
+        kept. Each text is sent once more, alone: a text whose own answer
+        holds one vector keeps it, and one that still has none is ``None``.
+
+        A provider bills the texts of every request it answers. For a
+        request of N texts that is N for the miscounted answer and at most
+        one more for each text sent alone: 2N billed texts at worst, over
+        N + 1 answered requests. A text alone that is answered with no
+        vector, or with several, is not sent again. Narrowing by halves, as
+        a refusal is narrowed, would bill N * (log2(N) + 1) texts when every
+        answer is short (448 for 64) and about 3N when one vector is missing.
+        """
+        if len(texts) == 1:
+            return self._failed(problem, 1)
+        logger.warning("{}; sending each of the {} texts once more, alone", problem, len(texts))
+        vectors: list[list[float] | None] = []
+        for text in texts:
+            vectors.extend(await self._embed_group(embedder, [text]))
+        return vectors
 
     async def _embed_refused(
         self, embedder: Embedder, texts: list[str], problem: Exception, halvings: int
     ) -> list[list[float] | None]:
-        """Embed ``texts`` after the provider refused them as one request, or answered short.
+        """Embed ``texts`` after the provider refused them as one request.
 
         Several texts are sent again as two halves, so the text at fault ends
-        up alone. A text alone that is too long is halved and sent again,
-        ``halvings`` times at most. Any other text alone is left as ``None``.
+        up alone. A refused request embeds nothing, so narrowing it by halves
+        costs requests and no embedded text. A text alone that is too long is
+        halved and sent again, ``halvings`` times at most. Any other text
+        alone is left as ``None``.
         """
         from pydantic_ai.exceptions import ModelContextWindowExceededError
 
@@ -631,7 +662,7 @@ class PydanticAiEmbedder:
             return await self._embed_group(
                 embedder, [text[: len(text) // 2]], halvings=halvings - 1
             )
-        if too_long or isinstance(problem, _VectorCountError):
+        if too_long:
             return self._failed(problem, 1)
         self._refused(problem)
         return [None]

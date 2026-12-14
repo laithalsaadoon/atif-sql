@@ -995,8 +995,8 @@ class TestVectors:
         """A short response would put every later vector on the wrong row.
 
         Gemini's client drops an embedding with no values, so the adapter
-        counts. The request is sent again in halves, and the one text whose
-        vector is missing ends as ``None``.
+        counts. Each text of the request is sent again alone, and the one
+        text whose vector is missing ends as ``None``.
         """
 
         def respond(call: Call, _number: int) -> Sequence[Sequence[float]]:
@@ -1010,10 +1010,54 @@ class TestVectors:
             _vector("c"),
             _vector("d"),
         ]
-        assert [len(sent) for sent in model.sent] == [4, 2, 1, 1, 2]
+        assert [len(sent) for sent in model.sent] == [4, 1, 1, 1, 1]
         assert any(
             level == "ERROR" and "returned 0 vectors for 1 texts" in m for level, m in messages
         )
+
+    def test_a_short_answer_bills_each_text_of_its_request_twice_at_most(self) -> None:
+        """A provider bills every text of a request it answers, short or not.
+
+        One vector missing from a request of 100 is 100 billed texts with
+        nothing usable. Each text is then sent once more alone: 100 more
+        billed texts, 200 in all, and no text is sent a third time.
+        """
+        texts = [f"text {i:03d}" for i in range(100)]
+
+        def respond(call: Call, _number: int) -> Sequence[Sequence[float]]:
+            return [_vector(text) for text in call.texts if text != "text 057"]
+
+        model = FakeModel(respond)
+        vectors = _docs(_embedder(model, "google", embed_concurrency=1), texts)
+        assert vectors == [None if text == "text 057" else _vector(text) for text in texts]
+        # Every request was answered, so every text sent was billed.
+        assert [len(sent) for sent in model.sent] == [100] + [1] * 100
+        assert sum(len(sent) for sent in model.sent) == 2 * len(texts)
+
+    @pytest.mark.parametrize("count", [1, 2, 7, 64])
+    def test_a_provider_that_always_answers_short_is_never_sent_a_text_a_third_time(
+        self, count: int
+    ) -> None:
+        """The worst case for a request of N: N billed in the request and N billed alone."""
+        model = FakeModel(lambda _call, _number: [])
+        texts = [f"text {i}" for i in range(count)]
+        assert _docs(_embedder(model, "openai", embed_concurrency=1), texts) == [None] * count
+        billed = sum(len(sent) for sent in model.sent)
+        assert billed == (count if count == 1 else 2 * count)
+        assert all(sent.count(text) == 1 for sent in model.sent for text in sent)
+        assert max(sum(text in sent for sent in model.sent) for text in texts) <= 2
+
+    def test_a_long_answer_is_treated_as_a_short_one(self) -> None:
+        """More vectors than texts can't be matched to rows either."""
+
+        def respond(call: Call, _number: int) -> Sequence[Sequence[float]]:
+            extra = [_vector("extra")] if len(call.texts) > 1 else []
+            return [*(_vector(text) for text in call.texts), *extra]
+
+        model = FakeModel(respond)
+        texts = ["a", "b", "c"]
+        assert _docs(_embedder(model), texts) == [_vector(text) for text in texts]
+        assert [len(sent) for sent in model.sent] == [3, 1, 1, 1]
 
     def test_one_merged_vector_for_several_texts_is_refused(self) -> None:
         """What a plain list of strings gets from Gemini Embedding 2: one vector for all of it."""
