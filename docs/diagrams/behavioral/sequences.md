@@ -44,7 +44,7 @@ sequenceDiagram
 Sources, in dispatch order:
 
 - CLI materialize: `packages/atif-cli/src/atif_cli/app.py:1023`; the use case called at `:1155`
-  with the converter (`:1158`) and the lake sink (`:1142-1143`); report rendered at `:1185`.
+  with the converter (`:1158`) and the lake sink (`:1142-1143`); report rendered at `:1221`.
 - materialize UC: `packages/atif-corpus/src/atif_corpus/application/materialize.py:1501`;
   `read_watermark` at `:425` called from `:1624`, `scan_sources` called at `:1626`, `build_plan` called
   at `:1700`, the sink ledger's `intend` at `:1716`, `_write_session` at `:613` called from `:778`,
