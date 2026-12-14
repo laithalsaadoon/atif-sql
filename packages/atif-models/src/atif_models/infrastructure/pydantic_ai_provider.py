@@ -58,9 +58,9 @@ own retries are off, so attempts do not multiply.
 Errors. A failed request ends the run
 (:class:`~atif_models.domain.ports.ProviderMisconfigured`) only when its
 cause has a name that is about the account or the configuration: a refused
-credential or permission, a model the host does not have, a feature the model
-lacks, a used-up quota, a missing key or SDK. Every other failure belongs to
-the one request that drew it
+credential or permission, AWS credentials that do not resolve, a model the
+host does not have, a feature the model lacks, a used-up quota, a missing key
+or SDK. Every other failure belongs to the one request that drew it
 (:class:`~atif_models.domain.ports.ProviderUnavailable`): the caller queues
 that unit with its attempt counted, so the queue's attempt cap retires a unit
 that can never succeed, and the run carries on.
@@ -198,6 +198,14 @@ _BEDROCK_UNKNOWN_MODEL = "provided model identifier is invalid"
 #: How Bedrock words an input over the model's context window, lowercased, on
 #: either route. pydantic-ai recognizes these in its Converse model alone.
 _BEDROCK_CONTEXT_OVERFLOW = ("input is too long", "prompt is too long")
+
+#: How each Bedrock SDK says it found no AWS credential to sign with. Neither
+#: raises a botocore error for it, so the wording is all there is.
+_SDK_NO_AWS_CREDENTIALS = (
+    "Could not resolve AWS credentials",
+    "Could not find credentials for Bedrock",
+    "Failed to resolve AWS credentials",
+)
 
 #: AWS variables whose values must never reach an error's text, beside the
 #: host's own key variables. The first is an identifier, not a secret; it is
@@ -482,6 +490,14 @@ def build_model(
         raise ProviderMisconfigured(msg, host=spec.host, hint=hint) from exc
 
 
+def _from_botocore(exc: BaseException) -> bool:
+    """True when ``exc`` is one of botocore's own errors.
+
+    Told by the class's module, so botocore is not imported to ask.
+    """
+    return type(exc).__module__.partition(".")[0] == "botocore"
+
+
 def _bedrock_error_code(exc: BaseException) -> str | None:
     """The Bedrock error code of a failed request, when the response names one.
 
@@ -498,14 +514,44 @@ def _bedrock_error_code(exc: BaseException) -> str | None:
     return "ModelErrorException" if exc.status_code == _BEDROCK_MODEL_ERROR_STATUS else None
 
 
+def aws_credential_failure(exc: BaseException) -> str | None:
+    """The class of the AWS credential failure behind ``exc``, or ``None``.
+
+    Neither Bedrock SDK calls Bedrock through botocore; both use it to find
+    and refresh credentials and to sign. So a botocore error anywhere in the
+    chain of causes is a credential that did not resolve: a failed retrieval
+    or refresh, an expired or unauthorized IAM Identity Center token, no
+    credentials at all. pydantic-ai wraps some of these as a connection
+    error, which is why the whole chain is read, and botocore's class is the
+    one returned when there is one. The SDKs' own errors for "no credential
+    found" are told by their wording.
+    """
+    seen: set[int] = set()
+    worded: str | None = None
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if _from_botocore(current):
+            return type(current).__name__
+        if worded is None and str(current).startswith(_SDK_NO_AWS_CREDENTIALS):
+            worded = type(current).__name__
+        current = current.__cause__ or current.__context__
+    return worded
+
+
 def is_retryable(exc: BaseException, host: Host) -> bool:
     """True when another attempt at the same request may succeed.
 
-    pydantic-ai's transient errors on every host, and on the bedrock host
-    also a response that names one of :data:`BEDROCK_RETRY_CODES`.
+    pydantic-ai's transient errors on every host. On the bedrock host also a
+    response that names one of :data:`BEDROCK_RETRY_CODES`, and never a
+    failure to resolve AWS credentials, which pydantic-ai reports as a
+    connection error but which no wait repairs.
     """
-    if host == "bedrock" and _bedrock_error_code(exc) in BEDROCK_RETRY_CODES:
-        return True
+    if host == "bedrock":
+        if aws_credential_failure(exc) is not None:
+            return False
+        if _bedrock_error_code(exc) in BEDROCK_RETRY_CODES:
+            return True
     return isinstance(exc, TRANSIENT_MODEL_ERRORS)
 
 
@@ -670,17 +716,25 @@ class PydanticAiStructuredProvider:
         """The port's error for a failure of one request.
 
         A failure ends the run (:class:`ProviderMisconfigured`) only when its
-        cause is named and is about the account or the configuration, one of
-        :meth:`_run_ending`'s classes. Everything else is
-        :class:`ProviderUnavailable`, which is about the one request: an input
-        over the context window, any other rejection the host gives no
-        category, an error an SDK raises while building the request, an
-        exhausted transient error. Whether the host has answered anything yet
-        plays no part. The first call of a provider is one unit's call like
-        any other, and a unit that can never succeed is retired by the retry
-        queue's attempt cap, not by a guess here.
+        cause is named and is about the account or the configuration: AWS
+        credentials that do not resolve, or one of :meth:`_run_ending`'s
+        classes. Everything else is :class:`ProviderUnavailable`, which is
+        about the one request: an input over the context window, any other
+        rejection the host gives no category, an error an SDK raises while
+        building the request, an exhausted transient error. Whether the host
+        has answered anything yet plays no part. The first call of a provider
+        is one unit's call like any other, and a unit that can never succeed
+        is retired by the retry queue's attempt cap, not by a guess here.
         """
         host = self._spec.host
+        if host == "bedrock" and (failure := aws_credential_failure(exc)) is not None:
+            # botocore's message can hold a credential helper's output, so it stays out.
+            msg = f"AWS credentials for the bedrock host did not resolve ({failure})"
+            hint = (
+                f"{readiness_hint(host)}; credentials from a login or a helper that has "
+                "expired need renewing (for IAM Identity Center, aws sso login)"
+            )
+            return ProviderMisconfigured(msg, host=host, hint=hint)
         ending = self._run_ending(exc)
         if ending is not None:
             return ProviderMisconfigured(
@@ -832,6 +886,7 @@ __all__ = [
     "RETRY_WAIT",
     "LengthTruncation",
     "PydanticAiStructuredProvider",
+    "aws_credential_failure",
     "build_model",
     "fold_enum_case",
     "is_retryable",

@@ -1203,6 +1203,61 @@ class TestBedrockRetryCodes:
         assert len(wire.sent) == 1
 
 
+class TestAwsCredentialsStopResolving:
+    """AWS credentials that stop resolving mid-run end the run at once, on both Bedrock routes."""
+
+    @pytest.mark.parametrize("target", BEDROCK_ROUTES)
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            "CredentialRetrievalError",
+            "UnauthorizedSSOTokenError",
+            "TokenRetrievalError",
+            "NoCredentialsError",
+            "none",
+        ],
+    )
+    def test_the_run_ends_with_a_hint_and_no_backoff(
+        self, target: str, kind: str, monkeypatch: pytest.MonkeyPatch, captured_logs: list[str]
+    ):
+        import botocore.exceptions as boto
+        import botocore.session
+
+        errors: dict[str, Exception | None] = {
+            "CredentialRetrievalError": boto.CredentialRetrievalError(
+                provider="custom-process", error_msg="helper exited 1: stderr-of-the-helper"
+            ),
+            "UnauthorizedSSOTokenError": boto.UnauthorizedSSOTokenError(),
+            "TokenRetrievalError": boto.TokenRetrievalError(
+                provider="sso", error_msg="Token has expired and refresh failed"
+            ),
+            "NoCredentialsError": boto.NoCredentialsError(),
+            "none": None,
+        }
+        asked: list[int] = []
+
+        def stopped(*_: object, **__: object) -> None:
+            asked.append(1)
+            if (error := errors[kind]) is not None:
+                raise error
+
+        wire = Wire((200, ok_reply(target)))
+        provider = wire_provider(target, wire)
+        with pytest.raises(ProviderMisconfigured) as caught:
+            _run_twice(
+                provider,
+                lambda: monkeypatch.setattr(botocore.session.Session, "get_credentials", stopped),
+            )
+        assert caught.value.host == "bedrock"
+        assert "AWS credentials" in str(caught.value)
+        assert kind == "none" or kind in str(caught.value), "botocore's class names the failure"
+        assert "AWS_PROFILE" in caught.value.hint
+        assert "stderr-of-the-helper" not in str(caught.value), "botocore's text can hold output"
+        assert len(wire.sent) == 1, "the host answered once; the second request never left"
+        assert len(asked) == 1, "asked once: no attempt is repeated"
+        assert not [line for line in captured_logs if "model request retry" in line]
+
+
 OPENAI_KEY = "sk-proj-AAAAbbbbCCCCddddEEEEffffGGGGhhhhIIIIjjjjKKKKllllMMMMnnnn"
 BEDROCK_KEY = "ABSKbedrock-api-key-AAAAbbbbCCCCddddEEEEffffGGGGhhhh"
 

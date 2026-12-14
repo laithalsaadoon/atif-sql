@@ -69,12 +69,13 @@ class ProviderUnavailable(DomainError):  # noqa: N818 — names a provider state
 class ProviderMisconfigured(DomainError):  # noqa: N818 — names a provider state, not an "*Error"
     """Terminal for the run: the host rejects the request, and no retry can fix it.
 
-    A missing or rejected credential, a model id the host does not know or
-    the account may not call, a feature the model lacks, an exhausted quota
-    or unpaid bill, or a host SDK that is not installed. Only a cause with
-    such a name raises this; a rejection that names none is
-    :class:`ProviderUnavailable`. The next unit would fail the same way, so
-    callers queue nothing, stop the run, and report ``host`` and ``hint``.
+    A missing or rejected credential, AWS credentials that do not resolve, a
+    model id the host does not know or the account may not call, a feature
+    the model lacks, an exhausted quota or unpaid bill, or a host SDK that is
+    not installed. Only a cause with such a name raises this; a rejection
+    that names none is :class:`ProviderUnavailable`. The next unit would fail
+    the same way, so callers queue nothing, stop the run, and report ``host``
+    and ``hint``.
 
     ``host`` is the host that was called. ``hint`` says what to change, and
     never holds a credential value.

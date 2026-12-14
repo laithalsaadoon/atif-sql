@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 import anyio
 import pytest
+from openai import OpenAIError
 from pydantic import BaseModel, Field
 from pydantic_ai import ModelRequest, ModelResponse, TextPart, ThinkingPart, UserPromptPart
 from pydantic_ai.capabilities import TRANSIENT_MODEL_ERRORS
@@ -809,6 +810,44 @@ class TestErrorMapping:
         with pytest.raises(ProviderUnavailable, match="ValueError") as caught:
             run(function_provider(script, target))
         assert type(caught.value) is ProviderUnavailable
+
+    @pytest.mark.parametrize("answered_first", [False, True])
+    @pytest.mark.parametrize(
+        ("target", "error"),
+        [
+            (
+                "bedrock:claude-haiku-5-5",
+                RuntimeError("Could not resolve AWS credentials from session"),
+            ),
+            (
+                "bedrock:gpt-6-luna",
+                OpenAIError("Could not find credentials for Bedrock. Pass a bearer credential."),
+            ),
+        ],
+        ids=["anthropic-sdk", "openai-sdk"],
+    )
+    def test_an_sdk_that_finds_no_aws_credentials_ends_the_run(
+        self, target: str, error: Exception, answered_first: bool
+    ):
+        script = Script(reply(), error) if answered_first else Script(error)
+        provider = function_provider(script, target)
+        if answered_first:
+            run(provider)
+        with pytest.raises(ProviderMisconfigured, match="AWS credentials") as caught:
+            run(provider)
+        assert "AWS_BEARER_TOKEN_BEDROCK" in caught.value.hint
+
+    def test_a_credential_failure_inside_a_transient_error_is_not_retried(self):
+        """pydantic-ai reports a failed credential refresh as a connection error."""
+        from botocore.exceptions import CredentialRetrievalError
+
+        transient = ModelConnectionError("fake-model", "Failed to retrieve AWS credentials")
+        transient.__cause__ = CredentialRetrievalError(provider="process", error_msg="stderr")
+        script = Script(transient)
+        with pytest.raises(ProviderMisconfigured, match="CredentialRetrievalError") as caught:
+            run(function_provider(script, "bedrock:gpt-6-luna"))
+        assert len(script.calls) == 1
+        assert "stderr" not in str(caught.value)
 
     def test_a_feature_the_model_lacks_names_the_model_and_not_the_key(self):
         error = ModelFeatureUnsupportedError("fake-model", "native_output", "no JSON schema output")
