@@ -199,6 +199,50 @@ class TestSpecFor:
             settings.size_for("embed")
 
 
+class TestModelPerPipeline:
+    """Every pipeline can name its model; the size alias is only the default."""
+
+    @pytest.mark.parametrize("pipeline", PIPELINES)
+    def test_a_named_model_moves_that_pipeline_and_no_other(
+        self, pipeline: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        before = {name: _settings().spec_for(name) for name in PIPELINES}
+        monkeypatch.setenv(f"ATIF_SQL_LLM_MODEL_{pipeline.upper()}", "gpt-6.1-terra")
+        settings = _settings()
+        assert settings.spec_for(pipeline).model_id == "global.openai.gpt-6.1-terra"
+        for other in PIPELINES:
+            if other != pipeline:
+                assert settings.spec_for(other) is before[other]
+
+    @pytest.mark.parametrize("name", ["gpt-6.1-sol", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.3-astra"])
+    def test_a_pipeline_can_stay_on_a_model_no_size_alias_has_to_name(
+        self, name: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("ATIF_SQL_LLM_MODEL_CONFLICTS", name)
+        monkeypatch.setenv("ATIF_SQL_LLM_MODEL_PERCEIVED", f"openai:{name}")
+        settings = _settings()
+        assert settings.spec_for("conflicts").model_id == f"global.openai.{name}"
+        perceived = settings.spec_for("perceived")
+        assert (perceived.host, perceived.model_id) == ("openai", name)
+
+    @pytest.mark.parametrize("pipeline", ["classify", "conflicts", "friction", "perceived"])
+    def test_an_unknown_or_unserved_name_is_refused_at_load_for_every_pipeline(
+        self, pipeline: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        variable = f"ATIF_SQL_LLM_MODEL_{pipeline.upper()}"
+        monkeypatch.setenv(variable, "gpt-6.1-tera")
+        with pytest.raises(ValidationError, match=r"no model named 'gpt-6\.1-tera'") as caught:
+            _settings()
+        assert caught.value.errors()[0]["loc"] == (f"llm_model_{pipeline}",)
+        monkeypatch.setenv(variable, "gemini-4-carbon")
+        with pytest.raises(ValidationError, match="bedrock host does not serve gemini-4-carbon"):
+            _settings()
+
+    def test_an_empty_value_is_the_size_alias(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setenv("ATIF_SQL_LLM_MODEL_CONFLICTS", "")
+        assert _settings().spec_for("conflicts") is resolve("large")
+
+
 class TestNarrateModelAndEffort:
     """narrate can name its model and its effort; no other pipeline moves."""
 

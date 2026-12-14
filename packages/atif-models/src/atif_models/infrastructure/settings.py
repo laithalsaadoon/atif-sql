@@ -95,17 +95,24 @@ class LlmSettings(BaseSettings):
     # perceived judges user-visible evidence over full transcripts — medium.
     # Env: ATIF_SQL_LLM_SIZE_PERCEIVED.
     llm_size_perceived: Size = "medium"
+    # Any pipeline can be pointed at one model by name without moving another:
+    # the model wins over the pipeline's size alias and brings its own family.
+    # A name is one :func:`atif_models.domain.registry.resolve_model` accepts
+    # (``gpt-6.1-terra``, ``gpt-6-astra``, ...), served by the configured
+    # host, or ``host:name`` (``anthropic:claude-haiku-5-5``) to send that
+    # pipeline's calls to another host. It is how a pipeline stays on a
+    # model its size alias does not name. Env:
+    # ATIF_SQL_LLM_MODEL_CLASSIFY / _CONFLICTS / _FRICTION / _PERCEIVED.
+    llm_model_classify: str | None = Field(default=None, validate_default=False)
+    llm_model_conflicts: str | None = Field(default=None, validate_default=False)
+    llm_model_friction: str | None = Field(default=None, validate_default=False)
+    llm_model_perceived: str | None = Field(default=None, validate_default=False)
     # narrate describes one window per call and makes many calls per session,
     # so it runs on the high-volume tier. Env: ATIF_SQL_LLM_SIZE_NARRATE.
     llm_size_narrate: Size = "small"
-    # narrate can also be pointed at one model by name, and at a reasoning
-    # effort of its own, without moving any other pipeline: the model wins
-    # over the size alias (and brings its own family), and the effort
-    # replaces the registry's default for narrate's calls only. A name is
-    # one :func:`atif_models.domain.registry.resolve_model` accepts
-    # (``gpt-6.1-terra``, ``gpt-6-luna``, ...), served by the configured
-    # host, or ``host:name`` (``anthropic:claude-haiku-5-5``) to send that
-    # pipeline's calls to another host. Env:
+    # narrate takes a model by name like the pipelines above, and a reasoning
+    # effort of its own, which replaces the registry's default for narrate's
+    # calls only. Env:
     # ATIF_SQL_LLM_MODEL_NARRATE / ATIF_SQL_LLM_EFFORT_NARRATE.
     llm_model_narrate: str | None = Field(default=None, validate_default=False)
     llm_effort_narrate: ReasoningEffort | None = None
@@ -121,7 +128,14 @@ class LlmSettings(BaseSettings):
     llm_model_review: str | None = Field(default=REVIEW_DEFAULT_MODEL, validate_default=False)
     llm_effort_review: ReasoningEffort | None = None
 
-    @field_validator("llm_model_narrate", "llm_model_review")
+    @field_validator(
+        "llm_model_classify",
+        "llm_model_conflicts",
+        "llm_model_friction",
+        "llm_model_perceived",
+        "llm_model_narrate",
+        "llm_model_review",
+    )
     @classmethod
     def _model_must_be_served(cls, value: str | None, info: ValidationInfo) -> str | None:
         """Refuse a model the registry or the host can't resolve, with the choices.
@@ -173,11 +187,11 @@ class LlmSettings(BaseSettings):
         """Resolve ``pipeline`` to its :class:`~atif_models.domain.registry.ModelSpec`.
 
         The pipeline's size alias in the configured family on the configured
-        host, unless the pipeline has a ``llm_model_<pipeline>`` setting that
-        names a model (and, as ``host:name``, a host of its own); a
-        ``llm_effort_<pipeline>`` setting then replaces the spec's reasoning
-        effort. Narrate and review have both. The spec carries the host and
-        the id that host takes.
+        host, unless its ``llm_model_<pipeline>`` setting names a model (and,
+        as ``host:name``, a host of its own); a ``llm_effort_<pipeline>``
+        setting, which narrate and review have, then replaces the spec's
+        reasoning effort. The spec carries the host and the id that host
+        takes.
         """
         name = getattr(self, f"llm_model_{pipeline}", None)
         spec = (
