@@ -464,6 +464,36 @@ class TestStatusNeverWaitsLongForTheCheck:
         (worker,) = [t for t in threading.enumerate() if t.name == "atif-sql-host-check"]
         assert worker.daemon
 
+    def test_one_host_that_hangs_does_not_hide_another_hosts_answer(
+        self,
+        corpus: tuple[Path, Path],
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Review is sent to Amazon Bedrock, whose lookup hangs; the OpenAI answer still shows."""
+        from atif_analytics.application.analyze import check_analyze_hosts
+
+        release = threading.Event()
+
+        def bedrock_hangs(settings: Any, stages: tuple[str, ...]) -> list[Any]:
+            if stages == ("review",):
+                release.wait(timeout=60)
+                return []
+            return check_analyze_hosts(settings, stages)
+
+        monkeypatch.setenv("ATIF_SQL_LLM_HOST", "openai")
+        monkeypatch.setenv("ATIF_SQL_LLM_MODEL_REVIEW", "bedrock:claude-sonnet-5-5")
+        monkeypatch.setattr("atif_analytics.application.analyze.check_analyze_hosts", bedrock_hangs)
+        monkeypatch.setattr(app_module, "HOST_CHECK_SECONDS", 0.2)
+        try:
+            report = _status(capsys, corpus)
+        finally:
+            release.set()
+        assert [(h["host"], h["ready"], h["missing"]) for h in report["llm_hosts"]] == [
+            ("openai", False, ["OPENAI_API_KEY"]),
+            ("bedrock", None, []),
+        ]
+
     def test_a_check_that_fails_is_raised_and_not_reported_as_not_checked(
         self,
         corpus: tuple[Path, Path],

@@ -251,7 +251,7 @@ stages that read transcripts.
 ## The command line
 
 Read by the CLI from the process environment
-(`packages/atif-cli/src/atif_cli/app.py:199-213`, `packages/atif-cli/src/atif_cli/app.py:4203-4213`).
+(`packages/atif-cli/src/atif_cli/app.py:199-213`, `packages/atif-cli/src/atif_cli/app.py:4211-4221`).
 
 | Variable | Default | What it controls | Read by |
 | --- | --- | --- | --- |
@@ -291,7 +291,7 @@ crontab. These are the exceptions:
 - **A ceiling set in the crontab doesn't bound the `llm` lane.** `ATIF_SQL_LLM_MAX_SESSIONS_PER_RUN`
   and `ATIF_SQL_LLM_MAX_COST_USD_PER_RUN` change nothing there. The script passes
   `--max-sessions 1000000 --max-cost-usd 1000000` (`scripts/atif-sql-refresh.sh:791`), and a flag
-  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:2924-2927`). The script has no
+  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:2932-2935`). The script has no
   setting for either number. To bound the lane, change the two numbers on that line in your copy of
   the script, or leave the `llm` line out of the crontab and schedule `analyze` yourself with the
   ceiling on the line. The [`cron`](cli.md#cron) section shows such a line.
@@ -382,9 +382,9 @@ on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
 
 One exit comes from cyclopts and not from a command: a usage error it refuses, such as an unknown
 option, prints the cyclopts error panel and exits `64`
-(`packages/atif-cli/src/atif_cli/app.py:4357-4361`). A setting that fails validation exits `64` too, as `invalid_input` on one line
+(`packages/atif-cli/src/atif_cli/app.py:4365-4369`). A setting that fails validation exits `64` too, as `invalid_input` on one line
 that names the variable and the values it takes, such as `ATIF_SQL_AGENT=claude` or an unknown
-`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:4244-4293`, `:4362-4367`). The line gives the length of the value it
+`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:4252-4301`, `:4370-4375`). The line gives the length of the value it
 refused and never the value, because a variable can hold a secret by mistake and the refresh
 script appends stderr to a log file. Exit `1` is an uncaught Python exception with a traceback,
 and a defect to report.

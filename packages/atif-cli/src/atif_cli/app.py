@@ -1486,9 +1486,10 @@ def _start_host_check(fmt: OutputFormat) -> Any:
     model. A setting the LLM settings refuse exits 64 here, as an embedding
     setting does.
 
-    The check runs on a daemon thread so that a credential lookup that hangs
-    (see :data:`HOST_CHECK_SECONDS`) can neither delay the report past the
-    bound nor keep the process alive after it. The returned call waits out
+    Each host's check runs on a daemon thread of its own, so that a
+    credential lookup that hangs (see :data:`HOST_CHECK_SECONDS`) can neither
+    delay the report past the bound, nor keep the process alive after it, nor
+    hide another host's answer. The returned call waits out
     what is left of the bound and gives ``llm_host``, ``llm_family`` and
     ``llm_hosts``, one entry per host with its ``stages``, ``ready``
     (``None`` when the lookup has not answered), ``missing`` (the variables
@@ -1517,27 +1518,34 @@ def _start_host_check(fmt: OutputFormat) -> Any:
     stages_by_host: dict[str, list[str]] = {}
     for model in models:
         stages_by_host.setdefault(model["host"], []).append(model["stage"])
-    outcome: list[Any] = []
+    # One lookup per host, each on its own thread: a host whose lookup hangs
+    # leaves the others' answers in place.
+    outcome: dict[str, Any] = {}
 
-    def check() -> None:
+    def check(host: str, stages: tuple[str, ...]) -> None:
         try:
-            outcome.append(check_analyze_hosts(settings, STAGES))
+            outcome[host] = check_analyze_hosts(settings, stages)[0]
         except Exception as exc:  # noqa: BLE001 - handed to the main thread, which raises it
-            outcome.append(exc)
+            outcome[host] = exc
 
     started = time.monotonic()
-    worker = threading.Thread(target=check, name="atif-sql-host-check", daemon=True)
-    worker.start()
+    workers = [
+        threading.Thread(
+            target=check, args=(host, tuple(stages)), name="atif-sql-host-check", daemon=True
+        )
+        for host, stages in stages_by_host.items()
+    ]
+    for worker in workers:
+        worker.start()
 
     def collect() -> dict[str, Any]:
-        worker.join(max(0.0, HOST_CHECK_SECONDS - (time.monotonic() - started)))
-        answer = outcome[0] if outcome else []
-        if isinstance(answer, Exception):
-            raise answer
-        checked = {host.host: host for host in answer}
+        for worker in workers:
+            worker.join(max(0.0, HOST_CHECK_SECONDS - (time.monotonic() - started)))
         hosts: list[dict[str, Any]] = []
         for host, stages in stages_by_host.items():
-            found = checked.get(host)
+            found = outcome.get(host)
+            if isinstance(found, Exception):
+                raise found
             if found is None:
                 entry = {
                     "ready": None,
