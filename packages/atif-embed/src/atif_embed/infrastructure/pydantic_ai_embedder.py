@@ -19,7 +19,8 @@ call; this module owns everything the port asks for around it:
   sibling request can succeed under it. A request refused for another reason
   is halved until the text at fault is alone, so one text the provider will
   not take costs one row and not the run. A text refused as too long is
-  halved and sent again.
+  halved and sent again. A request that raises an error of no pydantic-ai
+  class (an SDK that can't serialize one text, say) is narrowed the same way.
 * **Vectors.** One per text is asserted, since a response that is short would
   put every later vector on the wrong row. A request answered with another
   number of vectors than texts is not halved: the provider billed all of it,
@@ -613,9 +614,11 @@ class PydanticAiEmbedder:
             TimeoutError,
         ) as exc:
             return self._failed(exc, len(texts))
+        except Exception as exc:  # noqa: BLE001 — an SDK can raise anything for a text it can't send
+            problem = exc
         if isinstance(problem, _VectorCountError):
             return await self._embed_miscounted(embedder, texts, problem, start)
-        return await self._embed_refused(embedder, texts, problem, start, halvings)
+        return await self._embed_narrowed(embedder, texts, problem, start, halvings)
 
     async def _embed_miscounted(
         self, embedder: Embedder, texts: list[str], problem: _VectorCountError, start: int
@@ -642,7 +645,7 @@ class PydanticAiEmbedder:
             vectors.extend(await self._embed_group(embedder, [text], start=start + offset))
         return vectors
 
-    async def _embed_refused(
+    async def _embed_narrowed(
         self,
         embedder: Embedder,
         texts: list[str],
@@ -650,21 +653,34 @@ class PydanticAiEmbedder:
         start: int,
         halvings: int,
     ) -> list[list[float] | None]:
-        """Embed ``texts`` after the provider refused them as one request.
+        """Embed ``texts`` after their one request was refused, or raised an error of no known class.
 
         Several texts are sent again as two halves, so the text at fault ends
-        up alone. A refused request embeds nothing, so narrowing it by halves
-        costs requests and no embedded text. A text alone that is too long is
-        halved and sent again, ``halvings`` times at most, and its slot is
-        recorded as shortened. Any other text alone is left as ``None``.
-        """
-        from pydantic_ai.exceptions import ModelContextWindowExceededError
+        up alone and the others keep their vectors. A refused request embeds
+        nothing, so narrowing it by halves costs requests and no embedded
+        text. An error that is not pydantic-ai's is taken the same way, as
+        raised for one text before anything was sent (an SDK that can't
+        serialize it). Were one raised after the provider answered, every
+        level of the narrowing would be billed: N * (log2(N) + 1) texts for a
+        request of N at worst.
 
+        A text alone that is too long is halved and sent again, ``halvings``
+        times at most, and its slot is recorded as shortened. Any other text
+        alone is left as ``None``: counted as a refusal when the provider
+        refused it, and logged either way.
+        """
+        from pydantic_ai.exceptions import (
+            ModelContextWindowExceededError,
+            ModelRequestRejectedError,
+        )
+
+        refused = isinstance(problem, ModelRequestRejectedError)
         if len(texts) > 1:
             logger.warning(
-                "The {} provider refused a request of {} texts ({}: {}); sending it as two halves",
-                self._spec.name,
-                len(texts),
+                "{} ({}: {}); sending it as two halves",
+                f"The {self._spec.name} provider refused a request of {len(texts)} texts"
+                if refused
+                else f"A request of {len(texts)} texts to the {self._spec.name} provider failed",
                 type(problem).__name__,
                 problem,
             )
@@ -689,7 +705,7 @@ class PydanticAiEmbedder:
             return await self._embed_group(
                 embedder, [text[: len(text) // 2]], start=start, halvings=halvings - 1
             )
-        if too_long:
+        if too_long or not refused:
             return self._failed(problem, 1)
         self._refused(problem)
         return [None]

@@ -1017,9 +1017,11 @@ class TestPerTextOutcomes:
             None,
         ]
 
-    def test_an_error_no_class_here_expects_costs_its_request_and_is_logged(
+    def test_an_error_no_class_here_expects_costs_the_text_at_fault_and_is_logged(
         self, messages: list[tuple[str, str]]
     ) -> None:
+        """An SDK can raise anything for one text it can't send; its neighbors keep their vectors."""
+
         def respond(call: Call, _number: int) -> Sequence[Sequence[float]]:
             if "b" in call.texts:
                 msg = "something else"
@@ -1027,10 +1029,69 @@ class TestPerTextOutcomes:
             return [_vector(text) for text in call.texts]
 
         model = FakeModel(respond)
-        vectors = _docs(_embedder(model, "openai", batch_size=1), ["a", "b", "c"])
+        vectors = _docs(_embedder(model, "openai"), ["a", "b", "c"])
         assert vectors == [_vector("a"), None, _vector("c")]
+        assert model.sent == [["a", "b", "c"], ["a"], ["b", "c"], ["b"], ["c"]]
+        logged = (
+            "A request of 1 texts failed for good (RuntimeError: something else); keeping the "
+            "requests that succeeded — the next run re-picks these rows"
+        )
+        assert [m for level, m in messages if level == "ERROR"] == [logged]
         assert any(
-            level == "ERROR" and m.startswith("Request at offset 1 (1 texts) failed (RuntimeError")
+            level == "WARNING"
+            and m.startswith("A request of 3 texts to the openai provider failed (RuntimeError")
+            and m.endswith("sending it as two halves")
+            for level, m in messages
+        )
+
+    def test_one_text_an_sdk_cannot_send_costs_one_slot_of_a_full_request(self) -> None:
+        texts = [f"text {i:02d}" for i in range(64)]
+
+        def respond(call: Call, _number: int) -> Sequence[Sequence[float]]:
+            if "text 10" in call.texts:
+                msg = "an SDK refused to serialize one input"
+                raise ValueError(msg)
+            return [_vector(text) for text in call.texts]
+
+        model = FakeModel(respond)
+        vectors = _docs(_embedder(model, "openai"), texts)
+        assert vectors == [None if text == "text 10" else _vector(text) for text in texts]
+        # Narrowed by halves: 64, then one failing and one answered request per level.
+        assert len(model.calls) == 13
+
+    def test_an_error_of_no_class_on_a_text_alone_is_not_counted_as_a_refusal(
+        self, messages: list[tuple[str, str]]
+    ) -> None:
+        """It says nothing about the configuration, however many texts raise it."""
+
+        def respond(_call: Call, _number: int) -> Sequence[Sequence[float]]:
+            msg = "something else"
+            raise RuntimeError(msg)
+
+        model = FakeModel(respond)
+        embedder = _embedder(model, "openai", batch_size=1, embed_concurrency=1)
+        assert _docs(embedder, ["a", "b", "c", "d", "e"]) == [None] * 5
+        assert len(model.calls) == 5
+        assert len([m for level, m in messages if level == "ERROR"]) == 5
+
+    def test_a_failure_in_the_adapters_own_handling_costs_its_request_and_not_the_call(
+        self, monkeypatch: pytest.MonkeyPatch, messages: list[tuple[str, str]]
+    ) -> None:
+        """Whatever escapes one request is logged; the requests beside it keep their vectors."""
+        embedder = _embedder(FakeModel(), "openai", batch_size=1)
+        embed_group = embedder._embed_group
+
+        async def faulty(model: Any, texts: list[str], **options: Any) -> Any:
+            if texts == ["b"]:
+                msg = "a defect in the adapter"
+                raise AssertionError(msg)
+            return await embed_group(model, texts, **options)
+
+        monkeypatch.setattr(embedder, "_embed_group", faulty)
+        assert _docs(embedder, ["a", "b", "c"]) == [_vector("a"), None, _vector("c")]
+        assert any(
+            level == "ERROR"
+            and m.startswith("Request at offset 1 (1 texts) failed (AssertionError")
             for level, m in messages
         )
 
