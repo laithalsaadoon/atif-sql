@@ -123,6 +123,16 @@ SHRINK_STEPS = 3
 #: every run it is pending in.
 _REFUSALS_BEFORE_GIVING_UP = 3
 
+#: Answers in a row, within one ``embed_documents`` call, that may hold
+#: another number of vectors than texts were sent. The next one stops the
+#: run. A provider bills every request it answers, and a short answer stores
+#: nothing, so a provider that answers every request short would be paid
+#: twice for every text of a run. The count starts again at any answer with
+#: one vector a text, so it is passed only when nothing is answered right in
+#: between: nine texts lying together that a provider drops, or a provider
+#: that drops everything. Waiting for the ninth costs eight texts sent alone.
+_SHORT_ANSWERS_IN_A_ROW = 8
+
 #: Texts in a row, within one ``embed_documents`` call, that may fail alone
 #: on an error that is not the provider's answer. Past it, a request that
 #: fails that way is no longer narrowed in that call: an error every request
@@ -557,18 +567,23 @@ class PydanticAiEmbedder:
         self._refusals = 0
         self._last_refusal: Exception | None = None
         #: True once a request of the current ``embed_documents`` call has
-        #: failed for good on a transient error or on an exhausted quota: the
-        #: provider never judged that request, so the call can't show that it
-        #: refuses everything.
+        #: failed for good on a transient error or on an exhausted quota, or
+        #: was held back after too many short answers: the provider never
+        #: judged that request, so the call can't show that it refuses
+        #: everything.
         self._unjudged = False
+        #: Answers in a row, in the current ``embed_documents`` call, that
+        #: held another number of vectors than texts.
+        self._short_run = 0
         #: Texts in a row, in the current call, that failed alone on an error
         #: that is not the provider's answer, and whether that count has
         #: passed :data:`_UNSENT_TEXTS_IN_A_ROW`.
         self._unsent_run = 0
         self._narrowing_stopped = False
         #: Set once no further request can succeed: the key or the model was
-        #: rejected, or the account is out of quota. A request not yet sent
-        #: raises it instead of calling the provider, and so does the next call.
+        #: rejected, the account is out of quota, or the provider's answers
+        #: keep coming back short. A request not yet sent raises it instead
+        #: of calling the provider, and so does the next call.
         self._halt: DomainError | None = None
 
     @property
@@ -597,8 +612,24 @@ class PydanticAiEmbedder:
         """Forget what the last ``embed_documents`` call recorded about its own requests."""
         self._shortened = set()
         self._unjudged = False
+        self._short_run = 0
         self._unsent_run = 0
         self._narrowing_stopped = False
+
+    def _may_send(self) -> bool:
+        """Whether another request may go out: ``False`` once the run has stopped for now.
+
+        Raises
+        ------
+        DomainError
+            The run ended on a terminal error (the key or the model was
+            rejected), which is raised again.
+        """
+        if self._halt is None:
+            return True
+        if self._halt.terminal:
+            raise self._halt
+        return False
 
     def _embedder(self, loop: asyncio.AbstractEventLoop | None) -> Embedder:
         """The pydantic-ai embedder for ``loop``, built on first use."""
@@ -663,8 +694,9 @@ class PydanticAiEmbedder:
         )
         result = await retrying(self._attempt, embedder, texts, "document")
         vectors = self._vectors(result, len(texts))
-        # An answered request ends the count of texts in a row that failed
-        # alone on an error of the SDK's: the SDK is sending.
+        # An answer with one vector a text ends both counts of what went
+        # wrong in a row: the provider is answering, and the SDK is sending.
+        self._short_run = 0
         self._unsent_run = 0
         return vectors
 
@@ -739,6 +771,30 @@ class PydanticAiEmbedder:
             _describe(exc),
         )
         return [None]
+
+    def _count_short_answer(self) -> None:
+        """Count one more answer in a row with another number of vectors than texts.
+
+        Past :data:`_SHORT_ANSWERS_IN_A_ROW` the run stops as it does on an
+        exhausted quota: no request not yet sent goes out, the call returns
+        the vectors it has, and the next call raises. With nothing embedded
+        the call itself raises.
+        """
+        self._short_run += 1
+        if self._short_run <= _SHORT_ANSWERS_IN_A_ROW or self._halt is not None:
+            return
+        msg = (
+            f"the {self._spec.name} provider answered {self._short_run} requests in a row "
+            "with another number of vectors than texts; it is sent nothing more in this run"
+        )
+        hint = (
+            "the rows embedded so far are stored; an answered request is billed, and vectors "
+            "that can't be matched to their texts are not stored. Run again later, or select "
+            "another provider with ATIF_SQL_EMBED_PROVIDER"
+        )
+        logger.error("{}", msg)
+        self._unjudged = True
+        self._halt = EmbeddingProviderUnavailable(msg, hint=hint)
 
     def _count_unsent_text(self) -> None:
         """Count one more text in a row that failed alone on an error that is not the provider's answer.
@@ -816,6 +872,7 @@ class PydanticAiEmbedder:
         except Exception as exc:  # noqa: BLE001 — an SDK can raise anything for a text it can't send
             problem = exc
         if isinstance(problem, _VectorCountError):
+            self._count_short_answer()
             return await self._embed_miscounted(embedder, texts, problem, start)
         return await self._embed_narrowed(embedder, texts, problem, start, halvings)
 
@@ -835,12 +892,20 @@ class PydanticAiEmbedder:
         vector, or with several, is not sent again. Narrowing by halves, as
         a refusal is narrowed, would bill N * (log2(N) + 1) texts when every
         answer is short (448 for 64) and about 3N when one vector is missing.
+
+        A text is sent alone only while the run may still send: once it has
+        stopped (too many short answers in a row, or an exhausted quota),
+        the texts not yet sent alone keep their ``None`` slots, so less than
+        2N is billed.
         """
-        if len(texts) == 1:
-            return self._failed(problem, 1)
+        if len(texts) == 1 or not self._may_send():
+            return self._failed(problem, len(texts))
         logger.warning("{}; sending each of the {} texts once more, alone", problem, len(texts))
         vectors: list[list[float] | None] = []
         for offset, text in enumerate(texts):
+            if not self._may_send():
+                vectors.extend([None] * (len(texts) - offset))
+                break
             vectors.extend(await self._embed_group(embedder, [text], start=start + offset))
         return vectors
 
@@ -926,14 +991,13 @@ class PydanticAiEmbedder:
     ) -> list[list[float] | None] | None:
         """One planned request under the concurrency limit; ``None`` when it was not sent.
 
-        A request whose turn comes after the account ran out of quota is not
-        sent. One whose turn comes after the key or the model was rejected
-        raises that error again.
+        A request whose turn comes after the run stopped for now (the
+        account ran out of quota, or too many answers in a row were short)
+        is not sent. One whose turn comes after the key or the model was
+        rejected raises that error again.
         """
         async with sem:
-            if self._halt is not None:
-                if self._halt.terminal:
-                    raise self._halt
+            if not self._may_send():
                 return None
             try:
                 return await self._embed_group(embedder, texts, start=start)
@@ -963,8 +1027,11 @@ class PydanticAiEmbedder:
             filling its slots with ``None``. Fewer refusals, or refusals
             beside a request the provider never judged, are ``None`` slots.
         EmbeddingProviderUnavailable
-            The account ran out of quota in an earlier call, or in this one
-            before any vector came back.
+            The account ran out of quota, or more than
+            :data:`_SHORT_ANSWERS_IN_A_ROW` answers in a row held another
+            number of vectors than texts: in an earlier call, or in this one
+            before any vector came back. A call that has vectors returns
+            them, and the next call raises.
         EmbeddingProviderNotInstalled
             The provider's client library is not installed.
         MemoryError, RecursionError

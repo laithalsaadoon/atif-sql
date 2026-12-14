@@ -1334,7 +1334,7 @@ class TestVectors:
         assert [len(sent) for sent in model.sent] == [100] + [1] * 100
         assert sum(len(sent) for sent in model.sent) == 2 * len(texts)
 
-    @pytest.mark.parametrize("count", [1, 2, 7, 64])
+    @pytest.mark.parametrize("count", [1, 2, 7])
     def test_a_provider_that_always_answers_short_is_never_sent_a_text_a_third_time(
         self, count: int
     ) -> None:
@@ -1346,6 +1346,117 @@ class TestVectors:
         assert billed == (count if count == 1 else 2 * count)
         assert all(sent.count(text) == 1 for sent in model.sent for text in sent)
         assert max(sum(text in sent for sent in model.sent) for text in texts) <= 2
+
+    def test_the_most_a_miscounted_request_can_bill_is_each_text_twice(self) -> None:
+        """Seven short answers, then a right one, over and over: the breaker never opens.
+
+        The request of 64 is short, and so is every text alone but each
+        eighth. That is the most a provider can answer short without nine
+        short answers in a row, and it bills 2N texts: no text a third time.
+        """
+        texts = [f"text {i:02d}" for i in range(64)]
+        answered = set(texts[7::8])
+
+        def respond(call: Call, _number: int) -> Sequence[Sequence[float]]:
+            return [
+                _vector(text) for text in call.texts if text in answered and len(call.texts) == 1
+            ]
+
+        model = FakeModel(respond)
+        vectors = _docs(_embedder(model, "openai", embed_concurrency=1), texts)
+        assert vectors == [_vector(text) if text in answered else None for text in texts]
+        assert [len(sent) for sent in model.sent] == [64] + [1] * 64
+        assert sum(len(sent) for sent in model.sent) == 2 * len(texts)
+
+    def test_a_provider_that_answers_short_every_time_is_stopped_at_the_ninth_answer(
+        self, messages: list[tuple[str, str]]
+    ) -> None:
+        """Every answered request is billed, and a provider that drops vectors keeps none of it.
+
+        Three calls of 256 texts at Gemini's 100 a request were 777 requests
+        and 1,536 billed texts with nothing stored. The ninth short answer
+        in a row stops the call: one request of 100 and eight texts alone,
+        108 billed texts, and no later call reaches the provider.
+        """
+        model = FakeModel(lambda _call, _number: [])
+        embedder = _embedder(model, "google", embed_concurrency=1)
+        for chunk in range(3):
+            with pytest.raises(EmbeddingProviderUnavailable) as excinfo:
+                _docs(embedder, [f"chunk {chunk} text {i:03d}" for i in range(256)])
+            assert excinfo.value.terminal is False
+            assert str(excinfo.value) == (
+                "the google provider answered 9 requests in a row with another number of "
+                "vectors than texts; it is sent nothing more in this run"
+            )
+            assert excinfo.value.hint is not None
+            assert "the rows embedded so far are stored" in excinfo.value.hint
+        assert [len(sent) for sent in model.sent] == [100] + [1] * 8
+        assert sum(len(sent) for sent in model.sent) == 108
+        assert len([m for level, m in messages if level == "ERROR" and "in a row" in m]) == 1
+
+    def test_requests_in_flight_when_the_breaker_opens_are_the_last_ones_sent(self) -> None:
+        """At a concurrency of two, the second request was already out; no third one follows."""
+        model = FakeModel(lambda _call, _number: [])
+        embedder = _embedder(model, "google")
+        with pytest.raises(EmbeddingProviderUnavailable):
+            _docs(embedder, [f"text {i:03d}" for i in range(512)])
+        assert sorted(len(sent) for sent in model.sent)[-3:] == [1, 100, 100]
+        assert sum(len(sent) for sent in model.sent) <= 2 * 100 + 8
+
+    def test_what_was_embedded_before_the_breaker_opened_is_kept(self) -> None:
+        """The call returns the vectors it has; the next call raises without a request."""
+
+        def respond(call: Call, number: int) -> Sequence[Sequence[float]]:
+            return [_vector(text) for text in call.texts if number == 1]
+
+        model = FakeModel(respond)
+        embedder = _embedder(model, "openai", batch_size=10, embed_concurrency=1)
+        texts = [f"text {i:02d}" for i in range(40)]
+        vectors = _docs(embedder, texts)
+        assert vectors == [_vector(text) for text in texts[:10]] + [None] * 30
+        # One answered request, one short one, eight of its texts alone; two requests never sent.
+        assert [len(sent) for sent in model.sent] == [10, 10] + [1] * 8
+        with pytest.raises(EmbeddingProviderUnavailable, match="9 requests in a row"):
+            _docs(embedder, ["later"])
+        assert len(model.calls) == 10
+
+    @pytest.mark.parametrize(("dropped", "opens"), [(8, False), (9, True)])
+    def test_the_breaker_opens_past_eight_short_answers_in_a_row_and_not_at_eight(
+        self, dropped: int, opens: bool
+    ) -> None:
+        """A right answer starts the count again, so texts a provider drops must lie together.
+
+        Twenty texts as one request, with ``dropped`` texts in a row from
+        the sixth on that the provider answers with no vector. The request
+        is short, the first five texts alone are answered, then the dropped
+        ones are short one after another.
+        """
+        texts = [f"text {i:02d}" for i in range(20)]
+        lost = set(texts[5 : 5 + dropped])
+
+        def respond(call: Call, _number: int) -> Sequence[Sequence[float]]:
+            return [_vector(text) for text in call.texts if text not in lost]
+
+        model = FakeModel(respond)
+        embedder = _embedder(model, "openai", embed_concurrency=1)
+        vectors = _docs(embedder, texts)
+        if opens:
+            assert vectors == [_vector(text) for text in texts[:5]] + [None] * 15
+            assert [len(sent) for sent in model.sent] == [20] + [1] * 14
+            with pytest.raises(EmbeddingProviderUnavailable):
+                _docs(embedder, ["later"])
+        else:
+            assert vectors == [None if text in lost else _vector(text) for text in texts]
+            assert [len(sent) for sent in model.sent] == [20] + [1] * 20
+            assert _docs(embedder, ["later"]) == [_vector("later")]
+
+    def test_short_answers_are_counted_within_one_call(self) -> None:
+        """Eight in one call and eight in the next are not sixteen in a row."""
+        model = FakeModel(lambda _call, _number: [])
+        embedder = _embedder(model, "openai", embed_concurrency=1)
+        for chunk in range(3):
+            assert _docs(embedder, [f"chunk {chunk} text {i}" for i in range(7)]) == [None] * 7
+        assert [len(sent) for sent in model.sent] == ([7] + [1] * 7) * 3
 
     def test_a_long_answer_is_treated_as_a_short_one(self) -> None:
         """More vectors than texts can't be matched to rows either."""
