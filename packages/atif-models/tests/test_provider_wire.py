@@ -1117,6 +1117,124 @@ class TestRejectedRequest:
         sent.encode("utf-8")  # no surrogate is left to refuse the encoding
 
 
+OPENAI_KEY = "sk-proj-AAAAbbbbCCCCddddEEEEffffGGGGhhhhIIIIjjjjKKKKllllMMMMnnnn"
+BEDROCK_KEY = "ABSKbedrock-api-key-AAAAbbbbCCCCddddEEEEffffGGGGhhhh"
+
+
+def _error(target: str, wire: Wire) -> Exception:
+    with pytest.raises((ProviderMisconfigured, ProviderUnavailable)) as caught:
+        run(wire_provider(target, wire))
+    return caught.value
+
+
+def _longest_prefix_kept(secret: str, text: str) -> int:
+    """How many leading characters of ``secret`` appear in ``text`` (8 or more, else 0)."""
+    return max((size for size in range(8, len(secret) + 1) if secret[:size] in text), default=0)
+
+
+class TestErrorText:
+    """What a domain error's message, which is logged and stored in the retry queue, can hold."""
+
+    def test_openais_401_carries_the_status_and_the_class_and_none_of_the_hosts_body(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        """OpenAI's wording holds the key's first eight and last four characters."""
+        monkeypatch.setenv("OPENAI_API_KEY", OPENAI_KEY)
+        masked = OPENAI_KEY[:8] + "*" * 40 + OPENAI_KEY[-4:]
+        body = {
+            "error": {
+                "message": f"Incorrect API key provided: {masked}. You can find your API key at "
+                "https://platform.openai.com/account/api-keys.",
+                "type": "invalid_request_error",
+                "code": "invalid_api_key",
+            }
+        }
+        error = _error("openai:gpt-6-luna", Wire((401, body)))
+        assert isinstance(error, ProviderMisconfigured)
+        text = str(error)
+        assert "ModelAuthenticationError" in text
+        assert "401" in text
+        assert OPENAI_KEY[:8] not in text
+        assert OPENAI_KEY[-4:] not in text
+        assert "Incorrect API key" not in text
+        assert "platform.openai.com" not in text
+
+    @pytest.mark.parametrize(
+        ("target", "status", "body"),
+        [
+            (
+                "anthropic:claude-haiku-5-5",
+                401,
+                {
+                    "type": "error",
+                    "error": {"type": "authentication_error", "message": "invalid x-api-key ECHO"},
+                },
+            ),
+            ("bedrock:gpt-6-luna", 403, {"message": "The security token ECHO is invalid."}),
+            ("bedrock:claude-haiku-5-5", 403, {"message": "The security token ECHO is invalid."}),
+            (
+                "google:gemini-4-hydrogen",
+                403,
+                {"error": {"code": 403, "message": "denied ECHO", "status": "PERMISSION_DENIED"}},
+            ),
+        ],
+        ids=["anthropic", "bedrock-gpt", "bedrock-claude", "google"],
+    )
+    def test_no_hosts_authentication_failure_carries_its_body(
+        self, target: str, status: int, body: dict[str, Any]
+    ):
+        error = _error(target, Wire((status, body)))
+        assert isinstance(error, ProviderMisconfigured)
+        assert "ECHO" not in str(error)
+        assert str(status) in str(error)
+
+    @pytest.mark.parametrize(
+        ("target", "variable", "secret"),
+        [
+            ("openai:gpt-6-luna", "OPENAI_API_KEY", OPENAI_KEY),
+            ("bedrock:gpt-6-luna", "AWS_BEARER_TOKEN_BEDROCK", BEDROCK_KEY),
+            ("bedrock:claude-haiku-5-5", "AWS_BEARER_TOKEN_BEDROCK", BEDROCK_KEY),
+            (
+                "bedrock:claude-haiku-5-5",
+                "AWS_SESSION_TOKEN",
+                "FwoGZXIvYXdzTESTSESSIONTOKEN0123456789",
+            ),
+            (
+                "bedrock:gpt-6-luna",
+                "AWS_SECRET_ACCESS_KEY",
+                "test-not-a-secret-ZZZZ-0123456789abcdef",
+            ),
+        ],
+    )
+    def test_a_key_echoed_across_the_length_limit_leaves_no_part_of_itself(
+        self, target: str, variable: str, secret: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Redaction runs on the whole text, then the cut: a cut first would leave a prefix."""
+        if variable == "AWS_BEARER_TOKEN_BEDROCK":
+            monkeypatch.delenv("AWS_ACCESS_KEY_ID")
+            monkeypatch.delenv("AWS_SECRET_ACCESS_KEY")
+        monkeypatch.setenv(variable, secret)
+        worst = 0
+        for padding in range(200, 420, 7):
+            message = f"upstream rejected the request {'x' * padding} headers: Bearer {secret}"
+            wire = Wire((400, {"message": message, "error": {"message": message}}))
+            text = str(_error(target, wire))
+            assert len(text) <= 500
+            worst = max(worst, _longest_prefix_kept(secret, text))
+        assert worst == 0
+
+    def test_a_retried_failure_logs_no_part_of_the_hosts_body(
+        self, monkeypatch: pytest.MonkeyPatch, captured_logs: list[str]
+    ):
+        monkeypatch.setenv("OPENAI_API_KEY", OPENAI_KEY)
+        body = {"error": {"message": f"upstream said {OPENAI_KEY}", "type": "server_error"}}
+        error = _error("openai:gpt-6-luna", Wire((500, body)))
+        assert len([line for line in captured_logs if "model request retry" in line]) == 9
+        assert not [line for line in captured_logs if OPENAI_KEY[:8] in line]
+        assert OPENAI_KEY[:8] not in str(error)
+        assert "[credential]" in str(error)
+
+
 def test_the_fixture_reply_is_the_schema_the_tests_validate() -> None:
     """Anti-vacuity: the canned answer parses, so a refusal or failure test fails for its reason."""
     assert Triage.model_validate_json(OK_JSON).verdict is Verdict.BUG

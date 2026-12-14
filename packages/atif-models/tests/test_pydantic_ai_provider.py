@@ -32,6 +32,7 @@ from pydantic_ai.exceptions import (
     ModelContextWindowExceededError,
     ModelEmptyResponseError,
     ModelFeatureUnsupportedError,
+    ModelHTTPError,
     ModelInvalidResponseError,
     ModelNotFoundError,
     ModelQuotaExceededError,
@@ -811,16 +812,36 @@ class TestErrorMapping:
             run(function_provider(Script(error)))
         assert type(caught.value) is ProviderUnavailable
 
-    def test_the_error_text_is_bounded_and_never_carries_the_hosts_key(
+    def test_a_rejected_credential_is_reported_by_status_and_class_alone(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        """A host can echo the key, or part of it, in the body of the very error that refuses it."""
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-live-0123456789")
+        echoed = ModelHTTPError.for_category(
+            ModelAuthenticationError,
+            status_code=401,
+            model_name="fake-model",
+            body={"message": "Incorrect API key provided: sk-live-********6789."},
+        )
+        with pytest.raises(ProviderMisconfigured) as caught:
+            run(function_provider(Script(echoed), "openai:gpt-6-luna"))
+        assert str(caught.value) == (
+            "ModelAuthenticationError: HTTP 401 from the openai host for gpt-6-luna"
+        )
+
+    def test_the_error_text_is_redacted_and_then_cut_to_one_bounded_line(
         self, monkeypatch: pytest.MonkeyPatch
     ):
         monkeypatch.setenv("OPENAI_API_KEY", "sk-live-0123456789")
-        echoed = ModelAuthenticationError("fake-model", "bad key sk-live-0123456789 " + "x" * 2000)
-        with pytest.raises(ProviderMisconfigured) as caught:
+        echoed = ModelRequestRejectedError(
+            "fake-model", "bad request\n" + "x" * 455 + " sk-live-0123456789 " + "y" * 2000
+        )
+        with pytest.raises(ProviderUnavailable) as caught:
             run(function_provider(Script(echoed), "openai:gpt-6-luna"))
-        assert "sk-live-0123456789" not in str(caught.value)
-        assert "[credential]" in str(caught.value)
-        assert len(str(caught.value)) <= 520
+        text = str(caught.value)
+        assert "sk-live" not in text, "a cut made first would have left the key's opening"
+        assert "\n" not in text
+        assert len(text) <= 500
 
     @pytest.mark.parametrize(
         ("target", "variable"),

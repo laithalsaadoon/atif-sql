@@ -109,7 +109,12 @@ from atif_models.domain.ports import (
     UsageAccumulator,
 )
 from atif_models.domain.registry import ModelSpec, ReasoningEffort, is_long_context
-from atif_models.infrastructure.readiness import check_host, host_api_key, readiness_hint
+from atif_models.infrastructure.readiness import (
+    HOST_KEY_VARIABLES,
+    check_host,
+    host_api_key,
+    readiness_hint,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -172,6 +177,11 @@ _BEDROCK_UNKNOWN_MODEL = "provided model identifier is invalid"
 #: How Bedrock words an input over the model's context window, lowercased, on
 #: either route. pydantic-ai recognizes these in its Converse model alone.
 _BEDROCK_CONTEXT_OVERFLOW = ("input is too long", "prompt is too long")
+
+#: AWS variables whose values must never reach an error's text, beside the
+#: host's own key variables. The first is an identifier, not a secret; it is
+#: left out of the text all the same.
+_AWS_SECRET_VARIABLES = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
 
 #: Why a failed request ends the run, which picks the hint.
 _RunEnding = Literal["credential", "model", "quota", "feature"]
@@ -629,7 +639,11 @@ class PydanticAiStructuredProvider:
         host = self._spec.host
         ending = self._run_ending(exc)
         if ending is not None:
-            return ProviderMisconfigured(self._describe(exc), host=host, hint=self._hint(ending))
+            return ProviderMisconfigured(
+                self._describe(exc, credential=ending == "credential"),
+                host=host,
+                hint=self._hint(ending),
+            )
         text = self._describe(exc)
         overflow = isinstance(exc, ModelContextWindowExceededError) or (
             host == "bedrock"
@@ -669,11 +683,30 @@ class PydanticAiStructuredProvider:
             return "quota"
         return "feature" if isinstance(exc, UserError) else None
 
-    def _describe(self, exc: Exception) -> str:
-        """``exc`` as one bounded line that cannot carry the host's credential."""
-        text = f"{type(exc).__name__}: {exc}"[:_ERROR_TEXT_LIMIT]
-        key = host_api_key(self._spec.host)
-        return text.replace(key, "[credential]") if key else text
+    def _describe(self, exc: Exception, *, credential: bool = False) -> str:
+        """``exc`` as one bounded line that holds no credential.
+
+        A refused credential is reported by its HTTP status and class alone:
+        the host's body can echo the key, or enough of it to matter, in the
+        very error that refuses it. Any other error keeps the host's text,
+        with every credential value the environment holds for this host
+        replaced first and the cut made after, so the cut cannot leave the
+        opening of a key behind.
+        """
+        host, name = self._spec.host, type(exc).__name__
+        if credential:
+            status = getattr(exc, "status_code", None)
+            origin = f"HTTP {status} from" if status is not None else "rejected by"
+            return f"{name}: {origin} the {host} host for {self._spec.model_id}"
+        text = " ".join(f"{name}: {exc}".split())
+        variables = (
+            *HOST_KEY_VARIABLES[host],
+            *(_AWS_SECRET_VARIABLES if host == "bedrock" else ()),
+        )
+        secrets = {value for variable in variables if (value := os.environ.get(variable))}
+        for secret in sorted(secrets, key=len, reverse=True):
+            text = text.replace(secret, "[credential]")
+        return text[:_ERROR_TEXT_LIMIT]
 
     def _hint(self, ending: _RunEnding) -> str:
         """What to change after a run-ending failure from this spec's host."""
