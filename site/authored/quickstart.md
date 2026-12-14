@@ -115,7 +115,7 @@ The local provider runs Google's
 and queries stay local, and nothing is billed. A history uses this provider unless it already
 holds embeddings from a hosted provider or `ATIF_SQL_EMBED_PROVIDER` names one.
 
-1. Install atif-sql with its one optional extra, `local`. It adds ONNX Runtime, which runs the
+1. Install atif-sql with its `local` extra. It adds ONNX Runtime, which runs the
    model, and three libraries beside it: 164 MB of packages on Linux.
 
    ```bash
