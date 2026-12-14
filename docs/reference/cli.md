@@ -661,7 +661,7 @@ classify and conflicts skip non-interactive sessions (`session_outcomes.kind` of
 
 Exit codes: `0` the run finished. A run the dollar ceiling stopped also exits `0`, and its summary carries `budget_exhausted: true` (`packages/atif-analytics/src/atif_analytics/application/analyze.py:254`). `64` a usage error. `77` `root_refused` (`packages/atif-cli/src/atif_cli/app.py:2937`). A setting that fails validation, such as an unknown `ATIF_SQL_LLM_HOST`, a family the host doesn't serve, or a model name the host doesn't have, exits `64` with one line that names the variable.
 
-`78` `host_not_ready`, with `--no-dry-run` only, in two cases. Before the run: a host its stages call has no credential, and nothing is read or called. During the run: a host answers with a configuration fault that has a name (an authentication or permission failure, a model the host doesn't have, a feature it doesn't support, a used-up quota, a missing key or SDK, or AWS credentials that don't resolve). The rows finished before it are kept and no later stage runs. Any other rejected request belongs to its one session: that session is queued for retry with the attempt counted, and the run carries on.
+`78` `host_not_ready`, with `--no-dry-run` only, in two cases. Before the run: no credential could be confirmed for a host its stages call (its key variable is unset or holds whitespace at an end, or the AWS credential chain gave none or stopped on an error), and nothing is read or called. During the run: a host answers with a configuration fault that has a name (an authentication or permission failure, a model the host doesn't have, a feature it doesn't support, a used-up quota, a missing key or SDK, or AWS credentials that don't resolve). The rows finished before it are kept and no later stage runs. Any other rejected request belongs to its one session: that session is queued for retry with the attempt counted, and the run carries on.
 
 #### The narrate stage
 
@@ -1105,7 +1105,7 @@ ATIF_SQL_LLM_HOST=openai
 OPENAI_API_KEY=<your key>
 ```
 
-When `analyze` exits `78` because a model host has no credential or refused the run, the lane logs one `TERMINAL` line and fails; it runs again the next night. The variables the script reads are in [Configuration](configuration.md#the-scheduled-refresh).
+When `analyze` exits `78` because no credential could be confirmed for a model host or the host refused the run, the lane logs one `TERMINAL` line and fails; it runs again the next night. The variables the script reads are in [Configuration](configuration.md#the-scheduled-refresh).
 
 The group is attached to the root router by `app.command(cron_app)` at `packages/atif-cli/src/atif_cli/app.py:152`, and its lanes (`materialize` on `*/10 * * * *`, `llm` on `20 10 * * *`, and `compact` on `40 3 * * *`) are declared once in `LANES` at `packages/atif-cli/src/atif_cli/cron.py:53`. The `structural` lane was removed on 2026-09-27 and is listed in `REMOVED_LANES` (`:70`). `scripts/atif-sql-refresh.sh` still accepts `structural` (and `struct`) and exits 0 after logging `[structural] lane removed 2026-09-27 ...`, so a crontab line nobody has deleted yet stays quiet.
 

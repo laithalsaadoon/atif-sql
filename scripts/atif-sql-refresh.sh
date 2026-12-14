@@ -940,15 +940,15 @@ run_llm() {
   # needs it to keep them out of this lane. Drop it once no host runs a CLI
   # that predates the cut.
   #
-  # EXIT 78 IS AN OPERATOR SIGNAL: a model host the run calls has no
-  # credential, or answered with a named misconfiguration (a refused key or
-  # permission, a model it does not have, a used-up quota). The lane runs
-  # once a day, so it keeps trying and says TERMINAL each time until someone
-  # acts.
+  # EXIT 78 IS AN OPERATOR SIGNAL: no credential could be confirmed for a
+  # model host the run calls, or the host answered with a named
+  # misconfiguration (a refused key or permission, a model it does not have,
+  # a used-up quota). The lane runs once a day, so it keeps trying and says
+  # TERMINAL each time until someone acts.
   local name="$1" rc=0
   with_api_keys "$ATIF_SQL" analyze --no-dry-run --llm-only --max-sessions 1000000 --max-cost-usd 1000000 >> "$LOG" 2>&1 9>&- || rc=$?
   if [ "$rc" -eq 78 ]; then
-    log "TERMINAL: LLM refresh for $name requires operator action (exit 78, see above): a model host has no credential or rejected the run"
+    log "TERMINAL: LLM refresh for $name requires operator action (exit 78, see above): no credential could be confirmed for a model host, or the host rejected the run"
     return 1
   elif [ "$rc" -ne 0 ]; then
     log "$name: LLM refresh FAILED (see above)"

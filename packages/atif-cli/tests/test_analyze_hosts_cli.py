@@ -161,7 +161,6 @@ class TestARealRunStopsOnAHostWithNoCredential:
             ("openai", ["OPENAI_API_KEY"]),
             ("anthropic", ["ANTHROPIC_API_KEY"]),
             ("google", ["GOOGLE_API_KEY", "GEMINI_API_KEY"]),
-            ("bedrock", ["AWS_BEARER_TOKEN_BEDROCK"]),
         ],
     )
     def test_the_error_names_the_host_and_the_variable_to_set(
@@ -182,12 +181,72 @@ class TestARealRunStopsOnAHostWithNoCredential:
             assert variable in err["hint"]
         assert "previews the run at no cost" in err["hint"]
 
-    def test_bedrock_also_says_the_aws_chain_found_nothing(
+    def test_bedrock_says_the_aws_chain_gave_no_credentials_and_the_hint_says_what_to_set(
         self, corpus: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
     ) -> None:
+        """The message does not call a variable missing: the chain could have served instead."""
         err = _refused(capsys, corpus[1])
-        assert "bedrock (the AWS credential chain found nothing and " in err["message"]
+        assert err["message"] == (
+            "no credential could be confirmed for a model host this run calls: bedrock (the AWS "
+            "credential chain gave no credentials). Nothing was read and no model was called"
+        )
+        assert err["hint"].startswith("for bedrock, give the AWS SDK credentials it can find (")
         assert "AWS_PROFILE" in err["hint"]
+        assert "AWS_BEARER_TOKEN_BEDROCK" in err["hint"]
+        assert "previews the run at no cost" in err["hint"]
+
+    def test_a_chain_that_stops_on_a_passing_error_is_not_confirmed_and_no_variable_is_blamed(
+        self,
+        corpus: tuple[Path, Path],
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """A token service that times out says nothing about whether a credential exists."""
+        from botocore.exceptions import ConnectTimeoutError
+        from botocore.session import Session
+
+        def timed_out(self: object) -> object:
+            del self
+            raise ConnectTimeoutError(endpoint_url="https://made-up-token-service.invalid/")
+
+        monkeypatch.setattr(Session, "get_credentials", timed_out)
+        err = _refused(capsys, corpus[1])
+        assert err["message"].startswith(
+            "no credential could be confirmed for a model host this run calls: bedrock (the AWS "
+            "credential chain gave no credentials)."
+        )
+        assert " is not set" not in err["message"]
+        assert "the AWS credential chain stopped on an error (ConnectTimeoutError)" in err["hint"]
+        assert "made-up-token-service" not in json.dumps(err)
+
+    def test_a_report_that_was_not_checked_is_refused_in_its_own_words(
+        self,
+        corpus: tuple[Path, Path],
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """The full check settles every host today; a report that did not is still no credential.
+
+        Such a report lists no missing variable, so the message is its hint
+        and never "<nothing> is not set", and the hint is not said twice.
+        """
+        from atif_models.infrastructure.readiness import HostReadiness
+
+        def not_checked(settings: object, stages: object, **options: object) -> list[Any]:
+            del settings, stages, options
+            reason = "not checked: a made-up reason"
+            return [HostReadiness(host="bedrock", ready=False, checked=False, hint=reason)]
+
+        monkeypatch.setattr("atif_analytics.application.analyze.check_analyze_hosts", not_checked)
+        err = _refused(capsys, corpus[1])
+        assert err["message"] == (
+            "no credential could be confirmed for a model host this run calls: bedrock (not "
+            "checked: a made-up reason). Nothing was read and no model was called"
+        )
+        assert err["hint"] == (
+            "A bare `atif-sql analyze` previews the run at no cost, and ATIF_SQL_LLM_HOST "
+            "selects another host"
+        )
 
     def test_every_host_the_stages_call_is_named(
         self,
@@ -788,7 +847,8 @@ class TestACredentialSourceThatFailsIsOneLineAndNoTraceback:
         assert "Traceback" not in err
         refusal = json.loads(err)["error"]
         assert refusal["kind"] == "host_not_ready"
-        assert "bedrock (the AWS credential chain found nothing and " in refusal["message"]
+        assert "bedrock (the AWS credential chain gave no credentials)" in refusal["message"]
+        assert " is not set" not in refusal["message"]
         assert f"stopped on an error ({failure})" in refusal["hint"]
         assert "made-up-helper" not in err
         assert "not-json" not in err
@@ -819,9 +879,44 @@ class TestACredentialSourceThatFailsIsOneLineAndNoTraceback:
         assert "Traceback" not in err
         refusal = json.loads(err)["error"]
         assert refusal["message"] == (
-            "a model host this run calls has no credential it can send: openai (its key "
-            "variable holds a value that cannot be sent). Nothing was read and no model was called"
+            "no credential could be confirmed for a model host this run calls: openai "
+            "(OPENAI_API_KEY holds whitespace at an end of its value (a space, a tab or a line "
+            "break), or nothing but whitespace; set it to the key alone). Nothing was read and "
+            "no model was called"
         )
-        assert "OPENAI_API_KEY holds whitespace at an end of its value" in refusal["hint"]
-        assert " is not set" not in refusal["message"]
+        # The report's hint is the message's account, so the hint does not repeat it.
+        assert refusal["hint"].startswith("A bare `atif-sql analyze` previews the run")
+        assert " is not set" not in err
         assert "made-up-key-0003" not in err
+
+    def test_a_key_with_whitespace_at_an_end_in_the_readable_forms(
+        self,
+        corpus: tuple[Path, Path],
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """The same two commands as lines for a person: the variable is named, never "not set"."""
+        monkeypatch.setenv("ATIF_SQL_LLM_HOST", "openai")
+        monkeypatch.setenv("OPENAI_API_KEY", "made-up-key-0003\n")
+        status(source_root=corpus[0], corpus_root=corpus[1], fmt=OutputFormat.TABLE)
+        printed = capsys.readouterr()
+        (line,) = [ln for ln in printed.out.splitlines() if ln.startswith("model host:")]
+        assert line.startswith("model host:   openai  not ready  (gpt-6-luna for classify, ")
+        assert line.endswith(
+            "; OPENAI_API_KEY holds whitespace at an end of its value (a space, a tab or a "
+            "line break), or nothing but whitespace; set it to the key alone)"
+        )
+        with pytest.raises(SystemExit) as excinfo:
+            analyze(no_dry_run=True, since_days=None, corpus_root=corpus[1], fmt=OutputFormat.TABLE)
+        assert excinfo.value.code == EXIT_CODES["host_not_ready"]
+        refused = capsys.readouterr()
+        assert refused.out == ""
+        first, second = refused.err.splitlines()
+        assert first.startswith(
+            "[host_not_ready] no credential could be confirmed for a model host this run "
+            "calls: openai (OPENAI_API_KEY holds whitespace at an end of its value"
+        )
+        assert second.startswith("hint: A bare `atif-sql analyze` previews the run")
+        for text in (printed.out, refused.err):
+            assert " is not set" not in text
+            assert "made-up-key-0003" not in text

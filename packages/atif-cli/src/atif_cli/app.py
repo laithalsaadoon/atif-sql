@@ -2995,17 +2995,26 @@ def analyze(
 
 
 def _require_ready_hosts(settings: Any, stages: tuple[str, ...], fmt: OutputFormat) -> None:
-    """Exit 78 unless every model host ``stages`` call has a credential to send.
+    """Exit 78 unless a credential is confirmed for every model host ``stages`` call.
 
     The check is the full one. It reads the environment and, for Amazon
     Bedrock, asks the AWS SDK's credential chain, which can run a profile's
     credential helper and call AWS's token and metadata services. It calls no
-    model, and the error names variables and never a value. A credential
-    source that fails (a helper that is missing or prints something else)
-    reads as no credential, with the class of the failure in the hint. A key
-    with whitespace at an end is refused here, because no HTTP client would
-    send it. Beyond that, presence is all the check can know: a key the host
-    refuses surfaces from the first call as the same exit code.
+    model, and the error names variables and never a value.
+
+    "Not ready" has more than one cause, and the message says only what the
+    report holds. A report that lists unset variables has no key in any of
+    them. One that lists none says what is wrong in its hint: a key variable
+    set to a value with whitespace at an end, which no HTTP client would
+    send, or a check that was not made. For Amazon Bedrock the chain can come
+    back empty because nothing is configured or because it stopped on an
+    error, a passing one included (a token service that timed out), and only
+    the hint tells which, by the class of the error. A run refused for a
+    passing error is refused all the same: nothing was confirmed, and the
+    next run asks again.
+
+    Beyond that, presence is all the check can know: a key the host refuses
+    surfaces from the first call as the same exit code.
     """
     from atif_analytics.application.analyze import check_analyze_hosts
 
@@ -3013,34 +3022,46 @@ def _require_ready_hosts(settings: Any, stages: tuple[str, ...], fmt: OutputForm
     if not not_ready:
         return
     lacking = "; ".join(f"{host.host} ({_credential_gap(host)})" for host in not_ready)
+    # A host whose gap is its hint has said it already.
+    advice = [f"for {host.host}, {host.hint}" for host in not_ready if host.missing]
+    preview = (
+        "A bare `atif-sql analyze` previews the run at no cost, and ATIF_SQL_LLM_HOST "
+        "selects another host"
+    )
     err = ClassifiedError(
         kind="host_not_ready",
         exit_code=EXIT_CODES["host_not_ready"],
-        message=f"a model host this run calls has no credential it can send: {lacking}. "
+        message=f"no credential could be confirmed for a model host this run calls: {lacking}. "
         "Nothing was read and no model was called",
-        hint="; ".join(f"for {host.host}, {host.hint}" for host in not_ready)
-        + ". A bare `atif-sql analyze` previews the run at no cost, and ATIF_SQL_LLM_HOST "
-        "selects another host",
+        hint=f"{'; '.join(advice)}. {preview}" if advice else preview,
     )
     emit_error(err, fmt)
     raise SystemExit(err.exit_code)
 
 
 def _credential_gap(host: Any) -> str:
-    """What a host that is not ready lacks, by variable name: ``OPENAI_API_KEY is not set``.
+    """Why no credential was confirmed for a host, in the words its report supports.
 
-    ``host`` is one entry of ``check_analyze_hosts``. Amazon Bedrock takes a
-    Bedrock API key or AWS credentials, so its gap names both. An entry with
-    no missing variable has one that is set to a value that cannot be sent
-    (whitespace at an end); its hint names the variable, so the gap only says
-    which kind of fault it is.
+    ``host`` is one entry of ``check_analyze_hosts`` that is not ready.
+
+    - No variable listed as missing: the hint is the whole account (a key
+      variable that holds whitespace at an end, or a check that was not
+      made), so the hint is the gap. "X is not set" is never built from an
+      empty list.
+    - Amazon Bedrock with its variable unset: the AWS credential chain was
+      asked and gave no credentials. That is true whether it found none or
+      stopped on an error, and the hint, which the caller prints beside the
+      message, names the error's class and the ways to supply a credential.
+      The gap does not say a variable is missing, because for a chain that
+      stopped on a passing error none is.
+    - A vendor's API: its key variables are unset, and nothing else could
+      serve, so the gap names them.
     """
     if not host.missing:
-        return "its key variable holds a value that cannot be sent"
-    unset = f"{' or '.join(host.missing)} is not set"
+        return str(host.hint)
     if host.host == "bedrock":
-        return f"the AWS credential chain found nothing and {unset}"
-    return unset
+        return "the AWS credential chain gave no credentials"
+    return f"{' or '.join(host.missing)} is not set"
 
 
 def _analyze_lake_source(corpus_root: Path) -> Any:
