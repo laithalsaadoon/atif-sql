@@ -14,8 +14,8 @@
 #   - no strong-copyleft dependency enters an Apache-2.0 distribution.
 #
 # No secret and no cloud credential. The action reads GitHub's dependency graph over the
-# default job token and calls nothing else; the three atif-sql commands that reach Amazon
-# Bedrock are absent from every workflow in this repository.
+# default job token and calls nothing else; the three atif-sql commands that can call a paid
+# model host are absent from every workflow in this repository.
 name: dependency-review
 on:
   pull_request:

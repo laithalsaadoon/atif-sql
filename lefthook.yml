@@ -18,9 +18,9 @@
 # underneath it for free. Revisit if the suite grows an integration tier or passes ~5
 # minutes.
 #
-# No hook reaches Bedrock. `atif-sql analyze` / `embed` / `search --mode dense` bill per call, so they are
-# absent here by construction — a hook that spends money on every push is a hook people
-# disable.
+# No hook calls a model host. `atif-sql analyze --no-dry-run`, and `embed` and `search --mode
+# hybrid|dense` under a hosted provider, bill per call, so they are absent here by construction — a
+# hook that spends money on every push is a hook people disable.
 #
 # Bypass with `--no-verify` in a genuine emergency; CI still refuses.
 
