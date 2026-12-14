@@ -217,8 +217,19 @@
 #         not read, and the lane says so once per tick: the key in it should
 #         be taken as already seen.
 #       - A value is what follows the first `=`, minus the whitespace around
-#         it and one pair of matching quotes. An empty value exports nothing:
-#         an SDK takes "" for a key and fails on it.
+#         it. One that opens with a quote runs to the next quote of the same
+#         kind, and a comment may follow it. One with no quotes is taken
+#         whole. A line whose value cannot be read as one key (a comment
+#         after an unquoted value, a quote never closed, other text after
+#         the closing quote) loads nothing and is reported by its number:
+#         a guess would hand a vendor part of a comment as a key, and the
+#         lane would then stop on the refusal. An empty value exports
+#         nothing: an SDK takes "" for a key and fails on it.
+#       - A UTF-8 byte-order mark before the first line is dropped, and the
+#         file is read as bytes whatever the locale.
+#       - No file at the default path says nothing. A file that
+#         ATIF_SQL_API_KEYS_FILE names and that is not there is reported
+#         once per tick.
 #       - A name the file sets replaces an inherited one, as the token file's
 #         does, so a rotated key is the one the next tick uses. A name it does
 #         not set keeps whatever the environment holds.
@@ -357,12 +368,22 @@ elif [ "$MODE" = llm ] && [ "${ATIF_SQL_LLM_HOST:-bedrock}" = bedrock ]; then
   log "WARN: no Bedrock token at $TOKEN_FILE — the llm lane calls Amazon Bedrock with what the AWS credential chain finds, and fails if that is nothing"
 fi
 
-# THE API KEYS FILE (see CREDENTIALS UNDER CRON). A missing file is the
-# ordinary state of an install that calls Amazon Bedrock or no model at all,
-# and says nothing.
+# THE API KEYS FILE (see CREDENTIALS UNDER CRON). No file at the default path
+# is the ordinary state of an install that calls Amazon Bedrock or no model
+# at all, and says nothing. A path ATIF_SQL_API_KEYS_FILE names is one
+# somebody expects keys from, so its absence is reported.
 API_KEYS_FILE="${ATIF_SQL_API_KEYS_FILE:-$HOME/.atif-sql/api-keys.env}"
 load_api_keys() {
-  [ -e "$API_KEYS_FILE" ] || return 0
+  # The file is read as bytes in every locale: a UTF-8 locale would refuse a
+  # line that holds a byte sequence it cannot decode, and the byte-order mark
+  # below is three bytes whatever the locale calls them.
+  local LC_ALL=C
+  if [ ! -e "$API_KEYS_FILE" ]; then
+    if [ -n "${ATIF_SQL_API_KEYS_FILE:-}" ]; then
+      log "WARN: ATIF_SQL_API_KEYS_FILE names $API_KEYS_FILE, which is not there (or sits in a directory this user cannot search): no API key loaded from it"
+    fi
+    return 0
+  fi
   if [ ! -f "$API_KEYS_FILE" ] || [ ! -r "$API_KEYS_FILE" ]; then
     log "WARN: $API_KEYS_FILE is not a regular file this user can read — no API key loaded from it"
     return 0
@@ -377,9 +398,12 @@ load_api_keys() {
     log "WARN: $API_KEYS_FILE has mode ${mode:-unknown}, which lets group or others at it — no API key loaded from it (chmod 600 it, and replace any key it holds)"
     return 0
   fi
-  local line name value number=0 ignored=""
+  local line name value quote rest number=0 ignored="" unclear=""
   while IFS= read -r line || [ -n "$line" ]; do
     number=$((number + 1))
+    # A UTF-8 byte-order mark, which some editors write before the first
+    # line, is not part of the first name.
+    if [ "$number" -eq 1 ]; then line="${line#$'\xef\xbb\xbf'}"; fi
     line="${line%$'\r'}"
     [[ "$line" =~ ^[[:space:]]*(#.*)?$ ]] && continue
     if ! [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=(.*)$ ]]; then
@@ -394,14 +418,37 @@ load_api_keys() {
     esac
     value="${value#"${value%%[![:space:]]*}"}"
     value="${value%"${value##*[![:space:]]}"}"
-    if [[ "$value" =~ ^\"(.*)\"$ ]] || [[ "$value" =~ ^\'(.*)\'$ ]]; then
-      value="${BASH_REMATCH[1]}"
-    fi
+    case "$value" in
+      \"*|\'*)
+        # A quoted value runs to the next quote of the same kind. What
+        # follows that may be nothing or a comment. A quote that is never
+        # closed, or other text after the closing one, is no one value.
+        quote="${value:0:1}"
+        rest="${value:1}"
+        if [[ "$rest" != *"$quote"* ]] || ! [[ "${rest#*"$quote"}" =~ ^[[:space:]]*(#.*)?$ ]]; then
+          unclear="$unclear $number"
+          continue
+        fi
+        value="${rest%%"$quote"*}"
+        ;;
+      *)
+        # Unquoted, a `#` after whitespace is a comment to a shell and part
+        # of the value to a parser that takes the line whole. Neither guess
+        # is safe with a credential, so the line loads nothing.
+        if [[ "$value" =~ [[:space:]]# ]]; then
+          unclear="$unclear $number"
+          continue
+        fi
+        ;;
+    esac
     [ -n "$value" ] || continue
     export "$name=$value"
   done < "$API_KEYS_FILE"
   if [ -n "$ignored" ]; then
     log "WARN: $API_KEYS_FILE: ignored line(s)$ignored — each line is NAME=value, and NAME one of OPENAI_API_KEY, ANTHROPIC_API_KEY, GOOGLE_API_KEY, GEMINI_API_KEY, CO_API_KEY"
+  fi
+  if [ -n "$unclear" ]; then
+    log "WARN: $API_KEYS_FILE: line(s)$unclear not loaded: the value has a comment after it and no quotes around it, or a quote that is never closed, or text after its closing quote that is not a comment. Write NAME=\"value\", and put a comment after the closing quote or on a line of its own"
   fi
 }
 if [ "$MODE" != compact ]; then

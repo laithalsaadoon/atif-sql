@@ -244,8 +244,11 @@ fi
 shim_root="$(mktemp -d)"
 trap 'rm -rf "$shim_root"' EXIT
 export ATIF_SQL_BEDROCK_TOKEN_FILE="$shim_root/no-token"
-# The same for the vendors' API keys: no keys file, and none inherited.
+# The same for the vendors' API keys: an empty keys file, and none inherited.
+# The file exists because a named keys file that is missing is warned about,
+# and the cases that count log lines want no line they did not cause.
 export ATIF_SQL_API_KEYS_FILE="$shim_root/no-keys"
+( umask 077; : > "$ATIF_SQL_API_KEYS_FILE" )
 unset OPENAI_API_KEY ANTHROPIC_API_KEY GOOGLE_API_KEY GEMINI_API_KEY CO_API_KEY
 
 # EVERY SHIM'S --help RUNS LONG. Each shim's --help (top level, `materialize`,
@@ -1698,14 +1701,76 @@ else
   fail "keys file: mode 400 was not read, saw '$(keys_seen analyze)'"
 fi
 
-# No file at all is the ordinary state: the lane runs, and says nothing about keys.
+# A comment after a value. A quoted value ends at its closing quote, so the
+# quoted part is the key and a comment after it is dropped. After an unquoted
+# value a `#` cannot be told from part of the key, and text after a closing
+# quote that is no comment, or a quote never closed, is no one value either:
+# those lines load nothing and are reported by number, never by text. The
+# file left by the case above is read-only, so it is removed and not rewritten.
+rm -f "$keys_dir/api-keys.env"
+(
+  umask 077
+  {
+    echo "OPENAI_API_KEY=\"${made_up[OPENAI_API_KEY]}\" # the key the lanes use"
+    echo "ANTHROPIC_API_KEY=${made_up[ANTHROPIC_API_KEY]} # pasted with a comment"
+    echo "GOOGLE_API_KEY=\"${made_up[GOOGLE_API_KEY]}\"and-more"
+    echo "GEMINI_API_KEY=\"made-up-gemini-with-no-closing-quote"
+    echo "CO_API_KEY='${made_up[CO_API_KEY]}'  #c"
+  } > "$keys_dir/api-keys.env"
+)
+run_keys_tick llm "$keys_dir/run-comments"; rc=$?
+keys_log="$keys_dir/run-comments/atif-sql-refresh.log"
+if [ "$rc" = 0 ] && [ "$(keys_seen analyze)" = "OPENAI_API_KEY=match ANTHROPIC_API_KEY=unset GOOGLE_API_KEY=unset GEMINI_API_KEY=unset CO_API_KEY=match NOT_A_KEY=unset LD_PRELOAD=unset" ]; then
+  ok "keys file: a quoted value is taken up to its closing quote, and a line that is no one value loads nothing"
+else
+  fail "keys file: comments after values, saw '$(keys_seen analyze)' (lane exit=$rc)"
+fi
+if [ "$(grep -c "WARN: $keys_dir/api-keys.env: line(s) 2 3 4 not loaded" "$keys_log")" = 1 ] && no_value_in "$keys_log" \
+   && ! grep -q -e 'pasted with a comment' -e 'and-more' -e 'no-closing-quote' "$keys_log"; then
+  ok "keys file: the lines that load nothing are reported once, by number, with no text from the file"
+else
+  fail "keys file: lines 2 3 4 should be reported as not loaded, by number alone: $(grep -c 'not loaded' "$keys_log" 2>/dev/null) such notice(s)"
+fi
+
+# A UTF-8 byte-order mark before the first line, as some editors write one,
+# is not part of the first name. Under a byte locale and a UTF-8 one.
+(
+  umask 077
+  printf '\xef\xbb\xbfOPENAI_API_KEY=%s\nCO_API_KEY=%s\n' "${made_up[OPENAI_API_KEY]}" "${made_up[CO_API_KEY]}" > "$keys_dir/api-keys.env"
+)
+for locale in C C.UTF-8; do
+  LC_ALL="$locale" run_keys_tick llm "$keys_dir/run-bom-$locale"; rc=$?
+  if [ "$rc" = 0 ] && [ "$(keys_seen analyze)" = "OPENAI_API_KEY=match ANTHROPIC_API_KEY=unset GOOGLE_API_KEY=unset GEMINI_API_KEY=unset CO_API_KEY=match NOT_A_KEY=unset LD_PRELOAD=unset" ] \
+     && ! grep -q 'api-keys.env' "$keys_dir/run-bom-$locale/atif-sql-refresh.log"; then
+    ok "keys file: a byte-order mark before line 1 is dropped and the line is read (LC_ALL=$locale)"
+  else
+    fail "keys file: a byte-order mark cost line 1 under LC_ALL=$locale, saw '$(keys_seen analyze)'"
+  fi
+done
+
+# A keys file that ATIF_SQL_API_KEYS_FILE names and that is not there is
+# reported once: someone set the variable and expects keys from it.
 rm -f "$keys_dir/api-keys.env"
 run_keys_tick llm "$keys_dir/run-absent"; rc=$?
 if [ "$rc" = 0 ] && [ "$(keys_seen analyze)" = "$none_set" ] \
-   && ! grep -q 'api-keys.env' "$keys_dir/run-absent/atif-sql-refresh.log"; then
-  ok "keys file: a missing file is silent and the lane runs"
+   && [ "$(grep -c "WARN: ATIF_SQL_API_KEYS_FILE names $keys_dir/api-keys.env, which is not there" "$keys_dir/run-absent/atif-sql-refresh.log")" = 1 ]; then
+  ok "keys file: a named file that is missing is reported once and the lane runs"
 else
-  fail "keys file: a missing file changed the lane (exit=$rc) or was reported"
+  fail "keys file: a named file that is missing was not reported once (exit=$rc, $(grep -c 'api-keys.env' "$keys_dir/run-absent/atif-sql-refresh.log" 2>/dev/null) line(s) name it)"
+fi
+
+# No file at the default path is the ordinary state: the lane runs, and says
+# nothing about keys. The home directory is a scratch one, so the default
+# path is under it and no real ~/.atif-sql is looked at.
+mkdir -p "$keys_dir/home/.claude/projects"
+rm -f "$keys_dir/calls.log"
+env -u ATIF_SQL_API_KEYS_FILE ATIF_SQL_HOME="$keys_dir/home" ATIF_SQL_CLI="$keys_dir/atif-sql" \
+  ATIF_SQL_REFRESH_RUN_DIR="$keys_dir/run-default-absent" ATIF_SQL_EXTRA_CONFIG_DIRS='' bash "$SCRIPT" llm; rc=$?
+if [ "$rc" = 0 ] && [ "$(keys_seen analyze)" = "$none_set" ] \
+   && ! grep -q -e 'api-keys.env' -e 'API_KEYS_FILE' "$keys_dir/run-default-absent/atif-sql-refresh.log"; then
+  ok "keys file: no file at the default path is silent and the lane runs"
+else
+  fail "keys file: a missing default file changed the lane (exit=$rc) or was reported"
 fi
 
 # A directory under the name is not a file to read.

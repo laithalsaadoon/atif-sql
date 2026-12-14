@@ -1039,7 +1039,41 @@ class TestTheLanesReadApiKeysFromAFile:
         assert calls.startswith("analyze OPENAI_API_KEY=match ANTHROPIC_API_KEY=unset ")
         assert " CO_API_KEY=match " in calls
 
-    def test_no_file_is_silent(self, tmp_path: Path) -> None:
+    def test_a_comment_after_a_value_never_becomes_part_of_a_key(self, tmp_path: Path) -> None:
+        """A quoted value ends at its quote; a line that is no one value loads nothing."""
+        keys_text = "\n".join(
+            [
+                f'OPENAI_API_KEY="{self.MADE_UP["OPENAI_API_KEY"]}" # the key the lanes use',
+                f"ANTHROPIC_API_KEY={self.MADE_UP['ANTHROPIC_API_KEY']} # pasted with a comment",
+                f'GOOGLE_API_KEY="{self.MADE_UP["GOOGLE_API_KEY"]}"and-more',
+                'GEMINI_API_KEY="made-up-gemini-never-closed',
+                f"CO_API_KEY='{self.MADE_UP['CO_API_KEY']}'  #c",
+                "",
+            ]
+        )
+        calls, log = self._run(tmp_path, "llm", keys_text)
+        assert calls == (
+            "analyze OPENAI_API_KEY=match ANTHROPIC_API_KEY=unset GOOGLE_API_KEY=unset "
+            "GEMINI_API_KEY=unset CO_API_KEY=match NOT_A_KEY=unset\n"
+        )
+        assert log.count("api-keys.env: line(s) 2 3 4 not loaded") == 1
+        for text in ("pasted with a comment", "and-more", "never-closed"):
+            assert text not in log
+
+    def test_a_byte_order_mark_does_not_cost_the_first_line(self, tmp_path: Path) -> None:
+        keys_text = f"\ufeffOPENAI_API_KEY={self.MADE_UP['OPENAI_API_KEY']}\n"
+        calls, log = self._run(tmp_path, "llm", keys_text)
+        assert calls.startswith("analyze OPENAI_API_KEY=match ")
+        assert "api-keys.env" not in log
+
+    def test_a_named_file_that_is_missing_is_reported_once(self, tmp_path: Path) -> None:
         calls, log = self._run(tmp_path, "llm", None)
         assert calls.startswith("analyze OPENAI_API_KEY=unset ")
+        assert log.count(f"WARN: ATIF_SQL_API_KEYS_FILE names {tmp_path / 'api-keys.env'}") == 1
+
+    def test_no_file_at_the_default_path_is_silent(self, tmp_path: Path) -> None:
+        """The scratch home has no ``.atif-sql``, and nothing names another path."""
+        calls, log = self._run(tmp_path, "llm", None, ATIF_SQL_API_KEYS_FILE="")
+        assert calls.startswith("analyze OPENAI_API_KEY=unset ")
         assert "api-keys.env" not in log
+        assert "API_KEYS_FILE" not in log

@@ -318,11 +318,16 @@ crontab. These are the exceptions:
 - **The keys file holds one `NAME=value` line per key.** The names it takes are `OPENAI_API_KEY`,
   `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, `GEMINI_API_KEY` and `CO_API_KEY`. The `materialize` and
   `llm` lanes read it on every run. The file must be a regular file that you own, closed to group
-  and others (`chmod 600`), or it isn't read and the lane logs why. With no file, nothing is
-  loaded and nothing is logged. The file is read as text and never run: the spaces around a value
-  and one pair of quotes are removed, and a line that names anything else is skipped and reported
-  by its line number, never by its text. The `compact` lane calls no model and is given no key.
-  No lane writes a key's value to its log.
+  and others (`chmod 600`), or it isn't read and the lane logs why. With no file at the default
+  path, nothing is loaded and nothing is logged; a file that `ATIF_SQL_API_KEYS_FILE` names and
+  that isn't there is logged on each run. The file is read as text and never run. The spaces around
+  a value are removed. A value that opens with a quote runs to the next quote of the same kind, and
+  a `#` comment may follow it. A value with no quotes is taken whole, so a comment after one, a
+  quote that is never closed, or other text after a closing quote makes the line load nothing, and
+  the lane logs that line's number. An empty value loads nothing. A byte-order mark before the
+  first line is dropped. A line that names anything else is skipped and reported by its line
+  number, never by its text. The `compact` lane calls no model and is given no key. No lane writes
+  a key's value to its log.
 - **A key set in the keys file wins over the same name set in the crontab**, and a name the file
   leaves out keeps its crontab value. Keep keys out of the crontab all the same: `crontab -l`
   prints them.
