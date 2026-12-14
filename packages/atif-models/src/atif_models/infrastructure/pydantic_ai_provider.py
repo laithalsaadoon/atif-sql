@@ -88,6 +88,7 @@ import asyncio
 import dataclasses
 import functools
 import json
+import math
 import os
 import ssl
 from typing import TYPE_CHECKING, Any, Literal, cast, override
@@ -913,7 +914,7 @@ class PydanticAiStructuredProvider:
             raise
         except Exception as exc:  # the port raises domain errors only, whatever an SDK raises
             raise self._domain_error(exc) from exc
-        return self._parse(response, schema)
+        return self._parse(response, schema, sent_characters=len(system) + len(prompt))
 
     @retry(
         stop=stop_after_attempt(MAX_ATTEMPTS),
@@ -1047,7 +1048,9 @@ class PydanticAiStructuredProvider:
             "choose another model for this stage"
         )
 
-    def _parse(self, response: ModelResponse, schema: type[SchemaT]) -> SchemaT:
+    def _parse(
+        self, response: ModelResponse, schema: type[SchemaT], *, sent_characters: int
+    ) -> SchemaT:
         """Text parts → json → enum-case fold → ``schema.model_validate``.
 
         Usage is accumulated FIRST (a truncated or refused call still billed
@@ -1055,8 +1058,14 @@ class PydanticAiStructuredProvider:
         :class:`RefusalError`, ``length`` → truncation (one retry, see
         :meth:`classify_structured`), anything but ``stop`` →
         :class:`ProviderUnavailable`.
+
+        ``sent_characters`` is the length of the system prompt and the
+        prompt, read only when the response reports no usage
+        (:meth:`_estimated_usage`).
         """
         usage = to_call_usage(response.usage)
+        if usage.input_tokens == 0 and usage.output_tokens == 0:
+            usage = self._estimated_usage(response, sent_characters)
         if is_long_context(self._spec, usage.input_tokens):
             usage = dataclasses.replace(usage, long_context=True)
         self.usage.add(usage)
@@ -1096,6 +1105,31 @@ class PydanticAiStructuredProvider:
             )
             msg = f"structured output failed pydantic validation ({exc.error_count()} errors): {problems}"
             raise ProviderUnavailable(msg) from exc
+
+    def _estimated_usage(self, response: ModelResponse, sent_characters: int) -> CallUsage:
+        """Usage for a response whose host reported none, estimated from its size.
+
+        An answered call billed tokens, so counting zero would hide it from
+        the cost ceiling and the usage line. What is known is how much text
+        went out and how much came back: each is divided by the model's
+        measured characters per token. Thinking the host did and did not
+        return is not in the estimate, so it is a floor, and the WARNING says
+        an estimate was counted.
+        """
+        received = sum(len(part.content) for part in response.parts if isinstance(part, TextPart))
+        density = self._spec.chars_per_token
+        usage = CallUsage(
+            input_tokens=math.ceil(sent_characters / density),
+            output_tokens=math.ceil(received / density),
+        )
+        logger.warning(
+            "{}: the host reported no token usage for a response; counting an estimate from "
+            "the text sent and received (in={} out={}), which leaves out any thinking",
+            self.provider,
+            usage.input_tokens,
+            usage.output_tokens,
+        )
+        return usage
 
 
 __all__ = [

@@ -18,6 +18,7 @@ from __future__ import annotations
 import enum
 import functools
 import json
+import math
 import warnings
 from dataclasses import replace
 from pathlib import Path
@@ -625,6 +626,19 @@ class TestHostAnswers:
         summary = provider.usage.summary()
         assert (summary["input_tokens"], summary["cached_tokens"]) == (1000, 800)
         assert (summary["output_tokens"], summary["reasoning_tokens"]) == (300, 250)
+
+    def test_an_answer_that_reports_no_usage_is_counted_by_its_size(self, captured_logs: list[str]):
+        """Zero would hide the call from the cost ceiling; the sizes are what is known."""
+        body = google_reply()
+        del body["usageMetadata"]
+        provider = wire_provider("google:gemini-4-hydrogen", Wire((200, body)))
+        run(provider)
+        summary = provider.usage.summary()
+        assert summary["calls"] == 1
+        # Gemini's density in the registry is 3.0 characters per token.
+        assert summary["input_tokens"] == math.ceil(len("sys prompt" + "user prompt") / 3.0)
+        assert summary["output_tokens"] == math.ceil(len(OK_JSON) / 3.0)
+        assert len([line for line in captured_logs if "reported no token usage" in line]) == 1
 
     def test_a_long_bedrock_haiku_call_is_marked_long_from_the_hosts_own_usage(self):
         heavy = anthropic_reply(tokens_in=60_000, cache_read=40_000, cache_write=1)
