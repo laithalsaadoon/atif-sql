@@ -88,21 +88,30 @@ wheel bundles every member; members under `packages/*`):
   neither Converse nor the `bedrock-mantle` endpoint. Retries have one owner,
   the adapter's tenacity policy, with each SDK's own retries off. A named
   configuration error (an authentication or permission failure, a model the host
-  does not have, a feature the model lacks, a used-up quota, a missing key or
-  SDK, AWS credentials or an AWS configuration that do not resolve) raises
+  does not have, a feature the model lacks, a used-up quota, AWS credentials
+  or an AWS configuration that do not resolve) raises
   `ProviderMisconfigured`, which ends the run instead of filling the retry
-  queue. Any other rejected request, such as a prompt over the model's
-  context window, fails its one unit, which is queued for retry with the
-  attempt counted, and the run carries on. Each client is built with its
-  vendor's own endpoint, so a base-URL variable set for another tool
-  (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`) does not move a call, and the
-  headers `ANTHROPIC_CUSTOM_HEADERS` and `OPENAI_CUSTOM_HEADERS` name are not
-  sent. On Bedrock the endpoint is the one the AWS SDK resolves for
-  `bedrock-runtime`, so a person's AWS endpoint configuration and
-  `AWS_CA_BUNDLE` are honored. SECURITY.md lists the variables that still
-  reach a client (`OPENAI_ORG_ID`, the proxy variables). `infrastructure.readiness` says whether a host has a
+  queue. So does a client that cannot be built: a missing key or SDK, a key
+  with whitespace at an end, an `ATIF_SQL_LLM_REGION` that is not a Region
+  code, an endpoint an SDK refuses. Any other rejected request, such as a
+  prompt over the model's context window, fails its one unit, which is
+  queued for retry with the attempt counted, and the run carries on. A
+  rejection the host gives no category is the subclass `RequestRejected`,
+  which atif-analytics counts. A connection, timeout or throttling error
+  from the AWS SDK while it finds or refreshes credentials is retried like
+  any transient error. Each client is built with its vendor's own endpoint,
+  so a base-URL variable set for another tool (`OPENAI_BASE_URL`,
+  `ANTHROPIC_BASE_URL`) does not move a call, and the headers
+  `ANTHROPIC_CUSTOM_HEADERS` and `OPENAI_CUSTOM_HEADERS` name are not sent: a
+  client that would still send one is refused. On Bedrock the endpoint is
+  the one the AWS SDK resolves for `bedrock-runtime`, so a person's AWS
+  endpoint configuration and `AWS_CA_BUNDLE` are honored. SECURITY.md lists
+  the variables that still reach a client (`OPENAI_ORG_ID`, the proxy
+  variables). `infrastructure.readiness` says whether a host has a
   credential, by presence alone and without calling the host, and its report
-  holds variable names and no value. The credential is the one each host's SDK
+  holds variable names and no value. Its static mode, which `status` uses,
+  reads the environment and the two AWS files and starts no program: where
+  the AWS credential chain alone could tell, the report is not checked. The credential is the one each host's SDK
   reads from the environment (`HOST_KEY_VARIABLES`); no `ATIF_SQL_` setting
   holds a key. No other package writes a chat model id, for any host: the
   registry is the one place, and each id and price there carries where and
@@ -189,7 +198,12 @@ wheel bundles every member; members under `packages/*`):
   asks it before a real run does any work (exit 78, `host_not_ready`). A
   pipeline that draws a `ProviderMisconfigured` writes the units that
   succeeded and then raises it
-  (`use_cases._shared.hold_back_misconfigured`). Layered: `application` >
+  (`use_cases._shared.hold_back_misconfigured`). Each stage also keeps a
+  `use_cases._shared.RejectionWatch`: when three or more of its units are
+  rejected with no named cause, the host has answered nothing in the stage,
+  and no unit failed another way, the stage queues those units with the
+  attempt counted and ends the run the same way. One or two such units are
+  queued and the run carries on. Layered: `application` >
   `infrastructure` > `domain`.
 - `packages/atif-embed`: the embedding providers, one row each in
   `domain.provider_table`, + a Lance
@@ -224,7 +238,13 @@ wheel bundles every member; members under `packages/*`):
   unembedded. So does a call under a vendor API that ends with three or more
   texts refused one at a time, no request answered since the embedder was
   built, and no request lost to a transient failure or a used-up quota. One
-  or two refused texts cost their own rows and the run carries on. Under
+  or two refused texts cost their own rows and the run carries on. A vendor
+  key with whitespace at an end is refused before any request (exit 78), a
+  lone surrogate in a text is sent as U+FFFD, and the `openai` provider
+  sends none of the headers `OPENAI_CUSTOM_HEADERS` names. Nine answers in a
+  row that hold another number of vectors than texts stop the call with
+  `EmbeddingProviderUnavailable`, which is not terminal, and the rows
+  embedded so far are kept. Under
   `--all-corpora` one provider reads every corpus, a mix reads locally, and a warning names each
   corpus left out. The local model runs in one of two variants
   (`ATIF_SQL_GEMMA_VARIANT`), which write different vector spaces and so have a store and a
@@ -358,9 +378,11 @@ Rules of the road:
   executable code, and `scripts/atif-sql-refresh-selftest.sh` counts it and
   holds every flag the script passes to the installed CLI's `--help`, so run
   the selftest after a change to the script or to a flag it passes. The
-  script exports a Bedrock bearer token from one file and the vendors' API
-  keys from another (`ATIF_SQL_API_KEYS_FILE`, parsed and never sourced), so
-  a key does not sit on a crontab line. SECURITY.md says what each paid call
+  script exports a Bedrock bearer token from one file and reads the vendors'
+  API keys from another (`ATIF_SQL_API_KEYS_FILE`, parsed and never sourced),
+  so a key does not sit on a crontab line. It hands those keys to `embed`,
+  to `analyze --no-dry-run` and to `status`, and starts `materialize` and
+  the compact lane without one. SECURITY.md says what each paid call
   sends, and to whom.
 - loguru only, never stdlib logging (ruff banned-api enforces it).
 - SQL text is constants only. No corpus path may be spliced into a statement:
