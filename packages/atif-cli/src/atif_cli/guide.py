@@ -53,8 +53,8 @@ question is about earlier work: what was asked, what was decided, what a command
   returns its nearest steps, however far they are: read `sim` and the step before you trust a
   hit.
 - `hybrid`, `dense` and `atif-sql embed`, which makes the embeddings those two need, are free
-  under the local provider and paid on Amazon Bedrock under the Cohere provider, so ask first
-  unless the person has said the local provider is in use.
+  under the local provider and paid under a hosted embedding provider, so ask first unless
+  the person has said the local provider is in use.
 - Codex sessions are a second corpus. Add `--agent codex` to `materialize`, `sessions`, `find`,
   `read`, or `query` to reach it. `search` takes no `--agent`: run
   `ATIF_SQL_AGENT=codex atif-sql search '<text>'`.
