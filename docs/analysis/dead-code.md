@@ -53,7 +53,7 @@ What does each one's job instead:
   `packages/atif-converter/tests/test_vendored_atif.py:98-106`, so deleting the wrapper fails that
   test.
 
-The wheel ships every member as an importable package (`pyproject.toml:90-98`), and
+The wheel ships every member as an importable package (`pyproject.toml:93-101`), and
 [the public API page](../reference/public-api.md) says no symbol in them carries a compatibility
 promise. So "can be deleted" means: nothing in this repository changes behavior, and code outside
 it that imported one of these names was never promised it.
@@ -67,8 +67,8 @@ atif-converter 11, atif-corpus 1, atif-models 1.
 
 | Symbol | Defined at | First use in its module |
 | --- | --- | --- |
-| `PIPELINE` | `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:231` | `:966` |
-| `read_goal` | `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:231` | `:349` |
+| `PIPELINE` | `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:232` | `:967` |
+| `read_goal` | `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:232` | `:350` |
 | `session_kind` | `packages/atif-analytics/src/atif_analytics/domain/authorship.py:197` | `:220` |
 | `CHARS_PER_TOKEN` | `packages/atif-analytics/src/atif_analytics/domain/costs.py:25` | `:28` |
 | `CLASSIFICATIONS_DIRNAME` | `packages/atif-analytics/src/atif_analytics/domain/layout.py:25` | `:69` |
@@ -179,8 +179,8 @@ atif-converter 11, atif-corpus 1, atif-models 1.
 | `add_chunk` | `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:469` | `:666` |
 | `PROVIDER_DIMENSIONS` | `packages/atif-embed/src/atif_embed/infrastructure/settings.py:47` | `:132` |
 | `DEFAULT_DIMENSION` | `packages/atif-embed/src/atif_embed/infrastructure/settings.py:53` | `:138` |
-| `STORE_DIRNAME` | `packages/atif-embed/src/atif_embed/infrastructure/settings.py:58` | `:283` |
-| `DomainError` | `packages/atif-models/src/atif_models/domain/ports.py:39` | `:43` |
+| `STORE_DIRNAME` | `packages/atif-embed/src/atif_embed/infrastructure/settings.py:58` | `:294` |
+| `DomainError` | `packages/atif-models/src/atif_models/domain/ports.py:41` | `:45` |
 
 Eleven of these rows have matches elsewhere that name a different object, which is why they stay
 on the table. `write_part`, `read_all` and `add_chunk` are module functions that a method of the
@@ -256,7 +256,7 @@ in the wheel. [Tech debt](../insights/tech-debt.md) has its row.
 
 ## Dead imports
 
-`__init__.py` files are the only linted files where `F401` is off (`pyproject.toml:274`), so they
+`__init__.py` files are the only linted files where `F401` is off (`pyproject.toml:282`), so they
 are the only place an import with no consumer survives lint. Two members' `__init__.py` files
 re-export names. atif-converter's vendored `domain/atif/__init__.py` re-exports harbor's model
 classes; the converter imports them through it
@@ -327,11 +327,11 @@ What the method cannot see:
 - **Dynamic dispatch was swept by hand.** No module under `packages/*/src` is imported by a
   computed string: the two `importlib` uses are
   `packages/atif-cli/src/atif_cli/app.py:181`, which reads an installed distribution's version, and
-  `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:168`, which imports the `local` extra's
-  modules (`onnxruntime`, `tokenizers`, `numpy`, `huggingface_hub`) by name; `:138` looks the same
+  `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:169`, which imports the `local` extra's
+  modules (`onnxruntime`, `tokenizers`, `numpy`, `huggingface_hub`) by name; `:139` looks the same
   four up with `importlib.util.find_spec` and imports none. None of the 14 `getattr` calls takes a first-party module; each
   takes an instance, `os`, or a third-party object, for example
-  `packages/atif-models/src/atif_models/infrastructure/settings.py:116`.
+  `packages/atif-models/src/atif_models/infrastructure/settings.py:182`.
 - **Consumers outside the repository are invisible.** The wheel's modules are importable, so this
   page speaks for the repository only.
 
@@ -342,10 +342,10 @@ match a signature they replace. It analyzes one file at a time, so it cannot ans
 module imports a name.
 
 The lint gates are why the first table is short. ruff runs `select = ["ALL"]`
-(`pyproject.toml:196`) at zero findings, so no unused import, redefinition, unused local, or
+(`pyproject.toml:204`) at zero findings, so no unused import, redefinition, unused local, or
 commented-out code survives outside the `__init__.py` files and the vendored harbor tree,
-which ruff skips (`pyproject.toml:176`). pyright runs `typeCheckingMode = "strict"`
-(`pyproject.toml:691`) at zero errors, which reports any `_`-prefixed definition unused in its own
+which ruff skips (`pyproject.toml:184`). pyright runs `typeCheckingMode = "strict"`
+(`pyproject.toml:699`) at zero errors, which reports any `_`-prefixed definition unused in its own
 file. Neither gate looks at a public name that no other module imports, and that is the gap this
 page fills.
 

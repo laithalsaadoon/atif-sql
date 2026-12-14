@@ -36,9 +36,9 @@ to lines of source. `U/10` puts a file's uncovered units on the same scale as on
 | --- | --- | --- | --- |
 | `T` | Defects a type checker located in the file | 0 in every file | `ty check` printed `All checks passed!` and pyright strict printed `0 errors, 0 warnings, 0 informations` in the `quality gates` job of the `check` workflow on `3181bb2`, 2026-12-11. Read from that job's log; not rerun. |
 | `E`, `W` | `error`- and `warn`-severity findings from the scanner tier (`mise.toml:679`) | `E` is 0; `W` is 2, both in `atif_cli.find` | The open code-scanning alerts on `main` at `3181bb2`, read 2026-12-12 with `gh api 'repos/{owner}/{repo}/code-scanning/alerts?state=open&ref=refs/heads/main'`. bandit 1.9.4 was also rerun over `packages` on 2026-12-12 and reports the same five findings. |
-| `C` | Size and complexity ratchets (`pyproject.toml:333-344`) that a function in the file sits at | 4, in three files | `ruff check packages --select C901,PLR0912,PLR0913,PLR0915` with each limit lowered by one, 2026-12-12. |
+| `C` | Size and complexity ratchets (`pyproject.toml:341-352`) that a function in the file sits at | 4, in three files | `ruff check packages --select C901,PLR0912,PLR0913,PLR0915` with each limit lowered by one, 2026-12-12. |
 | `H` | Unguarded concurrency or IO windows; a window whose own docstring names its recovery does not count | 1 | Read 2026-12-12: every site under `packages/*/src` that writes, renames, or removes a file. |
-| `U` | Missed lines plus missed branches under the branch-coverage config (`pyproject.toml:630`) | 1,438 in the tree, 1,238 in the scored files | The `coverage` job of the same workflow run, 2026-12-11: its `--cov-report=term-missing` table. Not rerun, because it needs the whole suite (4,889 tests, which took 17 minutes in that run's `quality gates` job). |
+| `U` | Missed lines plus missed branches under the branch-coverage config (`pyproject.toml:638`) | 1,438 in the tree, 1,238 in the scored files | The `coverage` job of the same workflow run, 2026-12-11: its `--cov-report=term-missing` table. Not rerun, because it needs the whole suite (4,889 tests, which took 17 minutes in that run's `quality gates` job). |
 
 Notes on the inputs:
 
@@ -47,7 +47,7 @@ Notes on the inputs:
   (`coverage.python.PythonParser`) gives every branch a file holds, so a branch is counted as missed
   when its line never ran, when its destination never ran, or when the table lists it. Summed over
   the tree that is 886 missed lines and 552 missed branches, which is the job's own total: 92.46%
-  of 14,692 statements and 4,380 branches. The floor is `fail_under = 89` (`pyproject.toml:655`).
+  of 14,692 statements and 4,380 branches. The floor is `fail_under = 89` (`pyproject.toml:663`).
 - **Three kinds of file are left out of the ranking.** The twelve files of the vendored harbor
   tree are upstream's code kept byte for byte, and 126 of their 183 uncovered units are in harbor's
   validator module.
@@ -57,7 +57,7 @@ Notes on the inputs:
   module never executes; that is a measurement artifact.
 - **`C` counts four ratchets.** `max-statements = 119` is set by `_friction_async`,
   `max-branches = 39` and `max-complexity = 38` by `enrich_trajectory`, and `max-args = 19` by
-  `materialize` (`pyproject.toml:334-337`, `:344`). `max-returns = 5` is met by fifteen functions
+  `materialize` (`pyproject.toml:342-345`, `:352`). `max-returns = 5` is met by fifteen functions
   in fourteen source files, so it singles out no file and is not counted.
 - **The scanners.** Twelve alerts are open: five from bandit, four from `semgrep`, and three from
   Scorecard, which grades the repository and names no source line. bandit's two warnings are the
@@ -66,7 +66,7 @@ Notes on the inputs:
   (`packages/atif-cli/src/atif_cli/cron.py:329`, `:335`) and a record-type constant it takes for a
   password (`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:56`). `semgrep`
   reports three MD5 uses in `conformance/`, outside the scored tree, and the 72-hour dependency
-  cooldown at `pyproject.toml:122`, which the comment at `:113-121` says is deliberate.
+  cooldown at `pyproject.toml:125`, which the comment at `:116-124` says is deliberate.
 - **SQL built as text is audited, not scanned.** ruff counts 91 statements under `packages/*/src`
   that interpolate (`ruff check --select S608 --ignore-noqa`), in 16 files, 27 of them in the
   registry. bandit, which splits statements differently, counts 90 with `--ignore-nosec`, 28 of them
@@ -124,9 +124,9 @@ The tiered friction detector: a human-turn filter, a pattern-match tier, determi
 call for the rest
 (`packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:3-28`). One function
 carries both signals. `_friction_async` (`:210-498`) sets the `max-statements = 119` ratchet and
-holds most of the file's 47 uncovered units, among them the row a pattern match writes (`:331-345`),
-the exit taken when the fast tiers answer everything (`:378-384`), and the stop at the dollar ceiling
-(`:409-419`). That last arm decides which sessions are left for the next run when the money runs out,
+holds most of the file's 47 uncovered units, among them the row a pattern match writes (`:223-237`),
+the exit taken when the fast tiers answer everything (`:388-394`), and the stop at the dollar ceiling
+(`:420-430`). That last arm decides which sessions are left for the next run when the money runs out,
 and no test executes it.
 
 ### `atif_analytics.infrastructure.corpus_reader`
@@ -168,10 +168,10 @@ one gap.
 
 The review stage: a triage call, then review calls whose findings pass a quote check before they
 are stored (`packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:3-47`). The
-uncovered units are in the run loop, not the check: `_review_async` (`:860-929`), where the stop at
-the dollar ceiling (`:884-892`) and the handling of a failed call (`:897-899`) are untested, and
-`_pending` (`:780-857`), where the retry-queue drain (`:809-817`) and the skip by session kind
-(`:839-840`) are. As in friction, the least-tested arms are the ones that decide what a later run
+uncovered units are in the run loop, not the check: `_review_async` (`:861-935`), where the stop at
+the dollar ceiling (`:885-893`) and the handling of a failed call (`:899-901`) are untested, and
+`_pending` (`:781-858`), where the retry-queue drain (`:810-818`) and the skip by session kind
+(`:840-841`) are. As in friction, the least-tested arms are the ones that decide what a later run
 picks up.
 
 ### `atif_corpus.application.materialize`
@@ -179,7 +179,7 @@ picks up.
 The materialize pass (`packages/atif-corpus/src/atif_corpus/application/materialize.py:3-24`).
 `materialize` (`:1501-1830`) sets the `max-args = 19` ratchet. Eight of its 36 uncovered units are
 the pool worker's setup and task functions (`:816-862`), which run in spawned processes that the
-coverage run does not follow (`pyproject.toml:631`), so they read as missed although the pool tests
+coverage run does not follow (`pyproject.toml:639`), so they read as missed although the pool tests
 execute them. The gaps that are real are the arm at
 `packages/atif-corpus/src/atif_corpus/application/materialize.py:1253-1258`, for a session with no
 source and an unreadable metadata file, and the failure of a re-conversion from the archive
@@ -195,8 +195,8 @@ and not a larger shard that is still being written; such a shard reaches `pl.rea
 and fails there. One process appends per corpus in the scheduled run, so the window needs a second
 `analyze`, or a `query` over the analytics views, at the moment of a write. Narrate and review write
 their rows through the same call
-(`packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:592-600`,
-`packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:398-401`).
+(`packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:593-601`,
+`packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:399-402`).
 
 ### `atif_cli.find`
 

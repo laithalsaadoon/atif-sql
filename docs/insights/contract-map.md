@@ -1,7 +1,7 @@
 # atif-sql · Contract map
 
 **What counts as a contract here.** This workspace has almost no shared-type imports to trace,
-because `pyproject.toml:609-618` forbids most of them: the independent members may never import
+because `pyproject.toml:617-626` forbids most of them: the independent members may never import
 each other, and atif-analytics may import only atif-models. What crosses a module boundary instead
 is a **shape agreed by two packages that cannot reference one another's symbols**: a file layout, a
 JSON key order, a column projection, a `typing.Protocol` typed to a document rather than to an
@@ -28,7 +28,7 @@ import atif-converter. The Protocol name appears at only these import sites in t
 annotation). So each Protocol row below has a producer of the shape and an implementer that never
 imports it; the type system meets the two only at a typed site (an annotated test binding, a
 factory's annotated return, a call into a port-typed parameter), and the answer to "who finds out
-if the shape drifts" is one of those sites or nobody. Do not read a Protocol row as a dependency edge: `pyproject.toml:609-612` forbids the edge
+if the shape drifts" is one of those sites or nobody. Do not read a Protocol row as a dependency edge: `pyproject.toml:617-620` forbids the edge
 it would imply.
 
 Every contract below names its producer, its consumers, the verbatim shape, the assumptions
@@ -241,7 +241,7 @@ drift test against a store built at a non-default `output_dimension` before chan
 
 ## The import-linter architecture contracts
 
-**Producer:** `pyproject.toml:557-618`
+**Producer:** `pyproject.toml:565-626`
 
 **Consumers:**
 
@@ -281,22 +281,22 @@ forbidden_modules = ["atif_converter", "atif_corpus", "atif_duck", "atif_embed",
 **Assumptions consumers make:**
 
 - **atif-cli is the only composition root**, and it is absent from both the `independence` module
-  list (`pyproject.toml:612`) and the `forbidden` source list (`pyproject.toml:617`). The one module that imports
+  list (`pyproject.toml:620`) and the `forbidden` source list (`pyproject.toml:625`). The one module that imports
   two independent packages at module scope is `packages/atif-cli/src/atif_cli/converter_adapter.py:64-74`
   (`app.py` imports them inside command bodies), and its
   docstring names that privilege explicitly at `packages/atif-cli/src/atif_cli/converter_adapter.py:5-9`.
 - **atif-analytics is absent from the independence list on purpose** so it can compose atif-models,
   with the `forbidden` contract pinning its other edges shut; the reasoning is inline at
-  `pyproject.toml:604-608`. Verified: `grep -rn 'atif_duck' packages/atif-analytics/` finds two
+  `pyproject.toml:612-616`. Verified: `grep -rn 'atif_duck' packages/atif-analytics/` finds two
   prose mentions of the authorship twin and no import, so the CONTRACT-V2-era design of reading atif-duck's views is not what the code does.
-- **atif-duck declares no `layers` contract.** Five members do (`pyproject.toml:560-602`), atif-models
+- **atif-duck declares no `layers` contract.** Five members do (`pyproject.toml:568-610`), atif-models
   among them with just `infrastructure > domain`; atif-duck has the same two layers, `domain/` and
   `infrastructure/`, and no contract orders them, so its `domain/` staying free of infrastructure
   imports is a convention.
 - **Every layered member's `domain/` is the innermost layer**, which is why every port Protocol lives
   in `domain/ports.py` and none in an `application/ports.py`: no such file exists in this
   workspace.
-- **The comment at `pyproject.toml:604-608` grants a permission that atif-cli doesn't exercise.**
+- **The comment at `pyproject.toml:612-616` grants a permission that atif-cli doesn't exercise.**
   It leaves atif-cli and atif-analytics free to import atif-models, and atif-cli neither declares
   atif-models in `packages/atif-cli/pyproject.toml:32-36` nor imports it from `src/`:
   `grep -rn 'atif_models' packages/atif-cli/` finds one test import
@@ -305,7 +305,7 @@ forbidden_modules = ["atif_converter", "atif_corpus", "atif_duck", "atif_embed",
   `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:32-33`.
 - **Every cross-package import under `src/` is INDENTED** (inside a function body or a
   `TYPE_CHECKING` block) because `PLC0415` is ignored workspace-wide to satisfy the lean-import
-  test (`pyproject.toml:214`). The exceptions are module-scope imports in atif-cli
+  test (`pyproject.toml:222`). The exceptions are module-scope imports in atif-cli
   modules that are themselves only ever imported inside a command body:
   `packages/atif-cli/src/atif_cli/converter_adapter.py:64-74`,
   `packages/atif-cli/src/atif_cli/duck_errors.py:28`,
@@ -315,27 +315,27 @@ forbidden_modules = ["atif_converter", "atif_corpus", "atif_duck", "atif_embed",
   import siblings at module scope. That's why every count in this file comes from an unanchored
   grep confirmed at the site.
 
-**Drift risk:** a new workspace member that is not added to `root_packages` (`pyproject.toml:558`) is silently
+**Drift risk:** a new workspace member that is not added to `root_packages` (`pyproject.toml:566`) is silently
 unchecked: import-linter reports every contract kept while the new package imports whatever it
 likes. Mitigation: adding a `packages/*` member means adding it to `root_packages` and giving it
 either a `layers` contract or a place in the `independence` list in the same commit.
 
 ## `LlmStructuredProvider`: the structured-output port
 
-**Producer:** `packages/atif-models/src/atif_models/domain/ports.py:131`
+**Producer:** `packages/atif-models/src/atif_models/domain/ports.py:152`
 
 **Consumers:**
 
-- `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:69` (annotated at
-  `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:102`, `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:381`)
-- `packages/atif-analytics/src/atif_analytics/application/use_cases/conflicts.py:83` (`packages/atif-analytics/src/atif_analytics/application/use_cases/conflicts.py:120`,
-  `packages/atif-analytics/src/atif_analytics/application/use_cases/conflicts.py:361`)
-- `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:81` (`packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:214`,
-  `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:508`)
-- `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:94` (`packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:145`,
-  `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:368`)
-- `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:228` and
-  `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:172`: the two stages that run on request.
+- `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:72` (annotated at
+  `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:105`, `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:390`)
+- `packages/atif-analytics/src/atif_analytics/application/use_cases/conflicts.py:84` (`packages/atif-analytics/src/atif_analytics/application/use_cases/conflicts.py:121`,
+  `packages/atif-analytics/src/atif_analytics/application/use_cases/conflicts.py:367`)
+- `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:82` (`packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:263`,
+  `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:536`)
+- `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:95` (`packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:146`,
+  `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:374`)
+- `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:229` and
+  `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:173`: the two stages that run on request.
 - `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:32`: the provider
   factory and the usage/budget plumbing.
 - `packages/atif-models/src/atif_models/infrastructure/providers.py:20`: `build_structured_provider`,
@@ -346,7 +346,7 @@ either a `layers` contract or a place in the `independence` list in the same com
   `AnthropicBedrockProvider`, the anthropic-family adapter.
 - `packages/atif-models/tests/test_models_ports.py:29-38`: binds `OpenAiBedrockProvider` to the
   port by annotation, `isinstance`, and a member sweep.
-- `packages/atif-analytics/tests/analytics_fixtures.py:305`: the deterministic double.
+- `packages/atif-analytics/tests/analytics_fixtures.py:310`: the deterministic double.
 
 **Shape:**
 
@@ -367,7 +367,7 @@ class LlmStructuredProvider(Protocol):
 **Assumptions consumers make:**
 
 - **The error taxonomy is binary and load-bearing.** `RefusalError` is terminal and
-  `ProviderUnavailable` is retryable (`packages/atif-models/src/atif_models/domain/ports.py:43-58`),
+  `ProviderUnavailable` is retryable (`packages/atif-models/src/atif_models/domain/ports.py:45-60`),
   and the pipelines route on exactly that split: a third error type would fall through to neither
   the refusal sidecar nor the retry queue. Each adapter maps its own stop signal onto it: a
   `content_filter` or `refusal` finish reason and Claude's `stop_reason: refusal` raise
@@ -382,12 +382,12 @@ class LlmStructuredProvider(Protocol):
   spend and the `RunBudget` ceiling never trips.
 - **`CallUsage` counts are PER CALL, and some of them are subsets of others.**
   `reasoning_tokens` is a subset of `output_tokens` and `cached_tokens` a subset of `input_tokens`
-  (`packages/atif-models/src/atif_models/domain/ports.py:65-71`), so `estimate_cost` at `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:88-94` prices `input_tokens` and
+  (`packages/atif-models/src/atif_models/domain/ports.py:85-91`), so `estimate_cost` at `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:143-149` prices `input_tokens` and
   `output_tokens` and never adds `reasoning_tokens` or `cached_tokens`, which would double-charge.
   `long_input_tokens` / `long_output_tokens` are subsets too: the accumulator adds a long-context call's tokens to both
-  the totals and the long split (`packages/atif-models/src/atif_models/domain/ports.py:107-109`),
+  the totals and the long split (`packages/atif-models/src/atif_models/domain/ports.py:128-130`),
   and `estimate_cost` bills the split at the long rates in place of the standard ones
-  (`packages/atif-models/src/atif_models/domain/registry.py:292-300`).
+  (`packages/atif-models/src/atif_models/domain/registry.py:551-559`).
 - **`input_tokens` is the TOTAL billed input for both families.** The OpenAI adapter maps
   `prompt_tokens` straight across
   (`packages/atif-models/src/atif_models/infrastructure/openai_bedrock.py:74`), while the Anthropic
@@ -395,14 +395,14 @@ class LlmStructuredProvider(Protocol):
   together (`packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:84-99`). An adapter
   that copied the provider's field as-is would under-report Claude spend.
 - **`UsageAccumulator` must be thread-safe, not task-safe.** The lock is a `threading.Lock`
-  (`packages/atif-models/src/atif_models/domain/ports.py:90`) because adapters dispatch blocking `invoke_model` through `anyio.to_thread`,
+  (`packages/atif-models/src/atif_models/domain/ports.py:111`) because adapters dispatch blocking `invoke_model` through `anyio.to_thread`,
   reasoning stated at `packages/atif-models/src/atif_models/domain/ports.py:16-22`.
 - **The budget is a stop-dispatch trigger, not a cap.** `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:118-125` documents the
   overshoot bound as `max_cost_usd` plus at most `BUDGET_CHECK_BATCH` units in flight; a consumer
   treating `max_cost_usd` as a hard ceiling is wrong.
 - **`pricing_in` / `pricing_out` on `ModelSpec` are USD per 1,000,000 tokens**, stated at
-  `packages/atif-models/src/atif_models/domain/registry.py:53-54`, and `None` when unknown, which
-  `estimate_cost` (`packages/atif-models/src/atif_models/domain/registry.py:270`) turns into a `None` cost rather than a zero.
+  `packages/atif-models/src/atif_models/domain/registry.py:89-90`, and `None` when unknown, which
+  `estimate_cost` (`packages/atif-models/src/atif_models/domain/registry.py:529`) turns into a `None` cost rather than a zero.
 - **A call over `long_context_threshold` bills WHOLE at the long rates**
   (`packages/atif-models/src/atif_models/domain/registry.py:60-64`). Each adapter marks such a
   call through `is_long_context` before it adds the usage
@@ -431,9 +431,9 @@ class LlmStructuredProvider(Protocol):
 **Drift risk:** the port is `@runtime_checkable`, so an `isinstance` check passes on method names
 alone and would accept an adapter with the wrong parameter kinds (positional instead of
 keyword-only), and the only `isinstance` against it is the conformance test's
-(`packages/atif-models/tests/test_models_ports.py:33`); no production code guards on it.
+(`packages/atif-models/tests/test_models_ports.py:38`); no production code guards on it.
 Mitigation: the keyword-only signature at
-`packages/atif-models/src/atif_models/domain/ports.py:138-140` is the contract, and the factory's
+`packages/atif-models/src/atif_models/domain/ports.py:168-170` is the contract, and the factory's
 annotated return at `packages/atif-models/src/atif_models/infrastructure/providers.py:26` is where
 a mismatched adapter fails the typecheck gate.
 
@@ -502,8 +502,8 @@ editing `packages/atif-duck/src/atif_duck/domain/raw_readers.py:62-72` in the sa
 - `packages/atif-embed/src/atif_embed/application/embed.py:37`: imports every one of them; annotated at
   `packages/atif-embed/src/atif_embed/application/embed.py:48-49` and `packages/atif-embed/src/atif_embed/application/embed.py:67-69`.
 - `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:285`: the Cohere
-  `EmbeddingProvider` adapter; `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:431`
-  is the local EmbeddingGemma one, and `packages/atif-embed/src/atif_embed/infrastructure/providers.py:19`
+  `EmbeddingProvider` adapter; `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:432`
+  is the local EmbeddingGemma one, and `packages/atif-embed/src/atif_embed/infrastructure/providers.py:42`
   picks between them.
 - `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:598`: the `VectorStorePort`
   adapter.
@@ -549,15 +549,15 @@ class TextRowsPort(Protocol):
 **Assumptions consumers make:**
 
 - **`embed_documents` returns one slot per input text in input order, and the caller enforces it.**
-  `packages/atif-embed/src/atif_embed/application/embed.py:215` zips with `strict=True`, so a provider returning a different length raises
+  `packages/atif-embed/src/atif_embed/application/embed.py:221` zips with `strict=True`, so a provider returning a different length raises
   `ValueError` instead of misattributing vectors to texts.
 - **A `None` slot means "not embedded this run", not "failed the run".** The port documents bounded
-  loss at `packages/atif-embed/src/atif_embed/domain/ports.py:53-56`; `packages/atif-embed/src/atif_embed/application/embed.py:213-219` filters the `None`s, counts them as skipped, and
+  loss at `packages/atif-embed/src/atif_embed/domain/ports.py:53-56`; `packages/atif-embed/src/atif_embed/application/embed.py:219-225` filters the `None`s, counts them as skipped, and
   leaves those uuids for the next pass.
-- **The store's `(model, dim)` stamp is checked BEFORE any append**, `packages/atif-embed/src/atif_embed/application/embed.py:190-198`, using the
+- **The store's `(model, dim)` stamp is checked BEFORE any append**, `packages/atif-embed/src/atif_embed/application/embed.py:196-204`, using the
   identity `table_identity()` returns; `None` there means empty and any provider may claim it.
 - **`add_chunk` accepts a polars frame with a fixed-size `pl.Array`, not a `pl.List`.**
-  The schema is built at `packages/atif-embed/src/atif_embed/application/embed.py:239-258` and the reason is stated at `packages/atif-embed/src/atif_embed/application/embed.py:236-238`: a variable-size
+  The schema is built at `packages/atif-embed/src/atif_embed/application/embed.py:239-258` and the reason is stated at `packages/atif-embed/src/atif_embed/application/embed.py:242-244`: a variable-size
   list is rejected by Lance for indexing.
 - **`iter_unembedded`'s laziness bounds only the CALLER's residency.** The port says so explicitly
   at `packages/atif-embed/src/atif_embed/domain/ports.py:113-116`: peak resident text inside an implementation is each adapter's own
@@ -566,15 +566,15 @@ class TextRowsPort(Protocol):
 - **Staleness is decided by hash, not by uuid presence.** A uuid under a different `text_hash` is
   yielded with `replaces_existing=True` (`packages/atif-embed/src/atif_embed/domain/ports.py:108-111`), and the caller must delete before
   appending or the uuid fans out to two vectors
-  (`packages/atif-embed/src/atif_embed/application/embed.py:227-234`).
+  (`packages/atif-embed/src/atif_embed/application/embed.py:233-240`).
 - **The CLI injects only the text-rows port.** `packages/atif-cli/src/atif_cli/app.py:2907-2913` calls
   `run_backfill` with `corpus_root`, `settings`, `text_rows` (`DuckDbTextRows`, wrapped in
   `LakeTextRows` unless `--no-lake` is passed), `limit`, and `dry_run`; the use case constructs the
-  default store and embedder itself under deferred imports (`packages/atif-embed/src/atif_embed/application/embed.py:124-132`, `packages/atif-embed/src/atif_embed/application/embed.py:181-184`),
+  default store and embedder itself under deferred imports (`packages/atif-embed/src/atif_embed/application/embed.py:124-132`, `packages/atif-embed/src/atif_embed/application/embed.py:184-187`),
   and the embedder only after the dry-run return, so a dry run never loads boto3 or ONNX Runtime.
 
 - **Each file-path adapter is bound to its Protocol by a test**, as `RealConverter` is to
-  `ConverterPort`: `packages/atif-embed/tests/test_embed_ports.py:49`, `:55`, and `:61` assign
+  `ConverterPort`: `packages/atif-embed/tests/test_embed_ports.py:53`, `:71`, and `:77` assign
   `CohereBedrockEmbedder`, `LanceVectorStore`, and `DuckDbTextRows` to port-annotated names and
   sweep the Protocol's members, and `packages/atif-embed/tests/test_gemma_local.py:386` does the
   same for the Gemma embedder. Inside `run_backfill` each default is assigned to a parameter
@@ -585,10 +585,10 @@ class TextRowsPort(Protocol):
   check those too. `LakeTextRows` has no member sweep: its one static link is a test passing it as
   `run_backfill`'s `text_rows` argument
   (`packages/atif-embed/tests/test_lake_text_rows.py:267`), which pyright checks and ty doesn't,
-  because ty ignores argument types under `packages/*/tests/` (`pyproject.toml:454-461`). The
+  because ty ignores argument types under `packages/*/tests/` (`pyproject.toml:462-469`). The
   CLI types its own `text_rows` as `Any`.
 
-**Drift risk:** `dimension` is read once per run and stamped on every row (`packages/atif-embed/src/atif_embed/application/embed.py:186`), so
+**Drift risk:** `dimension` is read once per run and stamped on every row (`packages/atif-embed/src/atif_embed/application/embed.py:189`), so
 a provider whose width depends on the input rather than on configuration would write a store whose
 rows disagree with their own `dim` column. Mitigation: `dimension` is a property fixed at adapter
 construction from settings: `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:305-308` reads it from
@@ -670,7 +670,7 @@ class ConverterPort(Protocol):
   `LOSS_REPORT_COLUMNS` projection at `packages/atif-duck/src/atif_duck/domain/raw_readers.py:77-90`.
 - **Importing the adapter loads atif-converter and its ATIF pydantic models.** `packages/atif-cli/src/atif_cli/converter_adapter.py:55-57` forbids importing it at
   `atif_cli.app` module scope, and `packages/atif-cli/src/atif_cli/app.py:1103` obeys by importing inside the command body,
-  enforced by the fresh-interpreter lean-import test named at `pyproject.toml:214`.
+  enforced by the fresh-interpreter lean-import test named at `pyproject.toml:222`.
 
 **Drift risk:** the `dict[str, Any]` fields mean a converter that renames a trajectory key
 type-checks perfectly and produces artifacts atif-duck's explicit projections silently null out;
@@ -738,28 +738,28 @@ DEFAULT_PRICING: dict[str, tuple[float, float]] = {
 
 **Drift risk:** `cached_tokens` exists in two coordinate spaces under one name: atif-duck's
 per-step cache-read count (`packages/atif-duck/src/atif_duck/infrastructure/projections.py:140`) and atif-models' per-call
-`CallUsage.cached_tokens` (`packages/atif-models/src/atif_models/domain/ports.py:77`). Neither
+`CallUsage.cached_tokens` (`packages/atif-models/src/atif_models/domain/ports.py:97`). Neither
 name states its scope, so a cross-plane join or a copied formula silently mixes them. Mitigation:
 attribute the field by module path, and read the producer docstring
 (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:73-76` or
-`packages/atif-models/src/atif_models/domain/ports.py:65-71`) before using either in arithmetic.
+`packages/atif-models/src/atif_models/domain/ports.py:85-91`) before using either in arithmetic.
 
 ## The `EmbeddingProviderMismatch` guard, declared twice
 
 **Producer:** two coordinate declarations, coupled by contract rather than by import:
 `packages/atif-embed/src/atif_embed/domain/errors.py:35` with the rule at
-`packages/atif-embed/src/atif_embed/domain/embedding_guard.py:41`, and
-`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:36` with the rule at `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:54`
+`packages/atif-embed/src/atif_embed/domain/embedding_guard.py:43`, and
+`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:38` with the rule at `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:56`
 
 **Consumers:**
 
-- `packages/atif-embed/src/atif_embed/application/embed.py:190-198`: the WRITE path calls
+- `packages/atif-embed/src/atif_embed/application/embed.py:196-204`: the WRITE path calls
   `ensure_store_matches` before appending.
 - `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1818-1833`: the READ/bind path calls
   it before binding `message_embeddings` (guard-before-bind).
 - `packages/atif-cli/src/atif_cli/duck_errors.py:28-33`: puts atif-duck's copy in
   `REGISTRATION_ERRORS` and maps it to exit 65 at `packages/atif-cli/src/atif_cli/duck_errors.py:89-96`.
-- `packages/atif-embed/tests/test_guard_twin_pin.py:89`: reads both twin modules as source text
+- `packages/atif-embed/tests/test_guard_twin_pin.py:92`: reads both twin modules as source text
   and requires the recovery hint to appear after the `raise` keyword.
 
 **Shape:**
@@ -789,14 +789,14 @@ def ensure_store_matches(
   makes it more than a comment.
 - **The message text must be constructed INSIDE the `raise`.** Hoisting it to a local satisfies
   ruff's `EM102` / `TRY003` and defeats the twin pin, so both rules are suppressed on purpose at
-  `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:75-82`.
+  `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:77-84`.
 - **A `None` on either stored value means "empty store, any provider may claim it"**, not
-  "unknown, be careful" (`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:63-64`).
+  "unknown, be careful" (`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:65-66`).
 - **`expected_dim=None` trusts `model_id` alone**, and dim is checked only because Cohere's single
   model id can emit different Matryoshka widths
-  (`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:65-67`).
+  (`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:67-69`).
 - **The two classes have different base classes and that matters at the CLI.** atif-duck's derives
-  from `Exception` (`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:36`) while atif-embed's derives from that package's
+  from `Exception` (`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:38`) while atif-embed's derives from that package's
   `DomainError` (`packages/atif-embed/src/atif_embed/domain/errors.py:35`), so a bare
   `except duckdb.Error` on the registration path would let atif-duck's escape as exit 1 (the
   reason `REGISTRATION_ERRORS` widens the caught set, stated at
@@ -811,7 +811,7 @@ def ensure_store_matches(
   `packages/atif-embed/src/atif_embed/domain/embedding_guard.py:25-30`).
 
 **Drift risk:** the twin pin holds both `RECOVERY_HINT` literals to one expected string
-(`packages/atif-embed/tests/test_guard_twin_pin.py:80` and `:83`) and checks that each reaches its
+(`packages/atif-embed/tests/test_guard_twin_pin.py:83` and `:86`) and checks that each reaches its
 `raise`; nothing compares the two comparison rules or the rest of the message, so the logic could
 diverge while every test passes. Mitigation: treat the two functions as one. Change both in
 the same commit, which is what both docstrings instruct.
@@ -866,11 +866,11 @@ repeated here.
 
 **Consumers:**
 
-- `pyproject.toml:541-546`: commitizen's `version_files`, which rewrites every pin on each bump.
+- `pyproject.toml:549-554`: commitizen's `version_files`, which rewrites every pin on each bump.
 - `packages/atif-cli/pyproject.toml:60-65`: `[tool.uv.sources]`, the local-workspace resolution
   that these pins deliberately do NOT express.
 - `packages/atif-analytics/pyproject.toml:47-48`: the same pairing for its single sibling dependency.
-- `pyproject.toml:498-501`: the `version` key under `[tool.commitizen]`, the one version this repo
+- `pyproject.toml:506-509`: the `version` key under `[tool.commitizen]`, the one version this repo
   publishes.
 - `pyproject.toml:16-17`: the distribution is named `atif-sql` at the workspace root, while the
   console script's module stays `atif_cli` in a member.
@@ -911,24 +911,24 @@ no sibling, so these six pins are every edge between members.
   `packages/atif-cli/pyproject.toml:24-31` reasons as if the manifest shipped: the pins keep
   the workspace coherent, and `[tool.uv.sources]` is what resolves them.
 - **One version covers the whole repository.** commitizen reads its own `version` key rather than
-  the PEP 621 field (`pyproject.toml:498-501`), and `version_files` propagates it to the published
+  the PEP 621 field (`pyproject.toml:506-509`), and `version_files` propagates it to the published
   `[project] version` and to every member manifest; a separate number per member for one artifact is the
   shape being refused.
 - **The pin entries in `version_files` are per-file rather than globbed on purpose**, because
   `--check-consistency` requires a hit in every matched file and five of the seven members
-  pin no sibling (`pyproject.toml:532-534`).
+  pin no sibling (`pyproject.toml:540-542`).
 - **The lockfile must land in the same commit as the versions it resolves.** `pre_bump_hooks` run
   `uv lock` and `git add uv.lock` after the rewrite and before the commit
-  (`pyproject.toml:516-526`), because `uv.lock` records every member's version and
+  (`pyproject.toml:524-534`), because `uv.lock` records every member's version and
   `mise run lock:check` would otherwise fail on the release commit itself.
 - **A breaking change moves the minor version, not the major**, because
-  `major_version_zero = true` (`pyproject.toml:507-509`); reaching 1.0.0 is a decision, not a side
+  `major_version_zero = true` (`pyproject.toml:515-517`); reaching 1.0.0 is a decision, not a side
   effect of a `!` in a subject line.
 
 **Drift risk:** a hand-edited pin, or a renamed member whose pin line stops matching its
 `version_files` regex, goes stale silently until a release. Mitigation: `--check-consistency` fails
 rather than skipping a file that no longer contains the current version; the guarantee is stated at
-`pyproject.toml:527-530`.
+`pyproject.toml:535-538`.
 
 ## Other contracts
 
@@ -1012,8 +1012,8 @@ rather than skipping a file that no longer contains the current version; the gua
   `packages/atif-cli/src/atif_cli/duck_errors.py:36-78`. Code 78 matters most: it means
   an operator must act, and unattended lanes suppress retries on it
   (`packages/atif-cli/src/atif_cli/errors.py:51-53`).
-- **`PendingText` and the text stamp**: `packages/atif-embed/src/atif_embed/domain/text_stamp.py:51`,
-  with `MAX_EMBEDDABLE_CHARS = 50_000` at `packages/atif-embed/src/atif_embed/domain/text_stamp.py:35` in CHARACTERS per text; the same constant governs
+- **`PendingText` and the text stamp**: `packages/atif-embed/src/atif_embed/domain/text_stamp.py:55`,
+  with `MAX_EMBEDDABLE_CHARS = 50_000` at `packages/atif-embed/src/atif_embed/domain/text_stamp.py:39` in CHARACTERS per text; the same constant governs
   both the row's `truncated` flag and the adapter's wire-level clip so the two can never disagree
   (`packages/atif-embed/src/atif_embed/domain/text_stamp.py:31-34`).
 - **The `steps`-view rendering semantics, mirrored without a shared symbol**:
@@ -1029,14 +1029,14 @@ rather than skipping a file that no longer contains the current version; the gua
   `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:56-72`. The two packages
   can't import each other, so each suite pins its copy against the same spelled-out set
   (`packages/atif-models/tests/test_openai_provider.py:356` and
-  `packages/atif-embed/tests/test_cohere_bedrock.py:443`), and each copy's comment names the other
+  `packages/atif-embed/tests/test_cohere_bedrock.py:446`), and each copy's comment names the other
   (`packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:56-60`).
 - **The `ATIF_SQL_` settings prefix**: the one env namespace across every member;
-  `packages/atif-embed/src/atif_embed/infrastructure/settings.py:161` declares
+  `packages/atif-embed/src/atif_embed/infrastructure/settings.py:159` declares
   `output_dimension: int | None = None`, and an unset width takes the provider's default from
   `packages/atif-embed/src/atif_embed/infrastructure/settings.py:53` (1024 for Cohere, 768 for
   Gemma). Cohere's 1024 is the value the static catalog hardcodes as `FLOAT[1024]`.
-- **The lean-import contract**: `pyproject.toml:214` and `pyproject.toml:229-232` record that `atif_cli.app` must not
+- **The lean-import contract**: `pyproject.toml:222` and `pyproject.toml:237-240` record that `atif_cli.app` must not
   import duckdb, harbor, boto3, or polars at module scope, asserted in a fresh interpreter
   by `packages/atif-cli/tests/test_lean_import.py`; the deferred-import sites exist because of it.
 - **The other ports, satisfied the same way**: atif-corpus's `ArtifactProducer`

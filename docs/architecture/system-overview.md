@@ -6,7 +6,7 @@ It reads Claude Code sessions and Codex CLI rollouts, converts each one once to 
 Trajectory Interchange Format, a JSON format specified by the open source Harbor project), and
 keeps the converted sessions on disk as a corpus (`README.md:9-17`, `README.md:360-365`). It loads the corpus into one lake of
 DuckDB tables and answers through views over that lake
-(`packages/atif-duck/src/atif_duck/infrastructure/lake.py:3-15`). Nothing here is a server. One console script, `atif-sql = "atif_cli.app:main"` (`pyproject.toml:71`), runs every
+(`packages/atif-duck/src/atif_duck/infrastructure/lake.py:3-15`). Nothing here is a server. One console script, `atif-sql = "atif_cli.app:main"` (`pyproject.toml:74`), runs every
 command in its own process, and every store is a file under the home directory.
 
 The design bet is to convert once, at the boundary, under a fidelity policy that is explicit
@@ -106,11 +106,11 @@ A model is called in three places, each behind its own command.
 
 | Command | Calls | Sends | Guard |
 | --- | --- | --- | --- |
-| `analyze` (classify, conflicts, friction, perceived) | A language model on Amazon Bedrock | The person's turns and the agent's, each tool call's name and the first 400 characters of its arguments, and each tool result as its length only (`packages/atif-analytics/src/atif_analytics/domain/transcript.py:68`, `:396`) | A dry run unless `--no-dry-run` (`packages/atif-cli/src/atif_cli/app.py:2642`), then at most 50 sessions per stage, and no new call once spend passes 25 USD per run (`packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:88`, `:93`, `packages/atif-analytics/src/atif_analytics/application/analyze.py:94`) |
+| `analyze` (classify, conflicts, friction, perceived) | A language model on Amazon Bedrock | The person's turns and the agent's, each tool call's name and the first 400 characters of its arguments, and each tool result as its length only (`packages/atif-analytics/src/atif_analytics/domain/transcript.py:68`, `:396`) | A dry run unless `--no-dry-run` (`packages/atif-cli/src/atif_cli/app.py:2642`), then at most 50 sessions per stage, and no new call once spend passes 25 USD per run (`packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:88`, `:93`, `packages/atif-analytics/src/atif_analytics/application/analyze.py:183`) |
 | `analyze --narrate` | The same | Each window's steps, with tool arguments at 1,200 characters and the first 300 and last 200 characters of each tool result (`packages/atif-analytics/src/atif_analytics/domain/narration.py:205-220`) | Off unless the flag is given (`packages/atif-analytics/src/atif_analytics/application/analyze.py:122`) |
 | `analyze --review` | The same, by default a model from another vendor than the narrate stage uses (`packages/atif-models/src/atif_models/infrastructure/settings.py:95`) | A session's narrations, then the steps of the windows it opens, with tool arguments at 2,000 characters and the first 1,500 and last 1,500 characters of each tool result (`packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:161-165`) | Off unless the flag is given (`packages/atif-analytics/src/atif_analytics/application/analyze.py:123`) |
 | `embed` | EmbeddingGemma 2 on this machine, or Cohere Embed v4 on Bedrock | Step messages, to Bedrock only under Cohere | Refuses a real run without `--limit` or `--all` (`packages/atif-cli/src/atif_cli/app.py:2869`) |
-| `search` | The same embedder | The query text | One embedding per call (`packages/atif-embed/src/atif_embed/application/embed.py:297`) |
+| `search` | The same embedder | The query text | One embedding per call (`packages/atif-embed/src/atif_embed/application/embed.py:303`) |
 
 `ATIF_SQL_SESSION_TEXT_TOOL_RESULT_BODIES=true` makes the first row send tool result text too,
 each result clipped at 50,000 characters
@@ -173,7 +173,7 @@ source is gone (`packages/atif-corpus/src/atif_corpus/application/materialize.py
 
 ## How the packages fit
 
-The directories under `packages/` are uv workspace members (`pyproject.toml:108`) and internal
+The directories under `packages/` are uv workspace members (`pyproject.toml:111`) and internal
 structure, not separate installs: one wheel carries all seven (`site/authored/how-it-works.md:114-115`).
 
 | Package | Owns |
@@ -186,10 +186,10 @@ structure, not separate installs: one wheel carries all seven (`site/authored/ho
 | `atif-analytics` | The pipelines `analyze` runs: classify, conflicts, friction, perceived, narrate, and review (`packages/atif-analytics/src/atif_analytics/application/analyze.py:117-124`) |
 | `atif-cli` | The `atif-sql` command, which wires the others together (`packages/atif-cli/src/atif_cli/app.py:133`) |
 
-The direction of the imports is enforced. `[tool.importlinter]` (`pyproject.toml:557`) declares
+The direction of the imports is enforced. `[tool.importlinter]` (`pyproject.toml:565`) declares
 an independence contract that forbids `atif-converter`, `atif-corpus`, `atif-duck`,
-`atif-models`, and `atif-embed` from importing each other (`:610`), and a forbidden contract
-that limits `atif-analytics` to `atif-models` alone among the members (`:615`). `atif-cli` is
+`atif-models`, and `atif-embed` from importing each other (`:618`), and a forbidden contract
+that limits `atif-analytics` to `atif-models` alone among the members (`:623`). `atif-cli` is
 the one composition root. It registers the commands (`packages/atif-cli/src/atif_cli/app.py:147-159`)
 and imports its siblings inside command bodies (`:844`, `:2617`, `:2863`), so `atif-sql schema`
 loads none of the analytics or vector stack.
@@ -231,23 +231,23 @@ flowchart LR
 | --- | --- | --- |
 | Language | Python, `requires-python = ">=3.13"` | `packages/atif-cli/pyproject.toml:14` |
 | Toolchain pin | mise, `python = "3.13"` | `mise.toml:32` |
-| Packaging | uv workspace, `members = ["packages/*"]` | `pyproject.toml:108` |
-| Build backend | `hatchling>=1.33.0` for the published wheel, `uv_build>=0.11.14,<0.14` for the member manifests | `pyproject.toml:87`, `packages/atif-cli/pyproject.toml:53` |
+| Packaging | uv workspace, `members = ["packages/*"]` | `pyproject.toml:111` |
+| Build backend | `hatchling>=1.33.0` for the published wheel, `uv_build>=0.11.14,<0.14` for the member manifests | `pyproject.toml:90`, `packages/atif-cli/pyproject.toml:53` |
 | CLI framework | `cyclopts>=5.1.1` | `packages/atif-cli/pyproject.toml:37` |
 | Query engine | `duckdb>=2.0.0,<3`, in the same process | `packages/atif-duck/pyproject.toml:20` |
 | Lake | DuckLake, through DuckDB's `ducklake` extension, with a DuckDB file as its catalog | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:124` |
 | Trajectory models | Vendored from harbor 0.28.0 (`pydantic>=2.13.2`) | `packages/atif-converter/src/atif_converter/domain/atif/__init__.py` |
-| Vector store | Lance files written and read through DuckDB's `lance` extension | `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:29` |
-| Model access | `boto3>=1.42.91` for Bedrock | `packages/atif-models/pyproject.toml:28` |
-| Local embeddings | The optional `local` extra: `onnxruntime`, `tokenizers`, `numpy`, `huggingface-hub` | `pyproject.toml:62-68` |
+| Vector store | Lance files written and read through DuckDB's `lance` extension | `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:30` |
+| Model access | `boto3>=1.42.91` for Bedrock | `packages/atif-models/pyproject.toml:24` |
+| Local embeddings | The optional `local` extra: `onnxruntime`, `tokenizers`, `numpy`, `huggingface-hub` | `pyproject.toml:62-71` |
 | Analysis state | Parquet shards plus one SQLite `state.db` | `packages/atif-analytics/src/atif_analytics/domain/layout.py:52` |
 | Dataframes | `polars>=1.40.0` | `packages/atif-embed/pyproject.toml:23` |
 | Compression | `zstandard>=0.25.0` | `packages/atif-corpus/pyproject.toml:22` |
 | Validation | `pydantic>=2.13.2` | `packages/atif-converter/pyproject.toml:23` |
 | Logging | `loguru>=0.7.3` | `packages/atif-corpus/pyproject.toml:19` |
-| Lint and format | ruff, `select = ["ALL"]` | `pyproject.toml:196` |
-| Architecture gate | import-linter contracts | `pyproject.toml:557` |
-| Tests | pytest, `testpaths = ["packages/*/tests", "fuzz", "conformance/tests"]` | `pyproject.toml:481` |
+| Lint and format | ruff, `select = ["ALL"]` | `pyproject.toml:204` |
+| Architecture gate | import-linter contracts | `pyproject.toml:565` |
+| Tests | pytest, `testpaths = ["packages/*/tests", "fuzz", "conformance/tests"]` | `pyproject.toml:489` |
 | Conformance | `mise run conformance`, a development tool that runs sessions through the whole chain and reports where an upstream format moved; no wheel carries it | `mise.toml:898`, `CONFORMING.md:1` |
 | Definition of done | `mise run check` | `mise.toml:247` |
 

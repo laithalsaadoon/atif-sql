@@ -4,7 +4,7 @@ One section per package: what the package does, then the files in it that carry 
 with the line to open. The [system overview](system-overview.md) says how the packages fit
 together, and [data flow](data-flow.md) follows a command through them.
 
-The uv workspace members live under `packages/*`, declared at `pyproject.toml:108`. The root is
+The uv workspace members live under `packages/*`, declared at `pyproject.toml:111`. The root is
 both the workspace and the one published distribution: its `[project]` table builds a single
 `atif-sql` wheel carrying all seven module trees, its dependency list is the union of the members'
 third-party requirements, and it also holds the shared dev dependency-group and the shared tool
@@ -12,12 +12,12 @@ config (`pyproject.toml:1`, `:16`, `:34`). The internal import graph is a
 star: atif-cli declares five of its six siblings as `==`-pinned dependencies
 (`packages/atif-cli/pyproject.toml:32-36`) and reaches atif-models only through atif-analytics,
 plus one further edge from atif-analytics to atif-models that a `forbidden` import-linter contract
-leaves open while it closes every other atif-analytics edge (`pyproject.toml:615`), with every pair
-among the other five members closed by an `independence` contract (`pyproject.toml:610`). Outside
+leaves open while it closes every other atif-analytics edge (`pyproject.toml:623`), with every pair
+among the other five members closed by an `independence` contract (`pyproject.toml:618`). Outside
 atif-cli's adapter modules, which `atif_cli.app` imports only inside command bodies, every
 cross-package import sits inside a function body or a `TYPE_CHECKING` block, so the CLI's fast path
 pulls in no duckdb, harbor, boto3, or polars, which is why `PLC0415` is ignored
-workspace-wide (`pyproject.toml:214`).
+workspace-wide (`pyproject.toml:222`).
 
 ## atif-analytics
 
@@ -25,7 +25,7 @@ workspace-wide (`pyproject.toml:214`).
 friction, and perceived, then narrate and review when the caller asks for them
 (`packages/atif-analytics/src/atif_analytics/application/analyze.py:117-124`). Every stage calls
 a model and honors `dry_run`, which defaults to True as a cost guard so the stages return plan dicts
-instead of spending (`:50`); each plan turns a measured prompt length into tokens at the resolved
+instead of spending (`:125`); each plan turns a measured prompt length into tokens at the resolved
 model's own `chars_per_token`
 (`packages/atif-analytics/src/atif_analytics/domain/costs.py:28`). The first four stages judge.
 Classify and conflicts admit only interactive sessions, and friction and perceived read only
@@ -39,7 +39,7 @@ domain models whose field descriptions are themselves part of the prompt surface
 (`packages/atif-analytics/src/atif_analytics/domain/models.py:3`). Who wrote a user step comes from
 `atif_analytics.domain.authorship`, a pinned twin of the rule table in atif-duck
 (`packages/atif-analytics/src/atif_analytics/domain/authorship.py`). Apart from atif-cli, this
-is the one member permitted to import a sibling: atif-models and nothing else (`pyproject.toml:615`).
+is the one member permitted to import a sibling: atif-models and nothing else (`pyproject.toml:623`).
 
 - `packages/atif-analytics/src/atif_analytics/application/prompts.py`: the system prompts, public
   constants assembled at `packages/atif-analytics/src/atif_analytics/application/prompts.py:1053-1065`
@@ -66,20 +66,20 @@ is the one member permitted to import a sibling: atif-models and nothing else (`
   the LangSmith Perceived Error definition on the conflicts chassis; clean sessions produce zero rows
   (`packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:16`).
 - `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py`:
-  `narrate_sessions` (`packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:1157`)
+  `narrate_sessions` (`packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:1164`)
   writes one `session_narration` row per window, one `subagent_stories` row per subagent, and one
   `session_stories` row per session. A session is narrated stream by stream, the subagents a
-  stream launched first (`:725`); each window is one call that carries the previous window's
-  narration (`:747`); the windows of a subagent fold into a story with a short digest (`:825`), and the
-  main chain's narrations and those digests fold into the session story (`:879`). The module
+  stream launched first (`:726`); each window is one call that carries the previous window's
+  narration (`:748`); the windows of a subagent fold into a story with a short digest (`:826`), and the
+  main chain's narrations and those digests fold into the session story (`:880`). The module
   docstring states what each call is shown and that a stream's read position is its last window
   row (`:69-77`, `:85-95`).
 - `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py`: `review_sessions`
-  (`packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:1014`) writes
+  (`packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:1021`) writes
   `session_findings` and one `session_reviews` row per reviewed session. On the default route a
   triage call reads the story and the window narrations and names the windows to open, then review
-  calls read those windows' steps (`:521`). `_verified` keeps a finding only when the citation
-  check passes and counts the rest on the review row (`:672`). The `steps` route skips narration
+  calls read those windows' steps (`:522`). `_verified` keeps a finding only when the citation
+  check passes and counts the rest on the review row (`:673`). The `steps` route skips narration
   and triage and reads every step (`:34-38`).
 - `packages/atif-analytics/src/atif_analytics/domain/narration.py`: the pure half of narrate.
   `split_streams` (`packages/atif-analytics/src/atif_analytics/domain/narration.py:366`) separates
@@ -137,7 +137,7 @@ macros register separately, each only when its backing parquet is populated, bec
 `atif-sql analyze` run is the default state
 (`packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191`). It has `domain/` and
 `infrastructure/` but no `application/`, and unlike atif-models, the other member with that shape,
-it carries no layers contract (`pyproject.toml:557`).
+it carries no layers contract (`pyproject.toml:565`).
 
 - `packages/atif-duck/src/atif_duck/infrastructure/registry.py`: the raw readers
   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:638`), most of the core views
@@ -246,7 +246,7 @@ The commands hang off one cyclopts `App`: nine `@app.command` functions from `co
 (`packages/atif-cli/src/atif_cli/app.py:797`) to `schema` (`:3732`); `read`, `find`, `sessions`,
 and `describe`, each registered from its own module; and the `cron`, `lake`, and `corpus` sub-apps
 (`:147-159`), with `main` (`:3927`) exposed as the single console script named `atif-sql`
-(`pyproject.toml:71`). Heavy imports (duckdb, the ATIF models through
+(`pyproject.toml:74`). Heavy imports (duckdb, the ATIF models through
 atif-converter, pydantic through atif-corpus) are deferred into the command bodies that use them so
 `schema`, `--help`, and `--version` stay on a lean import graph that a fresh-interpreter test pins
 (`packages/atif-cli/src/atif_cli/app.py:56-59`).
@@ -368,26 +368,26 @@ per-session reader otherwise.
   adapter under a tenacity retry with botocore retries off, and the document-`int8` / query-`float`
   asymmetry (`packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:285`).
 - `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py`: `EmbeddingGemmaLocalEmbedder`
-  (`packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:431`), EmbeddingGemma 2 run
+  (`packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:432`), EmbeddingGemma 2 run
   through ONNX Runtime at a pinned revision, in a `q4` or an `fp32` variant. `onnxruntime`,
   `tokenizers`, `numpy`, and `huggingface-hub` come from the optional `local` extra and are imported by
   name when the model loads (`:23-27`), and the model's files download once into a plain
   directory, 207 MB or 1,117 MB by variant (`:29-35`).
 - `packages/atif-embed/src/atif_embed/infrastructure/providers.py`: `build_embedder`, the one
   place that names a concrete embedder; it imports only the adapter `ATIF_SQL_EMBED_PROVIDER`
-  selects (`packages/atif-embed/src/atif_embed/infrastructure/providers.py:19`).
+  selects (`packages/atif-embed/src/atif_embed/infrastructure/providers.py:42`).
   `ensure_provider_installed` checks the selected provider's libraries without importing them
   (`:30-50`).
 - `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py`: `load_lance_extension`
   loads DuckDB's lance extension and installs it first only when the caller allows, which a real
   embed run does and a read never does
-  (`packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:44`).
+  (`packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:45`).
 - `packages/atif-embed/src/atif_embed/infrastructure/lake_text_rows.py`: `LakeTextRows`, the
   discovery reader over the lake's steps and its `lake_watermark.json`
   (`packages/atif-embed/src/atif_embed/infrastructure/lake_text_rows.py:89`, `:56`).
 - `packages/atif-embed/src/atif_embed/application/embed.py`: `discover_unembedded`
   (`packages/atif-embed/src/atif_embed/application/embed.py:45`), `run_backfill` (`:63`), and the sync
-  `embed_query` the search command calls (`:297`).
+  `embed_query` the search command calls (`:303`).
 - `packages/atif-embed/src/atif_embed/application/prune.py`: `prune_orphans`, behind
   `embed --prune-orphans`, counts the stored rows whose uuid no lake step carries and deletes them
   on a real run (`packages/atif-embed/src/atif_embed/application/prune.py:32`).
@@ -399,13 +399,13 @@ per-session reader otherwise.
   (`:65`), `TextRowsPort` (`:89`), and `LakeStepsPort` (`:198`).
 - `packages/atif-embed/src/atif_embed/domain/embedding_guard.py`: `ensure_store_matches`,
   the fail-loud provider and dimension rule
-  (`packages/atif-embed/src/atif_embed/domain/embedding_guard.py:41`).
+  (`packages/atif-embed/src/atif_embed/domain/embedding_guard.py:43`).
 - `packages/atif-embed/src/atif_embed/domain/errors.py`: the `DomainError` taxonomy the CLI
   catches, with `terminal` separating operator-needed states from retryable ones
   (`packages/atif-embed/src/atif_embed/domain/errors.py:14`).
 - `packages/atif-embed/src/atif_embed/domain/text_stamp.py`: `text_hash`
-  (`packages/atif-embed/src/atif_embed/domain/text_stamp.py:38`) and the `MAX_EMBEDDABLE_CHARS`
-  head-only cap (`:35`).
+  (`packages/atif-embed/src/atif_embed/domain/text_stamp.py:42`) and the `MAX_EMBEDDABLE_CHARS`
+  head-only cap (`:39`).
 
 ## atif-corpus
 
@@ -598,9 +598,9 @@ a dev dependency, for the identity test only.
 ## atif-models
 
 A deliberately narrow seam: a system prompt, a user prompt, and a pydantic schema in; a validated
-instance of that schema out (`packages/atif-models/src/atif_models/domain/ports.py:131`). Its only
+instance of that schema out (`packages/atif-models/src/atif_models/domain/ports.py:152`). Its only
 in-repo consumer is atif-analytics, the single edge the `forbidden` contract leaves open
-(`pyproject.toml:615`), and the registry is the only place in the workspace where a language model's Bedrock id
+(`pyproject.toml:623`), and the registry is the only place in the workspace where a language model's Bedrock id
 is written down (the embedding model's id is a default in atif-embed's settings,
 `packages/atif-embed/src/atif_embed/infrastructure/settings.py:156`), so a pipeline names a family and a size alias and lets `resolve` pick the id
 (`packages/atif-models/src/atif_models/domain/registry.py:6`, `:239`). Small, medium, and large resolve
@@ -636,11 +636,11 @@ which one pure transform enforces before the schema reaches the wire
   rates price a request over the threshold at the long rates and whose `chars_per_token` is the
   family's measured characters per token on rendered transcripts; `resolve` (`:239`),
   `is_long_context` (`:265`), and `estimate_cost` over per-1M-token rates, which bills the
-  long-context share of the tokens at the long rates (`:270`).
+  long-context share of the tokens at the long rates (`:529`).
 - `packages/atif-models/src/atif_models/domain/ports.py`: the `LlmStructuredProvider`
-  Protocol (`packages/atif-models/src/atif_models/domain/ports.py:131`), the
-  terminal-versus-retryable error split (`:43-58`), and lock-guarded usage accumulation that keeps the
-  long-context share apart (`:81`).
+  Protocol (`packages/atif-models/src/atif_models/domain/ports.py:152`), the
+  terminal-versus-retryable error split (`:45-60`), and lock-guarded usage accumulation that keeps the
+  long-context share apart (`:101`).
 - `packages/atif-models/src/atif_models/domain/schema.py`: `to_openai_strict` keeps `$defs`
   and `$ref`, drops `default` and `title`
   (`packages/atif-models/src/atif_models/domain/schema.py:40`).
@@ -651,7 +651,7 @@ which one pure transform enforces before the schema reaches the wire
   `build_runtime_client` (`:88`).
 - `packages/atif-models/src/atif_models/infrastructure/settings.py`: `LlmSettings` carries
   the family, region, concurrency, and per-pipeline size overrides
-  (`packages/atif-models/src/atif_models/infrastructure/settings.py:37`), and settings load refuses
+  (`packages/atif-models/src/atif_models/infrastructure/settings.py:45`), and settings load refuses
   a family outside `RUNNABLE_FAMILIES`, openai and anthropic (`:34`).
 - `packages/atif-models/src/atif_models/infrastructure/providers.py`:
   `build_structured_provider`, the factory atif-analytics calls: anthropic gets

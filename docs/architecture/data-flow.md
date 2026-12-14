@@ -9,7 +9,7 @@ Only the fourth and the fifth send anything to a model; `search --mode hybrid` r
 with the fifth's query embedding.
 
 Every flow begins as a CLI invocation. The distribution declares one entry point, the console
-script `atif-sql = "atif_cli.app:main"` (`pyproject.toml:71`), and the `main` it names installs a
+script `atif-sql = "atif_cli.app:main"` (`pyproject.toml:74`), and the `main` it names installs a
 loguru sink for warnings and worse and hands control to cyclopts
 (`packages/atif-cli/src/atif_cli/app.py:3927`). There is no HTTP, RPC, or queue surface to enter
 through.
@@ -172,7 +172,7 @@ sequenceDiagram
    store's stamped `model` and `dim` back out (`:1824`) before creating any view over it. A store
    written by a different provider or width raises instead of binding, because vectors from
    different models live in incompatible spaces and would return numerically valid but meaningless
-   cosine scores (`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:81`).
+   cosine scores (`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:83`).
 8. The fully registered connection is then sandboxed: a directory allowlist holding only the
    private spill area, a path allowlist holding the individual files the views read lazily (on the
    lake path, each live lake data and delete file, never the lake's data directory, because a
@@ -306,7 +306,7 @@ sequenceDiagram
 2. The command opens the lake's session source when the lake holds the corpus
    (`packages/atif-cli/src/atif_cli/app.py:2636`, `packages/atif-cli/src/atif_cli/lake_sessions.py:114`),
    and the pipeline runner builds one shared `CorpusReader` over it, or over the file source,
-   for every stage (`packages/atif-analytics/src/atif_analytics/application/analyze.py:74`). The
+   for every stage (`packages/atif-analytics/src/atif_analytics/application/analyze.py:163`). The
    stages run from one table: classify, conflicts, friction, perceived, then narrate under
    `--narrate` and review under `--review`; the `skip_*` flags subtract stages (`:117-124`).
 3. On the lake, a session whose lake rows match its current `meta.json` is read with batched
@@ -314,14 +314,14 @@ sequenceDiagram
    and every other session from its files (`packages/atif-cli/src/atif_cli/lake_sessions.py:79`).
    Without a lake, rows are read with stdlib `json` over each session's stored trajectory;
    atif-analytics declares no DuckDB dependency, and the `forbidden` import contract puts atif-duck
-   out of its reach (`packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:272`, `pyproject.toml:618`).
+   out of its reach (`packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:272`, `pyproject.toml:626`).
    Either way the steps sit behind the reader's bounded memos
    (`packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:474`), and the
    reader labels each session's kind with the same rule `session_outcomes.kind` applies.
 4. Before the first stage starts, one `RunBudget` is constructed from the per-run dollar ceiling
-   (`packages/atif-analytics/src/atif_analytics/application/analyze.py:103`). Every stage receives
+   (`packages/atif-analytics/src/atif_analytics/application/analyze.py:192`). Every stage receives
    the shared reader and that budget, and a stage that finds the budget exhausted is skipped with
-   nothing stamped (`:128`).
+   nothing stamped (`:216`).
 5. A stage drops the sessions whose checkpoint row still matches their mtime and last step
    timestamp, so a second run costs nothing for unchanged work (`packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/checkpointer.py:139`).
 6. **The judgment stages.** Classify, conflicts, and perceived each send one call per session.
@@ -337,20 +337,20 @@ sequenceDiagram
 7. **Narrate.** A session is split into streams: one for the main chain, one per subagent
    (`packages/atif-analytics/src/atif_analytics/domain/narration.py:366`), and each stream is cut
    into windows (`:713`). Subagent streams go first, deepest first
-   (`packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:725`). Each window
+   (`packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:726`). Each window
    is one call that sends the window's rendered steps with the previous window's narration and its
-   last raw steps (`:771-787`). In those steps a tool call's arguments are shown at 1,200
+   last raw steps (`:772-788`). In those steps a tool call's arguments are shown at 1,200
    characters, and a tool result as its first 300 and last 200 characters, or its first 300 and
    last 300 when it failed (`packages/atif-analytics/src/atif_analytics/domain/narration.py:205-220`).
    The narrations of a subagent fold into a `subagent_stories` row whose digest the launching
    window is shown, and the main chain's narrations fold into one `session_stories` row
-   (`packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:825`, `:879`).
+   (`packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:826`, `:880`).
    The story calls send narrations, not steps.
 8. **Review.** A triage call sends the session's story and window narrations and gets back the
    windows worth opening. Review calls then send the steps of those windows, each under a
    `[step N]` line, with tool arguments at 2,000 characters and each tool result as its first
    1,500 and last 1,500 characters
-   (`packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:521-580`,
+   (`packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:522-581`,
    `packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:161-165`). Every quote in
    a returned finding is searched for in the step it names, and a finding with a quote that isn't
    there is dropped and counted, never stored
@@ -456,9 +456,9 @@ Cohere and every other corpus uses the local model
    `packages/atif-cli/src/atif_cli/embed_lake.py:70`). A step whose stored text hash is absent or
    stale is a candidate.
 4. The provider `ATIF_SQL_EMBED_PROVIDER` selects is built once
-   (`packages/atif-embed/src/atif_embed/application/embed.py:184`), the store's stamped model and
-   width are checked against it (`:193`), and each chunk of texts is embedded and appended
-   (`:210`, `:259`). The Gemma provider downloads its model from Hugging Face on first use, 207 MB
+   (`packages/atif-embed/src/atif_embed/application/embed.py:187`), the store's stamped model and
+   width are checked against it (`:199`), and each chunk of texts is embedded and appended
+   (`:216`, `:265`). The Gemma provider downloads its model from Hugging Face on first use, 207 MB
    or 1,117 MB by variant, into a directory of plain files (`packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:29-35`).
 5. `search --mode dense` registers the catalog as flow 2 does, with the embeddings surface bound
    (`packages/atif-cli/src/atif_cli/app.py:3365`), counts `message_embeddings` so an empty store
