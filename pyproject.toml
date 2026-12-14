@@ -148,6 +148,11 @@ dev = [
     # extra installs. Here so its tests feed a fake ONNX session real arrays in every
     # environment, with or without the extra.
     "numpy>=2.5.5",
+    # The hosted embedding adapter builds Cohere's own client for the `cohere-api` provider,
+    # which only the `cohere` extra installs. Here, as the extra's own requirement, so the type
+    # checkers resolve that import and the adapter's tests build the real model class in every
+    # environment, with or without the extra.
+    "pydantic-ai-slim[cohere]>=2.80.0,<3",
     "import-linter>=2.3",
     "lefthook>=2.1.6",
     "pytest>=9.0.3",
