@@ -4,12 +4,12 @@
 
 Enum value sets, field names, bounds, and descriptions are FROZEN by
 CONTRACT-V2 §Ports & state. The descriptions are part of the prompt surface
-— the strict-schema transform in atif-models ships them to the model — so
+— the adapter in atif-models sends each schema to the model with them — so
 editing one here changes classifier behavior, and changing an enum value
 breaks the analytics views bound to it.
 
-The OpenAI strict-mode wire transform lives in
-:mod:`atif_models.domain.schema`; these models stay pure pydantic.
+Each host's strict-mode form of a schema is made by pydantic-ai, inside the
+atif-models adapter; these models stay pure pydantic.
 """
 
 from __future__ import annotations
