@@ -1056,7 +1056,7 @@ rather than skipping a file that no longer contains the current version; the gua
   agree on three lane names (`packages/atif-cli/src/atif_cli/cron.py:53-57`), on the other spellings the script accepts for
   them (`packages/atif-cli/src/atif_cli/cron.py:74-78`, `scripts/atif-sql-refresh.sh:270-271`), and on two log line shapes,
   `refresh complete (mode=<lane>, exit=<n>)` and `skip[<lane>]:`, which the script writes
-  (`scripts/atif-sql-refresh.sh:449`, `scripts/atif-sql-refresh.sh:894`) and `cron status` parses
+  (`scripts/atif-sql-refresh.sh:894`, `scripts/atif-sql-refresh.sh:449`) and `cron status` parses
   (`packages/atif-cli/src/atif_cli/cron.py:119-120`). A reworded log line reads to `cron status` as a lane that never ran.
 - **The conformance allowlist**: `conformance/known_shapes.json` lists, per harness, every record
   type, subtype, and key the converter has looked at, each with a disposition. It is development
