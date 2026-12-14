@@ -24,7 +24,15 @@ environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` or
   mode on every host, the reasoning effort sent alone, one retry policy with
   every SDK's own retries off. On Bedrock it speaks each vendor's own protocol
   to `bedrock-runtime` (the OpenAI Responses API under `/openai/v1`, Anthropic
-  Messages through `InvokeModel`).
+  Messages through `InvokeModel`), at the endpoint the AWS SDK resolves, so a
+  person's AWS endpoint configuration and `AWS_CA_BUNDLE` are honored. Each
+  vendor's client is built with that vendor's own endpoint, so a base-URL
+  variable set for another tool (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`) does
+  not move a call. A failed request ends the run (`ProviderMisconfigured`)
+  only for a named cause: a refused credential or permission, AWS credentials
+  that do not resolve, a model the host does not have, a feature the model
+  lacks, a used-up quota, a missing key or SDK. Any other rejected request is
+  `ProviderUnavailable` for its one unit, which the caller queues for retry.
 - `atif_models.infrastructure.providers`: `build_structured_provider`, which
   builds the adapter for a spec. Building it makes no client and reads no
   credential.
@@ -34,8 +42,8 @@ environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` or
 - `atif_models.infrastructure.settings`: `ATIF_SQL_LLM_*` env settings: the
   host, the family, the per-pipeline size, model and effort overrides.
 
-Unset, every pipeline calls OpenAI's models on Bedrock, and review calls
-Claude Sonnet 5.5 there. `ATIF_SQL_LLM_FAMILY` picks another vendor among those
+Unset, five of the six pipelines call OpenAI's models on Bedrock, and review
+calls Claude Sonnet 5.5 there. `ATIF_SQL_LLM_FAMILY` picks another vendor among those
 the host serves, and a model setting may name its own host
 (`ATIF_SQL_LLM_MODEL_REVIEW=anthropic:claude-sonnet-5-5`).
 
