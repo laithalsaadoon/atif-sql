@@ -56,10 +56,11 @@ Claude 5.5 models reject all three.
 Response. Usage is recorded first, because a refused or truncated call still
 billed tokens. Then the finish reason gates: a content filter is a
 :class:`~atif_models.domain.ports.RefusalError`, and a length stop is retried
-once at one effort step lower, inside the same limiter slot. Then the text
-parts are joined (a thinking part is skipped), parsed as JSON, folded onto
-the schema's enum spellings, and validated by pydantic, which is the second
-gate behind the host's own schema enforcement.
+once, inside the same limiter slot, at the next lower effort that changes the
+request the host receives. Then the text parts are joined (a thinking part is
+skipped), parsed as JSON, folded onto the schema's enum spellings, and
+validated by pydantic, which is the second gate behind the host's own schema
+enforcement.
 
 Retries have one owner, the tenacity policy on
 :meth:`PydanticAiStructuredProvider._request`: ten attempts, exponential 2 to
@@ -128,7 +129,7 @@ from atif_models.infrastructure.readiness import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
     import httpx2
     from botocore.loaders import Loader
@@ -159,12 +160,13 @@ MAX_ATTEMPTS = 10
 #: The pause before each further attempt: exponential, 2 to 60 seconds.
 RETRY_WAIT = wait_exponential(multiplier=2, min=2, max=60)
 
-#: One-step reasoning-effort degradation ladder for the truncation retry.
+#: The reasoning-effort ladder for the truncation retry, one step per entry.
 #: Truncation is DETERMINISTIC for a fixed (prompt, parameters) pair —
 #: resending the same request would truncate identically and just double the
 #: bill — so the single retry changes a parameter: less reasoning leaves more
-#: of the completion budget for the answer. Efforts at "low" or below don't
-#: retry (nothing left to degrade to).
+#: of the completion budget for the answer. The retry walks down the ladder
+#: until the request the host receives changes (:func:`sent_effort`). Efforts
+#: at "low" or below don't retry (nothing left to degrade to).
 EFFORT_DEGRADE: dict[ReasoningEffort, ReasoningEffort] = {
     "max": "xhigh",
     "xhigh": "high",
@@ -234,6 +236,18 @@ OPENAI_ENDPOINT = "https://api.openai.com/v1"
 ANTHROPIC_ENDPOINT = "https://api.anthropic.com"
 GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/"
 
+#: Gemini's thinking levels, lowest first, and the level each effort asks
+#: for. A model that lacks a level gets the nearest one it has.
+_GEMINI_LEVELS = ("MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH")
+_GEMINI_LEVEL_OF: dict[ReasoningEffort, str] = {
+    "none": "MINIMAL",
+    "low": "LOW",
+    "medium": "MEDIUM",
+    "high": "HIGH",
+    "xhigh": "XHIGH",
+    "max": "XHIGH",
+}
+
 #: Why a failed request ends the run, which picks the hint.
 _RunEnding = Literal["credential", "model", "quota", "feature"]
 
@@ -288,6 +302,31 @@ def request_settings(spec: ModelSpec, effort: ReasoningEffort) -> ModelSettings:
         settings["timeout"] = REQUEST_TIMEOUT_SECONDS
         settings["max_retries"] = 0
     return cast("ModelSettings", settings)
+
+
+def sent_effort(spec: ModelSpec, effort: ReasoningEffort, profile: Mapping[str, Any]) -> str:
+    """The reasoning effort ``spec``'s host receives when a call asks for ``effort``.
+
+    GPT and Claude get the effort as it is spelled. Gemini gets a thinking
+    level, and pydantic-ai snaps the unified ``thinking`` setting to the
+    nearest level the model has, the lower one on a tie, so two efforts can
+    reach the host as one request: ``max`` and ``xhigh`` on every Gemini
+    model, and ``high`` too on a model with no level above ``HIGH``. This
+    mirrors that rule from the model's own ``profile`` (its
+    ``google_thinking_levels``), so the truncation retry can tell whether a
+    lower effort changes the request. The result is the level in lowercase.
+    """
+    if spec.family != "google" or not profile.get("google_supports_thinking_level", True):
+        return effort
+    levels = profile.get("google_thinking_levels")
+    if levels is None:
+        minimal = profile.get("google_supports_minimal_thinking_level", True)
+        levels = _GEMINI_LEVELS[0 if minimal else 1 : 4]
+    wanted = _GEMINI_LEVELS.index(_GEMINI_LEVEL_OF[effort])
+    ranked = sorted(
+        (abs(_GEMINI_LEVELS.index(level) - wanted), _GEMINI_LEVELS.index(level)) for level in levels
+    )
+    return _GEMINI_LEVELS[ranked[0][1]].lower() if ranked else effort
 
 
 def request_parameters(schema: type[SchemaT]) -> ModelRequestParameters:
@@ -813,11 +852,13 @@ class PydanticAiStructuredProvider:
     ) -> SchemaT:
         """One structured-output call under the concurrency limiter.
 
-        A length stop retries ONCE with the effort degraded one step
-        (high→medium→low): truncation is deterministic for a fixed (prompt,
-        parameters) pair, so the second chance must change a parameter, not
-        resend. Still truncated, or already at the floor, raises
-        :class:`ProviderUnavailable` for the retry queue.
+        A length stop retries ONCE at a lower effort: truncation is
+        deterministic for a fixed (prompt, parameters) pair, so the second
+        chance must change the request, not resend it. The retry goes out at
+        the next effort down the ladder that the host receives as something
+        else (:func:`sent_effort`). Still truncated, or with no lower effort
+        that changes the request, raises :class:`ProviderUnavailable` for the
+        retry queue.
 
         A lone surrogate in ``system`` or ``prompt`` is replaced by U+FFFD
         before sending, since the text has to encode.
@@ -828,20 +869,36 @@ class PydanticAiStructuredProvider:
             try:
                 return await self._call(system, prompt, schema, effort)
             except LengthTruncation as first:
-                degraded = EFFORT_DEGRADE.get(effort)
+                degraded = self._lower_effort(effort)
                 if degraded is None:
                     raise ProviderUnavailable(str(first)) from first
                 logger.warning(
                     "{}: length stop at effort={} — retrying once at effort={} "
                     "(deterministic truncation needs a parameter change, not a resend)",
                     self.provider,
-                    effort,
-                    degraded,
+                    self._sent_effort(effort),
+                    self._sent_effort(degraded),
                 )
                 try:
                     return await self._call(system, prompt, schema, degraded)
                 except LengthTruncation as second:
                     raise ProviderUnavailable(str(second)) from second
+
+    def _sent_effort(self, effort: ReasoningEffort) -> str:
+        """``effort`` as the host receives it from the model already built for this loop."""
+        return sent_effort(self._spec, effort, self._model().profile)
+
+    def _lower_effort(self, effort: ReasoningEffort) -> ReasoningEffort | None:
+        """The next effort below ``effort`` that the host receives as a different request.
+
+        ``None`` when there is none: ``effort`` is at the floor, or every
+        lower effort reaches this model as the level ``effort`` does.
+        """
+        sent = self._sent_effort(effort)
+        lower = EFFORT_DEGRADE.get(effort)
+        if lower is None or self._sent_effort(lower) != sent:
+            return lower
+        return self._lower_effort(lower)
 
     async def _call(
         self, system: str, prompt: str, schema: type[SchemaT], effort: ReasoningEffort
@@ -1061,5 +1118,6 @@ __all__ = [
     "provider_tag",
     "request_parameters",
     "request_settings",
+    "sent_effort",
     "to_call_usage",
 ]

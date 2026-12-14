@@ -16,6 +16,7 @@ host's refusal into something else fails here.
 from __future__ import annotations
 
 import enum
+import functools
 import json
 import warnings
 from dataclasses import replace
@@ -874,6 +875,16 @@ class TestHostErrors:
 
 BEDROCK_ROUTES = ("bedrock:gpt-6-luna", "bedrock:claude-haiku-5-5")
 
+#: The length stop each family's host sends, with the answer cut short.
+TRUNCATED: dict[str, dict[str, Any]] = {
+    "openai": openai_reply('{"verd', status="incomplete", incomplete_reason="max_output_tokens"),
+    "anthropic": anthropic_reply('{"verd', stop_reason="max_tokens"),
+    "google": google_reply('{"verd', finish_reason="MAX_TOKENS"),
+}
+
+#: The efforts a length stop can step down through, highest first.
+LADDER: tuple[ReasoningEffort, ...] = ("max", "xhigh", "high", "medium", "low")
+
 #: An input over the model's context window, in each route's own wording: (route, status, body).
 OVERFLOWS: list[tuple[str, int, dict[str, Any]]] = [
     ("bedrock:claude-haiku-5-5", 400, {"message": "Input is too long for requested model."}),
@@ -1615,6 +1626,58 @@ class TestAwsEndpointSettings:
         with pytest.raises(ProviderMisconfigured, match="ProfileNotFound") as caught:
             build_model(resolve_model(target), region=REGION)
         assert caught.value.host == "bedrock"
+
+
+@functools.cache
+def _body_at(target: str, effort: ReasoningEffort) -> dict[str, Any]:
+    """What ``target`` receives for one call at ``effort``."""
+    return _sent(target, effort=effort).body
+
+
+class TestLengthStopOnTheWire:
+    """The retry after a length stop sends a request that differs from the one that was cut."""
+
+    @pytest.mark.parametrize("target", EVERY_MODEL)
+    @pytest.mark.parametrize("effort", ["max", "xhigh", "high", "medium"])
+    def test_the_retry_goes_out_at_the_next_effort_that_changes_the_request(
+        self, target: str, effort: ReasoningEffort, captured_logs: list[str]
+    ):
+        """Some models take fewer levels than atif-sql has, so two efforts can be one request."""
+        lower = LADDER[LADDER.index(effort) + 1 :]
+        with warnings.catch_warnings():
+            # google-genai 2.34 predates the XHIGH level and warns as it passes it through.
+            warnings.simplefilter("ignore", UserWarning)
+            expected = next(
+                level for level in lower if _body_at(target, level) != _body_at(target, effort)
+            )
+            wire = Wire((200, TRUNCATED[_family(target)]), (200, ok_reply(target)))
+            spec = replace(resolve_model(target), reasoning_effort=effort)
+            assert run(wire_provider(spec, wire)).verdict is Verdict.BUG
+        first, second = (body for _, body in wire.sent)
+        assert first == _body_at(target, effort)
+        assert second == _body_at(target, expected)
+        assert first != second, (
+            "a resend of the same request truncates the same way and bills twice"
+        )
+        [warning] = [line for line in captured_logs if "length stop" in line]
+        assert f"at effort={_wire_effort(first)} " in warning
+        assert f"once at effort={_wire_effort(second)} " in warning
+
+    @pytest.mark.parametrize("target", [t for t in EVERY_MODEL if t.startswith("google:")])
+    @pytest.mark.parametrize("effort", ["none", "low", "medium", "high", "xhigh", "max"])
+    def test_the_level_the_adapter_expects_a_gemini_model_to_get_is_the_level_on_the_wire(
+        self, target: str, effort: ReasoningEffort
+    ):
+        """The adapter predicts pydantic-ai's snap to decide the retry; this pins the prediction."""
+        from atif_models.infrastructure.pydantic_ai_provider import sent_effort
+
+        spec = replace(resolve_model(target), reasoning_effort=effort)
+        model: Any = build_model(spec)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            assert sent_effort(spec, effort, model.profile) == _wire_effort(
+                _body_at(target, effort)
+            )
 
 
 def test_the_fixture_reply_is_the_schema_the_tests_validate() -> None:

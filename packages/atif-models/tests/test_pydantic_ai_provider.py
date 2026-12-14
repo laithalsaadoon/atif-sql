@@ -45,6 +45,7 @@ from pydantic_ai.exceptions import (
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.profiles import ModelProfile
+from pydantic_ai.profiles.google import GoogleModelProfile
 from pydantic_ai.usage import RequestUsage
 from tenacity import RetryCallState, Retrying, wait_exponential
 
@@ -73,6 +74,7 @@ from atif_models.infrastructure.pydantic_ai_provider import (
     provider_tag,
     request_parameters,
     request_settings,
+    sent_effort,
     to_call_usage,
 )
 
@@ -486,6 +488,79 @@ class TestFinishReasonMapping:
             run(function_provider(script, spec))
         assert len(script.calls) == 1
         assert type(caught.value) is ProviderUnavailable
+
+    @pytest.mark.parametrize(
+        ("effort", "sent"),
+        [("max", ["max", "medium"]), ("xhigh", ["xhigh", "medium"]), ("high", ["high", "medium"])],
+    )
+    def test_the_retry_steps_past_every_effort_the_model_would_get_as_the_same_level(
+        self, effort: ReasoningEffort, sent: list[str], captured_logs: list[str]
+    ):
+        """A Gemini model with no level above HIGH gets max, xhigh and high as one request."""
+        script = Script(reply(None, finish_reason="length"), reply())
+        spec = replace(resolve_model("google:gemini-4-carbon"), reasoning_effort=effort)
+        levels = GoogleModelProfile(
+            **NATIVE_PROFILE, google_thinking_levels=frozenset({"LOW", "MEDIUM", "HIGH"})
+        )
+        provider = PydanticAiStructuredProvider(
+            spec, model_factory=lambda: FunctionModel(script, profile=levels)
+        )
+        assert run(provider).verdict is Verdict.BUG
+        assert [call.model_request_parameters.thinking for call in script.calls] == sent
+        [warning] = [line for line in captured_logs if "length stop" in line]
+        assert "at effort=high " in warning, "the level the cut request carried"
+        assert "once at effort=medium " in warning
+
+    def test_no_second_call_is_made_when_no_lower_effort_changes_the_request(
+        self, captured_logs: list[str]
+    ):
+        script = Script(reply(None, finish_reason="length"))
+        spec = replace(resolve_model("google:gemini-4-carbon"), reasoning_effort="max")
+        one_level = GoogleModelProfile(**NATIVE_PROFILE, google_thinking_levels=frozenset({"HIGH"}))
+        provider = PydanticAiStructuredProvider(
+            spec, model_factory=lambda: FunctionModel(script, profile=one_level)
+        )
+        with pytest.raises(ProviderUnavailable, match="finish_reason=length") as caught:
+            run(provider)
+        assert type(caught.value) is ProviderUnavailable
+        assert len(script.calls) == 1
+        assert not [line for line in captured_logs if "length stop" in line]
+
+    @pytest.mark.parametrize("target", ["bedrock:gpt-6-luna", "anthropic:claude-opus-5-5"])
+    @pytest.mark.parametrize("effort", ["none", "low", "medium", "high", "xhigh", "max"])
+    def test_gpt_and_claude_get_the_effort_as_it_is_spelled(
+        self, target: str, effort: ReasoningEffort
+    ):
+        assert sent_effort(resolve_model(target), effort, NATIVE_PROFILE) == effort
+
+    @pytest.mark.parametrize(
+        ("profile", "effort", "level"),
+        [
+            # No level set stated: the default four, MINIMAL to HIGH.
+            (GoogleModelProfile(), "max", "high"),
+            (GoogleModelProfile(), "none", "minimal"),
+            (GoogleModelProfile(google_supports_minimal_thinking_level=False), "none", "low"),
+            # A tie between two levels goes to the lower one.
+            (
+                GoogleModelProfile(google_thinking_levels=frozenset({"LOW", "HIGH"})),
+                "medium",
+                "low",
+            ),
+            (
+                GoogleModelProfile(google_thinking_levels=frozenset({"MINIMAL", "HIGH"})),
+                "low",
+                "minimal",
+            ),
+            # A model that takes a thinking budget, or names no level, gets no level at all.
+            (GoogleModelProfile(google_supports_thinking_level=False), "xhigh", "xhigh"),
+            (GoogleModelProfile(google_thinking_levels=frozenset()), "high", "high"),
+        ],
+    )
+    def test_a_gemini_effort_is_the_nearest_level_in_the_models_profile(
+        self, profile: GoogleModelProfile, effort: ReasoningEffort, level: str
+    ):
+        spec = resolve_model("google:gemini-4-hydrogen")
+        assert sent_effort(spec, effort, profile) == level
 
     def test_the_degrade_retry_logs_one_warning(self, captured_logs: list[str]):
         run(function_provider(Script(reply(None, finish_reason="length"), reply())))
