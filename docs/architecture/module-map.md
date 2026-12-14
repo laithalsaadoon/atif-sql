@@ -395,7 +395,9 @@ per-session reader otherwise.
   It cuts the texts into requests of the row's size (`plan_requests`, `:306`), retries a
   transient failure under tenacity with the retries of each vendor SDK off (`:502-517`), ends the
   run with `EmbeddingProviderMisconfigured` on a rejected key or an unknown model (`:632-633`),
-  sends a request refused for another reason again in halves (`:544`), and checks that a
+  and when a call ends with three or more texts refused one at a time, no request answered,
+  and none lost to a transient failure (`:868-872`), sends a request refused for another
+  reason again in halves (`:674`), and checks that a
   response holds one vector per text (`:477-493`). Its tests answer from a fake model behind
   `model_factory` and reach no network, so what each vendor's API accepts is taken from the
   vendor's documentation and from pydantic-ai's source, not from a call that succeeded
@@ -663,7 +665,7 @@ pydantic-ai with it, when a provider is built
 `pydantic_ai.direct.model_request` per call, and the spec's host and family pick the pydantic-ai
 model class and the client under it, five routes in all: the OpenAI Responses API and Anthropic
 Messages on each vendor's own API, the same two protocols on `bedrock-runtime`, and the Gemini
-Developer API (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:14-22`,
+Developer API (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:14-23`,
 `:662`). Each route asks for the host's native structured output with the schema in strict mode,
 sends the spec's output cap, and sends the reasoning effort in the family's own field (`:333`,
 `:272`). The schema it passes is pydantic's own, and each pydantic-ai model class rewrites it for
@@ -671,9 +673,10 @@ its host; a test reads the rewritten schema off a mock transport for the nine sc
 pipelines ask for
 (`packages/atif-analytics/tests/test_wire_schemas.py:138`, `:153`, `:174`). Calls run under a
 capacity limiter, with tenacity owning the retry loop (ten attempts, exponential from 2 to 60
-seconds, over pydantic-ai's transient errors) and the retries of each host SDK turned off
-(`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:829`, `:550-556`,
-`:195`). Constructing a provider builds no client and reads no credential, and the model is
+seconds, over pydantic-ai's transient errors and, on `bedrock`, the Bedrock retry codes) and
+the retries of each host SDK turned off
+(`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:829`, `:919-925`,
+`:746-759`, `:304`). Constructing a provider builds no client and reads no credential, and the model is
 built on the first call (`:806-810`). The registry records which Bedrock ids answered a call
 through this adapter (`packages/atif-models/src/atif_models/domain/registry.py:356-362`). It
 records no answered call for the `openai`, `anthropic`, or `google` host: their ids were read
@@ -684,14 +687,18 @@ HTTP transport (`packages/atif-models/tests/test_provider_wire.py:409`, `:415`, 
   `PydanticAiStructuredProvider`
   (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:797`), which
   records a response's usage first (`:1066-1071`), raises `RefusalError` on a `content_filter`
-  finish (`:1075-1077`), retries a `length` finish once at one effort step lower inside the same
-  limiter slot (`:516-533`), joins the text parts and skips a thinking part (`:1088`), and folds a
+  finish (`:1075-1077`), retries a `length` finish once, at the next lower effort that changes
+  the request, inside the same limiter slot (`:869-886`), joins the text parts and skips a thinking part (`:1088`), and folds a
   string enum value that differs from the schema only in letter case onto the declared one
   (`fold_enum_case`, `:365`) before pydantic validates it (`:1100`). `_domain_error` turns a
-  failed request into `ProviderMisconfigured` for a named configuration error (an authentication or permission failure, a model the host does not have, a feature the model lacks, a used-up quota, a missing key or SDK, or AWS credentials that do not resolve),
+  failed request into `ProviderMisconfigured` for a named configuration error (an authentication or permission failure, a model the host does not have, a feature the model lacks, a used-up quota, a missing key or SDK, or AWS credentials or an AWS configuration that do not resolve),
   and into `ProviderUnavailable` otherwise, which fails that one unit and leaves the run going
-  (`:568-592`). `build_model`
-  (`:662`) imports the SDK of a host inside the branch that needs it. Beside them: the settings and
+  (`:937-975`). `build_model`
+  (`:662`) imports the SDK of a host inside the branch that needs it and passes each client its
+  vendor's own endpoint (`:234-238`). On `bedrock` the endpoint is the one the AWS SDK resolves
+  for `bedrock-runtime` (`:438-458`). There a GPT model is reached through `AsyncOpenAI` over
+  the Bedrock runtime provider of the OpenAI SDK (`:541-550`), and a Claude model through
+  `AsyncAnthropicBedrock` (`:633-639`). Beside them: the settings and
   parameters of one call (`:272`, `:333`), usage extraction (`:349`), the one-step effort ladder
   for a truncated response (`:171`), the `LengthTruncation` marker (`:259`), and the backoff log
   line (`:785`).
@@ -712,7 +719,7 @@ HTTP transport (`packages/atif-models/tests/test_provider_wire.py:409`, `:415`, 
 - `packages/atif-models/src/atif_models/domain/ports.py`: the `LlmStructuredProvider`
   Protocol (`packages/atif-models/src/atif_models/domain/ports.py:161`), whose members are
   `classify_structured` and the read-only `usage` the cost ceiling prices a run from (`:168-175`);
-  the error split, terminal for the unit, retryable, and terminal for the run (`:45-78`); and
+  the error split, terminal for the unit, retryable, and terminal for the run (`:48-87`); and
   lock-guarded usage accumulation that keeps the long-context share apart (`:110`).
 - `packages/atif-models/src/atif_models/infrastructure/settings.py`: `LlmSettings` carries
   the host, family, region, concurrency, and per-pipeline size, model, and effort overrides

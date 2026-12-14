@@ -161,7 +161,7 @@ prints the lines and never writes a crontab (`:7-9`).
 | Lane | Schedule | Runs | Calls a paid model |
 | --- | --- | --- | --- |
 | `materialize` | Every 10 minutes | `materialize`, then `embed --limit 500`, for each Claude Code corpus, and one `materialize --agent codex` pass (`scripts/atif-sql-refresh.sh:731`, `:750`, `:835`) | Yes, for the embedding step under a paid provider (`cohere`, `openai`, `google`, or `cohere-api`); no under `gemma` |
-| `llm` | Daily at 10:20 | `analyze --no-dry-run` with both caps set out of reach, which runs classify, conflicts, friction, and perceived, and neither narrate nor review (`scripts/atif-sql-refresh.sh:680`) | Yes |
+| `llm` | Daily at 10:20 | `analyze --no-dry-run` with both caps set out of reach, which runs classify, conflicts, friction, and perceived, and neither narrate nor review (`scripts/atif-sql-refresh.sh:791`) | Yes |
 | `compact` | Daily at 03:40 | `lake compact`, then `status --vector-probe` for each corpus (`scripts/atif-sql-refresh.sh:544`, `:584`) | No |
 
 ## Where data lives
@@ -203,7 +203,7 @@ an independence contract that forbids `atif-converter`, `atif-corpus`, `atif-duc
 `atif-models`, and `atif-embed` from importing each other (`:618`), and a forbidden contract
 that limits `atif-analytics` to `atif-models` alone among the members (`:623`). `atif-cli` is
 the one composition root. It registers the commands (`packages/atif-cli/src/atif_cli/app.py:152-164`)
-and imports its siblings inside command bodies (`:849`, `:2617`, `:3252`), so `atif-sql schema`
+and imports its siblings inside command bodies (`:849`, `:2913-2918`, `:3252`), so `atif-sql schema`
 loads none of the analytics or vector stack.
 
 Members that may not import each other still hand work across, in two ways. Some of it goes
