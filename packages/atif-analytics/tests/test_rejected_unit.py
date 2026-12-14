@@ -257,3 +257,44 @@ def test_a_denied_credential_still_ends_the_run_with_nothing_queued(tmp_path: Pa
     assert "not authorized" not in str(caught.value), "the host's own text stays out"
     assert _stamped(settings) == set()
     assert _attempts(settings) == {}
+
+
+@pytest.mark.parametrize(
+    ("region", "variables"),
+    [
+        ("US-EAST-1", {}),
+        ("us-east1", {}),
+        ("", {"AWS_DEFAULT_REGION": "us-west-2"}),
+        (
+            "us-east-1",
+            {"AWS_ENDPOINT_URL_BEDROCK_RUNTIME": "https://bedrock-runtime.us-west-2.amazonaws.com"},
+        ),
+        ("us-east-1", {"AWS_BEARER_TOKEN_BEDROCK": " "}),
+    ],
+    ids=[
+        "region-in-upper-case",
+        "region-missing-a-hyphen",
+        "region-empty",
+        "endpoint-of-another-region",
+        "bedrock-key-of-one-space",
+    ],
+)
+def test_a_client_that_cannot_be_built_ends_the_run_with_nothing_queued(
+    region: str, variables: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The real ``build_model`` on the default route: it fails on a setting, before any request.
+
+    Queued per unit, the setting would shut every session out after five
+    runs that each exit 0.
+    """
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+    settings = _settings(tmp_path)
+    provider = PydanticAiStructuredProvider(SPEC, region=region)
+    with pytest.raises(ProviderMisconfigured) as caught:
+        classify_sessions(settings, dry_run=False, provider=provider, spec=SPEC)
+    assert caught.value.host == "bedrock"
+    assert caught.value.hint
+    assert "[credential]" not in str(caught.value)
+    assert _attempts(settings) == {}
+    assert _stamped(settings) == set()

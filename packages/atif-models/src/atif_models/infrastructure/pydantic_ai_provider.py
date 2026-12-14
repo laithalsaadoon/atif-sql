@@ -69,12 +69,16 @@ limit, unavailable or overloaded, server error, connection or timeout, empty
 response) and, on the bedrock host, :data:`BEDROCK_RETRY_CODES`. Every SDK's
 own retries are off, so attempts do not multiply.
 
-Errors. A failed request ends the run
-(:class:`~atif_models.domain.ports.ProviderMisconfigured`) only when its
-cause has a name that is about the account or the configuration: a refused
-credential or permission, AWS credentials that do not resolve, a model the
-host does not have, a feature the model lacks, a used-up quota, a missing key
-or SDK. Every other failure belongs to the one request that drew it
+Errors. Two kinds of failure end the run
+(:class:`~atif_models.domain.ports.ProviderMisconfigured`). One is a client
+that cannot be built: a missing key, a key with whitespace at an end, a
+Region that is not a Region code, an endpoint an SDK refuses, a missing SDK.
+Building a client reads settings and never the unit, so every unit would
+fail alike. The other is a failed request whose cause has a name that is
+about the account or the configuration: a refused credential or permission,
+AWS credentials that do not resolve, a model the host does not have, a
+feature the model lacks, a used-up quota. Every other failure belongs to the
+one request that drew it
 (:class:`~atif_models.domain.ports.ProviderUnavailable`): the caller queues
 that unit with its attempt counted, so the queue's attempt cap retires a unit
 that can never succeed, and the run carries on.
@@ -90,6 +94,7 @@ import functools
 import json
 import math
 import os
+import re
 import ssl
 from typing import TYPE_CHECKING, Any, Literal, cast, override
 
@@ -218,6 +223,24 @@ _BEDROCK_UNKNOWN_MODEL = "provided model identifier is invalid"
 #: How Bedrock words an input over the model's context window, lowercased, on
 #: either route. pydantic-ai recognizes these in its Converse model alone.
 _BEDROCK_CONTEXT_OVERFLOW = ("input is too long", "prompt is too long")
+
+#: An AWS Region code: ``us-east-1``, ``us-gov-west-1``, ``eu-isoe-west-1``.
+#: The pattern the OpenAI SDK holds a Bedrock Region to, applied to both
+#: Bedrock routes so that a Region one SDK refuses is not sent by the other.
+_AWS_REGION = re.compile(r"[a-z]{2,8}(?:-[a-z0-9]+)+-[0-9]+")
+
+#: The host name of a public ``bedrock-runtime`` endpoint, which names its
+#: Region. A VPC endpoint or a gateway has another shape and names none.
+_PUBLIC_RUNTIME_HOST = re.compile(
+    r"bedrock-runtime(?:-fips)?\.(?P<region>[a-z]{2,8}(?:-[a-z0-9]+)+-[0-9]+)\..+"
+)
+
+#: The settings a Bedrock client is built from, for the hint of one that cannot be.
+_BEDROCK_CLIENT_SETTINGS = (
+    "ATIF_SQL_LLM_REGION, the AWS endpoint settings (AWS_ENDPOINT_URL_BEDROCK_RUNTIME, "
+    "AWS_ENDPOINT_URL, the profile's endpoint_url) and AWS_BEARER_TOKEN_BEDROCK"
+)
+
 
 #: How each Bedrock SDK says it found no AWS credential to sign with. Neither
 #: raises a botocore error for it, so the wording is all there is.
@@ -432,6 +455,25 @@ def _require_aws_credentials() -> None:
         raise _no_credential(report)
 
 
+def _require_region(region: str | None) -> None:
+    """Raise :class:`ProviderMisconfigured` when ``region`` is given and is not a Region code.
+
+    The two Bedrock SDKs treat a malformed Region differently: one refuses
+    it and the other signs for it and sends, to a host that does not exist
+    or that answers 403. Checked here, both routes end the same way, before
+    anything is resolved or sent. ``None`` leaves the Region to the AWS
+    configuration.
+    """
+    if region is None or _AWS_REGION.fullmatch(region) is not None:
+        return
+    msg = f"the AWS Region for the bedrock host is not a Region code ({region[:40]!r})"
+    hint = (
+        "set ATIF_SQL_LLM_REGION to a Region code as AWS writes it, lowercase with hyphens, "
+        "such as us-east-1"
+    )
+    raise ProviderMisconfigured(msg, host="bedrock", hint=hint)
+
+
 @functools.cache
 def _botocore_loader() -> Loader:
     """One loader of botocore's service data for the process.
@@ -497,6 +539,30 @@ def _aws_tls_context() -> ssl.SSLContext | None:
         raise ProviderMisconfigured(msg, host="bedrock", hint=hint) from exc
 
 
+def _require_endpoint_in(region: str | None, endpoint: str) -> None:
+    """Raise :class:`ProviderMisconfigured` when ``endpoint`` is another Region's public host.
+
+    A request is signed for ``region``. Sent to the public
+    ``bedrock-runtime`` host of another Region it can only be refused, and
+    the two SDKs differ again: one refuses to build the client and the other
+    sends. A VPC endpoint or a gateway names no Region and passes.
+    """
+    from urllib.parse import urlsplit
+
+    named = _PUBLIC_RUNTIME_HOST.fullmatch(urlsplit(endpoint).hostname or "")
+    if region is None or named is None or named["region"] == region:
+        return
+    msg = (
+        f"the bedrock-runtime endpoint the AWS configuration names is in {named['region']}, "
+        f"and requests are signed for {region}"
+    )
+    hint = (
+        "make ATIF_SQL_LLM_REGION and the endpoint setting (AWS_ENDPOINT_URL_BEDROCK_RUNTIME, "
+        "AWS_ENDPOINT_URL or the profile's endpoint_url) name one Region, or unset the endpoint"
+    )
+    raise ProviderMisconfigured(msg, host="bedrock", hint=hint)
+
+
 def _aws_transport(
     region: str | None, http_client: httpx2.AsyncClient | None
 ) -> tuple[str, ssl.SSLContext | None]:
@@ -510,6 +576,7 @@ def _aws_transport(
 
     try:
         endpoint = bedrock_runtime_endpoint(region)
+        _require_endpoint_in(region, endpoint)
         return endpoint, _aws_tls_context() if http_client is None else None
     except BotoCoreError as exc:
         # botocore's message can quote the config file; the class says enough.
@@ -699,6 +766,7 @@ def build_model(
     configuration does not load.
     """
     if spec.host == "bedrock":
+        _require_region(region)
         _require_aws_credentials()
     try:
         if spec.family == "openai":
@@ -860,10 +928,33 @@ class PydanticAiStructuredProvider:
         return self._spec
 
     def _model(self) -> Model:
-        """The model for the running event loop, built on first use in that loop."""
+        """The model for the running event loop, built on first use in that loop.
+
+        Whatever stops the model or its client being built ends the run
+        (:class:`ProviderMisconfigured`): building reads the settings and the
+        credential and never the unit, so the next unit would fail the same
+        way, and a wait changes nothing. A domain error from the factory is
+        raised as it is; anything else, an SDK's refusal of a Region or an
+        endpoint for one, is wrapped with a hint that names the settings a
+        client is built from.
+        """
         loop = asyncio.get_running_loop()
         if self._bound is None or self._bound[0] is not loop:
-            self._bound = (loop, self._model_factory())
+            try:
+                model = self._model_factory()
+            except DomainError:
+                raise
+            except Exception as exc:
+                host = self._spec.host
+                msg = f"the client for the {host} host could not be built ({self._describe(exc)})"
+                settings = (
+                    _BEDROCK_CLIENT_SETTINGS
+                    if host == "bedrock"
+                    else " or ".join(HOST_KEY_VARIABLES[host])
+                )
+                hint = f"check the settings the client is built from: {settings}"
+                raise ProviderMisconfigured(msg, host=host, hint=hint) from exc
+            self._bound = (loop, model)
         return self._bound[1]
 
     async def classify_structured(

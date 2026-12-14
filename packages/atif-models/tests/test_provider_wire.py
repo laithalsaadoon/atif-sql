@@ -1694,6 +1694,90 @@ class TestLengthStopOnTheWire:
             )
 
 
+def _region_provider(target: str, region: str, wire: Wire) -> PydanticAiStructuredProvider:
+    spec = resolve_model(target)
+    return PydanticAiStructuredProvider(
+        spec,
+        region=region,
+        model_factory=lambda: build_model(spec, region=region, http_client=wire.client()),
+    )
+
+
+class TestSettingsNoClientCanBeBuiltFrom:
+    """A setting that stops the client being built ends the run, alike on both Bedrock routes.
+
+    Building a client reads the Region, the endpoint and the credential,
+    never the unit, so the failure is every unit's. Nothing is sent.
+    """
+
+    @pytest.mark.parametrize(
+        "region", ["US-EAST-1", "us-east1", "", "us-east-1 ", "us-east-1a", "useast1", "east"]
+    )
+    def test_a_region_that_is_not_a_region_code_ends_the_run_the_same_way_on_both_routes(
+        self, region: str
+    ):
+        messages: list[tuple[str, str]] = []
+        for target in BEDROCK_ROUTES:
+            wire = Wire((200, ok_reply(target)))
+            with pytest.raises(ProviderMisconfigured) as caught:
+                run(_region_provider(target, region, wire))
+            assert wire.sent == []
+            assert caught.value.host == "bedrock"
+            assert "ATIF_SQL_LLM_REGION" in caught.value.hint
+            messages.append((str(caught.value), caught.value.hint))
+        assert messages[0] == messages[1]
+
+    @pytest.mark.parametrize(
+        "region", ["us-east-1", "us-gov-west-1", "cn-north-1", "ap-southeast-2", "eu-isoe-west-1"]
+    )
+    def test_a_region_code_is_accepted(self, region: str):
+        for target in BEDROCK_ROUTES:
+            wire = Wire((200, ok_reply(target)))
+            run(_region_provider(target, region, wire))
+            assert f".{region}." in wire.url
+
+    @pytest.mark.parametrize(
+        "endpoint",
+        [
+            "https://bedrock-runtime.us-west-2.amazonaws.com",
+            "https://bedrock-runtime-fips.us-west-2.amazonaws.com/",
+            "https://bedrock-runtime.us-west-2.api.aws",
+        ],
+    )
+    def test_an_endpoint_that_is_another_regions_public_host_ends_the_run_on_both_routes(
+        self, endpoint: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Signed for one Region and sent to another, the request can only be refused."""
+        monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", endpoint)
+        messages: list[str] = []
+        for target in BEDROCK_ROUTES:
+            wire = Wire((200, ok_reply(target)))
+            with pytest.raises(ProviderMisconfigured, match="us-west-2") as caught:
+                run(wire_provider(target, wire))
+            assert wire.sent == []
+            assert "AWS_ENDPOINT_URL_BEDROCK_RUNTIME" in caught.value.hint
+            messages.append(str(caught.value))
+        assert messages[0] == messages[1]
+
+    @pytest.mark.parametrize(
+        "endpoint",
+        [
+            "http://bedrock-runtime.us-east-1.amazonaws.com",
+            "https://bedrock-mantle.us-east-1.api.aws",
+        ],
+        ids=["public-host-over-http", "mantle-host"],
+    )
+    def test_an_endpoint_the_openai_sdk_refuses_ends_the_run_with_nothing_sent(
+        self, endpoint: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", endpoint)
+        wire = Wire((200, ok_reply("bedrock:gpt-6-luna")))
+        with pytest.raises(ProviderMisconfigured, match="could not be built") as caught:
+            run(wire_provider("bedrock:gpt-6-luna", wire))
+        assert wire.sent == []
+        assert "AWS_ENDPOINT_URL_BEDROCK_RUNTIME" in caught.value.hint
+
+
 class TestKeyWithWhitespace:
     """A key no HTTP client will put in a header is refused before a client is built from it."""
 

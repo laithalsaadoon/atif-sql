@@ -891,14 +891,75 @@ class TestErrorMapping:
             run(function_provider(script))
 
     @pytest.mark.parametrize("target", ROUTES)
-    def test_an_error_that_is_not_pydantic_ais_is_about_its_one_request_on_a_first_call(
+    def test_an_error_an_sdk_raises_while_sending_one_request_is_about_that_request(
         self, target: str
     ):
-        """Whatever an SDK raises while building one request says nothing about the next."""
+        """The client is built by then; what one request raises says nothing about the next."""
         script = Script(ValueError("could not serialize the request"))
         with pytest.raises(ProviderUnavailable, match="ValueError") as caught:
             run(function_provider(script, target))
         assert type(caught.value) is ProviderUnavailable
+        assert len(script.calls) == 1
+
+    @pytest.mark.parametrize("target", ROUTES)
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ValueError("Invalid endpoint: https://bedrock-runtime..amazonaws.com"),
+            OpenAIError("The Bedrock AWS `region` is invalid."),
+            ModelConnectionError("fake-model", "looks transient, is raised by the factory"),
+            TypeError("unexpected keyword argument"),
+        ],
+        ids=lambda error: type(error).__name__,
+    )
+    def test_a_client_that_cannot_be_built_ends_the_run(self, target: str, error: Exception):
+        """Building a client reads settings and never the unit, so every unit would fail alike."""
+        built: list[int] = []
+
+        def factory() -> Any:
+            built.append(1)
+            raise error
+
+        spec = resolve_model(target)
+        provider = PydanticAiStructuredProvider(spec, region=REGION, model_factory=factory)
+        with pytest.raises(ProviderMisconfigured, match="could not be built") as caught:
+            run(provider)
+        assert caught.value.host == spec.host
+        assert type(error).__name__ in str(caught.value)
+        assert caught.value.hint
+        assert caught.value.__cause__ is error
+        assert built == [1], "never retried: the settings are the same on the next attempt"
+        assert provider.usage.summary()["calls"] == 0
+
+    def test_a_domain_error_from_building_the_client_passes_through_as_it_is(self):
+        refused = ProviderMisconfigured("no API key for the openai host", host="openai", hint="h")
+
+        def factory() -> Any:
+            raise refused
+
+        provider = PydanticAiStructuredProvider(
+            resolve_model("openai:gpt-6-luna"), model_factory=factory
+        )
+        with pytest.raises(ProviderMisconfigured) as caught:
+            run(provider)
+        assert caught.value is refused
+
+    def test_the_text_of_a_build_error_is_redacted_and_bounded(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-live-0123456789")
+
+        def factory() -> Any:
+            msg = "bad header value sk-live-0123456789 " + "y" * 2000
+            raise ValueError(msg)
+
+        provider = PydanticAiStructuredProvider(
+            resolve_model("openai:gpt-6-luna"), model_factory=factory
+        )
+        with pytest.raises(ProviderMisconfigured) as caught:
+            run(provider)
+        assert "sk-live" not in str(caught.value)
+        assert len(str(caught.value)) <= 600
 
     @pytest.mark.parametrize("answered_first", [False, True])
     @pytest.mark.parametrize(
