@@ -19,7 +19,7 @@ _FORBIDDEN_EAGER_IMPORTS = (
     "harbor",
     "atif_converter",
     "atif_duck.infrastructure",
-    # atif-analytics drags polars and the Bedrock provider stack; the analyze
+    # atif-analytics drags polars and atif-models' settings; the analyze
     # command defers it into its body.
     "atif_analytics",
     "polars",
@@ -36,6 +36,16 @@ _FORBIDDEN_EAGER_IMPORTS = (
     "tokenizers",
     "numpy",
     "huggingface_hub",
+    # The model hosts' and the hosted embedding providers' client stack:
+    # pydantic-ai, the vendor SDKs it drives and its HTTP client. Only
+    # `analyze --no-dry-run`, `embed` and an embedding `search` call a hosted
+    # model, so each loads inside the adapter that makes the call.
+    "pydantic_ai",
+    "openai",
+    "anthropic",
+    "google.genai",
+    "httpx2",
+    "cohere",
 )
 
 
