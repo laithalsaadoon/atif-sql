@@ -1153,6 +1153,17 @@ class TestRejectedRequest:
             run(wire_provider(target, wire))
         assert type(caught.value) is ProviderUnavailable
 
+    def test_a_validation_error_that_quotes_the_unknown_model_wording_does_not_end_the_run(self):
+        """Bedrock quotes the offending value, and a transcript can hold any sentence."""
+        body = {
+            "message": "Malformed input request: #/messages/0/content: 'the provided model "
+            "identifier is invalid' is not valid, please reformat your input and try again."
+        }
+        wire = Wire((400, body, {"x-amzn-ErrorType": "ValidationException:"}))
+        with pytest.raises(ProviderUnavailable) as caught:
+            run(wire_provider("bedrock:claude-haiku-5-5", wire))
+        assert type(caught.value) is ports.RequestRejected
+
     def test_one_rejected_request_among_a_first_batch_of_eight_fails_alone(self):
         """A host rejects faster than a model answers, so the rejection arrives first."""
         target = "bedrock:claude-haiku-5-5"

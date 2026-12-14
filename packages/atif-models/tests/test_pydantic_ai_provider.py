@@ -226,6 +226,13 @@ def _attempt(number: int) -> RetryCallState:
     return state
 
 
+def _rejected(body: object) -> ModelHTTPError:
+    """A host's HTTP 400 with ``body``, in the class pydantic-ai gives a rejection with no category."""
+    return ModelHTTPError.for_category(
+        ModelRequestRejectedError, status_code=400, model_name="fake-model", body=body
+    )
+
+
 #: botocore failures a wait can repair, by the name each test is known by.
 BOTOCORE_TRANSIENT = {
     "EndpointConnectionError",
@@ -914,9 +921,7 @@ class TestErrorMapping:
     @pytest.mark.parametrize("answered_first", [False, True])
     def test_bedrocks_wording_for_an_unknown_model_ends_the_run(self, answered_first: bool):
         """Bedrock's 400 for a model id it does not know has no category; its message names it."""
-        rejected = ModelRequestRejectedError(
-            "fake-model", "The provided model identifier is invalid."
-        )
+        rejected = _rejected({"message": "The provided model identifier is invalid."})
         script = Script(reply(), rejected) if answered_first else Script(rejected)
         provider = function_provider(script, "bedrock:gpt-6.3-astra")
         if answered_first:
@@ -929,12 +934,58 @@ class TestErrorMapping:
         )
 
     def test_that_wording_from_another_host_is_an_ordinary_rejection(self):
-        rejected = ModelRequestRejectedError(
-            "fake-model", "The provided model identifier is invalid."
-        )
+        rejected = _rejected({"message": "The provided model identifier is invalid."})
         with pytest.raises(ProviderUnavailable) as caught:
             run(function_provider(Script(rejected), "openai:gpt-6-luna"))
         assert type(caught.value) is ports.RequestRejected
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"message": "The provided model identifier is invalid."},
+            {"message": "  the provided model identifier is invalid"},
+            {"error": {"message": "The provided model identifier is invalid.", "code": None}},
+        ],
+        ids=["plain", "padded-lowercase", "nested-in-error"],
+    )
+    def test_the_wording_is_read_from_the_start_of_the_bodys_message(self, body: dict[str, Any]):
+        with pytest.raises(ProviderMisconfigured, match="model identifier is invalid"):
+            run(function_provider(Script(_rejected(body)), "bedrock:claude-haiku-5-5"))
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {
+                "message": "Malformed input request: #/messages/0/content: 'the provided model "
+                "identifier is invalid' is not valid, please reformat your input and try again."
+            },
+            {
+                "message": "Malformed input request",
+                "detail": "the provided model identifier is invalid",
+            },
+            {"note": "The provided model identifier is invalid."},
+            {"message": {"text": "The provided model identifier is invalid."}},
+            "<html>The provided model identifier is invalid.</html>",
+        ],
+        ids=[
+            "quoted-later-in-the-message",
+            "in-another-field",
+            "no-message-field",
+            "a-message-that-is-no-string",
+            "a-body-that-is-no-object",
+        ],
+    )
+    def test_the_wording_anywhere_else_in_a_rejection_does_not_end_the_run(self, body: object):
+        """A validation error can quote the prompt, and a prompt can hold any sentence."""
+        with pytest.raises(ProviderUnavailable) as caught:
+            run(function_provider(Script(_rejected(body)), "bedrock:claude-haiku-5-5"))
+        assert type(caught.value) is ports.RequestRejected
+
+    def test_an_overflow_wording_quoted_later_in_a_message_is_not_an_overflow(self):
+        body = {"message": "Malformed input request: 'prompt is too long' is not a valid value"}
+        with pytest.raises(ProviderUnavailable) as caught:
+            run(function_provider(Script(_rejected(body)), "bedrock:gpt-6-luna"))
+        assert "context window" not in str(caught.value)
 
     @pytest.mark.parametrize("target", ROUTES)
     def test_a_rejection_with_no_named_cause_is_about_its_one_request_on_a_first_call(

@@ -111,6 +111,7 @@ from pydantic_ai import ModelRequest, TextPart
 from pydantic_ai.capabilities import TRANSIENT_MODEL_ERRORS
 from pydantic_ai.direct import model_request
 from pydantic_ai.exceptions import (
+    ModelAPIError,
     ModelAuthenticationError,
     ModelContextWindowExceededError,
     ModelHTTPError,
@@ -226,12 +227,15 @@ _BEDROCK_CREDENTIAL_CODES = frozenset(
     }
 )
 
-#: Bedrock's message, lowercased, for a model id it does not know. It arrives
-#: as a plain HTTP 400 with no code of its own, so only the wording names it.
-_BEDROCK_UNKNOWN_MODEL = "provided model identifier is invalid"
+#: How Bedrock's message for a model id it does not know begins, lowercased.
+#: It arrives as a plain HTTP 400 with no code of its own, so only the wording
+#: names it. Read from the start of the message (:func:`_host_message`): a
+#: validation error can quote the prompt, and a prompt can hold this sentence.
+_BEDROCK_UNKNOWN_MODEL = "the provided model identifier is invalid"
 
-#: How Bedrock words an input over the model's context window, lowercased, on
-#: either route. pydantic-ai recognizes these in its Converse model alone.
+#: How Bedrock's message for an input over the model's context window begins,
+#: lowercased, on either route. pydantic-ai recognizes these in its Converse
+#: model alone.
 _BEDROCK_CONTEXT_OVERFLOW = ("input is too long", "prompt is too long")
 
 #: An AWS Region code: ``us-east-1``, ``us-gov-west-1``, ``eu-isoe-west-1``.
@@ -932,6 +936,29 @@ def is_retryable(exc: BaseException, host: Host) -> bool:
     return isinstance(exc, TRANSIENT_MODEL_ERRORS)
 
 
+def _host_message(exc: ModelAPIError) -> str:
+    """The host's own message for a failed request, lowercased, or an empty string.
+
+    The ``message`` field of the response body, at its top level or under
+    ``error``, which is where every host this module calls puts it. An error
+    with no body gives pydantic-ai's message, and a body that is not a JSON
+    object gives nothing. Wording is matched against the start of this and
+    never against the whole error text: a validation error quotes the value
+    it refuses, which can be any sentence of a transcript.
+    """
+    body = exc.body
+    if body is None:
+        return exc.message.strip().lower()
+    if not isinstance(body, dict):
+        return ""
+    fields = cast("dict[str, object]", body)
+    nested = fields.get("error")
+    message = fields.get("message")
+    if message is None and isinstance(nested, dict):
+        message = cast("dict[str, object]", nested).get("message")
+    return message.strip().lower() if isinstance(message, str) else ""
+
+
 def _retry_this(retry_state: RetryCallState) -> bool:
     """Tenacity's retry condition: :func:`is_retryable` for the calling provider's host."""
     failure = retry_state.outcome.exception() if retry_state.outcome else None
@@ -1166,7 +1193,7 @@ class PydanticAiStructuredProvider:
         overflow = isinstance(exc, ModelContextWindowExceededError) or (
             host == "bedrock"
             and isinstance(exc, ModelRequestRejectedError)
-            and any(wording in str(exc).lower() for wording in _BEDROCK_CONTEXT_OVERFLOW)
+            and _host_message(exc).startswith(_BEDROCK_CONTEXT_OVERFLOW)
         )
         if overflow:
             text = f"the input is over the model's context window ({text})"[:_ERROR_TEXT_LIMIT]
@@ -1183,8 +1210,8 @@ class PydanticAiStructuredProvider:
           (HTTP 401 or 403, and Bedrock's access-denied and expired-token
           codes).
         * ``model``: the host does not have the model (a not-found error, and
-          on Bedrock the HTTP 400 whose message says the model identifier is
-          invalid).
+          on Bedrock the HTTP 400 whose message begins by saying the model
+          identifier is invalid).
         * ``quota``: the account's quota, credit or billing is used up.
         * ``feature``: pydantic-ai refuses to build the request, because the
           model lacks a feature the request needs or a setting is invalid.
@@ -1198,7 +1225,7 @@ class PydanticAiStructuredProvider:
         if isinstance(exc, ModelNotFoundError) or (
             on_bedrock
             and isinstance(exc, ModelRequestRejectedError)
-            and _BEDROCK_UNKNOWN_MODEL in str(exc).lower()
+            and _host_message(exc).startswith(_BEDROCK_UNKNOWN_MODEL)
         ):
             return "model"
         if isinstance(exc, ModelQuotaExceededError):
