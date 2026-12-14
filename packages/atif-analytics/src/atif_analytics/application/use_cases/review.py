@@ -128,6 +128,7 @@ from atif_analytics.application.prompts import (
     review_triage_prompt,
 )
 from atif_analytics.application.use_cases._shared import (
+    RejectionWatch,
     RunBudget,
     build_cache,
     build_checkpoint,
@@ -872,10 +873,11 @@ async def _review_async(
     dropped: Counter[str] = Counter()
     unnarrated = 0
     i = 0
+    watch = RejectionWatch(reviewer.provider, PIPELINE)
     while i < len(pending):
         try:
             batch, results = await gather_under_budget(
-                pending[i:], make_coro=reviewer.review, budget=reviewer.budget
+                pending[i:], make_coro=reviewer.review, budget=reviewer.budget, watch=watch
             )
         finally:
             # Rows are written before anything is stamped, so a checkpoint
@@ -892,7 +894,7 @@ async def _review_async(
             )
             break
         i += len(batch)
-        batch, results, misconfigured = hold_back_misconfigured(batch, results)
+        batch, results, misconfigured = hold_back_misconfigured(batch, results, watch)
         done: list[str] = []
         for sid, res in zip(batch, results, strict=True):
             if isinstance(res, BaseException):

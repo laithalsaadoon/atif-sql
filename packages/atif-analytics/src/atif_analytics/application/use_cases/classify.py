@@ -49,6 +49,7 @@ from atif_analytics.application.prompts import (
     transcript_prompt,
 )
 from atif_analytics.application.use_cases._shared import (
+    RejectionWatch,
     RunBudget,
     build_cache,
     build_checkpoint,
@@ -206,6 +207,7 @@ async def _classify_async(
     i = 0
     chunk_index = 0
     total_chunks = (len(pending) + chunk_size - 1) // chunk_size
+    watch = RejectionWatch(provider, "classify")
     while i < len(pending):
         chunk_index += 1
         t0 = time.monotonic()
@@ -224,6 +226,7 @@ async def _classify_async(
                 schema=SessionClassification,
             ),
             budget=budget,
+            watch=watch,
         )
         elapsed = time.monotonic() - t0
         if not chunk:
@@ -238,7 +241,7 @@ async def _classify_async(
             )
             break
         i += len(chunk)
-        chunk, results, misconfigured = hold_back_misconfigured(chunk, results)
+        chunk, results, misconfigured = hold_back_misconfigured(chunk, results, watch)
 
         now = datetime.now(UTC)
         ok_rows: list[dict[str, Any]] = []
@@ -308,8 +311,9 @@ async def _classify_async(
             elapsed,
         )
         if misconfigured is not None:
-            # What the other units produced is written and stamped above; the
-            # host rejects every call, so the run ends here.
+            # What the other units produced is written and stamped above, and
+            # a unit rejected with no named cause is queued; the host rejects
+            # every call, so the run ends here.
             raise misconfigured
 
     logger.info("classify: wrote {} total rows", written)

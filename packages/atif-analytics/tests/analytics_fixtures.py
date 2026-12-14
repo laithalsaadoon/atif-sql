@@ -40,6 +40,7 @@ from atif_analytics.domain.models import (
     UserFrictionSignal,
     WindowNarration,
 )
+from atif_models.domain import ports
 from atif_models.domain.ports import (
     ProviderMisconfigured,
     ProviderUnavailable,
@@ -314,8 +315,11 @@ class FakeProvider:
     marker appears in the prompt; ``refuse_prompts_containing`` raises
     :class:`RefusalError`; ``misconfigured_prompts_containing`` raises
     :class:`ProviderMisconfigured` (the empty string is in every prompt, so
-    it rejects every call, as a host with a bad key does). Otherwise a canned
-    instance of the requested schema comes back and the call is recorded.
+    it rejects every call, as a host with a bad key does);
+    ``reject_prompts_containing`` raises
+    :class:`~atif_models.domain.ports.RequestRejected`, a rejection that names
+    no cause. Otherwise a canned instance of the requested schema comes back
+    and the call is recorded.
     """
 
     provider = "fake"
@@ -326,6 +330,7 @@ class FakeProvider:
         fail_prompts_containing: str | None = None,
         refuse_prompts_containing: str | None = None,
         misconfigured_prompts_containing: str | None = None,
+        reject_prompts_containing: str | None = None,
         triage: ReviewTriage | None = None,
         findings: ReviewFindings | None = None,
     ) -> None:
@@ -338,6 +343,7 @@ class FakeProvider:
         self._fail_marker = fail_prompts_containing
         self._refuse_marker = refuse_prompts_containing
         self._misconfigured_marker = misconfigured_prompts_containing
+        self._reject_marker = reject_prompts_containing
 
     async def classify_structured(self, *, system: str, prompt: str, schema: type) -> Any:
         del system
@@ -351,6 +357,9 @@ class FakeProvider:
         if self._misconfigured_marker is not None and self._misconfigured_marker in prompt:
             msg = "scripted rejection: the host refused the key"
             raise ProviderMisconfigured(msg, host="openai", hint="set OPENAI_API_KEY")
+        if self._reject_marker is not None and self._reject_marker in prompt:
+            msg = "scripted rejection: status_code: 400, body: Operation not allowed"
+            raise ports.RequestRejected(msg, host="openai")
         if schema is SessionClassification:
             return SessionClassification(
                 work_category="sde",

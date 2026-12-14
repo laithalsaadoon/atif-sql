@@ -189,6 +189,7 @@ from atif_analytics.application.prompts import (
     window_frame,
 )
 from atif_analytics.application.use_cases._shared import (
+    RejectionWatch,
     RunBudget,
     build_cache,
     build_checkpoint,
@@ -1008,10 +1009,11 @@ async def _narrate_async(
     subagent_stories = 0
     stories = 0
     i = 0
+    watch = RejectionWatch(narrator.provider, PIPELINE)
     while i < len(pending):
         try:
             batch, results = await gather_under_budget(
-                pending[i:], make_coro=narrator.narrate, budget=narrator.budget
+                pending[i:], make_coro=narrator.narrate, budget=narrator.budget, watch=watch
             )
         finally:
             # The rows are written before anything is stamped, so a
@@ -1028,7 +1030,7 @@ async def _narrate_async(
             )
             break
         i += len(batch)
-        batch, results, misconfigured = hold_back_misconfigured(batch, results)
+        batch, results, misconfigured = hold_back_misconfigured(batch, results, watch)
         done: list[str] = []
         for sid, res in zip(batch, results, strict=True):
             if isinstance(res, BaseException):

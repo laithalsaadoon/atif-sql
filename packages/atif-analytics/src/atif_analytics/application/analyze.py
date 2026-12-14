@@ -32,8 +32,8 @@ Which host a stage calls is atif-models' to decide, from ``ATIF_SQL_LLM_HOST``
 and the per-stage model settings. :func:`analyze_models` reports it for a
 run's stages and :func:`check_analyze_hosts` says whether each of those hosts
 has a credential, so a caller can refuse a paid run before any work starts.
-A host that rejects a call anyway raises
-:class:`~atif_models.domain.ports.ProviderMisconfigured` out of
+A host that rejects a call anyway, or that rejects every call of a stage,
+raises :class:`~atif_models.domain.ports.ProviderMisconfigured` out of
 :func:`run_analyze`; it is re-exported here for atif-cli, which reaches
 atif-models through this package alone.
 
@@ -154,8 +154,15 @@ def run_analyze(
     Raises :class:`~atif_models.domain.ports.ProviderMisconfigured` when a
     model host rejects a stage's calls for a reason no retry can fix (a
     missing or refused key, a model the host does not serve, an exhausted
-    quota). The rows finished before it are written and stamped; nothing is
-    queued for the rejected units, and no later stage runs.
+    quota, a client that cannot be built). The rows finished before it are
+    written and stamped; nothing is queued for the rejected units, and no
+    later stage runs.
+
+    It raises the same error when a host rejects every request of a stage
+    without naming a cause: three units or more rejected, and nothing
+    answered. Those units are queued for retry with the attempt counted,
+    since the rejection may be theirs, and the stage stops after the batch
+    that showed it.
     """
     summary: dict[str, Any] = {"dry_run": dry_run}
     wanted = selected_stages(

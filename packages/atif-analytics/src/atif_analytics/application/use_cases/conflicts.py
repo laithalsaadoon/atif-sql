@@ -60,6 +60,7 @@ from atif_analytics.application.prompts import (
     transcript_prompt,
 )
 from atif_analytics.application.use_cases._shared import (
+    RejectionWatch,
     RunBudget,
     build_cache,
     build_checkpoint,
@@ -219,6 +220,7 @@ async def _conflicts_async(
     i = 0
     chunk_index = 0
     total_chunks = (len(pending) + chunk_size - 1) // chunk_size
+    watch = RejectionWatch(provider, "conflicts")
     while i < len(pending):
         chunk_index += 1
         t0 = time.monotonic()
@@ -234,6 +236,7 @@ async def _conflicts_async(
                 schema=ConflictsResult,
             ),
             budget=budget,
+            watch=watch,
         )
         if not chunk:
             logger.warning(
@@ -245,7 +248,7 @@ async def _conflicts_async(
             )
             break
         i += len(chunk)
-        chunk, results, misconfigured = hold_back_misconfigured(chunk, results)
+        chunk, results, misconfigured = hold_back_misconfigured(chunk, results, watch)
         now = datetime.now(UTC)
 
         rows: list[dict[str, Any]] = []

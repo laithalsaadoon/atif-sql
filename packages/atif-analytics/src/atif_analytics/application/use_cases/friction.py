@@ -54,6 +54,7 @@ from loguru import logger
 
 from atif_analytics.application.prompts import USER_FRICTION_SYSTEM_PROMPT, message_prompt
 from atif_analytics.application.use_cases._shared import (
+    RejectionWatch,
     RunBudget,
     build_cache,
     build_checkpoint,
@@ -399,6 +400,7 @@ async def _friction_async(
 
     aborted_sessions: set[str] = set()
     misconfigured = None
+    watch = RejectionWatch(provider, "friction")
     i = 0
     chunk_index = 0
     total_chunks = (len(llm_pending) + chunk_size - 1) // chunk_size
@@ -415,6 +417,7 @@ async def _friction_async(
                 schema=UserFrictionSignal,
             ),
             budget=budget,
+            watch=watch,
         )
         if not chunk:
             logger.warning(
@@ -430,10 +433,11 @@ async def _friction_async(
             break
         i += len(chunk)
         sent = chunk
-        chunk, results, misconfigured = hold_back_misconfigured(sent, results)
+        chunk, results, misconfigured = hold_back_misconfigured(sent, results, watch)
         if misconfigured is not None:
             # A held-back message and a message never sent are both
             # unstamped, so their sessions must NOT be checkpointed either.
+            # (A message rejected with no named cause is kept and queued.)
             kept = {uuid for uuid, _, _, _ in chunk}
             aborted_sessions = {
                 session_id

@@ -28,11 +28,16 @@ environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` or
   person's AWS endpoint configuration and `AWS_CA_BUNDLE` are honored. Each
   vendor's client is built with that vendor's own endpoint, so a base-URL
   variable set for another tool (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`) does
-  not move a call. A failed request ends the run (`ProviderMisconfigured`)
-  only for a named cause: a refused credential or permission, AWS credentials
-  that do not resolve, a model the host does not have, a feature the model
-  lacks, a used-up quota, a missing key or SDK. Any other rejected request is
-  `ProviderUnavailable` for its one unit, which the caller queues for retry.
+  not move a call. A client that cannot be built ends the run
+  (`ProviderMisconfigured`): a missing key, a key with whitespace at an end, a
+  Region that is not a Region code, an endpoint an SDK refuses, a missing SDK.
+  A failed request ends it only for a named cause: a refused credential or
+  permission, AWS credentials that do not resolve, a model the host does not
+  have, a feature the model lacks, a used-up quota. Any other failed request
+  is `ProviderUnavailable` for its one unit, which the caller queues for
+  retry; a rejection the host gives no category is `RequestRejected`, which
+  atif-analytics counts, and three of them from a host that has answered
+  nothing end the run too.
 - `atif_models.infrastructure.providers`: `build_structured_provider`, which
   builds the adapter for a spec. Building it makes no client and reads no
   credential.

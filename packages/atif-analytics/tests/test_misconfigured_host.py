@@ -17,13 +17,17 @@ session's calls only.
 
 from __future__ import annotations
 
+import asyncio
+import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from analytics_fixtures import SESSION_IDS, FakeProvider
+from analytics_fixtures import SESSION_IDS, FakeProvider, write_session
 
 from atif_analytics.application.analyze import ProviderMisconfigured, run_analyze
+from atif_analytics.application.use_cases import _shared
 from atif_analytics.application.use_cases._shared import (
     gather_under_budget,
     hold_back_misconfigured,
@@ -37,7 +41,8 @@ from atif_analytics.application.use_cases.perceived import detect_perceived_erro
 from atif_analytics.application.use_cases.review import review_sessions
 from atif_analytics.infrastructure.sqlite_state import retry_queue
 from atif_analytics.infrastructure.sqlite_state.checkpointer import load_as_map
-from atif_models.domain.ports import ProviderUnavailable
+from atif_models.domain import ports
+from atif_models.domain.ports import CallUsage, ProviderUnavailable, RefusalError
 from atif_models.domain.registry import resolve
 
 if TYPE_CHECKING:
@@ -167,9 +172,207 @@ class TestSharedDispatch:
         assert dispatched == list(range(20))
 
 
+def _rejection(text: str = "status_code: 400, body: Operation not allowed") -> ProviderUnavailable:
+    """A rejection that names no cause, as the adapter raises it."""
+    return ports.RequestRejected(text, host="bedrock")
+
+
+def _watch(provider: FakeProvider | None = None) -> Any:
+    return _shared.RejectionWatch(provider if provider is not None else FakeProvider(), "classify")
+
+
+class TestRejectionWatch:
+    """Three unnamed rejections and no answer: the host takes nothing, so the stage stops."""
+
+    def test_three_rejections_with_nothing_answered_end_the_run(self):
+        watch = _watch()
+        watch.observe([_rejection(), _rejection()])
+        assert watch.tripped is False
+        assert watch.ending() is None
+        watch.observe([_rejection("status_code: 400, body: a later one")])
+        assert watch.tripped is True
+        error = watch.ending()
+        assert isinstance(error, ProviderMisconfigured)
+        assert error.host == "bedrock"
+        assert "rejected every request" in str(error)
+        assert "classify" in str(error)
+        assert "Operation not allowed" in str(error), "the first rejection is the one quoted"
+        assert "a later one" not in str(error)
+        assert error.hint
+
+    def test_the_threshold_is_three(self):
+        assert _shared.ACCOUNT_WIDE_REJECTIONS == 3
+
+    @pytest.mark.parametrize(
+        "answer",
+        ["a row", _SessionResult(), RefusalError("the model declined")],
+        ids=["a-row", "a-session-result", "a-refusal"],
+    )
+    def test_one_answer_anywhere_in_the_stage_means_the_host_takes_requests(self, answer: object):
+        watch = _watch()
+        watch.observe([_rejection(), answer, _rejection(), _rejection(), _rejection()])
+        assert watch.tripped is False
+        watch.observe([_rejection()] * 8)
+        assert watch.tripped is False, "an answer is never forgotten"
+
+    def test_a_response_the_provider_counted_is_an_answer_even_when_its_unit_failed(self):
+        """A response that failed validation was still a response: the host took the request."""
+        provider = FakeProvider()
+        watch = _watch(provider)
+        provider.usage.add(CallUsage(input_tokens=10, output_tokens=2))
+        watch.observe([_rejection(), _rejection(), _rejection()])
+        assert watch.tripped is False
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            ProviderUnavailable("ModelRateLimitError: 429 after ten attempts"),
+            _SessionResult(error=ProviderUnavailable("throttled")),
+            RuntimeError("anything that is not a rejection"),
+        ],
+        ids=["transient", "transient-in-a-session", "unknown"],
+    )
+    def test_a_failure_that_is_not_a_rejection_keeps_the_stage_going(self, failure: object):
+        """A throttled or unreachable host has not said no; the rejections stay each unit's own."""
+        watch = _watch()
+        watch.observe([_rejection(), _rejection(), failure, _rejection(), _rejection()])
+        assert watch.tripped is False
+        watch.observe([_rejection()] * 8)
+        assert watch.tripped is False
+
+    def test_a_rejection_inside_a_session_result_counts(self):
+        watch = _watch()
+        watch.observe([_SessionResult(error=_rejection())] * 3)
+        assert watch.tripped is True
+
+    def test_a_named_misconfiguration_is_not_counted(self):
+        watch = _watch()
+        watch.observe([REJECTION, REJECTION, REJECTION, _rejection(), _rejection()])
+        assert watch.tripped is False
+
+    def test_the_quoted_rejection_is_one_bounded_line(self):
+        watch = _watch()
+        watch.observe([_rejection("first line\nsecond line " + "x" * 5000)] * 3)
+        error = watch.ending()
+        assert error is not None
+        assert "\n" not in str(error)
+        assert len(str(error)) < 800
+
+    def test_dispatch_stops_after_the_batch_that_reaches_three(self):
+        sent: list[int] = []
+
+        async def call(unit: int) -> int:
+            sent.append(unit)
+            raise _rejection()
+
+        watch = _watch()
+        dispatched, results = asyncio.run(
+            gather_under_budget(
+                list(range(20)), make_coro=call, budget=None, batch_size=8, watch=watch
+            )
+        )
+        assert dispatched == list(range(8)), "one batch carries the attempts; no later batch starts"
+        assert sent == list(range(8))
+        units, kept, error = hold_back_misconfigured(dispatched, results, watch)
+        assert units == dispatched, "every rejected unit stays, for the caller to queue and count"
+        assert kept == results
+        assert isinstance(error, ProviderMisconfigured)
+
+    def test_two_rejected_units_are_sent_whole_and_nothing_ends(self):
+        async def call(unit: int) -> int:
+            raise _rejection()
+
+        watch = _watch()
+        dispatched, results = asyncio.run(
+            gather_under_budget([1, 2], make_coro=call, budget=None, watch=watch)
+        )
+        assert hold_back_misconfigured(dispatched, results, watch) == ([1, 2], results, None)
+
+    def test_a_named_misconfiguration_wins_over_the_count(self):
+        watch = _watch()
+        results = [REJECTION, _rejection(), _rejection(), _rejection()]
+        watch.observe(results)
+        units, kept, error = hold_back_misconfigured(["a", "b", "c", "d"], results, watch)
+        assert error is REJECTION
+        assert units == ["b", "c", "d"]
+        assert kept == results[1:]
+
+
 # ---------------------------------------------------------------------------
 # Each pipeline
 # ---------------------------------------------------------------------------
+
+#: Turns of an interactive session with enough human turns for every pipeline to have a unit.
+_EXTRA_TURNS = [
+    ("user", "why does the import step drop rows"),
+    ("agent", "It skips rows with no id."),
+    ("user", "that is wrong, keep them"),
+    ("agent", "Kept; the test passes."),
+    ("user", "still broken, look again?"),
+]
+
+
+def _five_sessions(settings: AnalyticsSettings) -> None:
+    """Three more sessions beside the fixture's two, so every pipeline has three units or more."""
+    for n, letter in enumerate("cde"):
+        session_id = f"{letter * 8}-{n}{n}{n}{n}-4000-8000-00000000000{n}"
+        write_session(settings.corpus_root, session_id, _EXTRA_TURNS, day=21 + n)
+
+
+def _attempt_counts(name: str, settings: AnalyticsSettings) -> list[int]:
+    with closing(sqlite3.connect(settings.layout().state_db_path)) as con, con:
+        rows = con.execute(
+            "SELECT attempts FROM retry_queue WHERE pipeline = ? AND completed_at IS NULL",
+            [PIPELINES[name][1]],
+        ).fetchall()
+    return [int(row[0]) for row in rows]
+
+
+@pytest.mark.parametrize("name", sorted(PIPELINES))
+class TestEveryCallRejectedWithNoNamedCause:
+    """A host that takes nothing, and says so in no class: three units are the evidence."""
+
+    def test_the_run_ends_and_the_rejected_units_are_queued_with_an_attempt_counted(
+        self, name: str, settings: AnalyticsSettings
+    ):
+        _five_sessions(settings)
+        _prepare(name, settings)
+        provider = FakeProvider(reject_prompts_containing="")
+        with pytest.raises(ProviderMisconfigured, match="rejected every request") as caught:
+            _run(name, settings, provider)
+        assert caught.value.host == "openai"
+        assert "Operation not allowed" in str(caught.value)
+        counts = _attempt_counts(name, settings)
+        assert len(counts) >= 3
+        assert set(counts) == {1}, "the attempt is what lets the cap retire a unit no host takes"
+        assert len(counts) <= _shared.BUDGET_CHECK_BATCH, "one batch at most carries an attempt"
+        # Perceived stamps a session below its floor of two human-AI pairs without a call.
+        assert _stamped(name, settings) == ({SESSION_IDS[1]} if name == "perceived" else set())
+
+    def test_the_next_run_with_the_account_repaired_analyzes_what_was_never_sent(
+        self, name: str, settings: AnalyticsSettings
+    ):
+        _five_sessions(settings)
+        _prepare(name, settings)
+        with pytest.raises(ProviderMisconfigured):
+            _run(name, settings, FakeProvider(reject_prompts_containing=""))
+        with closing(sqlite3.connect(settings.layout().state_db_path)) as con, con:
+            con.execute("UPDATE retry_queue SET next_attempt_at = '2026-01-01T00:00:00+00:00'")
+        repaired = FakeProvider()
+        _run(name, settings, repaired)
+        assert repaired.calls
+        assert _queued(name, settings) == 0
+        assert len(_stamped(name, settings)) == 5
+
+    def test_rejections_beside_an_answer_are_each_units_own(
+        self, name: str, settings: AnalyticsSettings
+    ):
+        """Session one's units are rejected and the others answered: queued, and the run goes on."""
+        _five_sessions(settings)
+        _prepare(name, settings)
+        _run(name, settings, FakeProvider(reject_prompts_containing=SESSION_ONE_MARKER))
+        assert _queued(name, settings) > 0
+        assert SESSION_IDS[1] in _stamped(name, settings)
 
 
 @pytest.mark.parametrize("name", sorted(PIPELINES))
