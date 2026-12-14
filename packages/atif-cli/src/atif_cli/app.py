@@ -1447,9 +1447,9 @@ def _vector_surface(corpus_root: Path, fmt: OutputFormat) -> dict[str, Any]:
         # an embedding `search` check before they start. The refresh script
         # reads it to tell when a missing key has been supplied.
         "embed_provider_ready": provider_ready(embed_settings) if embed_settings else None,
-        # The variables a vendor API's key is read from when none of them is
-        # set. Empty for the local provider, which needs no credential, and
-        # for the Bedrock one, whose AWS credentials only a call can test.
+        # The variables a vendor API's key is read from when none is set, or
+        # the one whose key has whitespace at an end. Empty for the local
+        # provider (no credential) and Bedrock (only a call tests its AWS ones).
         "embed_provider_missing_key": (
             list(missing_provider_key(embed_settings)) if embed_settings else None
         ),
