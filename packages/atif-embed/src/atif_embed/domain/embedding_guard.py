@@ -33,8 +33,10 @@ RECOVERY_HINT = (
     "bound (`atif-sql status --format json` prints it as `embeddings_store`; it is "
     "ATIF_SQL_LANCE_URI when that is set), preview with "
     "`atif-sql embed --all --dry-run`, then run `atif-sql embed --all` (a bare `atif-sql embed` "
-    "exits 64: a real run needs an explicit scope). Embedding calls a paid model on Amazon "
-    "Bedrock under the cohere provider and is free under the gemma provider."
+    "exits 64: a real run needs an explicit scope). Embedding is free under the gemma provider, "
+    "which runs on this machine, and calls a paid model under each of the others: cohere on "
+    "Amazon Bedrock, openai on the OpenAI API, google on the Gemini API, cohere-api on the "
+    "Cohere API."
 )
 
 
@@ -54,9 +56,9 @@ def ensure_store_matches(
 
     ``model_id`` is the primary identity: it is globally unique and encodes
     the provider + model, so a match guarantees a compatible vector space.
-    Cohere is the one provider whose single ``model_id`` can emit different
-    Matryoshka widths, so ``expected_dim`` is also checked when supplied;
-    ``expected_dim=None`` trusts ``model_id`` alone.
+    One ``model_id`` can emit several Matryoshka widths under every provider,
+    so ``expected_dim`` is also checked when supplied; ``expected_dim=None``
+    trusts ``model_id`` alone.
 
     On a genuine mismatch this raises :class:`EmbeddingProviderMismatch`
     naming both sides and the exact recovery command.
