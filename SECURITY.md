@@ -114,11 +114,15 @@ one bounded line, with the key replaced where the text holds it, before it is pr
 logged, and the adapter logs no prompt or response text. For a rejected embedding key, the
 message carries the HTTP status and none of the vendor's text.
 
-The SDKs read endpoint variables of their own: `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`,
-`ANTHROPIC_BEDROCK_BASE_URL`, `GOOGLE_GEMINI_BASE_URL` and `CO_API_URL`. atif-sql sets none
-of them. One that is set in your environment can send that host's requests, the session text
-and the key with them, to the address it names. This is read from the SDKs' source at the
-locked versions and isn't tested here, so check for these variables before a paid run.
+**Endpoints.** A call goes to the host the plan names. atif-sql builds each client with the
+vendor's own endpoint, so a variable set for another tool does not move its calls, and the
+session text and the key go where the table above says: `OPENAI_BASE_URL`,
+`ANTHROPIC_BASE_URL`, `ANTHROPIC_BEDROCK_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`, `CO_API_URL`,
+`ANTHROPIC_CUSTOM_HEADERS` and `ANTHROPIC_AUTH_TOKEN` are not used. atif-sql has no setting
+for a gateway or another base URL. On Amazon Bedrock your own AWS endpoint configuration is
+honored as boto3 honors it: `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`, `AWS_ENDPOINT_URL`, a
+profile's `endpoint_url`, and the FIPS and dual-stack settings, so a VPC interface endpoint
+keeps working.
 
 **Permissions on Amazon Bedrock.** Both Bedrock routes of `analyze` call `bedrock-runtime`
 with each vendor's own protocol and are authorized by `bedrock:InvokeModel`. The Claude route
@@ -164,10 +168,17 @@ Both paid calls take a Bedrock bearer token from a file when one exists: the fil
 `~/.cache/bedrock-keys/current.token`, when that variable is unset. The script exports a
 non-empty file's contents as `AWS_BEARER_TOKEN_BEDROCK`. With no token file the calls fall back
 to the default AWS credential chain. The script unsets `AWS_PROFILE` and `AWS_DEFAULT_PROFILE`,
-so a named profile is never what pays. That handling is for Amazon Bedrock. The script reads
-no file for another host's key and passes the rest of its environment through, so a lane
-calls the OpenAI, Anthropic, Gemini or Cohere API when `ATIF_SQL_LLM_HOST` or
-`ATIF_SQL_EMBED_PROVIDER` selects it and the crontab's environment holds that key variable.
+so a named profile is never what pays.
+
+For a vendor's own API, the `materialize` and `llm` lanes read keys from a second file: the
+one `ATIF_SQL_API_KEYS_FILE` names, or `~/.atif-sql/api-keys.env`. The script parses the file
+and does not source it, so nothing in it runs. It takes five names (`OPENAI_API_KEY`,
+`ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, `GEMINI_API_KEY`, `CO_API_KEY`) and reports any other
+line by its number alone. It reads the file only when it is a regular file that you own with
+no permission for group or others (`chmod 600`), and it writes no value to the log. Which
+host and provider a lane calls come from `ATIF_SQL_LLM_HOST` and `ATIF_SQL_EMBED_PROVIDER`,
+on crontab lines of their own or in `~/.env`. Keep a key off the crontab itself, which
+`crontab -l` prints.
 
 Under the `gemma` provider, `embed` and `search` in its `hybrid` and `dense` modes run
 EmbeddingGemma 2 on this machine instead and send no step text or query anywhere; the only
