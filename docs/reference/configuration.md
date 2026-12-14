@@ -188,7 +188,9 @@ credential as well.
 
 **Readiness.** `analyze --no-dry-run` checks that each host its stages call has a credential before
 it reads a session, and exits `78` (`host_not_ready`) naming the host and the variable to set.
-`atif-sql status` reports the same check as `model host`.
+`atif-sql status` reports a host's readiness as `model host`. It reads only the key variables
+and the keys written in the AWS files, and prints `not checked` for Amazon Bedrock when the
+rest of the AWS credential chain would have to be asked.
 
 | Variable | Default | What it controls |
 | --- | --- | --- |

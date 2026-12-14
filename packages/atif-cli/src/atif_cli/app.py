@@ -1462,50 +1462,43 @@ def _vector_surface(corpus_root: Path, fmt: OutputFormat) -> dict[str, Any]:
     }
 
 
-#: How long ``status`` waits for the model hosts' readiness check before it
-#: reports a host as not checked. A vendor API's check reads an environment
-#: variable. Amazon Bedrock's asks the AWS SDK's credential chain, which on a
-#: machine with no AWS credentials ends at the instance metadata service: an
-#: address that answers within milliseconds on EC2 and that some networks
-#: leave unanswered until botocore gives up. Measured 2026-12-14 for the whole
-#: check, botocore's import included: 0.10 s with an instance role, 0.11 s
-#: with the metadata service turned off, 2.1 s against an address that never
-#: answers. The bound is five times the first two. The check runs on a thread
-#: beside the rest of the report and the wait counts from the check's start,
-#: so a report that takes this long anyway waits no longer for it.
-HOST_CHECK_SECONDS = 0.5
+def _host_block() -> dict[str, Any]:
+    """``status``'s account of the model hosts the six ``analyze`` stages call.
 
+    The hosts are the ones the stages resolve to under the settings in force:
+    ``ATIF_SQL_LLM_HOST``, and any other host a stage's
+    ``ATIF_SQL_LLM_MODEL_<STAGE>`` names. For each, the block says which
+    stages call it, with which model, and whether a credential is present, by
+    variable name and never by value. No model is called.
 
-def _start_host_check() -> Any:
-    """Start ``status``'s check of the model hosts; return the call that collects the answer.
-
-    The hosts are the ones the six ``analyze`` stages resolve to under the
-    settings in force: ``ATIF_SQL_LLM_HOST``, and any other host a stage's
-    ``ATIF_SQL_LLM_MODEL_<STAGE>`` names. For each, the check says whether a
-    credential is present, by variable name and never by value, and calls no
-    model.
+    The check is the static one (``static_only=True``). It reads what is
+    written down: a key variable, and for Amazon Bedrock also the two static
+    AWS key variables and keys for the selected profile in the shared
+    credentials and config files. It runs on the caller's thread, starts no
+    program and opens no connection. The full check asks the AWS SDK's
+    credential chain, which can run a profile's credential helper, call a
+    token service, or wait on the instance metadata address; ``status`` is a
+    report a person runs many times and the refresh script runs on each
+    materialize tick, so it leaves that to ``analyze --no-dry-run``, which
+    makes the full check before it calls a model. When what is written down does not settle
+    it, the host's ``ready`` is ``None`` (not checked) and ``note`` says why.
 
     A model or analytics setting that ``analyze`` would refuse is reported in
     the block and does not end the command: ``status`` is how a person, and
-    the refresh script on every tick, finds out what is wrong, so it prints
-    its whole report either way. The block then has no host, and
-    ``llm_settings_error`` holds the message and hint ``analyze`` prints,
-    which name the variable and never its value.
+    the refresh script, finds out what is wrong, so it prints its whole
+    report either way. The block then has no host, and
+    ``llm_settings_error`` holds the message and hint ``analyze`` prints
+    (:func:`_invalid_setting`), which name the variable and repeat no value
+    apart from one the setting lists as a choice.
 
-    Each host's check runs on a daemon thread of its own, so that a
-    credential lookup that hangs (see :data:`HOST_CHECK_SECONDS`) can neither
-    delay the report past the bound, nor keep the process alive after it, nor
-    hide another host's answer. The returned call waits out
-    what is left of the bound and gives ``llm_host``, ``llm_family``,
-    ``llm_hosts`` and ``llm_settings_error``. ``llm_hosts`` has one entry per
-    host with its ``stages``, ``ready`` (``None`` when the lookup has not
-    answered), ``missing`` (the variables that are unset, any one of which is
-    enough) and ``note`` (what to do, empty for a ready host).
-    ``llm_settings_error`` is ``None`` when the settings load.
+    The block is ``llm_host``, ``llm_family``, ``llm_hosts`` and
+    ``llm_settings_error``. ``llm_hosts`` has one entry per host, in the
+    order the stages first name them, with its ``stages``, the ``models``
+    those stages resolve to (in the same order), ``ready`` (``None`` for not
+    checked), ``missing`` (the variables that are unset, any one of which is
+    enough) and ``note`` (what to do or why it was not checked, empty for a
+    ready host). ``llm_settings_error`` is ``None`` when the settings load.
     """
-    import threading
-    import time
-
     from pydantic import ValidationError
 
     from atif_analytics.application.analyze import STAGES, analyze_models, check_analyze_hosts
@@ -1519,74 +1512,54 @@ def _start_host_check() -> Any:
         err = _invalid_setting(exc)
         if err is None:
             raise
-        refused: dict[str, Any] = {
+        return {
             "llm_host": None,
             "llm_family": None,
             "llm_hosts": [],
             "llm_settings_error": {"message": err.message, "hint": err.hint},
         }
-        return lambda: refused
 
-    stages_by_host: dict[str, list[str]] = {}
+    served: dict[str, list[dict[str, str]]] = {}
     for model in models:
-        stages_by_host.setdefault(model["host"], []).append(model["stage"])
-    # One lookup per host, each on its own thread: a host whose lookup hangs
-    # leaves the others' answers in place.
-    outcome: dict[str, Any] = {}
-
-    def check(host: str, stages: tuple[str, ...]) -> None:
-        try:
-            outcome[host] = check_analyze_hosts(settings, stages)[0]
-        except Exception as exc:  # noqa: BLE001 - handed to the main thread, which raises it
-            outcome[host] = exc
-
-    started = time.monotonic()
-    workers = [
-        threading.Thread(
-            target=check, args=(host, tuple(stages)), name="atif-sql-host-check", daemon=True
+        served.setdefault(model["host"], []).append(model)
+    # Keyed by the host's name as a plain string, which is what a stage's model names.
+    found: dict[str, Any] = {
+        readiness.host: readiness
+        for readiness in check_analyze_hosts(settings, STAGES, static_only=True)
+    }
+    hosts: list[dict[str, Any]] = []
+    for host, its_models in served.items():
+        readiness = found[host]
+        hosts.append(
+            {
+                "host": host,
+                "stages": [model["stage"] for model in its_models],
+                "models": [model["model"] for model in its_models],
+                "ready": readiness.ready if readiness.checked else None,
+                "missing": list(readiness.missing),
+                # The state is its own field, so the reason stands without the label.
+                "note": readiness.hint.removeprefix("not checked: "),
+            }
         )
-        for host, stages in stages_by_host.items()
-    ]
-    for worker in workers:
-        worker.start()
-
-    def collect() -> dict[str, Any]:
-        for worker in workers:
-            worker.join(max(0.0, HOST_CHECK_SECONDS - (time.monotonic() - started)))
-        hosts: list[dict[str, Any]] = []
-        for host, stages in stages_by_host.items():
-            found = outcome.get(host)
-            if isinstance(found, Exception):
-                raise found
-            if found is None:
-                entry = {
-                    "ready": None,
-                    "missing": [],
-                    "note": "the credential lookup for this host did not answer within "
-                    f"{HOST_CHECK_SECONDS:g} s; a paid run makes the same check without the "
-                    "time limit before it calls anything",
-                }
-            else:
-                entry = {"ready": found.ready, "missing": list(found.missing), "note": found.hint}
-            hosts.append({"host": host, "stages": stages, **entry})
-        return {
-            "llm_host": llm.llm_host,
-            "llm_family": llm.llm_family,
-            "llm_hosts": hosts,
-            "llm_settings_error": None,
-        }
-
-    return collect
+    return {
+        "llm_host": llm.llm_host,
+        "llm_family": llm.llm_family,
+        "llm_hosts": hosts,
+        "llm_settings_error": None,
+    }
 
 
 def _host_lines(block: dict[str, Any]) -> list[str]:
     """``status``'s ``model host`` lines: one per host the ``analyze`` stages call.
 
-    Each says whether the host has a credential and, when it has none, what
-    to set. The line of the host ``ATIF_SQL_LLM_HOST`` names also says which
-    command calls it, because a host that is not ready stops that command and
-    no other. When a setting was refused there is no host to name, and the
-    one line says which variable to fix.
+    Each names the model every stage resolves to on that host, so a line is
+    true of the stages as they are set: under the defaults Amazon Bedrock
+    serves OpenAI's models to five stages and Claude Sonnet to review. Each
+    says that a paid ``analyze`` run is what calls those models, because a
+    host that is not ready stops that command and no other, and then whether
+    the host has a credential and what to set when it has none. When a
+    setting was refused there is no host to name, and the one line says which
+    variable to fix.
     """
     refused = block["llm_settings_error"]
     if refused is not None:
@@ -1598,15 +1571,18 @@ def _host_lines(block: dict[str, Any]) -> list[str]:
     states = {True: "ready", False: "not ready", None: "not checked"}
     lines: list[str] = []
     for entry in block["llm_hosts"]:
-        if entry["host"] == block["llm_host"]:
-            what = (
-                f"{block['llm_family']} models, which only a paid "
-                "`atif-sql analyze --no-dry-run` calls"
-            )
-        else:
-            what = f"the model of the {', '.join(entry['stages'])} stage"
-        detail = f"{what}; {entry['note']}" if entry["note"] else what
-        lines.append(f"model host:   {entry['host']}  {states[entry['ready']]}  ({detail})")
+        stages_of: dict[str, list[str]] = {}
+        for stage, model in zip(entry["stages"], entry["models"], strict=True):
+            stages_of.setdefault(model, []).append(stage)
+        parts = [f"{model} for {', '.join(stages)}" for model, stages in stages_of.items()]
+        parts.append("called only by a paid `atif-sql analyze --no-dry-run`")
+        if entry["note"]:
+            parts.append(entry["note"])
+        if entry["ready"] is None:
+            parts.append("that paid run makes the full check before it calls a model")
+        lines.append(
+            f"model host:   {entry['host']}  {states[entry['ready']]}  ({'; '.join(parts)})"
+        )
     return lines
 
 
@@ -1757,14 +1733,16 @@ def status(
       extension). The JSON form adds ``text_index``: the passage counts and the
       lake snapshot the index reflects.
     - ``model host``: the host a paid ``atif-sql analyze --no-dry-run`` would
-      call (``ATIF_SQL_LLM_HOST``, ``bedrock`` unless set), its model family,
-      and whether a credential for it is present: ``ready``, ``not ready`` with
-      the variable to set, or ``not checked``. No other command calls a model
-      host, so ``not ready`` stops that one command and nothing else. A stage
-      whose model setting names another host adds a line for that host. The
-      JSON form has ``llm_host``, ``llm_family`` and ``llm_hosts``, one entry
-      per host with ``stages``, ``ready`` (null for not checked), ``missing``
-      (the variables that are unset; any one is enough) and ``note``. A model
+      call (``ATIF_SQL_LLM_HOST``, ``bedrock`` unless set), the model each
+      stage resolves to on it, and whether a credential for it is present:
+      ``ready``, ``not ready`` with the variable to set, or ``not checked``
+      with the reason. No other command calls these models, so ``not ready``
+      stops that one command and nothing else. A stage whose model setting
+      names another host adds a line for that host. The JSON form has
+      ``llm_host``, ``llm_family`` and ``llm_hosts``, one entry per host with
+      ``stages``, ``models`` (the model of each stage, in the same order),
+      ``ready`` (null for not checked), ``missing`` (the variables that are
+      unset; any one is enough) and ``note``. A model
       or analytics setting that ``analyze`` refuses with exit 64 does not stop
       ``status``: the line reads ``not known`` with the variable to fix, and
       the JSON form has the same message and hint in ``llm_settings_error``
@@ -1776,14 +1754,17 @@ def status(
 
     ## What the host check costs
 
-    The check reads whether a credential is present and never its value, and
-    sends nothing to a model host. For the OpenAI, Anthropic and Gemini APIs
-    that is one environment variable. For Amazon Bedrock it is the AWS SDK's
-    credential lookup, which can wait on the network on a machine with no AWS
-    credentials, so ``status`` gives it half a second beside the rest of the
-    report and prints ``not checked`` when it has not answered. A real
-    ``analyze`` run makes the same check with no time limit before it calls
-    anything.
+    The check reads whether a credential is present and never its value. It
+    sends nothing to a model host, starts no program and opens no connection.
+    For the OpenAI, Anthropic and Gemini APIs it reads one environment
+    variable. For Amazon Bedrock it reads ``AWS_BEARER_TOKEN_BEDROCK``, then
+    ``AWS_ACCESS_KEY_ID`` with ``AWS_SECRET_ACCESS_KEY``, then keys for the
+    selected profile in the shared AWS credentials and config files. Any
+    other source of AWS credentials (a role, IAM Identity Center, a
+    profile's credential helper, an instance or container role) would mean
+    running a program or calling a service, so ``status`` prints ``not
+    checked`` with the reason and leaves it there. A real ``analyze`` run
+    asks the whole AWS credential chain before it calls a model.
 
     The JSON form carries the resolved ``agent`` and both roots, so an
     unattended run can confirm which corpus it reported on.
@@ -1846,8 +1827,6 @@ def status(
     from atif_duck.infrastructure.columnar import columnar_coverage
 
     settings = _corpus_settings(source_root, corpus_root, agent)
-    # Started first: the check runs beside the scan below and is collected last.
-    collect_host_check = _start_host_check()
     layout = CorpusLayout(corpus_root=settings.corpus_root)
     quiesce = quiesce_seconds if quiesce_seconds is not None else settings.quiesce_seconds
 
@@ -1889,7 +1868,7 @@ def status(
     from atif_cli.text_index import text_search_surface
 
     text_block = text_search_surface(settings.corpus_root)
-    host_block = collect_host_check()
+    host_block = _host_block()
     if resolve_format(fmt) is OutputFormat.TABLE:
         print(f"agent:        {settings.agent.value}")
         print(f"source root:  {settings.source_root}")
@@ -3018,10 +2997,15 @@ def analyze(
 def _require_ready_hosts(settings: Any, stages: tuple[str, ...], fmt: OutputFormat) -> None:
     """Exit 78 unless every model host ``stages`` call has a credential to send.
 
-    The check reads the environment and, for Amazon Bedrock, asks the AWS
-    SDK's credential chain. It calls no model, and the error names variables
-    and never a value. Presence is all it can know: a key the host refuses
-    surfaces from the first call as the same exit code.
+    The check is the full one. It reads the environment and, for Amazon
+    Bedrock, asks the AWS SDK's credential chain, which can run a profile's
+    credential helper and call AWS's token and metadata services. It calls no
+    model, and the error names variables and never a value. A credential
+    source that fails (a helper that is missing or prints something else)
+    reads as no credential, with the class of the failure in the hint. A key
+    with whitespace at an end is refused here, because no HTTP client would
+    send it. Beyond that, presence is all the check can know: a key the host
+    refuses surfaces from the first call as the same exit code.
     """
     from atif_analytics.application.analyze import check_analyze_hosts
 
@@ -3032,8 +3016,8 @@ def _require_ready_hosts(settings: Any, stages: tuple[str, ...], fmt: OutputForm
     err = ClassifiedError(
         kind="host_not_ready",
         exit_code=EXIT_CODES["host_not_ready"],
-        message=f"no credential for a model host this run calls: {lacking}. Nothing was "
-        "read and no model was called",
+        message=f"a model host this run calls has no credential it can send: {lacking}. "
+        "Nothing was read and no model was called",
         hint="; ".join(f"for {host.host}, {host.hint}" for host in not_ready)
         + ". A bare `atif-sql analyze` previews the run at no cost, and ATIF_SQL_LLM_HOST "
         "selects another host",
@@ -3046,8 +3030,13 @@ def _credential_gap(host: Any) -> str:
     """What a host that is not ready lacks, by variable name: ``OPENAI_API_KEY is not set``.
 
     ``host`` is one entry of ``check_analyze_hosts``. Amazon Bedrock takes a
-    Bedrock API key or AWS credentials, so its gap names both.
+    Bedrock API key or AWS credentials, so its gap names both. An entry with
+    no missing variable has one that is set to a value that cannot be sent
+    (whitespace at an end); its hint names the variable, so the gap only says
+    which kind of fault it is.
     """
+    if not host.missing:
+        return "its key variable holds a value that cannot be sent"
     unset = f"{' or '.join(host.missing)} is not set"
     if host.host == "bedrock":
         return f"the AWS credential chain found nothing and {unset}"
