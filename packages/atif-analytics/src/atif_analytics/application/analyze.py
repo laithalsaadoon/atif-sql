@@ -101,20 +101,31 @@ def analyze_models(settings: AnalyticsSettings, stages: tuple[str, ...]) -> list
 
 
 def check_analyze_hosts(
-    settings: AnalyticsSettings, stages: tuple[str, ...]
+    settings: AnalyticsSettings, stages: tuple[str, ...], *, static_only: bool = False
 ) -> list[HostReadiness]:
     """Whether each host ``stages`` would call has a credential to send.
 
     One entry per distinct host. An entry that is not ``ready`` names the
-    variables that are unset (``missing``; any one of them is enough) and
-    says what to do (``hint``). The check reads the environment and, for
-    Amazon Bedrock, asks the AWS SDK's credential chain; it calls no model
-    and never returns a credential value.
+    variables that are unset (``missing``; any one of them is enough, and it
+    is empty when a variable holds a key that cannot be sent) and says what
+    to do (``hint``). The check reads the environment and, for Amazon
+    Bedrock, asks the AWS SDK's credential chain, which can run a profile's
+    credential helper and call AWS's token services; it calls no model,
+    never raises for a credential source that fails, and never returns a
+    credential value.
+
+    ``static_only`` is for a caller that must start no program and make no
+    call, a status display for one. The Bedrock check then reads only what
+    is written down (its API key variable, the two static key variables,
+    keys for the selected profile in the AWS files) and, finding none,
+    returns an entry with ``checked`` False and the reason in ``hint``
+    instead of asking the chain. The other hosts are checked the same way
+    in both modes.
     """
     from atif_models.infrastructure.readiness import check_hosts
 
     llm = settings.llm()
-    return check_hosts(llm.spec_for(stage).host for stage in stages)
+    return check_hosts((llm.spec_for(stage).host for stage in stages), static_only=static_only)
 
 
 def run_analyze(

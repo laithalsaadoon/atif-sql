@@ -9,6 +9,9 @@ model and host behind each, and whether each host has a credential.
 
 from __future__ import annotations
 
+import sys
+from typing import TYPE_CHECKING
+
 import pytest
 
 from atif_analytics.application.analyze import (
@@ -21,6 +24,9 @@ from atif_analytics.application.analyze import (
 )
 from atif_analytics.infrastructure.settings import AnalyticsSettings
 from atif_models.domain import ports
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 EVERY_STAGE = selected_stages(narrate=True, review=True)
 
@@ -171,6 +177,59 @@ class TestCheckAnalyzeHosts:
 
     def test_no_stages_reach_no_host(self, settings: AnalyticsSettings):
         assert check_analyze_hosts(settings, ()) == []
+
+    def test_the_static_check_says_not_checked_where_the_full_one_would_run_a_helper(
+        self, settings: AnalyticsSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """``status`` asks this way: no program is started and no network is called."""
+        marker = tmp_path / "helper-ran"
+        config = tmp_path / "config"
+        config.write_text(
+            "[default]\ncredential_process = "
+            f"{sys.executable} -c \"open(r'{marker}', 'w').close()\"\n"
+        )
+        monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
+        (report,) = check_analyze_hosts(settings, EVERY_STAGE, static_only=True)
+        assert (report.host, report.ready, report.checked) == ("bedrock", False, False)
+        assert report.hint
+        assert not marker.exists()
+        (report,) = check_analyze_hosts(settings, EVERY_STAGE)
+        assert report.checked is True
+        assert marker.exists(), "anti-vacuity: the full check runs the helper"
+
+    def test_the_static_check_finds_a_bedrock_api_key_and_static_keys(
+        self, settings: AnalyticsSettings, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "bedrock-api-key-not-a-key")
+        (report,) = check_analyze_hosts(settings, EVERY_STAGE, static_only=True)
+        assert (report.ready, report.checked) == (True, True)
+        monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK")
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "made-up-key-id")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test-not-a-secret")
+        assert check_analyze_hosts(settings, EVERY_STAGE, static_only=True)[0].ready
+
+    @pytest.mark.parametrize("static_only", [False, True])
+    def test_a_key_with_whitespace_at_an_end_is_not_ready_and_is_never_shown(
+        self, static_only: bool, settings: AnalyticsSettings, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("ATIF_SQL_LLM_HOST", "openai")
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-made-up-0001\n")
+        (report,) = check_analyze_hosts(settings, selected_stages(), static_only=static_only)
+        assert (report.ready, report.checked) == (False, True)
+        assert "OPENAI_API_KEY" in report.hint
+        assert "whitespace" in report.hint
+        assert "sk-made-up" not in repr(report)
+
+    def test_a_credential_helper_that_fails_is_not_ready_and_raises_nothing(
+        self, settings: AnalyticsSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        config = tmp_path / "config"
+        config.write_text("[default]\ncredential_process = /nonexistent/bin/helper\n")
+        monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
+        (report,) = check_analyze_hosts(settings, EVERY_STAGE)
+        assert (report.ready, report.checked) == (False, True)
+        assert "FileNotFoundError" in report.hint
+        assert "/nonexistent" not in report.hint
 
 
 class TestPlans:
