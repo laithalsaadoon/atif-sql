@@ -77,6 +77,24 @@ LANE_ALIASES: dict[str, str] = {
     "lake-compact": "compact",
 }
 
+#: The variable that names the file the refresh script reads API keys from,
+#: and the path it reads when the variable is unset. Cron starts a lane with
+#: a bare environment, so a key exported in a shell never reaches it.
+API_KEYS_FILE_ENV = "ATIF_SQL_API_KEYS_FILE"
+API_KEYS_FILE_DEFAULT = "~/.atif-sql/api-keys.env"
+
+#: The key variables the refresh script accepts from that file: the model
+#: hosts' (``openai``, ``anthropic``, ``google``) and the hosted embedding
+#: providers' (``openai``, ``google``, ``cohere-api``). ``tests/test_cron.py``
+#: holds the list to the script's own and to the two packages' tables.
+API_KEY_VARIABLES: tuple[str, ...] = (
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GOOGLE_API_KEY",
+    "GEMINI_API_KEY",
+    "CO_API_KEY",
+)
+
 #: File name of the refresh script. A crontab line is a lane line when a word
 #: with this base name is followed by a lane name.
 REFRESH_SCRIPT_NAME = "atif-sql-refresh.sh"
@@ -138,23 +156,55 @@ def cost_note() -> str:
     """The comment lines ``cron install`` prints above the crontab block: what each lane spends.
 
     Pure. The block is what a reader copies into a crontab, so the cost sits
-    in it: which lanes call a paid model, the command each runs, and that the
-    ``analyze`` ceilings on the ``llm`` line are set above what a corpus
-    reaches and so bound nothing.
+    in it: which lanes call a paid model and whose, the command each runs,
+    and that the ``analyze`` ceilings on the ``llm`` line are set above what a
+    corpus reaches and so bound nothing.
     """
     return "\n".join(
         (
             "#",
-            "# Cost: these lanes can call a paid model on Amazon Bedrock, unattended.",
+            "# Cost: two of these lanes can call a paid model, unattended.",
             "#   materialize  After each pass over a Claude Code corpus it runs",
             f"#                `atif-sql {EMBED_LANE_COMMAND}`",
-            "#                (paid under the cohere provider; free under the local one,",
-            "#                gemma, once `uv tool install 'atif-sql[local]'` has run).",
+            "#                (free under the local provider, gemma, once",
+            "#                `uv tool install 'atif-sql[local]'` has run; paid under each",
+            "#                of the others: cohere on Amazon Bedrock, openai on the OpenAI",
+            "#                API, google on the Gemini API, cohere-api on the Cohere API).",
             "#   llm          Once a day, for each Claude Code corpus, it runs",
-            f"#                `atif-sql {LLM_LANE_COMMAND}`.",
-            "#                Both ceilings are far above what a corpus reaches, so",
+            f"#                `atif-sql {LLM_LANE_COMMAND}`,",
+            "#                which calls paid models on the host ATIF_SQL_LLM_HOST names:",
+            "#                bedrock (Amazon Bedrock, the default), openai, anthropic or",
+            "#                google. Both ceilings are far above what a corpus reaches, so",
             "#                neither bounds what this lane spends.",
             "#   compact      Calls no model.",
+            "#",
+        )
+    )
+
+
+def credentials_note() -> str:
+    """The comment lines ``cron install`` prints about credentials: how a lane gets one.
+
+    Pure. Cron starts a job with a bare environment, so the note says where
+    each kind of credential comes from under it, and that a key belongs in
+    the keys file and never on a crontab line, which ``crontab -l`` prints.
+    """
+    names = ", ".join(API_KEY_VARIABLES)
+    return "\n".join(
+        (
+            "# Credentials: cron starts a lane with a bare environment, so a credential",
+            "# exported in your shell does not reach it. A lane that calls no paid model",
+            "# needs none.",
+            "#   Amazon Bedrock  The AWS credential chain (an instance role, for one), or a",
+            "#                   Bedrock API key in the file ATIF_SQL_BEDROCK_TOKEN_FILE names.",
+            "#   An API key      One NAME=value line per key in the file",
+            f"#                   {API_KEYS_FILE_ENV} names (default {API_KEYS_FILE_DEFAULT}),",
+            "#                   which must be yours alone (chmod 600). The names it takes:",
+            f"#                   {names}.",
+            "#                   Never put a key on a crontab line: `crontab -l` prints it.",
+            "#   The selection   ATIF_SQL_LLM_HOST and ATIF_SQL_EMBED_PROVIDER are not secrets.",
+            "#                   Set each on a line of its own above the lanes, such as",
+            "#                   ATIF_SQL_LLM_HOST=openai, when you want other than the default.",
             "#",
         )
     )
@@ -450,11 +500,21 @@ def install(*, script: Path | None = None) -> None:
     ``crontab -l`` for lines already there, then paste these with ``crontab
     -e``.
 
-    Two of the lanes call a paid model on Amazon Bedrock, unattended:
-    ``materialize`` embeds new steps after each pass, and ``llm`` runs
-    ``atif-sql analyze --no-dry-run`` with its session and dollar ceilings set
-    far above what a corpus reaches. The comment lines printed above the crontab
-    lines say what each lane runs.
+    Two of the lanes can call a paid model, unattended. ``materialize`` embeds
+    new steps after each pass, which is free under the local embedding
+    provider and paid under each of the others. ``llm`` runs ``atif-sql analyze
+    --no-dry-run`` on the model host ``ATIF_SQL_LLM_HOST`` names (Amazon Bedrock
+    unless it is set), with its session and dollar ceilings set far above what
+    a corpus reaches. The comment lines printed above the crontab lines say
+    what each lane runs.
+
+    Cron starts a lane with a bare environment. A lane that calls Amazon
+    Bedrock uses the AWS credential chain, or a Bedrock API key from the file
+    ``ATIF_SQL_BEDROCK_TOKEN_FILE`` names. A lane that calls a vendor's own API
+    reads that vendor's key from the file ``ATIF_SQL_API_KEYS_FILE`` names
+    (default ``~/.atif-sql/api-keys.env``): one ``NAME=value`` line per key,
+    in a file only you can read. The printed comments list the key names and
+    say where the host and provider selection goes.
 
     ## Exit codes
 
@@ -472,6 +532,7 @@ def install(*, script: Path | None = None) -> None:
     log = resolved.parent / ".run" / "atif-sql-refresh.cron.log"
     print("# atif-sql refresh lanes: paste into `crontab -e` (check `crontab -l` first)")
     print(cost_note())
+    print(credentials_note())
     for lane, removed_on in REMOVED_LANES:
         print(f"# the {lane} lane was removed {removed_on}: delete any `{lane}` line")
     print(crontab_block(resolved, log))
@@ -592,6 +653,9 @@ def status(
 
 
 __all__ = [
+    "API_KEYS_FILE_DEFAULT",
+    "API_KEYS_FILE_ENV",
+    "API_KEY_VARIABLES",
     "EMBED_LANE_COMMAND",
     "LANES",
     "LANE_ALIASES",
@@ -602,6 +666,7 @@ __all__ = [
     "LaneRun",
     "LaneStatus",
     "cost_note",
+    "credentials_note",
     "cron_app",
     "crontab_block",
     "install",

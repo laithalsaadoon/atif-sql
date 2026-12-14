@@ -9,7 +9,9 @@
 #                      sessions that moved. Embedding PIGGYBACKS here (decision
 #                      record): after each materialize pass the lane runs
 #                      `atif-sql embed --limit 500` per corpus — free under the
-#                      local provider, and under Cohere 500 steps cost fractions of a cent, the
+#                      local provider, and under Cohere on Bedrock 500 steps cost
+#                      fractions of a cent (the other paid providers are not
+#                      measured), the
 #                      anti-join means a steady-state tick embeds only what
 #                      just materialized, and riding the same lane means no
 #                      third crontab line / lock / failure mode. A dedicated
@@ -21,7 +23,8 @@
 #                      changed since its last complete pass instead of every
 #                      session's trajectory.json (`atif-sql embed --help`).
 #   llm          10:20 `atif-sql analyze --no-dry-run --llm-only` — REAL SPEND
-#                      (classify/conflicts/friction/perceived on Bedrock).
+#                      (classify/conflicts/friction/perceived on the model host
+#                      ATIF_SQL_LLM_HOST names: Amazon Bedrock unless it is set).
 #                      Deliberate and nightly. Guarded: see below.
 #   compact      03:40 `atif-sql lake compact --memory-limit 2GiB` — zero-cost lake maintenance:
 #                      merges small files, rewrites delete-heavy ones, expires
@@ -171,7 +174,7 @@
 # THE VECTOR PROBE runs in the compact lane after compaction, once per corpus
 # above. `search --mode dense` reads no vector index: it ranks every stored vector, so what
 # it pays grows with the store. `atif-sql status --vector-probe` times that
-# same exact scan with no Bedrock call, and the lane logs one line per corpus:
+# same exact scan with no model call, and the lane logs one line per corpus:
 # `vector-probe <corpus>: rows=<vectors> scan_s=<seconds>`. The rules, each
 # with its reason:
 #   * It runs whether compaction ran, skipped or failed. The store isn't the
@@ -190,6 +193,42 @@
 #   * A corpus with no embeddings store (exit 2) logs one skip line. A CLI
 #     whose `status` lacks `--vector-probe` (it predates the probe) skips with
 #     one line, the same shape as the other absence guards.
+#
+# CREDENTIALS UNDER CRON. Cron starts a lane with a bare environment, so a
+# credential exported in a login shell never reaches it. Two files stand in,
+# both read at run time, after the lane is inside its memory scope:
+#   * ATIF_SQL_BEDROCK_TOKEN_FILE: one Bedrock API key, for a lane that calls
+#     Amazon Bedrock (without it the AWS credential chain serves, an instance
+#     role for one).
+#   * ATIF_SQL_API_KEYS_FILE (default ~/.atif-sql/api-keys.env): the vendors'
+#     own API keys, for a lane whose model host or embedding provider is a
+#     vendor's API. One NAME=value line per key. The rules, each with its
+#     reason:
+#       - The file is PARSED, never sourced. A sourced file runs whatever it
+#         holds with this user's rights; here a line is a name and a value
+#         and nothing in it is evaluated.
+#       - Only OPENAI_API_KEY, ANTHROPIC_API_KEY, GOOGLE_API_KEY,
+#         GEMINI_API_KEY and CO_API_KEY are taken. Any other line is counted
+#         and reported by its line number alone, so a file that also holds
+#         PATH or LD_PRELOAD cannot change what a lane runs, and a line that
+#         is a pasted key with no name never reaches the log.
+#       - The file must be a regular file this user owns, with no permission
+#         for group or others (chmod 600). One that anybody else can read is
+#         not read, and the lane says so once per tick: the key in it should
+#         be taken as already seen.
+#       - A value is what follows the first `=`, minus the whitespace around
+#         it and one pair of matching quotes. An empty value exports nothing:
+#         an SDK takes "" for a key and fails on it.
+#       - A name the file sets replaces an inherited one, as the token file's
+#         does, so a rotated key is the one the next tick uses. A name it does
+#         not set keeps whatever the environment holds.
+#       - No value is ever written to the log, and shell tracing is turned
+#         off around both reads, so `bash -x` on this script prints no key.
+#       - The compact lane calls no model and is given no key.
+#   Which host and which provider a lane calls are not secrets: set
+#   ATIF_SQL_LLM_HOST and ATIF_SQL_EMBED_PROVIDER on crontab lines of their
+#   own above the lanes. A key never goes on a crontab line, which
+#   `crontab -l` prints.
 #
 # scripts/atif-sql-refresh-selftest.sh asserts this file's flags against the
 # installed CLI's --help; run it after every atif-sql upgrade.
@@ -211,8 +250,8 @@ export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 # AWS_PROFILE must NOT reach a Bedrock call: an inherited profile name with no
 # matching entry in ~/.aws/config makes botocore raise FileNotFoundError at
 # credential resolution, killing the lane before it reaches Bedrock at all.
-# Unattended runs authenticate from the bearer token below or from the default
-# credential chain, never from a named profile.
+# Unattended runs that call Bedrock authenticate from the bearer token below
+# or from the default credential chain, never from a named profile.
 unset AWS_PROFILE AWS_DEFAULT_PROFILE
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -302,15 +341,73 @@ fi
 # $ATIF_SQL_BEDROCK_TOKEN_FILE and never frozen: rotation rewrites the file's
 # contents under a live crontab. Export only when non-empty — botocore treats
 # "" as a real broken credential and skips the default chain entirely. Only the
-# llm lane spends, so only it warrants the missing-token warning. With no token
-# file, credentials resolve from the default chain (instance role, SSO cache).
+# llm lane spends on a model host, so only it warrants the missing-token
+# warning, and only when that host is Amazon Bedrock. With no token file,
+# credentials resolve from the default chain (instance role, SSO cache).
+#
+# Shell tracing is off from here to the end of the key file's read (see
+# CREDENTIALS UNDER CRON): a traced shell prints each command with its
+# values expanded, and both reads handle a credential.
+case "$-" in *x*) xtrace_was_on=1; set +x ;; *) xtrace_was_on=0 ;; esac
 TOKEN_FILE="${ATIF_SQL_BEDROCK_TOKEN_FILE:-$HOME/.cache/bedrock-keys/current.token}"
 if [ -s "$TOKEN_FILE" ]; then
   AWS_BEARER_TOKEN_BEDROCK="$(cat "$TOKEN_FILE")"
   export AWS_BEARER_TOKEN_BEDROCK
-elif [ "$MODE" = llm ]; then
-  log "WARN: no Bedrock token at $TOKEN_FILE — the llm lane will fail"
+elif [ "$MODE" = llm ] && [ "${ATIF_SQL_LLM_HOST:-bedrock}" = bedrock ]; then
+  log "WARN: no Bedrock token at $TOKEN_FILE — the llm lane calls Amazon Bedrock with what the AWS credential chain finds, and fails if that is nothing"
 fi
+
+# THE API KEYS FILE (see CREDENTIALS UNDER CRON). A missing file is the
+# ordinary state of an install that calls Amazon Bedrock or no model at all,
+# and says nothing.
+API_KEYS_FILE="${ATIF_SQL_API_KEYS_FILE:-$HOME/.atif-sql/api-keys.env}"
+load_api_keys() {
+  [ -e "$API_KEYS_FILE" ] || return 0
+  if [ ! -f "$API_KEYS_FILE" ] || [ ! -r "$API_KEYS_FILE" ]; then
+    log "WARN: $API_KEYS_FILE is not a regular file this user can read — no API key loaded from it"
+    return 0
+  fi
+  if [ ! -O "$API_KEYS_FILE" ]; then
+    log "WARN: $API_KEYS_FILE belongs to another user — no API key loaded from it"
+    return 0
+  fi
+  local mode
+  mode="$(stat -L -c %a "$API_KEYS_FILE" 2>/dev/null)"
+  if ! [[ "$mode" =~ ^[0-7]?[0-7]00$ ]]; then
+    log "WARN: $API_KEYS_FILE has mode ${mode:-unknown}, which lets group or others at it — no API key loaded from it (chmod 600 it, and replace any key it holds)"
+    return 0
+  fi
+  local line name value number=0 ignored=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    number=$((number + 1))
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*(#.*)?$ ]] && continue
+    if ! [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=(.*)$ ]]; then
+      ignored="$ignored $number"
+      continue
+    fi
+    name="${BASH_REMATCH[2]}"
+    value="${BASH_REMATCH[3]}"
+    case "$name" in
+      OPENAI_API_KEY|ANTHROPIC_API_KEY|GOOGLE_API_KEY|GEMINI_API_KEY|CO_API_KEY) ;;
+      *) ignored="$ignored $number"; continue ;;
+    esac
+    value="${value#"${value%%[![:space:]]*}"}"
+    value="${value%"${value##*[![:space:]]}"}"
+    if [[ "$value" =~ ^\"(.*)\"$ ]] || [[ "$value" =~ ^\'(.*)\'$ ]]; then
+      value="${BASH_REMATCH[1]}"
+    fi
+    [ -n "$value" ] || continue
+    export "$name=$value"
+  done < "$API_KEYS_FILE"
+  if [ -n "$ignored" ]; then
+    log "WARN: $API_KEYS_FILE: ignored line(s)$ignored — each line is NAME=value, and NAME one of OPENAI_API_KEY, ANTHROPIC_API_KEY, GOOGLE_API_KEY, GEMINI_API_KEY, CO_API_KEY"
+  fi
+}
+if [ "$MODE" != compact ]; then
+  load_api_keys
+fi
+if [ "$xtrace_was_on" = 1 ]; then set -x; fi
 
 # CORPUS ROOTS, in tick order: the primary root first, then every
 # ATIF_SQL_EXTRA_CONFIG_DIRS entry. Resolved once, before any lane runs — see
@@ -529,10 +626,12 @@ fi
 # lane logs ONE loud TERMINAL line, drops a marker, and skips embed for that
 # corpus until something the failure can depend on changes:
 #   * the store's files (an rm -rf, a rebuild, a restore: any operator touch);
-#   * the store's path, the provider in force, or whether that provider's
-#     libraries are installed. The local provider without its `local` extra
-#     exits 78 with no store on disk at all, so nothing about a store can ever
-#     tell the lane that the extra has since been installed.
+#   * the store's path, the provider in force, whether that provider's
+#     libraries are installed, or whether it is ready to call (libraries and,
+#     for a vendor's API, its key). The local provider without its `local`
+#     extra and a vendor API with no key both exit 78 with no store on disk at
+#     all, so nothing about a store can ever tell the lane that the extra has
+#     since been installed or the key supplied.
 # Every other nonzero exit stays transient: next tick retries.
 
 embed_status_json() {
@@ -545,9 +644,11 @@ embed_store_dir() {
   # Resolve the corpus's Lance store directory the same way atif-embed does:
   # the ATIF_SQL_LANCE_URI override, else the directory of the provider in
   # force under the corpus root, which `atif-sql status` reports as
-  # embeddings_store (embeddings_lance for Cohere; embeddings_lance_gemma_q4 or
-  # embeddings_lance_gemma for EmbeddingGemma 2, by variant). $1 is the status
-  # JSON. A status without embeddings_store (an older CLI) falls back to Cohere's.
+  # embeddings_store (embeddings_lance for Cohere on Bedrock;
+  # embeddings_lance_gemma_q4 or embeddings_lance_gemma for EmbeddingGemma 2, by
+  # variant; a directory of its own for each vendor API). $1 is the status
+  # JSON. A status without embeddings_store (an older CLI) falls back to
+  # embeddings_lance, the one store such a CLI writes.
   if [ -n "${ATIF_SQL_LANCE_URI:-}" ]; then
     printf '%s\n' "$ATIF_SQL_LANCE_URI"
     return
@@ -565,16 +666,20 @@ embed_store_dir() {
 }
 
 embed_cause_state() {
-  # The provider in force and whether its libraries are installed, as status
-  # reports them ("gemma false", "cohere true"). $1 is the status JSON. Empty
-  # for a CLI whose status reports neither, and the marker then keys on the
-  # store's files alone, as it did before status carried these.
-  local status_json="$1" provider installed
+  # The provider in force, whether its libraries are installed, and whether it
+  # is ready to call (installed, and its API key set where it reads one), as
+  # status reports them ("gemma false false", "openai true false",
+  # "cohere true true"). $1 is the status JSON. A CLI whose status lacks the
+  # third reports two ("gemma false"), and one that reports none gives
+  # nothing: the marker then keys on the store's files alone.
+  local status_json="$1" provider installed ready
   provider="$(printf '%s\n' "$status_json" \
     | sed -n 's/.*"embed_provider": *"\([^"]*\)".*/\1/p' | head -n 1)"
   installed="$(printf '%s\n' "$status_json" \
     | sed -n 's/.*"embed_provider_installed": *\(true\|false\).*/\1/p' | head -n 1)"
-  [ -n "$provider$installed" ] && printf '%s %s\n' "$provider" "$installed"
+  ready="$(printf '%s\n' "$status_json" \
+    | sed -n 's/.*"embed_provider_ready": *\(true\|false\).*/\1/p' | head -n 1)"
+  [ -n "$provider$installed" ] && printf '%s %s%s\n' "$provider" "$installed" "${ready:+ $ready}"
 }
 
 store_mtime() {
@@ -613,10 +718,10 @@ run_embed_piggyback() {
       log "$name: terminal marker cleared (store mtime changed at $store_dir) — resuming embed"
       rm -f "$marker"
     elif [ -n "$recorded_cause" ] && { [ "$cause" != "$recorded_cause" ] || [ "$store_dir" != "$recorded_store" ]; }; then
-      log "$name: terminal marker cleared (provider, install or store path changed: '$recorded_cause' at $recorded_store -> '$cause' at $store_dir) — resuming embed"
+      log "$name: terminal marker cleared (provider, install, key or store path changed: '$recorded_cause' at $recorded_store -> '$cause' at $store_dir) — resuming embed"
       rm -f "$marker"
     else
-      log "$name: embed suppressed (terminal condition persists: $recorded_reason; it clears when the store at $store_dir, the provider in force or its install changes)"
+      log "$name: embed suppressed (terminal condition persists: $recorded_reason; it clears when the store at $store_dir, the provider in force, its install or its API key changes)"
       return 0
     fi
   fi
@@ -632,7 +737,7 @@ run_embed_piggyback() {
     reason="$(sed -n 's/.*"message": *"\([^"]*\)".*/\1/p' "$embed_err" | head -n 1 | cut -c1-200)"
     [ -n "$reason" ] || reason="exit 78 with no parseable error envelope"
     printf '%s\n%s\n%s\n%s\n' "$store_dir" "$(store_mtime "$store_dir")" "$reason" "$cause" > "$marker"
-    log "TERMINAL: embed for $name requires operator action ($reason) — suppressing retries until the store, the provider in force or its install changes"
+    log "TERMINAL: embed for $name requires operator action ($reason) — suppressing retries until the store, the provider in force, its install or its API key changes"
   else
     log "$name: embed FAILED (exit $rc, non-fatal; next tick retries)"
   fi
@@ -676,8 +781,18 @@ run_llm() {
   # LLM stage), but an older installed CLI still has structural stages and
   # needs it to keep them out of this lane. Drop it once no host runs a CLI
   # that predates the cut.
-  local name="$1"
-  if ! "$ATIF_SQL" analyze --no-dry-run --llm-only --max-sessions 1000000 --max-cost-usd 1000000 >> "$LOG" 2>&1 9>&-; then
+  #
+  # EXIT 78 IS AN OPERATOR SIGNAL: a model host the run calls has no
+  # credential, or answered with a named misconfiguration (a refused key or
+  # permission, a model it does not have, a used-up quota). The lane runs
+  # once a day, so it keeps trying and says TERMINAL each time until someone
+  # acts.
+  local name="$1" rc=0
+  "$ATIF_SQL" analyze --no-dry-run --llm-only --max-sessions 1000000 --max-cost-usd 1000000 >> "$LOG" 2>&1 9>&- || rc=$?
+  if [ "$rc" -eq 78 ]; then
+    log "TERMINAL: LLM refresh for $name requires operator action (exit 78, see above): a model host has no credential or rejected the run"
+    return 1
+  elif [ "$rc" -ne 0 ]; then
     log "$name: LLM refresh FAILED (see above)"
     return 1
   fi

@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import subprocess
+import typing
 from pathlib import Path
 from typing import Any
 
@@ -209,7 +210,8 @@ class TestInstallCommand:
         lines = capsys.readouterr().out.splitlines()
         first_lane_line = next(i for i, line in enumerate(lines) if not line.startswith("#"))
         note = "\n".join(lines[:first_lane_line])
-        assert "call a paid model on Amazon Bedrock, unattended" in note
+        assert "two of these lanes can call a paid model, unattended" in note
+        assert "which calls paid models on the host ATIF_SQL_LLM_HOST names" in note
         assert f"`atif-sql {EMBED_LANE_COMMAND}`" in note
         assert f"`atif-sql {LLM_LANE_COMMAND}`" in note
         assert "neither bounds what this lane spends" in note
@@ -898,3 +900,146 @@ class TestStatusReadsWhatTheScriptRotates:
         }
         assert lanes["materialize"]["last_complete"] is not None
         assert lanes["materialize"]["last_complete"]["exit"] == 0
+
+
+#: A stand-in CLI for the keys-file tests. It never prints a value: for each
+#: variable it records `match` (the made-up value the test wrote beside it),
+#: `other` (set to something else) or `unset`.
+_KEY_RECORDING_CLI = """#!/usr/bin/env bash
+here="$(dirname "$0")"
+case "${1:-}" in
+  --help) echo "  materialize  status  embed  analyze" ;;
+  status) echo '{}' ;;
+  embed|analyze)
+    line="$1"
+    for name in OPENAI_API_KEY ANTHROPIC_API_KEY GOOGLE_API_KEY GEMINI_API_KEY CO_API_KEY NOT_A_KEY; do
+      if [ -z "${!name+x}" ]; then line="$line $name=unset"
+      elif [ "${!name}" = "$(cat "$here/expect-$name" 2>/dev/null)" ]; then line="$line $name=match"
+      else line="$line $name=other"
+      fi
+    done
+    echo "$line" >> "$here/calls.log"
+    ;;
+esac
+exit 0
+"""
+
+
+@pytest.mark.skipif(
+    shutil.which("bash") is None or shutil.which("flock") is None,
+    reason="the refresh script needs bash and util-linux flock",
+)
+class TestTheLanesReadApiKeysFromAFile:
+    """Cron gives a lane a bare environment, so a vendor's API key reaches it through a file.
+
+    Runs the real refresh script against a stand-in CLI that records which
+    key variables it was given. Every key here is made up. The script's own
+    selftest covers the same ground and more (the other lanes, a traced
+    shell); these cases are the ones the gate runs.
+    """
+
+    MADE_UP: typing.ClassVar[dict[str, str]] = {
+        "OPENAI_API_KEY": "made-up-openai-0001",
+        "ANTHROPIC_API_KEY": "made-up-anthropic-0002",
+        "GOOGLE_API_KEY": "made-up-google-0003",
+        "GEMINI_API_KEY": "made-up-gemini#0004",
+        "CO_API_KEY": "made-up cohere 0005",
+    }
+
+    def _run(
+        self, tmp_path: Path, lane: str, keys_text: str | None, mode: int = 0o600, **extra: str
+    ) -> tuple[str, str]:
+        """Run ``lane`` once; return ``(what the stand-in CLI recorded, the lane log)``."""
+        cli = tmp_path / "atif-sql"
+        cli.write_text(_KEY_RECORDING_CLI)
+        cli.chmod(0o755)
+        for name, value in self.MADE_UP.items():
+            (tmp_path / f"expect-{name}").write_text(value)
+        home = tmp_path / "home"
+        (home / ".claude" / "projects").mkdir(parents=True, exist_ok=True)
+        keys = tmp_path / "api-keys.env"
+        if keys_text is not None:
+            keys.write_text(keys_text)
+            keys.chmod(mode)
+        run_dir = tmp_path / "run"
+        env = {
+            "HOME": str(home),
+            "PATH": os.environ["PATH"],
+            "ATIF_SQL_CLI": str(cli),
+            "ATIF_SQL_REFRESH_RUN_DIR": str(run_dir),
+            "ATIF_SQL_API_KEYS_FILE": str(keys),
+            "ATIF_SQL_BEDROCK_TOKEN_FILE": str(tmp_path / "no-token"),
+            # The memory scope is the selftest's subject; these tests need none.
+            f"ATIF_SQL_REFRESH_MEMORY_MAX_{lane.upper()}": "off",
+            **extra,
+        }
+        result = subprocess.run(  # noqa: S603 - argv is bash plus the repo's own script
+            [shutil.which("bash") or "bash", str(REFRESH_SCRIPT), lane],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr[:500]
+        calls = tmp_path / "calls.log"
+        log = (run_dir / "atif-sql-refresh.log").read_text()
+        for value in self.MADE_UP.values():
+            assert value not in log
+            assert value not in result.stdout + result.stderr
+        return (calls.read_text() if calls.exists() else ""), log
+
+    def test_each_known_key_reaches_the_lane_that_can_spend_and_nothing_else_does(
+        self, tmp_path: Path
+    ) -> None:
+        marker = tmp_path / "ran-a-command"
+        keys_text = "\n".join(
+            [
+                "# keys for the scheduled lanes",
+                f"OPENAI_API_KEY={self.MADE_UP['OPENAI_API_KEY']}",
+                f'export ANTHROPIC_API_KEY="{self.MADE_UP["ANTHROPIC_API_KEY"]}"',
+                f"  GOOGLE_API_KEY = '{self.MADE_UP['GOOGLE_API_KEY']}'  ",
+                f"GEMINI_API_KEY={self.MADE_UP['GEMINI_API_KEY']}",
+                f"CO_API_KEY={self.MADE_UP['CO_API_KEY']}",
+                "NOT_A_KEY=1",
+                "a-pasted-secret-with-no-name",
+                f"PATH=$(touch {marker})",
+                "",
+            ]
+        )
+        calls, log = self._run(tmp_path, "materialize", keys_text)
+        assert calls == (
+            "embed OPENAI_API_KEY=match ANTHROPIC_API_KEY=match GOOGLE_API_KEY=match "
+            "GEMINI_API_KEY=match CO_API_KEY=match NOT_A_KEY=unset\n"
+        )
+        # The file is parsed, never run, and a line it can't take is named by number alone.
+        assert not marker.exists()
+        assert "api-keys.env: ignored line(s) 7 8 9 " in log
+        assert "a-pasted-secret-with-no-name" not in log
+
+    @pytest.mark.parametrize("mode", [0o640, 0o604, 0o644])
+    def test_a_file_others_can_read_is_not_read_and_the_lane_says_so(
+        self, tmp_path: Path, mode: int
+    ) -> None:
+        keys_text = f"OPENAI_API_KEY={self.MADE_UP['OPENAI_API_KEY']}\n"
+        calls, log = self._run(tmp_path, "llm", keys_text, mode=mode)
+        assert calls.startswith("analyze OPENAI_API_KEY=unset ")
+        assert f"api-keys.env has mode {mode:o}" in log
+        assert "no API key loaded from it" in log
+
+    def test_the_files_value_replaces_an_inherited_one(self, tmp_path: Path) -> None:
+        keys_text = f"OPENAI_API_KEY={self.MADE_UP['OPENAI_API_KEY']}\n"
+        calls, _ = self._run(
+            tmp_path,
+            "llm",
+            keys_text,
+            OPENAI_API_KEY="inherited",
+            CO_API_KEY=self.MADE_UP["CO_API_KEY"],
+        )
+        assert calls.startswith("analyze OPENAI_API_KEY=match ANTHROPIC_API_KEY=unset ")
+        assert " CO_API_KEY=match " in calls
+
+    def test_no_file_is_silent(self, tmp_path: Path) -> None:
+        calls, log = self._run(tmp_path, "llm", None)
+        assert calls.startswith("analyze OPENAI_API_KEY=unset ")
+        assert "api-keys.env" not in log
