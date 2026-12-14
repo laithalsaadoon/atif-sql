@@ -303,7 +303,7 @@ Python over `git ls-files`; the fourth is reading.
    (`from M import NAME`, relative imports included), reads it through that module under any alias
    (`M.NAME`), or spells the dotted path in a string. `ast.walk` descends into function bodies, so
    an import deferred into a command body counts; that matters here because atif-cli defers its
-   heavy imports for the lean-import test (`packages/atif-cli/tests/test_lean_import.py:42`).
+   heavy imports for the lean-import test (`packages/atif-cli/tests/test_lean_import.py:52`).
 4. **Read.** 31 names had matches that resolved to none of those forms, and each match was read.
    Seventeen name another object (a method, a same-named definition in another member, an English
    word) or name this one in prose only, as `CONFORMING.md` names `require_transcript_file`, and are
