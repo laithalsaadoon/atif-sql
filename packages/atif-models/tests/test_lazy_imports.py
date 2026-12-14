@@ -80,6 +80,16 @@ def test_checking_bedrocks_readiness_loads_the_aws_sdk_core_and_nothing_else() -
     assert _loaded(probe) == {"botocore"}
 
 
+def test_the_static_bedrock_check_loads_no_sdk_at_all() -> None:
+    """The check a status display makes reads the environment and two files, with no SDK."""
+    probe = (
+        "from atif_models.infrastructure import readiness\n"
+        "report = readiness.check_host('bedrock', static_only=True)\n"
+        "assert report.ready and report.checked\n"
+    )
+    assert _loaded(probe) == set()
+
+
 @pytest.mark.parametrize(
     "target",
     [

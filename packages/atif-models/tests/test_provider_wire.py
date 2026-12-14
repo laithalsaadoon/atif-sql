@@ -1694,6 +1694,45 @@ class TestLengthStopOnTheWire:
             )
 
 
+class TestKeyWithWhitespace:
+    """A key no HTTP client will put in a header is refused before a client is built from it."""
+
+    @pytest.mark.parametrize(
+        "value", ["sk-made-up-0001\n", "sk-made-up-0001\r", " sk-made-up-0001", "   "]
+    )
+    @pytest.mark.parametrize(
+        ("target", "variable"),
+        [
+            ("openai:gpt-6-luna", "OPENAI_API_KEY"),
+            ("anthropic:claude-haiku-5-5", "ANTHROPIC_API_KEY"),
+            ("google:gemini-4-hydrogen", "GOOGLE_API_KEY"),
+            ("bedrock:gpt-6-luna", "AWS_BEARER_TOKEN_BEDROCK"),
+            ("bedrock:claude-haiku-5-5", "AWS_BEARER_TOKEN_BEDROCK"),
+        ],
+    )
+    def test_a_key_with_whitespace_at_an_end_ends_the_run_before_any_request(
+        self,
+        target: str,
+        variable: str,
+        value: str,
+        monkeypatch: pytest.MonkeyPatch,
+        captured_logs: list[str],
+    ):
+        """An HTTP client refuses such a header, so each unit would make ten attempts at nothing."""
+        monkeypatch.setenv(variable, value)
+        wire = Wire((200, ok_reply(target)))
+        with pytest.raises(ProviderMisconfigured) as caught:
+            run(wire_provider(target, wire))
+        assert wire.sent == []
+        assert caught.value.host == resolve_model(target).host
+        assert variable in caught.value.hint
+        assert "whitespace" in caught.value.hint
+        assert "sk-made-up" not in str(caught.value) + caught.value.hint
+        assert "[credential]" not in str(caught.value)
+        assert not [line for line in captured_logs if "model request retry" in line]
+        assert check_host(resolve_model(target).host).ready is False, "readiness says the same"
+
+
 def test_the_fixture_reply_is_the_schema_the_tests_validate() -> None:
     """Anti-vacuity: the canned answer parses, so a refusal or failure test fails for its reason."""
     assert Triage.model_validate_json(OK_JSON).verdict is Verdict.BUG

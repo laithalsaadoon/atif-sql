@@ -37,8 +37,11 @@ environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` or
   builds the adapter for a spec. Building it makes no client and reads no
   credential.
 - `atif_models.infrastructure.readiness`: `check_host` / `check_hosts`: is a
-  host's credential present, and which variable is missing. Never returns a
-  value.
+  host's credential present and sendable, and which variable is missing.
+  Never returns a value and never raises for a credential source that fails.
+  `static_only=True` reads only what is written down (key variables, static
+  keys in the AWS files) and reports "not checked" where the AWS credential
+  chain would have to run a helper or call a service.
 - `atif_models.infrastructure.settings`: `ATIF_SQL_LLM_*` env settings: the
   host, the family, the per-pipeline size, model and effort overrides.
 

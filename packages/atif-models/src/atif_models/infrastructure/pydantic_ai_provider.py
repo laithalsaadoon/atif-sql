@@ -141,6 +141,7 @@ if TYPE_CHECKING:
     from tenacity import RetryCallState
 
     from atif_models.domain.registry import Host
+    from atif_models.infrastructure.readiness import HostReadiness
 
 # pydantic-ai can print a banner on a process's first agent run and, from the
 # banner, start a daily request for its latest version. This adapter never
@@ -392,12 +393,29 @@ def fold_enum_case(value: Any, node: dict[str, Any], defs: dict[str, Any]) -> An
     return folded
 
 
+def _no_credential(report: HostReadiness) -> ProviderMisconfigured:
+    """The run-ending error for a host the readiness check found not ready.
+
+    Built from the readiness check's own report, so the two never disagree:
+    a missing key, a key with whitespace at an end (which no HTTP client
+    will put in a header), and for the bedrock host an AWS credential chain
+    that finds nothing or fails.
+    """
+    host = report.host
+    if not report.missing:
+        msg = f"the API key for the {host} host cannot be sent as it is"
+    elif host == "bedrock":
+        msg = "no AWS credentials for the bedrock host"
+    else:
+        msg = f"no API key for the {host} host"
+    return ProviderMisconfigured(msg, host=host, hint=report.hint)
+
+
 def _require_key(host: Host) -> str:
     """The API key in ``host``'s variable, or :class:`ProviderMisconfigured`."""
     key = host_api_key(host)
     if key is None:
-        msg = f"no API key for the {host} host"
-        raise ProviderMisconfigured(msg, host=host, hint=readiness_hint(host))
+        raise _no_credential(check_host(host))
     return key
 
 
@@ -409,9 +427,9 @@ def _require_aws_credentials() -> None:
     none (a bare ``RuntimeError`` from one). Asking first gives one error
     with the hint.
     """
-    if not check_host("bedrock").ready:
-        msg = "no AWS credentials for the bedrock host"
-        raise ProviderMisconfigured(msg, host="bedrock", hint=readiness_hint("bedrock"))
+    report = check_host("bedrock")
+    if not report.ready:
+        raise _no_credential(report)
 
 
 @functools.cache
