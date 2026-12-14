@@ -833,16 +833,123 @@ class TestErrorTaxonomy:
             _docs(embedder, [f"text {i}" for i in range(64)])
         assert excinfo.value.hint is not None
         assert "ATIF_SQL_OUTPUT_DIMENSION" in excinfo.value.hint
-        # 64 texts are halved down to one, then two more are refused alone: far from 64 requests.
-        assert len(model.calls) < 16
+        # 64 texts are halved down to one text (7 requests), and two more are refused alone
+        # (3 requests). From there no request is narrowed: the last text and the four halves
+        # still waiting go once each. 15 requests, where narrowing all of it takes 127.
+        assert [len(sent) for sent in model.sent] == [
+            *(64, 32, 16, 8, 4, 2, 1),
+            *(1, 2, 1),
+            *(1, 4, 8, 16, 32),
+        ]
 
-    def test_a_single_refused_text_with_nothing_answered_is_terminal(self) -> None:
-        """A first run bounded to one row must not report a quiet success."""
+    def test_one_refused_text_with_nothing_answered_costs_its_row_and_not_the_run(
+        self, messages: list[tuple[str, str]]
+    ) -> None:
+        """One refusal can be about that one text; a run whose only pending row it is goes on."""
         model = FakeModel(_always(lambda: _http(ModelRequestRejectedError, 422, "bad request")))
         embedder = _embedder(model)
-        with pytest.raises(EmbeddingProviderMisconfigured, match="bad request"):
-            _docs(embedder, ["only"])
+        assert _docs(embedder, ["only"]) == [None]
         assert len(model.calls) == 1
+        assert any(
+            level == "ERROR" and "refused one text" in m and "bad request" in m
+            for level, m in messages
+        )
+        # Two texts refused alone are still short of the three that end a run.
+        assert _docs(embedder, ["again"]) == [None]
+
+    def test_three_texts_refused_alone_with_nothing_answered_end_the_run(self) -> None:
+        """Then the refusal is about the request (a width, a model), and the run says so."""
+        model = FakeModel(_always(lambda: _http(ModelRequestRejectedError, 422, "bad request")))
+        embedder = _embedder(model, "openai", batch_size=1, embed_concurrency=1)
+        with pytest.raises(EmbeddingProviderMisconfigured, match="bad request") as excinfo:
+            _docs(embedder, ["a", "b", "c"])
+        assert excinfo.value.terminal is True
+        assert excinfo.value.hint is not None
+        assert "ATIF_SQL_OUTPUT_DIMENSION" in excinfo.value.hint
+        with pytest.raises(EmbeddingProviderMisconfigured, match="bad request"):
+            _docs(embedder, ["d"])
+        assert model.sent == [["a"], ["b"], ["c"]]
+
+    def test_the_three_refusals_are_counted_across_the_calls_of_a_run(self) -> None:
+        model = FakeModel(_always(lambda: _http(ModelRequestRejectedError, 422, "bad request")))
+        embedder = _embedder(model, "openai", batch_size=1, embed_concurrency=1)
+        assert _docs(embedder, ["a", "b"]) == [None, None]
+        with pytest.raises(EmbeddingProviderMisconfigured, match="bad request"):
+            _docs(embedder, ["c"])
+        assert model.sent == [["a"], ["b"], ["c"]]
+
+    @pytest.mark.parametrize("refused", [1, 3, 5])
+    @pytest.mark.parametrize("concurrency", [1, 4])
+    def test_refused_texts_beside_throttled_requests_are_not_a_misconfiguration(
+        self, refused: int, concurrency: int, messages: list[tuple[str, str]]
+    ) -> None:
+        """A request that was throttled to exhaustion was never judged.
+
+        With nothing answered and some texts refused, the provider may be
+        refusing the configuration or only those texts. The slots are
+        ``None`` and the next run tries again; the run is not ended as one a
+        person has to fix.
+        """
+
+        def respond(call: Call, _number: int) -> Sequence[Sequence[float]]:
+            if any(text.startswith("bad") for text in call.texts):
+                raise _http(ModelRequestRejectedError, 400, "this one input is not accepted")
+            raise _http(ModelRateLimitError, 429, "slow down")
+
+        model = FakeModel(respond)
+        embedder = _embedder(model, "openai", batch_size=2, embed_concurrency=concurrency)
+        # The throttled request goes first, so it is in the call whatever the refusals stop.
+        texts = ["x0", "x1", *(f"bad{i}" for i in range(refused)), "x2", "x3"]
+        assert _docs(embedder, texts) == [None] * len(texts)
+        assert not any("misconfig" in m.lower() for _, m in messages)
+
+        # The next call starts its own count: one more refusal alone is one more row.
+        assert _docs(embedder, ["bad again"]) == [None]
+
+    def test_a_call_that_ends_with_no_verdict_leaves_the_next_one_free_to_embed(self) -> None:
+        answering = False
+
+        def respond(call: Call, _number: int) -> Sequence[Sequence[float]]:
+            if answering:
+                return [_vector(text) for text in call.texts]
+            if any(text.startswith("bad") for text in call.texts):
+                raise _http(ModelRequestRejectedError, 400, "not accepted")
+            raise _http(ModelRateLimitError, 429, "slow down")
+
+        model = FakeModel(respond)
+        embedder = _embedder(model, "openai", batch_size=1, embed_concurrency=1)
+        assert _docs(embedder, ["x0", "bad0", "bad1", "bad2", "x1"]) == [None] * 5
+        answering = True
+        assert _docs(embedder, ["x1", "x2"]) == [_vector("x1"), _vector("x2")]
+
+    def test_three_refused_texts_at_the_head_of_a_run_do_not_end_it(self) -> None:
+        """Texts the provider never takes stay pending, so they lead every later run.
+
+        After the third is refused alone nothing has been answered yet, and
+        the texts behind them are still sent: the first answer shows the
+        refusals were about those three.
+        """
+
+        def respond(call: Call, _number: int) -> Sequence[Sequence[float]]:
+            if any(text.startswith("bad") for text in call.texts):
+                raise _http(ModelRequestRejectedError, 400, "not accepted")
+            return [_vector(text) for text in call.texts]
+
+        model = FakeModel(respond)
+        embedder = _embedder(model, "openai", embed_concurrency=1)
+        texts = ["bad0", "bad1", "bad2", "a", "b", "c", "d", "e"]
+        assert _docs(embedder, texts) == [None, None, None, *(_vector(t) for t in texts[3:])]
+        assert model.sent == [
+            texts,
+            texts[:4],
+            texts[:2],
+            ["bad0"],
+            ["bad1"],
+            ["bad2", "a"],
+            ["bad2"],
+            ["a"],
+            texts[4:],
+        ]
 
     def test_an_exhausted_quota_keeps_what_was_embedded_and_stops_the_next_call(
         self, messages: list[tuple[str, str]]

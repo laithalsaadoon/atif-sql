@@ -16,7 +16,9 @@ call; this module owns everything the port asks for around it:
   are turned off where its client is built, so attempts do not multiply.
 * **A refused request.** A rejected key or an unknown model ends the run with
   :class:`~atif_embed.domain.errors.EmbeddingProviderMisconfigured`: no
-  sibling request can succeed under it. A request refused for another reason
+  sibling request can succeed under it. So does a call that ends with three
+  texts refused alone, nothing ever answered and no request failed
+  transiently. A request refused for another reason
   is halved until the text at fault is alone, so one text the provider will
   not take costs one row and not the run. A text refused as too long is
   halved and sent again. A request that raises an error of no pydantic-ai
@@ -115,7 +117,10 @@ REQUEST_TIMEOUT_SECONDS = 600.0
 SHRINK_STEPS = 3
 
 #: Texts refused one at a time, with no request yet answered, before the
-#: refusal is taken to be about the configuration and ends the run.
+#: refusals are suspected to be about the configuration (a width or a model
+#: the provider won't take) and not about those texts. One refusal, or two,
+#: can be a text the provider will never take, and such a row must not end
+#: every run it is pending in.
 _REFUSALS_BEFORE_GIVING_UP = 3
 
 
@@ -410,6 +415,11 @@ class PydanticAiEmbedder:
         #: Single texts the provider has refused, and the last such refusal.
         self._refusals = 0
         self._last_refusal: Exception | None = None
+        #: True once a request of the current ``embed_documents`` call has
+        #: failed for good on a transient error or on an exhausted quota: the
+        #: provider never judged that request, so the call can't show that it
+        #: refuses everything.
+        self._unjudged = False
         #: Set once no further request can succeed: the key or the model was
         #: rejected, or the account is out of quota. A request not yet sent
         #: raises it instead of calling the provider, and so does the next call.
@@ -436,6 +446,11 @@ class PydanticAiEmbedder:
         (:class:`~atif_embed.domain.ports.ReportsShortenedTexts`).
         """
         return frozenset(self._shortened)
+
+    def _begin_call(self) -> None:
+        """Forget what the last ``embed_documents`` call recorded about its own requests."""
+        self._shortened = set()
+        self._unjudged = False
 
     def _embedder(self, loop: asyncio.AbstractEventLoop | None) -> Embedder:
         """The pydantic-ai embedder for ``loop``, built on first use."""
@@ -534,7 +549,11 @@ class PydanticAiEmbedder:
         return EmbeddingProviderMisconfigured(msg, hint=hint)
 
     def _failed(self, exc: Exception, texts: int) -> list[list[float] | None]:
-        """``None`` slots for a request that failed for good, logged; quota exhaustion is remembered."""
+        """``None`` slots for a request that failed for good, logged.
+
+        Quota exhaustion is remembered for the calls that follow, and a
+        transient failure or an exhausted quota for the rest of this one.
+        """
         from pydantic_ai.exceptions import ModelQuotaExceededError
 
         logger.error(
@@ -544,6 +563,8 @@ class PydanticAiEmbedder:
             type(exc).__name__,
             exc,
         )
+        if _is_transient(exc) or isinstance(exc, ModelQuotaExceededError):
+            self._unjudged = True
         if isinstance(exc, ModelQuotaExceededError):
             msg = (
                 f"the account behind the {self._spec.name} embedding provider is out of "
@@ -557,24 +578,29 @@ class PydanticAiEmbedder:
         return [None] * texts
 
     def _refused(self, exc: Exception) -> None:
-        """Record one text the provider refused on its own; its slot is ``None``.
-
-        Raises
-        ------
-        EmbeddingProviderMisconfigured
-            Several texts were refused alone and the provider has answered
-            nothing yet, so the refusal is about the request and not the text.
-        """
+        """Record one text the provider refused on its own; its slot is ``None``."""
         self._refusals += 1
         self._last_refusal = exc
-        if not self._answered and self._refusals >= _REFUSALS_BEFORE_GIVING_UP:
-            raise self._misconfigured(exc) from exc
         logger.error(
             "The {} provider refused one text ({}: {}); that row stays unembedded",
             self._spec.name,
             type(exc).__name__,
             exc,
         )
+
+    def _suspected(self) -> bool:
+        """True while the refusals so far may be about the configuration.
+
+        That is :data:`_REFUSALS_BEFORE_GIVING_UP` texts refused alone and no
+        request ever answered. While it holds, a refused request of several
+        texts is not narrowed: under a width or a model the provider won't
+        take, narrowing every request down to single texts is hundreds of
+        requests that all end the same way. Requests are still sent whole,
+        so one that is answered ends the suspicion. :meth:`embed_documents`
+        decides at the end of the call, when every request's outcome is
+        known, whether the suspicion ends the run.
+        """
+        return not self._answered and self._refusals >= _REFUSALS_BEFORE_GIVING_UP
 
     async def _embed_group(
         self, embedder: Embedder, texts: list[str], *, start: int, halvings: int = SHRINK_STEPS
@@ -588,7 +614,7 @@ class PydanticAiEmbedder:
         Raises
         ------
         EmbeddingProviderMisconfigured
-            The key or the model was rejected, or every text was refused.
+            The key or the model was rejected.
         """
         from pydantic_ai.exceptions import (
             ModelAPIError,
@@ -675,6 +701,16 @@ class PydanticAiEmbedder:
         )
 
         refused = isinstance(problem, ModelRequestRejectedError)
+        if len(texts) > 1 and refused and self._suspected():
+            logger.error(
+                "The {} provider refused a request of {} texts ({}: {}), as it has refused "
+                "every text so far; not narrowing it",
+                self._spec.name,
+                len(texts),
+                type(problem).__name__,
+                problem,
+            )
+            return [None] * len(texts)
         if len(texts) > 1:
             logger.warning(
                 "{} ({}: {}); sending it as two halves",
@@ -744,16 +780,19 @@ class PydanticAiEmbedder:
         Raises
         ------
         EmbeddingProviderMisconfigured
-            The key or the model was rejected, or the provider refused every
-            text it was sent. No sibling request can succeed under that, so
-            the run ends instead of filling its slots with ``None``.
+            The key or the model was rejected; or the call ended with three
+            or more texts refused alone, nothing ever answered, and no
+            request failed transiently or for want of quota. No sibling
+            request can succeed under that, so the run ends instead of
+            filling its slots with ``None``. Fewer refusals, or refusals
+            beside a request the provider never judged, are ``None`` slots.
         EmbeddingProviderUnavailable
             The account ran out of quota in an earlier call, or in this one
             before any vector came back.
         EmbeddingProviderNotInstalled
             The provider's client library is not installed.
         """
-        self._shortened = set()
+        self._begin_call()
         if not texts:
             return []
         if self._halt is not None:
@@ -826,9 +865,23 @@ class PydanticAiEmbedder:
             elapsed,
             embedded / elapsed if elapsed > 0 else 0.0,
         )
-        if self._last_refusal is not None and not self._answered:
-            self._halt = self._misconfigured(self._last_refusal)
-            raise self._halt from self._last_refusal
+        refusal = self._last_refusal
+        if refusal is not None and self._suspected():
+            if not self._unjudged:
+                self._halt = self._misconfigured(refusal)
+                raise self._halt from refusal
+            # The provider refused texts and answered nothing, but it never
+            # judged the requests that failed transiently, so nothing shows
+            # it refuses everything. The count starts again: carried into the
+            # next call, it would stop that call's refused requests from
+            # being narrowed before anything there was tried.
+            logger.warning(
+                "The {} provider refused {} texts and answered none, beside requests that "
+                "failed transiently; taking the refusals to be about those texts",
+                self._spec.name,
+                self._refusals,
+            )
+            self._refusals = 0
         if self._halt is not None and embedded == 0:
             raise self._halt
         return vectors
