@@ -195,7 +195,7 @@ import-graph query reaches it.
 | `ConversionOutput`: the frozen dataclass that DOES cross the boundary as an import | direct import | yes | `packages/atif-corpus/src/atif_corpus/domain/ports.py:65-66` |
 | `EmbeddingProvider` / `VectorStorePort` / `TextRowsPort` ← the one embed use case, under `if TYPE_CHECKING:` | direct import | yes | `packages/atif-embed/src/atif_embed/application/embed.py:38`, `packages/atif-embed/src/atif_embed/application/embed.py:49-50`, `packages/atif-embed/src/atif_embed/application/embed.py:68-70` |
 | The production adapters (three embedding adapters, the Lance store, and the corpus text-rows reader), none importing its Protocol | indirect | yes | `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:285`, `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:432`, `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:386`, `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:598`, `packages/atif-embed/src/atif_embed/infrastructure/corpus_text_rows.py:229` |
-| `test_converter_adapter.py`: imports `ConverterPort` and binds `RealConverter` to it by annotation; `test_embed_ports.py` and `test_models_ports.py` do the same for the embed and model ports | test | yes | `packages/atif-cli/tests/test_converter_adapter.py:17` and `packages/atif-cli/tests/test_converter_adapter.py:92`, `packages/atif-embed/tests/test_embed_ports.py:29` |
+| `test_converter_adapter.py`: imports `ConverterPort` and binds `RealConverter` to it by annotation; `test_embed_ports.py` and `test_models_ports.py` do the same for the embed and model ports | test | yes | `packages/atif-cli/tests/test_converter_adapter.py:17` and `packages/atif-cli/tests/test_converter_adapter.py:92`, `packages/atif-embed/tests/test_embed_ports.py:32-37` |
 | `[tool.coverage.report] exclude_also`: a bare `...` line is excluded because a Protocol body is a signature | config | no | `pyproject.toml:664-667` |
 
 ### Blast-radius notes
@@ -221,10 +221,11 @@ import-graph query reaches it.
   raising.** That is what bounds loss: a terminally failing batch must not discard sibling batches
   whose embeddings were already billed
   (`packages/atif-embed/src/atif_embed/domain/ports.py:51-58`). The vendor API adapter raises
-  for the failures no sibling batch can survive: a rejected key or model, or a provider that
-  refused each text it was sent, raises the terminal `EmbeddingProviderMisconfigured`, and an
-  exhausted quota raises `EmbeddingProviderUnavailable` once no vector came back
-  (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:616-627`).
+  for the failures no sibling batch can survive: a rejected key or model raises the terminal
+  `EmbeddingProviderMisconfigured`, and so does a call that ends with three or more texts
+  refused one at a time, no request answered, and none lost to a transient failure or a
+  used-up quota. An exhausted quota raises `EmbeddingProviderUnavailable` once no vector came
+  back (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:780-793`).
 
 ## The import-linter contracts
 
@@ -305,7 +306,7 @@ driving the CLI reads, so the dict is the surface, not the individual numbers, a
 | `atif_cli.read`: `invalid_input`, and `session_not_found`, `ambiguous_session`, and `step_not_found` through one `EXIT_CODES[kind]` lookup | direct import | yes | `packages/atif-cli/src/atif_cli/read.py:70`, `packages/atif-cli/src/atif_cli/read.py:623`, `packages/atif-cli/src/atif_cli/read.py:650-676` |
 | `atif_cli.find`, `atif_cli.sessions`, `atif_cli.describe`: `invalid_input` for a flag value, the session lookup kinds in `find --session`, `catalog_error` for an unknown view | direct import | yes | `packages/atif-cli/src/atif_cli/find.py:496-502`, `packages/atif-cli/src/atif_cli/find.py:537`, `packages/atif-cli/src/atif_cli/sessions.py:103`, `packages/atif-cli/src/atif_cli/describe.py:59` |
 | `atif_cli.lake`, `atif_cli.corpus`: `lake_unavailable` and `lake_mismatch`, plus `runtime_error` when a file could not be compressed | direct import | yes | `packages/atif-cli/src/atif_cli/lake.py:64`, `packages/atif-cli/src/atif_cli/lake.py:338`, `packages/atif-cli/src/atif_cli/corpus.py:421-427` |
-| `atif_cli.app.registered_connection`: the connection `read`, `find`, `sessions`, and `describe` share, which exits `root_refused`, `invalid_input`, and `lake_unavailable` on their behalf | direct import | yes | `packages/atif-cli/src/atif_cli/app.py:2385-2498` |
+| `atif_cli.app.registered_connection`: the connection `read`, `find`, `sessions`, and `describe` share, which exits `root_refused`, `invalid_input`, and `lake_unavailable` on their behalf | direct import | yes | `packages/atif-cli/src/atif_cli/app.py:2646-2757` |
 | `atif_cli.duck_errors`: classifies `duckdb.Error` into parse / catalog / runtime plus `embedding_mismatch` | direct import | yes | `packages/atif-cli/src/atif_cli/duck_errors.py:27` and `packages/atif-cli/src/atif_cli/duck_errors.py:36-104` |
 | `atif_cli.cron`: the `install` / `status` companion to the cron lanes, which exits `invalid_input` when it can't find the refresh script; the lane itself, `scripts/atif-sql-refresh.sh`, suppresses retries on code 78 | direct import | likely | `packages/atif-cli/src/atif_cli/cron.py:38` and `packages/atif-cli/src/atif_cli/cron.py:490`, `scripts/atif-sql-refresh.sh:729` |
 | `ClassifiedError.to_payload()`: the JSON error envelope on non-TTY stderr | indirect | likely | `packages/atif-cli/src/atif_cli/errors.py:115-123` |

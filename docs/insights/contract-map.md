@@ -345,8 +345,8 @@ either a `layers` contract or a place in the `independence` list in the same com
   `PydanticAiStructuredProvider`, the adapter for the four hosts (`bedrock`, `openai`,
   `anthropic`, `google`). The spec's host and family pick one of five routes, each a pydantic-ai
   model class over a client (the table at
-  `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:14-22`, built by
-  `build_model` at `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:405-433`).
+  `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:14-23`, built by
+  `build_model` at `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:662-694`).
 - `packages/atif-models/tests/test_models_ports.py:33-44`: binds `PydanticAiStructuredProvider`
   to the port on each host by annotation, `isinstance`, and a member sweep.
 - `packages/atif-analytics/tests/analytics_fixtures.py:310`: the deterministic double.
@@ -375,7 +375,7 @@ class LlmStructuredProvider(Protocol):
 - **The error taxonomy has three classes, and each says what the caller does with the unit that
   raised it.** `RefusalError` is terminal for the unit, `ProviderUnavailable` is retryable, and
   `ProviderMisconfigured` is terminal for the run
-  (`packages/atif-models/src/atif_models/domain/ports.py:45-78`). The pipelines route on that
+  (`packages/atif-models/src/atif_models/domain/ports.py:48-87`). The pipelines route on that
   split. A refusal is recorded and checkpointed, and any other exception left in the dispatch
   result goes to the retry queue
   (`packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:247-274`). A
@@ -386,13 +386,13 @@ class LlmStructuredProvider(Protocol):
   `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:310-313`). The
   adapter maps each response onto the split: a `content_filter` finish reason raises
   `RefusalError` (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1075-1077`),
-  and a truncated response is retried once at one `EFFORT_DEGRADE` step lower before it raises
-  `ProviderUnavailable`
-  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:515-533`).
+  and a truncated response is retried once, at the next lower `EFFORT_DEGRADE` effort that
+  changes the request the host receives, before it raises `ProviderUnavailable`
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:867-886`).
   A failed request goes through `_domain_error`: a named configuration error is
-  `ProviderMisconfigured` (an authentication or permission failure, a model the host does not have, a feature the model lacks, a used-up quota, a missing key or SDK, or AWS credentials that do not resolve), and any other rejected request, a prompt over the
+  `ProviderMisconfigured` (an authentication or permission failure, a model the host does not have, a feature the model lacks, a used-up quota, a missing key or SDK, or AWS credentials or an AWS configuration that do not resolve), and any other rejected request, a prompt over the
   model's context window included, is `ProviderUnavailable`, which belongs to that one unit
-  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:568-592`).
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:937-975`).
 - **`usage` is a member of the Protocol, and the cost ceiling reads it with no fallback.**
   `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:87` and `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:142` both call `provider.usage.summary()`. The port
   declares the property and says why
@@ -597,19 +597,22 @@ class TextRowsPort(Protocol):
 **Assumptions consumers make:**
 
 - **`embed_documents` returns one slot per input text in input order, and the caller enforces it.**
-  `packages/atif-embed/src/atif_embed/application/embed.py:221` zips with `strict=True`, so a provider returning a different length raises
+  `packages/atif-embed/src/atif_embed/application/embed.py:230` zips with `strict=True`, so a provider returning a different length raises
   `ValueError` instead of misattributing vectors to texts.
 - **A `None` slot means "not embedded this run", not "failed the run".** The port documents bounded
-  loss at `packages/atif-embed/src/atif_embed/domain/ports.py:54-57`; `packages/atif-embed/src/atif_embed/application/embed.py:219-225` filters the `None`s, counts them as skipped, and
+  loss at `packages/atif-embed/src/atif_embed/domain/ports.py:54-57`; `packages/atif-embed/src/atif_embed/application/embed.py:228-234` filters the `None`s, counts them as skipped, and
   leaves those uuids for the next pass. The vendor API adapter raises instead for a failure no
-  sibling batch can survive: a rejected key or model, or a provider that refused each text it was
-  sent, raises the terminal `EmbeddingProviderMisconfigured`
-  (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:616-627`), and
+  sibling batch can survive: a rejected key or model raises the terminal
+  `EmbeddingProviderMisconfigured`, and so does a call that ends with three or more texts
+  refused one at a time, no request answered, and no request lost to a transient failure or a
+  used-up quota
+  (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:780-788`,
+  `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:868-872`), and
   `run_backfill` does not catch it.
 - **The store's `(model, dim)` stamp is checked BEFORE any append**, `packages/atif-embed/src/atif_embed/application/embed.py:197-205`, using the
   identity `table_identity()` returns; `None` there means empty and any provider may claim it.
 - **`add_chunk` accepts a polars frame with a fixed-size `pl.Array`, not a `pl.List`.**
-  The schema is built at `packages/atif-embed/src/atif_embed/application/embed.py:245-264` and the reason is stated at `packages/atif-embed/src/atif_embed/application/embed.py:251-253`: a variable-size
+  The schema is built at `packages/atif-embed/src/atif_embed/application/embed.py:254-273` and the reason is stated at `packages/atif-embed/src/atif_embed/application/embed.py:251-253`: a variable-size
   list is rejected by Lance for indexing.
 - **`iter_unembedded`'s laziness bounds only the CALLER's residency.** The port says so explicitly
   at `packages/atif-embed/src/atif_embed/domain/ports.py:136-139`: peak resident text inside an implementation is each adapter's own
@@ -618,7 +621,7 @@ class TextRowsPort(Protocol):
 - **Staleness is decided by hash, not by uuid presence.** A uuid under a different `text_hash` is
   yielded with `replaces_existing=True` (`packages/atif-embed/src/atif_embed/domain/ports.py:131-134`), and the caller must delete before
   appending or the uuid fans out to two vectors
-  (`packages/atif-embed/src/atif_embed/application/embed.py:233-240`).
+  (`packages/atif-embed/src/atif_embed/application/embed.py:242-249`).
 - **The CLI injects only the text-rows port.** `packages/atif-cli/src/atif_cli/app.py:3296-3302` calls
   `run_backfill` with `corpus_root`, `settings`, `text_rows` (`DuckDbTextRows`, wrapped in
   `LakeTextRows` unless `--no-lake` is passed), `limit`, and `dry_run`; the use case constructs the
@@ -1086,7 +1089,7 @@ rather than skipping a file that no longer contains the current version; the gua
   (`packages/atif-embed/src/atif_embed/domain/provider_table.py:113`, `:133`, `:154`, `:177`, `:200`,
   and `:223`). The row's `truncated` flag reads that cap
   (`packages/atif-embed/src/atif_embed/application/embed.py:193` and
-  `packages/atif-embed/src/atif_embed/application/embed.py:253`), and the vendor API adapter clips at
+  `packages/atif-embed/src/atif_embed/application/embed.py:229`), and the vendor API adapter clips at
   the same value (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:803`);
   the Bedrock and local adapters clip at the constant, which is their rows' cap
   (`packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:331`,
@@ -1109,7 +1112,8 @@ rather than skipping a file that no longer contains the current version; the gua
   atif-embed can't import each other, so no symbol ties the three. What counts as retryable is
   declared per adapter: the two pydantic-ai adapters retry on pydantic-ai's
   `TRANSIENT_MODEL_ERRORS`
-  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:553`,
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:746-759`, where
+  the `bedrock` host adds its `BEDROCK_RETRY_CODES`,
   `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:331-335`, where a
   timeout is added), and the Bedrock embedder retries on its own `RETRY_CODES` set of Bedrock
   error codes (`packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:61-72`), which its
