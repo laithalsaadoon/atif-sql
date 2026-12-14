@@ -247,6 +247,40 @@ class TestARealRunThatGetsPastTheCheck:
         assert [m["host"] for m in summary["models"]] == ["google"] * 4
         assert MADE_UP_KEY not in captured.out + captured.err
 
+    def test_the_host_of_a_stage_that_does_not_run_is_not_asked_for_a_credential(
+        self,
+        corpus: tuple[Path, Path],
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Review is sent to a host with no key, and review is off: the run starts.
+
+        The other half of ``test_a_stage_that_does_not_run_is_not_checked``,
+        which asks for review and is refused over the same host.
+        """
+        started: list[bool] = []
+
+        def run(settings: object, **flags: Any) -> dict[str, Any]:
+            del settings
+            started.append(flags["review"])
+            return {"dry_run": False}
+
+        monkeypatch.setenv("ATIF_SQL_LLM_HOST", "openai")
+        monkeypatch.setenv("OPENAI_API_KEY", MADE_UP_KEY)
+        monkeypatch.setenv("ATIF_SQL_LLM_MODEL_REVIEW", "anthropic:claude-sonnet-5-5")
+        monkeypatch.setattr("atif_analytics.application.analyze.run_analyze", run)
+        analyze(
+            no_dry_run=True,
+            since_days=None,
+            corpus_root=corpus[1],
+            lake=False,
+            fmt=OutputFormat.JSON,
+        )
+        captured = capsys.readouterr()
+        assert started == [False]
+        assert captured.err == ""
+        assert {m["host"] for m in json.loads(captured.out)["models"]} == {"openai"}
+
     def test_with_every_stage_skipped_there_is_no_host_to_check(
         self,
         corpus: tuple[Path, Path],
