@@ -34,13 +34,13 @@ These facts about the seam shape are worth carrying into every entry below. Firs
 abstractions are `typing.Protocol` classes, and all of them sit under a `domain/` package:
 `ConverterPort` at `packages/atif-corpus/src/atif_corpus/domain/ports.py:101`, `EmbeddingProvider`,
 `VectorStorePort`, and `TextRowsPort` at
-`packages/atif-embed/src/atif_embed/domain/ports.py:37`, `:65`, and `:89`, and
-`LlmStructuredProvider` at `packages/atif-models/src/atif_models/domain/ports.py:152`. No
+`packages/atif-embed/src/atif_embed/domain/ports.py:38`, `:88`, and `:112`, and
+`LlmStructuredProvider` at `packages/atif-models/src/atif_models/domain/ports.py:161`. No
 `abstractmethod` exists anywhere in the workspace, so adapters satisfy a port structurally. Second,
 the name `DomainError` is declared independently more than once (one base class per erroring package, at
 `packages/atif-converter/src/atif_converter/domain/errors.py:14`,
 `packages/atif-embed/src/atif_embed/domain/errors.py:14`, and
-`packages/atif-models/src/atif_models/domain/ports.py:41`), and they are unrelated types that
+`packages/atif-models/src/atif_models/domain/ports.py:44`), and they are unrelated types that
 share only a spelling.
 
 There is no HTTP or RPC surface: a grep for route decorators, `FastAPI(`, `APIRouter`, `add_route`,
@@ -238,7 +238,7 @@ output tokens for each Claude model it knows, at base rates, with cache reads ch
 it is counted in the macro's `unpriced_steps`. `sessions.total_cost_usd` doesn't read this table; it
 comes from the converter's vendored prices.
 
-`packages/atif-duck/src/atif_duck/domain/catalog.py:946-960`
+`packages/atif-duck/src/atif_duck/domain/catalog.py:947-961`
 
 ### `DomainError`
 
@@ -467,7 +467,7 @@ takes system text, a prompt, and a schema type, and raises `RefusalError` (termi
 `usage` member holds the running token totals of the provider's calls, which the cost ceiling
 prices a run from.
 
-`packages/atif-models/src/atif_models/domain/ports.py:151-178`
+`packages/atif-models/src/atif_models/domain/ports.py:160-187`
 
 ### `MACRO_NAMES`
 
@@ -529,7 +529,7 @@ The console-script entry point behind the `atif-sql` command; it replaces loguru
 with WARNING-and-up (`ATIF_SQL_LOG_LEVEL` widens it) so routine reads keep stderr quiet, then hands
 off to the cyclopts app and turns a cyclopts usage error into exit `64`.
 
-`packages/atif-cli/src/atif_cli/app.py:3927-3976`
+`packages/atif-cli/src/atif_cli/app.py:4326-4375`
 
 ### `MaterializationReport`
 
@@ -781,7 +781,7 @@ class RefusalError(DomainError):
 Terminal error for a model refusal (a content filter, or a refusal `finish_reason` or `stop_reason`),
 as distinct from a retryable provider fault.
 
-`packages/atif-models/src/atif_models/domain/ports.py:45-50`
+`packages/atif-models/src/atif_models/domain/ports.py:48-53`
 
 ### `register`
 
@@ -831,7 +831,7 @@ Creates the macros the static catalog declares. It runs after `register_views`, 
 binds a macro body when the macro is created. `skip_vss=True` leaves out `semantic_search` for a
 connection with no embeddings surface.
 
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2002-2299`
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2016-2313`
 
 ### `register_raw`
 
@@ -850,7 +850,7 @@ Creates the raw readers over one corpus. They are TEMP tables over the per-sessi
 and lazy views over a session's own parquet where it still carries current files. Each glob or file
 list is one bound parameter and never statement text. It returns `RawSources`.
 
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:638-1006`
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:642-1010`
 
 ### `register_views`
 
@@ -861,7 +861,7 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
 Creates the core views on top of the raw readers, in dependency order. It runs after
 `register_raw`.
 
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1025-1624`
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1029-1628`
 
 ### `registered_corpora`
 

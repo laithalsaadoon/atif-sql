@@ -63,7 +63,7 @@ Notes on the inputs:
   Scorecard, which grades the repository and names no source line. bandit's two warnings are the
   `B608` findings in `atif_cli.find`, described under that file below. Its other three are
   `LOW`-severity notes: the `subprocess` import and call that read the crontab
-  (`packages/atif-cli/src/atif_cli/cron.py:329`, `:335`) and a record-type constant it takes for a
+  (`packages/atif-cli/src/atif_cli/cron.py:379`, `:385`) and a record-type constant it takes for a
   password (`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:56`). `semgrep`
   reports three MD5 uses in `conformance/`, outside the scored tree, and the 72-hour dependency
   cooldown at `pyproject.toml:125`, which the comment at `:116-124` says is deliberate.
@@ -112,11 +112,11 @@ missing cost, not as an error.
 The composition root, and the only module that imports the other members together
 (`packages/atif-cli/src/atif_cli/app.py:3-9`). It has more commits than any other source file: 34,
 ten of them in the window. Its uncovered units sit in `status` (`:1485-1696`, the table rendering at
-`:1637-1663`), in `registered_connection` (`:2385-2498`), which every reading command opens the
-catalog through, and in `materialize` (`:1018-1216`). Two of those gaps are error paths a user meets:
-the exit 78 refusal when a pass is aimed at the other agent's corpus (`:1184-1193`), and the exit 64
-for a malformed `ATIF_SQL_QUERY_MEMORY_LIMIT` or `ATIF_SQL_QUERY_THREADS` (`:2436-2445`). It builds
-no SQL text of its own: `search_rows` (`:3536`) binds its values as parameters.
+`:1866-1892`), in `registered_connection` (`:2385-2498`), which every reading command opens the
+catalog through, and in `materialize` (`:1023-1221`). Two of those gaps are error paths a user meets:
+the exit 78 refusal when a pass is aimed at the other agent's corpus (`:1189-1198`), and the exit 64
+for a malformed `ATIF_SQL_QUERY_MEMORY_LIMIT` or `ATIF_SQL_QUERY_THREADS` (`:2697-2706`). It builds
+no SQL text of its own: `search_rows` (`:3935`) binds its values as parameters.
 
 ### `atif_analytics.application.use_cases.friction`
 
