@@ -33,7 +33,7 @@ body:
         - "atif-duck: DuckDB views and macros, the lake"
         - "atif-models: model alias registry, structured-output clients"
         - "atif-analytics: classify / conflicts / friction / perceived / narrate / review"
-        - "atif-embed: Bedrock or local embeddings, Lance store, backfill"
+        - "atif-embed: local or hosted embedding providers, Lance store, backfill"
         - "atif-cli: command surface"
         - "Docs, CI, or release tooling"
         - "Unsure / spans several"
@@ -88,8 +88,10 @@ body:
       description: >-
         `core` reads the materialized corpus and needs nothing else. `analytics`
         reads what a real `atif-sql analyze --no-dry-run` wrote, which is model
-        spend at Bedrock. `vss` needs embeddings: a cost per call at Bedrock
-        under the `cohere` provider, or the `local` extra on this machine.
+        spend at the selected model host. `vss` needs embeddings: a cost per
+        call under a hosted provider (`cohere` on Amazon Bedrock, or the
+        `openai`, `google` or `cohere-api` API), or none under `gemma` on this
+        machine with the `local` extra.
       options:
         - "core: reads the materialized corpus only"
         - "analytics: depends on `atif-sql analyze --no-dry-run`"
