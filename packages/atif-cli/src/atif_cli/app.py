@@ -4243,6 +4243,36 @@ def _without_value(reason: str, value: object) -> str:
     return cleaned
 
 
+def _listed_choices(owner: type[Any], loc: Sequence[object]) -> frozenset[str]:
+    """The words the type of the settings field at ``loc`` lists as its choices.
+
+    A field typed as a ``Literal`` takes one of a few published words:
+    ``ATIF_SQL_LLM_FAMILY`` is ``openai``, ``anthropic`` or ``google``. A
+    refused value that is one of them holds no secret, and the reason can
+    need the same word for something else: ``anthropic`` is a family and also
+    a host that serves it. Any other field, and a location that names no one
+    field, lists nothing.
+    """
+    import typing
+
+    if len(loc) != 1:
+        return frozenset()
+    field = owner.model_fields.get(str(loc[0]))
+    if field is None:
+        return frozenset()
+    choices: set[str] = set()
+    pending: list[object] = [field.annotation]
+    while pending:
+        annotation = pending.pop()
+        arguments = typing.get_args(annotation)
+        if typing.get_origin(annotation) is typing.Literal:
+            choices.update(word for word in arguments if isinstance(word, str))
+        else:
+            # A union or an optional: its members are looked at in turn.
+            pending.extend(arguments)
+    return frozenset(choices)
+
+
 def _length_note(value: str) -> str:
     """How long a refused value is, which is all of it a message gives."""
     count = len(value)
@@ -4264,10 +4294,11 @@ def _invalid_setting(exc: Exception) -> ClassifiedError | None:
     not a settings class included, is not this function's to explain:
     ``None``.
 
-    The message never repeats the value. A variable can hold a secret by
-    mistake (two swapped lines in ``.env``), and the refresh script appends
-    this line to a log file on every tick. The length is given in its place,
-    which is enough to tell an empty value from a pasted one.
+    The message never repeats a value the field does not list as a choice
+    (:func:`_listed_choices`). A variable can hold a secret by mistake (two
+    swapped lines in ``.env``), and the refresh script appends this line to a
+    log file on every tick. The length is given in its place, which is enough
+    to tell an empty value from a pasted one.
 
     pydantic is imported here, on the error path only, so ``main`` keeps the
     lean import graph.
@@ -4284,7 +4315,11 @@ def _invalid_setting(exc: Exception) -> ClassifiedError | None:
     problems: list[str] = []
     for error in exc.errors():
         value = error["input"]
-        reason = _without_value(str(error["msg"]).removeprefix("Value error, "), value)
+        reason = str(error["msg"]).removeprefix("Value error, ")
+        # A value the field lists as a choice is public and stays; any other
+        # is cut, since it can be a secret set in the wrong variable.
+        if not (isinstance(value, str) and value in _listed_choices(owner, error["loc"])):
+            reason = _without_value(reason, value)
         field = "_".join(str(part) for part in error["loc"])
         if not field:
             # A rule over several fields: its reason names the variables itself.
@@ -4343,8 +4378,9 @@ def main() -> None:
     variable (:func:`_invalid_setting`) in place of pydantic's traceback, in
     the ``--format`` the command line asked for.
 
-    Neither message repeats the value of a variable: a setting can hold a
-    secret by mistake, and under the refresh schedule stderr is a log file.
+    Neither message repeats the value of a variable, apart from a value that
+    is one of the choices its setting lists: a setting can hold a secret by
+    mistake, and under the refresh schedule stderr is a log file.
     """
     from loguru import logger
 
