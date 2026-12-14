@@ -32,6 +32,14 @@ covers it; a policy scoped to model ARNs has to name it
 (docs.aws.amazon.com/bedrock/latest/userguide/inference.html, read
 2026-12-14).
 
+Endpoints. A call goes to the host the spec names. Each vendor's client is
+built with that vendor's own endpoint passed in, so a base-URL variable an
+SDK would read (``OPENAI_BASE_URL``, ``ANTHROPIC_BASE_URL``,
+``ANTHROPIC_BEDROCK_BASE_URL``, ``AWS_BEDROCK_BASE_URL``,
+``GOOGLE_GEMINI_BASE_URL``), set for another tool, does not move a call or
+the key that rides on it, and the headers ``ANTHROPIC_CUSTOM_HEADERS`` and
+``OPENAI_CUSTOM_HEADERS`` name are not sent.
+
 Request. Every host gets its native structured output with the schema in
 strict mode (``output_mode='native'``), the spec's output cap, and the spec's
 reasoning effort sent alone: ``output_config.effort`` for Claude with no
@@ -212,6 +220,12 @@ _SDK_NO_AWS_CREDENTIALS = (
 #: left out of the text all the same.
 _AWS_SECRET_VARIABLES = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
 
+#: Each vendor's own API endpoint, passed to its client so that no
+#: environment variable chooses another.
+OPENAI_ENDPOINT = "https://api.openai.com/v1"
+ANTHROPIC_ENDPOINT = "https://api.anthropic.com"
+GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/"
+
 #: Why a failed request ends the run, which picks the hint.
 _RunEnding = Literal["credential", "model", "quota", "feature"]
 
@@ -235,9 +249,8 @@ def provider_tag(spec: ModelSpec) -> str:
 def request_settings(spec: ModelSpec, effort: ReasoningEffort) -> ModelSettings:
     """The model settings of one call on ``spec`` at ``effort`` (pure; unit-testable).
 
-    Every family gets the spec's output cap and ``max_retries=0``, which
-    turns the host SDK's own retries off. The effort goes in the family's own
-    field so that nothing rides along with it:
+    Every family gets the spec's output cap. The effort goes in the family's
+    own field so that nothing rides along with it:
 
     * Claude: ``anthropic_effort``. The unified ``thinking`` setting would
       add a ``thinking`` block that asks for thinking summaries.
@@ -247,9 +260,15 @@ def request_settings(spec: ModelSpec, effort: ReasoningEffort) -> ModelSettings:
       levels the model has (``none`` becomes its lowest), with
       ``thinking_summary=False`` so no thought summaries come back. Its
       request timeout goes here too, as a number, because pydantic-ai builds
-      that client.
+      that client, and so does ``max_retries=0``, which turns its SDK's own
+      retries off.
+
+    The Claude and GPT clients are built by this module with their retries
+    off, and their requests carry no ``max_retries``: with it pydantic-ai
+    sends each request through a copy of the client, and a copy reads the
+    SDK's environment variables again (:func:`_drop_environment_headers`).
     """
-    settings: dict[str, Any] = {"max_tokens": spec.max_completion_tokens, "max_retries": 0}
+    settings: dict[str, Any] = {"max_tokens": spec.max_completion_tokens}
     if spec.family == "anthropic":
         settings["anthropic_effort"] = effort
     elif spec.family == "openai":
@@ -259,6 +278,7 @@ def request_settings(spec: ModelSpec, effort: ReasoningEffort) -> ModelSettings:
         settings["thinking"] = False if effort == "none" else effort
         settings["thinking_summary"] = False
         settings["timeout"] = REQUEST_TIMEOUT_SECONDS
+        settings["max_retries"] = 0
     return cast("ModelSettings", settings)
 
 
@@ -346,6 +366,23 @@ def _require_aws_credentials() -> None:
         raise ProviderMisconfigured(msg, host="bedrock", hint=readiness_hint("bedrock"))
 
 
+def _drop_environment_headers(client: Any) -> None:
+    """Remove the headers an SDK client took from its ``*_CUSTOM_HEADERS`` variable.
+
+    ``ANTHROPIC_CUSTOM_HEADERS`` and ``OPENAI_CUSTOM_HEADERS`` hold headers a
+    person set for another tool, a gateway's token for one, and each SDK adds
+    them to every request, where an ``Authorization`` among them replaces the
+    key. Neither SDK has an argument that leaves them out: an explicit header
+    can replace one by name, and removing one by name would remove the SDK's
+    own header of that name too. The clients keep them in one mapping, which
+    this empties, since this module passes no default header of its own.
+    """
+    client._custom_headers = {}  # noqa: SLF001 — the SDKs offer no public way to drop these
+    if hasattr(client, "_ambient_authorizations"):
+        # The OpenAI client remembers an Authorization it read from the variable.
+        client._ambient_authorizations = frozenset()  # noqa: SLF001 — as above
+
+
 def _openai_model(
     spec: ModelSpec, region: str | None, http_client: httpx2.AsyncClient | None
 ) -> Model:
@@ -359,7 +396,9 @@ def _openai_model(
     timeout = Timeout(REQUEST_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS)
     if spec.host == "bedrock":
         # The SDK's Bedrock client defaults to the bedrock-mantle endpoint;
-        # the base URL keeps it on bedrock-runtime.
+        # the base URL keeps it on bedrock-runtime. Passed in, it also keeps
+        # AWS_BEDROCK_BASE_URL from choosing another, and this client reads
+        # no OPENAI_ variable at all.
         client = AsyncBedrockOpenAI(
             aws_region=region,
             base_url=f"https://bedrock-runtime.{region}.amazonaws.com/openai/v1",
@@ -370,10 +409,12 @@ def _openai_model(
     else:
         client = AsyncOpenAI(
             api_key=_require_key(spec.host),
+            base_url=OPENAI_ENDPOINT,
             timeout=timeout,
             max_retries=0,
             http_client=http_client,
         )
+        _drop_environment_headers(client)
     provider = OpenAIProvider(openai_client=client)
     # The profile is looked up by the model's own name. pydantic-ai does not
     # recognize a Bedrock inference-profile id, and the fallback profile it
@@ -411,12 +452,16 @@ def _anthropic_model(
     # (``bedrock:InvokeModelWithResponseStream``).
     timeout = Timeout(REQUEST_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS)
     if spec.host != "bedrock":
+        # An explicit key also stops the client reading ANTHROPIC_AUTH_TOKEN,
+        # a profile, or any other credential the environment offers.
         client = AsyncAnthropic(
             api_key=_require_key(spec.host),
+            base_url=ANTHROPIC_ENDPOINT,
             timeout=timeout,
             max_retries=0,
             http_client=http_client,
         )
+        _drop_environment_headers(client)
         return AnthropicModel(spec.model_id, provider=AnthropicProvider(anthropic_client=client))
 
     class BedrockClaudeModel(AnthropicModel):
@@ -442,9 +487,21 @@ def _anthropic_model(
                 ),
             )
 
+    # The base URL is the SDK's own default, passed in so that
+    # ANTHROPIC_BEDROCK_BASE_URL does not choose another.
     bedrock_client = AsyncAnthropicBedrock(
-        aws_region=region, timeout=timeout, max_retries=0, http_client=http_client
+        aws_region=region,
+        base_url=f"https://bedrock-runtime.{region}.amazonaws.com",
+        timeout=timeout,
+        max_retries=0,
+        http_client=http_client,
     )
+    _drop_environment_headers(bedrock_client)
+    if not bedrock_client.api_key:
+        # The SDK takes an empty AWS_BEARER_TOKEN_BEDROCK for a key and sends
+        # an empty bearer. Readiness counts an empty variable as unset, and so
+        # does the OpenAI SDK, so the request is signed instead.
+        bedrock_client.api_key = None
     return BedrockClaudeModel(
         spec.model_id, provider=AnthropicProvider(anthropic_client=bedrock_client)
     )
@@ -455,7 +512,9 @@ def _google_model(spec: ModelSpec, http_client: httpx2.AsyncClient | None) -> Mo
     from pydantic_ai.models.google import GoogleModel
     from pydantic_ai.providers.google import GoogleProvider
 
-    provider = GoogleProvider(api_key=_require_key(spec.host), http_client=http_client)
+    provider = GoogleProvider(
+        api_key=_require_key(spec.host), base_url=GEMINI_ENDPOINT, http_client=http_client
+    )
     return GoogleModel(spec.model_id, provider=provider)
 
 
@@ -878,10 +937,13 @@ class PydanticAiStructuredProvider:
 
 
 __all__ = [
+    "ANTHROPIC_ENDPOINT",
     "BEDROCK_RETRY_CODES",
     "CONNECT_TIMEOUT_SECONDS",
     "EFFORT_DEGRADE",
+    "GEMINI_ENDPOINT",
     "MAX_ATTEMPTS",
+    "OPENAI_ENDPOINT",
     "REQUEST_TIMEOUT_SECONDS",
     "RETRY_WAIT",
     "LengthTruncation",

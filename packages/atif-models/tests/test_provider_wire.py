@@ -43,6 +43,7 @@ from atif_models.infrastructure.pydantic_ai_provider import (
     PydanticAiStructuredProvider,
     build_model,
 )
+from atif_models.infrastructure.readiness import check_host
 
 pytestmark = pytest.mark.usefixtures("host_credentials")
 
@@ -392,6 +393,15 @@ class TestRoute:
         wire = _sent(target)
         assert wire.headers[-1]["authorization"] == "Bearer bedrock-api-key-not-a-key"
         assert "bedrock-runtime.us-east-1.amazonaws.com" in wire.url
+
+    @pytest.mark.parametrize("target", ["bedrock:gpt-6-luna", "bedrock:claude-haiku-5-5"])
+    def test_an_empty_bedrock_api_key_variable_is_no_key(
+        self, target: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Readiness counts an empty variable as unset, so the clients must sign as well."""
+        monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "")
+        wire = _sent(target)
+        assert wire.headers[-1]["authorization"].startswith("AWS4-HMAC-SHA256 ")
 
     def test_gpt_on_openai_calls_the_responses_api(self):
         wire = _sent("openai:gpt-6-luna")
@@ -1374,6 +1384,88 @@ class TestErrorText:
         assert not [line for line in captured_logs if OPENAI_KEY[:8] in line]
         assert OPENAI_KEY[:8] not in str(error)
         assert "[credential]" in str(error)
+
+
+GATEWAY = "https://llm-gateway.example.com"
+
+#: The endpoint each route calls, whatever an SDK's own environment variable says.
+VENDOR_ORIGIN = {
+    "bedrock:gpt-6-luna": "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1/",
+    "bedrock:claude-haiku-5-5": "https://bedrock-runtime.us-east-1.amazonaws.com/model/",
+    "openai:gpt-6-luna": "https://api.openai.com/v1/",
+    "anthropic:claude-haiku-5-5": "https://api.anthropic.com/v1/",
+    "google:gemini-4-hydrogen": "https://generativelanguage.googleapis.com/v1beta/",
+}
+
+
+class TestPinnedEndpoints:
+    """A call goes to the host the plan names, whatever another tool's variables say."""
+
+    @pytest.mark.parametrize(
+        ("target", "variables"),
+        [
+            ("anthropic:claude-haiku-5-5", {"ANTHROPIC_BASE_URL": GATEWAY}),
+            ("bedrock:claude-haiku-5-5", {"ANTHROPIC_BEDROCK_BASE_URL": f"{GATEWAY}/bedrock"}),
+            ("bedrock:claude-haiku-5-5", {"ANTHROPIC_BASE_URL": GATEWAY}),
+            ("bedrock:gpt-6-luna", {"AWS_BEDROCK_BASE_URL": f"{GATEWAY}/openai/v1"}),
+            ("bedrock:gpt-6-luna", {"OPENAI_BASE_URL": f"{GATEWAY}/v1"}),
+            ("openai:gpt-6-luna", {"OPENAI_BASE_URL": f"{GATEWAY}/v1"}),
+            ("google:gemini-4-hydrogen", {"GOOGLE_GEMINI_BASE_URL": GATEWAY}),
+            (
+                "google:gemini-4-hydrogen",
+                {"GOOGLE_GENAI_USE_VERTEXAI": "true", "GOOGLE_VERTEX_BASE_URL": GATEWAY},
+            ),
+        ],
+        ids=lambda value: ",".join(value) if isinstance(value, dict) else value,
+    )
+    def test_an_sdks_base_url_variable_does_not_move_the_call(
+        self, target: str, variables: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    ):
+        for name, value in variables.items():
+            monkeypatch.setenv(name, value)
+        wire = _sent(target)
+        assert wire.url.startswith(VENDOR_ORIGIN[target])
+        assert "llm-gateway" not in wire.url
+
+    @pytest.mark.parametrize("target", ["anthropic:claude-haiku-5-5", "bedrock:claude-haiku-5-5"])
+    def test_anthropic_custom_headers_are_not_sent(
+        self, target: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Claude Code behind a gateway sets them; a gateway's token is not Anthropic's or AWS's."""
+        monkeypatch.setenv(
+            "ANTHROPIC_CUSTOM_HEADERS", "X-Gateway-Token: gw-secret-123\nAuthorization: Bearer gw"
+        )
+        headers = _sent(target).headers[-1]
+        assert "x-gateway-token" not in headers
+        assert "gw" not in headers["authorization"]
+
+    def test_openai_custom_headers_are_not_sent(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setenv(
+            "OPENAI_CUSTOM_HEADERS", "X-Gateway-Token: gw-secret-123\nAuthorization: Bearer gw"
+        )
+        headers = _sent("openai:gpt-6-luna").headers[-1]
+        assert "x-gateway-token" not in headers
+        assert headers["authorization"] == "Bearer sk-test-not-a-key"
+
+    def test_an_anthropic_auth_token_in_the_environment_is_not_sent(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "bearer-gw-secret-456")
+        headers = _sent("anthropic:claude-haiku-5-5").headers[-1]
+        assert "bearer-gw-secret-456" not in json.dumps(headers)
+        assert "sk-ant-test-not-a-key" in json.dumps(headers)
+
+    def test_an_auth_token_alone_is_no_credential_to_readiness_or_to_the_client(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The SDK alone would send it; readiness says the host is not ready, and nothing leaves."""
+        monkeypatch.delenv("ANTHROPIC_API_KEY")
+        monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "bearer-gw-secret-456")
+        assert check_host("anthropic").ready is False
+        wire = Wire((200, ok_reply("anthropic:claude-haiku-5-5")))
+        with pytest.raises(ProviderMisconfigured, match="no API key"):
+            run(wire_provider("anthropic:claude-haiku-5-5", wire))
+        assert wire.sent == []
 
 
 def test_the_fixture_reply_is_the_schema_the_tests_validate() -> None:

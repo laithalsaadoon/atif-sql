@@ -9,6 +9,12 @@ credential chain finds. :func:`check_host` answers "is one there?" before a
 paid run starts, so a missing key is one line naming the variable instead of
 a failure on every call.
 
+The adapter's clients send these credentials and no other. A vendor's key is
+handed to its client, which then consults nothing else its SDK could find by
+itself (``ANTHROPIC_AUTH_TOKEN``, a stored profile), and an empty variable is
+no key to either side. So "ready" here and "has something to send" there are
+one question with one answer.
+
 The check reads presence only. Nothing here returns, logs or formats a
 credential value, apart from :func:`host_api_key`, which hands the key to the
 adapter that sends it.

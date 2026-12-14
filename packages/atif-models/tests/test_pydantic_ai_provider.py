@@ -344,13 +344,27 @@ class TestRequest:
         assert "openai_reasoning_effort" not in settings
         assert "anthropic_effort" not in settings
 
-    @pytest.mark.parametrize("target", ROUTES)
-    def test_every_route_turns_the_sdks_own_retries_off(self, target: str):
-        spec = resolve_model(target)
+    def test_gemini_turns_its_sdks_own_retries_off_in_the_settings(self):
+        """pydantic-ai builds that client, so the setting is the only place to say it."""
+        spec = resolve_model("google:gemini-4-hydrogen")
         assert dict(request_settings(spec, "high"))["max_retries"] == 0
         script = Script()
         run(function_provider(script, spec))
         assert script.settings()["max_retries"] == 0
+
+    @pytest.mark.parametrize("target", [route for route in ROUTES if "google" not in route])
+    def test_a_claude_or_gpt_request_carries_no_retry_setting(self, target: str):
+        """Their clients are built with retries off; the setting would copy the client per request.
+
+        A copy reads the SDK's environment variables again, which brings back
+        the headers the adapter left out. ``test_provider_wire.py`` reads the
+        client's own retry count and the attempts on the wire.
+        """
+        spec = resolve_model(target)
+        assert "max_retries" not in request_settings(spec, "high")
+        script = Script()
+        run(function_provider(script, spec))
+        assert "max_retries" not in script.settings()
 
     @pytest.mark.parametrize("target", ROUTES)
     def test_no_sampling_parameter_is_ever_sent(self, target: str):
