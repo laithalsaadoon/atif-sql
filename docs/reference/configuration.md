@@ -12,8 +12,8 @@ file, and that line wins over the default.
 - **A `.env` file in the working directory is read.** The five settings classes each set
   `env_file=".env"` (`packages/atif-corpus/src/atif_corpus/infrastructure/settings.py:93`,
   `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:39`,
-  `packages/atif-embed/src/atif_embed/infrastructure/settings.py:147`,
-  `packages/atif-models/src/atif_models/infrastructure/settings.py:42`,
+  `packages/atif-embed/src/atif_embed/infrastructure/settings.py:140`,
+  `packages/atif-models/src/atif_models/infrastructure/settings.py:50`,
   `packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:73`). A project whose
   `.env` holds an `ATIF_SQL_` line therefore changes which corpus a command reads or which provider
   it calls when `atif-sql` runs from that directory. Run `atif-sql status` there to see the roots in
@@ -22,7 +22,7 @@ file, and that line wins over the default.
   only.** The CLI reads them itself, so a `.env` line doesn't set them.
 - **An unknown `ATIF_SQL_` name is ignored**, in the environment and in `.env` alike. A misspelled
   variable changes nothing and prints nothing. `ATIF_SQL_HNSW_METRIC` is one such name: no command
-  reads it (`packages/atif-embed/src/atif_embed/infrastructure/settings.py:202-208`).
+  reads it (`packages/atif-embed/src/atif_embed/infrastructure/settings.py:205-211`).
 
 ## Which corpus a command reads
 
@@ -41,9 +41,9 @@ Three variables decide it, and they aren't interchangeable.
 Don't pin `ATIF_SQL_CORPUS_ROOT` when you keep both agents' history. A pinned root is one corpus,
 and one corpus holds one agent. With it set, `--agent codex` and `ATIF_SQL_AGENT=codex` still
 resolve to the pinned corpus: `materialize --agent codex` exits `78` because that corpus holds
-Claude Code sessions (`packages/atif-cli/src/atif_cli/app.py:1180-1193`), the reading commands
+Claude Code sessions (`packages/atif-cli/src/atif_cli/app.py:1185-1198`), the reading commands
 answer from the Claude Code corpus, and the scheduled refresh skips its Codex pass
-(`scripts/atif-sql-refresh.sh:704-708`). Leave it unset and each agent takes its own default, or
+(`scripts/atif-sql-refresh.sh:819-823`). Leave it unset and each agent takes its own default, or
 pass `--corpus-root` on the one call that needs another corpus.
 
 ## Corpus and sources
@@ -77,51 +77,69 @@ The defaults for the batch sizes, the workers and the lock are at
 
 ## Embeddings
 
-Fields of `EmbedSettings`, `packages/atif-embed/src/atif_embed/infrastructure/settings.py:142-208`.
+Fields of `EmbedSettings`, `packages/atif-embed/src/atif_embed/infrastructure/settings.py:135-211`.
 `embed` writes with them, `search` embeds its query with them in its `hybrid` and `dense` modes, and `query` and `status` use them to
 find the store.
 
-Two providers embed. `gemma` runs EmbeddingGemma 2 on this machine through ONNX Runtime: it is free,
+Five providers embed. `gemma` runs EmbeddingGemma 2 on this machine through ONNX Runtime: it is free,
 sends nothing off the machine, and needs the `local` extra (`uv tool install 'atif-sql[local]'`).
-`cohere` calls Cohere Embed v4 on Amazon Bedrock and bills the AWS account.
+Each of the other four sends the text it embeds to a hosted model and bills the account behind the
+credential.
+
+| Provider | Model when `ATIF_SQL_EMBED_MODEL_ID` is unset | Width: the default, then what it takes | Store directory under the corpus root | Model recorded in the store | Credential | Install |
+| --- | --- | --- | --- | --- | --- | --- |
+| `gemma` | EmbeddingGemma 2, from `ATIF_SQL_GEMMA_MODEL_ID` | 768; 768, 512, 256, or 128 | `embeddings_lance_gemma_q4` under `q4`, `embeddings_lance_gemma` under `fp32` | See `ATIF_SQL_GEMMA_VARIANT` | None | `atif-sql[local]` |
+| `cohere` | Cohere Embed v4 on Amazon Bedrock, `global.cohere.embed-v4:0` | 1024; 256, 512, 1024, or 1536 | `embeddings_lance` | `global.cohere.embed-v4:0` | AWS credentials | The default install |
+| `openai` | `text-embedding-3-large` on the OpenAI API | 1024; any width from 256 to 3072 | `embeddings_lance_openai` | `openai:text-embedding-3-large` | `OPENAI_API_KEY` | The default install |
+| `google` | `gemini-embedding-2` on the Gemini API | 768; any width from 128 to 3072 | `embeddings_lance_google` | `google:gemini-embedding-2` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | The default install |
+| `cohere-api` | `embed-v5.0-pro` on the Cohere API | 1024; 256, 512, 768, 1024, 1536, or 2048 | `embeddings_lance_cohere_api` | `cohere-api:embed-v5.0-pro` | `CO_API_KEY` | `atif-sql[cohere]` |
+
+The rows are the provider table in
+`packages/atif-embed/src/atif_embed/domain/provider_table.py`. `cohere` and `cohere-api` are two
+providers with a store each: one calls Cohere Embed v4 through Amazon Bedrock and the other calls
+Cohere's own API.
 
 **Which provider runs when `ATIF_SQL_EMBED_PROVIDER` is unset.** The corpus decides. A corpus that
-already holds a Cohere store, `embeddings_lance` under the corpus root, uses `cohere`. Every other
-corpus uses `gemma`, a corpus with no store included. So a run is paid only where a store or the
-variable says so, and a corpus that holds Cohere vectors keeps using Cohere. The
+already holds one paid provider's store uses that provider. A corpus that holds no paid provider's
+store uses `gemma`, a corpus with no store included. So a run is paid only where a store or the
+variable says so, and a corpus keeps the paid provider that embedded it. A corpus that holds stores
+from two or more paid providers decides nothing: `embed` and a `search` that embeds its query exit
+`78` and name the providers until the variable names one, and `status` prints
+`"vector_search": "provider_undecided"`. A key in the environment never selects a provider. The
 same holds for `ATIF_SQL_GEMMA_VARIANT`: a corpus that already holds the `fp32` store,
 `embeddings_lance_gemma`, uses `fp32`, and every other corpus uses `q4`. `atif-sql embed --dry-run`
 and `atif-sql status --format json` print the provider a command would use.
 
 - **What counts as a store.** One that vectors have been written to. A directory that a dry run
   left decides nothing, and neither does an empty dataset, which is what a run that embedded
-  nothing leaves (a Cohere run with no credentials, for one).
+  nothing leaves (a `cohere` run with no AWS credentials, for one).
 - **`ATIF_SQL_LANCE_URI`.** The directory's name says nothing about who wrote it, so the model
   recorded in the store decides. Reading it needs DuckDB's `lance` extension. When the store holds
   vectors and can't be read, nothing is guessed: a real `embed` run installs the extension first,
   `embed --dry-run` and `search` exit `78` and say to run `atif-sql embed --install-extension` or to
   set `ATIF_SQL_EMBED_PROVIDER`, and `status` prints `"embed_provider": null`.
 - **`--all-corpora`.** One read uses one provider, decided from every corpus the lake holds and
-  never from which corpus is selected: `cohere` only when every corpus that holds a store holds a
-  Cohere one, and `gemma` otherwise, so a mix never bills. `fp32` is used only when every local
+  never from which corpus is selected: a paid provider only when every corpus that holds a store
+  holds that one provider's, and `gemma` otherwise, so a mix never bills. When one corpus alone
+  holds a store, it decides as it does on its own. `fp32` is used only when every local
   store is `fp32`. A corpus whose vectors were written by another provider or variant is left out,
   and one warning on standard error names the corpora read, each one left out, and the variable
   that reads it.
 
 The rule is stated in `packages/atif-embed/src/atif_embed/domain/provider_default.py` and applied by
 `EmbedSettings.for_corpus`
-(`packages/atif-embed/src/atif_embed/domain/provider_default.py:41-60`,
-`packages/atif-embed/src/atif_embed/infrastructure/settings.py:226-251`).
+(`packages/atif-embed/src/atif_embed/domain/provider_default.py:44-81`,
+`packages/atif-embed/src/atif_embed/infrastructure/settings.py:229-256`).
 
 | Variable | Default | What it controls | Read by |
 | --- | --- | --- | --- |
-| `ATIF_SQL_EMBED_PROVIDER` | Decided by the corpus's stores, `gemma` when it has none | Which embedder runs: `gemma` on this machine, or `cohere` on Amazon Bedrock, which bills the AWS account. Each provider has its own store. Selecting `gemma` without the `local` extra exits `78` with the install command as the hint. | `embed`, `search`, `query`, `status` |
-| `ATIF_SQL_REGION` | `us-east-1` | The AWS Region of the Bedrock endpoint that `embed` and `search` in its `hybrid` and `dense` modes call. The account needs access to the embedding model there. The default model id is a `global.` inference profile, so Bedrock may run the request in another Region. | `embed`, `search` under `cohere` |
-| `ATIF_SQL_EMBED_MODEL_ID` | `global.cohere.embed-v4:0` | The Bedrock model the `cohere` provider calls. A store records the model that wrote it and refuses another's vectors. | `embed`, `search`, `query` |
-| `ATIF_SQL_OUTPUT_DIMENSION` | `1024` for `cohere`, `768` for `gemma` | The vector width. `cohere` takes 256, 512, 1024, or 1536. `gemma` takes 768, 512, 256, or 128. Another value exits `64`. | `embed`, `search`, `query`, `status` |
-| `ATIF_SQL_EMBEDDING_TYPE` | `int8` | How Cohere returns document vectors: `int8`, `float`, `uint8`, `binary`, or `ubinary`. A query is always embedded as `float`. | `embed` under `cohere` |
-| `ATIF_SQL_BATCH_SIZE` | `96` | Texts per Bedrock call, where 96 is the Cohere limit. The same variable also sets how often `analyze` writes its rows; see [Analysis stages](#analysis-stages). | `embed` under `cohere`, `analyze` |
-| `ATIF_SQL_EMBED_CONCURRENCY` | `8` | Bedrock calls in flight at once. | `embed` under `cohere` |
+| `ATIF_SQL_EMBED_PROVIDER` | Decided by the corpus's stores, `gemma` when it has none | Which embedder runs: `gemma` on this machine, or one of the four paid providers in the provider table (`cohere`, `openai`, `google`, `cohere-api`). Each provider has its own store. A provider selected without its extra (`local` for `gemma`, `cohere` for `cohere-api`) exits `78` with the install command as the hint, and so does a vendor API whose key isn't set, with the variable to set. | `embed`, `search`, `query`, `status` |
+| `ATIF_SQL_REGION` | `us-east-1` | The AWS Region of the Bedrock endpoint that `embed` and `search` in its `hybrid` and `dense` modes call under the `cohere` provider. The account needs access to the embedding model there. The default model id is a `global.` inference profile, so Bedrock may run the request in another Region. No other provider reads it. | `embed`, `search` under `cohere` |
+| `ATIF_SQL_EMBED_MODEL_ID` | Unset, so the selected provider's own model, in the provider table | The model a paid provider embeds with: a Bedrock model id under `cohere`, the vendor's model name under `openai`, `google` and `cohere-api`. A store records the model that wrote it and refuses another's vectors. `gemma` reads `ATIF_SQL_GEMMA_MODEL_ID` instead. | `embed`, `search`, `query` |
+| `ATIF_SQL_OUTPUT_DIMENSION` | The selected provider's default width, in the provider table: `768` for `gemma` and `google`, `1024` for the other three | The vector width. Each provider takes the widths its row of the table lists. Another value exits `64`. | `embed`, `search`, `query`, `status` |
+| `ATIF_SQL_EMBEDDING_TYPE` | `int8` | How Cohere on Bedrock returns document vectors: `int8`, `float`, `uint8`, `binary`, or `ubinary`. A query is always embedded as `float`. The `openai`, `google` and `cohere-api` providers return floats and don't read it. | `embed` under `cohere` |
+| `ATIF_SQL_BATCH_SIZE` | `96`. Unset, each paid provider's own request size | The most texts in one request to a paid provider. Unset, each provider uses its own: 96 for `cohere` and `cohere-api`, 64 for `openai`, 100 for `google`. A value set here lowers that and never raises it. The same variable also sets how often `analyze` writes its rows; see [Analysis stages](#analysis-stages). | `embed` under a paid provider, `analyze` |
+| `ATIF_SQL_EMBED_CONCURRENCY` | `8`. Unset, each paid provider's own | Requests to a paid provider in flight at once. Unset, each provider uses its own: 8 for `cohere`, 4 for `openai`, 2 for `google` and `cohere-api`. A value set here is used as given. | `embed` under a paid provider |
 | `ATIF_SQL_GEMMA_VARIANT` | Decided by the corpus's stores, `q4` when it has no `fp32` store | Which weights the local model runs with. `q4` holds 4-bit weights and is a 207 MB download. `fp32` holds the published weights, is a 1,117 MB download, and writes the same vectors as a local store written through PyTorch, so it reads and extends such a store. The two write different vector spaces: each has its own store and its own recorded model, `google/embeddinggemma-2:q4@daa72c51` and `google/embeddinggemma-2`. Sizes are the files' sizes on the Hugging Face API, `tokenizer.json` included. | `embed`, `search`, `query`, `status` under `gemma` |
 | `ATIF_SQL_GEMMA_MODEL_ID` | `onnx-community/embeddinggemma-2-ONNX` | The Hugging Face repository the local model's ONNX files download from. Vectors from another repository are recorded under that repository's name. | `embed`, `search`, `query` under `gemma` |
 | `ATIF_SQL_GEMMA_REVISION` | A pinned commit of that repository | The revision the local model loads, pinned so a later upload can't change the vectors of an existing store. Its first eight characters are part of the recorded model (after `@`), so a store refuses vectors from another revision. One recorded model carries no revision: `google/embeddinggemma-2`, which `fp32` writes at the pinned revision, because that is what a store written through PyTorch holds. | `embed`, `search` under `gemma` |
@@ -130,30 +148,65 @@ The rule is stated in `packages/atif-embed/src/atif_embed/domain/provider_defaul
 | `ATIF_SQL_GEMMA_THREADS` | `4` | CPU threads one local forward pass may use, capped at the machine's CPU count. | `embed`, `search` under `gemma` |
 | `ATIF_SQL_GEMMA_MAX_TOKENS` | `2048` under `q4`, `8192` under `fp32` | The most tokens of one text the local model reads; a longer text is cut there, and the run warns with the count. 8,192 is the model's window, and a higher value is refused. `fp32` keeps the window because a store written through PyTorch was embedded with it. The memory one text takes grows with the square of its length: on the CPU under `q4`, a text at 2,048 tokens took 1.0 GB and one at the full window took 6.5 GB (measured 2026-12-13 on Linux x86_64). The cap is not part of the recorded model: a text cut sooner is a vector for less of the same text, in the same vector space, so rows written under two caps rank together and a changed cap applies to the rows embedded after it. | `embed`, `search` under `gemma` |
 | `ATIF_SQL_GEMMA_BATCH_SIZE` | `32` | The most texts in one local forward pass. A pass also closes at 8,192 padded tokens, which is what bounds its memory. | `embed` under `gemma` |
-| `ATIF_SQL_LANCE_URI` | Under the corpus root: `embeddings_lance` for `cohere`, `embeddings_lance_gemma_q4` for `gemma` under `q4`, `embeddings_lance_gemma` for `gemma` under `fp32` | One store directory for every corpus, provider, and variant. Set it only when one corpus and one provider are in use. | `embed`, `search`, `query`, `status` |
+| `ATIF_SQL_LANCE_URI` | Under the corpus root, the selected provider's store directory in the provider table: `embeddings_lance` for `cohere`, `embeddings_lance_gemma_q4` for `gemma` under `q4`, `embeddings_lance_gemma` for `gemma` under `fp32`, and one each for `openai`, `google` and `cohere-api` | One store directory for every corpus, provider, and variant. Set it only when one corpus and one provider are in use. | `embed`, `search`, `query`, `status` |
 
 ## Models for analysis
 
-Fields of `LlmSettings`, `packages/atif-models/src/atif_models/infrastructure/settings.py:37-96`.
-Only `analyze` reads them. A size is `small`, `medium`, or `large`, and the family decides which
-model a size means (`packages/atif-models/src/atif_models/domain/registry.py:113-183`). For `openai`
-the three are `gpt-6-luna`, `gpt-6.1-sol`, and `gpt-6-astra`. For `anthropic` they are
-`claude-haiku-5-5`, `claude-sonnet-5-5`, and `claude-opus-5-5`. The AWS account needs access to
-each model a run calls.
+Fields of `LlmSettings`, `packages/atif-models/src/atif_models/infrastructure/settings.py:45-131`.
+Only `analyze` reads them, and only `analyze --no-dry-run` calls a model with them: a dry run and
+every other command need no model host.
+
+**The host.** `ATIF_SQL_LLM_HOST` names who receives the calls of a real run and bills them.
+
+| Host | What it is | Credential | Model families it serves |
+| --- | --- | --- | --- |
+| `bedrock` | Amazon Bedrock. The default. | The default credential chain of the AWS SDK, or a Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK`. The account needs access to each model a run calls. | `openai`, `anthropic` |
+| `openai` | The OpenAI API | `OPENAI_API_KEY` | `openai` |
+| `anthropic` | The Anthropic API | `ANTHROPIC_API_KEY` | `anthropic` |
+| `google` | The Gemini API | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | `google` |
+
+**The sizes.** A size is `small`, `medium`, `large`, or `xlarge`, and it names the same class of
+model in every family (`packages/atif-models/src/atif_models/domain/registry.py`):
+
+| Size | `openai` | `anthropic` | `google` |
+| --- | --- | --- | --- |
+| `small` | `gpt-6-luna` | `claude-haiku-5-5` | `gemini-3.5-flash-lite` |
+| `medium` | `gpt-6.1-terra` | `claude-sonnet-5-5` | `gemini-4-hydrogen` |
+| `large` | `gpt-6.2-sol` | `claude-opus-5-5` | `gemini-4-neon` |
+| `xlarge` | `gpt-6.3-astra` | `claude-fable-5-2` | `gemini-4-carbon` |
+
+Two more models answer to their names and to no size: `gpt-6.1-sol` and `gpt-6-astra`, on the
+`openai` and `bedrock` hosts.
+
+**A model by name.** Each stage has a model setting, `ATIF_SQL_LLM_MODEL_<STAGE>`, that wins over
+its size. It takes a model's name from the table, or `host:name` to send that one stage to another
+host: `anthropic:claude-sonnet-5-5` reviews on the Anthropic API while the other stages run on
+`ATIF_SQL_LLM_HOST`. A bare name is looked up on `ATIF_SQL_LLM_HOST`. A name that host doesn't
+serve exits `64` and names the hosts that do. A stage on a second host needs that host's
+credential as well.
+
+**Readiness.** `analyze --no-dry-run` checks that each host its stages call has a credential before
+it reads a session, and exits `78` (`host_not_ready`) naming the host and the variable to set.
+`atif-sql status` reports the same check as `model host`.
 
 | Variable | Default | What it controls |
 | --- | --- | --- |
-| `ATIF_SQL_LLM_FAMILY` | `openai` | The model family of every stage that names a size: `openai` or `anthropic`. |
-| `ATIF_SQL_LLM_REGION` | `us-east-1` | The AWS Region of the Bedrock endpoint the stages call. The model ids are `global.` inference profiles, so Bedrock may run a request in another Region. |
+| `ATIF_SQL_LLM_HOST` | `bedrock` | Who receives the calls of a real `analyze` run and bills them: `bedrock`, `openai`, `anthropic`, or `google`. |
+| `ATIF_SQL_LLM_FAMILY` | `openai` on the `bedrock` host. Unset on another host, that host's own family. | The model family of every stage that names a size: `openai`, `anthropic`, or `google`. A family the host doesn't serve exits `64` and names the hosts that do. |
+| `ATIF_SQL_LLM_REGION` | `us-east-1` | The AWS Region of the Bedrock endpoint the stages call. Only the `bedrock` host reads it. The model ids there are `global.` inference profiles, so Bedrock may run a request in another Region. |
 | `ATIF_SQL_LLM_CONCURRENCY` | `16` | Model calls in flight at once. |
 | `ATIF_SQL_LLM_SIZE_CLASSIFY` | `small` | The size the classify stage runs on. |
-| `ATIF_SQL_LLM_SIZE_CONFLICTS` | `large` | The size the conflicts stage runs on. |
+| `ATIF_SQL_LLM_SIZE_CONFLICTS` | `xlarge` | The size the conflicts stage runs on. |
 | `ATIF_SQL_LLM_SIZE_FRICTION` | `small` | The size the friction stage runs on. |
-| `ATIF_SQL_LLM_SIZE_PERCEIVED` | `medium` | The size the perceived stage runs on. |
+| `ATIF_SQL_LLM_SIZE_PERCEIVED` | `large` | The size the perceived stage runs on. |
 | `ATIF_SQL_LLM_SIZE_NARRATE` | `small` | The size the narrate stage runs on. |
-| `ATIF_SQL_LLM_MODEL_NARRATE` | Unset | One model by name for the narrate stage, such as `gpt-6.1-terra`. It wins over the size and brings its own family. |
+| `ATIF_SQL_LLM_MODEL_CLASSIFY` | Unset | One model for the classify stage, as `name` or `host:name`. It wins over the size and brings its own family. |
+| `ATIF_SQL_LLM_MODEL_CONFLICTS` | Unset | One model for the conflicts stage, in the same forms, such as `gpt-6-astra`. |
+| `ATIF_SQL_LLM_MODEL_FRICTION` | Unset | One model for the friction stage, in the same forms. |
+| `ATIF_SQL_LLM_MODEL_PERCEIVED` | Unset | One model for the perceived stage, in the same forms. |
+| `ATIF_SQL_LLM_MODEL_NARRATE` | Unset | One model for the narrate stage, in the same forms, such as `gpt-6.1-terra`. |
 | `ATIF_SQL_LLM_EFFORT_NARRATE` | Unset, so the model's `high` | The reasoning effort of narrate calls: `none`, `low`, `medium`, `high`, `xhigh`, or `max`. |
-| `ATIF_SQL_LLM_MODEL_REVIEW` | `claude-sonnet-5-5` | The model the review stage calls, whatever the family. An empty value falls back to the size. |
+| `ATIF_SQL_LLM_MODEL_REVIEW` | `claude-sonnet-5-5` on the hosts that serve it, `bedrock` and `anthropic`. Unset on `openai` and `google`. | The model the review stage calls, as `name` or `host:name`, whatever the family. Where it is unset, and when the value is empty, review runs its size in the host's family: `gpt-6.1-terra` on `openai`, `gemini-4-hydrogen` on `google`. To review with another vendor's model than the one that narrated, name it with its host, such as `anthropic:claude-sonnet-5-5`, and give that host its key. |
 | `ATIF_SQL_LLM_SIZE_REVIEW` | `medium` | The size the review stage runs on when no model is named. |
 | `ATIF_SQL_LLM_EFFORT_REVIEW` | Unset, so the model's `high` | The reasoning effort of review calls, with the same values as for narrate. |
 
@@ -169,7 +222,7 @@ them. `ATIF_SQL_CORPUS_ROOT` is a field of this class too, and its row is under
 | `ATIF_SQL_LLM_MAX_SESSIONS_PER_RUN` | `50` | The most sessions each stage takes in one run, newest first. `--max-sessions` overrides it, and the scheduled `llm` lane passes that flag, so the variable doesn't bound the lane. |
 | `ATIF_SQL_LLM_MAX_COST_USD_PER_RUN` | `25.0` | The dollar ceiling of one run across every stage, checked against what the run has spent. `--max-cost-usd` overrides it, and the scheduled `llm` lane passes that flag, so the variable doesn't bound the lane. |
 | `ATIF_SQL_FRICTION_MAX_CHARS` | `300` | The friction stage skips a human message longer than this many characters. |
-| `ATIF_SQL_BATCH_SIZE` | `96` | Rows are written every four times this many, and at least every 256. `embed` reads the same variable as its Bedrock batch size. |
+| `ATIF_SQL_BATCH_SIZE` | `96` | Rows are written every four times this many, and at least every 256. `embed` reads the same variable as the most texts in one request to a paid provider. |
 | `ATIF_SQL_SESSION_TEXT_TOTAL_MAX_CHARS` | `800000` | The most characters of one session a classify, conflicts or perceived call is sent. |
 | `ATIF_SQL_SESSION_TEXT_TOOL_RESULT_BODIES` | `false` | Whether classify, conflicts and perceived are sent the text of tool results. When off, a result is sent as its size. |
 | `ATIF_SQL_SESSION_TEXT_TOOL_RESULT_MAX_CHARS` | `50000` | The most characters of one tool result those stages are sent when bodies are on. |
@@ -198,7 +251,7 @@ stages that read transcripts.
 ## The command line
 
 Read by the CLI from the process environment
-(`packages/atif-cli/src/atif_cli/app.py:194-208`, `packages/atif-cli/src/atif_cli/app.py:3812-3822`).
+(`packages/atif-cli/src/atif_cli/app.py:199-213`, `packages/atif-cli/src/atif_cli/app.py:4203-4213`).
 
 | Variable | Default | What it controls | Read by |
 | --- | --- | --- | --- |
@@ -208,7 +261,7 @@ Read by the CLI from the process environment
 | `ATIF_SQL_QUERY_THREADS` | Derived from the memory limit | DuckDB's thread count. A malformed value exits `64`. | `query`, `read`, `find`, `sessions`, `describe` |
 | `ATIF_SQL_QUERY_MAX_ROWS` | Unset, so no cap | The most rows a query writes. `--max-rows` overrides it, and `--max-rows 0` lifts it. | `query` |
 | `ATIF_SQL_QUERY_MAX_CELL_CHARS` | Unset, so no cap | The longest cell a query writes before the middle is clipped. `--max-cell-chars` overrides it, and `--max-cell-chars 0` lifts it. | `query` |
-| `ATIF_SQL_SEARCH_MODE` | Unset, so `lexical` | The mode `search` runs in when `--mode` is not given: `lexical`, `hybrid`, or `dense`. `lexical` calls no model. `hybrid` or `dense` here makes every `search` with no `--mode` embed its query, which is paid on a corpus whose embedding provider is `cohere`, so a `search` with no `--mode` is free only while this variable is unset or `lexical`. A value that names no mode exits `64`, and the message never repeats it. | `search` |
+| `ATIF_SQL_SEARCH_MODE` | Unset, so `lexical` | The mode `search` runs in when `--mode` is not given: `lexical`, `hybrid`, or `dense`. `lexical` calls no model. `hybrid` or `dense` here makes every `search` with no `--mode` embed its query, which is paid on a corpus whose embedding provider is a paid one (`cohere`, `openai`, `google` or `cohere-api`), so a `search` with no `--mode` is certain to be free only while this variable is unset or `lexical`. A value that names no mode exits `64`, and the message never repeats it. | `search` |
 | `ATIF_SQL_REFRESH_RUN_DIR` | `.run/` beside the refresh script | Where `cron status` looks for the lane locks and the log. Set it to the value the crontab sets. | `cron status` |
 
 ## The scheduled refresh
@@ -221,7 +274,8 @@ except `ATIF_SQL_REFRESH_RUN_DIR`.
 | --- | --- | --- |
 | `ATIF_SQL_EXTRA_CONFIG_DIRS` | Unset | More Claude Code configuration directories, separated by colons. Each one is refreshed as a corpus of its own. |
 | `ATIF_SQL_CODEX_CORPUS_ROOT` | Unset | Where the Codex pass writes when `ATIF_SQL_CORPUS_ROOT` is pinned. Without it, a pinned root makes the script skip Codex. |
-| `ATIF_SQL_BEDROCK_TOKEN_FILE` | `~/.cache/bedrock-keys/current.token` | A file holding a Bedrock bearer token, read on every run. With no file, the AWS default credential chain is used. |
+| `ATIF_SQL_BEDROCK_TOKEN_FILE` | `~/.cache/bedrock-keys/current.token` | A file holding a Bedrock API key (a bearer token), read on every run, for a lane that calls Amazon Bedrock. With no file, the AWS default credential chain is used. |
+| `ATIF_SQL_API_KEYS_FILE` | `~/.atif-sql/api-keys.env` | A file holding API keys for the OpenAI, Anthropic, Gemini and Cohere API, read on every run by the `materialize` and `llm` lanes, for a lane whose model host or embedding provider is one of them. One `NAME=value` line per key, where the name is `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, `GEMINI_API_KEY`, or `CO_API_KEY`. The file must be yours and closed to group and others (`chmod 600`), or it isn't read. With no file, nothing is loaded and nothing is logged. |
 | `ATIF_SQL_HOME` | The home directory of the invoking user | The home directory every lane resolves paths from. |
 | `ATIF_SQL_USER` | The invoking user | The user name the lanes export. |
 | `ATIF_SQL_REFRESH_RUN_DIR` | `.run/` beside the script | Where the lane locks and the log are kept. |
@@ -236,18 +290,30 @@ crontab. These are the exceptions:
 
 - **A ceiling set in the crontab doesn't bound the `llm` lane.** `ATIF_SQL_LLM_MAX_SESSIONS_PER_RUN`
   and `ATIF_SQL_LLM_MAX_COST_USD_PER_RUN` change nothing there. The script passes
-  `--max-sessions 1000000 --max-cost-usd 1000000` (`scripts/atif-sql-refresh.sh:680`), and a flag
-  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:2631-2634`). The script has no
+  `--max-sessions 1000000 --max-cost-usd 1000000` (`scripts/atif-sql-refresh.sh:791`), and a flag
+  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:2924-2927`). The script has no
   setting for either number. To bound the lane, change the two numbers on that line in your copy of
   the script, or leave the `llm` line out of the crontab and schedule `analyze` yourself with the
   ceiling on the line. The [`cron`](cli.md#cron) section shows such a line.
 - Each lane sets `CLAUDE_CONFIG_DIR` and `ATIF_SQL_SOURCE_ROOT` for the corpus it is refreshing
-  (`scripts/atif-sql-refresh.sh:733-734`).
+  (`scripts/atif-sql-refresh.sh:848-849`).
 - The Codex pass sets `ATIF_SQL_CORPUS_ROOT` to the value of `ATIF_SQL_CODEX_CORPUS_ROOT`, and
-  clears it when that variable is unset (`scripts/atif-sql-refresh.sh:713-719`).
-- Every lane clears `AWS_PROFILE` (`scripts/atif-sql-refresh.sh:216`). When the token file isn't
+  clears it when that variable is unset (`scripts/atif-sql-refresh.sh:828-834`).
+- Every lane clears `AWS_PROFILE` (`scripts/atif-sql-refresh.sh:255`). When the token file isn't
   empty, the lane exports `AWS_BEARER_TOKEN_BEDROCK` from it, over a value set in the crontab
-  (`scripts/atif-sql-refresh.sh:307-310`).
+  (`scripts/atif-sql-refresh.sh:352-355`).
+- **A key set in the keys file wins over the same name set in the crontab**, and a name the file
+  leaves out keeps its crontab value. Keep keys out of the crontab all the same: `crontab -l`
+  prints them. The file is read as text and never run: a line is a name, `=`, and a value, with
+  the spaces around the value and one pair of quotes removed. A line that names anything else is
+  skipped and reported by its line number, never by its text. The `compact` lane calls no model
+  and is given no key. No lane writes a key's value to its log.
+- **Which host and which provider a lane calls come from the crontab.** `ATIF_SQL_LLM_HOST` and
+  `ATIF_SQL_EMBED_PROVIDER` aren't secrets, so set each on a line of its own, ahead of the lane lines.
+- **A lane that can't be served stops retrying or says so.** `embed` exits `78` for a provider with
+  no key, and the `materialize` lane then leaves embedding alone until the store, the provider, its
+  install, or its key changes. `analyze` exits `78` for a model host with no credential, and the
+  `llm` lane logs a `TERMINAL` line each day until someone acts.
 
 ## Variables this page leaves out
 
@@ -263,11 +329,27 @@ command. Three more belong to the contributor tasks in `mise.toml`: `ATIF_SQL_CI
 | `CLAUDE_CONFIG_DIR` | Claude Code | Its `projects` directory is the default source root, and the default corpus root is named from it. |
 | `CODEX_HOME` | Codex | Its `sessions` directory is the default source root under `codex`. |
 | `HF_HUB_OFFLINE` | Hugging Face | `1` makes the `gemma` provider fail in place of downloading when its model files aren't on disk. Once they are, no run reaches the network, whether or not the variable is set. |
-| `AWS_PROFILE` and the other AWS credential variables | The AWS SDK | Credentials for Bedrock come from the default chain of the SDK. The Region doesn't come from `AWS_REGION`: it is `ATIF_SQL_REGION` for embeddings and `ATIF_SQL_LLM_REGION` for analysis. |
+| `AWS_PROFILE` and the other AWS credential variables | The AWS SDK | Credentials for Amazon Bedrock come from the default chain of the SDK: for the `bedrock` model host and for the `cohere` embedding provider. The Region doesn't come from `AWS_REGION`: it is `ATIF_SQL_REGION` for embeddings and `ATIF_SQL_LLM_REGION` for analysis. |
+| `AWS_BEARER_TOKEN_BEDROCK` | Amazon Bedrock | A Bedrock API key. With it set, the `bedrock` model host is ready without AWS credentials. |
+| `OPENAI_API_KEY` | The OpenAI SDK | The key of the `openai` model host and of the `openai` embedding provider. |
+| `ANTHROPIC_API_KEY` | The Anthropic SDK | The key of the `anthropic` model host. |
+| `GOOGLE_API_KEY`, `GEMINI_API_KEY` | The Google Gen AI SDK | The key of the `google` model host and of the `google` embedding provider. Either name serves, and `GOOGLE_API_KEY` wins when both are set. |
+| `CO_API_KEY` | The Cohere SDK | The key of the `cohere-api` embedding provider. |
+
+`atif-sql` has no `ATIF_SQL_` copy of a key. A key is read where a paid call is made: by
+`analyze --no-dry-run` for a model host, and by `embed` and a `search` in its `hybrid` or `dense`
+mode for a paid embedding provider. `status`, and the check before a paid run, read whether a key
+is set and never its value. Every other command reads no key.
+
+Each client is built with its vendor's own endpoint. So `ANTHROPIC_BASE_URL`,
+`ANTHROPIC_BEDROCK_BASE_URL`, `OPENAI_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`, and `CO_API_URL`, set
+for another tool, don't move the calls `atif-sql` makes, and there is no setting that sends them
+through a gateway. On the `bedrock` host the AWS endpoint configuration is honored:
+`AWS_ENDPOINT_URL_BEDROCK_RUNTIME`, `AWS_ENDPOINT_URL`, and a profile's `endpoint_url`.
 
 ## Exit codes
 
-One table serves every command: `EXIT_CODES` at `packages/atif-cli/src/atif_cli/errors.py:30-73`.
+One table serves every command: `EXIT_CODES` at `packages/atif-cli/src/atif_cli/errors.py:30-79`.
 A number is a contract: a kind can be added, and a number is never reassigned. On a terminal an
 error prints as `[kind] message` and a `hint:` line. On a pipe, or with `--format json`, it prints
 on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
@@ -277,7 +359,7 @@ on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
 | --- | --- | --- | --- |
 | `0` | `ok` | The command did what was asked. An empty result is still `0`. | Nothing to clear. |
 | `2` | `empty_session` | `convert` read a session with nothing to convert. | Nothing to clear. The session holds no step. |
-| `2` | `no_embeddings` | `search` in its `hybrid` or `dense` mode, or `status --vector-probe`, found no stored vector. | Run `atif-sql embed --limit 500`, or `atif-sql embed --all` for everything. Both bill under the `cohere` provider. `search --mode lexical` needs no vector. |
+| `2` | `no_embeddings` | `search` in its `hybrid` or `dense` mode, or `status --vector-probe`, found no stored vector. | Run `atif-sql embed --limit 500`, or `atif-sql embed --all` for everything. Both are free under `gemma` and bill under each of the other providers. `search --mode lexical` needs no vector. |
 | `2` | `no_text_index` | `search` in its `lexical` or `hybrid` mode, or a `query` that calls `search_text` or `hybrid_search`, found no text index to rank, or DuckDB's `lance` extension isn't installed to read it. | Run the command the hint names. `atif-sql materialize` builds the index once a lake exists, and `atif-sql lake rebuild` creates the lake, installs the extension (93 MB to download and 317 MB on disk on Linux x86_64, and it varies by platform), and builds the index. Neither calls a model. Where a lake exists and only the extension is missing, `atif-sql embed --install-extension` fetches it and the next `materialize` builds the index. On a platform with no build of the extension, use `find`. |
 | `64` | `invalid_input` | A flag, a path, a value or a setting that can't be used, or an option the command doesn't have. | Correct the call or the variable the message names. `atif-sql COMMAND --help` lists the flags. |
 | `64` | `parse_error` | `query` was given SQL that doesn't parse. | Correct the statement. |
@@ -288,10 +370,11 @@ on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
 | `65` | `lake_mismatch` | `lake verify` or `corpus slim` found a session whose lake rows differ from its files. | Run `atif-sql materialize` to retry pending lake writes, then `atif-sql lake rebuild` if it persists. |
 | `65` | `session_not_found` | No session id in the corpus starts with the text given. | Run `atif-sql sessions` for the ids, and check `--agent`. |
 | `65` | `step_not_found` | `read --around` or `read --uuid` names no step of the session. | Read the session without the flag to see its step range. |
-| `70` | `runtime_error` | DuckDB, Bedrock, the local model, or a file operation failed. | Retry. For a query that ran out of memory, run `atif-sql lake rebuild` or raise `ATIF_SQL_QUERY_MEMORY_LIMIT`. |
+| `70` | `runtime_error` | DuckDB, the embedding provider (the local model or a hosted one that couldn't be reached or ran out of quota), or a file operation failed. | Retry. For a query that ran out of memory, run `atif-sql lake rebuild` or raise `ATIF_SQL_QUERY_MEMORY_LIMIT`. |
 | `70` | `sandbox_refused` | `query` was given a statement kind it never runs, such as `COPY` or `ATTACH`. | Rewrite the statement as a read. |
 | `77` | `root_refused` | A command that runs SQL was started as root. | Run it as another user, or set `ATIF_SQL_ALLOW_ROOT=1`. |
-| `78` | `terminal_state` | The embeddings store or its configuration needs a person: the `gemma` provider without the `local` extra, a store written by another provider's model, a store named by `ATIF_SQL_LANCE_URI` whose recorded model can't be read, or a store the extension can't open. `materialize` also uses it for a corpus that holds the other agent's sessions. | Follow the message: install the extra, restore the store or move it aside, or point the command at the agent's own corpus. A retry alone can't succeed. |
+| `78` | `terminal_state` | The embeddings store or its configuration needs a person: a provider without its extra (`local` for `gemma`, `cohere` for `cohere-api`), a vendor API whose key isn't set or is refused, a corpus that holds stores from two or more paid providers with none named, a store written by another provider's model, a store named by `ATIF_SQL_LANCE_URI` whose recorded model can't be read, or a store the extension can't open. `materialize` also uses it for a corpus that holds the other agent's sessions. | Follow the message: install the extra, set the key, name the provider, restore the store or move it aside, or point the command at the agent's own corpus. A retry alone can't succeed. |
+| `78` | `host_not_ready` | `analyze --no-dry-run` found no credential for a model host its stages call. It stops there: no session is read and no model is called. Or a host answered the run with a configuration fault that has a name: an authentication or permission failure, a model the host doesn't have, a feature it doesn't support, a used-up quota, a missing key or SDK, or AWS credentials that don't resolve. The rows finished before that are kept. Any other rejected request belongs to its one session, which is queued for retry while the run goes on. | Set the variable the hint names, or change `ATIF_SQL_LLM_HOST` or the stage's model setting. `atif-sql status` shows which host is ready. A retry alone can't succeed. |
 | `78` | `extension_missing` | A store exists and DuckDB's `lance` extension isn't installed. | Run `atif-sql embed --install-extension`. |
 | `78` | `suspicious_scan` | `materialize` found no session files while the corpus holds sessions, and changed nothing. | Check `--source-root` and `ATIF_SQL_SOURCE_ROOT`. |
 | `78` | `lake_unavailable` | The lake is missing, its schema is out of date, or DuckDB's `ducklake` extension isn't installed. | Run `atif-sql lake rebuild`. |
@@ -299,9 +382,9 @@ on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
 
 One exit comes from cyclopts and not from a command: a usage error it refuses, such as an unknown
 option, prints the cyclopts error panel and exits `64`
-(`packages/atif-cli/src/atif_cli/app.py:3966-3970`). A setting that fails validation exits `64` too, as `invalid_input` on one line
+(`packages/atif-cli/src/atif_cli/app.py:4357-4361`). A setting that fails validation exits `64` too, as `invalid_input` on one line
 that names the variable and the values it takes, such as `ATIF_SQL_AGENT=claude` or an unknown
-`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:3853-3902`, `:3971-3976`). The line gives the length of the value it
+`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:4244-4293`, `:4362-4367`). The line gives the length of the value it
 refused and never the value, because a variable can hold a secret by mistake and the refresh
 script appends stderr to a log file. Exit `1` is an uncaught Python exception with a traceback,
 and a defect to report.
