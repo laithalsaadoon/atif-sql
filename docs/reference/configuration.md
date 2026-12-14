@@ -153,8 +153,9 @@ The rule is stated in `packages/atif-embed/src/atif_embed/domain/provider_defaul
 ## Models for analysis
 
 Fields of `LlmSettings`, `packages/atif-models/src/atif_models/infrastructure/settings.py:45-131`.
-Only `analyze` reads them, and only `analyze --no-dry-run` calls a model with them: a dry run and
-every other command need no model host.
+`analyze` reads them, and `status` reads them to report the model host. `analyze --no-dry-run`
+is the one command that calls a model with them: a dry run, `status` and the other commands need
+no model host.
 
 **The host.** `ATIF_SQL_LLM_HOST` names who receives the calls of a real run and bills them.
 
@@ -329,8 +330,9 @@ crontab. These are the exceptions:
   `ATIF_SQL_EMBED_PROVIDER` aren't secrets, so set each on a line of its own, ahead of the lane lines.
 - **A lane that can't be served stops retrying or says so.** `embed` exits `78` for a provider with
   no key, and the `materialize` lane then leaves embedding alone until the store, the provider, its
-  install, or its key changes. `analyze` exits `78` for a model host with no credential, and the
-  `llm` lane logs a `TERMINAL` line each day until someone acts.
+  install, or its key changes. `analyze` exits `78` for a model host with no credential or with
+  a named configuration fault, and the `llm` lane logs a `TERMINAL` line each day until someone
+  acts.
 
 ## Variables this page leaves out
 
@@ -362,10 +364,16 @@ The Region of a Bedrock call doesn't come from `AWS_REGION`: it is `ATIF_SQL_REG
 embeddings and `ATIF_SQL_LLM_REGION` for analysis.
 
 Each client is built with its vendor's own endpoint. So `ANTHROPIC_BASE_URL`,
-`ANTHROPIC_BEDROCK_BASE_URL`, `OPENAI_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`, and `CO_API_URL`, set
-for another tool, don't move the calls `atif-sql` makes, and there is no setting that sends them
-through a gateway. On the `bedrock` host the AWS endpoint configuration is honored:
-`AWS_ENDPOINT_URL_BEDROCK_RUNTIME`, `AWS_ENDPOINT_URL`, and a profile's `endpoint_url`.
+`ANTHROPIC_BEDROCK_BASE_URL`, `AWS_BEDROCK_BASE_URL`, `OPENAI_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`,
+and `CO_API_URL`, set for another tool, don't move the calls `atif-sql` makes, and there is no
+setting that sends them through a gateway. `analyze` sends none of the headers that
+`ANTHROPIC_CUSTOM_HEADERS` and `OPENAI_CUSTOM_HEADERS` name. Some variables still reach a
+client: `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID`, which choose the organization and project a
+key bills at OpenAI, and the proxy variables the HTTP libraries read, such as `HTTPS_PROXY`.
+[SECURITY.md](https://github.com/laithalsaadoon/atif-sql/blob/main/SECURITY.md) has the full
+list. On the `bedrock` host the endpoint is the one the AWS SDK resolves for `bedrock-runtime`,
+so `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`, `AWS_ENDPOINT_URL`, a profile's `endpoint_url`, and
+`AWS_CA_BUNDLE` are honored.
 
 ## Exit codes
 
@@ -406,15 +414,17 @@ on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
   only the extension is missing, `atif-sql embed --install-extension` fetches it and the next
   `materialize` builds the index. On a platform with no build of the extension, use `find`.
 - **`terminal_state`.** The cases: a provider without its extra (`local` for `gemma`, `cohere` for
-  `cohere-api`); a vendor API whose key isn't set or is refused; a corpus that holds stores from
-  two or more paid providers with none named; a store written by another provider's model; a
-  store named by `ATIF_SQL_LANCE_URI` whose recorded model can't be read; a store the extension
-  can't open.
+  `cohere-api`); a vendor API whose key isn't set or is refused, or that doesn't have the model;
+  a vendor API that refused three or more texts one at a time and answered no request, with no
+  request lost to a transient failure; a corpus that holds stores from two or more paid providers
+  with none named; a store written by another provider's model; a store named by
+  `ATIF_SQL_LANCE_URI` whose recorded model can't be read; a store the extension can't open.
 - **`host_not_ready`.** With no credential, the run stops before a session is read or a model is
   called. During a run, the named faults are an authentication or permission failure, a model the
   host doesn't have, a feature it doesn't support, a used-up quota, a missing key or SDK, and AWS
-  credentials that don't resolve. The rows finished before that are kept. A request rejected for
-  another reason belongs to its one session, which is queued for retry while the run goes on.
+  credentials or an AWS configuration that don't resolve. The rows finished before that are kept.
+  A request rejected for another reason belongs to its one session, which is queued for retry with
+  the attempt counted while the run goes on.
 
 One exit comes from cyclopts and not from a command: a usage error it refuses, such as an unknown
 option, prints the cyclopts error panel and exits `64`
