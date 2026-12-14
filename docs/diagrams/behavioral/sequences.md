@@ -270,7 +270,7 @@ Sources, in dispatch order:
   `PydanticAiStructuredProvider`, the one adapter for every host and family, bound to the
   stage's `ModelSpec`
   (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:797`;
-  `classify_structured` at `:851`, the request sent under the retry policy at `:550-566`, usage
+  `classify_structured` at `:851`, the request sent under the retry policy at `:919-935`, usage
   recorded at `:1066-1071`, and the response text parsed into the schema instance at `:1088-1100`).
   Building it makes no client and reads no credential (`:806-810`), so a dry run builds one too.
 - model host: the `host` of the stage's `ModelSpec`, which
@@ -279,11 +279,12 @@ Sources, in dispatch order:
   model setting. The adapter sends one `pydantic_ai.direct.model_request` per attempt
   (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:933`) on the
   pydantic-ai model that `build_model` builds on the first call (`:662`, `:844-849`). On
-  `bedrock` that is the OpenAI Responses API under `/openai/v1` of the Region's
-  `bedrock-runtime` endpoint for a GPT model (`:306-312`) and Anthropic Messages through
-  `InvokeModel` on the same endpoint for a Claude model (`:388-393`). On `openai`, `anthropic`,
-  and `google` it is the vendor's own API with the key from the environment (`:552-558`,
-  `:599-607`, `:401-402`).
+  `bedrock` that is the OpenAI Responses API under `/openai/v1` of the `bedrock-runtime`
+  endpoint the AWS SDK resolves for the Region, for a GPT model (`:438-458`, `:541-550`), and
+  Anthropic Messages through `InvokeModel` on the same endpoint for a Claude model
+  (`:633-648`). On `openai`, `anthropic`, and `google` it is the vendor's own API, at the
+  vendor's own endpoint, with the key from the environment (`:234-238`, `:552-558`,
+  `:599-607`, `:656-659`).
 - analytics dir: `<corpus_root>/analytics/`, defined at
   `packages/atif-analytics/src/atif_analytics/domain/layout.py:62`, holding both the sharded parquet
   caches (`write_part`

@@ -208,7 +208,7 @@ root. Those edges are the whole of its outbound surface: an unanchored grep for
 | `AtifCliApp -> AtifConverter` | converts | `packages/atif-cli/src/atif_cli/app.py:849-850` | `packages/atif-cli/src/atif_cli/app.py:861`, `:863` |
 | `AtifCliApp -> CorpusMaterializer` | materializes | `packages/atif-cli/src/atif_cli/app.py:1112` | `packages/atif-cli/src/atif_cli/app.py:1155` |
 | `AtifCliApp -> DuckRegistry` | registers | `packages/atif-cli/src/atif_cli/app.py:2335`, `:2712`, `:3732-3736` | `packages/atif-cli/src/atif_cli/app.py:2361` for `query`, `:2451` for `sessions`, `find`, `read`, and `describe`, `:3764` for `search` |
-| `AtifCliApp -> AnalyticsPipelines` | dispatches | `packages/atif-cli/src/atif_cli/app.py:2617` | `packages/atif-cli/src/atif_cli/app.py:2952` |
+| `AtifCliApp -> AnalyticsPipelines` | dispatches | `packages/atif-cli/src/atif_cli/app.py:2913-2918` | `packages/atif-cli/src/atif_cli/app.py:2952` |
 | `AtifCliApp -> EmbedBackfill` | embeds | `packages/atif-cli/src/atif_cli/app.py:3252` | `packages/atif-cli/src/atif_cli/app.py:3296` |
 | `AnalyticsPipelines -> ModelRegistry` | resolves | `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:54` | `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:57`, `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:60` |
 
