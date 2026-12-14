@@ -58,9 +58,12 @@ classDiagram
         +discover_unembedded()
         +prune_orphans(corpus_root)
         +build_embedder(settings)
+        +ensure_provider_installed(settings)
     }
     class AnalyticsPipelines {
         +run_analyze(settings)
+        +analyze_models(settings, stages)
+        +check_analyze_hosts(settings, stages)
         +classify_sessions(settings)
         +detect_conflicts(settings)
         +detect_user_friction(settings)
@@ -70,9 +73,11 @@ classDiagram
         +build_provider(settings)
     }
     class ModelRegistry {
-        +resolve(size, family)
+        +resolve(size, family, host)
+        +resolve_model(name, host)
         +spec_for(pipeline)
         +estimate_cost(spec)
+        +check_hosts(hosts)
         +build_structured_provider(spec)
         +classify_structured()
     }
@@ -146,8 +151,11 @@ console script declared at `pyproject.toml:74`.
 | `EmbedBackfill` | atif-embed | `embed_query` | `packages/atif-embed/src/atif_embed/application/embed.py:303` |
 | `EmbedBackfill` | atif-embed | `discover_unembedded` | `packages/atif-embed/src/atif_embed/application/embed.py:45` |
 | `EmbedBackfill` | atif-embed | `prune_orphans` | `packages/atif-embed/src/atif_embed/application/prune.py:32` |
-| `EmbedBackfill` | atif-embed | `build_embedder` | `packages/atif-embed/src/atif_embed/infrastructure/providers.py:42` |
+| `EmbedBackfill` | atif-embed | `build_embedder` | `packages/atif-embed/src/atif_embed/infrastructure/providers.py:42`, which picks one of three adapters by the kind of the selected provider's row in `packages/atif-embed/src/atif_embed/domain/provider_table.py:115-228`: `EmbeddingGemmaLocalEmbedder` for `gemma`, `CohereBedrockEmbedder` for `cohere`, and `PydanticAiEmbedder` for `openai`, `google`, and `cohere-api` |
+| `EmbedBackfill` | atif-embed | `ensure_provider_installed` | `packages/atif-embed/src/atif_embed/infrastructure/providers.py:64` |
 | `AnalyticsPipelines` | atif-analytics | `run_analyze` | `packages/atif-analytics/src/atif_analytics/application/analyze.py:120` |
+| `AnalyticsPipelines` | atif-analytics | `analyze_models` | `packages/atif-analytics/src/atif_analytics/application/analyze.py:87` |
+| `AnalyticsPipelines` | atif-analytics | `check_analyze_hosts` | `packages/atif-analytics/src/atif_analytics/application/analyze.py:103` |
 | `AnalyticsPipelines` | atif-analytics | `classify_sessions` | `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:383` |
 | `AnalyticsPipelines` | atif-analytics | `detect_conflicts` | `packages/atif-analytics/src/atif_analytics/application/use_cases/conflicts.py:360` |
 | `AnalyticsPipelines` | atif-analytics | `detect_user_friction` | `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:529` |
@@ -155,29 +163,36 @@ console script declared at `pyproject.toml:74`.
 | `AnalyticsPipelines` | atif-analytics | `narrate_sessions` | `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:1164` |
 | `AnalyticsPipelines` | atif-analytics | `review_sessions` | `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:1021` |
 | `AnalyticsPipelines` | atif-analytics | `build_provider` | `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:36` |
-| `ModelRegistry` | atif-models | `resolve` | `packages/atif-models/src/atif_models/domain/registry.py:239` |
+| `ModelRegistry` | atif-models | `resolve` | `packages/atif-models/src/atif_models/domain/registry.py:493` |
+| `ModelRegistry` | atif-models | `resolve_model` | `packages/atif-models/src/atif_models/domain/registry.py:463` |
 | `ModelRegistry` | atif-models | `spec_for` | `packages/atif-models/src/atif_models/infrastructure/settings.py:188` |
 | `ModelRegistry` | atif-models | `estimate_cost` | `packages/atif-models/src/atif_models/domain/registry.py:529` |
+| `ModelRegistry` | atif-models | `check_hosts` | `packages/atif-models/src/atif_models/infrastructure/readiness.py:120` |
 | `ModelRegistry` | atif-models | `build_structured_provider` | `packages/atif-models/src/atif_models/infrastructure/providers.py:20` |
-| `ModelRegistry` | atif-models | `classify_structured` | `packages/atif-models/src/atif_models/domain/ports.py:168`, the sole method of the `LlmStructuredProvider` Protocol at `packages/atif-models/src/atif_models/domain/ports.py:152`, implemented by `OpenAiBedrockProvider` at `packages/atif-models/src/atif_models/infrastructure/openai_bedrock.py:149` and by `AnthropicBedrockProvider` at `packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:185` |
+| `ModelRegistry` | atif-models | `classify_structured` | `packages/atif-models/src/atif_models/domain/ports.py:168`, the one method of the `LlmStructuredProvider` Protocol at `packages/atif-models/src/atif_models/domain/ports.py:152`, which also carries a `usage` property (`:159-160`). One class implements it for every model host: `PydanticAiStructuredProvider`, at `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:504` |
 
 `register` binds the raw relations (through `register_lake_raw` when a lake is attached), then
 calls the other registrars in binding order: the views, the embeddings surface, the macros, the
 authorship surface, `find_text`, and the analytics pair
 (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2409-2431`).
 `run_analyze` dispatches all six model stages from one table at
-`packages/atif-analytics/src/atif_analytics/application/analyze.py:117-124`.
+`packages/atif-analytics/src/atif_analytics/application/analyze.py:206-213`.
 
 ### Relationships
 
 Every edge is one import plus one call. **Every cross-package import in `atif_cli.app`
-and in atif-analytics is indented into the function body that needs it**, never at module top.
+is indented into the function body that needs it**, never at module top, and so is every one
+in atif-analytics but one:
+`packages/atif-analytics/src/atif_analytics/application/analyze.py:50` imports the
+`ProviderMisconfigured` error class at module top and re-exports it for atif-cli. Its module,
+`packages/atif-models/src/atif_models/domain/ports.py`, imports no model host's SDK.
 A fresh-interpreter test asserts that a bare `import atif_cli.app` pulls in none
-of `duckdb`, `harbor`, `boto3`, `polars`, or `onnxruntime`
-(`_FORBIDDEN_EAGER_IMPORTS` at `packages/atif-cli/tests/test_lean_import.py:17-39`),
+of `duckdb`, `harbor`, `boto3`, `polars`, `onnxruntime`, `pydantic_ai`, or a model host's SDK
+(`_FORBIDDEN_EAGER_IMPORTS` at `packages/atif-cli/tests/test_lean_import.py:17-49`),
 and `packages/atif-cli/src/atif_cli/app.py:56-59` records that as the reason the
 heavy imports sit in the command bodies. A line-anchored grep for `^from atif_`
-therefore finds none of these edges. It does hit the atif-cli helper modules that `atif_cli.app`
+therefore finds one of these edges, the import in `analyze.py`. It also hits the atif-cli helper
+modules that `atif_cli.app`
 imports inside its function bodies (`converter_adapter`, `duck_errors`, `lake_sessions`,
 `embed_lake`), which import their siblings at module top.
 
@@ -222,7 +237,7 @@ The last row is an edge atif-cli is allowed and does not take.
 | `CorpusMaterializer -> DuckRegistry` | `materialize` hands every session it publishes to a `SessionSink` (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1519`), the Protocol at `packages/atif-corpus/src/atif_corpus/domain/ports.py:155`. atif-duck's `DuckLakeSessionSink` satisfies it (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:929`), and `AtifCliApp` injects it at `packages/atif-cli/src/atif_cli/app.py:1136-1137` unless `--no-lake` is given. This is how the lake stays current without atif-corpus importing atif-duck. |
 | `EmbedBackfill -> DuckRegistry` | `EmbedBackfill` reads the corpus through its own DuckDB `TextRowsPort` adapter, `DuckDbTextRows` (`packages/atif-embed/src/atif_embed/infrastructure/corpus_text_rows.py:229`) against the Protocol at `packages/atif-embed/src/atif_embed/domain/ports.py:89`, over the `docs/CONTRACT.md` corpus layout (stated at `pyproject.toml:561-563`). With the lake on, the default, `AtifCliApp` wraps that adapter in `LakeTextRows` (`packages/atif-embed/src/atif_embed/infrastructure/lake_text_rows.py:89`), which reads the lake through the `LakeStepsPort` Protocol (`packages/atif-embed/src/atif_embed/domain/ports.py:198`) that atif-cli implements over atif-duck (`packages/atif-cli/src/atif_cli/embed_lake.py:70`). |
 | `AnalyticsPipelines -> CorpusMaterializer` and `AnalyticsPipelines -> DuckRegistry` | `AnalyticsPipelines` reads sessions through its `SessionSource` Protocol (`packages/atif-analytics/src/atif_analytics/domain/ports.py:41`), behind one `CorpusReader` (`packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:471`) constructed once per run at `packages/atif-analytics/src/atif_analytics/application/analyze.py:163`. Its own source reads each session's files (`packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:406`). With the lake on, the default, `AtifCliApp` hands that reader a source over the lake, `LakeSessionSource` (`packages/atif-cli/src/atif_cli/lake_sessions.py:95`), which atif-cli adapts from atif-duck's lake reader. |
-| `AtifCliApp -> ModelRegistry` | `AtifCliApp` never reaches atif-models. Model selection happens inside `AnalyticsPipelines`, whose `build_provider` resolves a spec through `spec_for` (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:57`) and hands it to `build_structured_provider` (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:60`), so no language model id is written down outside atif-models. |
+| `AtifCliApp -> ModelRegistry` | `AtifCliApp` never reaches atif-models. Model selection happens inside `AnalyticsPipelines`, whose `build_provider` resolves a spec through `spec_for` (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:57`) and hands it to `build_structured_provider` (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:60`), so no language model id is written down outside atif-models. The spec carries the model host (`packages/atif-models/src/atif_models/domain/registry.py:137`). atif-cli takes the two atif-models names it uses, the `ProviderMisconfigured` error and the host readiness report, from atif-analytics (`packages/atif-analytics/src/atif_analytics/application/analyze.py:50`, `:103-117`). |
 
 ## See also
 
