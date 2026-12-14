@@ -35,12 +35,12 @@ abstractions are `typing.Protocol` classes, and all of them sit under a `domain/
 `ConverterPort` at `packages/atif-corpus/src/atif_corpus/domain/ports.py:101`, `EmbeddingProvider`,
 `VectorStorePort`, and `TextRowsPort` at
 `packages/atif-embed/src/atif_embed/domain/ports.py:38`, `:88`, and `:112`, and
-`LlmStructuredProvider` at `packages/atif-models/src/atif_models/domain/ports.py:161`. No
+`LlmStructuredProvider` at `packages/atif-models/src/atif_models/domain/ports.py:185`. No
 `abstractmethod` exists anywhere in the workspace, so adapters satisfy a port structurally. Second,
 the name `DomainError` is declared independently more than once (one base class per erroring package, at
 `packages/atif-converter/src/atif_converter/domain/errors.py:14`,
 `packages/atif-embed/src/atif_embed/domain/errors.py:14`, and
-`packages/atif-models/src/atif_models/domain/ports.py:44`), and they are unrelated types that
+`packages/atif-models/src/atif_models/domain/ports.py:48`), and they are unrelated types that
 share only a spelling.
 
 There is no HTTP or RPC surface: a grep for route decorators, `FastAPI(`, `APIRouter`, `add_route`,
@@ -467,7 +467,7 @@ takes system text, a prompt, and a schema type, and raises `RefusalError` (termi
 `usage` member holds the running token totals of the provider's calls, which the cost ceiling
 prices a run from.
 
-`packages/atif-models/src/atif_models/domain/ports.py:160-187`
+`packages/atif-models/src/atif_models/domain/ports.py:184-211`
 
 ### `MACRO_NAMES`
 
@@ -529,7 +529,7 @@ The console-script entry point behind the `atif-sql` command; it replaces loguru
 with WARNING-and-up (`ATIF_SQL_LOG_LEVEL` widens it) so routine reads keep stderr quiet, then hands
 off to the cyclopts app and turns a cyclopts usage error into exit `64`.
 
-`packages/atif-cli/src/atif_cli/app.py:4389-4439`
+`packages/atif-cli/src/atif_cli/app.py:4399-4449`
 
 ### `MaterializationReport`
 
@@ -781,7 +781,7 @@ class RefusalError(DomainError):
 Terminal error for a model refusal (a content filter, or a refusal `finish_reason` or `stop_reason`),
 as distinct from a retryable provider fault.
 
-`packages/atif-models/src/atif_models/domain/ports.py:48-53`
+`packages/atif-models/src/atif_models/domain/ports.py:52-57`
 
 ### `register`
 

@@ -133,9 +133,9 @@ stateDiagram-v2
   loads every session when it creates the lake
   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:963-965`).
 - Readers see the state. `query` warns how many sessions of the corpus are pending and reads the
-  lake's older rows for them (`packages/atif-cli/src/atif_cli/app.py:2615-2623`), `status` counts
-  them (`:1648`), and a real `embed --prune-orphans` refuses while any are pending, because their
-  vectors would look orphaned (`:3358-3370`).
+  lake's older rows for them (`packages/atif-cli/src/atif_cli/app.py:2594-2602`), `status` counts
+  them (`:1624`), and a real `embed --prune-orphans` refuses while any are pending, because their
+  vectors would look orphaned (`:3368-3380`).
 
 Defined at: `packages/atif-corpus/src/atif_corpus/application/materialize.py:356`
 
@@ -144,7 +144,7 @@ Defined at: `packages/atif-corpus/src/atif_corpus/application/materialize.py:356
 The lake is one directory for every corpus. Its state is whether the directory exists, whether
 the three values recorded in its `lake_info` table match the running code, and whether it holds
 the corpus a command asks for. The state names are the ones `status` prints
-(`packages/atif-cli/src/atif_cli/app.py:1629-1638`).
+(`packages/atif-cli/src/atif_cli/app.py:1605-1614`).
 
 ```mermaid The lake as one corpus sees it: absent until lake rebuild creates it, ready while its recorded schema matches the code, stale after a code change until the next write rebuilds it, and missing a corpus it does not hold until the first sync loads that corpus.
 stateDiagram-v2
@@ -175,7 +175,7 @@ stateDiagram-v2
   when the lake holds a corpus of that name from another root. That case does not leave by
   `_load_corpus`: the sink raises `LakeCorpusConflictError`, the sessions stay pending, and
   `lake rebuild` with the intended roots is the way out (`:1045-1050`,
-  `packages/atif-cli/src/atif_cli/app.py:1635-1636`).
+  `packages/atif-cli/src/atif_cli/app.py:1611-1612`).
 - `ready --> ready` is every ordinary write: one sync batch is one transaction followed by a fresh
   published catalog copy (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:995-1002`), and `lake compact` merges, expires, and publishes under the
   same lock (`:1437-1462`).
@@ -185,7 +185,7 @@ stateDiagram-v2
   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:841-854`, `:900-903`).
 - `status` also prints `extension_missing`. That describes the host, not the lake: the `ducklake`
   extension is not installed, so nothing can attach it
-  (`packages/atif-cli/src/atif_cli/app.py:1631-1632`).
+  (`packages/atif-cli/src/atif_cli/app.py:1607-1608`).
 
 Defined at: `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1033`
 
@@ -229,8 +229,8 @@ Defined at: `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:42
 checkpoint row. The rows are the read position. Each stream's last `session_narration` row names
 the last narrated step, so the caches are append-only and a session is never narrated from the
 start twice (`packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:85-95`).
-`complete` and `error` are fields of the session's result (`:358-369`), and `pending` is what
-admission returns (`:947`).
+`complete` and `error` are fields of the session's result (`:359-370`), and `pending` is what
+admission returns (`:948`).
 
 ```mermaid A narrated session: pending until every stream is narrated and its stories are told, then complete; a cost ceiling leaves it pending with its windows kept, a failed call sends it to the retry queue, a call that fails with ProviderMisconfigured leaves it pending and ends the run, and a session that grows becomes pending again and continues from its last window.
 stateDiagram-v2
@@ -244,34 +244,34 @@ stateDiagram-v2
 ```
 
 - `pending --> complete` needs every window of every stream narrated and the stories covering
-  them (`:719-721`). Only then is the session checkpointed (`:1061-1065`).
+  them (`:720-722`). Only then is the session checkpointed (`:1063-1067`).
 - `pending --> pending` is a run that stopped at the dollar ceiling. The ceiling is checked before
   every call, the windows already written stay, nothing is stamped, and the next run plans each
-  stream from the step after its last row with the next `window_index` (`:769-770`, `:644-667`,
+  stream from the step after its last row with the next `window_index` (`:770-771`, `:645-668`,
   `packages/atif-analytics/src/atif_analytics/domain/narration.py:787`).
 - `pending --> error` is a failed call or an unreadable session. The session goes on the retry
   queue and keeps its windows, so the retry continues from them
-  (`packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:1038-1050`).
+  (`packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:1040-1052`).
 - `pending --> pending: hold_back_misconfigured` is a call the model host rejected for a reason
   no retry can change, which the adapter raises as `ProviderMisconfigured`. The session is taken
   out of the batch's results before any is routed, so it is neither queued nor checkpointed, and
   the windows it wrote before the rejection stay. Once the batch's other sessions are stamped the
   error is raised and ends the run. The session was not checkpointed, so the next run admits it
-  again and continues from those windows (`:1031`, `:1067-1070`).
+  again and continues from those windows (`:1031`, `:1069-1072`).
 - `complete --> pending` is a session that grew: a resume hours later, or a background subagent
   that finished late. Its checkpoint bounds move, it is admitted again, and every stream continues
   from its own last row. A story is told again when the windows under it grew, and the views keep
-  the newest (`:965-969`, `:89-93`).
+  the newest (`:966-970`, `:89-93`).
 - A refused window is not a session state. It is written as a row whose three fields read
-  `[refused]`, and the session goes on to the next window (`:791-800`).
+  `[refused]`, and the session goes on to the next window (`:792-801`).
 
-Defined at: `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:997`
+Defined at: `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:998`
 
 ## Reviewed session
 
 `analyze --review` writes one `session_reviews` row each time it reviews a session, and that
 row's `status` is `reviewed` or `refused`
-(`packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:217-218`). Before a
+(`packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:218-219`). Before a
 row exists the session is pending, and on the default route it can wait on narrate.
 
 ```mermaid A reviewed session: pending until a review row is written as reviewed or refused; unnarrated while it has no narration or its narration is behind its steps; a failed call sends it to the retry queue; a call that fails with ProviderMisconfigured leaves it pending and ends the run; a session that grows becomes pending again.
@@ -289,26 +289,26 @@ stateDiagram-v2
 ```
 
 - `unnarrated` is a waiting state with nothing written. A session with no narration row is left
-  out at admission (`:825-833`), and one whose main chain has steps past its last narrated window
-  is left out when its windows are located (`:450-455`, `:533-536`). Neither is checkpointed or
+  out at admission (`:826-834`), and one whose main chain has steps past its last narrated window
+  is left out when its windows are located (`:451-456`, `:534-537`). Neither is checkpointed or
   queued, so the first run after narrate catches up reviews it. The `steps` route reads no
   narration and never enters this state.
 - `reviewed` and `refused` both checkpoint the session: `_record` writes the review row and marks
-  the session complete (`:731-764`, `:916-920`). A refusal from the model is terminal for the
+  the session complete (`:732-765`, `:918-922`). A refusal from the model is terminal for the
   session as it stands.
 - A run that stops at the dollar ceiling writes nothing for the session in flight, and the next
-  run reviews it whole (`:911-914`). Review keeps no partial position the way narrate does.
-- `pending --> error` puts the session on the retry queue (`:900-904`).
+  run reviews it whole (`:913-916`). Review keeps no partial position the way narrate does.
+- `pending --> error` puts the session on the retry queue (`:902-906`).
 - `pending --> pending: hold_back_misconfigured` is a call that failed with
   `ProviderMisconfigured`. The session gets no review row, no retry entry, and no checkpoint, and
   the error is raised once the batch's other sessions are stamped, which ends the run
-  (`:895`, `:922-925`).
+  (`:895`, `:924-927`).
 - A session whose kind `review_skip_kinds` names never enters the machine. It is checkpointed at
   admission without a review row, so later runs don't load it again to learn its kind
-  (`:1096-1106`).
+  (`:1098-1108`).
 - A `reviewed` row with no finding rows says the session was read and nothing was found.
 
-Defined at: `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:861`
+Defined at: `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:862`
 
 ## Retry-queue row
 
@@ -353,9 +353,9 @@ stateDiagram-v2
 - `exhausted` is terminal in effect and has no outgoing edge. `drain` never returns it, so the
   pipeline never dispatches it, so it never fails again and is never marked done. The guard is
   `keep -= blocked` at
-  `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:142`, spelled
+  `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:143`, spelled
   `already |= blocked` in
-  `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:299`, whose unit is a
+  `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:300`, whose unit is a
   message uuid rather than a session id. `exhausted` is a parking state rather than a deleted row:
   the module issues no `DELETE`, and raising `max_attempts` on a `drain` call re-admits it.
 - `completed --> backoff` is real, and the attempt counter survives it. `enqueue` clears
@@ -374,24 +374,24 @@ message uuid:
 
 | pipeline | `drain` | `blocked_units` | `enqueue` | `mark_done` |
 | --- | --- | --- | --- | --- |
-| `classify` | `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:127` | `:136` | `:273` | `:298` |
-| `conflicts` | `packages/atif-analytics/src/atif_analytics/application/use_cases/conflicts.py:140` | `:147` | `:270` | `:337` |
-| `user_friction` | `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:285` | `:293` | `:472` | `:492` |
-| `perceived` | `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:165` | `:172` | `:293` | `:342` |
-| `narrate` | `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:972` | `:976` | `:1038`, `:1050` | `:1065` |
-| `review` | `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:808` | `:812` | `:900`, `:904` | `:920` |
+| `classify` | `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:128` | `:137` | `:276` | `:301` |
+| `conflicts` | `packages/atif-analytics/src/atif_analytics/application/use_cases/conflicts.py:141` | `:148` | `:273` | `:340` |
+| `user_friction` | `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:286` | `:294` | `:476` | `:496` |
+| `perceived` | `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:166` | `:173` | `:296` | `:345` |
+| `narrate` | `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:973` | `:977` | `:1040`, `:1052` | `:1067` |
+| `review` | `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:809` | `:813` | `:902`, `:906` | `:922` |
 
 Each pipeline takes the units that failed with `ProviderMisconfigured` out of a dispatch before
 that routing, and raises the error after it has stamped the rest:
 
 | pipeline | `hold_back_misconfigured` | raise |
 | --- | --- | --- |
-| `classify` | `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:241` | `:313` |
-| `conflicts` | `packages/atif-analytics/src/atif_analytics/application/use_cases/conflicts.py:248` | `:352` |
-| `user_friction` | `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:433` | `:524` |
-| `perceived` | `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:272` | `:357` |
-| `narrate` | `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:1031` | `:1070` |
-| `review` | `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:895` | `:925` |
+| `classify` | `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:241` | `:317` |
+| `conflicts` | `packages/atif-analytics/src/atif_analytics/application/use_cases/conflicts.py:248` | `:355` |
+| `user_friction` | `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:433` | `:528` |
+| `perceived` | `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:272` | `:360` |
+| `narrate` | `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:1031` | `:1072` |
+| `review` | `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:895` | `:927` |
 
 Defined at: `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/retry_queue.py:12`
 

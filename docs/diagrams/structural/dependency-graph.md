@@ -82,7 +82,7 @@ list names them as a requirement of their own:
   run EmbeddingGemma 2 on this machine and are imported by name inside the Gemma adapter only
   (`packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:23-27`). The Cohere SDK is the
   client of the `cohere-api` embedding provider and is imported where that client is built
-  (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:241`). Under a
+  (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:380`). Under a
   provider whose extra is absent, `embed`, and a `search` that embeds its query, exit 78 with the
   install command: the error is `EmbeddingProviderNotInstalled`, which is terminal
   (`packages/atif-embed/src/atif_embed/domain/errors.py:88-98`). The `cohere`, `openai`, and
@@ -92,9 +92,9 @@ list names them as a requirement of their own:
   extras of the one `pydantic-ai-slim` requirement, which atif-models and atif-embed both declare
   (`packages/atif-models/pyproject.toml:27-31`, `packages/atif-embed/pyproject.toml:26-28`).
   atif-models imports the first two by name where it builds a client
-  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:527-528`, `:583-584`), and
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:697-698`, `:754-755`), and
   atif-embed imports `google.genai` the same way
-  (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:220`). `botocore`
+  (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:359`). `botocore`
   arrives with boto3 and is imported at
   `packages/atif-models/src/atif_models/infrastructure/readiness.py:98-99` and
   `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:26-27`.
@@ -154,10 +154,10 @@ on import-site count, then on the member's own src line count, descending.
 | pydantic-settings | atif-analytics | `packages/atif-analytics/pyproject.toml:28` | `packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:22` |
 | tenacity | atif-embed | `packages/atif-embed/pyproject.toml:30` | `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:36` |
 | pyarrow | atif-duck | `packages/atif-duck/pyproject.toml:29` | `packages/atif-duck/src/atif_duck/infrastructure/columnar.py:287` |
-| anyio | atif-models | `packages/atif-models/pyproject.toml:19` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:96` |
+| anyio | atif-models | `packages/atif-models/pyproject.toml:19` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:107` |
 | cyclopts | atif-cli | `packages/atif-cli/pyproject.toml:37` | `packages/atif-cli/src/atif_cli/app.py:80` |
 | boto3 | atif-embed | `packages/atif-embed/pyproject.toml:20` | `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:136` |
-| pydantic-ai-slim | atif-models | `packages/atif-models/pyproject.toml:31` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:99` |
+| pydantic-ai-slim | atif-models | `packages/atif-models/pyproject.toml:31` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:110` |
 
 What the drawn edge deliberately compresses:
 
@@ -172,11 +172,11 @@ What the drawn edge deliberately compresses:
   (`packages/atif-models/pyproject.toml:31`, `:33`, `packages/atif-embed/pyproject.toml:28`,
   `:30`). tenacity is imported by two files of atif-embed
   (`packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:36`,
-  `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:48`) and by one of
-  atif-models (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:113`),
+  `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:59`) and by one of
+  atif-models (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:125`),
   so its edge is atif-embed's. pydantic-ai is imported by one file of each, the chat adapter and
   the embedding adapter
-  (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:458`), and the tie
+  (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:704`), and the tie
   goes to atif-models on import-site count.
 - **atif-corpus has no drawn external edge.** It declares its externals: loguru
   (`packages/atif-corpus/pyproject.toml:19`), pydantic (`:20`), pydantic-settings (`:21`), and
@@ -221,10 +221,10 @@ session text.
 
 | What | From | When |
 | --- | --- | --- |
-| Chat requests to a model host | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:933`, the one place the adapter sends a request, on the client `build_model` builds at `:662` | `analyze --no-dry-run`, for each stage it runs. A prompt holds text rendered from the session |
-| Embedding requests to a hosted embedding provider | `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:136` for the `cohere` provider, and `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:500` for `openai`, `google`, and `cohere-api` | A real `embed` run with text to embed, and a `search` in `hybrid` or `dense` mode, when the corpus's provider is one of those four. `embed` sends step text and `search` sends the query. Under `gemma` neither sends a request |
+| Chat requests to a model host | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1203`, the one place the adapter sends a request, on the client `build_model` builds at `:833` | `analyze --no-dry-run`, for each stage it runs. A prompt holds text rendered from the session |
+| Embedding requests to a hosted embedding provider | `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:136` for the `cohere` provider, and `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:746` for `openai`, `google`, and `cohere-api` | A real `embed` run with text to embed, and a `search` in `hybrid` or `dense` mode, when the corpus's provider is one of those four. `embed` sends step text and `search` sends the query. Under `gemma` neither sends a request |
 | The `ducklake` extension, from DuckDB's extension repository | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:310-318` | `lake rebuild`, when the extension is missing (`packages/atif-cli/src/atif_cli/lake.py:165`) |
-| The `lance` extension, from the same repository, 93 MB to download and 317 MB on disk on Linux x86_64 | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1684-1692` (the size is stated at `:1675`) and `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:67` | A real `embed` run, a real `embed --prune-orphans`, or `embed --install-extension` (`packages/atif-cli/src/atif_cli/app.py:3310`, `:3376`, `:3271-3273`) |
+| The `lance` extension, from the same repository, 93 MB to download and 317 MB on disk on Linux x86_64 | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1684-1692` (the size is stated at `:1675`) and `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:67` | A real `embed` run, a real `embed --prune-orphans`, or `embed --install-extension` (`packages/atif-cli/src/atif_cli/app.py:3320`, `:3386`, `:3281-3283`) |
 | The EmbeddingGemma 2 model, 207 MB or 1,117 MB by variant, from Hugging Face | `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:240-245`, at a pinned revision | The first `embed`, or `search` in `hybrid` or `dense` mode, under the `gemma` provider (`:29-35`) |
 
 The host of a chat request is `ATIF_SQL_LLM_HOST`, `bedrock` when unset
@@ -234,10 +234,10 @@ URL below is the one a test reads off a mock transport.
 
 | Model host | Destination | Client built at | Test |
 | --- | --- | --- | --- |
-| `bedrock` | The `bedrock-runtime` endpoint the AWS SDK resolves for the Region in `ATIF_SQL_LLM_REGION` (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:438-458`), which is `https://bedrock-runtime.<region>.amazonaws.com` unless the AWS configuration names another: `/openai/v1/responses` for a GPT model, through `AsyncOpenAI` over the Bedrock runtime provider of the OpenAI SDK, and `/model/<id>/invoke` for a Claude model, through `AsyncAnthropicBedrock` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:541-550`, `:633-639` | `packages/atif-models/tests/test_provider_wire.py:361`, `:367`, `:383`, `:1543` |
-| `openai` | `https://api.openai.com/v1/responses` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:552-558` | `packages/atif-models/tests/test_provider_wire.py:409` |
-| `anthropic` | `https://api.anthropic.com/v1/messages` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:599-605` | `packages/atif-models/tests/test_provider_wire.py:415` |
-| `google` | `https://generativelanguage.googleapis.com/v1beta/models/<id>:generateContent` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:656-658` | `packages/atif-models/tests/test_provider_wire.py:420` |
+| `bedrock` | The `bedrock-runtime` endpoint the AWS SDK resolves for the Region in `ATIF_SQL_LLM_REGION` (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:539-559`), which is `https://bedrock-runtime.<region>.amazonaws.com` unless the AWS configuration names another: `/openai/v1/responses` for a GPT model, through `AsyncOpenAI` over the Bedrock runtime provider of the OpenAI SDK, and `/model/<id>/invoke` for a Claude model, through `AsyncAnthropicBedrock` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:541-550`, `:804-810` | `packages/atif-models/tests/test_provider_wire.py:363`, `:369`, `:385`, `:1918` |
+| `openai` | `https://api.openai.com/v1/responses` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:723-729` | `packages/atif-models/tests/test_provider_wire.py:411` |
+| `anthropic` | `https://api.anthropic.com/v1/messages` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:770-776` | `packages/atif-models/tests/test_provider_wire.py:417` |
+| `google` | `https://generativelanguage.googleapis.com/v1beta/models/<id>:generateContent` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:827-829` | `packages/atif-models/tests/test_provider_wire.py:422` |
 
 The provider that embeds a corpus is `ATIF_SQL_EMBED_PROVIDER`. With that unset,
 `choose_provider` decides from the stores the corpus holds, and a corpus with no store gets
@@ -250,19 +250,19 @@ picks one of three adapters (`packages/atif-embed/src/atif_embed/infrastructure/
 | --- | --- | --- | --- |
 | `gemma` | None: the model runs on this machine | `EmbeddingGemmaLocalEmbedder`, `packages/atif-embed/src/atif_embed/infrastructure/providers.py:51-54` | None |
 | `cohere` | The `bedrock-runtime` endpoint of the Region in `ATIF_SQL_REGION`, through boto3 | `CohereBedrockEmbedder`, `packages/atif-embed/src/atif_embed/infrastructure/providers.py:55-58`, with the client built at `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:143-150` | The AWS credentials boto3 finds |
-| `openai` | `https://api.openai.com/v1/embeddings`, asserted at `packages/atif-embed/tests/test_embedder_wire.py:174` | `PydanticAiEmbedder`, `packages/atif-embed/src/atif_embed/infrastructure/providers.py:59-61`, with the client built at `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:197-213` | `OPENAI_API_KEY` |
-| `google` | The Gemini Developer API at `https://generativelanguage.googleapis.com/`, asserted by the same test. `packages/atif-embed/tests/test_pydantic_ai_embedder.py:341` asserts the client is not a Vertex AI one | `PydanticAiEmbedder`, with the client built at `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:216-233` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` |
-| `cohere-api` | The Cohere API at `https://api.cohere.com/v2/embed`, asserted by the same test | `PydanticAiEmbedder`, with the client built at `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:236-257` | `CO_API_KEY` |
+| `openai` | `https://api.openai.com/v1/embeddings`, asserted at `packages/atif-embed/tests/test_embedder_wire.py:205` | `PydanticAiEmbedder`, `packages/atif-embed/src/atif_embed/infrastructure/providers.py:59-61`, with the client built at `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:197-213` | `OPENAI_API_KEY` |
+| `google` | The Gemini Developer API at `https://generativelanguage.googleapis.com/`, asserted by the same test. `packages/atif-embed/tests/test_pydantic_ai_embedder.py:342` asserts the client is not a Vertex AI one | `PydanticAiEmbedder`, with the client built at `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:355-372` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` |
+| `cohere-api` | The Cohere API at `https://api.cohere.com/v2/embed`, asserted by the same test | `PydanticAiEmbedder`, with the client built at `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:375-396` | `CO_API_KEY` |
 
 A call goes to the host or provider the plan names. Each vendor API client is built with that
 vendor's own endpoint
-(`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:234-238`,
-`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:95-99`), so a
+(`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:278-282`,
+`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:106-110`), so a
 base-URL variable set for another tool (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`,
 `ANTHROPIC_BEDROCK_BASE_URL`, `AWS_BEDROCK_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`, `CO_API_URL`)
 does not move a call, and no setting names a gateway or another base URL
-(`packages/atif-models/tests/test_provider_wire.py:1447`,
-`packages/atif-embed/tests/test_embedder_wire.py:203`, `:222`). The chat adapter sends none of
+(`packages/atif-models/tests/test_provider_wire.py:1774`,
+`packages/atif-embed/tests/test_embedder_wire.py:234`, `:253`). The chat adapter sends none of
 the headers `ANTHROPIC_CUSTOM_HEADERS` and `OPENAI_CUSTOM_HEADERS` name, and gives the
 Anthropic client its key, so `ANTHROPIC_AUTH_TOKEN` is not sent
 (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:506-520`,
@@ -292,15 +292,15 @@ nothing to Amazon Bedrock
 `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:412`). The chat adapter's
 module sets `PYDANTIC_AI_NO_BANNER` and `PYDANTIC_AI_NO_VERSION_CHECK` when it is imported, so
 that pydantic-ai's first-run banner, and the request for its latest version that the banner can
-start, stay off for the process (`:145-151`).
+start, stay off for the process (`:162-168`).
 
 `lake rebuild` also downloads the `lance` extension when it is missing, for the text index
 (`packages/atif-duck/src/atif_duck/infrastructure/text_index.py:266-280`).
 
 No reading command asks for an install. `query` and the retrieval commands switch DuckDB's
 extension auto-install and auto-load off before anything registers
-(`packages/atif-cli/src/atif_cli/app.py:495-496`, called at `:2383` and `:2755`). `search` opens
-its own connection and does not apply those settings (`:3781`). All of them, `search` included,
+(`packages/atif-cli/src/atif_cli/app.py:495-496`, called at `:2362` and `:2734`). `search` opens
+its own connection and does not apply those settings (`:3791`). All of them, `search` included,
 load `ducklake` and `lance` only after checking that the extension is already installed
 (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1111-1112`,
 `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1669-1680`). The anthropic

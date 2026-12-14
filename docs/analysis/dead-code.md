@@ -67,8 +67,8 @@ atif-converter 11, atif-corpus 1.
 
 | Symbol | Defined at | First use in its module |
 | --- | --- | --- |
-| `PIPELINE` | `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:232` | `:967` |
-| `read_goal` | `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:232` | `:350` |
+| `PIPELINE` | `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:233` | `:968` |
+| `read_goal` | `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:233` | `:351` |
 | `session_kind` | `packages/atif-analytics/src/atif_analytics/domain/authorship.py:197` | `:220` |
 | `CHARS_PER_TOKEN` | `packages/atif-analytics/src/atif_analytics/domain/costs.py:25` | `:28` |
 | `CLASSIFICATIONS_DIRNAME` | `packages/atif-analytics/src/atif_analytics/domain/layout.py:25` | `:69` |
@@ -111,7 +111,7 @@ atif-converter 11, atif-corpus 1.
 | `write_part` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:90` | `:162` |
 | `read_all` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:114` | `:166` |
 | `MAX_ATTEMPTS_DEFAULT` | `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/retry_queue.py:42` | `:150` |
-| `RegisteredConnection` | `packages/atif-cli/src/atif_cli/app.py:2662` | `:2685` |
+| `RegisteredConnection` | `packages/atif-cli/src/atif_cli/app.py:2641` | `:2664` |
 | `StorageLayout` | `packages/atif-cli/src/atif_cli/corpus.py:85` | `:127` |
 | `REFRESH_SCRIPT_NAME` | `packages/atif-cli/src/atif_cli/cron.py:100` | `:311` |
 | `REFRESH_LOG_NAME` | `packages/atif-cli/src/atif_cli/cron.py:108` | `:239` |
@@ -197,7 +197,7 @@ narrow. They are listed so that a later measurement can tell a new one from an o
 | --- | --- | --- | --- |
 | `QUERY_MAX_ROWS_ENV` | `packages/atif-cli/src/atif_cli/app.py:206` | `:473` | leaves it out |
 | `QUERY_MAX_CELL_CHARS_ENV` | `packages/atif-cli/src/atif_cli/app.py:210` | `:475` | leaves it out |
-| `search_rows` | `packages/atif-cli/src/atif_cli/app.py:3963` | `:3882` | leaves it out |
+| `search_rows` | `packages/atif-cli/src/atif_cli/app.py:3973` | `:3892` | leaves it out |
 | `SessionLayout` | `packages/atif-cli/src/atif_cli/corpus.py:73` | `:88` | leaves it out |
 | `CorpusSlimReport` | `packages/atif-cli/src/atif_cli/corpus.py:160` | `:232` | leaves it out |
 | `REF_SCHEME` | `packages/atif-cli/src/atif_cli/read.py:93` | `:146` | leaves it out |
@@ -281,7 +281,7 @@ Python file:
   `conformance/tests/test_conformance_leg_engine.py:54`.
 
 Every consumer imports from the module that defines the name, as
-`packages/atif-cli/src/atif_cli/app.py:2363` does for `register`. The package docstring presents
+`packages/atif-cli/src/atif_cli/app.py:2342` does for `register`. The package docstring presents
 the facade as the entry point (`packages/atif-duck/src/atif_duck/__init__.py:6`), so its one
 possible consumer is code outside the repository that imports the installed wheel.
 
@@ -303,7 +303,7 @@ Python over `git ls-files`; the fourth is reading.
    (`from M import NAME`, relative imports included), reads it through that module under any alias
    (`M.NAME`), or spells the dotted path in a string. `ast.walk` descends into function bodies, so
    an import deferred into a command body counts; that matters here because atif-cli defers its
-   heavy imports for the lean-import test (`packages/atif-cli/tests/test_lean_import.py:52`).
+   heavy imports for the lean-import test (`packages/atif-cli/tests/test_lean_import.py:66`).
 4. **Read.** 31 names had matches that resolved to none of those forms, and each match was read.
    Seventeen name another object (a method, a same-named definition in another member, an English
    word) or name this one in prose only, as `CONFORMING.md` names `require_transcript_file`, and are
@@ -326,7 +326,7 @@ What the method cannot see:
   `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:169`, which imports the `local` extra's
   modules (`onnxruntime`, `tokenizers`, `numpy`, `huggingface_hub`) by name; `:139` looks the same
   four up with `importlib.util.find_spec` and imports none, as
-  `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:133` does for the client
+  `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:175` does for the client
   module of an embedding provider that calls a vendor API. None of the 14 `getattr` calls takes a first-party module; each
   takes an instance, `os`, or a third-party object, for example
   `packages/atif-models/src/atif_models/infrastructure/settings.py:182`.

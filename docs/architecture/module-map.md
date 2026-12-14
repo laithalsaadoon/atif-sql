@@ -23,17 +23,17 @@ workspace-wide (`pyproject.toml:222`).
 
 `run_analyze` composes the model pipelines from one table, in a fixed order: classify, conflicts,
 friction, and perceived, then narrate and review when the caller asks for them
-(`packages/atif-analytics/src/atif_analytics/application/analyze.py:206-213`, `:59`). Every stage
+(`packages/atif-analytics/src/atif_analytics/application/analyze.py:224-231`, `:59`). Every stage
 honors `dry_run`, which defaults to True as a cost guard so the stages return plan dicts
-instead of spending (`:125`); each plan names the host beside the model and turns a measured
+instead of spending (`:136`); each plan names the host beside the model and turns a measured
 prompt length into tokens at the resolved model's own `chars_per_token`
 (`packages/atif-analytics/src/atif_analytics/domain/costs.py:28`). On a real run a stage's calls
 go to the host its model resolves to: `ATIF_SQL_LLM_HOST`, Amazon Bedrock by default, or the host
 a `host:name` model setting names for that stage
-(`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:56-64`). When a
+(`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:67-75`). When a
 host rejects a call for a reason no retry can change, the stage writes and stamps what its other
 units produced, queues nothing for the rejected ones, and raises `ProviderMisconfigured`, which
-ends the run (`:219`, `packages/atif-analytics/src/atif_analytics/application/analyze.py:143-147`).
+ends the run (`:342`, `packages/atif-analytics/src/atif_analytics/application/analyze.py:143-147`).
 The first four stages judge.
 Classify and conflicts admit only interactive sessions, and friction and perceived read only
 human turns. Narrate describes what happened and takes every
@@ -74,20 +74,20 @@ is the one member permitted to import a sibling: atif-models and nothing else (`
   the LangSmith Perceived Error definition on the conflicts chassis; clean sessions produce zero rows
   (`packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:16`).
 - `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py`:
-  `narrate_sessions` (`packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:1164`)
+  `narrate_sessions` (`packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:1166`)
   writes one `session_narration` row per window, one `subagent_stories` row per subagent, and one
   `session_stories` row per session. A session is narrated stream by stream, the subagents a
-  stream launched first (`:726`); each window is one call that carries the previous window's
-  narration (`:748`); the windows of a subagent fold into a story with a short digest (`:826`), and the
-  main chain's narrations and those digests fold into the session story (`:880`). The module
+  stream launched first (`:727`); each window is one call that carries the previous window's
+  narration (`:749`); the windows of a subagent fold into a story with a short digest (`:827`), and the
+  main chain's narrations and those digests fold into the session story (`:881`). The module
   docstring states what each call is shown and that a stream's read position is its last window
   row (`:69-77`, `:85-95`).
 - `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py`: `review_sessions`
-  (`packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:1021`) writes
+  (`packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:1023`) writes
   `session_findings` and one `session_reviews` row per reviewed session. On the default route a
   triage call reads the story and the window narrations and names the windows to open, then review
-  calls read those windows' steps (`:522`). `_verified` keeps a finding only when the citation
-  check passes and counts the rest on the review row (`:673`). The `steps` route skips narration
+  calls read those windows' steps (`:523`). `_verified` keeps a finding only when the citation
+  check passes and counts the rest on the review row (`:674`). The `steps` route skips narration
   and triage and reads every step (`:34-38`).
 - `packages/atif-analytics/src/atif_analytics/domain/narration.py`: the pure half of narrate.
   `split_streams` (`packages/atif-analytics/src/atif_analytics/domain/narration.py:366`) separates
@@ -251,9 +251,9 @@ The composition root: it declares five of its six siblings as `==`-pinned depend
 (`packages/atif-cli/pyproject.toml:32-36`) and wires every cross-package seam: the `ConverterPort`
 adapter, the clock, version pins, the DuckDB connection (`packages/atif-cli/src/atif_cli/app.py:7-9`).
 The commands hang off one cyclopts `App`: nine `@app.command` functions from `convert`
-(`packages/atif-cli/src/atif_cli/app.py:802`) to `schema` (`:4159`); `read`, `find`, `sessions`,
+(`packages/atif-cli/src/atif_cli/app.py:802`) to `schema` (`:4169`); `read`, `find`, `sessions`,
 and `describe`, each registered from its own module; and the `cron`, `lake`, and `corpus` sub-apps
-(`:152-164`), with `main` (`:4389`) exposed as the single console script named `atif-sql`
+(`:152-164`), with `main` (`:4399`) exposed as the single console script named `atif-sql`
 (`pyproject.toml:74`). Heavy imports (duckdb, the ATIF models through
 atif-converter, pydantic through atif-corpus) are deferred into the command bodies that use them so
 `schema`, `--help`, and `--version` stay on a lean import graph that a fresh-interpreter test pins
@@ -264,7 +264,7 @@ atif-converter, pydantic through atif-corpus) are deferred into the command bodi
 private spill area, and the individual files the views read, turns external access off, and locks
 the configuration. `_refused_statement_kinds` (`:597`) then holds the statement to an allowlist of
 kinds (`:575`), so a kind outside it, or one the Python binding has no name for, is refused before
-anything runs. `registered_connection` (`:2674`) is the same connection without the sandbox, for
+anything runs. `registered_connection` (`:2653`) is the same connection without the sandbox, for
 the commands that run statements the CLI wrote. Every command that opens the catalog, and
 `analyze`, first refuses to run as uid 0 (`:517`).
 
@@ -390,18 +390,18 @@ per-session reader otherwise.
   directory, 207 MB or 1,117 MB by variant (`:29-35`).
 - `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py`:
   `PydanticAiEmbedder`
-  (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:386`), the one
+  (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:604`), the one
   adapter for the `openai`, `google`, and `cohere-api` providers, over pydantic-ai's `Embedder`.
-  It cuts the texts into requests of the row's size (`plan_requests`, `:306`), retries a
+  It cuts the texts into requests of the row's size (`plan_requests`, `:447`), retries a
   transient failure under tenacity with the retries of each vendor SDK off (`:502-517`), ends the
-  run with `EmbeddingProviderMisconfigured` on a rejected key or an unknown model (`:632-633`),
+  run with `EmbeddingProviderMisconfigured` on a rejected key or an unknown model (`:928-929`),
   and when a call ends with three or more texts refused one at a time, no request answered,
-  and none lost to a transient failure (`:868-872`), sends a request refused for another
-  reason again in halves (`:674`), and checks that a
-  response holds one vector per text (`:477-493`). Its tests answer from a fake model behind
+  and none lost to a transient failure (`:1181-1185`), sends a request refused for another
+  reason again in halves (`:979`), and checks that a
+  response holds one vector per text (`:723-739`). Its tests answer from a fake model behind
   `model_factory` and reach no network, so what each vendor's API accepts is taken from the
   vendor's documentation and from pydantic-ai's source, not from a call that succeeded
-  (`packages/atif-embed/tests/test_pydantic_ai_embedder.py:136`).
+  (`packages/atif-embed/tests/test_pydantic_ai_embedder.py:137`).
 - `packages/atif-embed/src/atif_embed/domain/provider_table.py`: `ProviderSpec` and `PROVIDERS`,
   one row per provider with its default model, widths, store directory, stamp prefix, batch
   size, concurrency, character caps, key variables, install extra, and whether a call bills
@@ -639,7 +639,7 @@ a dev dependency, for the identity test only.
 ## atif-models
 
 A deliberately narrow seam: a system prompt, a user prompt, and a pydantic schema in; a validated
-instance of that schema out (`packages/atif-models/src/atif_models/domain/ports.py:161`). Its only
+instance of that schema out (`packages/atif-models/src/atif_models/domain/ports.py:185`). Its only
 in-repo consumer is atif-analytics, the single edge the `forbidden` contract leaves open
 (`pyproject.toml:623`). The registry is where the id a host takes for a chat model is written down
 (the embedding models' ids are defaults in atif-embed's provider table,
@@ -666,48 +666,48 @@ pydantic-ai with it, when a provider is built
 model class and the client under it, five routes in all: the OpenAI Responses API and Anthropic
 Messages on each vendor's own API, the same two protocols on `bedrock-runtime`, and the Gemini
 Developer API (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:14-23`,
-`:662`). Each route asks for the host's native structured output with the schema in strict mode,
-sends the spec's output cap, and sends the reasoning effort in the family's own field (`:333`,
-`:272`). The schema it passes is pydantic's own, and each pydantic-ai model class rewrites it for
+`:833`). Each route asks for the host's native structured output with the schema in strict mode,
+sends the spec's output cap, and sends the reasoning effort in the family's own field (`:387`,
+`:326`). The schema it passes is pydantic's own, and each pydantic-ai model class rewrites it for
 its host; a test reads the rewritten schema off a mock transport for the nine schemas the
 pipelines ask for
 (`packages/atif-analytics/tests/test_wire_schemas.py:138`, `:153`, `:174`). Calls run under a
 capacity limiter, with tenacity owning the retry loop (ten attempts, exponential from 2 to 60
 seconds, over pydantic-ai's transient errors and, on `bedrock`, the Bedrock retry codes) and
 the retries of each host SDK turned off
-(`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:829`, `:919-925`,
-`:746-759`, `:304`). Constructing a provider builds no client and reads no credential, and the model is
-built on the first call (`:806-810`). The registry records which Bedrock ids answered a call
+(`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1076`, `:1189-1195`,
+`:746-759`, `:358`). Constructing a provider builds no client and reads no credential, and the model is
+built on the first call (`:1053-1057`). The registry records which Bedrock ids answered a call
 through this adapter (`packages/atif-models/src/atif_models/domain/registry.py:356-362`). It
 records no answered call for the `openai`, `anthropic`, or `google` host: their ids were read
 from each vendor's documentation (`:375-401`), and their routes are held by tests over a mock
-HTTP transport (`packages/atif-models/tests/test_provider_wire.py:409`, `:415`, `:420`).
+HTTP transport (`packages/atif-models/tests/test_provider_wire.py:411`, `:417`, `:422`).
 
 - `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py`:
   `PydanticAiStructuredProvider`
-  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:797`), which
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1044`), which
   records a response's usage first (`:1066-1071`), raises `RefusalError` on a `content_filter`
-  finish (`:1075-1077`), retries a `length` finish once, at the next lower effort that changes
-  the request, inside the same limiter slot (`:869-886`), joins the text parts and skips a thinking part (`:1088`), and folds a
+  finish (`:1356-1358`), retries a `length` finish once, at the next lower effort that changes
+  the request, inside the same limiter slot (`:1139-1156`), joins the text parts and skips a thinking part (`:1369`), and folds a
   string enum value that differs from the schema only in letter case onto the declared one
-  (`fold_enum_case`, `:365`) before pydantic validates it (`:1100`). `_domain_error` turns a
+  (`fold_enum_case`, `:419`) before pydantic validates it (`:1381`). `_domain_error` turns a
   failed request into `ProviderMisconfigured` for a named configuration error (an authentication or permission failure, a model the host does not have, a feature the model lacks, a used-up quota, a missing key or SDK, or AWS credentials or an AWS configuration that do not resolve),
   and into `ProviderUnavailable` otherwise, which fails that one unit and leaves the run going
   (`:937-975`). `build_model`
-  (`:662`) imports the SDK of a host inside the branch that needs it and passes each client its
-  vendor's own endpoint (`:234-238`). On `bedrock` the endpoint is the one the AWS SDK resolves
-  for `bedrock-runtime` (`:438-458`). There a GPT model is reached through `AsyncOpenAI` over
+  (`:833`) imports the SDK of a host inside the branch that needs it and passes each client its
+  vendor's own endpoint (`:278-282`). On `bedrock` the endpoint is the one the AWS SDK resolves
+  for `bedrock-runtime` (`:539-559`). There a GPT model is reached through `AsyncOpenAI` over
   the Bedrock runtime provider of the OpenAI SDK (`:541-550`), and a Claude model through
-  `AsyncAnthropicBedrock` (`:633-639`). Beside them: the settings and
-  parameters of one call (`:272`, `:333`), usage extraction (`:349`), the one-step effort ladder
-  for a truncated response (`:171`), the `LengthTruncation` marker (`:259`), and the backoff log
-  line (`:785`).
+  `AsyncAnthropicBedrock` (`:804-810`). Beside them: the settings and
+  parameters of one call (`:326`, `:387`), usage extraction (`:403`), the one-step effort ladder
+  for a truncated response (`:188`), the `LengthTruncation` marker (`:313`), and the backoff log
+  line (`:1032`).
 - `packages/atif-models/src/atif_models/infrastructure/readiness.py`: `check_host`
-  (`packages/atif-models/src/atif_models/infrastructure/readiness.py:107`) and `check_hosts`
-  (`:126`) report, by presence alone, whether a host has a credential: one of the host's key
-  variables is set (`:38`), or, for `bedrock`, the default AWS credential chain yields
-  credentials (`:89`). No model is called. `host_api_key` hands a key's value to the adapter and to nothing
-  else (`:79`).
+  (`packages/atif-models/src/atif_models/infrastructure/readiness.py:348`) and `check_hosts`
+  (`:396`) report, by presence alone, whether a host has a credential: one of the host's key
+  variables is set (`:51`), or, for `bedrock`, the default AWS credential chain yields
+  credentials (`:249`). No model is called. `host_api_key` hands a key's value to the adapter and to nothing
+  else (`:186`).
 - `packages/atif-models/src/atif_models/domain/registry.py`: `ModelCard`
   (`packages/atif-models/src/atif_models/domain/registry.py:82`), whose long-context threshold and
   rates price a request over the threshold at the long rates and whose `chars_per_token` is the
@@ -717,10 +717,10 @@ HTTP transport (`packages/atif-models/tests/test_provider_wire.py:409`, `:415`, 
   `is_long_context` (`:524`), and `estimate_cost` over per-1M-token rates, which bills the
   long-context share of the tokens at the long rates (`:529`).
 - `packages/atif-models/src/atif_models/domain/ports.py`: the `LlmStructuredProvider`
-  Protocol (`packages/atif-models/src/atif_models/domain/ports.py:161`), whose members are
-  `classify_structured` and the read-only `usage` the cost ceiling prices a run from (`:168-175`);
+  Protocol (`packages/atif-models/src/atif_models/domain/ports.py:185`), whose members are
+  `classify_structured` and the read-only `usage` the cost ceiling prices a run from (`:192-199`);
   the error split, terminal for the unit, retryable, and terminal for the run (`:48-87`); and
-  lock-guarded usage accumulation that keeps the long-context share apart (`:110`).
+  lock-guarded usage accumulation that keeps the long-context share apart (`:134`).
 - `packages/atif-models/src/atif_models/infrastructure/settings.py`: `LlmSettings` carries
   the host, family, region, concurrency, and per-pipeline size, model, and effort overrides
   (`packages/atif-models/src/atif_models/infrastructure/settings.py:45`). Settings load refuses

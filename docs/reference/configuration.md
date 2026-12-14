@@ -43,7 +43,7 @@ and one corpus holds one agent. With it set, `--agent codex` and `ATIF_SQL_AGENT
 resolve to the pinned corpus: `materialize --agent codex` exits `78` because that corpus holds
 Claude Code sessions (`packages/atif-cli/src/atif_cli/app.py:1185-1198`), the reading commands
 answer from the Claude Code corpus, and the scheduled refresh skips its Codex pass
-(`scripts/atif-sql-refresh.sh:833-837`). Leave it unset and each agent takes its own default, or
+(`scripts/atif-sql-refresh.sh:977-981`). Leave it unset and each agent takes its own default, or
 pass `--corpus-root` on the one call that needs another corpus.
 
 ## Corpus and sources
@@ -260,7 +260,7 @@ stages that read transcripts.
 ## The command line
 
 Read by the CLI from the process environment
-(`packages/atif-cli/src/atif_cli/app.py:199-213`, `packages/atif-cli/src/atif_cli/app.py:4239-4249`).
+(`packages/atif-cli/src/atif_cli/app.py:199-213`, `packages/atif-cli/src/atif_cli/app.py:4249-4259`).
 
 | Variable | Default | What it controls | Read by |
 | --- | --- | --- | --- |
@@ -306,17 +306,17 @@ crontab. These are the exceptions:
 - **A ceiling set in the crontab doesn't bound the `llm` lane.** `ATIF_SQL_LLM_MAX_SESSIONS_PER_RUN`
   and `ATIF_SQL_LLM_MAX_COST_USD_PER_RUN` change nothing there. The script passes
   `--max-sessions 1000000 --max-cost-usd 1000000` (`scripts/atif-sql-refresh.sh:805`), and a flag
-  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:2960-2963`). The script has no
+  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:2939-2942`). The script has no
   setting for either number. To bound the lane, change the two numbers on that line in your copy of
   the script, or leave the `llm` line out of the crontab and schedule `analyze` yourself with the
   ceiling on the line. The [`cron`](cli.md#cron) section shows such a line.
 - Each lane sets `CLAUDE_CONFIG_DIR` and `ATIF_SQL_SOURCE_ROOT` for the corpus it is refreshing
-  (`scripts/atif-sql-refresh.sh:862-863`).
+  (`scripts/atif-sql-refresh.sh:1006-1007`).
 - The Codex pass sets `ATIF_SQL_CORPUS_ROOT` to the value of `ATIF_SQL_CODEX_CORPUS_ROOT`, and
-  clears it when that variable is unset (`scripts/atif-sql-refresh.sh:842-848`).
-- Every lane clears `AWS_PROFILE` (`scripts/atif-sql-refresh.sh:255`). When the token file isn't
+  clears it when that variable is unset (`scripts/atif-sql-refresh.sh:986-992`).
+- Every lane clears `AWS_PROFILE` (`scripts/atif-sql-refresh.sh:269`). When the token file isn't
   empty, the lane exports `AWS_BEARER_TOKEN_BEDROCK` from it, over a value set in the crontab
-  (`scripts/atif-sql-refresh.sh:352-355`).
+  (`scripts/atif-sql-refresh.sh:366-370`).
 - **The keys file holds one `NAME=value` line per key.** The names it takes are `OPENAI_API_KEY`,
   `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, `GEMINI_API_KEY` and `CO_API_KEY`. The `materialize` and
   `llm` lanes read it on every run. The file must be a regular file that you own, closed to group
@@ -438,13 +438,13 @@ on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
 
 One exit comes from cyclopts and not from a command: a usage error it refuses, such as an unknown
 option, prints the cyclopts error panel and exits `64`
-(`packages/atif-cli/src/atif_cli/app.py:4429-4433`). A setting that fails validation exits `64` too, as `invalid_input` on one line
+(`packages/atif-cli/src/atif_cli/app.py:4439-4443`). A setting that fails validation exits `64` too, as `invalid_input` on one line
 that names the variable and the values it takes, such as `ATIF_SQL_AGENT=claude` or an unknown
-`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:4310-4364`, `:4434-4439`). The line gives the length of the value it
+`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:4320-4374`, `:4444-4449`). The line gives the length of the value it
 refused in place of the value, because a variable can hold a secret by mistake and the refresh
 script appends stderr to a log file. The exception is a value that is one of the words the
 setting lists as its choices, such as `anthropic` for `ATIF_SQL_LLM_FAMILY`: it is public, and
-the line keeps it (`:4274-4301`). Exit `1` is an uncaught Python exception with a traceback,
+the line keeps it (`:4284-4311`). Exit `1` is an uncaught Python exception with a traceback,
 and a defect to report.
 
 ## See also

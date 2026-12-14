@@ -112,11 +112,11 @@ missing cost, not as an error.
 The composition root, and the only module that imports the other members together
 (`packages/atif-cli/src/atif_cli/app.py:3-9`). It has more commits than any other source file: 34,
 ten of them in the window. Its uncovered units sit in `status` (`:1709-1958`, the table rendering at
-`:1894-1920`), in `registered_connection` (`:2674-2785`), which every reading command opens the
+`:1873-1899`), in `registered_connection` (`:2653-2764`), which every reading command opens the
 catalog through, and in `materialize` (`:1023-1221`). Two of those gaps are error paths a user meets:
 the exit 78 refusal when a pass is aimed at the other agent's corpus (`:1189-1198`), and the exit 64
-for a malformed `ATIF_SQL_QUERY_MEMORY_LIMIT` or `ATIF_SQL_QUERY_THREADS` (`:2725-2734`). It builds
-no SQL text of its own: `search_rows` (`:3963`) binds its values as parameters.
+for a malformed `ATIF_SQL_QUERY_MEMORY_LIMIT` or `ATIF_SQL_QUERY_THREADS` (`:2704-2713`). It builds
+no SQL text of its own: `search_rows` (`:3973`) binds its values as parameters.
 
 ### `atif_analytics.application.use_cases.friction`
 
@@ -125,9 +125,9 @@ call for the rest
 (`packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:3-28`). One function
 carries both signals at the measured commit. `_friction_async` (`:259-526`) sets the
 `max-statements = 119` ratchet there and holds most of the file's 47 uncovered units, among them
-the row a pattern match writes (`:223-237`, which on the cited tree sits in `_fast_tiers`,
-`:211-256`, where ruff counts 116 statements in `_friction_async`), the exit taken when the fast
-tiers answer everything (`:388-394`), and the stop at the dollar ceiling (`:420-430`). That last arm decides which sessions are left for the next run when the money runs out,
+the row a pattern match writes (`:224-238`, which on the cited tree sits in `_fast_tiers`,
+`:212-257`, where ruff counts 116 statements in `_friction_async`), the exit taken when the fast
+tiers answer everything (`:389-395`), and the stop at the dollar ceiling (`:423-433`). That last arm decides which sessions are left for the next run when the money runs out,
 and no test executes it.
 
 ### `atif_analytics.infrastructure.corpus_reader`
@@ -170,9 +170,9 @@ one gap.
 The review stage: a triage call, then review calls whose findings pass a quote check before they
 are stored (`packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:3-47`). The
 uncovered units are in the run loop, not the check: `_review_async` (`:861-935`), where the stop at
-the dollar ceiling (`:885-893`) and the handling of a failed call (`:899-901`) are untested, and
-`_pending` (`:781-858`), where the retry-queue drain (`:810-818`) and the skip by session kind
-(`:840-841`) are. As in friction, the least-tested arms are the ones that decide what a later run
+the dollar ceiling (`:887-895`) and the handling of a failed call (`:901-903`) are untested, and
+`_pending` (`:782-859`), where the retry-queue drain (`:811-819`) and the skip by session kind
+(`:841-842`) are. As in friction, the least-tested arms are the ones that decide what a later run
 picks up.
 
 ### `atif_corpus.application.materialize`
@@ -196,8 +196,8 @@ and not a larger shard that is still being written; such a shard reaches `pl.rea
 and fails there. One process appends per corpus in the scheduled run, so the window needs a second
 `analyze`, or a `query` over the analytics views, at the moment of a write. Narrate and review write
 their rows through the same call
-(`packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:593-601`,
-`packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:399-402`).
+(`packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:594-602`,
+`packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:400-403`).
 
 ### `atif_cli.find`
 
