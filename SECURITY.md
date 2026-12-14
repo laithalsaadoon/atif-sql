@@ -109,20 +109,52 @@ table above, and for Amazon Bedrock the AWS SDK's default chain. atif-sql has no
 holds a key, writes no key to disk, and reads a key variable from the process environment
 only: a key written in that `.env` file is not read. The check that runs before
 `analyze --no-dry-run`, and before a real `embed` run under a vendor's API, looks at whether
-a variable is set and reports variable names. In `analyze`, an error from a host is cut to
-one bounded line, with the key replaced where the text holds it, before it is printed or
-logged, and the adapter logs no prompt or response text. For a rejected embedding key, the
-message carries the HTTP status and none of the vendor's text.
+a variable is set and reports variable names. In `analyze`, a credential the host refuses is
+reported by the error's class and HTTP status, with none of the host's text. Any other error
+from a host keeps the host's text as one line: each credential value the environment holds
+for that host is replaced first (on Amazon Bedrock that includes the AWS access key, secret
+key and session token), and the line is then cut to 500 characters. The adapter logs no
+prompt or response text. For a rejected embedding key, the message carries the HTTP status
+and none of the vendor's text.
 
-**Endpoints.** A call goes to the host the plan names. atif-sql builds each client with the
-vendor's own endpoint, so a variable set for another tool does not move its calls, and the
-session text and the key go where the table above says: `OPENAI_BASE_URL`,
-`ANTHROPIC_BASE_URL`, `ANTHROPIC_BEDROCK_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`, `CO_API_URL`,
-`ANTHROPIC_CUSTOM_HEADERS` and `ANTHROPIC_AUTH_TOKEN` are not used. atif-sql has no setting
-for a gateway or another base URL. On Amazon Bedrock your own AWS endpoint configuration is
-honored as boto3 honors it: `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`, `AWS_ENDPOINT_URL`, a
-profile's `endpoint_url`, and the FIPS and dual-stack settings, so a VPC interface endpoint
-keeps working.
+**Endpoints.** A call goes to the host the plan names. atif-sql builds each vendor's client
+with that vendor's own endpoint passed in (`https://api.openai.com/v1`,
+`https://api.anthropic.com`, `https://generativelanguage.googleapis.com/`,
+`https://api.cohere.com`), so the session text and the key go where the table above says.
+atif-sql has no setting for a gateway or another base URL. What a variable set for another
+tool does:
+
+- **Ignored: the base-URL variables.** `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`,
+  `ANTHROPIC_BEDROCK_BASE_URL`, `AWS_BEDROCK_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`,
+  `GOOGLE_VERTEX_BASE_URL`, `CO_API_URL` and `CO_BASE_URL` do not move a call.
+- **Ignored: another tool's credential.** On the `anthropic` host the client is given the key
+  from `ANTHROPIC_API_KEY`, so `ANTHROPIC_AUTH_TOKEN` is not sent. In `analyze`, the headers
+  that `ANTHROPIC_CUSTOM_HEADERS` and `OPENAI_CUSTOM_HEADERS` name are not sent. Under the
+  `openai` embedding provider an `Authorization` header in `OPENAI_CUSTOM_HEADERS` does not
+  replace the key.
+- **Still sent: other headers, for embeddings.** Under the `openai` embedding provider, a
+  header in `OPENAI_CUSTOM_HEADERS` other than `Authorization` goes to the OpenAI API with
+  each request.
+- **Still read: `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID`.** On the `openai` host and under the
+  `openai` embedding provider, the OpenAI client sends them, and they choose the organization
+  and project a key bills at OpenAI. They move no request. The GPT route on Amazon Bedrock
+  reads neither.
+- **Still honored: proxy and certificate variables.** The HTTP library under the OpenAI,
+  Anthropic, Google and Cohere clients (`httpx` or `httpx2`) reads `HTTP_PROXY`,
+  `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`, and the certificate variables `SSL_CERT_FILE`
+  and `SSL_CERT_DIR`, and atif-sql leaves that on. A proxy carries a request and does not
+  change the URL it names.
+- **Not examined: the Google SDK's debugging switches.** `GOOGLE_GENAI_CLIENT_MODE`,
+  `GOOGLE_GENAI_REPLAYS_DIRECTORY` and `GOOGLE_GENAI_REPLAY_ID` select that SDK's record and
+  replay client, and nothing here turns them off. Leave them unset for a run on the `google`
+  host or provider.
+
+On Amazon Bedrock your own AWS endpoint configuration is honored. For `analyze`, the endpoint
+is the one the AWS SDK resolves for `bedrock-runtime`: `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`,
+`AWS_ENDPOINT_URL`, a profile's `endpoint_url`, `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS`, and
+the FIPS and dual-stack settings all apply, so a VPC interface endpoint keeps working, and
+`AWS_CA_BUNDLE` or a profile's `ca_bundle` replaces the certificate bundle. The `cohere`
+embedding provider calls through boto3, which reads the same configuration.
 
 **Permissions on Amazon Bedrock.** Both Bedrock routes of `analyze` call `bedrock-runtime`
 with each vendor's own protocol and are authorized by `bedrock:InvokeModel`. The Claude route
