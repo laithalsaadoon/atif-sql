@@ -686,7 +686,7 @@ for a unit that failed this way and ends the run. `host` is the host that was ca
 says what to change and holds no credential value. `atif_analytics.application.analyze` re-exports
 the class for atif-cli.
 
-`packages/atif-models/src/atif_models/domain/ports.py:63-78`
+`packages/atif-models/src/atif_models/domain/ports.py:69-87`
 
 ### `PydanticAiStructuredProvider`
 
@@ -700,12 +700,12 @@ structured output with the schema in strict mode, at the spec's output cap and r
 The spec's host and family pick one of five routes: the OpenAI Responses API or Anthropic Messages
 on `bedrock-runtime`, the same two protocols on the vendor's own API, or the Gemini Developer API.
 It records usage first, raises `RefusalError` on a `content_filter` finish, retries a `length`
-finish once at one effort step lower, joins the text parts past any thinking part, and folds a
+finish once at the next lower effort that changes the request, joins the text parts past any thinking part, and folds a
 string enum value that differs from the schema only in letter case onto the declared member before
 pydantic validation. A transient error is retried under tenacity, ten attempts at most, and then
 raised as `ProviderUnavailable`. Constructing it builds no client and reads no credential.
 
-`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:448-666`
+`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:797-1132`
 
 ### `QuiescencePolicy`
 
@@ -814,7 +814,7 @@ parquet, so on a corpus it wrote that is every session: the cost is O(sessions)
 per connection and a caller should reuse one connection per process. With `lake`, a `LakeReader`,
 the raw relations are views over the lake's tables and nothing loads eagerly.
 
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2319-2437`
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2333-2452`
 
 ### `register_macros`
 
@@ -959,7 +959,7 @@ None and are constructed lazily, so a dry run loads none of boto3, ONNX Runtime,
 real run that was given no embedder first checks that the selected provider's libraries are
 installed and, for a vendor API, that one of its key variables is set.
 
-`packages/atif-embed/src/atif_embed/application/embed.py:63-300`
+`packages/atif-embed/src/atif_embed/application/embed.py:64-309`
 
 ### `scan_source_root`
 
