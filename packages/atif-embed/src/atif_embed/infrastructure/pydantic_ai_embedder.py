@@ -61,6 +61,8 @@ from atif_embed.domain.text_stamp import clip_text
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
+    import httpx
+    import httpx2
     from pydantic_ai import Embedder
     from pydantic_ai.embeddings import EmbeddingModel, EmbeddingResult
     from pydantic_ai.embeddings.result import EmbedInputType
@@ -77,6 +79,18 @@ SDK_MODULES: dict[str, str] = {
     "openai": "openai",
     "google": "google.genai",
     "cohere-api": "cohere",
+}
+
+#: Each vendor's own endpoint, by the row's name. Every client is built with
+#: it stated, because each SDK otherwise takes its base URL from a variable
+#: (``OPENAI_BASE_URL``, ``GOOGLE_GEMINI_BASE_URL``, ``CO_API_URL``) that is
+#: often set for another tool's gateway. A request that followed it would
+#: carry the texts and the key there, and whatever vectors came back would be
+#: stored under the vendor's model stamp.
+ENDPOINTS: dict[str, str] = {
+    "openai": "https://api.openai.com/v1",
+    "google": "https://generativelanguage.googleapis.com/",
+    "cohere-api": "https://api.cohere.com",
 }
 
 #: Attempts at one request, the first included, and the wait between them.
@@ -172,18 +186,28 @@ def _api_key(spec: ProviderSpec) -> str:
     raise _no_key(spec)
 
 
-def _openai_model(model: str, key: str) -> EmbeddingModel:
+def _openai_model(
+    model: str, key: str, http_client: httpx.AsyncClient | httpx2.AsyncClient | None
+) -> EmbeddingModel:
     """OpenAI's embeddings endpoint, with the SDK's two retries turned off."""
     from pydantic_ai.embeddings.openai import OpenAIEmbeddingModel
     from pydantic_ai.providers.openai import OpenAIProvider
 
     # The provider builds the client over pydantic-ai's own HTTP client; the
-    # copy shares that client and differs only in making one attempt.
-    client = OpenAIProvider(api_key=key).client.with_options(max_retries=0)
+    # copy shares that client and makes one attempt. The copy also states the
+    # `Authorization` header: the SDK reads `OPENAI_CUSTOM_HEADERS`, and an
+    # `Authorization` there (a gateway's credential) would be sent to OpenAI
+    # in place of the key. A stated header wins over that one.
+    provider = OpenAIProvider(base_url=ENDPOINTS["openai"], api_key=key, http_client=http_client)
+    client = provider.client.with_options(
+        max_retries=0, default_headers={"Authorization": f"Bearer {key}"}
+    )
     return OpenAIEmbeddingModel(model, provider=OpenAIProvider(openai_client=client))
 
 
-def _google_model(model: str, key: str) -> EmbeddingModel:
+def _google_model(
+    model: str, key: str, http_client: httpx.AsyncClient | httpx2.AsyncClient | None
+) -> EmbeddingModel:
     """The Gemini API's embeddings endpoint, held to one attempt a request."""
     from google.genai.types import HttpRetryOptions
     from pydantic_ai.embeddings.google import GoogleEmbeddingModel
@@ -192,35 +216,62 @@ def _google_model(model: str, key: str) -> EmbeddingModel:
     # With no retry options the client makes one attempt but still repeats a
     # dropped connection once on its aiohttp transport; one attempt, stated,
     # turns that off as well.
-    provider = GoogleProvider(api_key=key, retry_options=HttpRetryOptions(attempts=1))
+    provider = GoogleProvider(
+        api_key=key,
+        base_url=ENDPOINTS["google"],
+        http_client=http_client,
+        retry_options=HttpRetryOptions(attempts=1),
+    )
     return GoogleEmbeddingModel(model, provider=provider)
 
 
-def _cohere_model(model: str, key: str) -> EmbeddingModel:
+def _cohere_model(
+    model: str, key: str, http_client: httpx.AsyncClient | httpx2.AsyncClient | None
+) -> EmbeddingModel:
     """Cohere's own embed endpoint, with the SDK's two retries turned off."""
+    import httpx
     from cohere import AsyncClientV2
     from pydantic_ai.embeddings.cohere import CohereEmbeddingModel
     from pydantic_ai.providers.cohere import CohereProvider
 
+    if http_client is not None and not isinstance(http_client, httpx.AsyncClient):
+        msg = "the Cohere SDK sends its requests through an httpx.AsyncClient, not httpx2's"
+        raise TypeError(msg)
     # pydantic-ai passes the Cohere SDK no retry option per request, so the
     # client itself is built to make one attempt.
-    client = AsyncClientV2(api_key=key, max_retries=0, timeout=REQUEST_TIMEOUT_SECONDS)
+    client = AsyncClientV2(
+        api_key=key,
+        base_url=ENDPOINTS["cohere-api"],
+        max_retries=0,
+        timeout=REQUEST_TIMEOUT_SECONDS,
+        httpx_client=http_client,
+    )
     return CohereEmbeddingModel(model, provider=CohereProvider(cohere_client=client))
 
 
 #: The pydantic-ai model class behind each ``api`` provider, by the row's name.
-_MODEL_BUILDERS: dict[str, Callable[[str, str], EmbeddingModel]] = {
+_MODEL_BUILDERS: dict[
+    str, Callable[[str, str, httpx.AsyncClient | httpx2.AsyncClient | None], EmbeddingModel]
+] = {
     "openai": _openai_model,
     "google": _google_model,
     "cohere-api": _cohere_model,
 }
 
 
-def build_embedding_model(settings: EmbedSettings) -> EmbeddingModel:
+def build_embedding_model(
+    settings: EmbedSettings,
+    *,
+    http_client: httpx.AsyncClient | httpx2.AsyncClient | None = None,
+) -> EmbeddingModel:
     """The pydantic-ai embedding model for the selected ``api`` provider.
 
-    Builds the vendor's client with the key from the environment and makes no
-    request.
+    Builds the vendor's client with the key from the environment and the
+    vendor's own endpoint (:data:`ENDPOINTS`), and makes no request.
+    ``http_client`` replaces the HTTP client the vendor's SDK would
+    build; tests pass one over a mock transport to read the request off the
+    wire. The OpenAI and Gemini clients take an ``httpx2`` client, Cohere's
+    takes an ``httpx`` one.
 
     Raises
     ------
@@ -228,6 +279,8 @@ def build_embedding_model(settings: EmbedSettings) -> EmbeddingModel:
         The provider's client library is not installed.
     EmbeddingProviderMisconfigured
         No API key is set, or the provider has no model class here.
+    TypeError
+        ``http_client`` is not of the library the provider's SDK sends through.
     """
     spec = settings.provider_spec
     builder = _MODEL_BUILDERS.get(spec.name)
@@ -236,7 +289,7 @@ def build_embedding_model(settings: EmbedSettings) -> EmbeddingModel:
         raise EmbeddingProviderMisconfigured(msg)
     key = _api_key(spec)
     try:
-        return builder(settings.embed_model, key)
+        return builder(settings.embed_model, key, http_client)
     except ImportError as exc:
         msg = f"the {spec.name} embedding provider's client can't be imported: {exc}"
         raise EmbeddingProviderNotInstalled(msg, hint=_install_hint(spec)) from exc
@@ -763,6 +816,7 @@ class PydanticAiEmbedder:
 
 
 __all__ = [
+    "ENDPOINTS",
     "MAX_ATTEMPTS",
     "REQUEST_TIMEOUT_SECONDS",
     "SDK_MODULES",
