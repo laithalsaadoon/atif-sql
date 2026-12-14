@@ -108,7 +108,10 @@ def settings(tmp_path: Path) -> EmbedSettings:
 # reference to the function exists for a checker to see.
 def _no_backoff(monkeypatch: pytest.MonkeyPatch) -> None:  # pyright: ignore[reportUnusedFunction]
     """Collapse tenacity's exponential waits so retry tests are instant."""
-    wait = _invoke_raw.retry.wait
+    # tenacity hangs its `Retrying` object on the function it wraps as `retry`, an
+    # attribute the function's own type does not declare.
+    wrapped: Any = _invoke_raw
+    wait = wrapped.retry.wait
     monkeypatch.setattr(wait, "multiplier", 0)
     monkeypatch.setattr(wait, "min", 0)
 
