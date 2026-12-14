@@ -14,10 +14,13 @@ class says what the caller does with the unit of work that raised it:
 * :class:`RefusalError` is terminal for the unit (content filter / model
   refusal): record it as refused and move on.
 * :class:`ProviderUnavailable` is retryable: the caller's retry queue owns
-  the second chance after the adapter's in-process retry budget is spent.
+  the second chance after the adapter's in-process retry budget is spent. It
+  is also what a request the host rejects for its own content raises, so the
+  queue's attempt cap, and nothing else, retires a unit that can never
+  succeed.
 * :class:`ProviderMisconfigured` is terminal for the run: the host rejects
-  the request for a reason no unit and no retry can change, so the caller
-  stops and tells the person what to fix.
+  the request for a named reason no unit and no retry can change, so the
+  caller stops and tells the person what to fix.
 
 Usage accounting: each call yields one frozen :class:`CallUsage`;
 :class:`UsageAccumulator` sums them per pipeline behind a ``threading.Lock``,
@@ -56,7 +59,10 @@ class ProviderUnavailable(DomainError):  # noqa: N818 — names a provider state
     Raised after the adapter's in-process tenacity budget is exhausted,
     or immediately for non-retryable-but-recoverable shapes (e.g. a
     ``length`` finish reason — bump ``max_completion_tokens`` or shrink
-    the prompt). Callers enqueue the unit on the retry queue.
+    the prompt), and for a request the host rejects without naming a cause
+    that is about the account or the configuration (an input over the
+    context window, a prompt its policy flags). Callers enqueue the unit on
+    the retry queue, which counts the attempt.
     """
 
 
@@ -64,8 +70,10 @@ class ProviderMisconfigured(DomainError):  # noqa: N818 — names a provider sta
     """Terminal for the run: the host rejects the request, and no retry can fix it.
 
     A missing or rejected credential, a model id the host does not know or
-    the account may not call, an exhausted quota or unpaid bill, or a host
-    SDK that is not installed. The next unit would fail the same way, so
+    the account may not call, a feature the model lacks, an exhausted quota
+    or unpaid bill, or a host SDK that is not installed. Only a cause with
+    such a name raises this; a rejection that names none is
+    :class:`ProviderUnavailable`. The next unit would fail the same way, so
     callers queue nothing, stop the run, and report ``host`` and ``hint``.
 
     ``host`` is the host that was called. ``hint`` says what to change, and

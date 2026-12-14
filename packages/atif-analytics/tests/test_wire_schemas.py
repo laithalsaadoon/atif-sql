@@ -39,7 +39,7 @@ from atif_analytics.domain.models import (
     UserFrictionSignal,
     WindowNarration,
 )
-from atif_models.domain.ports import ProviderMisconfigured
+from atif_models.domain.ports import ProviderUnavailable
 from atif_models.domain.registry import resolve_model
 from atif_models.infrastructure.pydantic_ai_provider import (
     PydanticAiStructuredProvider,
@@ -97,7 +97,7 @@ def _body_sent(target: str, schema: type[BaseModel]) -> dict[str, Any]:
         region="us-east-1",
         model_factory=lambda: build_model(spec, region="us-east-1", http_client=client),
     )
-    with pytest.raises(ProviderMisconfigured):
+    with pytest.raises(ProviderUnavailable):
         anyio.run(lambda: provider.classify_structured(system="s", prompt="p", schema=schema))
     (body,) = sent
     return body

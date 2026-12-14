@@ -80,14 +80,19 @@ class Triage(BaseModel):
     tags: list[str] = []
 
 
+#: One scripted reply: ``(status, json body)``, or with the response headers as a third item.
+Reply = tuple[int, dict[str, Any]] | tuple[int, dict[str, Any], dict[str, str]]
+
+
 class Wire:
     """A mock HTTP transport that records each request and answers from a list.
 
-    Each entry is ``(status, json body)``; the last entry repeats. ``sent``
-    holds one ``(url, body)`` pair per request.
+    Each entry is ``(status, json body)``, optionally with response headers
+    as a third item; the last entry repeats. ``sent`` holds one
+    ``(url, body)`` pair per request.
     """
 
-    def __init__(self, *replies: tuple[int, dict[str, Any]]) -> None:
+    def __init__(self, *replies: Reply) -> None:
         self._replies = list(replies)
         self.sent: list[tuple[str, dict[str, Any]]] = []
         self.headers: list[dict[str, str]] = []
@@ -95,8 +100,8 @@ class Wire:
     def _handle(self, request: httpx2.Request) -> httpx2.Response:
         self.sent.append((str(request.url), json.loads(request.content)))
         self.headers.append({name.lower(): value for name, value in request.headers.items()})
-        status, body = self._replies[min(len(self.sent), len(self._replies)) - 1]
-        return httpx2.Response(status, json=body)
+        status, body, *rest = self._replies[min(len(self.sent), len(self._replies)) - 1]
+        return httpx2.Response(status, json=body, headers=rest[0] if rest else None)
 
     def client(self) -> httpx2.AsyncClient:
         return httpx2.AsyncClient(transport=httpx2.MockTransport(self._handle), timeout=600)
@@ -854,6 +859,262 @@ class TestHostErrors:
         with pytest.raises(ProviderUnavailable) as caught:
             run(provider)
         assert not isinstance(caught.value, ProviderMisconfigured)
+
+
+BEDROCK_ROUTES = ("bedrock:gpt-6-luna", "bedrock:claude-haiku-5-5")
+
+#: An input over the model's context window, in each route's own wording: (route, status, body).
+OVERFLOWS: list[tuple[str, int, dict[str, Any]]] = [
+    ("bedrock:claude-haiku-5-5", 400, {"message": "Input is too long for requested model."}),
+    (
+        "bedrock:claude-haiku-5-5",
+        400,
+        {"message": "prompt is too long: 1203456 tokens > 1000000 maximum"},
+    ),
+    ("bedrock:gpt-6-luna", 400, {"message": "Input is too long for requested model."}),
+    (
+        "bedrock:gpt-6-luna",
+        400,
+        {"message": "prompt is too long: 1203456 tokens > 1000000 maximum"},
+    ),
+    (
+        "bedrock:gpt-6-luna",
+        400,
+        {
+            "error": {
+                "message": "Your input exceeds the context window of this model.",
+                "type": "invalid_request_error",
+                "code": "context_length_exceeded",
+            }
+        },
+    ),
+    (
+        "openai:gpt-6-luna",
+        400,
+        {
+            "error": {
+                "message": "Your input exceeds the context window of this model.",
+                "type": "invalid_request_error",
+                "code": "context_length_exceeded",
+            }
+        },
+    ),
+    (
+        "anthropic:claude-haiku-5-5",
+        400,
+        {
+            "type": "error",
+            "error": {
+                "type": "invalid_request_error",
+                "message": "prompt is too long: 1200000 tokens > 1000000 maximum",
+            },
+        },
+    ),
+    (
+        "google:gemini-4-hydrogen",
+        400,
+        {
+            "error": {
+                "code": 400,
+                "message": "The input token count (1200000) exceeds the maximum number of "
+                "tokens allowed (1048576).",
+                "status": "INVALID_ARGUMENT",
+            }
+        },
+    ),
+]
+
+#: Other requests a host rejects for what they hold: (route, status, body).
+CONTENT_REJECTIONS: list[tuple[str, int, dict[str, Any]]] = [
+    (
+        "bedrock:claude-haiku-5-5",
+        400,
+        {
+            "message": "Malformed input request: #/messages/0/content: string too long, "
+            "please reformat your input and try again."
+        },
+    ),
+    (
+        "openai:gpt-6-luna",
+        400,
+        {
+            "error": {
+                "message": "Invalid prompt: your prompt was flagged as potentially violating "
+                "our usage policy.",
+                "type": "invalid_request_error",
+                "code": "invalid_prompt",
+            }
+        },
+    ),
+    (
+        "openai:gpt-6-luna",
+        400,
+        {
+            "error": {
+                "message": "Invalid 'input[0].content': string too long. Expected a string "
+                "with maximum length 10485760.",
+                "type": "invalid_request_error",
+                "code": "string_above_max_length",
+            }
+        },
+    ),
+    (
+        "anthropic:claude-haiku-5-5",
+        413,
+        {
+            "type": "error",
+            "error": {
+                "type": "request_too_large",
+                "message": "Request exceeds the maximum allowed number of bytes.",
+            },
+        },
+    ),
+    (
+        "anthropic:claude-haiku-5-5",
+        400,
+        {
+            "type": "error",
+            "error": {
+                "type": "invalid_request_error",
+                "message": "Output blocked by content filtering policy",
+            },
+        },
+    ),
+    (
+        "google:gemini-4-hydrogen",
+        400,
+        {
+            "error": {
+                "code": 400,
+                "message": "Request contains an invalid argument.",
+                "status": "INVALID_ARGUMENT",
+            }
+        },
+    ),
+]
+
+
+def _case_ids(cases: list[tuple[str, int, dict[str, Any]]]) -> list[str]:
+    return [f"{target}-{status}-{index}" for index, (target, status, _) in enumerate(cases)]
+
+
+def _run_twice(provider: PydanticAiStructuredProvider, between: Any) -> Any:
+    """Two calls on one provider in one event loop, with ``between`` run after the first."""
+
+    async def main() -> Any:
+        await provider.classify_structured(system="sys prompt", prompt="one", schema=Triage)
+        between()
+        return await provider.classify_structured(system="sys prompt", prompt="two", schema=Triage)
+
+    return anyio.run(main)
+
+
+class TestRejectedRequest:
+    """A request the host rejects for what it holds is that request's failure, never the run's.
+
+    Every case here is the first call of a provider, which has parsed no
+    answer yet: one provider is built per stage, so every stage of every run
+    starts there.
+    """
+
+    @pytest.mark.parametrize(("target", "status", "body"), OVERFLOWS, ids=_case_ids(OVERFLOWS))
+    def test_an_input_over_the_context_window_goes_to_the_retry_queue_on_every_route(
+        self, target: str, status: int, body: dict[str, Any]
+    ):
+        wire = Wire((status, body))
+        with pytest.raises(ProviderUnavailable, match="context window") as caught:
+            run(wire_provider(target, wire))
+        assert type(caught.value) is ProviderUnavailable
+        assert len(wire.sent) == 1, "never retried in process: the same input is rejected again"
+
+    @pytest.mark.parametrize(
+        ("target", "status", "body"), CONTENT_REJECTIONS, ids=_case_ids(CONTENT_REJECTIONS)
+    )
+    def test_a_request_the_host_rejects_for_its_content_goes_to_the_retry_queue(
+        self, target: str, status: int, body: dict[str, Any]
+    ):
+        wire = Wire((status, body))
+        with pytest.raises(ProviderUnavailable) as caught:
+            run(wire_provider(target, wire))
+        assert type(caught.value) is ProviderUnavailable
+        assert len(wire.sent) == 1
+
+    def test_one_rejected_request_among_a_first_batch_of_eight_fails_alone(self):
+        """A host rejects faster than a model answers, so the rejection arrives first."""
+        target = "bedrock:claude-haiku-5-5"
+        spec = resolve_model(target)
+
+        async def handle(request: httpx2.Request) -> httpx2.Response:
+            if "POISON" in request.content.decode():
+                return httpx2.Response(
+                    400, json={"message": "Malformed input request, please reformat your input."}
+                )
+            await anyio.sleep(0.05)
+            return httpx2.Response(200, json=ok_reply(target))
+
+        provider = PydanticAiStructuredProvider(
+            spec,
+            region=REGION,
+            concurrency=16,
+            model_factory=lambda: build_model(
+                spec,
+                region=REGION,
+                http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handle), timeout=600),
+            ),
+        )
+        prompts = ["ok 1", "ok 2", "ok 3", "POISON unit", "ok 5", "ok 6", "ok 7", "ok 8"]
+
+        async def main() -> list[Any]:
+            results: list[Any] = [None] * len(prompts)
+
+            async def one(index: int, prompt: str) -> None:
+                try:
+                    results[index] = await provider.classify_structured(
+                        system="s", prompt=prompt, schema=Triage
+                    )
+                except ProviderUnavailable as exc:
+                    results[index] = exc
+
+            async with anyio.create_task_group() as group:
+                for index, prompt in enumerate(prompts):
+                    group.start_soon(one, index, prompt)
+            return results
+
+        results = anyio.run(main)
+        assert type(results[3]) is ProviderUnavailable
+        assert sum(isinstance(result, Triage) for result in results) == 7
+
+    @pytest.mark.parametrize("target", BEDROCK_ROUTES)
+    def test_bedrocks_wording_for_an_unknown_model_ends_the_run_after_an_answer_too(
+        self, target: str
+    ):
+        """Named by its message, so the rule needs no guess about what the host has answered."""
+        wire = Wire(
+            (200, ok_reply(target)),
+            (400, {"message": "The provided model identifier is invalid."}),
+        )
+        provider = wire_provider(target, wire)
+        with pytest.raises(ProviderMisconfigured, match="model identifier is invalid") as caught:
+            _run_twice(provider, lambda: None)
+        assert resolve_model(target).model_id in caught.value.hint
+
+    @pytest.mark.parametrize("target", ROUTES)
+    def test_a_prompt_holding_a_lone_surrogate_is_sent_with_the_surrogate_replaced(
+        self, target: str
+    ):
+        """``json.loads`` yields one from a ``\\ud83d`` escape, as a tool output cut mid-emoji."""
+        prompt = json.loads('"tool output cut mid-emoji: \\ud83d and the rest"')
+        wire = Wire((200, ok_reply(target)))
+        provider = wire_provider(target, wire)
+        verdict = anyio.run(
+            lambda: provider.classify_structured(system="sys \udc00", prompt=prompt, schema=Triage)
+        )
+        assert verdict.verdict is Verdict.BUG
+        assert len(wire.sent) == 1
+        sent = json.dumps(wire.body, ensure_ascii=False)
+        assert "tool output cut mid-emoji: \ufffd and the rest" in sent
+        assert "sys \ufffd" in sent
+        sent.encode("utf-8")  # no surrogate is left to refuse the encoding
 
 
 def test_the_fixture_reply_is_the_schema_the_tests_validate() -> None:

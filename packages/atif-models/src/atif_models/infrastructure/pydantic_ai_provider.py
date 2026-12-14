@@ -54,6 +54,16 @@ Retries have one owner, the tenacity policy on
 limit, unavailable or overloaded, server error, connection or timeout, empty
 response). Every SDK's own retries are off, so attempts do not multiply.
 
+Errors. A failed request ends the run
+(:class:`~atif_models.domain.ports.ProviderMisconfigured`) only when its
+cause has a name that is about the account or the configuration: a refused
+credential or permission, a model the host does not have, a feature the model
+lacks, a used-up quota, a missing key or SDK. Every other failure belongs to
+the one request that drew it
+(:class:`~atif_models.domain.ports.ProviderUnavailable`): the caller queues
+that unit with its attempt counted, so the queue's attempt cap retires a unit
+that can never succeed, and the run carries on.
+
 Nothing here logs prompt or response text.
 """
 
@@ -63,7 +73,7 @@ import asyncio
 import dataclasses
 import json
 import os
-from typing import TYPE_CHECKING, Any, cast, override
+from typing import TYPE_CHECKING, Any, Literal, cast, override
 
 import anyio
 from loguru import logger
@@ -72,14 +82,12 @@ from pydantic_ai import ModelRequest, TextPart
 from pydantic_ai.capabilities import TRANSIENT_MODEL_ERRORS
 from pydantic_ai.direct import model_request
 from pydantic_ai.exceptions import (
-    ModelAPIError,
     ModelAuthenticationError,
     ModelContextWindowExceededError,
-    ModelFeatureUnsupportedError,
+    ModelHTTPError,
     ModelNotFoundError,
     ModelQuotaExceededError,
     ModelRequestRejectedError,
-    UnexpectedModelBehavior,
     UserError,
 )
 from pydantic_ai.models import ModelRequestParameters
@@ -146,17 +154,27 @@ EFFORT_DEGRADE: dict[ReasoningEffort, ReasoningEffort] = {
     "medium": "low",
 }
 
-#: Failures that are about the account or the configuration whatever the
-#: prompt holds: a credential the host refuses, a model it does not have, a
-#: quota or balance that is used up, a feature the model lacks, or a request
-#: pydantic-ai itself refuses to send (``UserError``).
-_RUN_ENDING_ERRORS = (
-    ModelAuthenticationError,
-    ModelNotFoundError,
-    ModelQuotaExceededError,
-    ModelFeatureUnsupportedError,
-    UserError,
+#: Bedrock error codes that say the credential or its permissions are refused.
+_BEDROCK_CREDENTIAL_CODES = frozenset(
+    {
+        "AccessDeniedException",
+        "UnrecognizedClientException",
+        "InvalidSignatureException",
+        "ExpiredTokenException",
+        "ExpiredToken",
+    }
 )
+
+#: Bedrock's message, lowercased, for a model id it does not know. It arrives
+#: as a plain HTTP 400 with no code of its own, so only the wording names it.
+_BEDROCK_UNKNOWN_MODEL = "provided model identifier is invalid"
+
+#: How Bedrock words an input over the model's context window, lowercased, on
+#: either route. pydantic-ai recognizes these in its Converse model alone.
+_BEDROCK_CONTEXT_OVERFLOW = ("input is too long", "prompt is too long")
+
+#: Why a failed request ends the run, which picks the hint.
+_RunEnding = Literal["credential", "model", "quota", "feature"]
 
 #: How much of a host's error text a domain error carries.
 _ERROR_TEXT_LIMIT = 500
@@ -433,6 +451,33 @@ def build_model(
         raise ProviderMisconfigured(msg, host=spec.host, hint=hint) from exc
 
 
+def _bedrock_error_code(exc: BaseException) -> str | None:
+    """The Bedrock error code of a failed request, when the response names one.
+
+    Bedrock sends the code in the ``x-amzn-errortype`` header, as
+    ``Code:namespace``, on the ``InvokeModel`` route.
+    """
+    if not isinstance(exc, ModelHTTPError):
+        return None
+    return (exc.headers or {}).get("x-amzn-errortype", "").partition(":")[0] or None
+
+
+def _encodable(text: str) -> str:
+    """``text`` with every lone surrogate replaced by U+FFFD, so it encodes as UTF-8.
+
+    A transcript can hold half of a surrogate pair: a harness that cuts a
+    string in the middle of an emoji writes the escape of one half, and
+    ``json.loads`` returns it as a lone surrogate. The OpenAI and Anthropic
+    SDKs refuse to encode such a string, before anything is sent. A whole
+    pair written as two escapes becomes the character it spells.
+    """
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+    return text
+
+
 def _log_before_sleep(retry_state: Any) -> None:
     """Log one WARNING per backoff (loguru — stdlib logging is banned)."""
     exc = retry_state.outcome.exception() if retry_state.outcome else None
@@ -481,8 +526,6 @@ class PydanticAiStructuredProvider:
         self.usage = usage if usage is not None else UsageAccumulator()
         self._model_factory = model_factory or (lambda: build_model(spec, region=region))
         self._bound: tuple[asyncio.AbstractEventLoop, Model] | None = None
-        #: True once the host has answered a request from this provider.
-        self._answered = False
 
     @property
     def provider(self) -> str:
@@ -511,8 +554,12 @@ class PydanticAiStructuredProvider:
         parameters) pair, so the second chance must change a parameter, not
         resend. Still truncated, or already at the floor, raises
         :class:`ProviderUnavailable` for the retry queue.
+
+        A lone surrogate in ``system`` or ``prompt`` is replaced by U+FFFD
+        before sending, since the text has to encode.
         """
         effort = self._spec.reasoning_effort
+        system, prompt = _encodable(system), _encodable(prompt)
         async with self._limiter:
             try:
                 return await self._call(system, prompt, schema, effort)
@@ -568,28 +615,59 @@ class PydanticAiStructuredProvider:
     def _domain_error(self, exc: Exception) -> DomainError:
         """The port's error for a failure of one request.
 
-        A failure that names the account or the configuration ends the run
-        (:class:`ProviderMisconfigured`). Two kinds of failure say less: a
-        rejection with no more specific category, such as Bedrock's 400 for
-        a model id it does not know, and an error that is not pydantic-ai's
-        at all, which an SDK raises before any exchange, as when a credential
-        fails to resolve. Either ends the run as long as the host has
-        answered nothing from this provider yet. Once it has answered one
-        request the configuration is known to work, and the failure is about
-        the one request that drew it. An input over the context window is
-        always about its one request. Everything else, an exhausted transient
-        error included, is :class:`ProviderUnavailable`.
+        A failure ends the run (:class:`ProviderMisconfigured`) only when its
+        cause is named and is about the account or the configuration, one of
+        :meth:`_run_ending`'s classes. Everything else is
+        :class:`ProviderUnavailable`, which is about the one request: an input
+        over the context window, any other rejection the host gives no
+        category, an error an SDK raises while building the request, an
+        exhausted transient error. Whether the host has answered anything yet
+        plays no part. The first call of a provider is one unit's call like
+        any other, and a unit that can never succeed is retired by the retry
+        queue's attempt cap, not by a guess here.
         """
+        host = self._spec.host
+        ending = self._run_ending(exc)
+        if ending is not None:
+            return ProviderMisconfigured(self._describe(exc), host=host, hint=self._hint(ending))
         text = self._describe(exc)
-        if isinstance(exc, _RUN_ENDING_ERRORS):
-            return ProviderMisconfigured(text, host=self._spec.host, hint=self._hint(exc))
-        unspecific = (
-            isinstance(exc, ModelRequestRejectedError)
-            and not isinstance(exc, ModelContextWindowExceededError)
-        ) or not isinstance(exc, ModelAPIError | UnexpectedModelBehavior)
-        if unspecific and not self._answered:
-            return ProviderMisconfigured(text, host=self._spec.host, hint=self._hint(exc))
+        overflow = isinstance(exc, ModelContextWindowExceededError) or (
+            host == "bedrock"
+            and isinstance(exc, ModelRequestRejectedError)
+            and any(wording in str(exc).lower() for wording in _BEDROCK_CONTEXT_OVERFLOW)
+        )
+        if overflow:
+            text = f"the input is over the model's context window ({text})"[:_ERROR_TEXT_LIMIT]
         return ProviderUnavailable(text)
+
+    def _run_ending(self, exc: Exception) -> _RunEnding | None:
+        """The named cause that makes ``exc`` a misconfiguration, or ``None``.
+
+        * ``credential``: the host refuses the credential or its permissions
+          (HTTP 401 or 403, and Bedrock's access-denied and expired-token
+          codes).
+        * ``model``: the host does not have the model (a not-found error, and
+          on Bedrock the HTTP 400 whose message says the model identifier is
+          invalid).
+        * ``quota``: the account's quota, credit or billing is used up.
+        * ``feature``: pydantic-ai refuses to build the request, because the
+          model lacks a feature the request needs or a setting is invalid.
+          Such an error depends on the model and the settings, never on the
+          prompt.
+        """
+        on_bedrock = self._spec.host == "bedrock"
+        code = _bedrock_error_code(exc) if on_bedrock else None
+        if isinstance(exc, ModelAuthenticationError) or code in _BEDROCK_CREDENTIAL_CODES:
+            return "credential"
+        if isinstance(exc, ModelNotFoundError) or (
+            on_bedrock
+            and isinstance(exc, ModelRequestRejectedError)
+            and _BEDROCK_UNKNOWN_MODEL in str(exc).lower()
+        ):
+            return "model"
+        if isinstance(exc, ModelQuotaExceededError):
+            return "quota"
+        return "feature" if isinstance(exc, UserError) else None
 
     def _describe(self, exc: Exception) -> str:
         """``exc`` as one bounded line that cannot carry the host's credential."""
@@ -597,10 +675,10 @@ class PydanticAiStructuredProvider:
         key = host_api_key(self._spec.host)
         return text.replace(key, "[credential]") if key else text
 
-    def _hint(self, exc: Exception) -> str:
-        """What to change after a run-ending rejection from this spec's host."""
+    def _hint(self, ending: _RunEnding) -> str:
+        """What to change after a run-ending failure from this spec's host."""
         host, model_id = self._spec.host, self._spec.model_id
-        if isinstance(exc, ModelAuthenticationError):
+        if ending == "credential":
             hint = f"{readiness_hint(host)}, and check that it may call {model_id}"
             if host == "bedrock" and self._spec.family == "openai":
                 hint += (
@@ -608,11 +686,14 @@ class PydanticAiStructuredProvider:
                     "and on the account's default project (project/default)"
                 )
             return hint
-        if isinstance(exc, ModelQuotaExceededError):
+        if ending == "quota":
             return f"the account's quota or credit on the {host} host is used up"
-        if isinstance(exc, ModelAPIError):
+        if ending == "model":
             return f"check that the {host} host serves {model_id} to this account"
-        return readiness_hint(host)
+        return (
+            f"{model_id} on the {host} host cannot take the request atif-sql builds; "
+            "choose another model for this stage"
+        )
 
     def _parse(self, response: ModelResponse, schema: type[SchemaT]) -> SchemaT:
         """Text parts → json → enum-case fold → ``schema.model_validate``.
@@ -627,7 +708,6 @@ class PydanticAiStructuredProvider:
         if is_long_context(self._spec, usage.input_tokens):
             usage = dataclasses.replace(usage, long_context=True)
         self.usage.add(usage)
-        self._answered = True
         finish = response.finish_reason
         details = response.provider_details or {}
         raw_reason = details.get("finish_reason") or ("refusal" if "refusal" in details else None)

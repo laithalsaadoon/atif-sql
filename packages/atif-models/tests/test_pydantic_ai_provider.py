@@ -743,45 +743,63 @@ class TestErrorMapping:
             run(function_provider(script, "google:gemini-3.5-flash-lite"))
         assert caught.value.hint == "the account's quota or credit on the google host is used up"
 
-    def test_an_unspecific_rejection_ends_the_run_while_the_host_has_answered_nothing(self):
-        """Bedrock's 400 for a model id it does not know has no category of its own."""
-        script = Script(
-            ModelRequestRejectedError("fake-model", "The provided model identifier is invalid.")
+    @pytest.mark.parametrize("answered_first", [False, True])
+    def test_bedrocks_wording_for_an_unknown_model_ends_the_run(self, answered_first: bool):
+        """Bedrock's 400 for a model id it does not know has no category; its message names it."""
+        rejected = ModelRequestRejectedError(
+            "fake-model", "The provided model identifier is invalid."
         )
+        script = Script(reply(), rejected) if answered_first else Script(rejected)
+        provider = function_provider(script, "bedrock:gpt-6.3-astra")
+        if answered_first:
+            run(provider)
         with pytest.raises(ProviderMisconfigured, match="model identifier is invalid") as caught:
-            run(function_provider(script, "bedrock:gpt-6.3-astra"))
+            run(provider)
         assert caught.value.host == "bedrock"
         assert caught.value.hint == (
             "check that the bedrock host serves global.openai.gpt-6.3-astra to this account"
         )
 
-    def test_an_unspecific_rejection_after_an_answer_is_about_its_one_request(self):
-        """The configuration demonstrably works, so one rejected unit must not end the run."""
-        script = Script(reply(), ModelRequestRejectedError("fake-model", "400 input rejected"))
-        provider = function_provider(script)
-        run(provider)
+    def test_that_wording_from_another_host_is_an_ordinary_rejection(self):
+        rejected = ModelRequestRejectedError(
+            "fake-model", "The provided model identifier is invalid."
+        )
+        with pytest.raises(ProviderUnavailable) as caught:
+            run(function_provider(Script(rejected), "openai:gpt-6-luna"))
+        assert type(caught.value) is ProviderUnavailable
+
+    @pytest.mark.parametrize("target", ROUTES)
+    def test_a_rejection_with_no_named_cause_is_about_its_one_request_on_a_first_call(
+        self, target: str
+    ):
+        """No answer has come back yet, and that is no evidence about the configuration."""
+        script = Script(ModelRequestRejectedError("fake-model", "400 input rejected"))
         with pytest.raises(ProviderUnavailable, match="ModelRequestRejectedError") as caught:
-            run(provider)
-        assert not isinstance(caught.value, ProviderMisconfigured)
+            run(function_provider(script, target))
+        assert type(caught.value) is ProviderUnavailable
+        assert len(script.calls) == 1
 
     def test_an_input_over_the_context_window_never_ends_the_run(self):
         script = Script(ModelContextWindowExceededError("fake-model", "prompt is too long"))
         with pytest.raises(ProviderUnavailable, match="ModelContextWindowExceededError"):
             run(function_provider(script))
 
-    def test_an_sdk_error_outside_any_exchange_ends_the_run_until_the_host_answers(self):
-        """A credential that fails to resolve surfaces as the SDK's own error, not pydantic-ai's."""
-        broken = RuntimeError("Could not resolve AWS credentials from session")
-        with pytest.raises(
-            ProviderMisconfigured, match="RuntimeError: Could not resolve"
-        ) as caught:
-            run(function_provider(Script(broken), "bedrock:claude-haiku-5-5"))
-        assert "AWS_BEARER_TOKEN_BEDROCK" in caught.value.hint
-        script = Script(reply(), broken)
-        provider = function_provider(script)
-        run(provider)
-        with pytest.raises(ProviderUnavailable, match="RuntimeError"):
-            run(provider)
+    @pytest.mark.parametrize("target", ROUTES)
+    def test_an_error_that_is_not_pydantic_ais_is_about_its_one_request_on_a_first_call(
+        self, target: str
+    ):
+        """Whatever an SDK raises while building one request says nothing about the next."""
+        script = Script(ValueError("could not serialize the request"))
+        with pytest.raises(ProviderUnavailable, match="ValueError") as caught:
+            run(function_provider(script, target))
+        assert type(caught.value) is ProviderUnavailable
+
+    def test_a_feature_the_model_lacks_names_the_model_and_not_the_key(self):
+        error = ModelFeatureUnsupportedError("fake-model", "native_output", "no JSON schema output")
+        with pytest.raises(ProviderMisconfigured) as caught:
+            run(function_provider(Script(error), "openai:gpt-6-luna"))
+        assert "gpt-6-luna" in caught.value.hint
+        assert "OPENAI_API_KEY" not in caught.value.hint
 
     @pytest.mark.parametrize(
         "error",
