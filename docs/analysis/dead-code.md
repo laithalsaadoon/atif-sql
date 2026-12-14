@@ -3,7 +3,7 @@
 Measured 2026-12-12 on release 0.10.0 (commit `3181bb2`). The method is in
 [How this was measured](#how-this-was-measured), written so the next reader can repeat it.
 
-**Five definitions can be deleted, and 118 names are exported to no one.** Under
+**Five definitions can be deleted, and 114 names are exported to no one.** Under
 `packages/*/src`, six public top-level definitions are used by nothing: no tracked file outside the
 docs imports, calls, or reads them, and their own module does not either. Five are first-party code
 and can go, with their `__all__` entry where they have one. The sixth sits in the vendored harbor
@@ -60,10 +60,10 @@ it that imported one of these names was never promised it.
 
 ## Unreferenced exports
 
-The 114 names below appear in their module's `__all__` and are referenced by no other tracked file
+The 110 names below appear in their module's `__all__` and are referenced by no other tracked file
 outside `docs/` and `site/`. Each one is used inside its own module, and the last column cites the
-first such use. By member: atif-analytics 44, atif-duck 26, atif-cli 23, atif-embed 8,
-atif-converter 11, atif-corpus 1, atif-models 1.
+first such use. By member: atif-analytics 44, atif-duck 26, atif-cli 23, atif-embed 5,
+atif-converter 11, atif-corpus 1.
 
 | Symbol | Defined at | First use in its module |
 | --- | --- | --- |
@@ -177,15 +177,11 @@ atif-converter 11, atif-corpus 1, atif-models 1.
 | `write_schema_version` | `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:359` | `:395` |
 | `migrate_pre_stamp_table` | `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:366` | `:431` |
 | `add_chunk` | `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:469` | `:666` |
-| `PROVIDER_DIMENSIONS` | `packages/atif-embed/src/atif_embed/infrastructure/settings.py:47` | `:132` |
-| `DEFAULT_DIMENSION` | `packages/atif-embed/src/atif_embed/infrastructure/settings.py:53` | `:138` |
-| `STORE_DIRNAME` | `packages/atif-embed/src/atif_embed/infrastructure/settings.py:58` | `:294` |
-| `DomainError` | `packages/atif-models/src/atif_models/domain/ports.py:41` | `:45` |
 
-Eleven of these rows have matches elsewhere that name a different object, which is why they stay
+Ten of these rows have matches elsewhere that name a different object, which is why they stay
 on the table. `write_part`, `read_all` and `add_chunk` are module functions that a method of the
-same name wraps, and callers go through the method. `session_kind`, `Citation`, `is_compressed`,
-`SqlFragment` and `DomainError` share their name with an independent definition in another module
+same name wraps, and callers go through the method. `session_kind`, `Citation`, `is_compressed`
+and `SqlFragment` share their name with an independent definition in another module
 or member. `PIPELINE` in the narrate module is matched by the review module's own constant.
 `Compressed` and `Requires` are matched by the English word: `Compressed` in two comments, `Requires`
 in Markdown and TOML.
@@ -329,7 +325,9 @@ What the method cannot see:
   `packages/atif-cli/src/atif_cli/app.py:181`, which reads an installed distribution's version, and
   `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:169`, which imports the `local` extra's
   modules (`onnxruntime`, `tokenizers`, `numpy`, `huggingface_hub`) by name; `:139` looks the same
-  four up with `importlib.util.find_spec` and imports none. None of the 14 `getattr` calls takes a first-party module; each
+  four up with `importlib.util.find_spec` and imports none, as
+  `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:111` does for the client
+  module of an embedding provider that calls a vendor API. None of the 14 `getattr` calls takes a first-party module; each
   takes an instance, `os`, or a third-party object, for example
   `packages/atif-models/src/atif_models/infrastructure/settings.py:182`.
 - **Consumers outside the repository are invisible.** The wheel's modules are importable, so this

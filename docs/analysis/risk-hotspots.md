@@ -123,10 +123,11 @@ no SQL text of its own: `search_rows` (`:3536`) binds its values as parameters.
 The tiered friction detector: a human-turn filter, a pattern-match tier, deterministic stamps, and a model
 call for the rest
 (`packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:3-28`). One function
-carries both signals. `_friction_async` (`:210-498`) sets the `max-statements = 119` ratchet and
-holds most of the file's 47 uncovered units, among them the row a pattern match writes (`:223-237`),
-the exit taken when the fast tiers answer everything (`:388-394`), and the stop at the dollar ceiling
-(`:420-430`). That last arm decides which sessions are left for the next run when the money runs out,
+carries both signals at the measured commit. `_friction_async` (`:259-526`) sets the
+`max-statements = 119` ratchet there and holds most of the file's 47 uncovered units, among them
+the row a pattern match writes (`:223-237`, which on the cited tree sits in `_fast_tiers`,
+`:211-256`, where ruff counts 116 statements in `_friction_async`), the exit taken when the fast
+tiers answer everything (`:388-394`), and the stop at the dollar ceiling (`:420-430`). That last arm decides which sessions are left for the next run when the money runs out,
 and no test executes it.
 
 ### `atif_analytics.infrastructure.corpus_reader`
