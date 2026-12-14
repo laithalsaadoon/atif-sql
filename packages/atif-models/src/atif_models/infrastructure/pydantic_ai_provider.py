@@ -299,6 +299,11 @@ _RunEnding = Literal["credential", "model", "quota", "feature"]
 #: How much of a host's error text a domain error carries.
 _ERROR_TEXT_LIMIT = 500
 
+#: The shortest environment value that is replaced in an error's text. No
+#: host issues a credential this short, and a shorter value (a token variable
+#: set to one space) would match all through ordinary words.
+_MIN_SECRET_LENGTH = 8
+
 
 class LengthTruncation(ProviderUnavailable):
     """Internal marker for a response cut off at the output-token cap.
@@ -1240,7 +1245,8 @@ class PydanticAiStructuredProvider:
         very error that refuses it. Any other error keeps the host's text,
         with every credential value the environment holds for this host
         replaced first and the cut made after, so the cut cannot leave the
-        opening of a key behind.
+        opening of a key behind. A value shorter than
+        :data:`_MIN_SECRET_LENGTH` is no credential and is left alone.
         """
         host, name = self._spec.host, type(exc).__name__
         if credential:
@@ -1252,7 +1258,11 @@ class PydanticAiStructuredProvider:
             *HOST_KEY_VARIABLES[host],
             *(_AWS_SECRET_VARIABLES if host == "bedrock" else ()),
         )
-        secrets = {value for variable in variables if (value := os.environ.get(variable))}
+        secrets = {
+            value
+            for variable in variables
+            if len(value := os.environ.get(variable, "")) >= _MIN_SECRET_LENGTH
+        }
         for secret in sorted(secrets, key=len, reverse=True):
             text = text.replace(secret, "[credential]")
         return text[:_ERROR_TEXT_LIMIT]

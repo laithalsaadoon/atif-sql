@@ -1282,6 +1282,30 @@ class TestErrorMapping:
         assert "\n" not in text
         assert len(text) <= 500
 
+    @pytest.mark.parametrize("value", [" ", "abc", "1234567"], ids=repr)
+    def test_a_value_too_short_to_be_a_credential_is_left_in_the_text(
+        self, value: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Replacing a one-space token would turn every space of the message into a marker."""
+        monkeypatch.setenv("AWS_SESSION_TOKEN", value)
+        text = f"input rejected for a reason: abc 1234567{value}."
+        with pytest.raises(ProviderUnavailable) as caught:
+            run(
+                function_provider(
+                    Script(ModelRequestRejectedError("fake-model", text)), "bedrock:gpt-6-luna"
+                )
+            )
+        assert text in str(caught.value)
+        assert "[credential]" not in str(caught.value)
+
+    def test_a_value_of_eight_characters_is_still_replaced(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setenv("AWS_SESSION_TOKEN", "12345678")
+        error = ModelRequestRejectedError("fake-model", "token 12345678 was echoed")
+        with pytest.raises(ProviderUnavailable) as caught:
+            run(function_provider(Script(error), "bedrock:gpt-6-luna"))
+        assert "12345678" not in str(caught.value)
+        assert "token [credential] was echoed" in str(caught.value)
+
     @pytest.mark.parametrize(
         ("target", "variable"),
         [
