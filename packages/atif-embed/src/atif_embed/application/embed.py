@@ -88,8 +88,9 @@ async def run_backfill(
     embedder
         Optional :class:`EmbeddingProvider`; defaults to the provider
         ``settings.embed_provider`` selects (imported lazily so dry runs never
-        load boto3 or ONNX Runtime). A real run checks that provider's
-        libraries are installed before it reads or writes anything.
+        load boto3, ONNX Runtime or pydantic-ai). A real run checks that
+        provider's libraries are installed, and a vendor API's key is set,
+        before it reads or writes anything.
     text_rows
         Optional :class:`TextRowsPort`; defaults to the contract-layout
         DuckDB reader.
@@ -124,9 +125,10 @@ async def run_backfill(
     if store is None:
         from atif_embed.infrastructure.lance_store import LanceVectorStore
 
-        # A real run already reaches the network (Bedrock, or the model's
-        # first download), so it may also download the lance extension the
-        # store is written through. A dry run never reaches the network.
+        # A real run already reaches the network (the provider's endpoint, or
+        # the local model's first download), so it may also download the lance
+        # extension the store is written through. A dry run never reaches the
+        # network.
         store = LanceVectorStore(
             lance_uri, dim=settings.embedding_dim, install_extension=not dry_run
         )
@@ -176,14 +178,18 @@ async def run_backfill(
         return 0
 
     # Build the provider once for the whole run. dimension / model_id become
-    # the single contract source. Deferred import keeps boto3 and ONNX Runtime off
-    # the dry-run / nothing-pending paths above, which return before this point.
+    # the single contract source. Deferred import keeps boto3, ONNX Runtime and
+    # pydantic-ai off the dry-run / nothing-pending paths above, which return
+    # before this point.
     if embedder is None:
         from atif_embed.infrastructure.providers import build_embedder
 
         embedder = build_embedder(settings)
     model_id = embedder.model_id
     dim = embedder.dimension
+    # The characters of a text the selected provider is sent; a longer text is
+    # stored with `truncated` set.
+    max_chars = settings.provider_spec.max_chars
 
     # Fail-loud guard: if the store was written by a different provider/model,
     # refuse to append into it (mixing vector spaces silently corrupts kNN).
@@ -244,7 +250,7 @@ async def run_backfill(
                     "embedding": [v for _, v in embedded],
                     "embedded_at": [now] * len(embedded),
                     "text_hash": [p.text_hash for p, _ in embedded],
-                    "truncated": [p.truncated for p, _ in embedded],
+                    "truncated": [p.cut_at(max_chars) for p, _ in embedded],
                 },
                 schema={
                     "uuid": pl.Utf8,
@@ -298,10 +304,11 @@ def embed_query(text: str, *, settings: EmbedSettings) -> list[float]:
     """Embed a single query string for nearest-neighbor search.
 
     Thin shim over the selected provider (imported lazily): returns a float
-    query vector of length ``settings.embedding_dim``. Cohere forces ``float``
-    for queries even when documents were stored int8; EmbeddingGemma 2 embeds
-    under its search prompt. ``settings`` are the ones decided for the corpus
-    being searched (``EmbedSettings.for_corpus``).
+    query vector of length ``settings.embedding_dim``. Cohere on Bedrock forces
+    ``float`` for queries even when documents were stored int8; EmbeddingGemma
+    2 embeds under its search prompt; a vendor API embeds under its query
+    input type where it has one. ``settings`` are the ones decided for the
+    corpus being searched (``EmbedSettings.for_corpus``).
     """
     from atif_embed.infrastructure.providers import build_embedder
 

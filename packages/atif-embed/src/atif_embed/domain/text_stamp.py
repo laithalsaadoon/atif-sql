@@ -12,10 +12,12 @@ ranking against pre-fix text with nothing in the store to reveal it. Every
 row also stamps :func:`text_hash` of the exact text it was built from, so a
 mismatch means STALE and the row is replaced.
 
-**The cap.** Texts over :data:`MAX_EMBEDDABLE_CHARS` are sent head-only, so
-their vector cannot match content past the cap. Every row records whether it
+**The cap.** A text over the provider's character cap is sent head-only, so
+its vector cannot match content past the cap. Every row records whether it
 was capped, which turns an otherwise unexplainable search miss into an
-attributable one.
+attributable one. The cap is the provider's ``max_chars`` in
+:mod:`atif_embed.domain.provider_table`; :data:`MAX_EMBEDDABLE_CHARS` is the
+largest any provider has.
 """
 
 from __future__ import annotations
@@ -28,10 +30,12 @@ from hashlib import blake2b
 #: read in full on every discovery pass.
 _DIGEST_BYTES = 16
 
-#: Characters of a text that reach the embedder. Bedrock's body ceiling is
-#: 20 MB and a full batch is 96 texts, so 50K each leaves headroom. Both the
-#: row's ``truncated`` stamp and the adapter's wire-level clip read this one
-#: constant, so the flag can never disagree with what was actually sent.
+#: The most characters of a text that reach any embedder, and the cap of the
+#: providers that take a long text whole. Bedrock's body ceiling is 20 MB and
+#: a full batch is 96 texts, so 50K each leaves headroom. A provider with a
+#: shorter input limit has a lower cap in its table row. The row's
+#: ``truncated`` stamp and the adapter's wire-level clip read the same cap, so
+#: the flag agrees with the characters that were sent.
 MAX_EMBEDDABLE_CHARS = 50_000
 
 
@@ -40,11 +44,11 @@ def text_hash(text: str) -> str:
     return blake2b(text.encode("utf-8"), digest_size=_DIGEST_BYTES).hexdigest()
 
 
-def clip_text(text: str) -> tuple[str, bool]:
-    """Return ``(text_to_send, was_truncated)`` for one embeddable text."""
-    if len(text) <= MAX_EMBEDDABLE_CHARS:
+def clip_text(text: str, cap: int = MAX_EMBEDDABLE_CHARS) -> tuple[str, bool]:
+    """Return ``(text_to_send, was_truncated)`` for one embeddable text under ``cap`` characters."""
+    if len(text) <= cap:
         return text, False
-    return text[:MAX_EMBEDDABLE_CHARS], True
+    return text[:cap], True
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,8 +68,12 @@ class PendingText:
 
     @property
     def truncated(self) -> bool:
-        """True when this text exceeds the cap and embeds head-only."""
-        return len(self.text) > MAX_EMBEDDABLE_CHARS
+        """True when this text exceeds the largest cap and embeds head-only under every provider."""
+        return self.cut_at(MAX_EMBEDDABLE_CHARS)
+
+    def cut_at(self, cap: int) -> bool:
+        """True when this text exceeds ``cap`` characters and embeds head-only under it."""
+        return len(self.text) > cap
 
 
 __all__ = ["MAX_EMBEDDABLE_CHARS", "PendingText", "clip_text", "text_hash"]

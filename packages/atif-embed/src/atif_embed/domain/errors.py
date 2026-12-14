@@ -77,10 +77,11 @@ class EmbeddingStoreUnreadable(DomainError):  # noqa: N818 — names a store sta
 class EmbeddingProviderUnavailable(DomainError):  # noqa: N818 — names a provider state, not an "*Error"
     """The embedding backend could not be reached or refused the request.
 
-    Covers what escapes tenacity's retry budget plus the non-retryable
-    botocore failures (expired or denied credentials, a rejected request
-    shape). Terminal for this run; the next run's staleness anti-join
-    re-picks whatever never got written.
+    Covers what escapes tenacity's retry budget, the non-retryable botocore
+    failures on Bedrock (expired or denied credentials, a rejected request
+    shape), and a vendor API whose account has run out of quota. It ends
+    this run; the next run's staleness anti-join re-picks whatever never got
+    written.
     """
 
 
@@ -88,30 +89,56 @@ class EmbeddingProviderNotInstalled(DomainError):  # noqa: N818 — names an ins
     """The selected provider's libraries are not installed.
 
     EmbeddingGemma 2 runs through the optional ``local`` extra (ONNX Runtime,
-    tokenizers, numpy, huggingface-hub). Selecting it without the extra
-    cannot succeed on a retry: an operator installs the extra or selects
-    another provider, so the error is terminal. Its ``hint`` names both.
+    tokenizers, numpy, huggingface-hub), and Cohere's own API through the
+    optional ``cohere`` extra. Selecting either without its extra cannot
+    succeed on a retry: an operator installs the extra or selects another
+    provider, so the error is terminal. Its ``hint`` names both.
+    """
+
+    terminal = True
+
+
+class EmbeddingProviderMisconfigured(DomainError):  # noqa: N818 — names a configuration state, not an "*Error"
+    """The selected provider refuses every request as it is configured.
+
+    The API key is missing or rejected, the model id names no model, the
+    request itself is refused, or ``ATIF_SQL_EMBED_PROVIDER`` names no
+    provider. No batch can succeed under it and no retry changes it, so the
+    run ends here instead of filling every slot with ``None``. Terminal: an
+    operator sets the key or corrects the setting. Its ``hint`` says which.
     """
 
     terminal = True
 
 
 class EmbeddingProviderUndecided(DomainError):  # noqa: N818 — names a configuration state, not an "*Error"
-    """Which provider wrote a store can't be read, and nothing else names one.
+    """The stores a corpus holds don't say which provider to use, and nothing else names one.
 
-    With ``ATIF_SQL_EMBED_PROVIDER`` unset the provider follows the store's
-    recorded model. A store that holds vectors and can't be read (DuckDB's
-    lance extension is not installed, or the dataset won't open) leaves that
-    unknown, and a guess can bill the wrong account or refuse the right
-    store. Terminal: an operator installs the extension or names the
-    provider. ``store`` is the directory in question.
+    With ``ATIF_SQL_EMBED_PROVIDER`` unset the provider follows the stores.
+    Three states leave it unknown: a store that holds vectors and can't be
+    read (DuckDB's lance extension is not installed, or the dataset won't
+    open), a store whose recorded model belongs to no provider, and a corpus
+    that holds stores from two or more paid providers. A guess can bill the
+    wrong account or refuse the right store, so none is made. Terminal: an
+    operator installs the extension or names the provider.
+
+    ``store`` is the one directory in question, ``None`` when several are.
+    ``candidates`` are the providers whose stores the corpus holds, empty
+    when the stores name none.
     """
 
     terminal = True
 
-    def __init__(self, *args: object, hint: str | None = None, store: object = None) -> None:
+    def __init__(
+        self,
+        *args: object,
+        hint: str | None = None,
+        store: object = None,
+        candidates: tuple[str, ...] = (),
+    ) -> None:
         super().__init__(*args, hint=hint)
         self.store = store
+        self.candidates = candidates
 
 
 class EmbeddingResponseInvalid(DomainError):  # noqa: N818 — names a response state, not an "*Error"
@@ -145,6 +172,7 @@ class LanceExtensionInstallFailed(DomainError):  # noqa: N818 — names an insta
 
 __all__ = [
     "DomainError",
+    "EmbeddingProviderMisconfigured",
     "EmbeddingProviderMismatch",
     "EmbeddingProviderNotInstalled",
     "EmbeddingProviderUnavailable",

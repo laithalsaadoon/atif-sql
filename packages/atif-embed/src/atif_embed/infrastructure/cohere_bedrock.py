@@ -299,8 +299,8 @@ class CohereBedrockEmbedder:
 
     @property
     def model_id(self) -> str:
-        """The Bedrock model id this embedder invokes."""
-        return self._settings.embed_model_id
+        """The Bedrock model id this embedder invokes: ``ATIF_SQL_EMBED_MODEL_ID``, or the row's own."""
+        return self._settings.active_model_id
 
     @property
     def dimension(self) -> int:
