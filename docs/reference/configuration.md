@@ -326,8 +326,10 @@ crontab. These are the exceptions:
   quote that is never closed, or other text after a closing quote makes the line load nothing, and
   the lane logs that line's number. An empty value loads nothing. A byte-order mark before the
   first line is dropped. A line that names anything else is skipped and reported by its line
-  number, never by its text. The `compact` lane calls no model and is given no key. No lane writes
-  a key's value to its log.
+  number, never by its text. Inside a lane a key goes to `embed`, to `analyze --no-dry-run`, and to
+  `status`, which reports whether it is set; the lane starts `materialize` and its other commands
+  without one. The `compact` lane calls no model and is given no key. No lane writes a key's value
+  to its log.
 - **A key set in the keys file wins over the same name set in the crontab**, and a name the file
   leaves out keeps its crontab value. Keep keys out of the crontab all the same: `crontab -l`
   prints them.

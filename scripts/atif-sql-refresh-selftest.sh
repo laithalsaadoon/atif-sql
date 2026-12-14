@@ -61,12 +61,17 @@
 #       lanes race (a lane that gets the rotation lock late measures again),
 #       and the vector probe's median reads across the rotated files;
 #   (l) the API keys file reaches a lane that can call a paid model and no
-#       other: the five known names are exported to the CLI and nothing else
-#       in the file is, the file is parsed and never run, a file that group or
-#       others can get at is not read, a name the file sets replaces an
-#       inherited one, an exit 78 from analyze logs TERMINAL, and no key value
-#       appears in the lane log or in a `bash -x` trace of the script. Every
-#       key below is made up.
+#       other, and inside it the commands that call a model or report on a
+#       key and no other: the five known names go to `analyze`, `embed` and
+#       `status` and nothing else in the file does, `materialize` gets none,
+#       the file is parsed and never run, a file that group or others can get
+#       at is not read, a name the file sets replaces an inherited one, an
+#       exit 78 from analyze logs TERMINAL, and no key value appears in the
+#       lane log or in a `bash -x` trace of the script. A comment after a
+#       value, a byte-order mark, a named file that is missing and a mode
+#       that cannot be read each have a case. The missing-token warning
+#       follows what `status` says the model host is. Every key below is
+#       made up.
 #
 # Run by hand after an atif-sql upgrade, or wire into a nightly.
 # Exits the FAILURE COUNT (0 = green).
@@ -1589,8 +1594,31 @@ case "\${1:-}" in
     echo "  --limit --format"
     $LONG_HELP
     ;;
-  status) [ "\${2:-}" = --help ] && exit 0; echo '{"corpus_root": "$keys_dir/corpus"}' ;;
-  materialize) echo '{"materialize": "ok"}' ;;
+  status)
+    [ "\${2:-}" = --help ] && exit 0
+    record status
+    # SHIM_LLM_HOST: unset is a CLI whose status names no model host (one
+    # from before the hosts), "none" is a status that fails, and anything
+    # else is the one host status reports for the analyze stages.
+    case "\${SHIM_LLM_HOST:-}" in
+      "") echo '{"corpus_root": "$keys_dir/corpus"}' ;;
+      none) echo '{"error": {"kind": "invalid_input", "message": "invalid setting", "hint": null}}' >&2; exit 64 ;;
+      *)
+        echo "{"
+        echo "  \"corpus_root\": \"$keys_dir/corpus\","
+        echo "  \"llm_host\": \"\$SHIM_LLM_HOST\","
+        echo "  \"llm_hosts\": ["
+        echo "    {"
+        echo "      \"host\": \"\$SHIM_LLM_HOST\","
+        echo "      \"stages\": [\"classify\"],"
+        echo "      \"ready\": false"
+        echo "    }"
+        echo "  ]"
+        echo "}"
+        ;;
+    esac
+    ;;
+  materialize) record materialize; echo '{"materialize": "ok"}' ;;
   analyze) record analyze; exit "\${SHIM_ANALYZE_EXIT:-0}" ;;
   embed) record embed ;;
   lake) record lake ;;
@@ -1661,6 +1689,14 @@ if [ "$rc" = 0 ] && [ "$(keys_seen embed)" = "$all_match" ]; then
 else
   fail "keys file: materialize lane exit=$rc saw '$(keys_seen embed)'"
 fi
+# In the same tick: `materialize` converts files and calls no model, so it is
+# given no key; `status` calls none either and is given them, because it
+# reports whether each is present and the lane reads that report.
+if [ "$(keys_seen materialize)" = "$none_set" ] && [ "$(keys_seen status)" = "$all_match" ]; then
+  ok "keys file: materialize, which calls no model, is given no key, and status sees them to report on them"
+else
+  fail "keys file: in the materialize lane, materialize saw '$(keys_seen materialize)' (want every name unset) and status saw '$(keys_seen status)' (want the five keys)"
+fi
 
 run_keys_tick compact "$keys_dir/run-compact"; rc=$?
 if [ "$rc" = 0 ] && [ "$(keys_seen lake)" = "$none_set" ]; then
@@ -1680,6 +1716,18 @@ if [ "$(keys_seen analyze)" = "OPENAI_API_KEY=match ANTHROPIC_API_KEY=unset GOOG
   ok "keys file: its value replaces an inherited one, and a name it leaves out keeps the inherited value"
 else
   fail "keys file: precedence wrong, saw '$(keys_seen analyze)'"
+fi
+# A key the lane inherits is held back the same way as one from the file: the
+# commands that call no model and report on none do not get it, in any lane.
+OPENAI_API_KEY=inherited-openai CO_API_KEY="${made_up[CO_API_KEY]}" run_keys_tick materialize "$keys_dir/run-inherit-mat"
+inherited_materialize="$(keys_seen materialize)"
+inherited_embed="$(keys_seen embed)"
+OPENAI_API_KEY=inherited-openai CO_API_KEY="${made_up[CO_API_KEY]}" run_keys_tick compact "$keys_dir/run-inherit-compact"
+if [ "$inherited_materialize" = "$none_set" ] && [ "$(keys_seen lake)" = "$none_set" ] \
+   && [ "$inherited_embed" = "OPENAI_API_KEY=match ANTHROPIC_API_KEY=unset GOOGLE_API_KEY=unset GEMINI_API_KEY=unset CO_API_KEY=match NOT_A_KEY=unset LD_PRELOAD=unset" ]; then
+  ok "keys file: an inherited key reaches embed and is kept from materialize and from the compact lane"
+else
+  fail "keys file: an inherited key went where no model is called (materialize saw '$inherited_materialize', lake compact saw '$(keys_seen lake)', embed saw '$inherited_embed')"
 fi
 
 # A file group or others can get at is not read, and the lane says why once.
@@ -1773,6 +1821,24 @@ else
   fail "keys file: a missing default file changed the lane (exit=$rc) or was reported"
 fi
 
+# A `stat` that fails (one with no -c, say) leaves the mode unknown. The file
+# is not read, and the line says the mode could not be read, which is what
+# happened, and not that group or others can get at the file. The failing
+# `stat` is first on the PATH the script builds from its home directory.
+mkdir -p "$keys_dir/stat-home/.claude/projects" "$keys_dir/stat-home/.local/bin"
+printf '#!/bin/sh\necho "stat: illegal option -- c" >&2\nexit 1\n' > "$keys_dir/stat-home/.local/bin/stat"
+chmod 755 "$keys_dir/stat-home/.local/bin/stat"
+( umask 077; echo "OPENAI_API_KEY=${made_up[OPENAI_API_KEY]}" > "$keys_dir/api-keys.env" )
+ATIF_SQL_HOME="$keys_dir/stat-home" run_keys_tick llm "$keys_dir/run-stat"; rc=$?
+rm -f "$keys_dir/api-keys.env"
+if [ "$rc" = 0 ] && [ "$(keys_seen analyze)" = "$none_set" ] \
+   && [ "$(grep -c "WARN: the mode of $keys_dir/api-keys.env could not be read" "$keys_dir/run-stat/atif-sql-refresh.log")" = 1 ] \
+   && ! grep -q 'lets group or others at it' "$keys_dir/run-stat/atif-sql-refresh.log"; then
+  ok "keys file: a mode that cannot be read is reported as that, and no key is exported"
+else
+  fail "keys file: a failing stat was reported wrongly or the file was read (exit=$rc, saw '$(keys_seen analyze)')"
+fi
+
 # A directory under the name is not a file to read.
 mkdir "$keys_dir/api-keys.env"
 run_keys_tick llm "$keys_dir/run-dir"; rc=$?
@@ -1819,6 +1885,39 @@ if [ "$rc" = 1 ] && grep -q 'primary: LLM refresh FAILED' "$keys_dir/run-70/atif
   ok "llm lane: any other failing exit stays a plain FAILED line"
 else
   fail "llm lane: exit 70 from analyze was reported wrongly (lane exit=$rc)"
+fi
+
+# THE MISSING-TOKEN WARNING speaks only when the CLI says a stage of analyze
+# is set to call Amazon Bedrock. The lane's own environment cannot say: the
+# CLI also reads a .env file, so a host set there is one the script never
+# sees. `status` is the CLI's own account of the host, and the shim's is set
+# by SHIM_LLM_HOST. No token file exists in any of these runs.
+token_warning='WARN: no Bedrock token at '
+SHIM_LLM_HOST=bedrock run_keys_tick llm "$keys_dir/run-token-bedrock"
+SHIM_LLM_HOST=openai run_keys_tick llm "$keys_dir/run-token-openai"; openai_rc=$?
+openai_seen="$(keys_seen analyze)"
+SHIM_LLM_HOST=none run_keys_tick llm "$keys_dir/run-token-unknown"; unknown_rc=$?
+run_keys_tick llm "$keys_dir/run-token-older-cli"
+if [ "$(grep -c "$token_warning" "$keys_dir/run-token-bedrock/atif-sql-refresh.log")" = 1 ] \
+   && [ "$(grep -c "$token_warning" "$keys_dir/run-token-older-cli/atif-sql-refresh.log")" = 1 ]; then
+  ok "token warning: logged once when status names Amazon Bedrock as a model host, and for a CLI from before the hosts"
+else
+  fail "token warning: expected one line under the bedrock host and one for an older CLI, got $(grep -c "$token_warning" "$keys_dir/run-token-bedrock/atif-sql-refresh.log") and $(grep -c "$token_warning" "$keys_dir/run-token-older-cli/atif-sql-refresh.log")"
+fi
+if [ "$openai_rc" = 0 ] && [ -n "$openai_seen" ] && [ "$unknown_rc" = 0 ] \
+   && ! grep -q "$token_warning" "$keys_dir/run-token-openai/atif-sql-refresh.log" \
+   && ! grep -q "$token_warning" "$keys_dir/run-token-unknown/atif-sql-refresh.log"; then
+  ok "token warning: silent when status names another host, and when status cannot say"
+else
+  fail "token warning: logged though no stage calls Amazon Bedrock ($(grep -c "$token_warning" "$keys_dir/run-token-openai/atif-sql-refresh.log") line(s) under the openai host) or though the host is unknown ($(grep -c "$token_warning" "$keys_dir/run-token-unknown/atif-sql-refresh.log") line(s))"
+fi
+# With a token file there is nothing to warn about, and status is not asked.
+( umask 077; printf '%s' "made-up-bedrock-token-0006" > "$keys_dir/bedrock.token" )
+SHIM_LLM_HOST=bedrock ATIF_SQL_BEDROCK_TOKEN_FILE="$keys_dir/bedrock.token" run_keys_tick llm "$keys_dir/run-token-present"
+if ! grep -q "$token_warning" "$keys_dir/run-token-present/atif-sql-refresh.log"; then
+  ok "token warning: silent when the token file holds a token"
+else
+  fail "token warning: logged though the token file holds a token"
 fi
 
 printf '\n%s\n' "selftest: $fails failure(s)"

@@ -910,7 +910,7 @@ here="$(dirname "$0")"
 case "${1:-}" in
   --help) echo "  materialize  status  embed  analyze" ;;
   status) printf '{"corpus_root": "%s/corpus"}\n' "$here" ;;
-  embed|analyze)
+  materialize|embed|analyze)
     line="$1"
     for name in OPENAI_API_KEY ANTHROPIC_API_KEY GOOGLE_API_KEY GEMINI_API_KEY CO_API_KEY NOT_A_KEY; do
       if [ -z "${!name+x}" ]; then line="$line $name=unset"
@@ -1008,7 +1008,10 @@ class TestTheLanesReadApiKeysFromAFile:
             ]
         )
         calls, log = self._run(tmp_path, "materialize", keys_text)
+        # `materialize` calls no model and is started without a key; `embed` can call one.
         assert calls == (
+            "materialize OPENAI_API_KEY=unset ANTHROPIC_API_KEY=unset GOOGLE_API_KEY=unset "
+            "GEMINI_API_KEY=unset CO_API_KEY=unset NOT_A_KEY=unset\n"
             "embed OPENAI_API_KEY=match ANTHROPIC_API_KEY=match GOOGLE_API_KEY=match "
             "GEMINI_API_KEY=match CO_API_KEY=match NOT_A_KEY=unset\n"
         )
@@ -1026,6 +1029,16 @@ class TestTheLanesReadApiKeysFromAFile:
         assert calls.startswith("analyze OPENAI_API_KEY=unset ")
         assert f"api-keys.env has mode {mode:o}" in log
         assert "no API key loaded from it" in log
+
+    def test_an_inherited_key_is_kept_from_the_command_that_calls_no_model(
+        self, tmp_path: Path
+    ) -> None:
+        calls, _ = self._run(
+            tmp_path, "materialize", None, ATIF_SQL_API_KEYS_FILE="", OPENAI_API_KEY="inherited"
+        )
+        materialize, embed = calls.splitlines()
+        assert materialize.startswith("materialize OPENAI_API_KEY=unset ")
+        assert embed.startswith("embed OPENAI_API_KEY=other ")
 
     def test_the_files_value_replaces_an_inherited_one(self, tmp_path: Path) -> None:
         keys_text = f"OPENAI_API_KEY={self.MADE_UP['OPENAI_API_KEY']}\n"

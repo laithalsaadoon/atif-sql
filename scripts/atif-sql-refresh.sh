@@ -234,8 +234,11 @@
 #         does, so a rotated key is the one the next tick uses. A name it does
 #         not set keeps whatever the environment holds.
 #       - No value is ever written to the log, and shell tracing is turned
-#         off around both reads, so `bash -x` on this script prints no key.
-#       - The compact lane calls no model and is given no key.
+#         off around both reads and around the hand-over to a command, so
+#         `bash -x` on this script prints no key.
+#       - A key goes to `embed`, `analyze --no-dry-run` and `status` and to
+#         no other command (see THE KEYS ARE HELD HERE). The compact lane
+#         calls no model and is given no key, inherited ones included.
 #   Which host and which provider a lane calls are not secrets: set
 #   ATIF_SQL_LLM_HOST and ATIF_SQL_EMBED_PROVIDER on crontab lines of their
 #   own above the lanes. A key never goes on a crontab line, which
@@ -351,21 +354,21 @@ fi
 # The rotated Bedrock bearer token, read at RUN TIME from
 # $ATIF_SQL_BEDROCK_TOKEN_FILE and never frozen: rotation rewrites the file's
 # contents under a live crontab. Export only when non-empty — botocore treats
-# "" as a real broken credential and skips the default chain entirely. Only the
-# llm lane spends on a model host, so only it warrants the missing-token
-# warning, and only when that host is Amazon Bedrock. With no token file,
-# credentials resolve from the default chain (instance role, SSO cache).
+# "" as a real broken credential and skips the default chain entirely. With
+# no token file, credentials resolve from the default chain (instance role,
+# SSO cache), and the llm lane may say so: see THE MISSING-TOKEN WARNING,
+# below the analytics guard, where the CLI can be asked which host it calls.
 #
 # Shell tracing is off from here to the end of the key file's read (see
 # CREDENTIALS UNDER CRON): a traced shell prints each command with its
 # values expanded, and both reads handle a credential.
 case "$-" in *x*) xtrace_was_on=1; set +x ;; *) xtrace_was_on=0 ;; esac
 TOKEN_FILE="${ATIF_SQL_BEDROCK_TOKEN_FILE:-$HOME/.cache/bedrock-keys/current.token}"
+bedrock_token_loaded=0
 if [ -s "$TOKEN_FILE" ]; then
   AWS_BEARER_TOKEN_BEDROCK="$(cat "$TOKEN_FILE")"
   export AWS_BEARER_TOKEN_BEDROCK
-elif [ "$MODE" = llm ] && [ "${ATIF_SQL_LLM_HOST:-bedrock}" = bedrock ]; then
-  log "WARN: no Bedrock token at $TOKEN_FILE — the llm lane calls Amazon Bedrock with what the AWS credential chain finds, and fails if that is nothing"
+  bedrock_token_loaded=1
 fi
 
 # THE API KEYS FILE (see CREDENTIALS UNDER CRON). No file at the default path
@@ -373,6 +376,38 @@ fi
 # at all, and says nothing. A path ATIF_SQL_API_KEYS_FILE names is one
 # somebody expects keys from, so its absence is reported.
 API_KEYS_FILE="${ATIF_SQL_API_KEYS_FILE:-$HOME/.atif-sql/api-keys.env}"
+
+# THE KEYS ARE HELD HERE AND HANDED TO THE COMMANDS THAT USE ONE. API_KEYS
+# maps each of the five names to its value: the keys file's, else the one the
+# lane inherited. The names are then taken out of this shell's environment,
+# so a command gets a key only through with_api_keys:
+#   * `embed` and `analyze --no-dry-run`, which can call a paid model;
+#   * `status`, which calls no model and reports whether each key is present
+#     (the embed marker's cause and the status dump in the log read that).
+# `materialize`, the Codex pass, every --help probe and the whole compact
+# lane are started without one: they call no model, and a key a command
+# never holds is one it cannot leak into a log or a crash report.
+API_KEY_NAMES=(OPENAI_API_KEY ANTHROPIC_API_KEY GOOGLE_API_KEY GEMINI_API_KEY CO_API_KEY)
+declare -A API_KEYS=()
+for key_name in "${API_KEY_NAMES[@]}"; do
+  if [ -n "${!key_name:-}" ]; then API_KEYS[$key_name]="${!key_name}"; fi
+  unset "$key_name"
+done
+unset key_name
+
+with_api_keys() {
+  # Run "$@" with the held keys in its environment. A subshell, so the
+  # exports end with the command, and untraced, so `bash -x` prints no value.
+  # The keys travel in the environment and never as arguments.
+  (
+    set +x
+    for key_name in "${!API_KEYS[@]}"; do
+      export "$key_name=${API_KEYS[$key_name]}"
+    done
+    exec "$@"
+  )
+}
+
 load_api_keys() {
   # The file is read as bytes in every locale: a UTF-8 locale would refuse a
   # line that holds a byte sequence it cannot decode, and the byte-order mark
@@ -394,8 +429,13 @@ load_api_keys() {
   fi
   local mode
   mode="$(stat -L -c %a "$API_KEYS_FILE" 2>/dev/null)"
+  if [ -z "$mode" ]; then
+    # Nothing is known about who can read the file, so nothing is claimed.
+    log "WARN: the mode of $API_KEYS_FILE could not be read (\`stat -L -c %a\` failed), so who else can read the file is unknown: no API key loaded from it"
+    return 0
+  fi
   if ! [[ "$mode" =~ ^[0-7]?[0-7]00$ ]]; then
-    log "WARN: $API_KEYS_FILE has mode ${mode:-unknown}, which lets group or others at it — no API key loaded from it (chmod 600 it, and replace any key it holds)"
+    log "WARN: $API_KEYS_FILE has mode $mode, which lets group or others at it — no API key loaded from it (chmod 600 it, and replace any key it holds)"
     return 0
   fi
   local line name value quote rest number=0 ignored="" unclear=""
@@ -442,7 +482,7 @@ load_api_keys() {
         ;;
     esac
     [ -n "$value" ] || continue
-    export "$name=$value"
+    API_KEYS[$name]="$value"
   done < "$API_KEYS_FILE"
   if [ -n "$ignored" ]; then
     log "WARN: $API_KEYS_FILE: ignored line(s)$ignored — each line is NAME=value, and NAME one of OPENAI_API_KEY, ANTHROPIC_API_KEY, GOOGLE_API_KEY, GEMINI_API_KEY, CO_API_KEY"
@@ -690,6 +730,27 @@ if [ "$MODE" != materialize ]; then
   fi
 fi
 
+# THE MISSING-TOKEN WARNING. With no token file, a call to Amazon Bedrock
+# uses what the AWS credential chain finds. Whether the llm lane calls Amazon
+# Bedrock at all is the CLI's to say: it reads ATIF_SQL_LLM_HOST and each
+# stage's model setting from the environment and from a .env file in the
+# working directory, and this script sees only the first. So the lane asks
+# `atif-sql status`, which lists the hosts the analyze stages resolve to,
+# and warns when Amazon Bedrock is one of them. A status report that names
+# no model host at all comes from a CLI older than the choice of host, whose
+# analyze calls Amazon Bedrock and nothing else, so that warns too. When
+# status prints no report the host is unknown and the lane says nothing:
+# analyze reports a host with no credential itself, as exit 78. status is
+# given no key here: it is asked which host, not whether a key is present.
+if [ "$MODE" = llm ] && [ "$bedrock_token_loaded" = 0 ]; then
+  host_report="$("$ATIF_SQL" status --format json 2>/dev/null 9>&-)"
+  if grep -q '"host": *"bedrock"' <<< "$host_report"; then
+    log "WARN: no Bedrock token at $TOKEN_FILE, and \`atif-sql status\` lists Amazon Bedrock as a model host of the analyze stages: a call to it uses what the AWS credential chain finds, and fails if that is nothing"
+  elif grep -q '"corpus_root": *"' <<< "$host_report" && ! grep -q '"llm_hosts"' <<< "$host_report"; then
+    log "WARN: no Bedrock token at $TOKEN_FILE, and this CLI's analyze calls Amazon Bedrock and no other host: a call uses what the AWS credential chain finds, and fails if that is nothing"
+  fi
+fi
+
 # TERMINAL vs TRANSIENT embed failures. `atif-sql embed` exits 78 (EX_CONFIG)
 # when the store or its config needs an OPERATOR — a state no retry can clear.
 # Retrying those anyway is how the 2026-08-24 schema-stale condition burned
@@ -717,7 +778,7 @@ embed_status_json() {
   # `atif-sql status` is read-only and fast, and it answers under the SAME
   # CLAUDE_CONFIG_DIR/ATIF_SQL_SOURCE_ROOT exports this tick runs under. Its
   # stderr goes to the file $1, which the caller logs when no report came.
-  "$ATIF_SQL" status --format json 2>"$1" 9>&-
+  with_api_keys "$ATIF_SQL" status --format json 2>"$1" 9>&-
 }
 
 embed_store_dir() {
@@ -826,7 +887,7 @@ run_embed_piggyback() {
 
   local embed_err="$RUN_DIR/atif-sql-embed-$name.stderr"
   local rc=0
-  "$ATIF_SQL" embed --limit 500 --format json >> "$LOG" 2>"$embed_err" 9>&- || rc=$?
+  with_api_keys "$ATIF_SQL" embed --limit 500 --format json >> "$LOG" 2>"$embed_err" 9>&- || rc=$?
   cat "$embed_err" >> "$LOG" 2>/dev/null
   if [ "$rc" -eq 0 ]; then
     log "$name: embed ok"
@@ -886,7 +947,7 @@ run_llm() {
   # once a day, so it keeps trying and says TERMINAL each time until someone
   # acts.
   local name="$1" rc=0
-  "$ATIF_SQL" analyze --no-dry-run --llm-only --max-sessions 1000000 --max-cost-usd 1000000 >> "$LOG" 2>&1 9>&- || rc=$?
+  with_api_keys "$ATIF_SQL" analyze --no-dry-run --llm-only --max-sessions 1000000 --max-cost-usd 1000000 >> "$LOG" 2>&1 9>&- || rc=$?
   if [ "$rc" -eq 78 ]; then
     log "TERMINAL: LLM refresh for $name requires operator action (exit 78, see above): a model host has no credential or rejected the run"
     return 1
@@ -967,7 +1028,7 @@ if [ "$MODE" != materialize ]; then
     [ -d "$config_dir/projects" ] || continue
     log "--- corpus status: $name ---"
     CLAUDE_CONFIG_DIR="$config_dir" ATIF_SQL_SOURCE_ROOT="$config_dir/projects" \
-      "$ATIF_SQL" status --format json >> "$LOG" 2>&1 9>&- || true
+      with_api_keys "$ATIF_SQL" status --format json >> "$LOG" 2>&1 9>&- || true
   done
 
   # The Codex corpus too, or the log's answer to "is it fresh?" silently
@@ -984,7 +1045,7 @@ if [ "$MODE" != materialize ]; then
       [ -n "${ATIF_SQL_CODEX_CORPUS_ROOT:-}" ] \
         && export ATIF_SQL_CORPUS_ROOT="$ATIF_SQL_CODEX_CORPUS_ROOT" \
         || unset ATIF_SQL_CORPUS_ROOT
-      "$ATIF_SQL" status --agent codex --format json >> "$LOG" 2>&1 9>&-
+      with_api_keys "$ATIF_SQL" status --agent codex --format json >> "$LOG" 2>&1 9>&-
     ) || true
   fi
 fi
