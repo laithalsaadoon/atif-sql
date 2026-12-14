@@ -237,6 +237,10 @@ LANCE_EXTENSION: str = "lance"
 #: independence contract forbids importing it.
 LANCE_DATASET_DIR: str = "embeddings.lance"
 
+#: The vector width of ``message_embeddings`` when it binds as an empty table.
+#: A store that holds rows binds at its own recorded width instead.
+EMPTY_EMBEDDINGS_DIM: int = 1024
+
 
 def _bounded(largest: int) -> int:
     """``largest`` plus headroom, floored at DuckDB's default and capped at :data:`_OBJECT_SIZE_CAP`."""
@@ -1682,7 +1686,7 @@ def install_lance_extension(con: duckdb.DuckDBPyConnection) -> str:
 
     The one place atif-duck reaches the network, so it belongs to explicit
     commands only (``atif-sql embed --install-extension``, or a real embed
-    run, which reaches Bedrock anyway). A query-time registration calls
+    run, which an operator started on purpose). A query-time registration calls
     :func:`load_lance_extension` instead.
     """
     con.execute(f"INSTALL {LANCE_EXTENSION};")
@@ -1699,7 +1703,7 @@ def register_vss(
     lance_uri: Path,
     expected_model: str | None = None,
     expected_dim: int | None = None,
-    dim: int = 1024,
+    dim: int = EMPTY_EMBEDDINGS_DIM,
 ) -> bool:
     """Bind ``message_embeddings`` over a local Lance dataset.
 
@@ -1790,8 +1794,8 @@ def register_vss(
                 "Lance store at {} holds a dataset the {} extension can't open (its newest "
                 "manifest may be damaged or partly written), so message_embeddings binds "
                 "empty. Restore the store from a backup, or move it aside and embed again: "
-                "`atif-sql embed --all --dry-run` previews the run, which calls a paid model "
-                "under the cohere provider.",
+                "`atif-sql embed --all --dry-run` previews the run, which is free under the "
+                "gemma provider and calls a paid model under each of the others.",
                 lance_uri,
                 LANCE_EXTENSION,
             )
@@ -1799,21 +1803,11 @@ def register_vss(
             logger.warning(
                 "No Lance embeddings table at {}; creating empty message_embeddings "
                 "table so semantic_search binds. `atif-sql embed --all --dry-run` previews the "
-                "run that fills it; embedding calls a paid model on Amazon Bedrock under the "
-                "cohere provider and is free with ATIF_SQL_EMBED_PROVIDER=gemma.",
+                "run that fills it; embedding is free under the gemma provider, which runs on "
+                "this machine, and calls a paid model under each of the others.",
                 lance_uri,
             )
-        con.execute(
-            f"""
-            CREATE OR REPLACE TABLE message_embeddings (
-                uuid        VARCHAR PRIMARY KEY,
-                model       VARCHAR,
-                dim         INTEGER,
-                embedding   FLOAT[{dim_i}],
-                embedded_at TIMESTAMPTZ
-            );
-            """  # nosec B608 - the only interpolation is the width, through int() coercion
-        )
+        _bind_empty_embeddings(con, dim_i)
         return False
 
     # Fail-loud provider/dimension guard: the store stamps ``(model, dim)``
@@ -1852,6 +1846,21 @@ def register_vss(
     count = int(count_row[0]) if count_row else 0
     logger.debug("Bound message_embeddings over Lance ({} rows, dim={})", count, dim_i)
     return True
+
+
+def _bind_empty_embeddings(con: duckdb.DuckDBPyConnection, dim: int) -> None:
+    """Create ``message_embeddings`` as an empty table ``dim`` wide, so ``semantic_search`` binds."""
+    con.execute(
+        f"""
+        CREATE OR REPLACE TABLE message_embeddings (
+            uuid        VARCHAR PRIMARY KEY,
+            model       VARCHAR,
+            dim         INTEGER,
+            embedding   FLOAT[{int(dim)}],
+            embedded_at TIMESTAMPTZ
+        );
+        """  # nosec B608 - the only interpolation is the width, through int() coercion
+    )
 
 
 def _attached_lance_table_present(con: duckdb.DuckDBPyConnection, alias: str) -> bool:
@@ -1903,11 +1912,16 @@ def register_vss_stores(
     ``UNION ALL`` of every store that exists. Its shape is
     :func:`register_vss`'s, so ``semantic_search`` binds unchanged. Every
     store passes the same provider guard, and they must agree on the vector
-    width. With one store or none this is :func:`register_vss`.
+    width. With one store, or with paths of which none exists, this is
+    :func:`register_vss`.
+
+    An empty ``lance_uris`` binds the empty table and reads no directory: the
+    caller has no store to name (the corpus holds stores from several
+    embedding providers and nothing says which to read), and says so itself.
     """
     if not lance_uris:
-        msg = "register_vss_stores needs at least one store path"
-        raise ValueError(msg)
+        _bind_empty_embeddings(con, EMPTY_EMBEDDINGS_DIM)
+        return False
     present = [uri for uri in lance_uris if uri.is_dir()]
     if len(present) <= 1 or not lance_extension_installed(con):
         # One store, none, or no extension to read them with: register_vss
@@ -2383,7 +2397,8 @@ def register(
     lance_uris
         Several stores to bind ``message_embeddings`` over at once (one per
         corpus, for ``--all-corpora``); see :func:`register_vss_stores`.
-        Overrides ``lance_uri``.
+        Overrides ``lance_uri``. An empty sequence binds no store:
+        ``message_embeddings`` is the empty table.
     text_index
         The text index ``search_text`` reads
         (:class:`atif_duck.infrastructure.text_index.TextIndexLayout`), scoped

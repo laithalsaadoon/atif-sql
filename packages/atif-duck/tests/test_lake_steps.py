@@ -17,6 +17,7 @@ from pathlib import Path
 import duckdb
 import pytest
 from duck_fixtures import SESSION_IDS, build_corpus
+from loguru import logger
 from test_vss import DIM, MODEL, _write_lance, write_lance_rows
 
 from atif_duck.domain.embedding_guard import EmbeddingProviderMismatch
@@ -218,3 +219,35 @@ class TestStoresUnion:
         con = duckdb.connect()
         assert not register_vss_stores(con, lance_uris=[tmp_path / "a", tmp_path / "b"])
         assert con.execute("SELECT count(*) FROM message_embeddings").fetchone() == (0,)
+
+    def test_an_empty_list_binds_the_empty_table_and_reads_no_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No store to name is a state of its own: several providers' stores and none chosen.
+
+        A store in the working directory, where a path made from a missing
+        value would point, is not read, and nothing is said about a path.
+        """
+        _write_lance(tmp_path / "None")
+        monkeypatch.chdir(tmp_path)
+        warnings: list[str] = []
+        sink = logger.add(lambda message: warnings.append(str(message)), level="WARNING")
+        con = duckdb.connect()
+        try:
+            assert not register_vss_stores(con, lance_uris=[])
+        finally:
+            logger.remove(sink)
+        assert con.execute("SELECT count(*) FROM message_embeddings").fetchone() == (0,)
+        columns = [d[0] for d in con.execute("SELECT * FROM message_embeddings").description]
+        assert columns == ["uuid", "model", "dim", "embedding", "embedded_at"]
+        assert warnings == []
+
+    def test_register_with_an_empty_list_keeps_the_vector_macro_bound(self, tmp_path: Path) -> None:
+        corpus = build_corpus(tmp_path / "corpus")
+        _write_lance(corpus / "embeddings_lance")
+        con = duckdb.connect()
+        register(con, corpus, lance_uris=[])
+        # The corpus's own default store is not read in its place.
+        assert con.execute("SELECT count(*) FROM message_embeddings").fetchone() == (0,)
+        probe = [0.0] * 1024
+        assert con.execute("SELECT count(*) FROM semantic_search(?, 5)", [probe]).fetchone() == (0,)

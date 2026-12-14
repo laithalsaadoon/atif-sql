@@ -109,7 +109,8 @@ START_HERE: tuple[tuple[str, tuple[str, ...], str], ...] = (
         (
             "The `search_text` ranking fused by rank with the embeddings' ranking, the first "
             "leading. It takes the query's vector as an argument. `atif-sql search --mode hybrid` "
-            "embeds the text and runs it, which is paid under the `cohere` provider."
+            "embeds the text and runs it, which is free under the `gemma` provider and paid "
+            "under each of the others."
         ),
     ),
     (
@@ -122,8 +123,8 @@ START_HERE: tuple[tuple[str, tuple[str, ...], str], ...] = (
         ("semantic_search", "message_embeddings"),
         (
             "Both need the store `atif-sql embed` writes. `atif-sql search --mode dense` embeds "
-            "the text, which is paid under the `cohere` provider, and ranks as "
-            "`semantic_search` does."
+            "the text, which is free under the `gemma` provider and paid under each of the "
+            "others, and ranks as `semantic_search` does."
         ),
     ),
     (
@@ -330,7 +331,8 @@ def render() -> str:
         ),
         (
             f"| `vss` | {counts['vss']} | Always. It holds rows once `atif-sql embed` has written"
-            " the embeddings store, which is paid under the cohere provider. | The view is"
+            " the embeddings store, which is free under the `gemma` provider and paid under each"
+            " of the others. | The view is"
             " empty. A query on `message_embeddings` or on `semantic_search` returns no rows"
             " and exits `0`, so an empty result doesn't say that nothing matched."
             " `atif-sql status` reports `vector search: no_store`, or `extension_missing` when"
