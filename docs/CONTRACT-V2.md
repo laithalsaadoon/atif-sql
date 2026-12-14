@@ -67,7 +67,10 @@ the code differs from it:
   each vendor SDK off. The port has a third error, ProviderMisconfigured,
   which ends the run and queues nothing: a missing or rejected credential, a
   model the host does not serve, a feature the model lacks, or a used-up
-  quota. Any other rejected request is ProviderUnavailable for its one unit.
+  quota, or a client that cannot be built. Any other rejected request is
+  ProviderUnavailable for its one unit; a rejection the host gives no
+  category is its subclass RequestRejected, and three or more of those in a
+  stage that has answered nothing end the run with the units queued.
   Each client is built with its vendor's own endpoint, and on `bedrock` with
   the bedrock-runtime endpoint the AWS SDK resolves. `usage` is a member of
   the port.

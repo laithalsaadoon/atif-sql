@@ -417,11 +417,14 @@ proofs are out of scope for the workspace.
 - A real run sends each stage's model calls to the model host the stage's
   settings name (ATIF_SQL_LLM_HOST, bedrock when unset). A host that rejects them
   for a reason no retry changes (a missing or refused credential, a model the
-  host does not serve, a feature the model lacks, a used-up quota) ends the
-  run: the rows of the units that finished are written and checkpointed, a
+  host does not serve, a feature the model lacks, a used-up quota), or whose
+  client cannot be built, ends the run: the rows of the units that finished are written and checkpointed, a
   rejected unit gets no row, no checkpoint and no retry entry, and no later
   stage runs. A request rejected for any other reason fails its one unit,
   which is queued for retry with the attempt counted, and the run carries on.
+  When three or more units of a stage are rejected with no named cause, none
+  is answered, and none fails another way, those units are queued and the run
+  ends the same way.
 - The directory names are declared once per package
   (atif_analytics.domain.layout, atif_duck.infrastructure.analytics); the
   columns of each view are ANALYTICS_VIEW_SCHEMA in atif_duck.domain.catalog,
