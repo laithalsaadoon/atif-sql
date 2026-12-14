@@ -111,7 +111,7 @@ missing cost, not as an error.
 
 The composition root, and the only module that imports the other members together
 (`packages/atif-cli/src/atif_cli/app.py:3-9`). It has more commits than any other source file: 34,
-ten of them in the window. Its uncovered units sit in `status` (`:1709-1958`, the table rendering at
+ten of them in the window. Its uncovered units sit in `status` (`:1685-1937`, the table rendering at
 `:1873-1899`), in `registered_connection` (`:2653-2764`), which every reading command opens the
 catalog through, and in `materialize` (`:1023-1221`). Two of those gaps are error paths a user meets:
 the exit 78 refusal when a pass is aimed at the other agent's corpus (`:1189-1198`), and the exit 64
@@ -123,7 +123,7 @@ no SQL text of its own: `search_rows` (`:3973`) binds its values as parameters.
 The tiered friction detector: a human-turn filter, a pattern-match tier, deterministic stamps, and a model
 call for the rest
 (`packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:3-28`). One function
-carries both signals at the measured commit. `_friction_async` (`:259-526`) sets the
+carries both signals at the measured commit. `_friction_async` (`:260-530`) sets the
 `max-statements = 119` ratchet there and holds most of the file's 47 uncovered units, among them
 the row a pattern match writes (`:224-238`, which on the cited tree sits in `_fast_tiers`,
 `:212-257`, where ruff counts 116 statements in `_friction_async`), the exit taken when the fast
@@ -169,7 +169,7 @@ one gap.
 
 The review stage: a triage call, then review calls whose findings pass a quote check before they
 are stored (`packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:3-47`). The
-uncovered units are in the run loop, not the check: `_review_async` (`:861-935`), where the stop at
+uncovered units are in the run loop, not the check: `_review_async` (`:862-937`), where the stop at
 the dollar ceiling (`:887-895`) and the handling of a failed call (`:901-903`) are untested, and
 `_pending` (`:782-859`), where the retry-queue drain (`:811-819`) and the skip by session kind
 (`:841-842`) are. As in friction, the least-tested arms are the ones that decide what a later run
