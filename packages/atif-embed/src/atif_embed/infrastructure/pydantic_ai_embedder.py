@@ -123,6 +123,11 @@ SHRINK_STEPS = 3
 #: every run it is pending in.
 _REFUSALS_BEFORE_GIVING_UP = 3
 
+#: The shortest environment value taken for a key when an error's text is
+#: searched for one. A real key is several times longer, and a shorter
+#: value (a stray character in a key variable) would match ordinary text.
+_SHORTEST_KEY = 8
+
 
 def missing_sdk_module(spec: ProviderSpec) -> str | None:
     """The module ``spec``'s client needs and the install lacks, or ``None``; imports nothing of it."""
@@ -137,11 +142,28 @@ def missing_sdk_module(spec: ProviderSpec) -> str | None:
     return None if found else name
 
 
+def _key_variable(spec: ProviderSpec) -> str | None:
+    """The first of ``spec``'s key variables that holds a value, or ``None``; that value is the key."""
+    return next((name for name in spec.key_variables if os.environ.get(name)), None)
+
+
+def _is_padded(value: str) -> bool:
+    """True for a value that begins or ends with whitespace, a line break included."""
+    return value != value.strip()
+
+
 def missing_key_variables(spec: ProviderSpec) -> tuple[str, ...]:
-    """The variables ``spec``'s API key is read from when none of them is set, else ``()``."""
-    if any(os.environ.get(name) for name in spec.key_variables):
-        return ()
-    return spec.key_variables
+    """The variables ``spec`` has no usable API key in, else ``()``.
+
+    Every key variable of the row when none of them is set. The one variable
+    the key is read from when its value begins or ends with whitespace:
+    :func:`build_embedding_model` refuses such a key before any request, so
+    the checks a command makes before it spends anything call it not ready.
+    """
+    name = _key_variable(spec)
+    if name is None:
+        return spec.key_variables
+    return (name,) if _is_padded(os.environ.get(name, "")) else ()
 
 
 def _install_hint(spec: ProviderSpec) -> str:
@@ -167,31 +189,59 @@ def _no_key(spec: ProviderSpec) -> EmbeddingProviderMisconfigured:
     return EmbeddingProviderMisconfigured(msg, hint=hint)
 
 
+def _padded_key(spec: ProviderSpec, variable: str) -> EmbeddingProviderMisconfigured:
+    """The terminal error for a key with whitespace at an end, naming its variable and not its value."""
+    msg = (
+        f"the {spec.name} embedding provider's API key in {variable} begins or ends with "
+        "whitespace, so no request is sent with it"
+    )
+    hint = (
+        f"set {variable} to the key alone: a value read from a file often ends in a line "
+        "break, which no request header can carry; or select another provider with "
+        f"ATIF_SQL_EMBED_PROVIDER: {cost_note()}"
+    )
+    return EmbeddingProviderMisconfigured(msg, hint=hint)
+
+
 def ensure_api_provider_ready(spec: ProviderSpec) -> None:
-    """Raise unless ``spec``'s client is installed and its API key is set; call nothing.
+    """Raise unless ``spec``'s client is installed and its API key is usable; call nothing.
 
     Raises
     ------
     EmbeddingProviderNotInstalled
         The client's module is absent.
     EmbeddingProviderMisconfigured
-        None of the row's key variables is set.
+        None of the row's key variables is set, or the key begins or ends
+        with whitespace.
     """
     missing = missing_sdk_module(spec)
     if missing is not None:
         msg = f"the {spec.name} embedding provider needs {missing}, which is not installed"
         raise EmbeddingProviderNotInstalled(msg, hint=_install_hint(spec))
-    if missing_key_variables(spec):
-        raise _no_key(spec)
+    _api_key(spec)
 
 
 def _api_key(spec: ProviderSpec) -> str:
-    """The API key from the first of ``spec``'s variables that is set."""
-    for name in spec.key_variables:
-        value = os.environ.get(name)
-        if value:
-            return value
-    raise _no_key(spec)
+    """The API key from the first of ``spec``'s variables that is set.
+
+    A key that begins or ends with whitespace is refused here, before a
+    client is built. No vendor issues such a key, so the request would be
+    rejected at best. At worst it never leaves: the HTTP stack refuses a
+    header value that ends in a line break, every attempt fails the same
+    way, and the error it raises quotes the header, key and all.
+
+    Raises
+    ------
+    EmbeddingProviderMisconfigured
+        No key variable is set, or the key begins or ends with whitespace.
+    """
+    variable = _key_variable(spec)
+    if variable is None:
+        raise _no_key(spec)
+    value = os.environ.get(variable, "")
+    if _is_padded(value):
+        raise _padded_key(spec, variable)
+    return value
 
 
 def _openai_model(
@@ -286,7 +336,8 @@ def build_embedding_model(
     EmbeddingProviderNotInstalled
         The provider's client library is not installed.
     EmbeddingProviderMisconfigured
-        No API key is set, or the provider has no model class here.
+        No API key is set, the key begins or ends with whitespace, or the
+        provider has no model class here.
     TypeError
         ``http_client`` is not of the library the provider's SDK sends through.
     """
@@ -335,16 +386,73 @@ def _is_transient(exc: BaseException) -> bool:
     return isinstance(exc, (TimeoutError, *TRANSIENT_MODEL_ERRORS))
 
 
+def _holds_a_key(text: str) -> bool:
+    """True when ``text`` holds the value of a key variable of any provider in the table."""
+    for spec in PROVIDERS.values():
+        for name in spec.key_variables:
+            value = os.environ.get(name, "").strip()
+            if len(value) >= _SHORTEST_KEY and value in text:
+                return True
+    return False
+
+
+def _repeatable(exc: BaseException) -> str | None:
+    """The text of ``exc`` when a log line or an error message may repeat it, else ``None``.
+
+    Repeated: a provider's own answer (an error with an HTTP status, whose
+    text is the status and the response body), pydantic-ai's account of a
+    response it could not read or of how it was called, and this package's
+    own errors. Not repeated: any other error. It was raised on this side
+    of the wire, by an SDK or the HTTP stack under it, and such text can
+    quote the request: a header the stack refuses is named in full, as
+    ``Illegal header value b'Bearer <the key>'``. Nor is an answer that
+    rejects the key, which can echo part of it, or any text that holds a key
+    from the environment.
+    """
+    from pydantic_ai.exceptions import (
+        ModelAuthenticationError,
+        ModelHTTPError,
+        UnexpectedModelBehavior,
+        UserError,
+    )
+
+    if isinstance(exc, ModelAuthenticationError) or not isinstance(
+        exc, (ModelHTTPError, UnexpectedModelBehavior, UserError, DomainError)
+    ):
+        return None
+    text = str(exc)
+    return None if _holds_a_key(text) else text
+
+
+def _describe(exc: BaseException) -> str:
+    """``exc`` for a log line or an error message: its class, then its text or its HTTP status.
+
+    The text only where :func:`_repeatable` allows it. Without it, an error
+    that came with an HTTP status keeps the status.
+    """
+    name = type(exc).__name__
+    text = _repeatable(exc)
+    if text is not None:
+        return f"{name}: {text}"
+    status = getattr(exc, "status_code", None)
+    return f"{name}, HTTP {status}" if status else name
+
+
+def _with_detail(message: str, exc: BaseException) -> str:
+    """``message``, followed by the text of ``exc`` where :func:`_repeatable` allows it."""
+    text = _repeatable(exc)
+    return message if text is None else f"{message}: {text}"
+
+
 def _log_retry(state: RetryCallState) -> None:
     """Log a failed attempt before tenacity sleeps, through loguru."""
-    if state.outcome is None or state.next_action is None:
+    exc = None if state.outcome is None else state.outcome.exception()
+    if exc is None or state.next_action is None:
         return
-    exc = state.outcome.exception()
     logger.warning(
-        "Embedding request failed on attempt {} ({}: {}); trying again in {:.3g} seconds",
+        "Embedding request failed on attempt {} ({}); trying again in {:.3g} seconds",
         state.attempt_number,
-        type(exc).__name__,
-        exc,
+        _describe(exc),
         state.next_action.sleep,
     )
 
@@ -532,7 +640,7 @@ class PydanticAiEmbedder:
             )
             hint = f"check the key in {keys}, and that it may call {model}"
         elif isinstance(exc, ModelNotFoundError):
-            msg = f"{spec.host} has no embedding model {model!r}: {exc}"
+            msg = _with_detail(f"{spec.host} has no embedding model {model!r}", exc)
             hint = (
                 "set ATIF_SQL_EMBED_MODEL_ID to a model the provider serves, or leave it unset "
                 f"for {spec.default_model}"
@@ -540,7 +648,7 @@ class PydanticAiEmbedder:
         else:
             msg = (
                 f"{spec.host} refused the {spec.name} embedding provider's request "
-                f"for {model}: {type(exc).__name__}: {exc}"
+                f"for {model}: {_describe(exc)}"
             )
             hint = (
                 f"check {keys}, ATIF_SQL_EMBED_MODEL_ID and ATIF_SQL_OUTPUT_DIMENSION against "
@@ -557,18 +665,18 @@ class PydanticAiEmbedder:
         from pydantic_ai.exceptions import ModelQuotaExceededError
 
         logger.error(
-            "A request of {} texts failed for good ({}: {}); keeping the requests that "
+            "A request of {} texts failed for good ({}); keeping the requests that "
             "succeeded — the next run re-picks these rows",
             texts,
-            type(exc).__name__,
-            exc,
+            _describe(exc),
         )
         if _is_transient(exc) or isinstance(exc, ModelQuotaExceededError):
             self._unjudged = True
         if isinstance(exc, ModelQuotaExceededError):
-            msg = (
+            msg = _with_detail(
                 f"the account behind the {self._spec.name} embedding provider is out of "
-                f"quota on {self._spec.host}: {exc}"
+                f"quota on {self._spec.host}",
+                exc,
             )
             hint = (
                 "the rows embedded so far are stored; run again once the quota resets or the "
@@ -582,10 +690,9 @@ class PydanticAiEmbedder:
         self._refusals += 1
         self._last_refusal = exc
         logger.error(
-            "The {} provider refused one text ({}: {}); that row stays unembedded",
+            "The {} provider refused one text ({}); that row stays unembedded",
             self._spec.name,
-            type(exc).__name__,
-            exc,
+            _describe(exc),
         )
 
     def _suspected(self) -> bool:
@@ -703,22 +810,20 @@ class PydanticAiEmbedder:
         refused = isinstance(problem, ModelRequestRejectedError)
         if len(texts) > 1 and refused and self._suspected():
             logger.error(
-                "The {} provider refused a request of {} texts ({}: {}), as it has refused "
+                "The {} provider refused a request of {} texts ({}), as it has refused "
                 "every text so far; not narrowing it",
                 self._spec.name,
                 len(texts),
-                type(problem).__name__,
-                problem,
+                _describe(problem),
             )
             return [None] * len(texts)
         if len(texts) > 1:
             logger.warning(
-                "{} ({}: {}); sending it as two halves",
+                "{} ({}); sending it as two halves",
                 f"The {self._spec.name} provider refused a request of {len(texts)} texts"
                 if refused
                 else f"A request of {len(texts)} texts to the {self._spec.name} provider failed",
-                type(problem).__name__,
-                problem,
+                _describe(problem),
             )
             middle = len(texts) // 2
             return [
@@ -846,12 +951,11 @@ class PydanticAiEmbedder:
                 continue
             if isinstance(outcome, BaseException):
                 logger.error(
-                    "Request at offset {} ({} texts) failed ({}: {}); keeping the requests "
+                    "Request at offset {} ({} texts) failed ({}); keeping the requests "
                     "that succeeded — the next run re-picks these rows",
                     start,
                     stop - start,
-                    type(outcome).__name__,
-                    outcome,
+                    _describe(outcome),
                 )
                 continue
             vectors[start:stop] = outcome
@@ -930,15 +1034,17 @@ class PydanticAiEmbedder:
         try:
             result = retrying(embedder.embed_query_sync, sent)
         except ModelContextWindowExceededError as exc:
-            msg = f"the query is longer than {self._settings.embed_model} reads: {exc}"
+            msg = _with_detail(f"the query is longer than {self._settings.embed_model} reads", exc)
             raise EmbeddingProviderUnavailable(msg) from exc
         except (ModelRequestRejectedError, UserError) as exc:
             raise self._misconfigured(exc) from exc
         except UnexpectedModelBehavior as exc:
-            msg = f"{spec.host} answered the query in a shape the adapter can't read: {exc}"
+            msg = _with_detail(
+                f"{spec.host} answered the query in a shape the adapter can't read", exc
+            )
             raise EmbeddingResponseInvalid(msg) from exc
         except ModelAPIError as exc:
-            msg = f"{spec.host} failed on the query: {type(exc).__name__}: {exc}"
+            msg = f"{spec.host} failed on the query: {_describe(exc)}"
             raise EmbeddingProviderUnavailable(msg) from exc
         vector = self._vectors(result, 1)[0]
         if vector is None:

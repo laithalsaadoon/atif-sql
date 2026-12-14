@@ -20,14 +20,24 @@ import asyncio
 import json
 import subprocess
 import sys
-from typing import Any
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import TYPE_CHECKING, Any, override
 
 import httpx
 import httpx2
 import pytest
+from loguru import logger
 from tenacity import wait_none
 
+from atif_embed.domain.errors import DomainError, EmbeddingProviderMisconfigured
+from atif_embed.domain.provider_table import PROVIDERS
 from atif_embed.infrastructure import pydantic_ai_embedder
+from atif_embed.infrastructure.providers import (
+    ensure_provider_installed,
+    missing_provider_key,
+    provider_ready,
+)
 from atif_embed.infrastructure.pydantic_ai_embedder import (
     ENDPOINTS,
     PydanticAiEmbedder,
@@ -35,7 +45,28 @@ from atif_embed.infrastructure.pydantic_ai_embedder import (
 )
 from atif_embed.infrastructure.settings import EmbedSettings
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from atif_embed.domain.provider_table import ProviderSpec
+
 DIM = 256
+
+#: A made-up key, long enough that a piece of it in a log line is no accident.
+MADE_UP_KEY = "made-up-key-0123456789abcdef"
+
+#: Whitespace a key picks up at an end: a line break from a file, a space from a paste.
+PADDING = {"CR": "\r", "LF": "\n", "space": " "}
+
+#: Variables that would send a request to a loopback server through a proxy.
+PROXY_VARIABLES = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+)
 
 #: A base URL no vendor owns, standing in for a gateway another tool is pointed at.
 ELSEWHERE = "https://llm-gateway.example.com"
@@ -295,3 +326,170 @@ def test_the_cohere_client_refuses_an_http_client_of_the_other_library(
     monkeypatch.setenv("CO_API_KEY", "made-up-key")
     with pytest.raises(TypeError, match=r"httpx\.AsyncClient"):
         build_embedding_model(_settings("cohere-api"), http_client=Wire().client("openai"))
+
+
+@pytest.fixture
+def log_lines() -> Iterator[list[str]]:
+    """Every line the code under test logs, as a sink would write it."""
+    lines: list[str] = []
+    sink_id = logger.add(lambda line: lines.append(str(line)), level="DEBUG")
+    try:
+        yield lines
+    finally:
+        logger.remove(sink_id)
+
+
+def _holds_the_key(text: str) -> bool:
+    """True when ``text`` carries the made-up key or a recognizable piece of it."""
+    return any(piece in text for piece in (MADE_UP_KEY, MADE_UP_KEY[:11], MADE_UP_KEY[-10:]))
+
+
+@pytest.mark.parametrize("padding", sorted(PADDING))
+@pytest.mark.parametrize("provider", sorted(DOCUMENT_URL))
+def test_a_key_with_whitespace_at_an_end_is_refused_before_any_request(
+    provider: str, padding: str, monkeypatch: pytest.MonkeyPatch, log_lines: list[str]
+) -> None:
+    """A key read from a file often ends in a line break, and no vendor takes it that way.
+
+    An HTTP stack refuses the header it would ride in, and the error it
+    raises quotes that header. So the key is refused where it is read: the
+    run ends with the variable named, nothing is sent, and neither the error
+    nor a log line holds the value.
+    """
+    wire = Wire()
+    embedder = wire_embedder(provider, wire, monkeypatch)
+    variable = KEY_VARIABLE[provider]
+    monkeypatch.setenv(variable, MADE_UP_KEY + PADDING[padding])
+    settings = _settings(provider)
+
+    # The checks a command makes before it spends anything agree with the adapter.
+    assert missing_provider_key(settings) == (variable,)
+    assert provider_ready(settings) is False
+    errors: list[EmbeddingProviderMisconfigured] = []
+    with pytest.raises(EmbeddingProviderMisconfigured) as excinfo:
+        ensure_provider_installed(settings)
+    errors.append(excinfo.value)
+    with pytest.raises(EmbeddingProviderMisconfigured) as excinfo:
+        _documents(embedder, ["first text", "second"])
+    errors.append(excinfo.value)
+    with pytest.raises(EmbeddingProviderMisconfigured) as excinfo:
+        embedder.embed_query("a question")
+    errors.append(excinfo.value)
+
+    for error in errors:
+        assert error.terminal is True
+        assert str(error) == (
+            f"the {provider} embedding provider's API key in {variable} begins or ends with "
+            "whitespace, so no request is sent with it"
+        )
+        assert error.hint is not None
+        assert f"set {variable} to the key alone" in error.hint
+        assert not _holds_the_key(f"{error} {error.hint}")
+    assert wire.sent == []
+    assert not any(_holds_the_key(line) for line in log_lines)
+
+
+def test_whitespace_before_a_key_is_refused_as_whitespace_after_it_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", f"\t{MADE_UP_KEY}")
+    with pytest.raises(EmbeddingProviderMisconfigured, match="begins or ends with whitespace"):
+        build_embedding_model(_settings("openai"))
+    monkeypatch.setenv("OPENAI_API_KEY", "  ")
+    with pytest.raises(EmbeddingProviderMisconfigured, match="begins or ends with whitespace"):
+        build_embedding_model(_settings("openai"))
+
+
+def test_google_does_not_fall_back_to_its_second_variable_past_a_padded_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first variable that is set is the key, as the Gemini client reads it; it is not skipped."""
+    monkeypatch.setenv("GOOGLE_API_KEY", f"{MADE_UP_KEY}\n")
+    monkeypatch.setenv("GEMINI_API_KEY", "another-made-up-key")
+    settings = _settings("google")
+    assert missing_provider_key(settings) == ("GOOGLE_API_KEY",)
+    with pytest.raises(EmbeddingProviderMisconfigured, match="in GOOGLE_API_KEY begins or ends"):
+        build_embedding_model(settings)
+
+
+class _Vendor(BaseHTTPRequestHandler):
+    """Answers any POST on the loopback interface the way :class:`Wire` does."""
+
+    hits: list[str]
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("content-length", "0"))
+        body: dict[str, Any] = json.loads(self.rfile.read(length) or b"{}")
+        self.hits.append(self.path)
+        payload = json.dumps(Wire()._answer(self.path, body)).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    @override
+    def log_message(self, format: str, *args: Any) -> None:
+        """Keep the server's access log out of the test output."""
+
+
+@pytest.fixture
+def loopback(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[str, list[str]]]:
+    """A server on 127.0.0.1 standing in for a vendor: its base URL and the paths it was sent.
+
+    Nothing leaves the machine. A mock transport would not do here: the
+    error under test is raised by the HTTP stack itself, below the transport.
+    """
+    for name in PROXY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    hits: list[str] = []
+    handler = type("_ThisVendor", (_Vendor,), {"hits": hits})
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}", hits
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+
+
+@pytest.mark.parametrize("padding", sorted(PADDING))
+@pytest.mark.parametrize("provider", sorted(DOCUMENT_URL))
+def test_an_error_that_quotes_the_key_reaches_no_log_line_and_no_message(
+    provider: str,
+    padding: str,
+    loopback: tuple[str, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    log_lines: list[str],
+) -> None:
+    """What is logged of an error raised before a request left is its class, never its text.
+
+    The check on the key is taken out here, so the padded key reaches each
+    vendor's real client on the real HTTP stack. Under ``cohere-api`` that
+    stack raises ``Illegal header value b'Bearer <the key>'`` for every
+    attempt. Whatever each SDK does with such a key, the retry lines, the
+    failure lines and the error a query raises hold none of it.
+    """
+    base, _hits = loopback
+    suffix = {"openai": "/v1", "google": "/", "cohere-api": ""}[provider]
+    monkeypatch.setitem(pydantic_ai_embedder.ENDPOINTS, provider, base + suffix)
+
+    def padded_key(_spec: ProviderSpec) -> str:
+        return MADE_UP_KEY + PADDING[padding]
+
+    monkeypatch.setattr(pydantic_ai_embedder, "_api_key", padded_key)
+    assert PROVIDERS[provider].kind == "api"
+    embedder = PydanticAiEmbedder(_settings(provider))
+    said: list[str] = []
+    try:
+        _documents(embedder, ["first text", "second"])
+    except DomainError as exc:
+        said.append(f"{exc} {exc.hint}")
+    try:
+        embedder.embed_query("a question")
+    except DomainError as exc:
+        said.append(f"{exc} {exc.hint}")
+    assert not any(_holds_the_key(line) for line in log_lines)
+    assert not any(_holds_the_key(text) for text in said)

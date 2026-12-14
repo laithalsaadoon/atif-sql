@@ -33,6 +33,7 @@ from pydantic_ai.embeddings import EmbeddingModel, EmbeddingResult, TestEmbeddin
 from pydantic_ai.exceptions import (
     ModelAPIError,
     ModelAuthenticationError,
+    ModelConnectionError,
     ModelContextWindowExceededError,
     ModelHTTPError,
     ModelNotFoundError,
@@ -1127,7 +1128,11 @@ class TestPerTextOutcomes:
     def test_an_error_no_class_here_expects_costs_the_text_at_fault_and_is_logged(
         self, messages: list[tuple[str, str]]
     ) -> None:
-        """An SDK can raise anything for one text it can't send; its neighbors keep their vectors."""
+        """An SDK can raise anything for one text it can't send; its neighbors keep their vectors.
+
+        The error is logged by its class. Its text is the SDK's, about a
+        request it could not build, and can quote that request.
+        """
 
         def respond(call: Call, _number: int) -> Sequence[Sequence[float]]:
             if "b" in call.texts:
@@ -1140,16 +1145,18 @@ class TestPerTextOutcomes:
         assert vectors == [_vector("a"), None, _vector("c")]
         assert model.sent == [["a", "b", "c"], ["a"], ["b", "c"], ["b"], ["c"]]
         logged = (
-            "A request of 1 texts failed for good (RuntimeError: something else); keeping the "
+            "A request of 1 texts failed for good (RuntimeError); keeping the "
             "requests that succeeded — the next run re-picks these rows"
         )
         assert [m for level, m in messages if level == "ERROR"] == [logged]
-        assert any(
-            level == "WARNING"
-            and m.startswith("A request of 3 texts to the openai provider failed (RuntimeError")
-            and m.endswith("sending it as two halves")
-            for level, m in messages
-        )
+        assert (
+            "WARNING",
+            (
+                "A request of 3 texts to the openai provider failed (RuntimeError); "
+                "sending it as two halves"
+            ),
+        ) in messages
+        assert not any("something else" in m for _, m in messages)
 
     def test_one_text_an_sdk_cannot_send_costs_one_slot_of_a_full_request(self) -> None:
         texts = [f"text {i:02d}" for i in range(64)]
@@ -1531,6 +1538,61 @@ class TestLogging:
         )
         assert info[1].startswith("Embedded 3 of 3 texts across 2 requests in ")
         assert not any(secret in m for _, m in messages)
+
+    def test_an_error_raised_before_a_request_left_is_logged_by_its_class_alone(
+        self, messages: list[tuple[str, str]]
+    ) -> None:
+        """An HTTP stack that refuses a header quotes it, and the header holds the key."""
+        quoted = "Illegal header value b'Bearer made-up-key-0123456789\\r'"
+        model = FakeModel(_always(lambda: ModelConnectionError("fake-embedding", quoted)))
+        embedder = _embedder(model, "cohere-api")
+        assert _docs(embedder, ["a"]) == [None]
+        assert len(model.calls) == MAX_ATTEMPTS
+        warnings = [m for level, m in messages if level == "WARNING"]
+        assert warnings[0] == (
+            "Embedding request failed on attempt 1 (ModelConnectionError); "
+            "trying again in 0 seconds"
+        )
+        assert len(warnings) == MAX_ATTEMPTS - 1
+        assert [m for level, m in messages if level == "ERROR"] == [
+            (
+                "A request of 1 texts failed for good (ModelConnectionError); keeping the "
+                "requests that succeeded — the next run re-picks these rows"
+            )
+        ]
+        with pytest.raises(EmbeddingProviderUnavailable) as excinfo:
+            embedder.embed_query("q")
+        assert str(excinfo.value) == "the Cohere API failed on the query: ModelConnectionError"
+        assert not any("made-up-key" in m for _, m in messages)
+
+    def test_an_sdks_own_words_for_an_error_without_a_status_are_not_repeated(
+        self, messages: list[tuple[str, str]]
+    ) -> None:
+        """pydantic-ai hands on a Cohere SDK error that has no status as that SDK worded it."""
+        model = FakeModel(
+            _always(lambda: ModelAPIError("fake-embedding", "headers: made-up-key-0123456789"))
+        )
+        assert _docs(_embedder(model, "cohere-api"), ["a", "b"]) == [None, None]
+        assert [m for level, m in messages if level == "ERROR"] == [
+            (
+                "A request of 2 texts failed for good (ModelAPIError); keeping the "
+                "requests that succeeded — the next run re-picks these rows"
+            )
+        ]
+
+    def test_a_providers_answer_that_repeats_the_key_is_logged_by_its_class_and_status(
+        self, monkeypatch: pytest.MonkeyPatch, messages: list[tuple[str, str]]
+    ) -> None:
+        """A response body is logged as the provider sent it, unless the key is in it."""
+        monkeypatch.setenv("OPENAI_API_KEY", "made-up-key-0123456789")
+        echo = "no such header value: made-up-key-0123456789"
+        model = FakeModel(_always(lambda: _http(ModelRequestRejectedError, 400, echo)))
+        assert _docs(_embedder(model, "openai"), ["a"]) == [None]
+        errors = [m for level, m in messages if level == "ERROR"]
+        assert len(errors) == 1
+        assert errors[0].startswith("The openai provider refused one text (")
+        assert errors[0].endswith(", HTTP 400); that row stays unembedded")
+        assert not any("made-up-key" in m for _, m in messages)
 
 
 def _probe(source: str) -> str:

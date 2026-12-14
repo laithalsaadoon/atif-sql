@@ -65,15 +65,16 @@ def ensure_provider_installed(settings: EmbedSettings) -> None:
     """Raise unless the selected provider can be called; import none of its libraries.
 
     Two checks, in this order: the provider's libraries are installed, and,
-    for a vendor API, its API key is set. The local provider's libraries come
-    from the optional ``local`` extra and Cohere's own API's from the
-    optional ``cohere`` extra, and a machine without one is the ordinary
-    state of an install that never asked for it. A real run asks this before
-    it downloads the lance extension, reads the corpus or touches the store,
-    so such a machine, and one with no key, stops at once with what to
-    install or set and the providers to select instead. The Bedrock
-    provider's libraries are requirements of the package itself, and its
-    credentials come from the AWS chain, which only a call can test.
+    for a vendor API, its API key is set and has no whitespace at either end
+    (the adapter refuses such a key before any request). The local
+    provider's libraries come from the optional ``local`` extra and Cohere's
+    own API's from the optional ``cohere`` extra, and a machine without one
+    is the ordinary state of an install that never asked for it. A real run
+    asks this before it downloads the lance extension, reads the corpus or
+    touches the store, so such a machine, and one with no usable key, stops
+    at once with what to install or set and the providers to select instead.
+    The Bedrock provider's libraries are requirements of the package itself,
+    and its credentials come from the AWS chain, which only a call can test.
 
     Raises
     ------
@@ -81,7 +82,8 @@ def ensure_provider_installed(settings: EmbedSettings) -> None:
         The selected provider's extra is absent.
     EmbeddingProviderMisconfigured
         A vendor API is selected and none of its key variables is set, or
-        the settings name a provider the table has no row for.
+        its key begins or ends with whitespace; or the settings name a
+        provider the table has no row for.
     """
     spec = _spec(settings)
     if spec.kind == "local":
@@ -109,10 +111,13 @@ def provider_installed(settings: EmbedSettings) -> bool:
 
 
 def missing_provider_key(settings: EmbedSettings) -> tuple[str, ...]:
-    """The variables the selected provider's API key is read from when none is set, else ``()``.
+    """The variables the selected provider has no usable API key in, else ``()``.
 
-    Empty for the local provider, which needs no credential, and for Bedrock,
-    whose credentials come from the AWS chain. No value is read out.
+    Every key variable of a vendor API when none of them is set, and the one
+    variable its key is read from when that value begins or ends with
+    whitespace, which the adapter refuses before any request. Empty for the
+    local provider, which needs no credential, and for Bedrock, whose
+    credentials come from the AWS chain. No value is returned.
     """
     spec = _spec(settings)
     if spec.kind != "api":
@@ -123,7 +128,7 @@ def missing_provider_key(settings: EmbedSettings) -> tuple[str, ...]:
 
 
 def provider_ready(settings: EmbedSettings) -> bool:
-    """Whether :func:`ensure_provider_installed` would pass: libraries installed, key set."""
+    """Whether :func:`ensure_provider_installed` would pass: libraries installed, a usable key set."""
     return provider_installed(settings) and not missing_provider_key(settings)
 
 
