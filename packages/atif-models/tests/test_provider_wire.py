@@ -1778,6 +1778,48 @@ class TestSettingsNoClientCanBeBuiltFrom:
         assert "AWS_ENDPOINT_URL_BEDROCK_RUNTIME" in caught.value.hint
 
 
+class TestBedrockOpenAiPath:
+    """The GPT route's path under whatever ``bedrock-runtime`` endpoint the AWS SDK resolves."""
+
+    @pytest.mark.parametrize(
+        ("endpoint", "url"),
+        [
+            (f"{VPC_ENDPOINT}/", f"{VPC_ENDPOINT}/openai/v1/responses"),
+            (f"{VPC_ENDPOINT}//", f"{VPC_ENDPOINT}/openai/v1/responses"),
+            ("https://gw.example.com/openai/v1", "https://gw.example.com/openai/v1/responses"),
+            ("https://gw.example.com/openai/v1/", "https://gw.example.com/openai/v1/responses"),
+            (
+                "https://gw.example.com/bedrock",
+                "https://gw.example.com/bedrock/openai/v1/responses",
+            ),
+            (
+                "https://gw.example.com/bedrock/",
+                "https://gw.example.com/bedrock/openai/v1/responses",
+            ),
+        ],
+        ids=[
+            "trailing-slash",
+            "two-trailing-slashes",
+            "already-ends-in-the-path",
+            "already-ends-in-the-path-and-a-slash",
+            "a-path-of-its-own",
+            "a-path-of-its-own-and-a-slash",
+        ],
+    )
+    def test_the_path_is_appended_once_with_one_slash(
+        self, endpoint: str, url: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", endpoint)
+        assert _sent("bedrock:gpt-6-luna").url == url
+
+    def test_a_trailing_slash_does_not_double_on_the_claude_route(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", f"{VPC_ENDPOINT}/")
+        url = _sent("bedrock:claude-haiku-5-5").url
+        assert url == f"{VPC_ENDPOINT}/model/global.anthropic.claude-haiku-5-5/invoke"
+
+
 class TestKeyWithWhitespace:
     """A key no HTTP client will put in a header is refused before a client is built from it."""
 

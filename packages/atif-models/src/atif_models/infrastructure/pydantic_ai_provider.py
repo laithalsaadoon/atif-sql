@@ -43,7 +43,9 @@ the key that rides on it, and the headers ``ANTHROPIC_CUSTOM_HEADERS`` and
 one way: its endpoint is the one the AWS SDK resolves for ``bedrock-runtime``
 (:func:`bedrock_runtime_endpoint`), so a person's own AWS configuration, a VPC
 interface endpoint or a FIPS endpoint, is honored as boto3 honors it, and so
-is ``AWS_CA_BUNDLE``.
+is ``AWS_CA_BUNDLE``. A trailing slash on that endpoint is dropped, and the
+GPT route's ``/openai/v1`` is added only where the endpoint does not end in
+it already.
 
 Request. Every host gets its native structured output with the schema in
 strict mode (``output_mode='native'``), the spec's output cap, and the spec's
@@ -234,6 +236,9 @@ _AWS_REGION = re.compile(r"[a-z]{2,8}(?:-[a-z0-9]+)+-[0-9]+")
 _PUBLIC_RUNTIME_HOST = re.compile(
     r"bedrock-runtime(?:-fips)?\.(?P<region>[a-z]{2,8}(?:-[a-z0-9]+)+-[0-9]+)\..+"
 )
+
+#: The path of the OpenAI Responses API under a ``bedrock-runtime`` endpoint.
+_BEDROCK_OPENAI_PATH = "/openai/v1"
 
 #: The settings a Bedrock client is built from, for the hint of one that cannot be.
 _BEDROCK_CLIENT_SETTINGS = (
@@ -563,19 +568,31 @@ def _require_endpoint_in(region: str | None, endpoint: str) -> None:
     raise ProviderMisconfigured(msg, host="bedrock", hint=hint)
 
 
+def _openai_base_url(endpoint: str) -> str:
+    """The OpenAI Responses API's base URL under a ``bedrock-runtime`` ``endpoint``.
+
+    The path is added once: an endpoint a person configured with
+    ``/openai/v1`` already on it is used as it is.
+    """
+    base = endpoint.rstrip("/")
+    return base if base.endswith(_BEDROCK_OPENAI_PATH) else f"{base}{_BEDROCK_OPENAI_PATH}"
+
+
 def _aws_transport(
     region: str | None, http_client: httpx2.AsyncClient | None
 ) -> tuple[str, ssl.SSLContext | None]:
     """Where a Bedrock client sends, and the trust store of the HTTP client it builds.
 
-    The endpoint is :func:`bedrock_runtime_endpoint`. The trust store is
-    read only when the SDK builds its own HTTP client; a client that was
-    passed in keeps the one it has.
+    The endpoint is :func:`bedrock_runtime_endpoint` without a trailing
+    slash, which a configured endpoint can carry and which would double the
+    slash before each route's path. The trust store is read only when the
+    SDK builds its own HTTP client; a client that was passed in keeps the
+    one it has.
     """
     from botocore.exceptions import BotoCoreError
 
     try:
-        endpoint = bedrock_runtime_endpoint(region)
+        endpoint = bedrock_runtime_endpoint(region).rstrip("/")
         _require_endpoint_in(region, endpoint)
         return endpoint, _aws_tls_context() if http_client is None else None
     except BotoCoreError as exc:
@@ -627,7 +644,7 @@ def _openai_model(
             provider=bedrock(
                 endpoint="runtime",
                 region=region,
-                base_url=f"{endpoint}/openai/v1",
+                base_url=_openai_base_url(endpoint),
             ),
             timeout=timeout,
             max_retries=0,
