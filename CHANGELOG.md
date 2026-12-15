@@ -1,3 +1,35 @@
+## v0.12.0 (2026-12-15)
+
+### BREAKING CHANGE
+
+- the sizes are small, medium, large and xlarge, and the model
+behind a size changes. With no model setting, an install on Amazon Bedrock in
+the default openai family calls gpt-6-luna for classify, friction and narrate
+(unchanged), gpt-6.2-sol for perceived (was gpt-6.1-sol), gpt-6.3-astra for
+conflicts (was gpt-6-astra) and claude-sonnet-5-5 for review (unchanged); with
+ATIF_SQL_LLM_FAMILY=anthropic it calls claude-opus-5-5 for perceived (was
+claude-sonnet-5-5) and claude-fable-5-2 for conflicts (was claude-opus-5-5).
+ATIF_SQL_LLM_MODEL_PERCEIVED and ATIF_SQL_LLM_MODEL_CONFLICTS name another
+model, the earlier ones included. On Amazon Bedrock the GPT stages call the
+OpenAI Responses API on bedrock-runtime, where they called InvokeModel; the
+Amazon Bedrock user guide says that route checks bedrock:InvokeModel on the
+account's default project as well as on the model, so an IAM policy scoped to
+inference-profile and foundation-model ARNs has to add
+arn:aws:bedrock:<region>:<account>:project/default, and a policy with
+"Resource": "*" needs no change. With ATIF_SQL_LANCE_URI set and
+ATIF_SQL_EMBED_PROVIDER unset, a store whose recorded model no provider
+recognizes is undecided: embed and search exit 78 and name the model until
+ATIF_SQL_EMBED_PROVIDER says which provider wrote the store. Python callers of
+atif_models: OpenAiBedrockProvider, AnthropicBedrockProvider,
+to_openai_strict, REGISTRY, NAMED_MODELS, RUNNABLE_FAMILIES and
+ModelSpec.supports_strict_json are removed; build a provider with
+build_structured_provider and read models through MODELS, SIZE_ALIASES and
+resolve_model.
+
+### Feat
+
+- choose the model host, and add hosted embedding providers (#145)
+
 ## v0.11.0 (2026-12-13)
 
 ### BREAKING CHANGE
