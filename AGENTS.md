@@ -782,6 +782,14 @@ call reopens the passage. A `session_stories`, `subagent_stories`, or
 `session_narration` row carries `first_step_id` and `last_step_id`, which
 are a `--from` and a `--to`.
 
+The guide opens with when to look, and each moment is a recall call: before
+fixing an error, `find` its text and read the steps after the hit; before
+changing a commit, `find` its hash and read the steps before the hit; before
+proposing a design, `search` the topic and read the hit and what came after;
+when picking work back up, `sessions` and then the last steps of the session
+being continued; before relying on an earlier report, the steps behind its
+claims and then its `session_findings` rows.
+
 `--since`, `--until` and `--kind` take the same values in `sessions`, `find`
 and `search`, and `--in` the same surfaces in `find` and `search`. In
 `search`'s default mode the window, the session, the surfaces, and the kind

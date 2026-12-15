@@ -4,14 +4,14 @@
 agent, or the person it works for, lists, searches, reads, and queries them on the same machine.
 It reads Claude Code sessions and Codex CLI rollouts, converts each one once to ATIF (the Agent
 Trajectory Interchange Format, a JSON format specified by the open source Harbor project), and
-keeps the converted sessions on disk as a corpus (`README.md:9-17`, `README.md:436-441`). It loads the corpus into one lake of
+keeps the converted sessions on disk as a corpus (`README.md:9-17`, `README.md:454-459`). It loads the corpus into one lake of
 DuckDB tables and answers through views over that lake
 (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:3-15`). Nothing here is a server. One console script, `atif-sql = "atif_cli.app:main"` (`pyproject.toml:74`), runs every
 command in its own process, and every store is a file under the home directory.
 
 The design bet is to convert once, at the boundary, under a fidelity policy that is explicit
 and tested, so that no SQL view has to work out again what a session means from raw JSON
-(`README.md:436-439`).
+(`README.md:454-457`).
 
 ## From session file to answer
 

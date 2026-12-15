@@ -74,6 +74,15 @@ money, `embed` and `analyze --no-dry-run`, are in section 6:
 | Read | `atif-sql read '<ref>'` | The steps in order, word for word. Each has its tool calls and tool results. At most 60 steps and 32,000 characters a call | Continue with `atif-sql read <session_id> --from <next_from>`, or `--to <prev_to>`. Cite the `ref` that `read` printed |
 | Query | `atif-sql query --max-rows 50 --max-cell-chars 2000 '<sql>'` | Rows from the views: counts, joins, costs | Narrow the query when the result says `truncated` (section 5) |
 
+**When to look.** The guide names five moments, and what you read at each one changes what you
+do next. Before you fix an error, `find` its text and read the steps after the hit: an earlier
+session may hold the fix, or a fix that failed. Before you change a commit, `find` its hash and
+read the steps before the hit, which hold why it was made. Before you propose a design, `search`
+the topic and read the hit and what came after it, because the choice may have been made already,
+or reversed. When you pick work back up, list the sessions and read the last steps of the one you
+continue. Before you rely on an earlier report, read the steps behind its claims, and the
+session's findings where a review has run.
+
 **References.** A `ref` is a step reference of the form `atif://<corpus>/<session>#<from>-<to>`.
 `read` takes one in place of a session id, so the hop from a hit to the passage is one call with
 nothing retyped. A `ref` already names its steps, so `--from`, `--to`, `--around` and `--uuid` go
@@ -116,7 +125,10 @@ subagent. Each row carries `first_step_id` and `last_step_id`, which are a `--fr
 `read` when they are not null. `session_findings` holds where the agent fell short, and its
 `evidence_step_uuids` name the steps it quotes: `atif-sql read <session_id> --uuid <uuid>` opens
 one. `session_reviews` has a row for each time the review read a session. Find the session or the
-stretch in these views, then read the steps.
+stretch in these views, then read the steps. `search`, `find` and `embed` do not index these
+views, so `query` is the one way to reach them, and nothing reports which sessions a run has
+covered: zero rows for a session can mean that nothing was found or that no run reached it. A
+`session_reviews` row with `findings` 0 is what says a session was read and nothing was found.
 
 **SQL.** Orient before you write a query. `atif-sql schema` prints every view with its columns and
 every macro with its signature, each with what it `requires`. It reads a static catalog, so it opens
