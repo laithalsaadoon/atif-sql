@@ -120,6 +120,14 @@ updates:
         update-types:
           - "version-update:semver-minor"
           - "version-update:semver-major"
+      # google-genai, which the google extra of pydantic-ai-slim installs, requires tenacity
+      # below 9.2.0 in every release, 3.9.0 included (its metadata on PyPI, read 2026-12-15). A
+      # tenacity 9.2 proposal therefore has no resolution, and the update job records
+      # `dependency_file_not_resolvable` for it and ends as failed while the rest of the group
+      # still lands. Delete this entry once a google-genai release admits tenacity 9.2.
+      - dependency-name: "tenacity"
+        versions:
+          - ">=9.2.0"
 
   # --- the actions the workflows pin --------------------------------------
   - package-ecosystem: "github-actions"
