@@ -7,6 +7,290 @@ sidebar:
 
 GENERATED-README-SECTION quick-start
 
+## Before you install
+
+Beside Python and uv, you need at least one Claude Code or Codex session on the machine.
+atif-sql runs on Linux (x86_64 and aarch64), macOS on Apple silicon, and Windows on x86_64.
+Alpine and other musl systems aren't supported.
+
+:::tip
+No atif-sql command in the five steps below calls a model or needs a credential, and atif-sql
+sends nothing off your machine. Step 3 downloads two DuckDB extensions. In step 5 your agent
+reads past sessions, and what it reads goes to its model provider as part of the conversation
+and counts toward its usage, like any file it opens. `analyze`, `embed`, and `search` in
+its `hybrid` and `dense` modes can spend money, and [What costs money](#what-costs-money)
+says when.
+:::
+
+## The commands, step by step
+
+The outputs from here to the end of this page come from a second small synthetic set: three
+sessions, one of them about a failing checkout test.
+
+1. Install the CLI on the machine where your agent runs. To try a command without installing
+   anything, run `uvx atif-sql schema`.
+
+   ```bash
+   uv tool install atif-sql
+   ```
+
+2. Convert your sessions. `materialize` reads the session files under `~/.claude/projects` (or
+   `$CLAUDE_CONFIG_DIR/projects`) and writes each one, converted to ATIF, into a corpus: a
+   directory of converted sessions under `~/.atif-sql/corpus/` that outlives the source files.
+   It never changes a source file, and a later run converts only what changed. A session written
+   to in the last five minutes counts as `skipped-live` and converts on a later run. If you use
+   only Codex, run `export ATIF_SQL_AGENT=codex` first, and put the line in your shell profile
+   or your agent's environment, so that every command reads your Codex sessions. If you use
+   both agents, also run `atif-sql materialize --agent codex`: your Codex rollouts become a
+   second corpus, which `--agent codex` selects and `--all-corpora` reads beside the first.
+
+   ```bash
+   atif-sql materialize
+   ```
+
+   ```text
+   materialized: 3  up-to-date: 0  skipped-live: 0  failed: 0  empty: 0  removed: 0  retained: 0  from-archive: 0  unreadable: 0  rejected: 0
+   total: 0.32s  (convert: 0.03s summed over 3 worker(s), lake: 3 synced in 0.00s)
+   ```
+
+3. Build the lake: a set of DuckDB tables that holds every converted session, so each later
+   command reads one store, and with it the text index that `search` ranks. You run this once,
+   and later `materialize` runs keep both current. The first run downloads two DuckDB
+   extensions: `ducklake` for the lake, and `lance` for the text index. The `lance` extension
+   is 93 MB to download and 317 MB on disk on Linux x86_64, and it varies by platform. Where
+   it can't be installed, the lake is built without the index and the output says so.
+   `projects-cd23c3e6` is the name of the Claude Code corpus in this example, and yours ends in
+   a different suffix.
+
+   ```bash
+   atif-sql lake rebuild
+   ```
+
+   ```text
+   loaded projects-cd23c3e6 (claude-code): 3 sessions
+   lake: /home/dev/.atif-sql/lake  data files: 12  in 0.8s
+   ```
+
+   One more line follows, `text index: current`, with the number of passages indexed.
+
+4. Give your agent the guide. `guide` prints a short Markdown section: the commands to run and
+   the rules for answering from past sessions. Run this line in a project directory to append
+   it to that project's `CLAUDE.md`, the instructions file Claude Code reads. For Codex, append
+   it to `AGENTS.md`. To cover every project, append it to `~/.claude/CLAUDE.md` or
+   `~/.codex/AGENTS.md`. A second run appends a second copy, so delete the old "Past sessions
+   (atif-sql)" section first. If the command reports `Unknown command "guide"`, your release is
+   0.10.0 or earlier: paste the block under [Use it with your agent](with-your-agent.md).
+
+   ```bash
+   atif-sql guide >> CLAUDE.md
+   ```
+
+5. Ask your agent about earlier work, in your own words.
+
+   ```text
+   What did I work on this week? One line per session, with what each one cost.
+   Where did the connect timeout come up, how was it fixed, and what did I say about it?
+   What did Codex change in this repository last week?
+   Find the session about dependency caching. I don't remember the words I used.
+   ```
+
+   The agent runs the CLI and answers from what it reads. For the second question, in those
+   three sessions, it starts like this:
+
+   ```bash
+   atif-sql find 'connect timeout' --since 14d -k 3   # three hits in one session, each with a reference
+   atif-sql read 'atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#2-2'   # the failing test
+   atif-sql read 3f6c --from 3                        # the fix, and the turn after it
+   ```
+
+   Its answer cites those steps: the settings named port 8443, the test stub listened on 9443,
+   the agent changed the port, and you said to keep the timeout at 5 seconds. For the last
+   question the agent runs `atif-sql search 'dependency caching'`. `search` ranks passages by
+   how well they match the words and matches word forms, so `caching` finds the session that
+   says `cache`. In its default mode it calls no model. With `embed` run, `search --mode hybrid`
+   moves a step up when its message is close in meaning, for a question worded differently from
+   the passage, and `search --mode dense` ranks by meaning alone, for one that shares no word
+   with it ([Search by meaning](#search-by-meaning)).
+
+## Run the commands yourself
+
+Each command your agent runs gives you the same answer at a terminal: tables and text there,
+JSON on a pipe. This output comes from the same three sessions. `sessions` lists one
+line per session, newest first. A step is one turn of a session: a message from you, or one
+from the agent with its tool calls and their results. `kind` is `interactive` for a
+conversation, `one_shot_job` for a session with at most one turn from a person, and
+`turn_audit` for an automated review of another session, which the list leaves out. `cost_usd`
+estimates the session's model calls, `story` is filled once the paid `analyze --narrate` has
+run, and `∅` marks an empty cell.
+
+```text
+$ atif-sql sessions --since 7d
+started_at          | kind         | steps | cost_usd | session_id                           | first_ask                                                                | story
+--------------------+--------------+-------+----------+--------------------------------------+--------------------------------------------------------------------------+------
+2026-12-09 14:54:12 | one_shot_job | 5     | 0.0505   | 8b2e4d17-6a3f-4c59-9e08-1f7c3a64b002 | Add a retry with backoff to the payments client, three attempts at most. | ∅
+2026-12-08 17:54:12 | interactive  | 9     | 0.0866   | 3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001 | The checkout test fails with a connect timeout. Find out why and fix it. | ∅
+2026-12-06 18:54:12 | one_shot_job | 3     | 0.0216   | c41d9e03-2b7a-4f86-a5d2-7e9b0c18b003 | Why did the nightly build take 40 minutes? Check the cache key.          | ∅
+(3 rows)
+```
+
+`search` and `find` are the two finders. `search '<text>'` ranks: it returns the ten steps that
+best match your words, best first, from an index over messages, tool arguments, and the start
+and end of each tool result. It matches word forms and needs no exact wording, so use it for a
+topic. `find` matches the words as typed in messages, tool arguments, and whole tool results
+from the last 30 days, or from every session with `--since all`, and returns every match,
+newest first, so use it for an identifier, a path, or an error string. Neither calls a
+model: `search` ranks by words alone unless you ask it for another mode.
+Each hit ends with a reference of the form `atif://<corpus>/<session>#<from>-<to>`, and the
+line under a `find` hit is a snippet.
+
+```text
+$ atif-sql find 'connect timeout'
+2026-12-08T17:54:30.000Z  results  agent  interactive  terms 2  atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#3-3
+    [payments] base_url = "https://payments.test:8443" >>>connect<<<_timeout_s = 5
+2026-12-08T17:54:19.000Z  results  agent  interactive  terms 2  atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#2-2
+    E httpx.>>>Connect<<<Timeout: connect timeout after 5.0s (payments.test:8443) 1 failed in 5.31s [stdout] E h...
+2026-12-08T17:54:12.000Z  message  user  interactive  terms 2  atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#1-1
+    The checkout test fails with a >>>connect<<< timeout. Find out why and fix it.
+(3 hits; turn_audit sessions left out: --kind all searches them too)
+```
+
+`read` takes a reference and prints those steps word for word. The second hit is the failing
+test.
+
+```text
+$ atif-sql read 'atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#2-2'
+# atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#2-2
+# steps 2-2 of 1-9 | more before: --to 1 | more after: --from 3
+[step 2]
+[agent 2026-12-08T17:54:19.000Z] Running the failing test first.
+[tool_use:Bash 2026-12-08T17:54:19.000Z] {"command":"pytest tests/test_checkout.py -q","description":"pytest"}
+[tool_result toolu_02 2026-12-08T17:54:19.000Z error] E   httpx.ConnectTimeout: connect timeout after 5.0s (payments.test:8443)
+1 failed in 5.31s
+
+[error] tool reported failure
+# steps 2-2 of 1-9 | more before: --to 1 | more after: --from 3
+```
+
+## What costs money
+
+:::note
+Three commands can call a paid model host: `analyze` with `--no-dry-run`, `embed`, and
+`search` in its `hybrid` and `dense` modes. No other command calls a model, and neither does
+`search` in its default mode, which ranks text on your machine. The mode is the default one
+unless `--mode` names another, or the variable `ATIF_SQL_SEARCH_MODE` does when the flag is
+absent. `embed` and those two search modes are free with the local provider, which runs the
+embedding model on your machine, and paid with a hosted one. A history uses the local
+provider unless it already holds embeddings from a hosted provider or
+`ATIF_SQL_EMBED_PROVIDER` names one. A paid call goes to the host or provider you selected,
+with the credential in your environment, and that account is billed. The dry-run plans name
+the host, the provider, and the models.
+:::
+
+| Command | What it calls | When it spends |
+| --- | --- | --- |
+| `atif-sql analyze` | Language models on the host that `ATIF_SQL_LLM_HOST` names. That host is Amazon Bedrock when the variable is unset, and otherwise the OpenAI, Anthropic, or Gemini API. [Pick a model host](#pick-a-model-host) says what each one needs, and [Model classes](#model-classes) lists the models. | With `--no-dry-run`. Without it, `analyze` is a dry run that prints the plan and an estimate and calls nothing. A real run reads at most 50 sessions per analysis stage and starts no new call once it has spent 25 USD, unless you raise `--max-sessions` or `--max-cost-usd`. |
+| `atif-sql embed` | The history's embedding provider. The local provider is free: it runs Google's EmbeddingGemma 2 on your machine and needs the `local` extra, `uv tool install 'atif-sql[local]'`, which adds 164 MB of packages on Linux. A hosted provider is paid: Cohere on Amazon Bedrock, or the OpenAI, Gemini, or Cohere API. [Pick an embedding provider](#pick-an-embedding-provider) lists them. | With a hosted provider, for the steps it embeds. Under any provider it refuses to run without `--limit N` or `--all`, and `--dry-run` previews the plan at no cost and names the provider. The first real run downloads DuckDB's `lance` extension (93 MB, 317 MB on disk on Linux), and the first local run downloads the model, 207 MB. Without the extra, a local run stops with the install command and calls nothing. On a CPU, embedding takes time that grows with the history, so start with a small `--limit`. |
+| `atif-sql search --mode hybrid` and `--mode dense` | The same provider, for the query text. In its default mode, `lexical`, `search` calls nothing. `ATIF_SQL_SEARCH_MODE=hybrid` or `dense` makes a `search` with no `--mode` one of these. | With a hosted provider, on each successful call, for one query embedding. |
+
+:::caution
+The schedule that `atif-sql cron install` prints spends with nobody present, and the ceilings
+in the table do not bound it. Every ten minutes it runs `materialize` for both agents and then
+`embed --limit 500` on the Claude Code corpus. Once a day it runs `analyze --no-dry-run` on
+that corpus with `--max-sessions` and `--max-cost-usd` both set to 1,000,000, far beyond what
+any corpus reaches. It doesn't embed or analyze the Codex corpus, and it never narrates or
+reviews: stories and findings come only from an `analyze --narrate --review` run that you
+start. `cron install` only prints the lines: read them before you add them to your crontab.
+:::
+
+:::caution
+`analyze --no-dry-run` sends session text to the model host you selected. It sends your turns
+and the agent's, plus each tool call's name and the first 400 characters of its arguments. A
+tool result goes as its size only, unless you set
+`ATIF_SQL_SESSION_TEXT_TOOL_RESULT_BODIES=true` or add `--narrate` or `--review`, which read
+result text. A secret pasted into a conversation is part of a turn, so it is sent too. With a
+hosted embedding provider, `embed` sends step messages, and `search` in its `hybrid` and
+`dense` modes sends the text you type. With the local provider, `embed` and `search` send
+nothing, and `search` in its default mode sends nothing under any provider.
+:::
+
+## Pick a model host
+
+`analyze --no-dry-run` is the command that calls a language model, and `ATIF_SQL_LLM_HOST`
+chooses who receives those calls and bills them. The credential is read from the environment
+variable that the host's own SDK uses, and atif-sql has no setting that holds a key.
+
+| Host | `ATIF_SQL_LLM_HOST` | Credential | What you need first |
+| --- | --- | --- | --- |
+| Amazon Bedrock | `bedrock`, the default | AWS credentials that the AWS SDK finds (a profile, access keys, or a role), or an Amazon Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK` | An AWS account with a payment method, and access to each model in `us-east-1`, or in the Region that `ATIF_SQL_LLM_REGION` names. |
+| OpenAI API | `openai` | `OPENAI_API_KEY` | An OpenAI platform account with API credit. OpenAI's free tier does not cover these models. |
+| Anthropic API | `anthropic` | `ANTHROPIC_API_KEY` | A Claude Console account with API credit. The Claude API has no free tier. |
+| Gemini API | `google` | `GOOGLE_API_KEY`, or `GEMINI_API_KEY` when that one is unset | A Google Account. No card for the two smaller Gemini models and the embedding model. The two larger models need billing turned on. |
+
+The last column is what each vendor's documentation said on 2026-12-14. On Google's free tier,
+Google may use the content you send to improve its products, and on a paid Gemini tier it does
+not. `analyze` sends the text of coding sessions, so choose the tier with that in mind. The
+`perceived` and `conflicts` stages ask for the two larger Gemini models by default
+([Model classes](#model-classes)): on the free tier, set `ATIF_SQL_LLM_SIZE_PERCEIVED=medium`
+and `ATIF_SQL_LLM_SIZE_CONFLICTS=medium`, or pass `--skip-perceived --skip-conflicts`.
+
+```bash
+export ATIF_SQL_LLM_HOST=google
+export GEMINI_API_KEY='<your key>'   # https://aistudio.google.com/apikey
+atif-sql analyze                     # a dry run: the plan names the host and each stage's model
+```
+
+## Model classes
+
+An analysis stage asks for a size, and a size is the same class of model in each vendor's
+family:
+
+| Size | GPT | Claude | Gemini |
+| --- | --- | --- | --- |
+| `small` | `gpt-6-luna` | `claude-haiku-5-5` | `gemini-3.5-flash-lite` |
+| `medium` | `gpt-6.1-terra` | `claude-sonnet-5-5` | `gemini-4-hydrogen` |
+| `large` | `gpt-6.2-sol` | `claude-opus-5-5` | `gemini-4-neon` |
+| `xlarge` | `gpt-6.3-astra` | `claude-fable-5-2` | `gemini-4-carbon` |
+
+A vendor's own API runs that vendor's family. Amazon Bedrock serves the GPT and Claude
+families and runs GPT unless `ATIF_SQL_LLM_FAMILY=anthropic` is set. The `classify`,
+`friction`, and `narrate` stages ask for `small`, `review` for `medium`, `perceived` for
+`large`, and `conflicts` for `xlarge`. `ATIF_SQL_LLM_SIZE_<STAGE>` changes a stage's size, and
+`ATIF_SQL_LLM_MODEL_<STAGE>` gives a stage one model by name.
+
+The `review` stage names its model. With `ATIF_SQL_LLM_MODEL_REVIEW` unset it calls
+`claude-sonnet-5-5` on the `bedrock` and `anthropic` hosts, and the host's `medium` model on
+the `openai` and `google` hosts. A model setting also takes `host:name`, which sends that one
+stage to another host with that host's credential:
+`ATIF_SQL_LLM_MODEL_REVIEW=anthropic:claude-sonnet-5-5` reviews with Claude while the other
+stages run on the host you selected. The
+[configuration reference](../../docs/reference/configuration.md)
+has every setting.
+
+## Pick an embedding provider
+
+`embed`, and `search` in its `hybrid` and `dense` modes, use one embedding provider for a
+history, and `ATIF_SQL_EMBED_PROVIDER` names it.
+
+| Provider | `ATIF_SQL_EMBED_PROVIDER` | Model and vector width | Credential | Install |
+| --- | --- | --- | --- | --- |
+| Your machine, free | `gemma` | EmbeddingGemma 2, 768 | None | `atif-sql[local]` |
+| Amazon Bedrock | `cohere` | Cohere Embed v4, 1024 | AWS credentials or `AWS_BEARER_TOKEN_BEDROCK`, and access to the model in `us-east-1` or in the Region that `ATIF_SQL_REGION` names | `atif-sql` |
+| OpenAI API | `openai` | `text-embedding-3-large`, 1024 | `OPENAI_API_KEY` | `atif-sql` |
+| Gemini API | `google` | `gemini-embedding-2`, 768 | `GOOGLE_API_KEY`, or `GEMINI_API_KEY` when that one is unset | `atif-sql` |
+| Cohere API | `cohere-api` | `embed-v5.0-pro`, 1024 | `CO_API_KEY` | `atif-sql[cohere]` |
+
+With the variable unset, a history with no embeddings uses `gemma`, and a history that holds
+embeddings from one hosted provider keeps that provider. An API key in the environment does
+not change that choice. On a history that holds embeddings from two or more hosted providers,
+`embed` and those two search modes exit 78 until the variable names one. Each provider keeps a
+store of its own in the corpus, because each model's vectors are a space of their own: after a
+switch, `embed` fills the selected provider's store from the start, and `search` reads that
+store.
+
+Calls to Amazon Bedrock, for `analyze` and for the `cohere` provider, have been run against a
+live account. No call with a real key has been made to the OpenAI, Anthropic, Gemini, or
+Cohere API: the tests run against stand-ins for each one.
+
 ## Codex sessions
 
 Codex rollouts convert into a corpus of their own, `~/.atif-sql/corpus/codex`, and load into the
@@ -209,5 +493,5 @@ search counts a step as found by meaning only when its similarity clears a floor
 come back empty; under a hosted provider it has no such floor.
 
 Next, [Use it with your agent](with-your-agent.md) has the guide your agent follows,
-[Ready-made questions](ready-made-questions.md) lists the questions that need no SQL, and
+[Ready-made questions](ready-made-questions.md#ready-made-questions) lists the questions that need no SQL, and
 [What you can do](what-you-can-do.md) lists every task with its command.

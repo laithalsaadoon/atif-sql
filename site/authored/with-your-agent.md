@@ -35,10 +35,10 @@ The agent works with four verbs, and a reference carries it from one to the next
 
 | Verb | The agent runs | What comes back |
 | --- | --- | --- |
-| List | `atif-sql sessions --since 7d` | One entry per session: id, start, kind, steps, cost, the first thing a person typed, and a `ref`. Pages of 50. |
+| List | `atif-sql sessions --since 7d` | One entry per session: id, start, kind, steps, cost, the first thing a person typed, the first sentence of its story where a paid `analyze --narrate` run wrote one, and a `ref`. Pages of 50. |
 | Find | `atif-sql search '<text>'` for a topic, or `atif-sql find '<terms>'` for an exact string | `search` ranks: it returns the ten steps that best match the words, best first, from an index over messages, tool arguments, and the start and end of each tool result. It matches word forms, so `migrate` finds `migrations`, and it needs the text index that `lake rebuild` builds. `find` scans messages, tool arguments, and whole tool results, and returns every step that holds every term as typed, newest first: the last 30 days and 20 hits unless told otherwise. Neither calls a model. Every hit has a `ref`. `search --mode hybrid` fuses the ranking by words with a ranking by meaning, for a question worded differently from the passage, and `search --mode dense` ranks step messages by meaning alone. Both need `embed` to have run, and each is free with the local provider or costs one query embedding with a hosted provider. |
 | Read | `atif-sql read '<ref>'` | The steps in order, word for word. Each step has its tool calls and tool results. At most 60 steps and 32,000 characters a call, with what was cut and how to continue. |
-| Query | `atif-sql query '<sql>'` | Rows from the views and macros: a [ready-made question](ready-made-questions.md), or SQL the agent writes for anything the other verbs don't answer. |
+| Query | `atif-sql query '<sql>'` | Rows from the views and macros: a [ready-made question](ready-made-questions.md#ready-made-questions), or SQL the agent writes for anything the other verbs don't answer. |
 
 The hop is the same everywhere. A `ref` is a step reference of the form
 `atif://<corpus>/<session>#<from>-<to>`, and `read` takes one in place of a session id, so going
@@ -57,7 +57,8 @@ with `"truncated": true`, never as a bare array.
 
 ## One question, end to end
 
-Take a question from the [quick start](quickstart.md): where did the connect timeout come up,
+Take a question from the [quick start](quickstart.md)'s walk-through: where did the connect
+timeout come up,
 how was it fixed, and what did you say about it? The question names an exact string, `connect
 timeout`, so the agent starts with `find`. With a topic and no exact words (the session about
 dependency caching, say), it would start with `search` and go on the same way. An agent with
@@ -170,7 +171,8 @@ From those steps the agent can answer with its sources. The test failed with
 9443 (steps 2 to 4). The agent changed the port and the test passed (steps 5 and 6). The person
 then said to keep the timeout at 5 seconds (step 8), and no later session changed that.
 
-The sessions in this example are the ones the [quick start](quickstart.md) uses.
+The sessions in this example are the three that the [quick start](quickstart.md) walks through
+step by step.
 [For agents](agents.md) gives the reasoning behind the guide's rules for answering from the log,
 and so does the "Agent query workflow" section of the repository's
 [AGENTS.md](https://github.com/laithalsaadoon/atif-sql/blob/main/AGENTS.md#agent-query-workflow).

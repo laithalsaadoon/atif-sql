@@ -1149,8 +1149,9 @@ README.md is the short form of the product text, and the site includes it by ref
 under site/authored/ carries `GENERATED-README-SECTION <anchor>` alone in a paragraph, and
 `site/scripts/authored-pages.mjs` writes the body of that `##` section of README.md in its place,
 with links, heading levels, alerts, and diagram captions made right for a site page
-(`site/scripts/readme-sections.mjs` has each rule). So the opening of Quick start, Use it with
-your agent, Ready-made questions, and How it works is edited in README.md, and a README link to a file that is gone fails the site build. Each of those pages continues below its token with prose of its own, edited under site/authored/, which holds the depth the README leaves out.
+(`site/scripts/readme-sections.mjs` has each rule). So Quick start, When your agent looks, One night, read back, Layers over the log, Use it with
+your agent, Questions worth asking, and How it works are edited in README.md, and a README link to a file that is gone fails the site build. Each of those pages continues below its token with prose of its own, edited under site/authored/, which holds the depth the README leaves out.
+The cost tables (What costs money, Pick a model host, Model classes, Pick an embedding provider) and the step-by-step walk-through are below the token on `site/authored/quickstart.md`, and the README links them there. The table of ready-made macros is on `site/authored/ready-made-questions.md`, where `packages/atif-cli/tests/test_ready_made_questions.py` holds each row to the catalog.
 What you can do is written by hand there in full, and `packages/atif-cli/tests/test_task_page.py` fails unless it has a row for every registered command that links the command's heading in docs/reference/cli.md. `atif-sql guide` prints the guide block in the "Use it with your agent" section of README.md from the `GUIDE` constant in `atif_cli/guide.py`: edit the two together, because `packages/atif-cli/tests/test_guide_cli.py` fails when they differ.
 The README links documentation by absolute URL (`https://laithalsaadoon.github.io/atif-sql/...`), because a relative link is dead on PyPI, and the include turns such a link into a link to the page. Text the README wraps in `<!-- readme-only:start -->` and
 `<!-- readme-only:end -->` is left out of every page: use it for

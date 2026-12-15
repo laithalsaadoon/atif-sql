@@ -56,7 +56,7 @@ the [quick start](quickstart.md).
 
 ## Query the history
 
-Start with the [ready-made questions](ready-made-questions.md): the counts and rankings people
+Start with the [ready-made questions](ready-made-questions.md#ready-made-questions): the counts and rankings people
 ask for most are already written, and each is one `query` command with an argument to change.
 The rows here are for the rest. The first three show your agent the tables before it writes a
 statement, and the others are statements to run or adapt.
@@ -114,6 +114,11 @@ On Amazon Bedrock the account needs access to the models in `us-east-1`, or in t
 | Count those corrections | [`atif-sql query 'SELECT * FROM friction_counts(30) LIMIT 10'`](../../docs/reference/cli.md#query) | The friction labels of the last 30 days, counted. The query is free. Needs a paid `analyze` run. |
 | Get a narrated account of each session | [`atif-sql analyze --narrate`](../../docs/reference/cli.md#analyze) | A dry run of five stages: the four default ones and narrate. With `--no-dry-run` it **costs money** and writes an account of each stretch of a session and a short story per session, and `sessions` then shows each story's first sentence. A real run pays for all five stages unless you add `--skip-classify --skip-conflicts --skip-friction --skip-perceived`, which leaves narration alone. It makes one model call per stretch of every session, and it sends tool result text. |
 | Review where the agent fell short of what you asked | [`atif-sql analyze --narrate --review`](../../docs/reference/cli.md#analyze) | A dry run by default, of six stages: the four default ones, narrate, and review. With `--no-dry-run` it **costs money** and stores findings: what the agent should have done beside what it did, with each quote checked against the step it cites. The four `--skip-*` flags of the previous row leave out the default stages. On the `bedrock` and `anthropic` hosts the review calls Claude Sonnet 5.5, so on Amazon Bedrock your account needs access to it beside the GPT models. On the `openai` and `google` hosts it calls the host's `medium` model. Needs the session narrated by this run or an earlier one. |
+| Read the story of each narrated session | [`atif-sql query --max-rows 50 --max-cell-chars 2000 'SELECT session_id, story FROM session_stories'`](../../docs/reference/cli.md#query) | One paragraph per session: what was asked, the turns the work took, and where it stopped. The query is free. Needs a paid `analyze --narrate` run. A session that no run has covered has no row, and before the first run the query exits 65. |
+| Read what a review found | [`atif-sql query --max-rows 50 --max-cell-chars 2000 'SELECT session_id, heading, expected, actual, evidence_quotes, evidence_step_uuids FROM session_findings'`](../../docs/reference/cli.md#query) | One row per finding: its heading, what the agent should have done, what it did, and the quotes that were found in the steps they cite. `atif-sql read <session> --uuid <uuid>` opens one of those steps. The query is free. Needs a paid `analyze --narrate --review` run. A reviewed session with no finding has a row in `session_reviews` and none here. |
+
+A story and a finding are a model's account of the steps, so read the steps before you repeat
+either. The schedule that `cron install` prints never narrates or reviews.
 
 ## Look after storage
 
@@ -135,5 +140,5 @@ On Amazon Bedrock the account needs access to the models in `us-east-1`, or in t
 | Convert one Codex rollout | [`atif-sql convert --agent codex <rollout.jsonl>`](../../docs/reference/cli.md#convert) | The same two documents for a Codex rollout, plain or zstd-compressed. Needs one rollout file and no corpus. |
 
 Next, [Use it with your agent](with-your-agent.md) has the guide that lets your coding agent run
-these commands for you, and [Ready-made questions](ready-made-questions.md) lists the questions
+these commands for you, and [Ready-made questions](ready-made-questions.md#ready-made-questions) lists the questions
 that need no SQL.

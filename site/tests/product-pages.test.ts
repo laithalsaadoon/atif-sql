@@ -187,13 +187,15 @@ describe("the landing page", () => {
   })
 
   /*
-   * The first screen repeats a little of the README by hand, so a newcomer sees what an agent runs
-   * and how to install before any link. Each fact it repeats is compared with the README here.
+   * The page repeats a little of the README by hand, so a newcomer sees what an agent runs and
+   * how to install before any link. Each fact it repeats is compared with the README here, or
+   * with the quick start page where the README leaves the detail to it.
    */
   const readme = readFileSync(join(repoRoot, "README.md"), "utf8")
   const landing = readFileSync(join(siteRoot, "authored", "index.md"), "utf8")
   const quickStart = /\n## Quick start\n([\s\S]*?)\n## /.exec(readme)?.[1] ?? ""
   const guide = /\n## Use it with your agent\n[\s\S]*?\n```markdown\n([\s\S]*?)\n```/.exec(readme)?.[1] ?? ""
+  const quickStartPage = readFileSync(join(siteRoot, "authored", "quickstart.md"), "utf8")
 
   /** The commands of each `bash` block on the landing page, comments removed. */
   const blocks = [...landing.matchAll(/```bash\n([\s\S]*?)\n```/g)].map((match) =>
@@ -207,20 +209,18 @@ describe("the landing page", () => {
     expect(blocks.map(installs)).toEqual([false, true])
   })
 
-  it("shows an agent only commands of the README's guide and one ready-made question", () => {
-    // A command is a line of the guide's list, or the Run cell of a row under "Ready-made
-    // questions": the first is held to the app and the second to the catalog by Python tests.
-    const questions = /\n## Ready-made questions\n([\s\S]*?)\n## /.exec(readme)?.[1] ?? ""
+  it("shows an agent only commands of the README's guide", () => {
+    // A command is a line of the guide's list of commands, which a Python test holds to the app.
     const commands = blocks.find((block) => !installs(block)) ?? []
     expect(commands.length).toBeGreaterThan(1)
     expect(guide.length).toBeGreaterThan(0)
-    expect(questions.length).toBeGreaterThan(0)
-    const readyMade = commands.filter((command) => questions.includes(` | \`${command}\` | `))
-    expect(readyMade.length, "the block shows one ready-made question").toBe(1)
-    for (const command of commands.filter((shown) => !readyMade.includes(shown))) {
+    for (const command of commands) {
       expect(guide.includes(`\n- \`${command}\`: `), `\`${command}\` is not in the guide`).toBe(true)
     }
     expect(commands, "the block shows ranked search").toContain("atif-sql search '<text>' --since 14d")
+    expect(commands, "the block shows the capped query").toContain(
+      "atif-sql query --max-rows 50 --max-cell-chars 2000 '<sql>'"
+    )
   })
 
   it("starts with only commands the README's quick start runs, spelled the same", () => {
@@ -228,7 +228,7 @@ describe("the landing page", () => {
     expect(commands.length).toBeGreaterThan(1)
     expect(quickStart.length).toBeGreaterThan(0)
     for (const command of commands) {
-      expect(quickStart.includes(`\n   ${command}\n`), `\`${command}\` is not a quick start step`).toBe(
+      expect(quickStart.includes(`\n${command}\n`), `\`${command}\` is not a quick start command`).toBe(
         true
       )
     }
@@ -240,9 +240,10 @@ describe("the landing page", () => {
     expect(version.exec(landing)?.[1]).toBe(version.exec(quickStart)?.[1])
   })
 
-  it("names every command the README lists under What costs money", () => {
-    // The subsection runs to the next heading of its level or above: it closes the quick start.
-    const table = /\n### What costs money\n([\s\S]*?)\n#{2,3} /.exec(readme)?.[1] ?? ""
+  it("names every command the quick start page lists under What costs money", () => {
+    // The README leaves the table to the quick start page, below its include token. The section
+    // runs to the next heading of its level.
+    const table = /\n## What costs money\n([\s\S]*?)\n## /.exec(quickStartPage)?.[1] ?? ""
     const paid = [...table.matchAll(/^\| `atif-sql (\w+)` \|/gm)].map((match) => match[1] ?? "")
     expect(paid.length).toBeGreaterThan(0)
     const costs = landing.split(/\n{2,}/).find((block) => block.includes("#what-costs-money")) ?? ""
