@@ -2320,6 +2320,39 @@ class TestInvalidSettingExitCode:
             "Input should be greater than or equal to 1"
         )
 
+    def test_a_refused_family_keeps_the_names_of_the_hosts_that_serve_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """``anthropic`` names a family and a host, and the reason lists the host."""
+        monkeypatch.setenv("ATIF_SQL_CORPUS_ROOT", str(tmp_path / "corpus"))
+        monkeypatch.setenv("ATIF_SQL_LLM_HOST", "openai")
+        monkeypatch.setenv("ATIF_SQL_LLM_FAMILY", "anthropic")
+        argv = ["analyze", "--no-lake", "--format", "json"]
+        code, err = self._run_main(argv, monkeypatch, capsys)
+        assert code == EXIT_CODES["invalid_input"]
+        assert err["message"] == (
+            "invalid setting ATIF_SQL_LLM_FAMILY: the openai host serves no anthropic model. "
+            "Hosts that do: bedrock, anthropic. Set ATIF_SQL_LLM_HOST to one of those, or "
+            "unset ATIF_SQL_LLM_FAMILY to run the host's own models. "
+            "(the value given has 9 characters)"
+        )
+
+    def test_a_value_the_field_lists_as_a_choice_is_not_cut(self) -> None:
+        """A choice the field's type lists is public; anything else is still cut."""
+        from typing import Literal
+
+        from pydantic_settings import BaseSettings
+
+        class ChoiceSettings(BaseSettings):
+            flavor: Literal["strawberry", "pistachio"] | None = None
+            label: str = ""
+
+        choices = app_module._listed_choices(ChoiceSettings, ("flavor",))
+        assert choices == {"strawberry", "pistachio"}
+        assert app_module._listed_choices(ChoiceSettings, ("label",)) == frozenset()
+        assert app_module._listed_choices(ChoiceSettings, ()) == frozenset()
+        assert app_module._listed_choices(ChoiceSettings, ("no_such_field",)) == frozenset()
+
     def test_an_embedding_setting_names_its_variable(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:

@@ -22,8 +22,8 @@ Two files of the export can run, chosen by ``ATIF_SQL_GEMMA_VARIANT``:
 
 The libraries (onnxruntime, tokenizers, numpy, huggingface-hub) come from the
 optional ``local`` extra and are imported by name at load time, never at
-module scope: the Cohere path, the type checkers, and every command that
-embeds nothing run without them. Selecting this provider without the extra
+module scope: the paid providers' paths, the type checkers, and every command
+that embeds nothing run without them. Selecting this provider without the extra
 raises :class:`~atif_embed.domain.errors.EmbeddingProviderNotInstalled`.
 
 The files download once into a plain directory
@@ -54,6 +54,7 @@ from atif_embed.domain.errors import (
     EmbeddingProviderUnavailable,
     EmbeddingResponseInvalid,
 )
+from atif_embed.domain.provider_table import paid_providers_text
 from atif_embed.domain.text_stamp import MAX_EMBEDDABLE_CHARS, clip_text
 
 if TYPE_CHECKING:
@@ -97,8 +98,8 @@ LOCAL_MODULES = ("onnxruntime", "tokenizers", "numpy", "huggingface_hub")
 #: error a missing install raises.
 INSTALL_HINT = (
     "install the local extra: `uv tool install 'atif-sql[local]'` (in a checkout, "
-    "`uv sync --all-packages --extra local`); or set ATIF_SQL_EMBED_PROVIDER=cohere to "
-    "embed with Cohere on Amazon Bedrock, which bills your AWS account"
+    "`uv sync --all-packages --extra local`); or set ATIF_SQL_EMBED_PROVIDER to a provider "
+    f"that bills its own account: {paid_providers_text()}"
 )
 
 _CUDA = "CUDAExecutionProvider"

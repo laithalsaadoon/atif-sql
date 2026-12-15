@@ -6,9 +6,10 @@ The v2 analytics pipelines over the materialized ATIF corpus:
   read the materialized corpus (`trajectory.json` steps + `edges.jsonl`,
   each stored compressed or plain),
   render session transcripts under the documented caps, and classify through
-  `atif_models.domain.ports.LlmStructuredProvider` (GPT-6 or Claude 5.5
-  structured outputs on bedrock-runtime; sizes classify=small, conflicts=large,
-  friction=small, perceived=medium). `classify` labels `work_category` and `goal` only.
+  `atif_models.domain.ports.LlmStructuredProvider` (structured outputs from
+  the host `ATIF_SQL_LLM_HOST` names: Amazon Bedrock by default, or OpenAI's,
+  Anthropic's or Google's own API; sizes classify=small, conflicts=xlarge,
+  friction=small, perceived=large). `classify` labels `work_category` and `goal` only.
   `classify` and `conflicts` skip non-interactive sessions (`turn_audit`,
   `one_shot_job`), and `friction` and `perceived` read human turns only.
   The transcripts carry user and agent turns and tool calls with their
@@ -44,9 +45,11 @@ The v2 analytics pipelines over the materialized ATIF corpus:
   confidence column. Each reviewed session gets a `session_reviews` row with
   what was opened, stored and dropped. `ATIF_SQL_REVIEW_ROUTE=steps` reads
   every step with no narration, `ATIF_SQL_REVIEW_GOAL_FILE` adds the
-  operator's goal (`examples/review-goal.example.md`), and the model
-  defaults to another vendor's than narrate's
-  (`ATIF_SQL_LLM_MODEL_REVIEW`, `ATIF_SQL_LLM_EFFORT_REVIEW`).
+  operator's goal (`examples/review-goal.example.md`), and the stage names
+  its model (`ATIF_SQL_LLM_MODEL_REVIEW`, `ATIF_SQL_LLM_EFFORT_REVIEW`): unset,
+  Claude Sonnet 5.5 on a host that serves it (`bedrock`, `anthropic`), which on
+  the default host is another vendor's model than narrate's, and the host's
+  medium model elsewhere.
 * **Authorship** — `atif_analytics.domain.authorship` decides who wrote a
   user step (`human`, `stop_hook`, `task_notification`, `harness`,
   `audit_prompt`). It's a twin of `atif_duck.domain.authorship`, pinned by

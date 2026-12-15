@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 
 from atif_embed.domain.embedding_guard import ensure_store_matches
+from atif_embed.domain.ports import ReportsShortenedTexts
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -88,8 +89,9 @@ async def run_backfill(
     embedder
         Optional :class:`EmbeddingProvider`; defaults to the provider
         ``settings.embed_provider`` selects (imported lazily so dry runs never
-        load boto3 or ONNX Runtime). A real run checks that provider's
-        libraries are installed before it reads or writes anything.
+        load boto3, ONNX Runtime or pydantic-ai). A real run checks that
+        provider's libraries are installed, and a vendor API's key is set,
+        before it reads or writes anything.
     text_rows
         Optional :class:`TextRowsPort`; defaults to the contract-layout
         DuckDB reader.
@@ -124,9 +126,10 @@ async def run_backfill(
     if store is None:
         from atif_embed.infrastructure.lance_store import LanceVectorStore
 
-        # A real run already reaches the network (Bedrock, or the model's
-        # first download), so it may also download the lance extension the
-        # store is written through. A dry run never reaches the network.
+        # A real run already reaches the network (the provider's endpoint, or
+        # the local model's first download), so it may also download the lance
+        # extension the store is written through. A dry run never reaches the
+        # network.
         store = LanceVectorStore(
             lance_uri, dim=settings.embedding_dim, install_extension=not dry_run
         )
@@ -176,14 +179,18 @@ async def run_backfill(
         return 0
 
     # Build the provider once for the whole run. dimension / model_id become
-    # the single contract source. Deferred import keeps boto3 and ONNX Runtime off
-    # the dry-run / nothing-pending paths above, which return before this point.
+    # the single contract source. Deferred import keeps boto3, ONNX Runtime and
+    # pydantic-ai off the dry-run / nothing-pending paths above, which return
+    # before this point.
     if embedder is None:
         from atif_embed.infrastructure.providers import build_embedder
 
         embedder = build_embedder(settings)
     model_id = embedder.model_id
     dim = embedder.dimension
+    # The characters of a text the selected provider is sent; a longer text is
+    # stored with `truncated` set, and so is one the embedder shortened.
+    max_chars = settings.provider_spec.max_chars
 
     # Fail-loud guard: if the store was written by a different provider/model,
     # refuse to append into it (mixing vector spaces silently corrupts kNN).
@@ -210,9 +217,17 @@ async def run_backfill(
         vectors = await embedder.embed_documents([p.text for p in chunk])
         elapsed = time.monotonic() - t0
 
+        # An embedder that sent less of a text than the cap allows (the
+        # provider refused it as too long) says which slots; such a vector is
+        # head-only too, so its row is flagged as a capped one is.
+        shortened = (
+            embedder.shortened_slots()
+            if isinstance(embedder, ReportsShortenedTexts)
+            else frozenset[int]()
+        )
         embedded = [
-            (pending_text, vector)
-            for pending_text, vector in zip(chunk, vectors, strict=True)
+            (pending_text, vector, pending_text.cut_at(max_chars) or slot in shortened)
+            for slot, (pending_text, vector) in enumerate(zip(chunk, vectors, strict=True))
             if vector is not None
         ]
         failed = len(chunk) - len(embedded)
@@ -228,7 +243,7 @@ async def run_backfill(
             # Replace before append: a stale row under the same uuid would
             # otherwise sit beside the new vector and fan the kNN join out
             # across both.
-            stale = [p.uuid for p, _ in embedded if p.replaces_existing]
+            stale = [p.uuid for p, _, _ in embedded if p.replaces_existing]
             if stale:
                 deleted = store.delete_uuids(stale)
                 logger.info("Replacing {} stale rows whose source text changed", deleted)
@@ -238,13 +253,13 @@ async def run_backfill(
             # column. A regular pl.List would be a variable-size list.
             df = pl.DataFrame(
                 {
-                    "uuid": [p.uuid for p, _ in embedded],
+                    "uuid": [p.uuid for p, _, _ in embedded],
                     "model": [model_id] * len(embedded),
                     "dim": [dim] * len(embedded),
-                    "embedding": [v for _, v in embedded],
+                    "embedding": [v for _, v, _ in embedded],
                     "embedded_at": [now] * len(embedded),
-                    "text_hash": [p.text_hash for p, _ in embedded],
-                    "truncated": [p.truncated for p, _ in embedded],
+                    "text_hash": [p.text_hash for p, _, _ in embedded],
+                    "truncated": [cut for _, _, cut in embedded],
                 },
                 schema={
                     "uuid": pl.Utf8,
@@ -298,10 +313,11 @@ def embed_query(text: str, *, settings: EmbedSettings) -> list[float]:
     """Embed a single query string for nearest-neighbor search.
 
     Thin shim over the selected provider (imported lazily): returns a float
-    query vector of length ``settings.embedding_dim``. Cohere forces ``float``
-    for queries even when documents were stored int8; EmbeddingGemma 2 embeds
-    under its search prompt. ``settings`` are the ones decided for the corpus
-    being searched (``EmbedSettings.for_corpus``).
+    query vector of length ``settings.embedding_dim``. Cohere on Bedrock forces
+    ``float`` for queries even when documents were stored int8; EmbeddingGemma
+    2 embeds under its search prompt; a vendor API embeds under its query
+    input type where it has one. ``settings`` are the ones decided for the
+    corpus being searched (``EmbedSettings.for_corpus``).
     """
     from atif_embed.infrastructure.providers import build_embedder
 

@@ -62,9 +62,10 @@ Delete the sections that do not apply; do not delete the first two.
       `ATIF_PARITY_LIMIT=0 uv run pytest packages/atif-converter/tests/test_parity_live.py`.
       The golden tests report upstream conversion changes; the drift tests
       report model-shape changes. Each is a decision to record, not a re-freeze.
-- [ ] No new hardcoded Bedrock LLM model id. `atif-models` owns the alias
-      registry and no other package may name one (`atif-embed`'s settings
-      carry the embedding model's default).
+- [ ] No chat model id outside `atif_models/domain/registry.py`, for any
+      model host. `atif-models` owns the registry, and each id and price in
+      it carries where and when it was read (`atif-embed`'s provider table
+      carries the embedding models' defaults).
 - [ ] A new dependency is not under a GPL, AGPL, or SSPL license (the
       `dependency diff review` job fails on one), and nothing in `src/` imports
       `harbor` or `litellm`, which are dev dependencies only.

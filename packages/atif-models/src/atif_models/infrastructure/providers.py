@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
-"""Pick the structured-output adapter for a resolved :class:`ModelSpec`.
+"""Build the structured-output adapter for a resolved :class:`ModelSpec`.
 
-One adapter per family: openai → :class:`OpenAiBedrockProvider`,
-anthropic → :class:`AnthropicBedrockProvider`. Each adapter module is
-imported only when its family is asked for, so building one provider never
-loads the other SDK.
+One adapter serves every host. Its module, and pydantic-ai with it, is
+imported only when a provider is built, so ``import atif_models`` and the
+settings stay off that import; each host's SDK is imported later still, on
+the provider's first call.
 """
 
 from __future__ import annotations
@@ -20,18 +20,19 @@ if TYPE_CHECKING:
 def build_structured_provider(
     spec: ModelSpec,
     *,
-    region: str,
+    region: str | None = None,
     concurrency: int = 16,
     usage: UsageAccumulator | None = None,
 ) -> LlmStructuredProvider:
-    """The adapter for ``spec.family``, bound to ``spec`` at construction."""
-    if spec.family == "anthropic":
-        from atif_models.infrastructure.anthropic_bedrock import AnthropicBedrockProvider
+    """The adapter for ``spec``'s host and family, bound to ``spec`` at construction.
 
-        return AnthropicBedrockProvider(spec, region=region, concurrency=concurrency, usage=usage)
-    from atif_models.infrastructure.openai_bedrock import OpenAiBedrockProvider
+    ``region`` is the AWS Region of the ``bedrock-runtime`` endpoint. The
+    bedrock host needs it and no other host reads it. Building the provider
+    makes no client and reads no credential, so a dry run can hold one.
+    """
+    from atif_models.infrastructure.pydantic_ai_provider import PydanticAiStructuredProvider
 
-    return OpenAiBedrockProvider(spec, region=region, concurrency=concurrency, usage=usage)
+    return PydanticAiStructuredProvider(spec, region=region, concurrency=concurrency, usage=usage)
 
 
 __all__ = ["build_structured_provider"]

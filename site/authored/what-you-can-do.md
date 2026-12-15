@@ -12,8 +12,9 @@ does the same at your terminal. Two defaults keep the rows short:
 - **A row that says nothing about cost is free.** The command calls no model, and atif-sql sends
   nothing off your machine. What your agent reads from a command's output goes to its model
   provider as part of its conversation, like any file it opens. A row marked **costs money**
-  calls a paid model on Amazon Bedrock, and [What costs money](quickstart.md#what-costs-money)
-  says what each paid command spends and sends.
+  calls a paid model on the host or provider you selected, and
+  [What costs money](quickstart.md#what-costs-money) says what each paid command spends and
+  sends, and to whom.
 - **A row that names no prerequisite needs only a corpus.** That is the directory of converted
   sessions that `atif-sql materialize` builds. The reading commands answer faster once
   `atif-sql lake rebuild` has run.
@@ -79,36 +80,40 @@ statement, and the others are statements to run or adapt.
 commands in this group find steps by what they mean: `search --mode hybrid` when the question
 is worded differently from the passage, and `search --mode dense` when no word is shared. The embedding
 model runs on your machine under the local provider, which is free and sends
-nothing. Under the Cohere provider it runs on Amazon Bedrock, which costs money and needs AWS
-credentials and access to Cohere Embed v4 in `us-east-1`, or in the region that
-`ATIF_SQL_REGION` names. [Search by meaning](quickstart.md#search-by-meaning) in the quick start
-walks through both routes.
+nothing. Under a hosted provider it runs at Amazon Bedrock or at the OpenAI, Gemini, or Cohere
+API, which costs money and needs that provider's credential.
+[Pick an embedding provider](quickstart.md#pick-an-embedding-provider) lists the providers, and
+[Search by meaning](quickstart.md#search-by-meaning) in the quick start walks through both
+routes.
 
 | Your goal | Command | What you get, what it costs, what it needs |
 | --- | --- | --- |
 | See what embedding would cover before you run it | [`atif-sql embed --limit 200 --dry-run`](../../docs/reference/cli.md#embed) | The plan: how many steps, which provider and model, and where the vectors go. It loads no model, and nothing is sent. |
-| Prepare your history for search by meaning, on your own machine | [`atif-sql embed --limit 200`](../../docs/reference/cli.md#embed) | **Free under the local provider. Under the Cohere provider this command costs money: it calls Bedrock.** A history uses the local provider unless it already holds Cohere embeddings or `ATIF_SQL_EMBED_PROVIDER=cohere` is set, and `atif-sql embed --dry-run` names the one in force. Locally, a vector for each of up to 200 steps that have none, made by Google's EmbeddingGemma 2 on your machine, in a store of its own that `search` then reads, and nothing is sent. Needs the `local` extra (`uv tool install 'atif-sql[local]'`), 164 MB of packages on Linux. The first run needs the network for a model download of 207 MB and for DuckDB's `lance` extension, 93 MB. On a CPU, embedding takes time that grows with the history, so start with a small `--limit`. It refuses to run without `--limit N` or `--all`. |
-| Prepare your history on Amazon Bedrock instead | [`atif-sql embed --limit 100`](../../docs/reference/cli.md#embed) | Without the variable, a vector for each of up to 100 steps that have none, from Cohere Embed v4. **Costs money**, and it sends step messages to Bedrock. The first run downloads the `lance` extension. |
-| Find prior work when your words are not quite the ones used | [`atif-sql search --mode hybrid '<text>'`](../../docs/reference/cli.md#search) | The ranking of `search`, with a step moved up a few places when its message is also close in meaning to your text, and steps found by meaning alone after the ones that hold your words. Each hit says which ranking found it. The best match by words stays first, and a tool result is never ranked by meaning. Free under the local provider, where it can come back empty. Under the Cohere provider it runs on Bedrock and **costs money**: one query embedding on each call, and it sends the text you type. Needs vectors from `embed`, made by the provider in force. |
-| Find prior work when you remember the topic and not the words | [`atif-sql search --mode dense '<text>'`](../../docs/reference/cli.md#search) | The ten step messages closest in meaning to your text, each with its session, time, kind, a snippet, and a reference that `read` opens. Free under the local provider. Under the Cohere provider it runs on Bedrock and **costs money**: one query embedding on each call, and it sends the text you type. `--since`, `--until`, and `--kind` narrow it. Needs vectors from `embed`, made by the provider in force. |
+| Prepare your history for search by meaning, on your own machine | [`atif-sql embed --limit 200`](../../docs/reference/cli.md#embed) | **Free under the local provider. Under a hosted provider this command costs money: it calls that provider.** A history uses the local provider unless it already holds embeddings from a hosted provider or `ATIF_SQL_EMBED_PROVIDER` names one, and `atif-sql embed --dry-run` names the one in force. Locally, a vector for each of up to 200 steps that have none, made by Google's EmbeddingGemma 2 on your machine, in a store of its own that `search` then reads, and nothing is sent. Needs the `local` extra (`uv tool install 'atif-sql[local]'`), 164 MB of packages on Linux. The first run needs the network for a model download of 207 MB and for DuckDB's `lance` extension, 93 MB. On a CPU, embedding takes time that grows with the history, so start with a small `--limit`. It refuses to run without `--limit N` or `--all`. |
+| Prepare your history with a hosted provider instead | [`atif-sql embed --limit 100`](../../docs/reference/cli.md#embed) | With `ATIF_SQL_EMBED_PROVIDER` set to `cohere`, `openai`, `google`, or `cohere-api`, a vector for each of up to 100 steps that have none, from that provider's model. **Costs money**, and it sends step messages to the provider. Needs the provider's credential, and the `cohere` extra for `cohere-api`. The first run downloads the `lance` extension. |
+| Find prior work when your words are not quite the ones used | [`atif-sql search --mode hybrid '<text>'`](../../docs/reference/cli.md#search) | The ranking of `search`, with a step moved up a few places when its message is also close in meaning to your text, and steps found by meaning alone after the ones that hold your words. Each hit says which ranking found it. The best match by words stays first, and a tool result is never ranked by meaning. Free under the local provider, where it can come back empty. Under a hosted provider it **costs money**: one query embedding on each call, and it sends the text you type to that provider. Needs vectors from `embed`, made by the provider in force. |
+| Find prior work when you remember the topic and not the words | [`atif-sql search --mode dense '<text>'`](../../docs/reference/cli.md#search) | The ten step messages closest in meaning to your text, each with its session, time, kind, a snippet, and a reference that `read` opens. Free under the local provider. Under a hosted provider it **costs money**: one query embedding on each call, and it sends the text you type to that provider. `--since`, `--until`, and `--kind` narrow it. Needs vectors from `embed`, made by the provider in force. |
 | Search your Codex history by meaning | [`atif-sql search --mode dense --corpus-root ~/.atif-sql/corpus/codex '<text>'`](../../docs/reference/cli.md#search) | Hits from the Codex corpus. `search`, `embed`, and `analyze` take no `--agent`, so you name the corpus this way or set `ATIF_SQL_AGENT=codex`. It costs what `search --mode dense` costs, and it needs vectors from an `embed` run pointed at the same corpus. |
 | Search both agents' histories by meaning at once | [`atif-sql search --mode dense --all-corpora '<text>'`](../../docs/reference/cli.md#search) | Hits from every corpus the lake holds, each with the name of its corpus. It costs what `search --mode dense` costs. Needs the lake, and vectors in each corpus you want hits from. |
 
 ## Analyze with a model
 
-`analyze` reads sessions with language models on Amazon Bedrock. It is a dry run unless you pass
-`--no-dry-run`, and a real run stops at 50 sessions per stage and 25 USD unless you raise
-`--max-sessions` or `--max-cost-usd`. It needs AWS credentials and access to the models in
-`us-east-1`, or in the region that `ATIF_SQL_LLM_REGION` names. For the Codex corpus, set
-`ATIF_SQL_AGENT=codex`.
+`analyze` reads sessions with language models on the host that `ATIF_SQL_LLM_HOST` names. That
+is Amazon Bedrock unless you set it to the OpenAI, Anthropic, or Gemini API. It is a dry run
+unless you pass `--no-dry-run`. A real run reads at most 50 sessions per stage and starts no
+new call once it has spent 25 USD, unless you raise `--max-sessions` or `--max-cost-usd`. It
+needs the host's credential, and [Pick a model host](quickstart.md#pick-a-model-host) says
+what each host needs and [Model classes](quickstart.md#model-classes) which models it calls.
+On Amazon Bedrock the account needs access to the models in `us-east-1`, or in the Region that
+`ATIF_SQL_LLM_REGION` names. For the Codex corpus, set `ATIF_SQL_AGENT=codex`.
 
 | Your goal | Command | What you get, what it costs, what it needs |
 | --- | --- | --- |
-| See what an analysis would cost before you pay | [`atif-sql analyze`](../../docs/reference/cli.md#analyze) | The plan for each stage: the sessions it would read, the model, the number of calls, and an estimated cost. Nothing is sent. |
+| See what an analysis would cost before you pay | [`atif-sql analyze`](../../docs/reference/cli.md#analyze) | The plan for each stage: the sessions it would read, the host, the model, the number of calls, and an estimated cost. Nothing is sent. |
 | Find where you had to correct the agent | [`atif-sql analyze --no-dry-run`](../../docs/reference/cli.md#analyze) | **Costs money.** Labels for each session: its category of work and its goal, where you and the agent were in conflict, where you corrected it or were confused, and where you saw it make an error. It sends your turns and the agent's, with each tool result as its size only. |
 | Count those corrections | [`atif-sql query 'SELECT * FROM friction_counts(30) LIMIT 10'`](../../docs/reference/cli.md#query) | The friction labels of the last 30 days, counted. The query is free. Needs a paid `analyze` run. |
 | Get a narrated account of each session | [`atif-sql analyze --narrate`](../../docs/reference/cli.md#analyze) | A dry run of five stages: the four default ones and narrate. With `--no-dry-run` it **costs money** and writes an account of each stretch of a session and a short story per session, and `sessions` then shows each story's first sentence. A real run pays for all five stages unless you add `--skip-classify --skip-conflicts --skip-friction --skip-perceived`, which leaves narration alone. It makes one model call per stretch of every session, and it sends tool result text. |
-| Review where the agent fell short of what you asked | [`atif-sql analyze --narrate --review`](../../docs/reference/cli.md#analyze) | A dry run by default, of six stages: the four default ones, narrate, and review. With `--no-dry-run` it **costs money** and stores findings: what the agent should have done beside what it did, with each quote checked against the step it cites. The four `--skip-*` flags of the previous row leave out the default stages. The review calls Claude Sonnet 5.5, an Anthropic model, whichever model family you use, so your account needs access to it. Needs the session narrated by this run or an earlier one. |
+| Review where the agent fell short of what you asked | [`atif-sql analyze --narrate --review`](../../docs/reference/cli.md#analyze) | A dry run by default, of six stages: the four default ones, narrate, and review. With `--no-dry-run` it **costs money** and stores findings: what the agent should have done beside what it did, with each quote checked against the step it cites. The four `--skip-*` flags of the previous row leave out the default stages. On the `bedrock` and `anthropic` hosts the review calls Claude Sonnet 5.5, so on Amazon Bedrock your account needs access to it beside the GPT models. On the `openai` and `google` hosts it calls the host's `medium` model. Needs the session narrated by this run or an earlier one. |
 
 ## Look after storage
 

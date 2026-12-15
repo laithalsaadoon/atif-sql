@@ -57,6 +57,12 @@ EXIT_CODES: dict[str, int] = {
     # same wrong root cannot succeed — but a distinct `kind` string, because the
     # remedy is a path, not a store. A separate code matters most for what it is
     # NOT: exit 1 here is an uncaught traceback, indistinguishable from a crash.
+    "host_not_ready": 78,  # analyze --no-dry-run: a model host its stages call has no
+    # credential (checked before anything is called), or answered the run with a named
+    # misconfiguration: a refused key or permission, a model it does not have, a feature
+    # it does not support, a used-up quota. EX_CONFIG, like terminal_state: an operator
+    # sets the key or changes the setting. A request rejected for any other reason is
+    # its one session's, queued for retry, and never this exit.
     "lake_mismatch": 65,  # lake verify: a session's lake rows differ from its artifacts
     # (EX_DATAERR). `atif-sql lake rebuild` reloads every corpus from its artifacts.
     "lake_unavailable": 78,  # lake verify/compact: no lake, a stale one, or no ducklake
@@ -73,10 +79,15 @@ EXIT_CODES: dict[str, int] = {
 }
 
 
-#: What an embedding run costs, in the words every hint uses.
+#: What an embedding run costs, in the words every hint uses: who runs the
+#: local provider and where each paid one's calls go. A literal, because this
+#: module stays off atif-embed (the lean import path), and
+#: ``tests/test_paid_hints.py`` holds it to atif-embed's provider table, so a
+#: provider added there fails that test until it is named here.
 EMBED_COST = (
-    "embedding calls a paid model on Amazon Bedrock under the cohere provider and is free "
-    "with ATIF_SQL_EMBED_PROVIDER=gemma"
+    "embedding is free under the gemma provider, which runs on this machine, and calls a paid "
+    "model under each of the others: cohere on Amazon Bedrock, openai on the OpenAI API, google "
+    "on the Gemini API, cohere-api on the Cohere API"
 )
 
 #: How a hint tells a reader to fill the embeddings store: the free preview
@@ -86,8 +97,9 @@ EMBED_COST = (
 #: message in the workspace that names such a run to these three parts.
 EMBED_HINT = (
     "preview with `atif-sql embed --all --dry-run`, then embed with `atif-sql embed --limit N` "
-    "or `--all`; embedding calls a paid model on Amazon Bedrock under the cohere provider and "
-    "is free with ATIF_SQL_EMBED_PROVIDER=gemma"
+    "or `--all`; embedding is free under the gemma provider, which runs on this machine, and "
+    "calls a paid model under each of the others: cohere on Amazon Bedrock, openai on the OpenAI "
+    "API, google on the Gemini API, cohere-api on the Cohere API"
 )
 
 

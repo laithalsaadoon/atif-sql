@@ -67,14 +67,58 @@ wheel bundles every member; members under `packages/*`):
   `domain` by convention:
   no import-linter contract holds the direction, as one does for the five
   packages this list calls layered.
-- `packages/atif-models`: model alias registry + structured-output LLM
-  clients, one adapter per family (`openai_bedrock` for GPT-6,
-  `anthropic_bedrock` for Claude 5.5, picked by
-  `infrastructure.providers.build_structured_provider`). No other package
-  hardcodes a Bedrock LLM model id (atif-embed's settings carry the
-  embedding model's default). Layered: `infrastructure` > `domain`.
-- `packages/atif-analytics`: the LLM pipelines that spend money at
-  Bedrock and are checkpointed per session (classify, conflicts, friction,
+- `packages/atif-models`: the model registry + one structured-output LLM
+  adapter for every model host. A host is who receives the calls and bills
+  them: `ATIF_SQL_LLM_HOST` is `bedrock` (the default), `openai`, `anthropic`
+  or `google`. `domain.registry` holds three tables: the models by name
+  (prices, output limit, characters per token), the id each host takes for
+  each model it serves, and the size aliases. A size is one of four classes
+  (`small`, `medium`, `large`, `xlarge`), and an alias names the same class
+  in each of the three families (`openai`, `anthropic`, `google`); the
+  module's docstring has the table. `conflicts` asks for `xlarge`,
+  `perceived` for `large`, `review` for `medium`, and the other three stages
+  for `small`. The family
+  follows the host when `ATIF_SQL_LLM_FAMILY` is unset (Bedrock runs
+  OpenAI's), and a family the host doesn't serve is refused when the settings
+  load. `infrastructure.pydantic_ai_provider` is the adapter, over
+  pydantic-ai's `direct.model_request`, built by
+  `infrastructure.providers.build_structured_provider`. On Bedrock it speaks
+  each vendor's own protocol to `bedrock-runtime` (the OpenAI Responses API
+  for GPT, Anthropic Messages through `InvokeModel` for Claude) and uses
+  neither Converse nor the `bedrock-mantle` endpoint. Retries have one owner,
+  the adapter's tenacity policy, with each SDK's own retries off. A named
+  configuration error (an authentication or permission failure, a model the host
+  does not have, a feature the model lacks, a used-up quota, AWS credentials
+  or an AWS configuration that do not resolve) raises
+  `ProviderMisconfigured`, which ends the run instead of filling the retry
+  queue. So does a client that cannot be built: a missing key or SDK, a key
+  with whitespace at an end, an `ATIF_SQL_LLM_REGION` that is not a Region
+  code, an endpoint an SDK refuses. Any other rejected request, such as a
+  prompt over the model's context window, fails its one unit, which is
+  queued for retry with the attempt counted, and the run carries on. A
+  rejection the host gives no category is the subclass `RequestRejected`,
+  which atif-analytics counts. A connection, timeout or throttling error
+  from the AWS SDK while it finds or refreshes credentials is retried like
+  any transient error. Each client is built with its vendor's own endpoint,
+  so a base-URL variable set for another tool (`OPENAI_BASE_URL`,
+  `ANTHROPIC_BASE_URL`) does not move a call, and the headers
+  `ANTHROPIC_CUSTOM_HEADERS` and `OPENAI_CUSTOM_HEADERS` name are not sent: a
+  client that would still send one is refused. On Bedrock the endpoint is
+  the one the AWS SDK resolves for `bedrock-runtime`, so a person's AWS
+  endpoint configuration and `AWS_CA_BUNDLE` are honored. SECURITY.md lists
+  the variables that still reach a client (`OPENAI_ORG_ID`, the proxy
+  variables). `infrastructure.readiness` says whether a host has a
+  credential, by presence alone and without calling the host, and its report
+  holds variable names and no value. Its static mode, which `status` uses,
+  reads the environment and the two AWS files and starts no program: where
+  the AWS credential chain alone could tell, the report is not checked. The credential is the one each host's SDK
+  reads from the environment (`HOST_KEY_VARIABLES`); no `ATIF_SQL_` setting
+  holds a key. No other package writes a chat model id, for any host: the
+  registry is the one place, and each id and price there carries where and
+  when it was read (atif-embed's provider table carries the embedding
+  models' defaults). Layered: `infrastructure` > `domain`.
+- `packages/atif-analytics`: the LLM pipelines that spend money at the
+  selected model host and are checkpointed per session (classify, conflicts, friction,
   perceived, narrate, review; see `PIPELINE_NAMES` in
   `infrastructure/sqlite_state/checkpointer.py`, which spells friction
   `user_friction`). The first four read human turns only
@@ -114,8 +158,9 @@ wheel bundles every member; members under `packages/*`):
   (`atif_models.domain.registry.with_full_output`), so a narration isn't cut
   short; a call that stops on length writes no row.
   `ATIF_SQL_LLM_MODEL_NARRATE` and `ATIF_SQL_LLM_EFFORT_NARRATE` pick a
-  named model (`atif_models.domain.registry.NAMED_MODELS`) and a reasoning
-  effort for narrate alone. The caches are
+  model by name (one `atif_models.domain.registry.resolve_model` accepts, as
+  `name` or `host:name`) and a reasoning effort for narrate alone; each of
+  the six stages has such a model setting. The caches are
   append-only and a stream's read position is its last window row, so a
   session that resumes continues each stream from there. It runs only
   under `atif-sql analyze --narrate`, so an unattended `analyze` doesn't
@@ -135,8 +180,12 @@ wheel bundles every member; members under `packages/*`):
   A finding's identity is `finding_key` (session, heading, anchor step). An
   operator's goal file (`ATIF_SQL_REVIEW_GOAL_FILE`) goes last in each
   prompt as one JSON string and, with the checklist, makes the
-  `rubric_digest` on every row. Review defaults to a model from another
-  vendor than the narrate stage's (`ATIF_SQL_LLM_MODEL_REVIEW`), skips turn audits, and runs
+  `rubric_digest` on every row. Review names its model
+  (`ATIF_SQL_LLM_MODEL_REVIEW`): unset, it is Claude Sonnet 5.5 on a host
+  that serves it (`bedrock`, `anthropic`), which on the default host is
+  another vendor's model than the narrate stage's, and the host's `medium`
+  model elsewhere. `host:name` reaches another vendor with a second
+  credential. Review skips turn audits, and runs
   only under `atif-sql analyze --review`. Session data comes through the
   `SessionSource` port (`domain.ports`): the default reads each session's
   `trajectory.json` and `edges.jsonl`, and atif-cli plugs in the lake's
@@ -144,18 +193,58 @@ wheel bundles every member; members under `packages/*`):
   `domain.transcript.step_event`, so the projection rules are written once.
   No pipeline judges how a session ended, and there is no trajectory,
   cluster, terms or community pipeline: outcome is the deterministic
-  `session_outcomes` view in atif-duck. Layered: `application` >
+  `session_outcomes` view in atif-duck. `application.analyze.check_analyze_hosts`
+  says whether each host a run's stages call has a credential, and atif-cli
+  asks it before a real run does any work (exit 78, `host_not_ready`). A
+  pipeline that draws a `ProviderMisconfigured` writes the units that
+  succeeded and then raises it
+  (`use_cases._shared.hold_back_misconfigured`). Each stage also keeps a
+  `use_cases._shared.RejectionWatch`: when three or more of its units are
+  rejected with no named cause, the host has answered nothing in the stage,
+  and no unit failed another way, the stage queues those units with the
+  attempt counted and ends the run the same way. One or two such units are
+  queued and the run carries on. Layered: `application` >
   `infrastructure` > `domain`.
-- `packages/atif-embed`: two providers, EmbeddingGemma 2 on this machine through ONNX Runtime
-  (`ATIF_SQL_EMBED_PROVIDER=gemma`, the optional `local` extra) or Cohere Embed v4
-  on Bedrock (`cohere`, paid) + a Lance
+- `packages/atif-embed`: the embedding providers, one row each in
+  `domain.provider_table`, + a Lance
   store written through DuckDB's lance extension (no `lancedb`; a guard test
-  fails on any import of it) + the backfill and orphan-prune use cases. With the
+  fails on any import of it) + the backfill and orphan-prune use cases. A row
+  holds a provider's default model, widths, store directory, stamp, batch
+  size, character cap, key variables, install extra, and whether a call bills:
+
+  | `ATIF_SQL_EMBED_PROVIDER` | Model (default) | Width (default) | Where a call goes | Key | Install |
+  | --- | --- | --- | --- | --- | --- |
+  | `gemma` | EmbeddingGemma 2 | 768 | This machine, through ONNX Runtime; free | None | the `local` extra |
+  | `cohere` | `global.cohere.embed-v4:0` | 1024 | Amazon Bedrock; paid | AWS credentials, or `AWS_BEARER_TOKEN_BEDROCK` | default |
+  | `openai` | `text-embedding-3-large` | 1024 | The OpenAI API; paid | `OPENAI_API_KEY` | default |
+  | `google` | `gemini-embedding-2` | 768 | The Gemini API; paid | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | default |
+  | `cohere-api` | `embed-v5.0-pro` | 1024 | The Cohere API; paid | `CO_API_KEY` | the `cohere` extra |
+
+  Three adapters sit behind the port, one per kind of row:
+  `infrastructure.gemma_local`, `infrastructure.cohere_bedrock` (hand-written,
+  boto3), and `infrastructure.pydantic_ai_embedder` for the three vendor APIs.
+  Adding a provider is a row plus a model class in that last adapter. With the
   provider unset, `EmbedSettings.for_corpus` decides from the corpus's stores
-  (`domain.provider_default` states the rule): a corpus that holds a Cohere store keeps
-  `cohere`, and every other corpus gets `gemma`, so nothing is paid unless a store or the
-  variable says so. A store counts once vectors have been written to it, and a store named by
-  `ATIF_SQL_LANCE_URI` that can't be read is never guessed at (exit 78 with what to run). Under
+  (`domain.provider_default` states the rule): a corpus that holds a store
+  from one paid provider keeps that provider, a corpus that holds none gets
+  `gemma`, and a corpus that holds stores from two or more paid providers is
+  undecided (exit 78, naming them). An API key in the environment does not
+  change the answer, so nothing is paid unless a store or the variable says
+  so. A store counts once vectors have been written to it, and a store named by
+  `ATIF_SQL_LANCE_URI` that can't be read, or whose stamp no row claims, is
+  never guessed at (exit 78 with what to run). A rejected or missing key, or
+  a model the vendor does not have, ends the run
+  (`EmbeddingProviderMisconfigured`, exit 78) instead of leaving every row
+  unembedded. So does a call under a vendor API that ends with three or more
+  texts refused one at a time, no request answered since the embedder was
+  built, and no request lost to a transient failure or a used-up quota. One
+  or two refused texts cost their own rows and the run carries on. A vendor
+  key with whitespace at an end is refused before any request (exit 78), a
+  lone surrogate in a text is sent as U+FFFD, and the `openai` provider
+  sends none of the headers `OPENAI_CUSTOM_HEADERS` names. Nine answers in a
+  row that hold another number of vectors than texts stop the call with
+  `EmbeddingProviderUnavailable`, which is not terminal, and the rows
+  embedded so far are kept. Under
   `--all-corpora` one provider reads every corpus, a mix reads locally, and a warning names each
   corpus left out. The local model runs in one of two variants
   (`ATIF_SQL_GEMMA_VARIANT`), which write different vector spaces and so have a store and a
@@ -163,9 +252,11 @@ wheel bundles every member; members under `packages/*`):
   `fp32` (`embeddings_lance_gemma`, `google/embeddinggemma-2`), which reads a store the
   PyTorch model wrote. `onnxruntime`, `tokenizers`, `numpy`, and
   `huggingface-hub` load only inside the Gemma adapter, by name, and
-  the lean-import test forbids them on `import atif_cli.app`. A real run checks the extra is
-  installed before it downloads or writes anything and exits 78 with the install command
-  when it isn't. Discovery reads the lake's `steps`
+  the lean-import test forbids them on `import atif_cli.app`; pydantic-ai and
+  the vendor SDKs load only inside the adapter that calls them. A real run
+  checks that the provider's extra is installed and, for a vendor API, that
+  its key variable is set, before it downloads or writes anything, and exits
+  78 with what to do when one is missing. Discovery reads the lake's `steps`
   through the `LakeStepsPort` port (atif-cli implements it over atif-duck's
   `infrastructure.lake_steps`), and falls back to the per-session reader.
   Layered: `application` > `infrastructure` > `domain`.
@@ -278,16 +369,21 @@ Rules of the road:
   three crontab lines for `scripts/atif-sql-refresh.sh` and writes nothing;
   `cron status` reads the lanes' locks and log. The `materialize` lane (every
   10 minutes) converts what moved, which calls no model, and then runs
-  `atif-sql embed --limit 500` for each Claude Code corpus, a Bedrock call
-  under the `cohere` provider and free under the local one. The `llm` lane (daily) runs `atif-sql analyze --no-dry-run
+  `atif-sql embed --limit 500` for each Claude Code corpus, a paid call under
+  a hosted embedding provider and free under the local one. The `llm` lane (daily) runs `atif-sql analyze --no-dry-run
   --llm-only` with `--max-sessions` and `--max-cost-usd` at 1,000,000 each,
   past anything a corpus reaches: the four default stages, never narrate or
   review. The `compact` lane (nightly) runs `lake compact` and the vector
   probe, and calls no model. `--no-dry-run` appears once in the script's
   executable code, and `scripts/atif-sql-refresh-selftest.sh` counts it and
   holds every flag the script passes to the installed CLI's `--help`, so run
-  the selftest after a change to the script or to a flag it passes.
-  SECURITY.md says what each paid call sends.
+  the selftest after a change to the script or to a flag it passes. The
+  script exports a Bedrock bearer token from one file and reads the vendors'
+  API keys from another (`ATIF_SQL_API_KEYS_FILE`, parsed and never sourced),
+  so a key does not sit on a crontab line. It hands those keys to `embed`,
+  to `analyze --no-dry-run` and to `status`, and starts `materialize` and
+  the compact lane without one. SECURITY.md says what each paid call
+  sends, and to whom.
 - loguru only, never stdlib logging (ruff banned-api enforces it).
 - SQL text is constants only. No corpus path may be spliced into a statement:
   `read_json(?)` takes globs and file lists as bound parameters, parquet file
@@ -641,7 +737,7 @@ SQL over the views. Recall comes first here because it's the common one.
    unless `--since` says otherwise, returns 20 hits (`-k`), and says
    `"more": true` when it cut some off. `atif-sql search '<text>' --mode
    dense` ranks step messages by meaning instead: it embeds the query first
-   (a Bedrock call under the `cohere` provider) and needs the store
+   (a paid call under a hosted embedding provider) and needs the store
    `atif-sql embed` fills: with no store, or an empty one, it exits 2
    (`no_embeddings`). It always returns its nearest steps, however far, so
    read `sim`. `atif-sql search '<text>' --mode hybrid` fuses the two
@@ -653,7 +749,7 @@ SQL over the views. Recall comes first here because it's the common one.
    found it; the dense one sees only an embedded step's message, so a
    `lexical` hit is no weaker for lacking `dense`. Under the local provider a
    step counts as found by meaning at a similarity of 0.76 or more, so a
-   hybrid search can come back empty; under `cohere` there is no floor.
+   hybrid search can come back empty; under a hosted provider there is no floor.
    `ranking` in the output names the mode, the provider, and the floor.
 3. `atif-sql read <ref>`: the passage, word for word, each step with its
    message, tool calls, and tool results (most steps hold no message text
@@ -713,7 +809,7 @@ and `packages/atif-cli/tests/test_agent_rules.py` holds each bold rule to it:
    --since 7d`, `find --since 7d`). `find` scans, so the window is also what
    keeps it fast, and `search` ranks the whole history unless it is given
    one. An empty result is the plain case. `search --mode dense` is never
-   empty, and `--mode hybrid` under the `cohere` provider isn't either: each
+   empty, and `--mode hybrid` under a hosted embedding provider isn't either: each
    returns its nearest steps, so a hit there is not a reason to stop.
 2. **Before answering, search the days after a hit for the same terms. The
    latest statement wins.** A decision, a path, or a number stated in one
@@ -747,7 +843,8 @@ and `packages/atif-cli/tests/test_agent_rules.py` holds each bold rule to it:
    can call a paid model.** A hint or a
    warning that names one of them is not the person's say-so. A `search`
    is free unless one of those two modes runs on a corpus whose embedding
-   provider is `cohere`. With no `--mode` the mode is `lexical`, which calls
+   provider is a hosted one (`cohere`, `openai`, `google` or `cohere-api`).
+   With no `--mode` the mode is `lexical`, which calls
    no model, unless `ATIF_SQL_SEARCH_MODE` names another: check the variable
    before treating a `search` with no `--mode` as free.
 
@@ -797,12 +894,14 @@ values.
    classification, conflict, friction and perceived-error views; add
    `--narrate` for `session_narration`, `session_stories` and
    `subagent_stories`, and `--review` for `session_findings` and
-   `session_reviews`. Each real run spends at Bedrock, within three bounds:
+   `session_reviews`. A real run calls the model host
+   `ATIF_SQL_LLM_HOST` names (Amazon Bedrock by default; a stage whose model
+   setting is `host:name` calls that host), within three bounds:
    sessions whose last step is inside `--since-days` (30), the newest
    `--max-sessions` of them a stage (50), and `--max-cost-usd` across the
    stages (25.0). A view whose stage has never run doesn't bind, and a query
-   that names it exits 65. `requires: vss` needs an `atif-sql embed` run, which is paid under the
-   `cohere` provider: `atif-sql embed --all --dry-run` previews it, and `--limit N` or `--all` runs
+   that names it exits 65. `requires: vss` needs an `atif-sql embed` run, which is paid under a
+   hosted embedding provider: `atif-sql embed --all --dry-run` previews it, and `--limit N` or `--all` runs
    it (a bare `embed` exits 64: a real run needs an explicit scope). For semantic search over TEXT,
    prefer `atif-sql search --mode dense 'query'`, which embeds the text first, then runs
    its own cosine kNN over `message_embeddings` (the ranking `semantic_search`

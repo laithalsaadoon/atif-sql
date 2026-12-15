@@ -521,6 +521,14 @@ derived example that actually executes (or a documented `EXCLUSIONS` entry, in t
 `examples.py`). The tests
 in `packages/atif-duck/tests/` fail until that is true.
 
+**A chat model, a model host, or an embedding provider.** A chat model is a `ModelCard` in
+`atif_models/domain/registry.py` and its id under each host that serves it in `HOST_MODEL_IDS`,
+each with the page it was read from and the date. No other package writes a chat model id. An
+embedding provider is a row in `atif_embed/domain/provider_table.py` and, for a vendor's API, a
+model class in `atif_embed/infrastructure/pydantic_ai_embedder.py`. A host or provider with a
+key variable of its own adds it to the test fixtures that clear credentials ("Never spend money
+in a test"), and a setting it adds needs its row in `docs/reference/configuration.md`.
+
 **A record type, subtype, or payload type.** The converter's taxonomy and the allowlist of
 known record shapes move together, and `conformance/tests/test_conformance_known_shapes.py`
 fails until they agree: an enum member in `domain/fidelity.py` or `domain/codex_fidelity.py`,
@@ -596,9 +604,16 @@ materialize, so read the diff as a pricing change.
 
 ## Never spend money in a test
 
-These paths call Amazon Bedrock and bill the caller: `atif-sql analyze` (the LLM
-pipelines), `atif-sql embed` (Cohere Embed v4), and `atif-sql search --mode dense`, which
-embeds its query the same way (a plain `atif-sql search` ranks text and calls no model). The two bulk paths are guarded, and the guards are part of the
+Three paths can call a paid model host and bill the caller:
+
+- `atif-sql analyze --no-dry-run` (the LLM pipelines) calls the host `ATIF_SQL_LLM_HOST`
+  names, which is Amazon Bedrock or the OpenAI, Anthropic, or Gemini API.
+- `atif-sql embed` calls the embedding provider when it is a hosted one: Cohere Embed v4 on
+  Amazon Bedrock, or the OpenAI, Gemini, or Cohere API.
+- `atif-sql search` in its `hybrid` and `dense` modes embeds its query through the same
+  provider (a plain `atif-sql search` ranks text and calls no model).
+
+The two bulk paths are guarded, and the guards are part of the
 contract. The local provider (`ATIF_SQL_EMBED_PROVIDER=gemma`) bills nothing but downloads
 its model on first use, so its tests run a fake ONNX session and a fake of the `tokenizers`
 library instead, and pass with or without the `local` extra installed:
@@ -607,8 +622,25 @@ library instead, and pass with or without the `local` extra installed:
 - `embed` refuses a real run with no scope: no `--limit` and no `--all` exits 64.
 
 The test suite must stay offline: fake the port, never the credential. If a
-change makes a Bedrock call reachable from `pytest`, that is a defect in the
+change makes a call to any of those hosts reachable from `pytest`, that is a defect in the
 change.
+
+The adapter tests stand in for the model at three depths, and a test for a new host or
+provider takes the shallowest one that can fail on the defect it guards:
+
+| Stand-in | Where | What it shows |
+| --- | --- | --- |
+| A fake of the port | The pipeline tests in `packages/atif-analytics/tests` and the command tests in `packages/atif-cli/tests` | What a pipeline or a command does with an answer or an error. No adapter runs. |
+| A scripted pydantic-ai model behind the adapter's factory | `packages/atif-models/tests/test_pydantic_ai_provider.py` passes a `FunctionModel` as `model_factory`, and `packages/atif-embed/tests/test_pydantic_ai_embedder.py` passes a fake `EmbeddingModel` | What the adapter asks for, and how it maps a response or one of pydantic-ai's errors: retries, refusals, truncation, usage, the error taxonomy. |
+| The host's real model class and SDK client over a mock HTTP transport | `packages/atif-models/tests/test_provider_wire.py`, `packages/atif-embed/tests/test_embedder_wire.py`, and `packages/atif-analytics/tests/test_rejected_unit.py`, which runs the real `classify` pipeline over that adapter | The request each host would receive, read as bytes, the URL it goes to, and each host's own response and error JSON. It is the gate on what pydantic-ai puts on the wire for each host. |
+
+Those suites start every test with no credential. A fixture that every test gets, in
+`packages/atif-models/tests/conftest.py` and in `packages/atif-cli/tests/conftest.py`, removes
+the key variables, the AWS credential variables, and the endpoint variables, points the AWS
+config files at nothing, and turns the instance metadata service off. The embedder's test
+file removes its providers' key variables the same way. A test that needs a host to look
+configured sets a made-up value itself. A new host or provider adds its key variable to those
+fixtures in the same change.
 
 One test runs the real local model, and only when asked: it checks that the `fp32` variant
 writes the vectors recorded from the PyTorch model in

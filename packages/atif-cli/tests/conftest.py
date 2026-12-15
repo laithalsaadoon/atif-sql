@@ -20,21 +20,45 @@ _AWS_CREDENTIAL_VARIABLES = (
     "AWS_CONTAINER_CREDENTIALS_FULL_URI",
 )
 
+#: The variables the vendors' own SDKs read a key from: the model hosts
+#: ``openai``, ``anthropic`` and ``google``, and the embedding providers
+#: ``openai``, ``google`` and ``cohere-api``. ``ANTHROPIC_AUTH_TOKEN`` is the
+#: Anthropic SDK's bearer-token alternative to its API key.
+_API_KEY_VARIABLES = (
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "GOOGLE_API_KEY",
+    "GEMINI_API_KEY",
+    "CO_API_KEY",
+)
+
+#: The variables that send a vendor SDK's requests to another endpoint when a
+#: client is built without one. atif-sql's adapters name each vendor's own
+#: endpoint, so these do not move its calls; a developer's shell can hold them
+#: for another tool, and the tests run without them all the same, so that a
+#: client built any other way has no gateway to reach.
+_BASE_URL_VARIABLES = (
+    "OPENAI_BASE_URL",
+    "ANTHROPIC_BASE_URL",
+)
+
 
 @pytest.fixture(autouse=True)
-def no_aws_credentials(
+def no_model_credentials(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
 ) -> None:
-    """No test in this package holds a credential that a call to Amazon Bedrock could bill.
+    """No test in this package holds a credential that a paid model call could bill.
 
-    ``embed``, ``analyze`` and ``search`` in its ``hybrid`` and ``dense``
-    modes call a paid model when the environment lets them. The tests replace
-    those calls with stand-ins, and one that forgot to, or a command line
-    that came to mean something new, must fail on a missing credential and
-    never spend. A test that needs credentials to be present sets made-up
-    ones itself, after this fixture.
+    ``embed``, ``analyze --no-dry-run`` and ``search`` in its ``hybrid`` and
+    ``dense`` modes call a paid model when the environment lets them: on
+    Amazon Bedrock with AWS credentials, or on a vendor's own API with that
+    vendor's key. The tests replace those calls with stand-ins, and one that
+    forgot to, or a command line that came to mean something new, must fail
+    on a missing credential and never spend. A test that needs a credential
+    to be present sets a made-up one itself, after this fixture.
     """
-    for name in _AWS_CREDENTIAL_VARIABLES:
+    for name in (*_AWS_CREDENTIAL_VARIABLES, *_API_KEY_VARIABLES, *_BASE_URL_VARIABLES):
         monkeypatch.delenv(name, raising=False)
     nowhere = tmp_path_factory.getbasetemp() / "no-aws-files"
     monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(nowhere / "credentials"))

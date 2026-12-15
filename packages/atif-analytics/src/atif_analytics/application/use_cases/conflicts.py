@@ -60,12 +60,14 @@ from atif_analytics.application.prompts import (
     transcript_prompt,
 )
 from atif_analytics.application.use_cases._shared import (
+    RejectionWatch,
     RunBudget,
     build_cache,
     build_checkpoint,
     build_provider,
     build_retry_queue,
     gather_under_budget,
+    hold_back_misconfigured,
     pipeline_usage,
     write_chunk_size,
     write_refusal_audit,
@@ -218,12 +220,13 @@ async def _conflicts_async(
     i = 0
     chunk_index = 0
     total_chunks = (len(pending) + chunk_size - 1) // chunk_size
+    watch = RejectionWatch(provider, "conflicts")
     while i < len(pending):
         chunk_index += 1
         t0 = time.monotonic()
         # Budget-checked sub-batches; ``i`` advances by what was actually
         # SENT so a mid-chunk stop leaves the remainder unstamped. Conflicts
-        # runs on the LARGE model over full transcripts, so this is the
+        # runs on the XLARGE model over full transcripts, so this is the
         # stage where one unchecked gather overshoots hardest.
         chunk, results = await gather_under_budget(
             pending[i : i + chunk_size],
@@ -233,6 +236,7 @@ async def _conflicts_async(
                 schema=ConflictsResult,
             ),
             budget=budget,
+            watch=watch,
         )
         if not chunk:
             logger.warning(
@@ -244,6 +248,7 @@ async def _conflicts_async(
             )
             break
         i += len(chunk)
+        chunk, results, misconfigured = hold_back_misconfigured(chunk, results, watch)
         now = datetime.now(UTC)
 
         rows: list[dict[str, Any]] = []
@@ -344,6 +349,10 @@ async def _conflicts_async(
             errors,
             time.monotonic() - t0,
         )
+        if misconfigured is not None:
+            # What the other units produced is written and stamped above; the
+            # host rejects every call, so the run ends here.
+            raise misconfigured
 
     logger.info(
         "conflicts: processed {} sessions, wrote {} pair rows", processed_sessions, written_pairs
@@ -424,6 +433,7 @@ def detect_conflicts(
             "estimated_cost_usd": round(cost, 4),
             "max_sessions_per_run": max_sessions,
             "max_cost_usd_per_run": settings.llm_max_cost_usd_per_run,
+            "host": spec.host,
             "model": spec.model_id,
             "since_days": since_days,
             "limit": limit,

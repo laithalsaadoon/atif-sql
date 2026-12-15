@@ -27,8 +27,8 @@
 # clean, because the vulnerability database moves and the code does not.
 #
 # No secret and no cloud credential. Every scanner here reads the repository and a public
-# advisory database; none of them calls Amazon Bedrock, and the three atif-sql commands that
-# do are absent from every task this job runs.
+# advisory database; none of them calls a model host, and the three atif-sql commands that
+# can are absent from every task this job runs.
 name: security
 on:
   push:

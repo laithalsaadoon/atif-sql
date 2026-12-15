@@ -5,7 +5,7 @@
 :func:`estimate_cost_tokens` is the back-of-envelope dollar projection every
 ``--dry-run`` path uses to price a pending batch of classification calls. It
 is pure arithmetic over token counts and a ``(input_rate, output_rate)``
-$/MTok tuple — no DuckDB, no Bedrock, no settings — so it belongs in the
+$/MTok tuple — no DuckDB, no model host, no settings — so it belongs in the
 domain hexagon.
 
 Distinct from :func:`atif_models.domain.registry.estimate_cost`, which prices

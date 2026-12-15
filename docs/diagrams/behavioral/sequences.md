@@ -43,8 +43,8 @@ sequenceDiagram
 
 Sources, in dispatch order:
 
-- CLI materialize: `packages/atif-cli/src/atif_cli/app.py:1018`; the use case called at `:1150`
-  with the converter (`:1153`) and the lake sink (`:1137-1138`); report rendered at `:1180`.
+- CLI materialize: `packages/atif-cli/src/atif_cli/app.py:1023`; the use case called at `:1155`
+  with the converter (`:1158`) and the lake sink (`:1142-1143`); report rendered at `:1221`.
 - materialize UC: `packages/atif-corpus/src/atif_corpus/application/materialize.py:1501`;
   `read_watermark` at `:425` called from `:1624`, `scan_sources` called at `:1626`, `build_plan` called
   at `:1700`, the sink ledger's `intend` at `:1716`, `_write_session` at `:613` called from `:778`,
@@ -119,34 +119,34 @@ sequenceDiagram
 
 Sources, in dispatch order:
 
-- CLI query: `packages/atif-cli/src/atif_cli/app.py:1887`; `_refuse_root` at `:2070`, the output
-  caps resolved at `:2084`, `duckdb.connect()` at `:2119`, `_configure_query_resources` at `:2123`,
-  the lake attached at `:2125`, `register` called at `:2129`,
-  `_harden_query_connection` at `:641` called from `:2144`, the statement kinds checked at `:2151`
-  against the allowlist at `:570`, caller SQL executed at `:2180`, emit at `:2186`.
+- CLI query: `packages/atif-cli/src/atif_cli/app.py:2128`; `_refuse_root` at `:2311`, the output
+  caps resolved at `:2325`, `duckdb.connect()` at `:2358`, `_configure_query_resources` at `:2362`,
+  the lake attached at `:2364`, `register` called at `:2368`,
+  `_harden_query_connection` at `:646` called from `:2383`, the statement kinds checked at `:2390`
+  against the allowlist at `:575`, caller SQL executed at `:2419`, emit at `:2425`.
 - atif_duck lake: `attach_lake_for_query` at
   `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1094`, which loads the extension without
   installing it and attaches the published catalog copy read-only (`:1114-1115`), and returns the
   reason when the lake can't serve the corpus (`:1121-1131`).
-- atif_duck register: `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2319`, whose
-  order is fixed at `:2409-2431`: `register_lake_raw`
+- atif_duck register: `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2333`, whose
+  order is fixed at `:2424-2446`: `register_lake_raw`
   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1140`) when a lake is attached and
-  `register_raw` (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:638`) otherwise,
-  then `register_views` `:1025`, `register_vss` `:1696`, `register_macros` `:2002`,
+  `register_raw` (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:642`) otherwise,
+  then `register_views` `:1029`, `register_vss` `:1700`, `register_macros` `:2016`,
   the authorship surface, the `find_text` macro, and the analytics pair.
 - DuckDB in-process: the connection opened by the CLI; the sandbox settings and
-  `lock_configuration` are issued against it at `packages/atif-cli/src/atif_cli/app.py:701-710`.
+  `lock_configuration` are issued against it at `packages/atif-cli/src/atif_cli/app.py:706-715`.
 - lake and corpus files: on the lake path, the Parquet files of the attached snapshot, each granted
   by name (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1081-1091`). On the per-session
   path, session globs read through `read_json` at
-  `packages/atif-duck/src/atif_duck/infrastructure/registry.py:755-770`. The analytics parquets bind
+  `packages/atif-duck/src/atif_duck/infrastructure/registry.py:759-774`. The analytics parquets bind
   through `packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191`, with the analytics
   macros at `:316`.
 - Lance store: written by atif-embed and read here, both through DuckDB's lance extension;
-  `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1757-1776` loads it and ATTACHes the
-  store (installing it is `install_lance_extension` at `:1680`, behind `atif-sql embed`); the
-  stamped `(model, dim)` identity is read at `:1824` and checked by
-  `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:54`.
+  `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1761-1780` loads it and ATTACHes the
+  store (installing it is `install_lance_extension` at `:1684`, behind `atif-sql embed`); the
+  stamped `(model, dim)` identity is read at `:1818` and checked by
+  `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:56`.
 - stdout emitter: `packages/atif-cli/src/atif_cli/output.py:374`, which stops a row past
   `--max-rows`, clips cells past `--max-cell-chars`, and writes the envelope object for a JSON
   result that was cut (`:440-447`); a registration failure routes
@@ -158,7 +158,7 @@ The retrieval loop: a `find` hit carries a step reference, and `read` opens it. 
 `describe` open the same connection and run three statements each: an id page, a check for
 `session_stories`, and the lines for `sessions`
 (`packages/atif-cli/src/atif_cli/sessions.py:217`, `:234`, `:235`); a `DESCRIBE`, a count, and
-two sample rows for `describe` (`packages/atif-cli/src/atif_cli/describe.py:84`, `:88-93`, `:97`).
+two sample rows for `describe` (`packages/atif-cli/src/atif_cli/describe.py:85`, `:89-94`, `:98`).
 
 ```mermaid The retrieval loop: find parses its flags, opens the registered connection without the sandbox, runs the find text macro once, and prints hits that each carry a step reference; read parses that reference, resolves the session, plans the window, reads it through the transcript macro, and prints it under a character budget.
 sequenceDiagram
@@ -196,19 +196,19 @@ Sources, in dispatch order:
   the connection opened at `:875`, `resolve_session` at `:650` called from `:887`, `plan_window` at
   `:214` called from `:910`, the window read with `WINDOW_SQL` (`:611`) at `:923`, and
   `apply_budget` at `:391` called from `:933`.
-- registered_connection: `packages/atif-cli/src/atif_cli/app.py:2385`; it refuses root at `:2424`,
-  attaches the lake at `:2468`, and registers without the embeddings surface at `:2219`. It applies
+- registered_connection: `packages/atif-cli/src/atif_cli/app.py:2653`; it refuses root at `:2692`,
+  attaches the lake at `:2736`, and registers without the embeddings surface at `:2458`. It applies
   no sandbox, because the statements are the CLI's own with every value bound; `describe` binds
   none and names only a view the static catalog lists.
 - DuckDB in-process: the `find_text` macro at
   `packages/atif-duck/src/atif_duck/infrastructure/find_text.py:136` and the `transcript` macro at
-  `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2235`.
+  `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2249`.
 
 ## `analyze`: one judgment stage
 
 Classify is the exemplar. Conflicts, friction, and perceived make the same calls.
 
-```mermaid One judgment stage of analyze: the orchestrator builds one reader over the session source, the stage checks the checkpoint, renders a session's transcript, calls the provider adapter, which calls Bedrock, and writes a Parquet part.
+```mermaid One judgment stage of analyze: the orchestrator builds one reader over the session source, the stage checks the checkpoint, renders a session's transcript, calls the provider adapter, which sends one request to the model host the stage's settings select, and writes a Parquet part.
 sequenceDiagram
     participant CLI as CLI analyze
     participant ORCH as run_analyze
@@ -216,8 +216,9 @@ sequenceDiagram
     participant SRC as session source
     participant LLM as LLM stages
     participant PV as provider adapter
-    participant BR as Bedrock runtime
+    participant MH as model host
     participant AN as analytics dir
+    CLI->>CLI: real run only, each host the stages call has a credential
     CLI->>ORCH: run_analyze(source)
     ORCH->>RD: CorpusReader(source)
     ORCH->>LLM: stage fns
@@ -227,21 +228,30 @@ sequenceDiagram
     RD->>SRC: load steps (lake rows, or the session's files)
     SRC-->>RD: StepEvent rows
     LLM->>PV: classify_structured()
-    PV->>BR: invoke_model()
-    BR-->>PV: response JSON
+    PV->>MH: model_request()
+    MH-->>PV: response text and usage
     PV-->>LLM: schema instance
     LLM->>AN: write_part
 ```
 
 Sources, in dispatch order:
 
-- CLI analyze: `packages/atif-cli/src/atif_cli/app.py:2507`; settings resolved at `:2620-2628`,
-  the lake's session source opened at `:2636`, `run_analyze` called at `:2638`.
-- run_analyze: `packages/atif-analytics/src/atif_analytics/application/analyze.py:45`; the
-  `stages` list at `:117-124`, each stage invoked at `:145`.
+- CLI analyze: `packages/atif-cli/src/atif_cli/app.py:2773`; settings resolved at `:2928-2936`,
+  the lake's session source opened at `:2957`, `run_analyze` called at `:2959`.
+- The credential check: with `--no-dry-run` the command calls `check_analyze_hosts`
+  (`packages/atif-analytics/src/atif_analytics/application/analyze.py:103`) before it opens the
+  lake, and exits 78 when no credential can be confirmed for a host the selected stages call. The check is
+  `check_hosts` at `packages/atif-models/src/atif_models/infrastructure/readiness.py:396`: it
+  reads which key variables are set (`:51-56`), counts one that holds whitespace at an end
+  as not ready, and, for the `bedrock` host with no key variable set, asks the AWS credential
+  chain (`:224-246`). It sends no request to a model host. A dry run
+  skips it.
+- run_analyze: `packages/atif-analytics/src/atif_analytics/application/analyze.py:131`; the
+  stages of the run chosen at `:168-175`, the table of stage functions at `:224-231`, each stage
+  invoked at `:251`.
 - CorpusReader: `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:471`,
   constructed once per run at
-  `packages/atif-analytics/src/atif_analytics/application/analyze.py:74`; `session_text` at
+  `packages/atif-analytics/src/atif_analytics/application/analyze.py:181`; `session_text` at
   `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:676`.
 - session source: the `SessionSource` Protocol at
   `packages/atif-analytics/src/atif_analytics/domain/ports.py:41`, satisfied by the lake's
@@ -249,41 +259,62 @@ Sources, in dispatch order:
   `TrajectoryFileSource`
   (`packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:406`).
 - LLM stages: the classify exemplar at
-  `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:374`; structured
+  `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:387`; structured
   call dispatched at
-  `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:218`, its user
+  `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:223`, its user
   message the fenced transcript and request line built by
   `packages/atif-analytics/src/atif_analytics/application/prompts.py:1086`.
 - provider adapter: built once per stage by
-  `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:36` through
+  `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:47` through
   `build_structured_provider` at
   `packages/atif-models/src/atif_models/infrastructure/providers.py:20`, which returns
-  `OpenAiBedrockProvider` for the default `openai` family
-  (`packages/atif-models/src/atif_models/infrastructure/openai_bedrock.py:81`;
-  `classify_structured` at `:149`, response parsed into the schema instance at `:201`)
-  and `AnthropicBedrockProvider` for `anthropic`
-  (`packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:130`;
-  `classify_structured` at `:185`, response parsed at `:239`).
-- Bedrock runtime: blocking `invoke_model` at
-  `packages/atif-models/src/atif_models/infrastructure/openai_bedrock.py:193` and
-  `packages/atif-models/src/atif_models/infrastructure/anthropic_bedrock.py:231`, on the
-  `bedrock-runtime` client both adapters build through
-  `packages/atif-models/src/atif_models/infrastructure/bedrock_common.py:88`.
+  `PydanticAiStructuredProvider`, the one adapter for every host and family, bound to the
+  stage's `ModelSpec`
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1044`;
+  `classify_structured` at `:1121`, the request sent under the retry policy at `:1189-1205`, usage
+  recorded at `:1347-1352`, and the response text parsed into the schema instance at `:1369-1381`).
+  Building it makes no client and reads no credential (`:1053-1057`), so a dry run builds one too.
+- model host: the `host` of the stage's `ModelSpec`, which
+  `packages/atif-models/src/atif_models/infrastructure/settings.py:188` resolves from
+  `ATIF_SQL_LLM_HOST` (`:56`, `bedrock` when unset) or from a `host:name` value of the stage's
+  model setting. The adapter sends one `pydantic_ai.direct.model_request` per attempt
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1203`) on the
+  pydantic-ai model that `build_model` builds on the first call (`:833`, `:1091-1119`). On
+  `bedrock` that is the OpenAI Responses API under `/openai/v1` of the `bedrock-runtime`
+  endpoint the AWS SDK resolves for the Region, for a GPT model (`:539-559`, `:712-721`), and
+  Anthropic Messages through `InvokeModel` on the same endpoint for a Claude model
+  (`:804-819`). On `openai`, `anthropic`, and `google` it is the vendor's own API, at the
+  vendor's own endpoint, with the key from the environment (`:278-282`, `:723-729`,
+  `:770-778`, `:827-830`).
 - analytics dir: `<corpus_root>/analytics/`, defined at
   `packages/atif-analytics/src/atif_analytics/domain/layout.py:62`, holding both the sharded parquet
   caches (`write_part`
   `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:90`, called at
-  `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:282`) and the single
+  `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:289`) and the single
   SQLite WAL `state.db`
   (`packages/atif-analytics/src/atif_analytics/domain/layout.py:117`).
 - analytics dir, SQLite arm: `filter_unchanged`
   `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/checkpointer.py:139` called
-  at `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:115`;
+  at `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:119`;
   `mark_completed`
   `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/checkpointer.py:302` called
-  at `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:290`; retry drain
+  at `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:297`; retry drain
   `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/retry_queue.py:265` called
-  at `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:124`.
+  at `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:128`.
+
+A host that rejects a call for a reason no retry changes raises `ProviderMisconfigured`
+(`packages/atif-models/src/atif_models/domain/ports.py:92`). The stage queues no retry for that
+unit: `hold_back_misconfigured`
+(`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:342`) takes it out
+of the chunk at
+`packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:244`, the stage
+writes and checkpoints what the other units of the chunk returned, and raises the error at
+`:317`, which ends `run_analyze`. Dispatch stops after the batch that drew the rejection
+(`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:321-322`). The
+stage's `RejectionWatch` ends the run the same way after a batch that leaves three or more
+units rejected with no named cause, none answered, and none failed another way; those units
+are queued with the attempt counted
+(`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:188-279`, `:323-324`).
 
 ## `analyze --narrate`
 
@@ -293,7 +324,7 @@ sequenceDiagram
     participant NR as _Narrator
     participant RD as CorpusReader
     participant PV as provider adapter
-    participant BR as Bedrock runtime
+    participant MH as model host
     participant AN as analytics dir
     NS->>AN: _pending: filter_unchanged, drain, blocked_units
     NS->>NR: narrate(session_id)
@@ -304,8 +335,8 @@ sequenceDiagram
         NR->>NR: plan: resume_position, plan_windows
         loop each window
             NR->>PV: classify_structured(narration_prompt)
-            PV->>BR: invoke_model()
-            BR-->>PV: intent, actions, outcome
+            PV->>MH: model_request()
+            MH-->>PV: intent, actions, outcome
             PV-->>NR: WindowNarration
             NR->>AN: session_narration row
         end
@@ -322,22 +353,22 @@ sequenceDiagram
 Sources, in dispatch order:
 
 - narrate_sessions:
-  `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:1157`; admission in
-  `_pending` at `:946`; the batches run in `_narrate_async` at `:996`, which flushes the rows at
-  `:1018` before it checkpoints at `:1059` and clears the retry queue at `:1063`.
-- `_Narrator`: `:500`; one session in `narrate` at `:708`, its inputs loaded at `:605-608`, a stream
-  and the subagents under it in `_narrate_stream` at `:725`, the windows planned at `:753` and
-  each one called at `:771`, the subagent story at `:836`, and the session story at `:914`.
+  `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:1166`; admission in
+  `_pending` at `:948`; the batches run in `_narrate_async` at `:998`, which flushes the rows at
+  `:1021` before it checkpoints at `:1063` and clears the retry queue at `:1067`.
+- `_Narrator`: `:502`; one session in `narrate` at `:710`, its inputs loaded at `:607-610`, a stream
+  and the subagents under it in `_narrate_stream` at `:727`, the windows planned at `:755` and
+  each one called at `:773`, the subagent story at `:838`, and the session story at `:916`.
 - CorpusReader: `load_full_steps`, `subagents`, and `task_notices` at
   `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:641`, `:650`, `:660`.
 - The pure steps: `split_streams`, `link_subagents`, `plan_windows`, and `resume_position` at
   `packages/atif-analytics/src/atif_analytics/domain/narration.py:366`, `:475`, `:713`, `:787`;
   the messages built by `narration_prompt` and `story_prompt` at
   `packages/atif-analytics/src/atif_analytics/application/prompts.py:1114`, `:1286`.
-- provider adapter and Bedrock runtime: as in the judgment stage, built with the model's own
+- provider adapter and model host: as in the judgment stage, built with the model's own
   output limit as the cap
-  (`packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:1195`).
-- analytics dir: the three caches written in `flush` at `:589-601`, under the directories named at
+  (`packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:1204`).
+- analytics dir: the three caches written in `flush` at `:591-603`, under the directories named at
   `packages/atif-analytics/src/atif_analytics/domain/layout.py:31-35`.
 
 ## `analyze --review`
@@ -348,7 +379,7 @@ sequenceDiagram
     participant RV as _Reviewer
     participant RD as CorpusReader
     participant PV as provider adapter
-    participant BR as Bedrock runtime
+    participant MH as model host
     participant AN as analytics dir
     RS->>AN: _pending: filter_unchanged, drain, blocked_units, narrated sessions
     RS->>RV: review(session_id)
@@ -356,14 +387,14 @@ sequenceDiagram
     RD-->>RV: steps
     RV->>AN: narrated_windows: the session's narration rows and story
     RV->>PV: classify_structured(review_triage_prompt)
-    PV->>BR: invoke_model()
-    BR-->>PV: ReviewTriage
+    PV->>MH: model_request()
+    MH-->>PV: ReviewTriage
     PV-->>RV: leads
     RV->>RV: _select, render_labeled, pack_groups
     loop each review call
         RV->>PV: classify_structured(review_prompt)
-        PV->>BR: invoke_model()
-        BR-->>PV: ReviewFindings
+        PV->>MH: model_request()
+        MH-->>PV: ReviewFindings
         PV-->>RV: findings with quotes
         RV->>RV: check_citations
     end
@@ -375,24 +406,32 @@ sequenceDiagram
 Sources, in dispatch order:
 
 - review_sessions:
-  `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:1014`; admission in
-  `_pending` at `:780`; the batches run in `_review_async` at `:860`, which flushes at `:882`
-  before it checkpoints at `:914` and clears the retry queue at `:918`.
-- `_Reviewer`: `:323`; one session in `_review` at `:521`, the steps loaded at `:524`, the narrated
-  windows located at `:532`, the triage call at `:540`, the windows chosen at `:556`, the steps
-  labeled at `:567` and packed into calls at `:570`, each review call at `:580`, and the citation
-  check at `:685`.
+  `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:1023`; admission in
+  `_pending` at `:782`; the batches run in `_review_async` at `:862`, which flushes at `:885`
+  before it checkpoints at `:918` and clears the retry queue at `:922`.
+- `_Reviewer`: `:325`; one session in `_review` at `:523`, the steps loaded at `:526`, the narrated
+  windows located at `:534`, the triage call at `:542`, the windows chosen at `:558`, the steps
+  labeled at `:569` and packed into calls at `:572`, each review call at `:582`, and the citation
+  check at `:687`.
 - The pure steps: `render_labeled`, `check_citations`, and `pack_groups` at
   `packages/atif-analytics/src/atif_analytics/domain/review.py:163`, `:291`, `:357`; the messages
   built by `review_triage_prompt` and `review_prompt` at
   `packages/atif-analytics/src/atif_analytics/application/prompts.py:1530`, `:1552`.
+- provider adapter and model host: as in the judgment stage, built with the model's own output
+  limit as the cap
+  (`packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:1054`). With
+  `ATIF_SQL_LLM_MODEL_REVIEW` unset the model is `claude-sonnet-5-5` on a host that serves it
+  and the stage's size alias on a host that does not
+  (`packages/atif-models/src/atif_models/infrastructure/settings.py:129-130`, `:170-173`). A
+  `host:name` value sends this stage's calls to the host it names
+  (`packages/atif-models/src/atif_models/domain/registry.py:473-479`).
 - analytics dir: findings written before the review row in `flush` at
-  `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:395-402`, under the
+  `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:397-404`, under the
   directories named at `packages/atif-analytics/src/atif_analytics/domain/layout.py:38-39`.
 
 On the `steps` route the triage call and the narration read are absent: `planned_windows` cuts
 every stream and every window is opened
-(`packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:457`).
+(`packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:459`).
 
 ## See also
 

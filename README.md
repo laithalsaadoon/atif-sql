@@ -181,24 +181,22 @@ $ atif-sql read 'atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#2
 ### What costs money
 
 > [!IMPORTANT]
-> Three commands can call a paid model on Amazon Bedrock, the AWS service that hosts the models:
-> `analyze`, `embed`, and `search` in its `hybrid` and `dense` modes. A `search` in its
-> default mode ranks text on your machine and calls no model. The mode is the default one
+> Three commands can call a paid model host: `analyze` with `--no-dry-run`, `embed`, and
+> `search` in its `hybrid` and `dense` modes. No other command calls a model, and neither does
+> `search` in its default mode, which ranks text on your machine. The mode is the default one
 > unless `--mode` names another, or the variable `ATIF_SQL_SEARCH_MODE` does when the flag is
-> absent. `embed` and those two search modes are free with the local
-> provider, which runs the embedding model on your machine, and paid on Bedrock with the Cohere
-> provider. A history uses the local provider unless it already holds Cohere embeddings or
-> `ATIF_SQL_EMBED_PROVIDER=cohere` is set. A paid call uses the AWS credentials in your
-> environment, and your account needs access to each model in the region the command calls.
-> That region is `us-east-1` unless you set `ATIF_SQL_LLM_REGION` for `analyze`, or
-> `ATIF_SQL_REGION` for `embed` and `search`. The dry-run plans name the models. Every other
-> command is free and calls no model.
+> absent. `embed` and those two search modes are free with the local provider, which runs the
+> embedding model on your machine, and paid with a hosted one. A history uses the local
+> provider unless it already holds embeddings from a hosted provider or
+> `ATIF_SQL_EMBED_PROVIDER` names one. A paid call goes to the host or provider you selected,
+> with the credential in your environment, and that account is billed. The dry-run plans name
+> the host, the provider, and the models.
 
 | Command | What it calls | When it spends |
 | --- | --- | --- |
-| `atif-sql analyze` | Language models on Bedrock. By default these are OpenAI's GPT-6 models, and with `ATIF_SQL_LLM_FAMILY=anthropic` they are Claude 5.5 models. The `--review` stage calls Claude Sonnet 5.5, an Anthropic model, under either family. | Never by default: it's a dry run that prints the plan and an estimate. `--no-dry-run` spends, up to 50 sessions per analysis stage and 25 USD per run unless you raise `--max-sessions` or `--max-cost-usd`. |
-| `atif-sql embed` | Free with the local provider; paid with the Cohere provider on Amazon Bedrock. The local provider runs Google's EmbeddingGemma 2 on your machine. It needs the `local` extra, `uv tool install 'atif-sql[local]'`, which adds 164 MB of packages on Linux. A history uses the local provider unless it already holds Cohere embeddings or `ATIF_SQL_EMBED_PROVIDER=cohere` is set, and then `embed` calls Cohere Embed v4 on Bedrock for the steps it embeds. | Only on Bedrock. Under either provider it refuses to run without `--limit N` or `--all`, and `--dry-run` previews the plan at no cost and names the provider. The first real run downloads DuckDB's `lance` extension (93 MB, 317 MB on disk on Linux), and the first local run downloads the model, 207 MB. Without the extra, a local run stops with the install command and calls nothing. On a CPU, embedding takes time that grows with the history, so start with a small `--limit`. |
-| `atif-sql search --mode hybrid` and `--mode dense` | Free with the local provider; paid with the Cohere provider on Amazon Bedrock, where each calls Cohere Embed v4 for the query text. In its default mode, `lexical`, `search` calls nothing. `ATIF_SQL_SEARCH_MODE=hybrid` or `dense` makes a `search` with no `--mode` one of these. | On Bedrock, on each successful call, for one query embedding. |
+| `atif-sql analyze` | Language models on the host that `ATIF_SQL_LLM_HOST` names. That host is Amazon Bedrock when the variable is unset, and otherwise the OpenAI, Anthropic, or Gemini API. [Pick a model host](#pick-a-model-host) says what each one needs, and [Model classes](#model-classes) lists the models. | With `--no-dry-run`. Without it, `analyze` is a dry run that prints the plan and an estimate and calls nothing. A real run reads at most 50 sessions per analysis stage and starts no new call once it has spent 25 USD, unless you raise `--max-sessions` or `--max-cost-usd`. |
+| `atif-sql embed` | The history's embedding provider. The local provider is free: it runs Google's EmbeddingGemma 2 on your machine and needs the `local` extra, `uv tool install 'atif-sql[local]'`, which adds 164 MB of packages on Linux. A hosted provider is paid: Cohere on Amazon Bedrock, or the OpenAI, Gemini, or Cohere API. [Pick an embedding provider](#pick-an-embedding-provider) lists them. | With a hosted provider, for the steps it embeds. Under any provider it refuses to run without `--limit N` or `--all`, and `--dry-run` previews the plan at no cost and names the provider. The first real run downloads DuckDB's `lance` extension (93 MB, 317 MB on disk on Linux), and the first local run downloads the model, 207 MB. Without the extra, a local run stops with the install command and calls nothing. On a CPU, embedding takes time that grows with the history, so start with a small `--limit`. |
+| `atif-sql search --mode hybrid` and `--mode dense` | The same provider, for the query text. In its default mode, `lexical`, `search` calls nothing. `ATIF_SQL_SEARCH_MODE=hybrid` or `dense` makes a `search` with no `--mode` one of these. | With a hosted provider, on each successful call, for one query embedding. |
 
 > [!WARNING]
 > The schedule that `atif-sql cron install` prints spends with nobody present, and the ceilings
@@ -209,14 +207,92 @@ $ atif-sql read 'atif://projects-cd23c3e6/3f6c1a52-9d0e-4b7a-8c11-5e2a7d90b001#2
 > the lines: read them before you add them to your crontab.
 
 > [!WARNING]
-> `analyze` sends session text to a model on Bedrock, and so does `embed` under the Cohere
-> provider. `analyze` sends your turns and the agent's, plus each tool call's name and the first
-> 400 characters of its arguments. A tool result goes as its size only, unless you set
+> `analyze --no-dry-run` sends session text to the model host you selected. It sends your turns
+> and the agent's, plus each tool call's name and the first 400 characters of its arguments. A
+> tool result goes as its size only, unless you set
 > `ATIF_SQL_SESSION_TEXT_TOOL_RESULT_BODIES=true` or add `--narrate` or `--review`, which read
-> result text. A secret pasted into a conversation is part of a turn, so it is sent too. On
-> Bedrock, `embed` sends step messages, and `search` in its `hybrid` and `dense` modes sends
-> the text you type. With the local provider, none of them sends anything, and `search` in its
-> default mode never does.
+> result text. A secret pasted into a conversation is part of a turn, so it is sent too. With a
+> hosted embedding provider, `embed` sends step messages, and `search` in its `hybrid` and
+> `dense` modes sends the text you type. With the local provider, `embed` and `search` send
+> nothing, and `search` in its default mode sends nothing under any provider.
+
+### Pick a model host
+
+`analyze --no-dry-run` is the command that calls a language model, and `ATIF_SQL_LLM_HOST`
+chooses who receives those calls and bills them. The credential is read from the environment
+variable that the host's own SDK uses, and atif-sql has no setting that holds a key.
+
+| Host | `ATIF_SQL_LLM_HOST` | Credential | What you need first |
+| --- | --- | --- | --- |
+| Amazon Bedrock | `bedrock`, the default | AWS credentials that the AWS SDK finds (a profile, access keys, or a role), or an Amazon Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK` | An AWS account with a payment method, and access to each model in `us-east-1`, or in the Region that `ATIF_SQL_LLM_REGION` names. |
+| OpenAI API | `openai` | `OPENAI_API_KEY` | An OpenAI platform account with API credit. OpenAI's free tier does not cover these models. |
+| Anthropic API | `anthropic` | `ANTHROPIC_API_KEY` | A Claude Console account with API credit. The Claude API has no free tier. |
+| Gemini API | `google` | `GOOGLE_API_KEY`, or `GEMINI_API_KEY` when that one is unset | A Google Account. No card for the two smaller Gemini models and the embedding model. The two larger models need billing turned on. |
+
+The last column is what each vendor's documentation said on 2026-12-14. On Google's free tier,
+Google may use the content you send to improve its products, and on a paid Gemini tier it does
+not. `analyze` sends the text of coding sessions, so choose the tier with that in mind. The
+`perceived` and `conflicts` stages ask for the two larger Gemini models by default
+([Model classes](#model-classes)): on the free tier, set `ATIF_SQL_LLM_SIZE_PERCEIVED=medium`
+and `ATIF_SQL_LLM_SIZE_CONFLICTS=medium`, or pass `--skip-perceived --skip-conflicts`.
+
+```bash
+export ATIF_SQL_LLM_HOST=google
+export GEMINI_API_KEY='<your key>'   # https://aistudio.google.com/apikey
+atif-sql analyze                     # a dry run: the plan names the host and each stage's model
+```
+
+### Model classes
+
+An analysis stage asks for a size, and a size is the same class of model in each vendor's
+family:
+
+| Size | GPT | Claude | Gemini |
+| --- | --- | --- | --- |
+| `small` | `gpt-6-luna` | `claude-haiku-5-5` | `gemini-3.5-flash-lite` |
+| `medium` | `gpt-6.1-terra` | `claude-sonnet-5-5` | `gemini-4-hydrogen` |
+| `large` | `gpt-6.2-sol` | `claude-opus-5-5` | `gemini-4-neon` |
+| `xlarge` | `gpt-6.3-astra` | `claude-fable-5-2` | `gemini-4-carbon` |
+
+A vendor's own API runs that vendor's family. Amazon Bedrock serves the GPT and Claude
+families and runs GPT unless `ATIF_SQL_LLM_FAMILY=anthropic` is set. The `classify`,
+`friction`, and `narrate` stages ask for `small`, `review` for `medium`, `perceived` for
+`large`, and `conflicts` for `xlarge`. `ATIF_SQL_LLM_SIZE_<STAGE>` changes a stage's size, and
+`ATIF_SQL_LLM_MODEL_<STAGE>` gives a stage one model by name.
+
+The `review` stage names its model. With `ATIF_SQL_LLM_MODEL_REVIEW` unset it calls
+`claude-sonnet-5-5` on the `bedrock` and `anthropic` hosts, and the host's `medium` model on
+the `openai` and `google` hosts. A model setting also takes `host:name`, which sends that one
+stage to another host with that host's credential:
+`ATIF_SQL_LLM_MODEL_REVIEW=anthropic:claude-sonnet-5-5` reviews with Claude while the other
+stages run on the host you selected. The
+[configuration reference](https://laithalsaadoon.github.io/atif-sql/reference/configuration/)
+has every setting.
+
+### Pick an embedding provider
+
+`embed`, and `search` in its `hybrid` and `dense` modes, use one embedding provider for a
+history, and `ATIF_SQL_EMBED_PROVIDER` names it.
+
+| Provider | `ATIF_SQL_EMBED_PROVIDER` | Model and vector width | Credential | Install |
+| --- | --- | --- | --- | --- |
+| Your machine, free | `gemma` | EmbeddingGemma 2, 768 | None | `atif-sql[local]` |
+| Amazon Bedrock | `cohere` | Cohere Embed v4, 1024 | AWS credentials or `AWS_BEARER_TOKEN_BEDROCK`, and access to the model in `us-east-1` or in the Region that `ATIF_SQL_REGION` names | `atif-sql` |
+| OpenAI API | `openai` | `text-embedding-3-large`, 1024 | `OPENAI_API_KEY` | `atif-sql` |
+| Gemini API | `google` | `gemini-embedding-2`, 768 | `GOOGLE_API_KEY`, or `GEMINI_API_KEY` when that one is unset | `atif-sql` |
+| Cohere API | `cohere-api` | `embed-v5.0-pro`, 1024 | `CO_API_KEY` | `atif-sql[cohere]` |
+
+With the variable unset, a history with no embeddings uses `gemma`, and a history that holds
+embeddings from one hosted provider keeps that provider. An API key in the environment does
+not change that choice. On a history that holds embeddings from two or more hosted providers,
+`embed` and those two search modes exit 78 until the variable names one. Each provider keeps a
+store of its own in the corpus, because each model's vectors are a space of their own: after a
+switch, `embed` fills the selected provider's store from the start, and `search` reads that
+store.
+
+Calls to Amazon Bedrock, for `analyze` and for the `cohere` provider, have been run against a
+live account. No call with a real key has been made to the OpenAI, Anthropic, Gemini, or
+Cohere API: the tests run against stand-ins for each one.
 
 ## Use it with your agent
 
@@ -252,8 +328,8 @@ question is about earlier work: what was asked, what was decided, what a command
   returns its nearest steps, however far they are: read `sim` and the step before you trust a
   hit.
 - `hybrid`, `dense` and `atif-sql embed`, which makes the embeddings those two need, are free
-  under the local provider and paid on Amazon Bedrock under the Cohere provider, so ask first
-  unless the person has said the local provider is in use.
+  under the local provider and paid under a hosted embedding provider, so ask first unless
+  the person has said the local provider is in use.
 - Codex sessions are a second corpus. Add `--agent codex` to `materialize`, `sessions`, `find`,
   `read`, or `query` to reach it. `search` takes no `--agent`: run
   `ATIF_SQL_AGENT=codex atif-sql search '<text>'`.
@@ -325,9 +401,9 @@ the corpus from step 2.
 | See what sessions cost | [`atif-sql query 'SELECT session_id, total_cost_usd, reported_cost_usd FROM sessions'`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#query) | Two figures per session: an estimate priced from token counts, and the cost Claude Code itself recorded, which is empty for Codex. |
 | Find the passages about a topic | [`atif-sql search '<text>'`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#search) | The steps that best match your words, ranked, each with a reference. Free in its default mode: it calls no model. It reads the text index that `lake rebuild` builds and `materialize` keeps current. It matches word forms, not typos or exact phrases, and reads the start and end of a tool result, so [`find`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#find) is the command for an exact string. |
 | Search by words and meaning together | [`atif-sql search '<text>' --mode hybrid`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#search) | The ranking of `search`, with a step moved up when its message is also close in meaning to your text, and steps found by meaning alone after it. It is for a question worded differently from the passage. It doesn't find an answer that shares no word with your text when many other steps hold your words, and it doesn't rank tool results by meaning. It costs what the next row costs and needs the same `embed` run. |
-| Search by meaning | [`atif-sql search '<text>' --mode dense`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#search) | The step messages closest in meaning to your text, each with a reference. It always returns its nearest steps, so read the similarity it prints. Free with the local provider, which needs the `local` extra and runs Google's EmbeddingGemma 2 on your machine after downloads of 207 MB and 93 MB. On Amazon Bedrock, with the Cohere provider, each call costs one query embedding. Either way it needs an `atif-sql embed` run first, which is paid on Bedrock. |
-| Get a narrated account of each session | [`atif-sql analyze --narrate`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#analyze) | A dry run that prints the plan and an estimate. With `--no-dry-run` it costs money and writes an account of each stretch of a session and a story per session, which `sessions` then shows. `--narrate` adds a stage to the four default ones, so a real run pays for all five unless you pass `--skip-classify --skip-conflicts --skip-friction --skip-perceived`. Needs AWS credentials and model access on Bedrock. |
-| Review where the agent fell short | [`atif-sql analyze --narrate --review`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#analyze) | A dry run by default. With `--no-dry-run` it costs money and stores findings: what the agent should have done beside what it did, with quotes checked against the steps they cite. It runs after the narrate stage and beside the four default ones, which the same `--skip-*` flags leave out. Needs access to Claude Sonnet 5.5 on Bedrock. |
+| Search by meaning | [`atif-sql search '<text>' --mode dense`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#search) | The step messages closest in meaning to your text, each with a reference. It always returns its nearest steps, so read the similarity it prints. Free with the local provider, which needs the `local` extra and runs Google's EmbeddingGemma 2 on your machine after downloads of 207 MB and 93 MB. With a hosted provider, each call costs one query embedding. Either way it needs an `atif-sql embed` run first, which is paid with a hosted provider ([Pick an embedding provider](#pick-an-embedding-provider)). |
+| Get a narrated account of each session | [`atif-sql analyze --narrate`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#analyze) | A dry run that prints the plan and an estimate. With `--no-dry-run` it costs money and writes an account of each stretch of a session and a story per session, which `sessions` then shows. `--narrate` adds a stage to the four default ones, so a real run pays for all five unless you pass `--skip-classify --skip-conflicts --skip-friction --skip-perceived`. Needs a credential for the model host ([Pick a model host](#pick-a-model-host)). |
+| Review where the agent fell short | [`atif-sql analyze --narrate --review`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#analyze) | A dry run by default. With `--no-dry-run` it costs money and stores findings: what the agent should have done beside what it did, with quotes checked against the steps they cite. It runs after the narrate stage and beside the four default ones, which the same `--skip-*` flags leave out. On the default host it calls Claude Sonnet 5.5 on Amazon Bedrock, so the AWS account needs access to that model, and [Model classes](#model-classes) says what it calls on the other hosts. |
 | Keep the history refreshed | [`atif-sql cron install --script <path>`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#cron-install) | Crontab lines to review and install by hand. The schedule they set runs paid embedding and analysis unattended ([What costs money](#what-costs-money)). Needs a clone of the repository for `scripts/atif-sql-refresh.sh`. |
 
 ## Why atif-sql

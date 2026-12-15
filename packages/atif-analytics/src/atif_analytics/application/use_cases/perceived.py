@@ -70,12 +70,14 @@ from atif_analytics.application.prompts import (
     transcript_prompt,
 )
 from atif_analytics.application.use_cases._shared import (
+    RejectionWatch,
     RunBudget,
     build_cache,
     build_checkpoint,
     build_provider,
     build_retry_queue,
     gather_under_budget,
+    hold_back_misconfigured,
     pipeline_usage,
     write_chunk_size,
     write_refusal_audit,
@@ -244,6 +246,7 @@ async def _perceived_async(
     i = 0
     chunk_index = 0
     total_chunks = (len(pending) + chunk_size - 1) // chunk_size
+    watch = RejectionWatch(provider, "perceived")
     while i < len(pending):
         chunk_index += 1
         t0 = time.monotonic()
@@ -257,6 +260,7 @@ async def _perceived_async(
                 schema=PerceivedErrorsResult,
             ),
             budget=budget,
+            watch=watch,
         )
         if not chunk:
             logger.warning(
@@ -268,6 +272,7 @@ async def _perceived_async(
             )
             break
         i += len(chunk)
+        chunk, results, misconfigured = hold_back_misconfigured(chunk, results, watch)
         now = datetime.now(UTC)
 
         rows: list[dict[str, Any]] = []
@@ -349,6 +354,10 @@ async def _perceived_async(
             errors,
             time.monotonic() - t0,
         )
+        if misconfigured is not None:
+            # What the other units produced is written and stamped above; the
+            # host rejects every call, so the run ends here.
+            raise misconfigured
 
     logger.info(
         "perceived: processed {} sessions, wrote {} error rows",
@@ -427,6 +436,7 @@ def detect_perceived_errors(
             "estimated_cost_usd": round(cost, 4),
             "max_sessions_per_run": max_sessions,
             "max_cost_usd_per_run": settings.llm_max_cost_usd_per_run,
+            "host": spec.host,
             "model": spec.model_id,
             "since_days": since_days,
             "limit": limit,

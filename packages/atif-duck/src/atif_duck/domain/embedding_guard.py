@@ -28,8 +28,10 @@ RECOVERY_HINT = (
     "bound (`atif-sql status --format json` prints it as `embeddings_store`; it is "
     "ATIF_SQL_LANCE_URI when that is set), preview with "
     "`atif-sql embed --all --dry-run`, then run `atif-sql embed --all` (a bare `atif-sql embed` "
-    "exits 64: a real run needs an explicit scope). Embedding calls a paid model on Amazon "
-    "Bedrock under the cohere provider and is free under the gemma provider."
+    "exits 64: a real run needs an explicit scope). Embedding is free under the gemma provider, "
+    "which runs on this machine, and calls a paid model under each of the others: cohere on "
+    "Amazon Bedrock, openai on the OpenAI API, google on the Gemini API, cohere-api on the "
+    "Cohere API."
 )
 
 

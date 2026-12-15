@@ -4,22 +4,31 @@
 
 The seam is narrow on purpose: a system prompt, a user prompt, and a
 pydantic schema in; a validated instance of that schema out. Everything
-provider-specific (model id, region, reasoning effort, the boto3 client,
-the concurrency limiter) is owned by the adapter and fixed at construction.
+provider-specific (the host, the model id, the region, the reasoning effort,
+the client, the concurrency limiter) is owned by the adapter and fixed at
+construction.
 
-Error taxonomy follows the atif-converter ``DomainError`` pattern:
-``RefusalError`` is terminal (content filter / model refusal — do not
-retry), ``ProviderUnavailable`` is retryable (the caller's retry queue
-owns the second chance after the adapter's in-process tenacity budget is
-exhausted).
+Error taxonomy follows the atif-converter ``DomainError`` pattern, and each
+class says what the caller does with the unit of work that raised it:
+
+* :class:`RefusalError` is terminal for the unit (content filter / model
+  refusal): record it as refused and move on.
+* :class:`ProviderUnavailable` is retryable: the caller's retry queue owns
+  the second chance after the adapter's in-process retry budget is spent. It
+  is also what a request the host rejects for its own content raises, so the
+  queue's attempt cap retires a unit that can never succeed.
+* :class:`RequestRejected` is the :class:`ProviderUnavailable` for a request
+  the host rejected without naming a cause. One is about its unit and is
+  queued like any other. The caller counts them: several, from a host that
+  has answered nothing, are about the account, and end the run.
+* :class:`ProviderMisconfigured` is terminal for the run: the host rejects
+  the request for a named reason no unit and no retry can change, or the
+  client cannot be built at all, so the caller stops and tells the person
+  what to fix.
 
 Usage accounting: each call yields one frozen :class:`CallUsage`;
-:class:`UsageAccumulator` sums them thread-safely per pipeline. A
-``threading.Lock`` (not an ``anyio.CapacityLimiter``) guards the counters
-because adapters dispatch blocking ``invoke_model`` calls via
-``anyio.to_thread`` — two worker threads can land in
-:meth:`~UsageAccumulator.add` concurrently, and a lock is the right
-primitive for a critical section.
+:class:`UsageAccumulator` sums them per pipeline behind a ``threading.Lock``,
+so an accumulator that is read or fed from another thread stays consistent.
 """
 
 from __future__ import annotations
@@ -54,8 +63,52 @@ class ProviderUnavailable(DomainError):  # noqa: N818 — names a provider state
     Raised after the adapter's in-process tenacity budget is exhausted,
     or immediately for non-retryable-but-recoverable shapes (e.g. a
     ``length`` finish reason — bump ``max_completion_tokens`` or shrink
-    the prompt). Callers enqueue the unit on the retry queue.
+    the prompt), and for a request the host rejects without naming a cause
+    that is about the account or the configuration (an input over the
+    context window, a prompt its policy flags). Callers enqueue the unit on
+    the retry queue, which counts the attempt.
     """
+
+
+class RequestRejected(ProviderUnavailable):
+    """Retryable through the queue: the host rejected this request and named no cause.
+
+    An HTTP 400, 413 or 422 with no category, or any other status no wait
+    repairs. The host may mean the request (a prompt its policy flags, a
+    string over a limit) or the account (a location its terms exclude, an
+    effort the model lacks, a schema its strict mode refuses); the one
+    response does not say which. Callers queue the unit like any
+    :class:`ProviderUnavailable`, with the attempt counted, and count these
+    across a stage to tell the two apart.
+
+    ``host`` is the host that rejected the request.
+    """
+
+    def __init__(self, message: str, *, host: str) -> None:
+        super().__init__(message)
+        self.host = host
+
+
+class ProviderMisconfigured(DomainError):  # noqa: N818 — names a provider state, not an "*Error"
+    """Terminal for the run: the host rejects the request, and no retry can fix it.
+
+    A missing, malformed or rejected credential, AWS credentials that do not
+    resolve, a model id the host does not know or the account may not call, a
+    feature the model lacks, an exhausted quota or unpaid bill, a host SDK
+    that is not installed, or a setting no client can be built from. Only a
+    cause with such a name raises this from a provider; a rejection that
+    names none is :class:`RequestRejected`. The next unit would fail the same
+    way, so callers queue nothing, stop the run, and report ``host`` and
+    ``hint``.
+
+    ``host`` is the host that was called. ``hint`` says what to change, and
+    never holds a credential value.
+    """
+
+    def __init__(self, message: str, *, host: str, hint: str = "") -> None:
+        super().__init__(message)
+        self.host = host
+        self.hint = hint
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,9 +134,10 @@ class CallUsage:
 class UsageAccumulator:
     """Thread-safe per-pipeline accumulation of :class:`CallUsage`.
 
-    One instance per pipeline run; adapters call :meth:`add` after every
-    successful response, and the pipeline reads :meth:`summary` at the
-    end for the cost-guard log line.
+    One instance per pipeline run; the adapter calls :meth:`add` for every
+    response it receives, a refused or truncated one included, and the
+    pipeline reads :meth:`summary` for the cost ceiling and the usage log
+    line.
     """
 
     def __init__(self) -> None:
@@ -129,20 +183,30 @@ class UsageAccumulator:
 
 @runtime_checkable
 class LlmStructuredProvider(Protocol):
-    """Port: one structured-output call. One adapter per backend.
+    """Port: one structured-output call.
 
     The seam is deliberately narrow — everything provider-specific is
     fixed at adapter construction.
     """
+
+    @property
+    def usage(self) -> UsageAccumulator:
+        """The running token totals of every call this provider has made.
+
+        On the port because the cost ceiling prices a run from it: a
+        provider without it would make the ceiling read zero spend.
+        """
+        ...
 
     async def classify_structured(
         self, *, system: str, prompt: str, schema: type[SchemaT]
     ) -> SchemaT:
         """Run one structured-output call and return a validated ``schema`` instance.
 
-        ``system`` goes in as a ``system``-role message; ``prompt`` is the
-        per-call user payload. Raises :class:`RefusalError` (terminal) or
-        :class:`ProviderUnavailable` (retryable).
+        ``system`` goes in as the system prompt; ``prompt`` is the per-call
+        user payload. Raises :class:`RefusalError` (terminal for the unit),
+        :class:`ProviderUnavailable` (retryable) or
+        :class:`ProviderMisconfigured` (terminal for the run).
         """
         ...
 
@@ -151,8 +215,10 @@ __all__ = [
     "CallUsage",
     "DomainError",
     "LlmStructuredProvider",
+    "ProviderMisconfigured",
     "ProviderUnavailable",
     "RefusalError",
+    "RequestRejected",
     "SchemaT",
     "UsageAccumulator",
 ]

@@ -742,8 +742,8 @@ DESCRIPTIONS: dict[str, str] = {
         "Top-k nearest steps by cosine over message_embeddings; sim and distance are "
         "the two halves of one metric (distance = 1 - sim). Two-step for text queries: "
         "embed the query text first (atif-sql search --mode dense does both steps, and its "
-        "embedding call is paid under the cohere provider), then pass the "
-        "dim-wide vector. Probes must be UNIT-NORM — stored vectors are un-normalized, "
+        "embedding call is free under the gemma provider and paid under each of the others), "
+        "then pass the dim-wide vector. Probes must be UNIT-NORM — stored vectors are un-normalized, "
         "so a raw-magnitude probe ranks by length instead of meaning."
     ),
     "skill_rank": "Skill/slash-command leaderboard over the last N days.",
@@ -846,8 +846,9 @@ DESCRIPTIONS: dict[str, str] = {
         "hybrid passes its provider's, and with none every neighbor counts). score "
         "and sim are not comparable with each other, and rrf compares hits of one "
         "call only. Two-step for text queries: embed the query text first (atif-sql "
-        "search --mode hybrid does both steps, and its embedding call is paid under "
-        "the cohere provider), then pass the vector, which must be UNIT-NORM as for "
+        "search --mode hybrid does both steps, and its embedding call is free under the "
+        "gemma provider and paid under each of the others), then pass the vector, which "
+        "must be UNIT-NORM as for "
         "semantic_search; a NULL vector gives the lexical ranking. The optional "
         "arguments are search_text's, passed by name: since_ts, until_ts, "
         "only_session and excluded_kinds narrow both arms before they are ranked, "

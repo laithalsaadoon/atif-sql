@@ -183,7 +183,7 @@ class AnalyticsSettings(BaseSettings):
         return AnalyticsLayout(corpus_root=self.corpus_root)
 
     def llm(self) -> LlmSettings:
-        """The atif-models LLM settings (family/sizes/region/concurrency)."""
+        """The atif-models LLM settings (host/family/sizes/region/concurrency)."""
         from atif_models.infrastructure.settings import LlmSettings
 
         return LlmSettings()

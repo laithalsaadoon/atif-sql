@@ -6,9 +6,13 @@
 Unset, the corpus's own stores decide, so that nobody starts paying by
 upgrading and nobody stops being able to read what they already embedded:
 
-* **Provider.** A corpus that holds a Cohere store keeps ``cohere``, which
-  calls a paid model on Amazon Bedrock. Every other corpus, one with no store
-  included, gets ``gemma``, which runs on this machine and bills nothing.
+* **Provider.** A corpus that holds a store from exactly one paid provider
+  keeps that provider, whether or not a local store sits beside it. A corpus
+  that holds none, one with no store included, gets ``gemma``, which runs on
+  this machine and bills nothing. A corpus that holds stores from two or
+  more paid providers is undecided: each of them bills a different account,
+  so the caller is told which they are and nothing is guessed. An API key in
+  the environment never changes the answer.
 * **Variant** of the local model. A corpus that holds a store in the full
   precision space (``fp32``, the space of a local store written through
   PyTorch) keeps ``fp32``. Every other corpus gets ``q4``, the smaller
@@ -24,14 +28,13 @@ looks at the disk and applies it.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import TYPE_CHECKING
 
-#: The embedders a store can be written by.
-Provider = Literal["cohere", "gemma"]
+from atif_embed.domain.errors import EmbeddingProviderUndecided
+from atif_embed.domain.provider_table import PAID_PROVIDERS, Provider, Variant, cost_note
 
-#: The weights the local model runs with. The two write different vector
-#: spaces, so each has its own store and its own model stamp.
-Variant = Literal["fp32", "q4"]
+if TYPE_CHECKING:
+    from collections.abc import Collection
 
 #: What a corpus with no store to go by gets.
 NO_STORE_PROVIDER: Provider = "gemma"
@@ -42,19 +45,37 @@ def choose_provider(
     *,
     provider: Provider | None,
     variant: Variant | None,
-    cohere_store: bool,
+    paid_stores: Collection[Provider],
     fp32_store: bool,
 ) -> tuple[Provider, Variant]:
     """The provider and the local variant for one corpus.
 
     ``provider`` and ``variant`` are what the environment set, ``None`` for
-    unset. ``cohere_store`` and ``fp32_store`` say whether the corpus already
-    holds a store Cohere wrote, and one the local model wrote at full
-    precision. The variant is returned under either provider; only ``gemma``
-    reads it.
+    unset. ``paid_stores`` are the paid providers the corpus already holds a
+    store from, and ``fp32_store`` says whether it holds one the local model
+    wrote at full precision. The variant is returned under every provider;
+    only ``gemma`` reads it.
+
+    Raises
+    ------
+    EmbeddingProviderUndecided
+        ``provider`` is unset and the corpus holds stores from two or more
+        paid providers. Its ``candidates`` are those providers.
     """
     if provider is None:
-        provider = "cohere" if cohere_store else NO_STORE_PROVIDER
+        held: list[Provider] = [name for name in PAID_PROVIDERS if name in paid_stores]
+        if len(held) > 1:
+            names = ", ".join(held)
+            msg = (
+                f"this corpus holds embedding stores from more than one paid provider ({names}), "
+                "so the embedding provider can't be decided from them"
+            )
+            hint = (
+                f"name the one to use with ATIF_SQL_EMBED_PROVIDER ({names}, or gemma): "
+                f"{cost_note()}"
+            )
+            raise EmbeddingProviderUndecided(msg, hint=hint, candidates=tuple(held))
+        provider = held[0] if held else NO_STORE_PROVIDER
     if variant is None:
         variant = "fp32" if fp32_store else NO_STORE_VARIANT
     return provider, variant

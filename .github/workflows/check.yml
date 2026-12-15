@@ -1,10 +1,10 @@
 # The definition of done, and the coverage measurement beside it.
 #
 # `mise run check` runs every gate `[tasks.check] depends` lists in mise.toml, from ruff to
-# pytest. Credential-free by construction: the three commands that bill —
-# `atif-sql analyze`, `atif-sql embed`, `atif-sql search --mode dense` — reach Amazon Bedrock and are
-# deliberately absent from every task this job runs, so the pipeline needs no secrets and
-# cannot spend money. Adding one here would make every pull request from every fork a
+# pytest. Credential-free by construction: the three commands that can bill (`atif-sql analyze
+# --no-dry-run`, and `embed` and `search --mode hybrid|dense` under a hosted provider) call a paid
+# model host and are deliberately absent from every task this job runs, so the pipeline needs no
+# secrets and cannot spend money. Adding one here would make every pull request from every fork a
 # billable event.
 #
 # The toolchain is declared once, in mise.toml, and pinned by checksum in mise.lock. There

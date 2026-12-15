@@ -57,7 +57,7 @@ history, and `search` exits 2.
 
 Each command hands the next what it needs, and each is free: none of them calls a model. `search`
 has two modes that can cost money, `hybrid` and `dense`, which are free with the local embedding
-provider and pay for one query embedding on Amazon Bedrock with the Cohere provider. A `search`
+provider and pay for one query embedding with a hosted provider. A `search`
 runs in one of them when `--mode` names it, or when the flag is absent and the variable
 `ATIF_SQL_SEARCH_MODE` does: run `echo "$ATIF_SQL_SEARCH_MODE"` once, and when it prints
 `hybrid` or `dense`, treat every `search` as that mode. They and the two commands that can cost
@@ -69,7 +69,7 @@ money, `embed` and `analyze --no-dry-run`, are in section 6:
 | List | `atif-sql sessions --since 7d` | One entry per session, newest first: id, start, kind, step count, estimated cost (`total_cost_usd`, null when a model has no price), the first thing a person typed, the first sentence of its story where one exists, and a `ref`. A page holds 50, and `next_cursor` is null on the last one | Pick a session, narrow with `--until`, `--cwd` or `--kind`, or continue with `--cursor` and the same filters |
 | Find a topic | `atif-sql search '<text>' --since 14d` | The 10 steps that best match your words, or `-k` of them up to 100, best first. Each has `matched_in` (message, arguments or results), a `score`, a snippet, its session's `kind`, and a `ref`. The hits are the `hits` array of one object, and its `query` member states the search as it ran, with the kinds it left out. The order is a relevance ranking (BM25) over passages of step messages, tool arguments, and the start and end of each tool result. A step that holds any of the words can match, and word forms match (`migrate` finds `migrations`). A typo, a phrase in quotes, and a boolean operator don't, and text written without spaces between words matches only as a whole run. Exit 2 when there is no text index | `read` the `ref`, then apply rule 2. For an exact string, or for every occurrence, use `find` |
 | Find an exact string | `atif-sql find '<terms>' --since 14d` | Snippets from step messages, tool arguments, and whole tool results, each with a `ref`. A hit holds every term as typed, and hits are ordered by how many distinct terms they hold, then newest first: no relevance model is behind the order. It returns 20 hits, or `-k` of them up to 100, and `more` is true when hits were cut off | `read` the `ref`, then apply rule 2 |
-| Find a topic worded differently | `atif-sql search '<text>' --mode hybrid` | The ranking of `search`, fused with the ranking by meaning: a hit keeps its place or moves up a few places when its message is also close in meaning, and steps found by meaning alone follow the ones that hold the words. Each hit has `arms`, the rankings that found it (`lexical`, `dense`, or both), and `sim` beside `score`. Under the local provider it can come back empty; under the Cohere provider it returns its nearest steps. Exit 2 when nothing is embedded | Ask first (section 6). Read `arms` as below, then `read` the `ref` |
+| Find a topic worded differently | `atif-sql search '<text>' --mode hybrid` | The ranking of `search`, fused with the ranking by meaning: a hit keeps its place or moves up a few places when its message is also close in meaning, and steps found by meaning alone follow the ones that hold the words. Each hit has `arms`, the rankings that found it (`lexical`, `dense`, or both), and `sim` beside `score`. Under the local provider it can come back empty; under a hosted provider it returns its nearest steps. Exit 2 when nothing is embedded | Ask first (section 6). Read `arms` as below, then `read` the `ref` |
 | Find by meaning | `atif-sql search '<text>' --mode dense` | The 10 step messages closest in meaning, or `-k` of them, each with a `ref` and its similarity `sim`, in the same object. It is never empty: the nearest steps come back however far they are. Exit 2 when nothing is embedded | Ask first (section 6). Read `sim` and the step before you trust a hit |
 | Read | `atif-sql read '<ref>'` | The steps in order, word for word. Each has its tool calls and tool results. At most 60 steps and 32,000 characters a call | Continue with `atif-sql read <session_id> --from <next_from>`, or `--to <prev_to>`. Cite the `ref` that `read` printed |
 | Query | `atif-sql query --max-rows 50 --max-cell-chars 2000 '<sql>'` | Rows from the views: counts, joins, costs | Narrow the query when the result says `truncated` (section 5) |
@@ -143,8 +143,8 @@ page means the rule as it is numbered here.
    back 30 days unless `--since` says otherwise. `search` has no window of its own and ranks the
    whole history, so without `--since` an old session can outrank the week you mean. An empty
    result is the plain case of nothing answering. A search by meaning is the other: `search
-   --mode dense` always returns its nearest steps, and so does `--mode hybrid` under the Cohere
-   provider, so hits there are not a reason to stop widening.
+   --mode dense` always returns its nearest steps, and so does `--mode hybrid` under a hosted
+   embedding provider, so hits there are not a reason to stop widening.
 2. **Before answering, search the days after a hit for the same terms. The latest statement wins.**
    A decision, a path, or a number stated in one session is often changed in a later one, so the
    first hit is not the last word. Run `atif-sql find '<terms>' --since <that day>`, read the newest
@@ -172,12 +172,12 @@ page means the rule as it is numbered here.
    can't tell the two apart. Section 4 lists what the log can be missing.
 7. **Ask before running `atif-sql analyze --no-dry-run`, `atif-sql embed`, or
    `atif-sql search` in its `hybrid` or `dense` mode, whether `--mode` or
-   `ATIF_SQL_SEARCH_MODE` selects it. They can call a paid model.** They bill the person's AWS
-   account,
+   `ATIF_SQL_SEARCH_MODE` selects it. They can call a paid model.** They bill the account
+   behind the person's credential,
    and they send session text, or the text of a query, off the machine. With the local embedding
    provider `embed` and those two search modes do neither, and a person who has told you that
    provider is in use has given their say-so for them. A `search` is free unless one of those
-   two modes runs on a history whose embedding provider is Cohere. In its default mode,
+   two modes runs on a history whose embedding provider is a hosted one. In its default mode,
    `lexical`, it calls no model and needs no one's say-so, and it is in that mode when the
    command has no `--mode` and `ATIF_SQL_SEARCH_MODE` is unset. The CLI's own hints name these
    commands, and a hint is not the person's say-so. Section 6 says what each one sends and spends.
@@ -201,7 +201,7 @@ page means the rule as it is numbered here.
   `--mode dense`, sees only the steps an `embed` run has reached, and only their messages.
 - **A hit from a search by meaning is not an answer yet.** A nearest step always exists, so
   `search --mode dense` returns hits for a question about nothing in the history, and so does
-  `--mode hybrid` under the Cohere provider. Read `sim` and the step. In a hybrid hit, `arms`
+  `--mode hybrid` under a hosted provider. Read `sim` and the step. In a hybrid hit, `arms`
   says what found it: `lexical` means it holds the query's words, and `dense` that its message is
   close in meaning. The dense ranking can't read a tool call or a tool result, so a `lexical`
   hit is no weaker for lacking `dense`, and a hit with `dense` alone shares none of the words.
@@ -265,8 +265,8 @@ Some hints, and one warning, name a paid command. Until an `embed` run, every `q
 no embeddings table exists and that
 `` `atif-sql embed --all --dry-run` previews the run that fills it ``. The hints after
 `no_embeddings`, a bare `embed`, `embedding_mismatch` and a store that can't be opened name the same
-preview, then `embed --limit N` or `--all`. Each one says that embedding calls a paid model under
-the Cohere provider. None of them is your next move. Put it to the person with its cost
+preview, then `embed --limit N` or `--all`. Each one says which providers call a paid model.
+None of them is your next move. Put it to the person with its cost
 (section 6).
 
 | Exit | What it means | Your next move |
@@ -274,19 +274,22 @@ the Cohere provider. None of them is your next move. Put it to the person with i
 | `0` | Success. No hits, an empty page, and zero rows are success too | Read stdout |
 | `1` | A crash: a traceback and no JSON object | Report the traceback to the person |
 | `2` | Nothing to work on: `search` found no text index (`no_text_index`), `search` in its `hybrid` or `dense` mode found no embeddings (`no_embeddings`), or `convert` found nothing to convert in a session | After `no_text_index`, run the command the `hint` names: `atif-sql materialize` and `atif-sql lake rebuild` are free, and the second downloads DuckDB extensions, so say so. `find` answers meanwhile. After `no_embeddings`, use `search --mode lexical`, or ask the person about an `embed` run |
-| `64` | The call is wrong: an unknown or malformed flag, malformed SQL, a session prefix that fits more than one session, a `ref` with `--from`, an `embed` with no scope, or a setting with a value it can't take, such as `ATIF_SQL_AGENT=claude` | Change the call as the `hint` says, unless the hint names a paid command. The scope of an `embed` is the person's choice. For a setting, the `message` names the variable and what it takes, and never the value it was given |
+| `64` | The call is wrong: an unknown or malformed flag, malformed SQL, a session prefix that fits more than one session, a `ref` with `--from`, an `embed` with no scope, or a setting with a value it can't take, such as `ATIF_SQL_AGENT=claude` | Change the call as the `hint` says, unless the hint names a paid command. The scope of an `embed` is the person's choice. For a setting, the `message` names the variable and what it takes, and repeats the value it was given only when that value is one of the setting's listed choices |
 | `65` | What the call names is missing or doesn't match: an unknown view or macro, a view whose pipeline hasn't run, a session or step that isn't in the corpus, an embedding store written by another provider, lake rows that differ from the corpus | Read the `kind`. After `catalog_error`, check `atif-sql schema` and section 4. After `session_not_found`, try the other corpus, or run `materialize`. After `embedding_mismatch`, stop and tell the person: the hint's fix deletes the embeddings they paid for and pays for them again |
 | `70` | A runtime error, or a statement the query sandbox never runs, such as `COPY`, `ATTACH` or `PRAGMA` | After `sandbox_refused`, print rows on stdout instead of writing a file. A `Binder Error` in the `message` with a null `hint` is an unknown column: check `atif-sql describe <view>`. A `hint` that asks whether the corpus is materialized means it holds no sessions: run `atif-sql materialize`, and if that reports `materialized: 0`, the sessions may be Codex's (section 2) |
 | `77` | The command refuses to run as root | Tell the person, and don't override it |
-| `78` | A state that a retry can't clear: no lake for `--all-corpora`, a missing DuckDB extension, a store that can't be opened | Don't retry. Run what the `hint` names when it is free and local, such as `atif-sql lake rebuild`, and ask the person otherwise |
+| `78` | A state that a retry can't clear: no lake for `--all-corpora`, a missing DuckDB extension, a store that can't be opened, a model host or an embedding provider whose credential is missing, ends in whitespace, or was rejected, or that named another configuration fault (a model it doesn't have, a used-up quota), or a history that holds embeddings from two or more hosted providers | Don't retry. Run what the `hint` names when it is free and local, such as `atif-sql lake rebuild`, and ask the person otherwise. A credential and the choice of host or provider are the person's: report the variable the `hint` names, and don't set one |
 
 `127` comes from your shell and not from atif-sql: the command is not installed.
 [Configuration](reference/configuration.md#exit-codes) lists every `kind` with what clears it.
 
 ## 6. What costs money
 
-Three commands can call a paid model on Amazon Bedrock with the person's AWS credentials, and each
-sends text off the machine: `analyze`, `embed`, and `search` in its `hybrid` and `dense` modes.
+Three commands can call a paid model host with the person's credential, and each sends text
+off the machine: `analyze`, `embed`, and `search` in its `hybrid` and `dense` modes. `analyze`
+calls the host `ATIF_SQL_LLM_HOST` names, which is Amazon Bedrock when the variable is unset
+and otherwise the OpenAI, Anthropic, or Gemini API. `embed` and `search` call the history's
+embedding provider when it is a hosted one.
 Ask the person before you run any of them for real. Every other command calls no model, and
 neither does `search` in its default mode, `lexical`. A `search` is in one of the two paid modes
 when `--mode` names it, or when the command has no `--mode` and `ATIF_SQL_SEARCH_MODE` is set to
@@ -294,7 +297,7 @@ it.
 
 | Command | What a real run sends and spends | What is free |
 | --- | --- | --- |
-| `atif-sql analyze --no-dry-run` | Session text to language models, which write labels, and with `--narrate` and `--review` the narrations and findings. By default a run stops at 50 sessions per stage and 25 USD, and the plan's `llm_budget` states the ceilings in force | `atif-sql analyze` with any flags except `--no-dry-run`: a dry run that prints the plan and a cost estimate for the stages those flags select, and writes nothing |
+| `atif-sql analyze --no-dry-run` | Session text to language models, which write labels, and with `--narrate` and `--review` the narrations and findings. By default a run reads at most 50 sessions per stage and starts no new call once it has spent 25 USD, and the plan's `llm_budget` states the ceilings in force | `atif-sql analyze` with any flags except `--no-dry-run`: a dry run that prints the plan and a cost estimate for the stages those flags select, and writes nothing |
 | `atif-sql embed --limit N`, or `--all` | Step messages to an embedding model, in batches, with no dollar ceiling. The first real run also downloads a DuckDB extension of 93 MB. A bare `atif-sql embed` exits 64, because a real run needs a scope | `atif-sql embed --limit N --dry-run`: the plan, with its `candidates` and `batches` and no dollar figure |
 | `atif-sql search '<text>' --mode hybrid`, or `--mode dense`, or either through `ATIF_SQL_SEARCH_MODE` | The query text, for one query embedding per call | `atif-sql search '<text>' --mode lexical`: it ranks text on the machine and calls no model, whatever the variable says. With nothing embedded, either mode exits 2 before it embeds the query. A hybrid search whose `--in` leaves out `message` embeds nothing and is free |
 
@@ -304,12 +307,14 @@ them. Printing the lines is free. Never add them to a crontab, or turn them back
 person's say-so.
 
 Under the local provider, `gemma`, the embedding model runs on the machine, and `embed` and
-`search` in every mode cost nothing and send nothing to Bedrock. A history uses it unless it already holds
-Cohere embeddings or `ATIF_SQL_EMBED_PROVIDER=cohere` is set. Its `local` extra is the person's
-to install. To see
+`search` in every mode cost nothing and send nothing off the machine. A history uses it unless
+it already holds embeddings from a hosted provider or `ATIF_SQL_EMBED_PROVIDER` names one. Its
+`local` extra is the person's to install. To see
 which provider is in force, run `atif-sql embed --limit 1 --dry-run`: its plan names the `provider`,
 and it calls nothing.
-[What costs money](quickstart.md#what-costs-money) has the models and the regions.
+`ATIF_SQL_LLM_HOST`, `ATIF_SQL_EMBED_PROVIDER`, and the key variables decide who receives the
+text and who is billed, so leave them as the person set them.
+[What costs money](quickstart.md#what-costs-money) has the hosts, the providers, and the models.
 
 :::agent
 

@@ -10,6 +10,13 @@ The provider factory + per-pipeline usage/cost logging (one provider
 instance per pipeline run, usage accumulated in the provider's
 :class:`~atif_models.domain.ports.UsageAccumulator` and logged once at the
 end), and the storage-port default builders.
+
+The dispatch all six share decides what a failed unit means for the run.
+A unit that failed on a misconfigured host (a named cause) is held back
+unqueued and the run ends (:func:`hold_back_misconfigured`). A unit the host
+rejected without naming a cause is queued with its attempt counted, and
+:class:`RejectionWatch` ends the run as well once three such units and no
+answer say the host takes nothing.
 """
 
 from __future__ import annotations
@@ -29,7 +36,11 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from atif_analytics.infrastructure.settings import AnalyticsSettings
-    from atif_models.domain.ports import LlmStructuredProvider
+    from atif_models.domain.ports import (
+        LlmStructuredProvider,
+        ProviderMisconfigured,
+        RequestRejected,
+    )
     from atif_models.domain.registry import ModelSpec
 
 
@@ -39,10 +50,12 @@ def build_provider(
     """One provider per pipeline run, sized per atif-models settings.
 
     Size assignments (atif-models ``LlmSettings``): classify=small,
-    conflicts=large, friction=small, perceived=medium, narrate=small, and
-    review by model name (medium, another vendor's) — all resolved through
-    the atif-models registry (no model id is written down here), and the
-    adapter is the one atif-models wires for the spec's family.
+    conflicts=xlarge, friction=small, perceived=large, narrate=small, and
+    review by model name (medium, another vendor's where the host serves
+    one) — all resolved through the atif-models registry (no model id is
+    written down here), on the host the settings name. The adapter is the
+    one atif-models builds for the spec's host and family; building it makes
+    no client and reads no credential, so a dry run holds one too.
 
     ``full_output`` sends the model's own output limit as the cap on every
     call instead of the registry's default (narrate asks for it, so a
@@ -61,9 +74,9 @@ def build_provider(
         concurrency=llm.llm_concurrency,
     )
     logger.info(
-        "{}: provider={} model={} concurrency={} max_output_tokens={} effort={}",
+        "{}: host={} model={} concurrency={} max_output_tokens={} effort={}",
         pipeline,
-        getattr(provider, "provider", spec.family),
+        spec.host,
         spec.model_id,
         llm.llm_concurrency,
         spec.max_completion_tokens,
@@ -82,26 +95,24 @@ def pipeline_usage(
     try:
         yield
     finally:
-        usage = getattr(provider, "usage", None)
-        if usage is not None:
-            summary = usage.summary()
-            cost = spec_cost(
-                spec,
-                input_tokens=summary["input_tokens"],
-                output_tokens=summary["output_tokens"],
-                long_input_tokens=summary.get("long_input_tokens", 0),
-                long_output_tokens=summary.get("long_output_tokens", 0),
-            )
-            logger.info(
-                "{}: usage calls={} in={} out={} reasoning={} cached={} est_cost={}",
-                pipeline,
-                summary["calls"],
-                summary["input_tokens"],
-                summary["output_tokens"],
-                summary["reasoning_tokens"],
-                summary["cached_tokens"],
-                f"${cost:.4f}" if cost is not None else "n/a",
-            )
+        summary = provider.usage.summary()
+        cost = spec_cost(
+            spec,
+            input_tokens=summary["input_tokens"],
+            output_tokens=summary["output_tokens"],
+            long_input_tokens=summary.get("long_input_tokens", 0),
+            long_output_tokens=summary.get("long_output_tokens", 0),
+        )
+        logger.info(
+            "{}: usage calls={} in={} out={} reasoning={} cached={} est_cost={}",
+            pipeline,
+            summary["calls"],
+            summary["input_tokens"],
+            summary["output_tokens"],
+            summary["reasoning_tokens"],
+            summary["cached_tokens"],
+            f"${cost:.4f}" if cost is not None else "n/a",
+        )
 
 
 class RunBudget:
@@ -139,10 +150,7 @@ class RunBudget:
 
         total = 0.0
         for provider, spec in self._watched:
-            usage = getattr(provider, "usage", None)
-            if usage is None:
-                continue
-            summary = usage.summary()
+            summary = provider.usage.summary()
             cost = spec_cost(
                 spec,
                 input_tokens=summary["input_tokens"],
@@ -166,6 +174,110 @@ class RunBudget:
 #: (default 16) fed.
 BUDGET_CHECK_BATCH: int = 8
 
+#: How many units of one stage must draw a rejection that names no cause,
+#: from a host that has answered nothing, before the rejections are taken to
+#: be about the account and not about the units. One or two can be two bad
+#: units; three with no answer beside them is the pattern of a host that
+#: takes nothing.
+ACCOUNT_WIDE_REJECTIONS: int = 3
+
+#: How much of the first rejection's text the run-ending error quotes.
+_QUOTED_REJECTION_LIMIT = 500
+
+
+class RejectionWatch:
+    """Tells a host that rejects everything from units it will not take, for one stage.
+
+    A host can refuse every request of an account without saying so in a
+    way the adapter can name: a location its terms exclude, a reasoning
+    effort the model lacks, a schema its strict mode refuses. Each such
+    request comes back as a
+    :class:`~atif_models.domain.ports.RequestRejected`, the same class a
+    prompt the host's policy flags draws, so one of them says nothing. Queued
+    per unit and nothing else, an account-wide rejection would retire every
+    unit at the retry queue's attempt cap over five runs that each exit 0.
+
+    The rule, over everything the stage has dispatched so far:
+
+    * the host has answered nothing: no unit succeeded or was refused by
+      the model, and the provider has counted no response;
+    * no unit failed in any other way, a throttled or unreachable host for
+      one, which would mean the host was never properly asked;
+    * at least :data:`ACCOUNT_WIDE_REJECTIONS` units were rejected.
+
+    Then :attr:`tripped` is true: :func:`gather_under_budget` stops
+    dispatching and :func:`hold_back_misconfigured` hands the pipeline the
+    error that ends the run. The rejected units are not held back. The
+    pipeline queues them with their attempt counted, as it queues any
+    rejected unit, and that count is what keeps a backlog made only of units
+    no host will ever take from ending every run forever: the cap retires
+    them, and the run after that has nothing left to send.
+
+    One watch per stage per run, beside the stage's one provider.
+    """
+
+    def __init__(self, provider: LlmStructuredProvider, pipeline: str) -> None:
+        self._provider = provider
+        self._pipeline = pipeline
+        self._answered = False
+        self._other_failure = False
+        self._rejected = 0
+        self._first: RequestRejected | None = None
+
+    def observe(self, results: Sequence[object]) -> None:
+        """Take in one batch of dispatch results, in ``gather`` form.
+
+        A result is a unit's value, the exception it raised, or (narrate and
+        review) a session result whose ``error`` holds the failure. A
+        refusal by the model is an answer: the host took the request.
+        """
+        from atif_models.domain.ports import ProviderMisconfigured, RefusalError, RequestRejected
+
+        for result in results:
+            error = result if isinstance(result, BaseException) else getattr(result, "error", None)
+            if error is None or isinstance(error, RefusalError):
+                self._answered = True
+            elif isinstance(error, RequestRejected):
+                self._rejected += 1
+                self._first = self._first or error
+            elif not isinstance(error, ProviderMisconfigured):
+                self._other_failure = True
+
+    @property
+    def tripped(self) -> bool:
+        """True once the stage's results say the host rejects every request."""
+        return (
+            self._rejected >= ACCOUNT_WIDE_REJECTIONS
+            and not self._answered
+            and not self._other_failure
+            and self._provider.usage.summary()["calls"] == 0
+        )
+
+    def ending(self) -> ProviderMisconfigured | None:
+        """The error that ends the run, once :attr:`tripped`; ``None`` before.
+
+        Its message says the host rejected every request so far and quotes
+        the first rejection, which the adapter has already redacted and
+        bounded; it is cut again here to one bounded line.
+        """
+        from atif_models.domain.ports import ProviderMisconfigured
+
+        first = self._first
+        if first is None or not self.tripped:
+            return None
+        quoted = " ".join(str(first).split())[:_QUOTED_REJECTION_LIMIT]
+        msg = (
+            f"the {first.host} host rejected every request the {self._pipeline} stage has sent "
+            f"so far ({self._rejected}) and has answered none; the first rejection: {quoted}"
+        )
+        hint = (
+            f"the rejection reads as one about the account or the {self._pipeline} stage's "
+            "model settings (the Region or location, the model, its reasoning effort) and not "
+            "about the sessions; fix what it names and run again. The rejected units are "
+            "queued for retry with this attempt counted"
+        )
+        return ProviderMisconfigured(msg, host=first.host, hint=hint)
+
 
 async def gather_under_budget[T, R](
     units: Sequence[T],
@@ -173,6 +285,7 @@ async def gather_under_budget[T, R](
     make_coro: Callable[[T], Coroutine[Any, Any, R]],
     budget: RunBudget | None,
     batch_size: int = BUDGET_CHECK_BATCH,
+    watch: RejectionWatch | None = None,
 ) -> tuple[list[T], list[R | BaseException]]:
     """Dispatch ``units`` in budget-checked batches; return what actually ran.
 
@@ -180,6 +293,14 @@ async def gather_under_budget[T, R](
     ``asyncio.gather(return_exceptions=True)`` form. Dispatch stops at the
     first batch boundary where the budget is exhausted, so the caller's
     zip over the pair never stamps a unit that was never sent.
+
+    Dispatch also stops after a batch in which a unit failed on a
+    misconfigured host (:func:`misconfiguration`): the next batch would be
+    rejected the same way. The caller separates those units with
+    :func:`hold_back_misconfigured` and ends the run. And it stops after the
+    batch at which ``watch``, shown every batch's results, finds that the
+    host rejects everything (:class:`RejectionWatch`), so one batch of units
+    at most carries an attempt for it.
 
     ``make_coro`` is called lazily per batch: a coroutine built for a unit
     that never gets dispatched would be an un-awaited coroutine warning.
@@ -195,7 +316,63 @@ async def gather_under_budget[T, R](
         )
         dispatched.extend(batch)
         results.extend(batch_results)
+        if watch is not None:
+            watch.observe(batch_results)
+        if any(misconfiguration(result) is not None for result in batch_results):
+            break
+        if watch is not None and watch.tripped:
+            break
     return dispatched, results
+
+
+def misconfiguration(result: object) -> ProviderMisconfigured | None:
+    """The run-ending error one dispatch result is or carries, if any.
+
+    A pipeline that calls the provider once per unit gets the error itself
+    as the result. Narrate and review make several calls per session and
+    catch a failure into their session result's ``error``, so that is read
+    too.
+    """
+    from atif_models.domain.ports import ProviderMisconfigured
+
+    error = result if isinstance(result, BaseException) else getattr(result, "error", None)
+    return error if isinstance(error, ProviderMisconfigured) else None
+
+
+def hold_back_misconfigured[T, R](
+    units: Sequence[T],
+    results: Sequence[R | BaseException],
+    watch: RejectionWatch | None = None,
+) -> tuple[list[T], list[R | BaseException], ProviderMisconfigured | None]:
+    """Split one dispatch into the units to stamp and the error that ends the run.
+
+    A missing key, a model id the host does not serve or an exhausted quota
+    fails every unit alike, and no retry can fix it. So a unit that failed
+    that way is left out of the returned pair: the caller's loop writes no
+    row for it and queues no retry, exactly as for a unit that was never
+    sent, and the next run picks it up. The first such error comes back as
+    the third value; the caller raises it once it has written and stamped
+    what the other units of the dispatch produced, which were paid for.
+
+    With no such error, the third value is ``watch``'s
+    (:meth:`RejectionWatch.ending`) when the stage's rejections say the host
+    takes nothing. Those units are not held back: they stay in the returned
+    pair for the caller to queue with their attempt counted, and the caller
+    then raises all the same.
+    """
+    kept_units: list[T] = []
+    kept_results: list[R | BaseException] = []
+    first: ProviderMisconfigured | None = None
+    for unit, result in zip(units, results, strict=True):
+        error = misconfiguration(result)
+        if error is None:
+            kept_units.append(unit)
+            kept_results.append(result)
+        elif first is None:
+            first = error
+    if first is None and watch is not None:
+        first = watch.ending()
+    return kept_units, kept_results, first
 
 
 def build_cache(target: Path) -> ParquetCache:
@@ -266,13 +443,17 @@ def write_chunk_size(batch_size: int) -> int:
 
 
 __all__ = [
+    "ACCOUNT_WIDE_REJECTIONS",
     "BUDGET_CHECK_BATCH",
+    "RejectionWatch",
     "RunBudget",
     "build_cache",
     "build_checkpoint",
     "build_provider",
     "build_retry_queue",
     "gather_under_budget",
+    "hold_back_misconfigured",
+    "misconfiguration",
     "pipeline_usage",
     "write_chunk_size",
     "write_refusal_audit",

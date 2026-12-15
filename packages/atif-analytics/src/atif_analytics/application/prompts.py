@@ -2,11 +2,11 @@
 
 """Task-framing prompts for the structured-output classifiers.
 
-The prompts are provider-neutral: the same text goes to the OpenAI GPT-6
-family and to the Anthropic Claude 5.5 family on Bedrock. Each adapter
-attaches the response schema its own way (``response_format`` strict mode for
-GPT, ``output_config.format`` for Claude), so the prompts name neither
-mechanism. They describe the data as a session with "an AI coding agent",
+The prompts are provider-neutral: the same text goes to a GPT, Claude or
+Gemini model, on whichever model host is selected. The adapter in atif-models
+attaches the response schema as the host's native structured output
+(pydantic-ai puts it in each vendor's own request field), so the prompts name
+no such mechanism. They describe the data as a session with "an AI coding agent",
 because a corpus holds Claude Code, Codex CLI, or another agent's sessions.
 ``tests/test_prompts.py`` asserts both.
 

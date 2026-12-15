@@ -4,25 +4,29 @@
 
 Runs classify + friction + conflicts + perceived with ``--no-dry-run
 --limit 3`` against the real materialized corpus at ``/tmp/atif-e2e``
-(small for classify and friction, large for conflicts, medium for
-perceived, in the family ``ATIF_SQL_LLM_FAMILY`` selects — the size
-assignments through the atif-models registry).
+(small for classify and friction, xlarge for conflicts, large for
+perceived, in the family the host and ``ATIF_SQL_LLM_FAMILY`` select — the
+size assignments through the atif-models registry). ``--host`` names who
+receives the calls, and ``--model`` sends every pipeline to one model by
+name instead of its size.
 
-Costs real money (a few dollars at most for three sessions) and needs
-ambient AWS creds with bedrock-runtime access in us-east-1. State +
-parquet outputs land under the corpus's ``analytics/`` dir, so a re-run
-skips everything via the checkpoint — pass a fresh corpus copy to re-test.
+Costs real money (a few dollars at most for three sessions) and needs the
+host's credential in the environment: an API key for ``openai``,
+``anthropic`` or ``google``, or AWS credentials with bedrock-runtime access
+in ``ATIF_SQL_LLM_REGION`` for ``bedrock``. State + parquet outputs land
+under the corpus's ``analytics/`` dir, so a re-run skips everything via the
+checkpoint — pass a fresh corpus copy to re-test.
 
 Run from the workspace root:
 
-    uv run python scripts/dev/smoke_analytics.py [corpus_root]
+    uv run python scripts/dev/smoke_analytics.py [corpus_root] [--host HOST] [--model NAME]
 
 Deliberately NOT a pytest test — it must never run inside the gate suite.
 """
 
 from __future__ import annotations
 
-import sys
+import argparse
 import time
 from pathlib import Path
 from typing import Any
@@ -34,9 +38,9 @@ from atif_analytics.application.use_cases.perceived import detect_perceived_erro
 from atif_analytics.infrastructure.corpus_reader import CorpusReader
 from atif_analytics.infrastructure.parquet_cache import ParquetCache
 from atif_analytics.infrastructure.settings import AnalyticsSettings
-from atif_models.domain.registry import estimate_cost
-from atif_models.infrastructure.anthropic_bedrock import AnthropicBedrockProvider
-from atif_models.infrastructure.openai_bedrock import OpenAiBedrockProvider
+from atif_models.domain.registry import HOSTS, estimate_cost, resolve_model
+from atif_models.infrastructure.providers import build_structured_provider
+from atif_models.infrastructure.settings import LlmSettings
 
 LIMIT = 3
 
@@ -50,7 +54,12 @@ def _sample_row(cache: ParquetCache) -> dict[str, Any] | None:
 
 def main() -> None:
     """Run every analytics pipeline once and print estimate-vs-actual per stage."""
-    corpus_root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("/tmp/atif-e2e")  # noqa: S108 — dev smoke default, documented in the docstring
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    parser.add_argument("corpus_root", nargs="?", type=Path, default=Path("/tmp/atif-e2e"))  # noqa: S108 — dev smoke default, documented in the docstring
+    parser.add_argument("--host", choices=HOSTS, default="bedrock", help="who receives the calls")
+    parser.add_argument("--model", help="one model name for every pipeline, in place of its size")
+    args = parser.parse_args()
+    corpus_root: Path = args.corpus_root
     settings = AnalyticsSettings(corpus_root=corpus_root)
     layout = settings.layout()
     reader = CorpusReader(corpus_root, caps=settings.transcript_caps())
@@ -62,19 +71,17 @@ def main() -> None:
         ("perceived", detect_perceived_errors, layout.perceived_errors_dir),
     ]
 
-    llm = settings.llm()
+    llm = LlmSettings(llm_host=args.host)
 
     for name, fn, cache_dir in pipelines:
-        # Constructed here rather than through `build_structured_provider`, which
-        # returns the `LlmStructuredProvider` PORT: the port carries no `usage`, so
-        # reading the accumulator through it is unsound. This smoke exists to compare
-        # the plan's estimate against the real token counts, so it needs the concrete
-        # adapter that owns them. The construction is the same one the factory
-        # performs — the size per pipeline still resolves through the atif-models
-        # registry, never a model id written down here.
-        spec = llm.spec_for(name)
-        adapter = AnthropicBedrockProvider if spec.family == "anthropic" else OpenAiBedrockProvider
-        provider = adapter(spec, region=llm.llm_region, concurrency=llm.llm_concurrency)
+        # The model per pipeline resolves through the atif-models registry,
+        # never a model id written down here, and the provider is the one the
+        # factory builds. Its `usage` is on the port, which is what lets this
+        # smoke compare the plan's estimate against the real token counts.
+        spec = resolve_model(args.model, args.host) if args.model else llm.spec_for(name)
+        provider = build_structured_provider(
+            spec, region=llm.llm_region, concurrency=llm.llm_concurrency
+        )
 
         # Dry-run FIRST: the measured estimation + budget ceilings must show
         # up in the plan, and the estimate gets compared against actuals.
@@ -110,7 +117,7 @@ def main() -> None:
         est_in = plan.get("estimated_input_tokens", 0)
         act_in = usage["input_tokens"]
         ratio = (act_in / est_in) if est_in else float("nan")
-        print(f"\n=== {name} -> {spec.model_id} ===")  # noqa: T201
+        print(f"\n=== {name} -> {spec.host} / {spec.model_id} ===")  # noqa: T201
         print(f"  plan        : {plan}")  # noqa: T201
         print(f"  result      : {result}")  # noqa: T201
         print(f"  rows in cache: {cache.count_rows()}")  # noqa: T201

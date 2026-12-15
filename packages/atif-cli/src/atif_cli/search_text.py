@@ -16,9 +16,10 @@
   rows are read here (:func:`hybrid_rows`).
 
 A search costs money only when a mode that embeds the query (``hybrid`` or
-``dense``) runs on a corpus whose embedding provider is ``cohere``. The mode
-comes from ``--mode``, else from :data:`SEARCH_MODE_ENV`, else it is
-``lexical`` (:func:`resolve_mode`).
+``dense``) runs on a corpus whose embedding provider is a paid one, which is
+every row of atif-embed's provider table but ``gemma``. The mode comes from
+``--mode``, else from :data:`SEARCH_MODE_ENV`, else it is ``lexical``
+(:func:`resolve_mode`).
 
 What the modes share is here too: the request (:func:`build_request`, which
 checks the query text and ``-k`` before anything is opened or embedded), the
@@ -95,10 +96,10 @@ DEFAULT_MODE = SearchMode.LEXICAL
 
 #: The variable that names a person's own default mode. ``hybrid`` or
 #: ``dense`` there makes a ``search`` with no ``--mode`` embed its query,
-#: which is paid on a corpus whose provider is ``cohere``.
+#: which is paid on a corpus whose provider is a paid one.
 SEARCH_MODE_ENV = "ATIF_SQL_SEARCH_MODE"
 
-#: The modes that embed the query, and so cost money under ``cohere``.
+#: The modes that embed the query, and so cost money under a paid provider.
 EMBEDDING_MODES: frozenset[SearchMode] = frozenset({SearchMode.HYBRID, SearchMode.DENSE})
 
 #: The most hits ``-k`` may ask for in the lexical and hybrid modes.
@@ -152,11 +153,24 @@ RANKINGS: dict[SearchMode, str] = {
     "after the lexical ones; ties by session_id, step_id",
 }
 
-#: What ``ranking`` calls each provider: which model ran, where, and what it costs.
-PROVIDER_LABELS: dict[str, str] = {
-    "gemma": "gemma, on this machine, free",
-    "cohere": "cohere, on Amazon Bedrock, one paid query embedding",
-}
+
+def provider_note(provider: str) -> str:
+    """What ``ranking`` calls ``provider``: its name, where the query was embedded, and the cost.
+
+    Read from the provider's row in atif-embed's table, so a provider added
+    there is labeled here: ``gemma, on this machine, free`` or ``cohere, on
+    Amazon Bedrock, one paid query embedding``. A name with no row comes
+    back as it is. The table is imported here, in a call only a search that
+    embedded its query makes, so the lexical mode stays off atif-embed.
+    """
+    from atif_embed.domain.provider_table import PROVIDERS
+
+    spec = PROVIDERS.get(provider)
+    if spec is None:
+        return provider
+    cost = "one paid query embedding" if spec.paid else "free"
+    return f"{spec.name}, on {spec.host}, {cost}"
+
 
 #: Why a hybrid search ran as the lexical one, as ``ranking`` says it.
 NO_DENSE_ARM = "--in leaves out message, the one surface the dense ranking reads"
@@ -182,7 +196,7 @@ def ranking_text(
         order = order.format(
             floor="no similarity floor for this provider" if floor is None else f"{floor} or more"
         )
-    note = PROVIDER_LABELS.get(provider, provider) if provider else why
+    note = provider_note(provider) if provider else why
     return f"{ran.value} ({note}): {order}" if note else order
 
 
@@ -682,7 +696,6 @@ __all__ = [
     "MAX_POOL",
     "NO_DENSE_ARM",
     "POOL_GROWTH",
-    "PROVIDER_LABELS",
     "RANKINGS",
     "SEARCH_MODE_ENV",
     "Pool",
@@ -697,6 +710,7 @@ __all__ = [
     "lexical_rows",
     "no_text_index",
     "parse_surfaces",
+    "provider_note",
     "ranking_label",
     "ranking_text",
     "reads_messages",

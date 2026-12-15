@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 from atif_embed.domain.embedding_guard import RECOVERY_HINT
+from atif_embed.domain.provider_table import PAID_PROVIDERS, PROVIDERS
 
 #: The one recovery instruction both twins must carry, verbatim. It names the
 #: free preview before the run and says what the run costs, because an agent
@@ -36,8 +37,10 @@ EXPECTED_RECOVERY_HINT = (
     "bound (`atif-sql status --format json` prints it as `embeddings_store`; it is "
     "ATIF_SQL_LANCE_URI when that is set), preview with "
     "`atif-sql embed --all --dry-run`, then run `atif-sql embed --all` (a bare `atif-sql embed` "
-    "exits 64: a real run needs an explicit scope). Embedding calls a paid model on Amazon "
-    "Bedrock under the cohere provider and is free under the gemma provider."
+    "exits 64: a real run needs an explicit scope). Embedding is free under the gemma provider, "
+    "which runs on this machine, and calls a paid model under each of the others: cohere on "
+    "Amazon Bedrock, openai on the OpenAI API, google on the Gemini API, cohere-api on the "
+    "Cohere API."
 )
 
 #: packages/atif-embed/tests/ -> packages/
@@ -108,6 +111,20 @@ class TestRecoveryHintTwinsAgree:
         assert "embeddings_lance" not in RECOVERY_HINT
         assert "embeddings_lance" not in _module_constant(_duck_guard_source(), "RECOVERY_HINT")
         assert "default provider" not in RECOVERY_HINT
+
+    def test_the_hint_says_who_bills_under_every_provider_in_the_table(self) -> None:
+        """The hint is a literal in two packages, so a new table row has to reach it by hand.
+
+        Each paid provider is named with where its calls go, as the table has
+        it, and each free one with where it runs. A provider the hint leaves
+        out would read as free to an agent that follows the hint to the letter.
+        """
+        for name in PAID_PROVIDERS:
+            assert f"{name} on {PROVIDERS[name].host}" in RECOVERY_HINT
+        for name in set(PROVIDERS) - set(PAID_PROVIDERS):
+            assert f"free under the {name} provider" in RECOVERY_HINT
+            assert f"runs on {PROVIDERS[name].host}" in RECOVERY_HINT
+        assert "paid" in RECOVERY_HINT
 
     @pytest.mark.parametrize("fragment", ["ATIF_SQL_LANCE_URI", "`embeddings_store`"])
     def test_both_twins_name_the_real_store_locations(self, fragment: str) -> None:

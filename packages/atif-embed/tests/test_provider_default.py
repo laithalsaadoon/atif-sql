@@ -2,18 +2,18 @@
 
 """Which provider embeds a corpus when the environment names none.
 
-The rule decides who pays: a corpus with a Cohere store keeps the paid
-provider it already uses, and every other corpus gets the local one. These
-tests hold each case of it, first as the pure rule and then as
-``EmbedSettings.for_corpus`` reads it off a corpus directory or off the stamp
-of a store ``ATIF_SQL_LANCE_URI`` names.
+The rule decides who pays: a corpus with one paid provider's store keeps the
+provider it already uses, a corpus with stores from two of them is undecided,
+and every other corpus gets the local one. These tests hold each case of it,
+first as the pure rule and then as ``EmbedSettings.for_corpus`` reads it off
+a corpus directory or off the stamp of a store ``ATIF_SQL_LANCE_URI`` names.
 """
 
 from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from embed_fixtures import FakeEmbedder
@@ -26,6 +26,15 @@ from atif_embed.domain.provider_default import (
     NO_STORE_VARIANT,
     choose_provider,
 )
+from atif_embed.domain.provider_table import (
+    PAID_PROVIDERS,
+    PROVIDERS,
+    STORE_DIRNAME,
+    STORE_PROVIDER,
+    Provider,
+    cost_note,
+    provider_of_stamp,
+)
 from atif_embed.infrastructure import lance_store
 from atif_embed.infrastructure.lance_store import DATASET_DIR, LanceVectorStore
 from atif_embed.infrastructure.settings import EmbedSettings, store_holds_vectors
@@ -37,6 +46,12 @@ GEMMA_Q4_MODEL = "google/embeddinggemma-2:q4@daa72c51"
 COHERE_DIR = "embeddings_lance"
 FP32_DIR = "embeddings_lance_gemma"
 Q4_DIR = "embeddings_lance_gemma_q4"
+OPENAI_DIR = "embeddings_lance_openai"
+GOOGLE_DIR = "embeddings_lance_google"
+COHERE_API_DIR = "embeddings_lance_cohere_api"
+
+#: Every variable a vendor API's key is read from.
+KEY_VARIABLES = ("OPENAI_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "CO_API_KEY")
 
 
 @pytest.fixture(autouse=True)
@@ -44,9 +59,13 @@ def _no_embed_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """A developer's own provider, variant, width or store must not decide a case."""
     for name in (
         "ATIF_SQL_EMBED_PROVIDER",
+        "ATIF_SQL_EMBED_MODEL_ID",
         "ATIF_SQL_GEMMA_VARIANT",
         "ATIF_SQL_OUTPUT_DIMENSION",
+        "ATIF_SQL_BATCH_SIZE",
+        "ATIF_SQL_EMBED_CONCURRENCY",
         "ATIF_SQL_LANCE_URI",
+        *KEY_VARIABLES,
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -74,39 +93,202 @@ def _with_empty_dataset(corpus: Path, dirname: str) -> Path:
     return corpus
 
 
+class TestTheTable:
+    """The rows every other switch reads: what the two original providers always had."""
+
+    def test_the_providers_are_the_five_rows_in_printing_order(self) -> None:
+        assert list(PROVIDERS) == ["gemma", "cohere", "openai", "google", "cohere-api"]
+        assert all(name == spec.name for name, spec in PROVIDERS.items())
+        assert PAID_PROVIDERS == ("cohere", "openai", "google", "cohere-api")
+
+    def test_gemma_and_cohere_keep_what_existing_stores_were_written_with(self) -> None:
+        gemma, cohere = PROVIDERS["gemma"], PROVIDERS["cohere"]
+        assert (gemma.kind, gemma.paid, gemma.extra, gemma.key_variables) == (
+            "local",
+            False,
+            "local",
+            (),
+        )
+        assert (gemma.widths, gemma.default_width) == ((768, 512, 256, 128), 768)
+        assert (gemma.batch_size, gemma.concurrency, gemma.max_chars) == (32, 1, 50_000)
+        assert (cohere.kind, cohere.paid, cohere.extra, cohere.key_variables) == (
+            "bedrock",
+            True,
+            None,
+            (),
+        )
+        assert cohere.default_model == COHERE_MODEL
+        assert cohere.stamp(cohere.default_model) == COHERE_MODEL
+        assert (cohere.widths, cohere.default_width) == ((256, 512, 1024, 1536), 1024)
+        assert (cohere.batch_size, cohere.concurrency, cohere.max_chars) == (96, 8, 50_000)
+
+    @pytest.mark.parametrize(
+        ("name", "model", "width", "low", "high", "dirname", "keys", "extra"),
+        [
+            (
+                "openai",
+                "text-embedding-3-large",
+                1024,
+                256,
+                3072,
+                OPENAI_DIR,
+                ("OPENAI_API_KEY",),
+                None,
+            ),
+            (
+                "google",
+                "gemini-embedding-2",
+                768,
+                128,
+                3072,
+                GOOGLE_DIR,
+                ("GOOGLE_API_KEY", "GEMINI_API_KEY"),
+                None,
+            ),
+            (
+                "cohere-api",
+                "embed-v5.0-pro",
+                1024,
+                256,
+                2048,
+                COHERE_API_DIR,
+                ("CO_API_KEY",),
+                "cohere",
+            ),
+        ],
+    )
+    def test_a_vendor_api_row_is_the_one_the_design_names(
+        self,
+        name: str,
+        model: str,
+        width: int,
+        low: int,
+        high: int,
+        dirname: str,
+        keys: tuple[str, ...],
+        extra: str | None,
+    ) -> None:
+        spec = PROVIDERS[name]
+        assert (spec.kind, spec.paid) == ("api", True)
+        assert (spec.default_model, spec.default_width) == (model, width)
+        assert (min(spec.widths), max(spec.widths)) == (low, high)
+        assert spec.allows(width)
+        assert not spec.allows(low - 1)
+        assert not spec.allows(high + 1)
+        assert spec.store_dirname == dirname
+        assert spec.stamp(model) == f"{name}:{model}"
+        assert (spec.key_variables, spec.extra) == (keys, extra)
+        assert 0 < spec.max_chars <= 50_000
+
+    def test_cohere_on_its_own_api_takes_six_widths_and_no_other(self) -> None:
+        assert PROVIDERS["cohere-api"].widths == (256, 512, 768, 1024, 1536, 2048)
+
+    def test_every_vector_space_has_its_own_store_directory(self) -> None:
+        assert dict(STORE_DIRNAME) == {
+            "cohere": COHERE_DIR,
+            "gemma": FP32_DIR,
+            "gemma-q4": Q4_DIR,
+            "openai": OPENAI_DIR,
+            "google": GOOGLE_DIR,
+            "cohere-api": COHERE_API_DIR,
+        }
+        assert len(set(STORE_DIRNAME.values())) == len(STORE_DIRNAME)
+        assert set(STORE_PROVIDER) == set(STORE_DIRNAME)
+        assert STORE_PROVIDER["gemma-q4"] == "gemma"
+        assert all(STORE_PROVIDER[name] == name for name in PROVIDERS)
+
+    @pytest.mark.parametrize(
+        ("stamp", "provider"),
+        [
+            (COHERE_MODEL, "cohere"),
+            ("us.cohere.embed-v4:0", "cohere"),
+            ("cohere.embed-english-v3", "cohere"),
+            ("openai:text-embedding-3-large", "openai"),
+            ("openai:text-embedding-3-small", "openai"),
+            ("google:gemini-embedding-2", "google"),
+            ("cohere-api:embed-v5.0-pro", "cohere-api"),
+            ("cohere-api:embed-v4.0", "cohere-api"),
+            # A model no row writes, a Bedrock id of another vendor, and a
+            # vendor's bare model name are each nobody's.
+            ("some.other-bedrock-model:1", None),
+            ("global.amazon.titan-embed-text-v2:0", None),
+            ("text-embedding-3-large", None),
+            ("embed-v5.0-pro", None),
+            (GEMMA_MODEL, None),
+        ],
+    )
+    def test_a_stamp_maps_to_the_paid_provider_that_writes_it(
+        self, stamp: str, provider: str | None
+    ) -> None:
+        assert provider_of_stamp(stamp) == provider
+
+    def test_the_cost_note_names_every_provider_and_who_bills(self) -> None:
+        note = cost_note()
+        assert note.startswith("gemma runs on this machine and is free")
+        for name in PAID_PROVIDERS:
+            assert f"{name} on {PROVIDERS[name].host}" in note
+        assert "paid" in note
+
+
 class TestTheRule:
     def test_a_corpus_with_no_store_gets_the_local_provider(self) -> None:
-        assert choose_provider(
-            provider=None, variant=None, cohere_store=False, fp32_store=False
-        ) == ("gemma", "q4")
+        assert choose_provider(provider=None, variant=None, paid_stores=(), fp32_store=False) == (
+            "gemma",
+            "q4",
+        )
         assert (NO_STORE_PROVIDER, NO_STORE_VARIANT) == ("gemma", "q4")
 
-    def test_a_cohere_store_keeps_cohere(self) -> None:
+    @pytest.mark.parametrize("paid", PAID_PROVIDERS)
+    def test_one_paid_providers_store_keeps_that_provider(self, paid: Provider) -> None:
         provider, _ = choose_provider(
-            provider=None, variant=None, cohere_store=True, fp32_store=False
+            provider=None, variant=None, paid_stores=(paid,), fp32_store=False
         )
-        assert provider == "cohere"
+        assert provider == paid
 
-    def test_cohere_wins_over_a_local_store_beside_it(self) -> None:
-        """Both stores on disk and nothing set meant Cohere before the rule, and still does."""
-        assert choose_provider(provider=None, variant=None, cohere_store=True, fp32_store=True) == (
-            "cohere",
+    @pytest.mark.parametrize("paid", PAID_PROVIDERS)
+    def test_a_paid_provider_wins_over_a_local_store_beside_it(self, paid: Provider) -> None:
+        """Both stores on disk and nothing set meant the paid one before the rule, and still does."""
+        assert choose_provider(
+            provider=None, variant=None, paid_stores=(paid,), fp32_store=True
+        ) == (paid, "fp32")
+
+    @pytest.mark.parametrize(
+        "held",
+        [("cohere", "openai"), ("google", "openai"), ("cohere-api", "cohere", "google")],
+    )
+    def test_stores_from_two_paid_providers_are_undecided_and_named(
+        self, held: tuple[Provider, ...]
+    ) -> None:
+        """Each bills another account, so neither is picked: the caller is told which they are."""
+        with pytest.raises(EmbeddingProviderUndecided) as excinfo:
+            choose_provider(provider=None, variant=None, paid_stores=held, fp32_store=False)
+        error = excinfo.value
+        assert error.terminal is True
+        assert error.store is None
+        # Table order, whatever order the stores were found in.
+        assert error.candidates == tuple(name for name in PAID_PROVIDERS if name in held)
+        assert ", ".join(error.candidates) in str(error)
+        assert error.hint is not None
+        assert "ATIF_SQL_EMBED_PROVIDER" in error.hint
+        assert cost_note() in error.hint
+
+    def test_a_full_precision_local_store_keeps_fp32(self) -> None:
+        assert choose_provider(provider=None, variant=None, paid_stores=(), fp32_store=True) == (
+            "gemma",
             "fp32",
         )
 
-    def test_a_full_precision_local_store_keeps_fp32(self) -> None:
-        assert choose_provider(
-            provider=None, variant=None, cohere_store=False, fp32_store=True
-        ) == ("gemma", "fp32")
-
-    @pytest.mark.parametrize("cohere_store", [False, True])
+    @pytest.mark.parametrize(
+        "paid_stores", [(), ("cohere",), ("openai",), ("cohere", "openai", "google")]
+    )
     @pytest.mark.parametrize("fp32_store", [False, True])
     def test_a_provider_the_environment_names_always_wins(
-        self, cohere_store: bool, fp32_store: bool
+        self, paid_stores: tuple[Provider, ...], fp32_store: bool
     ) -> None:
-        for named in ("cohere", "gemma"):
+        assert set(get_args(Provider)) == set(PROVIDERS)
+        for named in get_args(Provider):
             provider, _ = choose_provider(
-                provider=named, variant=None, cohere_store=cohere_store, fp32_store=fp32_store
+                provider=named, variant=None, paid_stores=paid_stores, fp32_store=fp32_store
             )
             assert provider == named
 
@@ -114,7 +296,7 @@ class TestTheRule:
     def test_a_variant_the_environment_names_always_wins(self, fp32_store: bool) -> None:
         for named in ("fp32", "q4"):
             _, variant = choose_provider(
-                provider=None, variant=named, cohere_store=False, fp32_store=fp32_store
+                provider=None, variant=named, paid_stores=(), fp32_store=fp32_store
             )
             assert variant == named
 
@@ -171,6 +353,49 @@ class TestForCorpus:
         settings = _settings().for_corpus(_with_store(tmp_path, COHERE_DIR, FP32_DIR, Q4_DIR))
         assert settings.embed_provider == "cohere"
 
+    @pytest.mark.parametrize(
+        ("dirname", "provider", "identity", "batch", "concurrency"),
+        [
+            (OPENAI_DIR, "openai", ("openai:text-embedding-3-large", 1024), 64, 4),
+            (GOOGLE_DIR, "google", ("google:gemini-embedding-2", 768), 100, 2),
+            (COHERE_API_DIR, "cohere-api", ("cohere-api:embed-v5.0-pro", 1024), 96, 2),
+        ],
+    )
+    def test_a_vendor_apis_store_keeps_that_provider(
+        self,
+        tmp_path: Path,
+        dirname: str,
+        provider: str,
+        identity: tuple[str, int],
+        batch: int,
+        concurrency: int,
+    ) -> None:
+        settings = _settings().for_corpus(_with_store(tmp_path, dirname, Q4_DIR))
+        assert settings.embed_provider == provider
+        assert settings.expected_embedding_identity() == identity
+        assert settings.resolve_lance_uri(tmp_path) == tmp_path / dirname
+        assert (settings.active_batch_size, settings.active_concurrency) == (batch, concurrency)
+
+    def test_stores_from_two_paid_providers_leave_the_corpus_undecided(
+        self, tmp_path: Path
+    ) -> None:
+        corpus = _with_store(tmp_path, COHERE_DIR, OPENAI_DIR, Q4_DIR)
+        with pytest.raises(EmbeddingProviderUndecided) as excinfo:
+            _settings().for_corpus(corpus)
+        assert excinfo.value.candidates == ("cohere", "openai")
+        named = _settings(embed_provider="openai").for_corpus(corpus)
+        assert named.resolve_lance_uri(corpus) == corpus / OPENAI_DIR
+
+    @pytest.mark.parametrize("variable", KEY_VARIABLES)
+    def test_an_api_key_in_the_environment_never_changes_the_default(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str
+    ) -> None:
+        """Holding a key is not asking to be billed: a corpus with no store stays local."""
+        monkeypatch.setenv(variable, "a-key")
+        settings = _settings().for_corpus(tmp_path)
+        assert (settings.embed_provider, settings.gemma_variant) == ("gemma", "q4")
+        assert _settings().for_corpus(_with_store(tmp_path, COHERE_DIR)).embed_provider == "cohere"
+
     def test_an_explicit_local_provider_wins_over_a_cohere_store(self, tmp_path: Path) -> None:
         settings = _settings(embed_provider="gemma").for_corpus(_with_store(tmp_path, COHERE_DIR))
         assert (settings.embed_provider, settings.gemma_variant) == ("gemma", "q4")
@@ -218,6 +443,72 @@ class TestForCorpus:
         with pytest.raises(ValidationError, match="is not a width the gemma provider emits"):
             _settings(output_dimension=1536).for_corpus(tmp_path)
 
+    def test_a_width_a_vendor_api_takes_is_valid_once_its_store_decides(
+        self, tmp_path: Path
+    ) -> None:
+        corpus = _with_store(tmp_path, OPENAI_DIR)
+        settings = _settings(output_dimension=3072).for_corpus(corpus)
+        assert settings.expected_embedding_identity() == ("openai:text-embedding-3-large", 3072)
+        with pytest.raises(ValidationError, match="use a width from 256 to 3072"):
+            _settings(output_dimension=128).for_corpus(corpus)
+        with pytest.raises(
+            ValidationError, match=r"use one of \[256, 512, 768, 1024, 1536, 2048\]"
+        ):
+            _settings(embed_provider="cohere-api", output_dimension=3072)
+
+
+class TestModelAndRequestSettings:
+    """``ATIF_SQL_EMBED_MODEL_ID``, ``ATIF_SQL_BATCH_SIZE`` and ``ATIF_SQL_EMBED_CONCURRENCY``."""
+
+    def test_the_model_id_is_unset_by_default_and_each_provider_has_its_own(self) -> None:
+        assert _settings().embed_model_id is None
+        assert _settings(embed_provider="cohere").embed_model == COHERE_MODEL
+        assert _settings(embed_provider="openai").embed_model == "text-embedding-3-large"
+        assert _settings(embed_provider="google").embed_model == "gemini-embedding-2"
+        assert _settings(embed_provider="cohere-api").embed_model == "embed-v5.0-pro"
+
+    def test_a_model_id_that_is_set_is_the_model_and_is_in_the_stamp(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("ATIF_SQL_EMBED_MODEL_ID", "text-embedding-3-small")
+        openai = _settings(embed_provider="openai")
+        assert openai.embed_model == "text-embedding-3-small"
+        assert openai.active_model_id == "openai:text-embedding-3-small"
+        monkeypatch.setenv("ATIF_SQL_EMBED_MODEL_ID", "us.cohere.embed-v4:0")
+        assert _settings(embed_provider="cohere").active_model_id == "us.cohere.embed-v4:0"
+
+    def test_the_model_id_never_reaches_the_local_stamp(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("ATIF_SQL_EMBED_MODEL_ID", "text-embedding-3-small")
+        assert _settings(embed_provider="gemma").active_model_id == GEMMA_Q4_MODEL
+
+    @pytest.mark.parametrize(
+        ("provider", "asked", "used"),
+        [
+            ("cohere", 7, 7),
+            ("cohere", 96, 96),
+            ("openai", 7, 7),
+            # Above what the provider takes in one request: the row's size stands.
+            ("openai", 500, 64),
+            ("google", 500, 100),
+            ("cohere-api", 500, 96),
+        ],
+    )
+    def test_a_batch_size_that_is_set_lowers_the_request_and_never_raises_it(
+        self, provider: str, asked: int, used: int
+    ) -> None:
+        assert _settings(embed_provider=provider, batch_size=asked).active_batch_size == used
+
+    @pytest.mark.parametrize("provider", PAID_PROVIDERS)
+    def test_a_concurrency_that_is_set_wins_under_every_paid_provider(self, provider: str) -> None:
+        settings = _settings(embed_provider=provider, embed_concurrency=3)
+        assert settings.active_concurrency == 3
+
+    def test_the_local_provider_keeps_its_own_batch_knob_and_runs_one_at_a_time(self) -> None:
+        settings = _settings(embed_provider="gemma", batch_size=7, embed_concurrency=3)
+        assert (settings.active_batch_size, settings.active_concurrency) == (32, 1)
+
 
 def _write_one_row(corpus_root: Path, uri: Path, model: str) -> None:
     asyncio.run(
@@ -243,7 +534,10 @@ class TestOneStoreForEverything:
         ("stamp", "provider", "variant"),
         [
             (COHERE_MODEL, "cohere", "q4"),
-            ("some.other-bedrock-model:1", "cohere", "q4"),
+            ("us.cohere.embed-v4:0", "cohere", "q4"),
+            ("openai:text-embedding-3-large", "openai", "q4"),
+            ("google:gemini-embedding-2", "google", "q4"),
+            ("cohere-api:embed-v5.0-pro", "cohere-api", "q4"),
             (GEMMA_MODEL, "gemma", "fp32"),
             (GEMMA_Q4_MODEL, "gemma", "q4"),
             # Another revision's stamp is still the local model's: the guard, not
@@ -260,6 +554,33 @@ class TestOneStoreForEverything:
         settings = _settings(lance_uri=uri).for_corpus(corpus_root)
         assert (settings.embed_provider, settings.gemma_variant) == (provider, variant)
         assert settings.resolve_lance_uri(corpus_root) == uri
+
+    def test_a_stamp_no_provider_writes_is_undecided_and_never_read_as_cohere(
+        self, corpus_root: Path, tmp_path: Path
+    ) -> None:
+        """Reading it as Cohere would send a paid query to Bedrock for a store Bedrock never wrote."""
+        uri = tmp_path / "store"
+        _write_one_row(corpus_root, uri, "some.other-bedrock-model:1")
+        with pytest.raises(EmbeddingProviderUndecided) as excinfo:
+            _settings(lance_uri=uri).for_corpus(corpus_root)
+        error = excinfo.value
+        assert error.terminal is True
+        assert error.store == uri
+        assert error.candidates == ()
+        assert "'some.other-bedrock-model:1'" in str(error)
+        assert error.hint is not None
+        assert "ATIF_SQL_EMBED_PROVIDER" in error.hint
+        assert "ATIF_SQL_EMBED_MODEL_ID" in error.hint
+
+    @pytest.mark.parametrize("provider", ["gemma", "cohere", "openai"])
+    def test_a_named_provider_is_not_asked_about_a_stamp_it_does_not_know(
+        self, corpus_root: Path, tmp_path: Path, provider: str
+    ) -> None:
+        """The guard, not the provider rule, is what refuses the store's vectors."""
+        uri = tmp_path / "store"
+        _write_one_row(corpus_root, uri, "some.other-bedrock-model:1")
+        settings = _settings(lance_uri=uri, embed_provider=provider).for_corpus(corpus_root)
+        assert settings.embed_provider == provider
 
     def test_an_empty_dataset_there_is_no_store(self, tmp_path: Path) -> None:
         uri = tmp_path / "store"
@@ -308,7 +629,7 @@ class TestOneStoreForEverything:
         assert settings.embed_provider == "cohere"
         assert asked == [True]
 
-    @pytest.mark.parametrize("provider", ["cohere", "gemma"])
+    @pytest.mark.parametrize("provider", list(PROVIDERS))
     def test_a_named_provider_needs_no_stamp(
         self,
         corpus_root: Path,
@@ -338,6 +659,41 @@ class TestSeveralCorpora:
             settings = _settings().for_corpora(order)
             assert (settings.embed_provider, settings.gemma_variant) == ("gemma", "q4")
 
+    @pytest.mark.parametrize("dirname", [OPENAI_DIR, GOOGLE_DIR, COHERE_API_DIR])
+    def test_every_store_one_vendor_apis_reads_with_that_provider(
+        self, tmp_path: Path, dirname: str
+    ) -> None:
+        roots = self._corpora(tmp_path, a=(dirname,), b=(dirname, Q4_DIR), c=())
+        settings = _settings().for_corpora(roots)
+        assert settings.resolve_lance_uri(roots[0]) == roots[0] / dirname
+
+    def test_two_paid_providers_across_corpora_read_with_the_local_one(
+        self, tmp_path: Path
+    ) -> None:
+        """Neither account is billed for a read the other's vectors can't serve."""
+        roots = self._corpora(tmp_path, a=(COHERE_DIR,), b=(OPENAI_DIR,))
+        for order in (roots, roots[::-1]):
+            assert _settings().for_corpora(order).embed_provider == "gemma"
+
+    def test_a_corpus_with_two_paid_stores_among_others_reads_with_the_local_one(
+        self, tmp_path: Path
+    ) -> None:
+        roots = self._corpora(tmp_path, a=(COHERE_DIR, OPENAI_DIR), b=(COHERE_DIR,))
+        for order in (roots, roots[::-1]):
+            assert _settings().for_corpora(order).embed_provider == "gemma"
+        same = self._corpora(
+            tmp_path / "same", a=(COHERE_DIR, OPENAI_DIR), b=(COHERE_DIR, OPENAI_DIR)
+        )
+        assert _settings().for_corpora(same).embed_provider == "gemma"
+
+    def test_one_corpus_with_two_paid_stores_is_undecided_as_it_is_alone(
+        self, tmp_path: Path
+    ) -> None:
+        roots = self._corpora(tmp_path, a=(COHERE_DIR, OPENAI_DIR), b=())
+        with pytest.raises(EmbeddingProviderUndecided) as excinfo:
+            _settings().for_corpora(roots)
+        assert excinfo.value.candidates == ("cohere", "openai")
+
     def test_no_store_anywhere_is_local(self, tmp_path: Path) -> None:
         roots = self._corpora(tmp_path, a=(), b=())
         assert _settings().for_corpora(roots).embed_provider == "gemma"
@@ -350,7 +706,8 @@ class TestSeveralCorpora:
             assert _settings().for_corpora(order).gemma_variant == "q4"
 
     def test_one_corpus_decides_as_it_does_alone(self, tmp_path: Path) -> None:
-        for index, dirnames in enumerate([(), (COHERE_DIR,), (FP32_DIR,), (COHERE_DIR, Q4_DIR)]):
+        layouts = [(), (COHERE_DIR,), (FP32_DIR,), (COHERE_DIR, Q4_DIR), (OPENAI_DIR, FP32_DIR)]
+        for index, dirnames in enumerate(layouts):
             root = _with_store(tmp_path / str(index), *dirnames)
             alone = _settings().for_corpus(root)
             together = _settings().for_corpora([root])
@@ -366,6 +723,8 @@ class TestSeveralCorpora:
     def test_the_stores_that_hold_vectors_are_named(self, tmp_path: Path) -> None:
         root = _with_store(tmp_path, COHERE_DIR, Q4_DIR)
         assert _settings().stores_with_vectors(root) == ["cohere", "gemma-q4"]
+        every = _with_store(tmp_path / "every", *STORE_DIRNAME.values())
+        assert _settings(embed_provider="gemma").stores_with_vectors(every) == list(STORE_DIRNAME)
 
 
 class TestTheUseCaseAppliesIt:

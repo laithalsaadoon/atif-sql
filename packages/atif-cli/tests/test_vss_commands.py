@@ -31,6 +31,7 @@ from atif_cli.app import embed, query, search
 from atif_cli.errors import EMBED_COST, EMBED_HINT, EXIT_CODES
 from atif_cli.output import OutputFormat
 from atif_cli.search_text import SearchMode
+from atif_embed.domain.provider_table import PROVIDERS, paid_providers_text
 from atif_embed.infrastructure.gemma_local import (
     DOCUMENT_PROMPT,
     QUERY_PROMPT,
@@ -567,7 +568,8 @@ class TestGemmaProvider:
         assert err["kind"] == "terminal_state"
         assert "onnxruntime, which is not installed" in err["message"]
         assert "uv tool install 'atif-sql[local]'" in err["hint"]
-        assert "ATIF_SQL_EMBED_PROVIDER=cohere" in err["hint"]
+        # The other way out: every provider that bills, each with where its calls go.
+        assert f"a provider that bills its own account: {paid_providers_text()}" in err["hint"]
 
 
 class _ForbiddenCohere:
@@ -663,7 +665,8 @@ class TestProviderDefaultByStore:
         assert "onnxruntime" in err["message"]
         assert "not installed" in err["message"]
         assert "uv tool install 'atif-sql[local]'" in err["hint"]
-        assert "ATIF_SQL_EMBED_PROVIDER=cohere" in err["hint"]
+        # The other way out: every provider that bills, each with where its calls go.
+        assert f"a provider that bills its own account: {paid_providers_text()}" in err["hint"]
         assert not (corpus / "embeddings_lance_gemma_q4").exists()
         assert not (corpus / "embeddings_lance").exists()
 
@@ -921,3 +924,213 @@ class TestNamedStoreThatCannotBeRead:
         assert surface["embeddings_store"] == str(unreadable)
         query("SELECT count(*) AS n FROM steps", corpus_root=corpus, fmt=OutputFormat.JSON)
         assert json.loads(capsys.readouterr().out) == [{"n": 1}]
+
+
+#: The providers that call a vendor's own API, each with the variables its key is read from.
+_API_PROVIDERS = [
+    (name, spec.key_variables) for name, spec in PROVIDERS.items() if spec.kind == "api"
+]
+
+
+def _forbid_the_hosted_embedder(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail the test the moment anything builds the adapter that calls a vendor's API."""
+
+    class _Forbidden:
+        def __init__(self, settings: object) -> None:
+            del settings
+            pytest.fail("the hosted embedder was built for a command that must not call it")
+
+    monkeypatch.setattr(
+        "atif_embed.infrastructure.pydantic_ai_embedder.PydanticAiEmbedder", _Forbidden
+    )
+
+
+def _mark_store_as_holding_vectors(corpus: Path, provider: str) -> Path:
+    """Make ``provider``'s store look written to, as the settings read it: a data file exists."""
+    data = corpus / PROVIDERS[provider].store_dirname / "embeddings.lance" / "data"
+    data.mkdir(parents=True)
+    (data / "0.lance").write_bytes(b"")
+    return data.parents[1]
+
+
+class TestVendorApiProviders:
+    """``ATIF_SQL_EMBED_PROVIDER`` at a provider that reads an API key, with no key and no call."""
+
+    def test_the_table_has_the_three_vendor_apis(self) -> None:
+        assert [name for name, _ in _API_PROVIDERS] == ["openai", "google", "cohere-api"]
+
+    @pytest.mark.parametrize(("provider", "variables"), _API_PROVIDERS)
+    @pytest.mark.parametrize("mode", [SearchMode.DENSE, SearchMode.HYBRID])
+    def test_a_search_that_embeds_stops_on_a_missing_key_before_it_opens_anything(
+        self,
+        corpus: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        provider: str,
+        variables: tuple[str, ...],
+        mode: SearchMode,
+    ) -> None:
+        import duckdb
+
+        def no_connection(*args: object, **kwargs: object) -> Any:
+            del args, kwargs
+            pytest.fail("a connection was opened for a search that can't embed its query")
+
+        monkeypatch.setenv("ATIF_SQL_EMBED_PROVIDER", provider)
+        _forbid_the_hosted_embedder(monkeypatch)
+        monkeypatch.setattr(duckdb, "connect", no_connection)
+        with pytest.raises(SystemExit) as excinfo:
+            search("anything", mode=mode, corpus_root=corpus, fmt=OutputFormat.JSON)
+        assert excinfo.value.code == EXIT_CODES["terminal_state"] == 78
+        err = json.loads(capsys.readouterr().err)["error"]
+        assert err["kind"] == "terminal_state"
+        assert f"{' or '.join(variables)} is not set" in err["message"]
+        assert f"set {' or '.join(variables)} in the environment" in err["hint"]
+
+    def test_a_lexical_search_never_asks_for_the_key(
+        self, corpus: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The default mode embeds nothing, so a provider with no key does not stop it."""
+        monkeypatch.setenv("ATIF_SQL_EMBED_PROVIDER", "openai")
+        _forbid_the_hosted_embedder(monkeypatch)
+        with pytest.raises(SystemExit) as excinfo:
+            search("anything", corpus_root=corpus, fmt=OutputFormat.JSON)
+        # No text index in this corpus: the lexical mode's own answer, not the key's.
+        assert excinfo.value.code == EXIT_CODES["no_text_index"] == 2
+        assert json.loads(capsys.readouterr().err)["error"]["kind"] == "no_text_index"
+
+    @pytest.mark.parametrize(("provider", "variables"), _API_PROVIDERS)
+    def test_a_real_embed_run_stops_on_a_missing_key_and_a_dry_run_plans(
+        self,
+        corpus: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        provider: str,
+        variables: tuple[str, ...],
+    ) -> None:
+        monkeypatch.setenv("ATIF_SQL_EMBED_PROVIDER", provider)
+        _forbid_the_hosted_embedder(monkeypatch)
+        with pytest.raises(SystemExit) as excinfo:
+            embed(limit=5, corpus_root=corpus, fmt=OutputFormat.JSON)
+        assert excinfo.value.code == EXIT_CODES["terminal_state"] == 78
+        err = json.loads(capsys.readouterr().err)["error"]
+        assert variables[0] in err["message"]
+        assert not (corpus / PROVIDERS[provider].store_dirname).exists()
+
+    @pytest.mark.parametrize(("provider", "variables"), _API_PROVIDERS)
+    def test_status_says_which_key_is_missing_and_never_its_value(
+        self,
+        corpus: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        provider: str,
+        variables: tuple[str, ...],
+    ) -> None:
+        from atif_cli.app import _vector_surface
+
+        monkeypatch.setenv("ATIF_SQL_EMBED_PROVIDER", provider)
+        surface = _vector_surface(corpus, OutputFormat.JSON)
+        assert surface["embed_provider"] == provider
+        assert surface["embed_provider_installed"] is True
+        assert surface["embed_provider_ready"] is False
+        assert surface["embed_provider_missing_key"] == list(variables)
+        assert surface["embeddings_store"] == str(corpus / PROVIDERS[provider].store_dirname)
+
+        made_up = "made-up-key-for-a-test"
+        monkeypatch.setenv(variables[-1], made_up)
+        surface = _vector_surface(corpus, OutputFormat.JSON)
+        assert surface["embed_provider_ready"] is True
+        assert surface["embed_provider_missing_key"] == []
+        assert made_up not in json.dumps(surface)
+
+    def test_the_providers_that_read_no_key_report_none_missing(
+        self, corpus: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from atif_cli.app import _vector_surface
+
+        for provider in ("cohere", "gemma"):
+            monkeypatch.setenv("ATIF_SQL_EMBED_PROVIDER", provider)
+            assert _vector_surface(corpus, OutputFormat.JSON)["embed_provider_missing_key"] == []
+
+
+class TestTwoPaidStoresAndNoProviderNamed:
+    """A corpus that holds two paid providers' stores, with ``ATIF_SQL_EMBED_PROVIDER`` unset.
+
+    Nothing says which store to read, and every candidate bills, so nothing
+    is guessed: the commands that embed stop, and the two that never embed
+    keep working with no store bound.
+    """
+
+    @pytest.fixture
+    def two_stores(self, corpus: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        monkeypatch.delenv("ATIF_SQL_EMBED_PROVIDER")
+        _mark_store_as_holding_vectors(corpus, "cohere")
+        _mark_store_as_holding_vectors(corpus, "openai")
+        return corpus
+
+    def test_status_reports_the_state_and_no_store_path(self, two_stores: Path) -> None:
+        from atif_cli.app import _vector_surface
+
+        surface = _vector_surface(two_stores, OutputFormat.JSON)
+        assert surface["embed_provider"] is None
+        assert surface["embed_provider_installed"] is None
+        assert surface["embed_provider_ready"] is None
+        assert surface["embed_provider_missing_key"] is None
+        assert surface["embeddings_store"] is None
+        assert surface["embeddings_store_present"] is False
+        assert surface["vector_search"] == "provider_undecided"
+        assert "more than one paid provider (cohere, openai)" in surface["note"]
+        assert "ATIF_SQL_EMBED_PROVIDER" in surface["note"]
+
+    def test_query_binds_no_store_says_why_and_reads_no_path_named_none(
+        self, two_stores: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # A directory called "None" in the working directory is what a store
+        # path built from a missing value would read.
+        monkeypatch.chdir(two_stores.parent)
+        decoy = two_stores.parent / "None"
+        decoy.mkdir()
+        lines: list[str] = []
+        sink = logger.add(lambda message: lines.append(str(message)), level="WARNING")
+        try:
+            query(
+                "SELECT (SELECT count(*) FROM steps) AS steps, "
+                "(SELECT count(*) FROM message_embeddings) AS vectors",
+                corpus_root=two_stores,
+                fmt=OutputFormat.JSON,
+            )
+        finally:
+            logger.remove(sink)
+        assert json.loads(capsys.readouterr().out) == [{"steps": 1, "vectors": 0}]
+        (line,) = [line for line in lines if "binds no embeddings store" in line]
+        assert "query binds no embeddings store" in line
+        assert "more than one paid provider (cohere, openai)" in line
+        assert not any(str(decoy) in line or "at None" in line for line in lines)
+
+    @pytest.mark.parametrize("command", ["dry-run", "search"])
+    def test_a_command_that_embeds_stops_and_names_the_candidates(
+        self, two_stores: Path, capsys: pytest.CaptureFixture[str], command: str
+    ) -> None:
+        def run() -> None:
+            if command == "search":
+                search(
+                    "anything", mode=SearchMode.DENSE, corpus_root=two_stores, fmt=OutputFormat.JSON
+                )
+            else:
+                embed(dry_run=True, corpus_root=two_stores, fmt=OutputFormat.JSON)
+
+        with pytest.raises(SystemExit) as excinfo:
+            run()
+        assert excinfo.value.code == EXIT_CODES["terminal_state"] == 78
+        err = json.loads(capsys.readouterr().err)["error"]
+        assert "cohere, openai" in err["message"]
+        assert "ATIF_SQL_EMBED_PROVIDER" in err["hint"]
+
+    def test_naming_one_of_them_decides(
+        self, two_stores: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from atif_cli.app import _vector_surface
+
+        monkeypatch.setenv("ATIF_SQL_EMBED_PROVIDER", "cohere")
+        surface = _vector_surface(two_stores, OutputFormat.JSON)
+        assert surface["embed_provider"] == "cohere"
+        assert surface["embeddings_store"] == str(two_stores / "embeddings_lance")

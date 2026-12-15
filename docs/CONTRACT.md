@@ -414,6 +414,17 @@ proofs are out of scope for the workspace.
 - The analytics macros (work_mix, friction_counts, friction_rate,
   friction_examples, conflicts_over_time, perceived_counts, perceived_rate,
   perceived_examples) register with the views they read.
+- A real run sends each stage's model calls to the model host the stage's
+  settings name (ATIF_SQL_LLM_HOST, bedrock when unset). A host that rejects them
+  for a reason no retry changes (a missing or refused credential, a model the
+  host does not serve, a feature the model lacks, a used-up quota), or whose
+  client cannot be built, ends the run: the rows of the units that finished are written and checkpointed, a
+  rejected unit gets no row, no checkpoint and no retry entry, and no later
+  stage runs. A request rejected for any other reason fails its one unit,
+  which is queued for retry with the attempt counted, and the run carries on.
+  When three or more units of a stage are rejected with no named cause, none
+  is answered, and none fails another way, those units are queued and the run
+  ends the same way.
 - The directory names are declared once per package
   (atif_analytics.domain.layout, atif_duck.infrastructure.analytics); the
   columns of each view are ANALYTICS_VIEW_SCHEMA in atif_duck.domain.catalog,
@@ -455,15 +466,31 @@ atif-sql corpus slim [--corpus-root P ...] [--no-dry-run]
 atif-sql lake compact [--expire-older-than-days N] [--memory-limit SIZE]
                                        # default 30 days; SIZE overrides the host-derived
                                        # DuckDB budget (the writer ceiling still applies)
-atif-sql embed --install-extension     # the ONE place the lance DuckDB extension
-                                       # is downloaded (also done by a real embed run)
+atif-sql embed --install-extension     # downloads the lance DuckDB extension (a real
+                                       # embed run, a real --prune-orphans and
+                                       # `lake rebuild` download it too when it is
+                                       # missing)
 atif-sql embed --dry-run               # plan; discovery reads the lake's steps changed
                                        # since the last complete run (watermark in the
                                        # store dir), --no-lake reads every trajectory
+atif-sql embed --limit N | --all       # a real run, with the corpus's embedding provider:
+                                       # ATIF_SQL_EMBED_PROVIDER, or with that unset the
+                                       # one the corpus's stores decide (gemma with no
+                                       # store); gemma embeds on this machine, and
+                                       # cohere, openai, google and cohere-api each call
+                                       # a hosted API; 78 terminal_state when the
+                                       # provider's install extra or API key is missing,
+                                       # before the corpus is read or the store written
 atif-sql embed --prune-orphans [--no-dry-run]  # stored rows no lake step names;
                                        # dry run by default, exit 78 without a lake
-atif-sql search 'text' [--since W] [--until W] [--kind K] [--all-corpora] [--no-lake]
-                                       # kNN joined to the lake's steps; a hit carries
+atif-sql search 'text' [--mode lexical|hybrid|dense] [--since W] [--until W] [--kind K]
+                [--all-corpora] [--no-lake]
+                                       # ranked steps; lexical (the default unless
+                                       # ATIF_SQL_SEARCH_MODE names another mode) ranks
+                                       # the lake's text index and calls no model; dense
+                                       # embeds the query with the corpus's embedding
+                                       # provider and ranks by kNN joined to the lake's
+                                       # steps, and hybrid fuses the two; a hit carries
                                        # step_id, ts, source, kind and ref; hits that
                                        # tie come back in one fixed order
 atif-sql sessions [--since W] [--until W] [--kind K] [--cwd TEXT] [--limit N] [--cursor C]
@@ -508,7 +535,12 @@ atif-sql analyze [--since-days N] [--limit N] [--max-sessions N] [--max-cost-usd
                  [--narrate] [--review] [--no-dry-run] [--no-lake]
                                        # the stages of "Analytics outputs"; a dry run
                                        # (plans and cost estimates, no model call)
-                                       # unless --no-dry-run; refuses uid 0
+                                       # unless --no-dry-run; refuses uid 0; a real
+                                       # run exits 78 host_not_ready when a model host
+                                       # its stages call has no credential (checked
+                                       # before a session is read) or answers with
+                                       # a named configuration error; the summary's
+                                       # `models` names each stage's host and model
 atif-sql cron install [--script P]     # prints the crontab block for the refresh
                                        # lanes (materialize, llm, compact); never
                                        # writes a crontab

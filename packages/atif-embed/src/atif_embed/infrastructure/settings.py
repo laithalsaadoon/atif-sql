@@ -3,16 +3,20 @@
 """Runtime configuration for atif-embed.
 
 Pydantic v2 ``BaseSettings`` populated from env vars prefixed with
-``ATIF_SQL_`` (workspace convention). Two providers share one vector-store
-contract, selected by ``ATIF_SQL_EMBED_PROVIDER``:
+``ATIF_SQL_`` (workspace convention). Every provider shares one vector-store
+contract, and ``ATIF_SQL_EMBED_PROVIDER`` selects one row of
+:data:`atif_embed.domain.provider_table.PROVIDERS`:
 
 * ``gemma``: EmbeddingGemma 2 on this machine through ONNX Runtime, 768-dim
   (MRL widths 512/256/128 too), through the optional ``local`` extra. Free.
   ``ATIF_SQL_GEMMA_VARIANT`` picks its weights: ``q4`` or ``fp32``.
 * ``cohere``: Cohere Embed v4 on Bedrock via the global CRIS profile,
   1024-dim Matryoshka, int8 documents, batch 96, concurrency 8. Paid.
+* ``openai``, ``google``, ``cohere-api``: the vendor's own API with an API
+  key, through pydantic-ai. Paid. The row holds each one's model, widths,
+  batch size and key variable.
 
-With either variable unset, the corpus's own stores decide
+With the provider or the variant unset, the corpus's own stores decide
 (:meth:`EmbedSettings.for_corpus`, which applies
 :func:`atif_embed.domain.provider_default.choose_provider`).
 
@@ -33,33 +37,22 @@ from atif_embed.domain.errors import DomainError, EmbeddingProviderUndecided
 from atif_embed.domain.provider_default import (
     NO_STORE_PROVIDER,
     NO_STORE_VARIANT,
-    Provider,
-    Variant,
     choose_provider,
+)
+from atif_embed.domain.provider_table import (
+    PAID_PROVIDERS,
+    PROVIDERS,
+    STORE_DIRNAME,
+    VARIANT_STORE_DIRNAME,
+    Provider,
+    ProviderSpec,
+    Variant,
+    cost_note,
+    provider_of_stamp,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-
-#: Matryoshka widths each provider can emit. Cohere Embed v4 takes these four
-#: as ``output_dimension``; EmbeddingGemma 2 is trained for 768 natively and
-#: for truncation to the other three (re-normalized after truncating).
-PROVIDER_DIMENSIONS: dict[str, tuple[int, ...]] = {
-    "cohere": (256, 512, 1024, 1536),
-    "gemma": (768, 512, 256, 128),
-}
-
-#: Width a provider emits when ``output_dimension`` is unset.
-DEFAULT_DIMENSION: dict[str, int] = {"cohere": 1024, "gemma": 768}
-
-#: Store directory under the corpus root, per vector space. Cohere keeps the
-#: name every existing store already has, and so does the local model at full
-#: precision; the ``q4`` weights write another space and get their own.
-STORE_DIRNAME: dict[str, str] = {
-    "cohere": "embeddings_lance",
-    "gemma": "embeddings_lance_gemma",
-    "gemma-q4": "embeddings_lance_gemma_q4",
-}
 
 #: The Lance dataset inside a store directory, and the directory inside it
 #: that holds its data files. Equal to
@@ -77,7 +70,7 @@ GEMMA_ONNX_REVISION = "daa72c51243991dfcaf9f9137d2c573d8f7790c0"
 #: the ONNX files export (``google/embeddinggemma-2``), which is the stamp on
 #: every local store written through PyTorch, so the ``fp32`` variant reads
 #: and extends those stores: its vectors match theirs.
-GEMMA_SPACE = "google/embeddinggemma-2"
+GEMMA_SPACE = PROVIDERS["gemma"].default_model
 
 #: The one revision whose full precision file may write that bare stamp. A
 #: store written through PyTorch records no revision, so its identity is this
@@ -129,13 +122,13 @@ def _default_model_dir() -> Path:
 
 def _width_problem(provider: str, width: int | None) -> str | None:
     """Why ``provider`` cannot emit ``width``, or ``None`` when it can."""
-    allowed = PROVIDER_DIMENSIONS[provider]
-    if width is None or width in allowed:
+    spec = PROVIDERS[provider]
+    if width is None or spec.allows(width):
         return None
     return (
         f"ATIF_SQL_OUTPUT_DIMENSION={width} is not a width the "
-        f"{provider} provider emits; use one of {list(allowed)} "
-        f"or leave it unset for {DEFAULT_DIMENSION[provider]}"
+        f"{provider} provider emits; use {spec.widths_text()} "
+        f"or leave it unset for {spec.default_width}"
     )
 
 
@@ -149,25 +142,35 @@ class EmbedSettings(BaseSettings):
     )
 
     #: Which embedder writes and queries the store: EmbeddingGemma 2 on this
-    #: machine, or Cohere on Bedrock. Unset, :meth:`for_corpus` decides from
-    #: the corpus's stores; this default is what a corpus with none gets.
+    #: machine, Cohere on Bedrock, or a vendor's own API. Unset,
+    #: :meth:`for_corpus` decides from the corpus's stores; this default is
+    #: what a corpus with none gets.
     embed_provider: Provider = NO_STORE_PROVIDER
-    #: Cohere Embed v4 global CRIS profile on bedrock-runtime.
-    embed_model_id: str = "global.cohere.embed-v4:0"
-    #: Matryoshka output width; ``None`` takes the provider's default (1024
-    #: for Cohere, 768 for Gemma). An ``int`` checked against the provider's
-    #: widths rather than a ``Literal``, because pydantic refuses the string
-    #: an environment variable carries for an integer ``Literal``.
+    #: The model a paid provider embeds with: a Bedrock model id under
+    #: ``cohere``, the vendor's model name under the others. ``None`` takes the
+    #: provider's own (its ``default_model`` in the table). The local provider
+    #: reads ``gemma_model_id`` instead.
+    embed_model_id: str | None = None
+    #: Matryoshka output width; ``None`` takes the provider's default (its
+    #: ``default_width`` in the table: 768 for Gemma, 1024 for Cohere). An
+    #: ``int`` checked against the provider's widths rather than a
+    #: ``Literal``, because pydantic refuses the string an environment
+    #: variable carries for an integer ``Literal``.
     output_dimension: int | None = None
     #: Cohere document storage type. int8 documents + float queries is the
     #: adapter's asymmetry: docs are float-widened on the way out for the
     #: FLOAT[dim] Lance column, queries always embed as float for the distance
     #: math.
     embedding_type: Literal["int8", "float", "uint8", "binary", "ubinary"] = "int8"
-    #: Max texts per invoke_model call (Cohere Embed v4 batch ceiling).
+    #: Max texts per request to a paid provider. 96 is the Cohere Embed v4
+    #: batch ceiling on Bedrock. Left unset, each provider takes its own
+    #: ``batch_size`` from the table, and a value set here never raises a
+    #: request above that (:attr:`active_batch_size`).
     batch_size: int = 96
-    #: Concurrent Bedrock batches. 8 × batch 96 ran without throttling in
-    #: testing — Cohere's TPM bucket is the binding constraint.
+    #: Concurrent requests to a paid provider. 8 × batch 96 ran without
+    #: throttling on Bedrock in testing — Cohere's TPM bucket is the binding
+    #: constraint. Left unset, each provider takes its own ``concurrency``
+    #: from the table (:attr:`active_concurrency`).
     embed_concurrency: int = 8
     #: AWS region for the bedrock-runtime client.
     region: str = "us-east-1"
@@ -229,50 +232,58 @@ class EmbedSettings(BaseSettings):
         A variable the environment set is kept. One it left unset is decided
         by :func:`~atif_embed.domain.provider_default.choose_provider` from
         the stores the corpus holds vectors in: with the per-corpus layout,
-        the Cohere directory and the local full precision directory under
-        ``corpus_root``; with ``ATIF_SQL_LANCE_URI``, whose name says nothing
-        about who wrote it, the store's own model stamp. Reading that stamp
-        needs DuckDB's lance extension, which ``install_extension`` lets this
-        call download (a real embed run passes it).
+        each paid provider's directory and the local full precision directory
+        under ``corpus_root``; with ``ATIF_SQL_LANCE_URI``, whose name says
+        nothing about who wrote it, the store's own model stamp. Reading that
+        stamp needs DuckDB's lance extension, which ``install_extension``
+        lets this call download (a real embed run passes it).
 
         Raises
         ------
         EmbeddingProviderUndecided
+            The corpus holds stores from two or more paid providers, or
             ``ATIF_SQL_LANCE_URI`` names a store that holds vectors and whose
-            stamp cannot be read. Nothing is guessed: either provider could
-            be the wrong one, and one of them bills.
+            stamp cannot be read or belongs to no provider. Nothing is
+            guessed: any provider could be the wrong one, and all but one
+            bill.
         pydantic.ValidationError
             ``ATIF_SQL_OUTPUT_DIMENSION`` is a width the decided provider
             cannot emit.
         """
-        cohere_store, fp32_store = self._stores_present(
+        paid_stores, fp32_store = self._stores_present(
             corpus_root, install_extension=install_extension
         )
-        return self._decided(cohere_store=cohere_store, fp32_store=fp32_store)
+        return self._decided(paid_stores=paid_stores, fp32_store=fp32_store)
 
     def for_corpora(self, corpus_roots: Sequence[Path]) -> Self:
         """These settings with one provider and variant for a read across several corpora.
 
         Each corpus that holds vectors decides for itself as
         :meth:`for_corpus` would, and the answers are combined so that the
-        order of the corpora, and which one is selected, change nothing:
-        ``cohere`` only when every such corpus decides ``cohere``, and
-        ``fp32`` only when every corpus that decides ``gemma`` decides
-        ``fp32``. A mix therefore reads with the local provider, never with
-        the one that bills, and the caller says which corpora that leaves
-        out. With ``ATIF_SQL_LANCE_URI`` one store serves every corpus, and
-        this is :meth:`for_corpus`.
+        order of the corpora, and which one is selected, change nothing: a
+        paid provider only when every such corpus decides that same
+        provider, and ``fp32`` only when every corpus that decides ``gemma``
+        decides ``fp32``. A mix therefore reads with the local provider,
+        never with one that bills, and the caller says which corpora that
+        leaves out. One corpus alone decides as :meth:`for_corpus` does,
+        which includes being undecided. With ``ATIF_SQL_LANCE_URI`` one store
+        serves every corpus, and this is :meth:`for_corpus`.
         """
         if self.lance_uri is not None or not corpus_roots:
             return self.for_corpus(corpus_roots[0]) if corpus_roots else self
         votes = [
-            (cohere, fp32)
-            for cohere, fp32, q4 in (self._layout_stores(root) for root in corpus_roots)
-            if cohere or fp32 or q4
+            (paid, fp32)
+            for paid, fp32, q4 in (self._layout_stores(root) for root in corpus_roots)
+            if paid or fp32 or q4
         ]
-        local = [fp32 for cohere, fp32 in votes if not cohere]
+        if len(votes) == 1:
+            paid, fp32 = votes[0]
+            return self._decided(paid_stores=paid, fp32_store=fp32)
+        agreed = {paid for paid, _ in votes}
+        unanimous = next(iter(agreed)) if len(agreed) == 1 else ()
+        local = [fp32 for paid, fp32 in votes if len(paid) != 1]
         return self._decided(
-            cohere_store=bool(votes) and all(cohere for cohere, _ in votes),
+            paid_stores=unanimous if len(unanimous) == 1 else (),
             fp32_store=bool(local) and all(local),
         )
 
@@ -284,7 +295,7 @@ class EmbedSettings(BaseSettings):
             if store_holds_vectors(corpus_root / dirname)
         ]
 
-    def _decided(self, *, cohere_store: bool, fp32_store: bool) -> Self:
+    def _decided(self, *, paid_stores: tuple[Provider, ...], fp32_store: bool) -> Self:
         """These settings with what the environment left unset decided from the stores."""
         explicit = self.model_dump(exclude_unset=True)
         if "embed_provider" in explicit and "gemma_variant" in explicit:
@@ -292,7 +303,7 @@ class EmbedSettings(BaseSettings):
         provider, variant = choose_provider(
             provider=explicit.get("embed_provider"),
             variant=explicit.get("gemma_variant"),
-            cohere_store=cohere_store,
+            paid_stores=paid_stores,
             fp32_store=fp32_store,
         )
         return self.model_validate(
@@ -300,28 +311,50 @@ class EmbedSettings(BaseSettings):
         )
 
     @staticmethod
-    def _layout_stores(corpus_root: Path) -> tuple[bool, bool, bool]:
-        """``(Cohere, local fp32, local q4)``: which per-corpus stores hold vectors."""
+    def _layout_stores(corpus_root: Path) -> tuple[tuple[Provider, ...], bool, bool]:
+        """``(paid providers, local fp32, local q4)``: which per-corpus stores hold vectors."""
         return (
-            store_holds_vectors(corpus_root / STORE_DIRNAME["cohere"]),
-            store_holds_vectors(corpus_root / STORE_DIRNAME["gemma"]),
-            store_holds_vectors(corpus_root / STORE_DIRNAME["gemma-q4"]),
+            tuple(
+                name
+                for name in PAID_PROVIDERS
+                if store_holds_vectors(corpus_root / PROVIDERS[name].store_dirname)
+            ),
+            store_holds_vectors(corpus_root / VARIANT_STORE_DIRNAME["fp32"]),
+            store_holds_vectors(corpus_root / VARIANT_STORE_DIRNAME["q4"]),
         )
 
-    def _stores_present(self, corpus_root: Path, *, install_extension: bool) -> tuple[bool, bool]:
-        """``(a Cohere store, a local full precision store)`` for ``corpus_root``."""
+    def _stores_present(
+        self, corpus_root: Path, *, install_extension: bool
+    ) -> tuple[tuple[Provider, ...], bool]:
+        """``(the paid providers with a store, a local full precision store)`` for ``corpus_root``."""
         explicit = self.model_fields_set
         named = "embed_provider" in explicit
-        if named and ("gemma_variant" in explicit or self.embed_provider == "cohere"):
-            return (False, False)
+        if named and ("gemma_variant" in explicit or self.embed_provider != "gemma"):
+            return ((), False)
         if self.lance_uri is None:
-            cohere, fp32, _ = self._layout_stores(corpus_root)
-            return (cohere, fp32)
+            paid, fp32, _ = self._layout_stores(corpus_root)
+            return (paid, fp32)
         stamp = self._named_store_stamp(
             self.lance_uri, install_extension=install_extension, provider_named=named
         )
-        variant = None if stamp is None else self._local_variant_of(stamp)
-        return (stamp is not None and variant is None, variant == "fp32")
+        if stamp is None:
+            return ((), False)
+        variant = self._local_variant_of(stamp)
+        if variant is not None or named:
+            return ((), variant == "fp32")
+        provider = provider_of_stamp(stamp)
+        if provider is None:
+            msg = (
+                f"ATIF_SQL_LANCE_URI names a store at {self.lance_uri} whose vectors are "
+                f"stamped {stamp!r}, a model no embedding provider writes, so the embedding "
+                "provider can't be decided from it"
+            )
+            hint = (
+                "name the provider that wrote it with ATIF_SQL_EMBED_PROVIDER, and its model "
+                f"with ATIF_SQL_EMBED_MODEL_ID when it is not the provider's own: {cost_note()}"
+            )
+            raise EmbeddingProviderUndecided(msg, hint=hint, store=self.lance_uri)
+        return ((provider,), False)
 
     def _named_store_stamp(
         self, store: Path, *, install_extension: bool, provider_named: bool
@@ -346,8 +379,7 @@ class EmbedSettings(BaseSettings):
             )
             hint = (
                 "run `atif-sql embed --install-extension` so the store can be read, or name "
-                "the provider that wrote it with ATIF_SQL_EMBED_PROVIDER (cohere is paid on "
-                "Amazon Bedrock; gemma runs on this machine and is free)"
+                f"the provider that wrote it with ATIF_SQL_EMBED_PROVIDER: {cost_note()}"
             )
             raise EmbeddingProviderUndecided(msg, hint=hint, store=store) from exc
         return None if identity is None else identity[0]
@@ -389,31 +421,55 @@ class EmbedSettings(BaseSettings):
         return f"{base}{_VARIANT_STAMP_SUFFIX[variant]}@{revision}"
 
     @property
+    def provider_spec(self) -> ProviderSpec:
+        """The selected provider's row of the table."""
+        return PROVIDERS[self.embed_provider]
+
+    @property
     def embedding_dim(self) -> int:
         """The vector width the selected provider writes and queries."""
         problem = _width_problem(self.embed_provider, self.output_dimension)
         if problem is not None:
             raise ValueError(problem)
         if self.output_dimension is None:
-            return DEFAULT_DIMENSION[self.embed_provider]
+            return self.provider_spec.default_width
         return int(self.output_dimension)
+
+    @property
+    def embed_model(self) -> str:
+        """The model a paid provider is asked for: ``ATIF_SQL_EMBED_MODEL_ID``, or the provider's own."""
+        return self.embed_model_id or self.provider_spec.default_model
 
     @property
     def active_model_id(self) -> str:
         """The model identity the selected provider stamps on every row."""
-        if self.embed_provider == "gemma":
+        spec = self.provider_spec
+        if spec.kind == "local":
             return self._gemma_stamp(self.gemma_variant)
-        return self.embed_model_id
+        return spec.stamp(self.embed_model)
 
     @property
     def active_batch_size(self) -> int:
-        """Texts per provider call: one Bedrock request, or one local forward pass."""
-        return self.gemma_batch_size if self.embed_provider == "gemma" else self.batch_size
+        """Texts per provider call: one request to a paid provider, or one local forward pass.
+
+        A paid provider takes its row's ``batch_size``, which is the most it
+        accepts in one request; ``ATIF_SQL_BATCH_SIZE`` lowers that and never
+        raises it.
+        """
+        spec = self.provider_spec
+        if spec.kind == "local":
+            return self.gemma_batch_size
+        if "batch_size" in self.model_fields_set:
+            return min(self.batch_size, spec.batch_size)
+        return spec.batch_size
 
     @property
     def active_concurrency(self) -> int:
         """Batches in flight at once; the local model runs one at a time."""
-        return 1 if self.embed_provider == "gemma" else self.embed_concurrency
+        spec = self.provider_spec
+        if spec.kind == "local" or "embed_concurrency" not in self.model_fields_set:
+            return spec.concurrency
+        return self.embed_concurrency
 
     @property
     def max_tokens(self) -> int:
@@ -431,27 +487,26 @@ class EmbedSettings(BaseSettings):
         """Effective Lance dataset directory for ``corpus_root``."""
         if self.lance_uri is not None:
             return self.lance_uri
-        if self.embed_provider == "gemma" and self.gemma_variant != "fp32":
-            return corpus_root / STORE_DIRNAME[f"gemma-{self.gemma_variant}"]
-        return corpus_root / STORE_DIRNAME[self.embed_provider]
+        spec = self.provider_spec
+        if spec.kind == "local":
+            return corpus_root / VARIANT_STORE_DIRNAME[self.gemma_variant]
+        return corpus_root / spec.store_dirname
 
     def expected_embedding_identity(self) -> tuple[str, int]:
         """Return ``(model_id, dim)`` without building the embedder.
 
         Dependency-free identity for the fail-loud store guard: callers that
         only need to BIND the store (e.g. the search path) can enforce the
-        provider stamp without importing boto3 or ONNX Runtime.
+        provider stamp without importing boto3, ONNX Runtime or pydantic-ai.
         """
         return (self.active_model_id, self.embedding_dim)
 
 
 __all__ = [
-    "DEFAULT_DIMENSION",
     "GEMMA_ONNX_REPO",
     "GEMMA_ONNX_REVISION",
     "GEMMA_PARITY_REVISION",
     "GEMMA_SPACE",
-    "PROVIDER_DIMENSIONS",
     "STORE_DATASET_DIR",
     "STORE_DIRNAME",
     "VARIANT_MAX_TOKENS",

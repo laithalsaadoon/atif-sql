@@ -21,7 +21,8 @@ from atif_analytics.infrastructure.sqlite_state import checkpointer
 from atif_models.domain.ports import CallUsage
 from atif_models.domain.registry import resolve
 
-SPEC = resolve("medium")
+#: GPT-6.2 Sol, at $2 per 1M input tokens: the ceilings below are counted in $2 calls.
+SPEC = resolve("large")
 
 # Every call passes since_days=None: the fixture corpus carries fixed 2026-08
 # timestamps, and the production default (30 days against the wall clock) aged
@@ -38,7 +39,7 @@ _USE_CASE_MODULES = (
 
 
 class _BillingFakeProvider(FakeProvider):
-    """FakeProvider that bills 1M input tokens per call (=$2 on terra)."""
+    """FakeProvider that bills 1M input tokens per call ($2 on ``SPEC``)."""
 
     @override
     async def classify_structured(self, *, system: str, prompt: str, schema: type) -> Any:

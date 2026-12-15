@@ -3,8 +3,8 @@
 """A message that points at a paid run names the free preview and says the run is paid.
 
 A hint is read by people and followed to the letter by coding agents. One that says only
-"run `atif-sql embed --all --no-dry-run`" starts a full embedding backfill on Amazon Bedrock,
-billed to whoever owns the credentials. So every message the workspace prints that names an
+"run `atif-sql embed --all --no-dry-run`" starts a full embedding backfill, which under every
+embedding provider but the local one is billed to whoever owns the credentials. So every message the workspace prints that names an
 embedding run (`embed` with `--all` or `--limit`) names the preview (`--dry-run`) with it and
 says the run is paid, every one that names `analyze` with `--no-dry-run` says it is paid, and
 so does every one that names `search` with `--mode dense` or `--mode hybrid`, which embed the
@@ -151,8 +151,9 @@ def test_the_shared_hint_names_the_preview_first_and_the_cost() -> None:
     assert EMBED_HINT.index("--dry-run") < EMBED_HINT.index("--limit N")
     assert EMBED_HINT.index("--limit N") < EMBED_HINT.index("--all`;")
     assert EMBED_COST in EMBED_HINT
-    assert "paid model on Amazon Bedrock under the cohere provider" in EMBED_COST
-    assert "free with ATIF_SQL_EMBED_PROVIDER=gemma" in EMBED_COST
+    # Who is free and who is paid; `test_provider_text.py` holds the names to the table.
+    assert "free under the gemma provider" in EMBED_COST
+    assert "calls a paid model under each of the others" in EMBED_COST
     assert "--no-dry-run" not in EMBED_HINT
 
 

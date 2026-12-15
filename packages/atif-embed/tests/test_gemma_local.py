@@ -864,7 +864,10 @@ class TestLoader:
         assert excinfo.value.hint == INSTALL_HINT
         assert "uv tool install 'atif-sql[local]'" in INSTALL_HINT
         assert "--extra local" in INSTALL_HINT
-        assert "ATIF_SQL_EMBED_PROVIDER=cohere" in INSTALL_HINT
+        assert "ATIF_SQL_EMBED_PROVIDER" in INSTALL_HINT
+        for paid in ("cohere on Amazon Bedrock", "openai", "google", "cohere-api"):
+            assert paid in INSTALL_HINT
+        assert "bills its own account" in INSTALL_HINT
         assert "torch" not in INSTALL_HINT
         assert libraries["sessions"] == []
 

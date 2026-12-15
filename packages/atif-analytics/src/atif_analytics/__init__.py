@@ -4,6 +4,6 @@
 
 Deliberately import-lean: pipelines are imported from their modules
 (``atif_analytics.application.analyze`` etc.), never re-exported here, so a
-bare package import stays off the boto3 subtree (workspace lean-import
-convention).
+bare package import stays off pydantic-ai and every model host's SDK
+(workspace lean-import convention).
 """
