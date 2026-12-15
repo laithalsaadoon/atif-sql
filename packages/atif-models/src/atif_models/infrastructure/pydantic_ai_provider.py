@@ -1075,7 +1075,7 @@ class PydanticAiStructuredProvider:
         self._spec = spec
         self._limiter = anyio.CapacityLimiter(concurrency)
         self.usage = usage if usage is not None else UsageAccumulator()
-        self._model_factory = model_factory or (lambda: build_model(spec, region=region))
+        self._model_factory = model_factory or functools.partial(build_model, spec, region=region)
         self._bound: tuple[asyncio.AbstractEventLoop, Model] | None = None
 
     @property
