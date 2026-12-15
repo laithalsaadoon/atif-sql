@@ -139,7 +139,7 @@ with `--requires core|analytics|vss|text` and `--category view|table-macro|scala
 behind `search`: call it in a statement that joins or filters its hits. `atif-sql describe <view>` opens
 the corpus for one view and prints its columns, its row count, the span of its first timestamp
 column, and two sample rows. [Views and macros](reference/views-and-macros.md) is the same catalog
-as a page, and [Ready-made questions](ready-made-questions.md) lists the macros that answer a
+as a page, and [Ready-made questions](ready-made-questions.md#ready-made-questions) lists the macros that answer a
 common question with no SQL to write.
 
 ## 3. The rules for answering from the log
@@ -354,7 +354,7 @@ GENERATED-READ-NEXT-TABLE
 
 [`llms.txt`](/llms.txt) is the index of the site: it lists this page first, and every page's
 Markdown twin. [`llms-small.txt`](/llms-small.txt) holds the pages for using atif-sql, each whole,
-in under 500 KB: the product pages, this one included, and the CLI, Configuration, and Views and
+in under 630 KB: the product pages, this one included, and the CLI, Configuration, and Views and
 macros pages of the reference. [`llms-full.txt`](/llms-full.txt) holds every page, the documentation
 of the codebase included, and is several times that size.
 

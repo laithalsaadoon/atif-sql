@@ -127,8 +127,8 @@ only with `--no-dry-run`.
 ## One question, answered from the record
 
 Suppose you ask what you said about the connect timeout, and whether a later session changed
-it. In the example sessions the [quick start](quickstart.md) uses, an agent finds the passage,
-reads it, and checks for later changes:
+it. In the three sessions the [quick start](quickstart.md) walks through step by step, an agent
+finds the passage, reads it, and checks for later changes:
 
 ```bash
 atif-sql find 'connect timeout' --since 14d -k 3   # three hits, all in one session

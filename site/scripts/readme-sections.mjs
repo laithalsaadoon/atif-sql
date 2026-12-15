@@ -83,15 +83,10 @@ export const README_ONLY_SECTIONS = new Map([
       "registers."
   ],
   [
-    "why-atif-sql",
-    "The site's `authored/why.md` tells the same story at more length, with the outside evidence " +
-      "for it and what the tool leaves to the reader. The README keeps the short form."
-  ],
-  [
-    "documentation",
-    "A map of this site for a reader who is not on it: one line per sidebar group, each link an " +
-      "absolute URL. On the site the sidebar is that map, and the landing page's \"Where to go " +
-      "next\" names the same pages."
+    "why-keep-the-whole-log",
+    "Three reasons in short, each with its source link, for a reader on GitHub or PyPI. The " +
+      "site's `authored/why.md` makes the same argument at more length, with what the outside " +
+      "study measured, its limits, and what the tool leaves to the reader."
   ],
   [
     "contributing",

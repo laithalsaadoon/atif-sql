@@ -7,6 +7,36 @@ sidebar:
 
 GENERATED-README-SECTION how-it-works
 
+## From session file to answer
+
+```mermaid From session file to answer: materialize converts session files into the corpus, the lake holds every corpus, the text index is cut from the lake, embed and analyze add embeddings and analysis tables, and the commands read views over all of them.
+flowchart LR
+    files["Session files"] -->|"materialize"| corpus["Corpus"]
+    corpus -->|"materialize, lake rebuild"| lake[("Lake")]
+    lake -->|"materialize, lake rebuild"| text[("Text index")]
+    lake -->|"embed"| vec[("Embeddings")]
+    lake -->|"analyze"| out[("Analysis tables")]
+    lake --> views["Views and macros"]
+    text --> views
+    vec --> views
+    out --> views
+    views --> ask["sessions, search, find, read, query"]
+    vec --> sem["search --mode hybrid, --mode dense"]
+```
+
+`materialize` converts each changed session with the converter for its agent, and the copy of
+the source files it keeps beside the trajectory is compressed. The lake is a DuckLake: a DuckDB
+catalog over Parquet files that holds every corpus. `sessions`,
+`find`, `read`, and `query` answer from views over the lake, or over the corpus files when no
+lake exists. The text index is cut from the lake's rows: passages of each step's message, tool
+arguments, and tool results, with a full-text index that `search` ranks by. `embed` adds a
+vector per step message for `search --mode hybrid` and `--mode dense`, and `analyze` adds
+tables of labels, narrations, and findings that a model writes.
+
+`~/.atif-sql/corpus/` holds one corpus per agent. A corpus holds its own embeddings and analysis
+tables. `~/.atif-sql/lake/` holds the lake and the text index, and `lake rebuild` builds both
+again from the corpus.
+
 ## The pipeline in full
 
 This diagram adds what the first one leaves out: the converter for each agent, the files in a

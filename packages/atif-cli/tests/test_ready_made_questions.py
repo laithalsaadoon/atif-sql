@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
-"""The README's ready-made questions call macros the catalog has, the way the catalog defines them.
+"""The site's ready-made questions call macros the catalog has, the way the catalog defines them.
 
-The "Ready-made questions" section of the README is a table of commands a reader copies, and
-the docs site includes the section whole. Each row runs one catalog macro through
+The "Ready-made questions" section of `site/authored/ready-made-questions.md` is a table of
+commands a reader copies. The README's "Questions worth asking" section, which the same page
+includes above it, links to the table. Each row runs one catalog macro through
 `atif-sql query`, so a row can go wrong in three ways that DuckDB reports only when someone
 runs it: the macro is called as a table when it returns one value (or the reverse), it is
 given the wrong number of arguments, or the row says it needs only the corpus when the macro
@@ -13,7 +14,7 @@ reads the paid analysis. This file holds every row to the static catalog, the so
 What this cannot see: whether the words of a row describe what the macro returns. That is for
 a reviewer, and `packages/atif-duck/tests/test_examples.py` executes a statement per macro.
 
-Anti-vacuity: a README with no table fails rather than passing on nothing, the table must
+Anti-vacuity: a page with no table fails rather than passing on nothing, the table must
 hold free and paid rows, and each check is proved on a planted row.
 """
 
@@ -35,7 +36,9 @@ from atif_duck.domain.examples import object_requires
 
 #: Repository root: `packages/atif-cli/tests/` -> three parents up.
 ROOT = Path(__file__).resolve().parents[3]
-README = ROOT / "README.md"
+PAGE = ROOT / "site" / "authored" / "ready-made-questions.md"
+#: The page as failures name it.
+WHERE = PAGE.relative_to(ROOT).as_posix()
 SECTION = "## Ready-made questions"
 COLUMNS = ["Question", "Run", "What comes back", "Needs"]
 #: What the Needs cell says for each `requires` value a row's macro can have.
@@ -47,7 +50,7 @@ _PAIRS = {"(": ")", "[": "]"}
 
 
 class Row(NamedTuple):
-    """One table row: the SQL its command runs, what it says it needs, and its README line."""
+    """One table row: the SQL its command runs, what it says it needs, and its line on the page."""
 
     sql: str
     needs: str
@@ -55,10 +58,10 @@ class Row(NamedTuple):
 
 
 def rows(text: str) -> list[Row]:
-    """The rows of the table under the README's ready-made questions section."""
+    """The rows of the table under the page's ready-made questions section."""
     lines = text.splitlines()
     if SECTION not in lines:
-        msg = f"README.md: no `{SECTION}` section"
+        msg = f"{WHERE}: no `{SECTION}` section"
         raise AssertionError(msg)
     found: list[Row] = []
     for number, line in enumerate(
@@ -71,11 +74,11 @@ def rows(text: str) -> list[Row]:
             continue
         command = re.fullmatch(r"`(atif-sql query .+)`", cells[1]) if len(cells) == 4 else None
         if command is None:
-            msg = f"README.md line {number}: not a question, one `atif-sql query` command, and two cells"
+            msg = f"{WHERE} line {number}: not a question, one `atif-sql query` command, and two cells"
             raise AssertionError(msg)
         found.append(Row(shlex.split(command.group(1))[-1], cells[3], number))
     if not found:
-        msg = f"README.md: no rows under `{SECTION}`"
+        msg = f"{WHERE}: no rows under `{SECTION}`"
         raise AssertionError(msg)
     return found
 
@@ -128,13 +131,13 @@ def problems(row: Row) -> list[str]:
 
 
 def test_every_row_calls_one_macro_as_the_catalog_defines_it() -> None:
-    table = rows(README.read_text(encoding="utf-8"))
+    table = rows(PAGE.read_text(encoding="utf-8"))
     found = [problem for row in table for problem in problems(row)]
     assert found == [], "\n" + "\n".join(found)
 
 
 def test_the_table_holds_free_and_paid_questions() -> None:
-    table = rows(README.read_text(encoding="utf-8"))
+    table = rows(PAGE.read_text(encoding="utf-8"))
     assert len(table) >= 8
     assert {row.needs for row in table} == set(NEEDS.values())
 
@@ -168,7 +171,7 @@ def test_arguments_are_counted_through_lists_quotes_and_nested_calls() -> None:
     assert argument_count("f()", 1) == 0
 
 
-def test_a_readme_with_no_table_fails_instead_of_passing_on_nothing() -> None:
+def test_a_page_with_no_table_fails_instead_of_passing_on_nothing() -> None:
     with pytest.raises(AssertionError, match="no `## Ready-made questions` section"):
         rows("# atif-sql\n\n## Quick start\n")
     with pytest.raises(AssertionError, match="no rows"):

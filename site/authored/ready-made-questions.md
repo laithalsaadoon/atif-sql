@@ -1,16 +1,49 @@
 ---
-title: Ready-made questions
-description: "Questions your agent can ask of past sessions with no SQL to write: tools, skills, models, costs, and where you corrected it."
+title: Questions worth asking
+description: "Questions about past sessions that only the log answers, each with the commands an agent runs, and the ready-made macros that count and rank with no SQL to write."
 sidebar:
   order: -4
 ---
 
-GENERATED-README-SECTION ready-made-questions
+GENERATED-README-SECTION questions-worth-asking
+
+## Ready-made questions
+
+You don't need to write SQL to get a count or a ranking out of your sessions. The catalog ships
+macros: queries that are already written and take an argument, such as a number of days or a
+session id from `atif-sql sessions`. Your agent runs one through `atif-sql query`, and so can
+you. A row marked "Paid analysis" reads labels that a model writes, so it needs one paid
+`atif-sql analyze --no-dry-run` run first
+([What costs money](quickstart.md#what-costs-money)). A row marked "The text index" reads the
+index that `atif-sql lake rebuild` builds, which is free.
+
+| Question | Run | What comes back | Needs |
+| --- | --- | --- | --- |
+| Which tools does your agent lean on? | `atif-sql query 'SELECT * FROM tool_rank(30) LIMIT 10'` | Tools ranked by calls over the last 30 days. | The corpus |
+| Which skills and slash commands get used? | `atif-sql query 'SELECT * FROM skill_rank(30) LIMIT 10'` | Skills ranked by uses over the last 30 days, each with its plugin and the number of sessions that used it. | The corpus |
+| What did this session cost, and was every step priced? | `atif-sql query "SELECT * FROM cost_estimate('<session-id>')"` | A second estimate in USD, with the count of steps it priced and the count it could not. It leaves cache reads uncharged, so it can be lower than the `cost_usd` that `sessions` prints. | The corpus |
+| Which model ran this session? | `atif-sql query "SELECT model_used('<session-id>')"` | A model's name. For a session that changed models, it is one of them. | The corpus |
+| How many sub-agents did this session start? | `atif-sql query "SELECT subagent_fanout('<session-id>')"` | The number of sub-agent launches in the session. | The corpus |
+| How much of its to-do list did this session finish? | `atif-sql query "SELECT todo_velocity('<session-id>')"` | Completed to-dos divided by distinct ones: 0.5 means half. Empty for a session with no to-do list. | The corpus |
+| What were these sessions about? | `atif-sql query "SELECT * FROM session_briefs(['<session-id>', '<session-id>'])"` | One line per session: start, kind, steps, estimated cost, working directory, and the first thing a person typed. | The corpus |
+| Which steps say the most about a topic? | `atif-sql query "SELECT * FROM search_text('<a few words>', 10)"` | The ten steps that best match the words, best first, each with where it matched, a score, and a snippet. It is what `atif-sql search` runs, so SQL can join or filter its hits. | The text index |
+| What kind of work do you hand your agent? | `atif-sql query 'SELECT * FROM work_mix(30) LIMIT 10'` | Sessions classified in the last 30 days, counted by category of work. | Paid analysis |
+| How often do you correct your agent, or get confused? | `atif-sql query 'SELECT * FROM friction_counts(30) LIMIT 10'` | Your messages of the last 30 days that show friction, such as a correction or confusion, counted by label. | Paid analysis |
+| What did you say in those moments? | `atif-sql query "SELECT * FROM friction_examples('correction', 10)"` | Up to ten messages labeled as corrections, each with its session, its time, and the reason for the label. | Paid analysis |
+| Which agent errors did you notice? | `atif-sql query 'SELECT * FROM perceived_counts(30) LIMIT 10'` | For each kind of signal, the count of agent errors you pointed out in the last 30 days, split by severity. | Paid analysis |
+| When did you and your agent disagree? | `atif-sql query 'SELECT * FROM conflicts_over_time(30) LIMIT 10'` | The ten newest conflicts of the last 30 days, each with its time, its kind, its severity, and each side's position. | Paid analysis |
+
+For anything else, your agent writes the SQL. `atif-sql schema` lists every view and macro,
+`atif-sql examples` prints a tested statement for each, and `atif-sql describe <view>` shows one
+view's columns and two sample rows, so the agent learns the tables before it writes a query.
+[Views and macros](../../docs/reference/views-and-macros.md) is the same catalog as a page. Until
+`embed` has run, each `query` warns of no embeddings and still runs.
 
 ## What a ready-made question returns
 
 A ready-made question prints rows, as a table on a terminal and as JSON on a pipe. This is the
-first one in the table, run on the example sessions of the [quick start](quickstart.md):
+first one in the table, run on the three sessions that the [quick start](quickstart.md) walks
+through step by step:
 
 ```bash
 atif-sql query 'SELECT * FROM tool_rank(30) LIMIT 10'

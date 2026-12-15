@@ -38,6 +38,7 @@ lefthook
 [Aa]theris
 anyio
 fastapi
+httpx
 starlette
 uvicorn
 supabase
