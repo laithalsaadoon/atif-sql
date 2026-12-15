@@ -180,16 +180,16 @@ atif-sql guide
 ```
 
 Print the guide that tells a coding agent how to answer from past sessions.
-`packages/atif-cli/src/atif_cli/guide.py:79`
+`packages/atif-cli/src/atif_cli/guide.py:96`
 
-The guide is a Markdown section of about 30 lines: the commands an agent runs to list, find, read, and query past sessions, and the rules for answering from them. A coding agent reads an instructions file at the start of a session, so append the guide to that file once. Run the line in a project directory to cover that project, or append to the user-level file (`~/.claude/CLAUDE.md` for Claude Code, `~/.codex/AGENTS.md` for Codex) to cover every project:
+The guide is a Markdown section of about 65 lines: when to look at past sessions, the commands an agent runs to list, find, read, and query them, where a session's story and findings are read, and the rules for answering from them. A coding agent reads an instructions file at the start of a session, so append the guide to that file once. Run the line in a project directory to cover that project, or append to the user-level file (`~/.claude/CLAUDE.md` for Claude Code, `~/.codex/AGENTS.md` for Codex) to cover every project:
 
 ```
 atif-sql guide >> CLAUDE.md    # Claude Code
 atif-sql guide >> AGENTS.md    # Codex
 ```
 
-The command takes no flags, and it prints the same Markdown on a terminal and on a pipe. The output opens with a blank line, so the guide's heading starts on a line of its own in a file that doesn't end with one (`:107`). It reads no session, opens no corpus, reads no setting, and calls no model. A second run appends a second copy. It prints the guide of the installed release, so after an upgrade delete the section it added from the file and append the guide again.
+The command takes no flags, and it prints the same Markdown on a terminal and on a pipe. The output opens with a blank line, so the guide's heading starts on a line of its own in a file that doesn't end with one (`:125`). It reads no session, opens no corpus, reads no setting, and calls no model. A second run appends a second copy. It prints the guide of the installed release, so after an upgrade delete the section it added from the file and append the guide again.
 
 The text is a constant, `GUIDE` at `packages/atif-cli/src/atif_cli/guide.py:28`, and it is the fenced block under "Use it with your agent" in the repository's README, word for word: `packages/atif-cli/tests/test_guide_cli.py` fails when the two differ, and when the guide names a command the app doesn't register.
 

@@ -31,9 +31,20 @@ GUIDE = """\
 The `atif-sql` CLI holds the history of past agent sessions on this machine. Use it when a
 question is about earlier work: what was asked, what was decided, what a command printed.
 
+Look before you act:
+
+- Before fixing an error: `atif-sql find '<error text>' --since 14d`, then `read` what followed.
+- Before changing a commit: `atif-sql find '<commit hash>' --since 14d`, then `read` what led up.
+- Before proposing a design: `atif-sql search '<topic>' --since 14d`, then `read` the hit and on.
+- When picking work back up: `atif-sql sessions --since 7d`, then `read` a session's last steps.
+- Before relying on an earlier report: `read` the steps behind its claims, then its findings.
+
+The commands:
+
 - `atif-sql materialize`: bring the history up to date first. Free. A session still being
   written, this one included, is not in it yet.
-- `atif-sql sessions --since 7d`: list sessions, newest first, one line each.
+- `atif-sql sessions --since 7d`: list sessions, newest first, one line each, with the first
+  sentence of the session's story when one exists.
 - `atif-sql search '<text>' --since 14d`: the best few passages about a topic, in your own
   words, ranked. It calls no model and is free, unless `ATIF_SQL_SEARCH_MODE` is set to
   `hybrid` or `dense` (rule 7). It reads messages, tool arguments, and the start and end of
@@ -45,6 +56,12 @@ question is about earlier work: what was asked, what was decided, what a command
   `search` or `find` hit carries a `ref` to pass here.
 - `atif-sql query --max-rows 50 --max-cell-chars 2000 '<sql>'`: anything else. Run
   `atif-sql schema` and `atif-sql examples` before writing SQL.
+- Stories and findings: run that capped `query` over `session_stories` for a session's whole
+  story, and over `session_findings` for what a review of it found. Both hold only sessions
+  that `atif-sql analyze --narrate` and `--review` have covered, so zero rows can mean "not
+  narrated", and exit 65 means the stage has never run. A story or a finding is a pointer:
+  `read` the steps it names before you repeat it. A story names them in `first_step_id` and
+  `last_step_id`, and `atif-sql read <session> --uuid <uuid>` opens a finding's evidence step.
 - `atif-sql search '<text>' --mode hybrid`: the same ranking, with a step moved up when its
   message is also close in meaning, and steps found by meaning alone after it. Use it for a
   question worded differently from the passage. Each hit's `arms` says what found it. `dense`
@@ -79,8 +96,9 @@ Rules:
 def guide() -> None:
     """Print the guide that tells a coding agent how to answer from past sessions.
 
-    The guide is a short Markdown section: the commands an agent runs to list,
-    find, read and query past sessions, and the rules for answering from
+    The guide is a short Markdown section: when to look at past sessions, the
+    commands an agent runs to list, find, read and query them, where a
+    session's story and findings are read, and the rules for answering from
     them. Append it to the instructions file your agent reads at the start of
     a session, then ask the agent about earlier work in plain language.
 
