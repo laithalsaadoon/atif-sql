@@ -1,0 +1,28 @@
+{
+  "dry_run": false,
+  "session_source": "lake",
+  "llm_budget": {
+    "max_sessions_per_run": 50,
+    "max_cost_usd_per_run": 3.0
+  },
+  "narrate": 4,
+  "review": 4,
+  "budget_exhausted": false,
+  "llm_spent_usd": 0.1291,
+  "sessions_read_from_files": 0,
+  "lake_read_failed": false,
+  "models": [
+    {
+      "stage": "narrate",
+      "host": "bedrock",
+      "model": "gpt-6-luna",
+      "model_id": "global.openai.gpt-6-luna"
+    },
+    {
+      "stage": "review",
+      "host": "bedrock",
+      "model": "claude-sonnet-5-5",
+      "model_id": "global.anthropic.claude-sonnet-5-5"
+    }
+  ]
+}
