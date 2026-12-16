@@ -196,7 +196,7 @@ The `atif-sql` CLI holds the history of past agent sessions on this
 machine. Use it when a question is about earlier work: what was asked,
 what was decided, what a command printed.
 
-Look before you act:
+When to look:
 
 - Before fixing an error:
   `atif-sql find '<error text>' --since 14d`, then `read` what
@@ -230,25 +230,32 @@ The commands:
   as typed, anywhere in a tool result.
 - `atif-sql read '<ref>'`: read a passage word for word. Every
   `sessions` line and every `search` or `find` hit carries a `ref` to
-  pass here.
+  pass here. A hit's `ref` is one step. For the steps around it, run
+  `atif-sql read <session_id> --from N --to M`, or `--around N`.
 - `atif-sql query --max-rows 50 --max-cell-chars 2000 '<sql>'`: anything
   else. Run `atif-sql schema` and `atif-sql examples` before writing
   SQL.
 - Stories and findings: run that capped `query` over `session_stories`
   for a session's whole story, and over `session_findings` for what a
-  review of it found. Both hold only sessions that
-  `atif-sql analyze --narrate` and `--review` have covered, so zero
-  rows can mean "not narrated", and exit 65 means the stage has never
-  run. A story or a finding is a pointer: `read` the steps it names
-  before you repeat it. A story names them in `first_step_id` and
-  `last_step_id`, and `atif-sql read <session> --uuid <uuid>` opens a
-  finding's evidence step.
+  review of it found. Both hold only what
+  `atif-sql analyze --narrate` and `--review` have stored. No row for
+  a session, or exit 65 from the view, can mean that the stage has
+  not run or has not covered that session. For findings it can also
+  mean that a review read the session and stored none:
+  `session_reviews` has a row for each session a review read, with
+  `findings` 0 when it stored none. A model wrote each story and
+  finding, so it is a pointer: `read` the steps before you repeat it.
+  `session_narration` has a row per stretch of a session, with
+  `first_step_id` and `last_step_id`, and
+  `atif-sql read <session_id> --uuid <uuid>` opens a finding's
+  evidence step.
 - `atif-sql search '<text>' --mode hybrid`: the same ranking, with a
   step moved up when its message is also close in meaning, and steps
   found by meaning alone after it. Use it for a question worded
   differently from the passage. Each hit's `arms` says what found it.
   `dense` sees only a step's message, so a `lexical` hit is no weaker
-  for lacking it.
+  for lacking it. When it returns the same hits as the default mode,
+  `--mode dense` is the one to try.
 - `atif-sql search '<text>' --mode dense`: rank step messages by
   meaning alone. It always returns its nearest steps, however far they
   are: read `sim` and the step before you trust a hit.

@@ -46,6 +46,7 @@ import pytest
 from atif_cli import app as app_module, find as find_module, sessions as sessions_module
 from atif_cli.app import app, materialize
 from atif_cli.errors import EXIT_CODES
+from atif_cli.guide import GUIDE
 from atif_cli.lake import rebuild
 from atif_cli.output import OutputFormat
 
@@ -344,22 +345,35 @@ def _quiet(command: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
         command(*args, **kwargs)
 
 
-def write_recorded_tables(corpus: Path) -> None:
-    """Write each recorded table where `analyze` writes it, with the types it writes."""
+def write_recorded_tables(corpus: Path, sessions: tuple[str, ...] | None = None) -> None:
+    """Write each recorded table where `analyze` writes it, with the types it writes.
+
+    With `sessions`, only the rows of those sessions are written, and a table left with no
+    row gets no file, which is what a run over those sessions alone leaves on disk.
+    """
     import duckdb
 
     con = duckdb.connect()
     try:
         con.execute("SET TimeZone = 'UTC'")
         for table, columns in RECORDED_TABLES.items():
+            if sessions is not None and not any(
+                row["session_id"] in sessions for row in recorded(table)
+            ):
+                continue
             target = corpus / "analytics" / table / "part-1.parquet"
             target.parent.mkdir(parents=True, exist_ok=True)
             spec = ", ".join(f"'{name}': '{kind}'" for name, kind in columns.items())
             source = str(RECORDED / f"{table}.json").replace("'", "''")
             literal = str(target).replace("'", "''")
+            keep = (
+                ""
+                if sessions is None
+                else " WHERE session_id IN (" + ", ".join(f"'{sid}'" for sid in sessions) + ")"
+            )
             con.execute(
                 f"COPY (SELECT * FROM read_json('{source}', format = 'array', "
-                f"columns = {{{spec}}})) TO '{literal}' (FORMAT PARQUET)"
+                f"columns = {{{spec}}}){keep}) TO '{literal}' (FORMAT PARQUET)"
             )
     finally:
         con.close()
@@ -804,7 +818,7 @@ def test_before_any_narration_the_story_views_are_a_catalog_miss(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The guide says exit 65 means the stage has never run, and `sessions` shows no story."""
+    """Before any run stores a story or a finding, both views exit 65 and no line has a story."""
     corpus = tmp_path / "corpus" / CORPUS_NAME
     shutil.copytree(built.corpus, corpus, ignore=shutil.ignore_patterns("analytics"))
     _point_at(monkeypatch, built, corpus, tmp_path / "no-lake")
@@ -817,6 +831,43 @@ def test_before_any_narration_the_story_views_are_a_catalog_miss(
     listed = bare.json("atif-sql sessions --since 7d")["sessions"]
     assert sorted(line["session_id"] for line in listed) == sorted(SESSIONS)
     assert [line["story"] for line in listed] == [None, None, None, None]
+
+
+def test_after_a_review_that_stored_no_finding_the_findings_view_is_a_catalog_miss(
+    built: Built,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Exit 65 from `session_findings` does not say that no review ran: `session_reviews` does.
+
+    The corpus holds what a run over the sessions with no finding leaves: their narrations,
+    their stories and their review rows, and no findings file, because the review stage
+    writes one only when it has a finding to store. The guide tells an agent to read
+    `session_reviews` to tell such a session from one no review has read.
+    """
+    clean = tuple(row["session_id"] for row in recorded("session_reviews") if row["findings"] == 0)
+    assert len(clean) >= 2
+    corpus = tmp_path / "corpus" / CORPUS_NAME
+    shutil.copytree(built.corpus, corpus, ignore=shutil.ignore_patterns("analytics"))
+    write_recorded_tables(corpus, sessions=clean)
+    assert not (corpus / "analytics" / "session_findings").exists()
+    _point_at(monkeypatch, built, corpus, tmp_path / "no-lake")
+    reviewed = Cli(capsys)
+    capped = "atif-sql query --max-rows 50 --max-cell-chars 2000"
+    status, _ = reviewed.run(f"{capped} 'SELECT count(*) FROM session_findings'")
+    assert status == EXIT_CODES["catalog_error"] == 65
+    rows = reviewed.json(
+        f'{capped} "SELECT session_id, status, findings FROM session_reviews ORDER BY session_id"'
+    )
+    assert rows == [
+        {"session_id": session, "status": "reviewed", "findings": 0} for session in sorted(clean)
+    ]
+    stories = reviewed.json(f'{capped} "SELECT session_id FROM session_stories ORDER BY 1"')
+    assert [row["session_id"] for row in stories] == sorted(clean)
+    guide = one_space(GUIDE)
+    assert "a review read the session and stored none" in guide
+    assert "`session_reviews` has a row for each session a review read" in guide
 
 
 # --------------------------------------------------------------------------------------------

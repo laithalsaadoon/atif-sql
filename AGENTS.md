@@ -750,7 +750,9 @@ SQL over the views. Recall comes first here because it's the common one.
    `lexical` hit is no weaker for lacking `dense`. Under the local provider a
    step counts as found by meaning at a similarity of 0.76 or more, so a
    hybrid search can come back empty; under a hosted provider there is no floor.
-   `ranking` in the output names the mode, the provider, and the floor.
+   `ranking` in the output names the mode, the provider, and the floor. When a
+   hybrid search returns the same hits as the default mode, `--mode dense` is
+   the one to try.
 3. `atif-sql read <ref>`: the passage, word for word, each step with its
    message, tool calls, and tool results (most steps hold no message text
    because the step is a tool call). It takes a step reference, a session
@@ -776,7 +778,8 @@ The hop is the same everywhere. Every `sessions` line, `find` hit, and
 `atif://<corpus>/<session>#<from>-<to>`, and `read` takes one in place of a
 session id, so the next call is `atif-sql read '<ref>'` with nothing
 retyped. A hit's reference is its one step; `atif-sql read <session_id>
---around <step_id>` shows the steps on each side of it. Every `read` prints
+--around <step_id>` shows the steps on each side of it, and `--from N --to M`
+reads a range. Every `read` prints
 the reference of the window it returned: cite that in a note, and a later
 call reopens the passage. A `session_stories`, `subagent_stories`, or
 `session_narration` row carries `first_step_id` and `last_step_id`, which
@@ -908,7 +911,10 @@ values.
    sessions whose last step is inside `--since-days` (30), the newest
    `--max-sessions` of them a stage (50), and `--max-cost-usd` across the
    stages (25.0). A view whose stage has never run doesn't bind, and a query
-   that names it exits 65. `requires: vss` needs an `atif-sql embed` run, which is paid under a
+   that names it exits 65. `session_findings` also doesn't bind after a review
+   that stored no finding, so `session_reviews`, which has a row for each
+   session a review read, is what tells a reviewed session from one no
+   review has read. `requires: vss` needs an `atif-sql embed` run, which is paid under a
    hosted embedding provider: `atif-sql embed --all --dry-run` previews it, and `--limit N` or `--all` runs
    it (a bare `embed` exits 64: a real run needs an explicit scope). For semantic search over TEXT,
    prefer `atif-sql search --mode dense 'query'`, which embeds the text first, then runs

@@ -69,7 +69,7 @@ money, `embed` and `analyze --no-dry-run`, are in section 6:
 | List | `atif-sql sessions --since 7d` | One entry per session, newest first: id, start, kind, step count, estimated cost (`total_cost_usd`, null when a model has no price), the first thing a person typed, the first sentence of its story where one exists, and a `ref`. A page holds 50, and `next_cursor` is null on the last one | Pick a session, narrow with `--until`, `--cwd` or `--kind`, or continue with `--cursor` and the same filters |
 | Find a topic | `atif-sql search '<text>' --since 14d` | The 10 steps that best match your words, or `-k` of them up to 100, best first. Each has `matched_in` (message, arguments or results), a `score`, a snippet, its session's `kind`, and a `ref`. The hits are the `hits` array of one object, and its `query` member states the search as it ran, with the kinds it left out. The order is a relevance ranking (BM25) over passages of step messages, tool arguments, and the start and end of each tool result. A step that holds any of the words can match, and word forms match (`migrate` finds `migrations`). A typo, a phrase in quotes, and a boolean operator don't, and text written without spaces between words matches only as a whole run. Exit 2 when there is no text index | `read` the `ref`, then apply rule 2. For an exact string, or for every occurrence, use `find` |
 | Find an exact string | `atif-sql find '<terms>' --since 14d` | Snippets from step messages, tool arguments, and whole tool results, each with a `ref`. A hit holds every term as typed, and hits are ordered by how many distinct terms they hold, then newest first: no relevance model is behind the order. It returns 20 hits, or `-k` of them up to 100, and `more` is true when hits were cut off | `read` the `ref`, then apply rule 2 |
-| Find a topic worded differently | `atif-sql search '<text>' --mode hybrid` | The ranking of `search`, fused with the ranking by meaning: a hit keeps its place or moves up a few places when its message is also close in meaning, and steps found by meaning alone follow the ones that hold the words. Each hit has `arms`, the rankings that found it (`lexical`, `dense`, or both), and `sim` beside `score`. Under the local provider it can come back empty; under a hosted provider it returns its nearest steps. Exit 2 when nothing is embedded | Ask first (section 6). Read `arms` as below, then `read` the `ref` |
+| Find a topic worded differently | `atif-sql search '<text>' --mode hybrid` | The ranking of `search`, fused with the ranking by meaning: a hit keeps its place or moves up a few places when its message is also close in meaning, and steps found by meaning alone follow the ones that hold the words. Each hit has `arms`, the rankings that found it (`lexical`, `dense`, or both), and `sim` beside `score`. Under the local provider it can come back empty; under a hosted provider it returns its nearest steps. Exit 2 when nothing is embedded | Ask first (section 6). Read `arms` as below, then `read` the `ref`. When it returns the same hits as the default mode, `--mode dense` is the one to try |
 | Find by meaning | `atif-sql search '<text>' --mode dense` | The 10 step messages closest in meaning, or `-k` of them, each with a `ref` and its similarity `sim`, in the same object. It is never empty: the nearest steps come back however far they are. Exit 2 when nothing is embedded | Ask first (section 6). Read `sim` and the step before you trust a hit |
 | Read | `atif-sql read '<ref>'` | The steps in order, word for word. Each has its tool calls and tool results. At most 60 steps and 32,000 characters a call | Continue with `atif-sql read <session_id> --from <next_from>`, or `--to <prev_to>`. Cite the `ref` that `read` printed |
 | Query | `atif-sql query --max-rows 50 --max-cell-chars 2000 '<sql>'` | Rows from the views: counts, joins, costs | Narrow the query when the result says `truncated` (section 5) |
@@ -125,10 +125,15 @@ subagent. Each row carries `first_step_id` and `last_step_id`, which are a `--fr
 `read` when they are not null. `session_findings` holds where the agent fell short, and its
 `evidence_step_uuids` name the steps it quotes: `atif-sql read <session_id> --uuid <uuid>` opens
 one. `session_reviews` has a row for each time the review read a session. Find the session or the
-stretch in these views, then read the steps. `search`, `find` and `embed` do not index these
-views, so `query` is the one way to reach them, and nothing reports which sessions a run has
-covered: zero rows for a session can mean that nothing was found or that no run reached it. A
-`session_reviews` row with `findings` 0 is what says a session was read and nothing was found.
+stretch in these views, then read the steps. A model wrote every row, so a story or a finding is
+a pointer and the steps are the record. `search`, `find` and `embed` do not index these views, so
+`query` is the one way to reach them. No command reports which sessions a run has covered, and the
+views do: `session_stories` holds a row per session narrated, and `session_reviews` a row for each
+time a review read a session, with `findings` 0 when it stored none. So no `session_stories` row
+for a session, or exit 65 from that view, can mean that narration has not run or has not covered
+the session. For `session_findings` it can also mean that a review read the session and stored no
+finding, because the view binds only once a finding is stored. A `session_reviews` row is what
+tells a reviewed session with no finding from one no review has read.
 
 **SQL.** Orient before you write a query. `atif-sql schema` prints every view with its columns and
 every macro with its signature, each with what it `requires`. It reads a static catalog, so it opens
@@ -222,7 +227,8 @@ page means the rule as it is numbered here.
   a bare `analyze` is a dry run that writes nothing, the narration and story views also need
   `--narrate`, and the findings and review views need `--review`. Until then the view is a catalog
   miss, and a query that names it exits 65, which is a different problem from a query that matched
-  nothing. `vss` means an `embed` run. Before one, `message_embeddings` binds as an empty table, so
+  nothing. `session_findings` stays a catalog miss after a review that stored no finding, so exit 65
+  from it does not say that no review ran: `session_reviews` does. `vss` means an `embed` run. Before one, `message_embeddings` binds as an empty table, so
   a query over it returns zero rows and exits 0. `text` means the text index exists. Before it, a
   query that calls `search_text` exits 2 and names the free command that builds the index.
 - **A record missing from a session's steps may have been dropped in conversion.** The
