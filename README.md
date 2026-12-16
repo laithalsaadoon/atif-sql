@@ -68,8 +68,8 @@ test stub listened on 9443. Step 7 changes the port in the settings, and step 8 
 passing. The fix was not committed in that session. At step 10 you typed
 `do not commit yet, I want to run the refund tests first.` Step 11 shows `config/settings.toml`
 modified, and `read` prints the reference to cite:
-`atif://projects-demo/e16f3a27-4d8b-4c59-a3e0-9b7c5d21f605#2-11`.
-<!-- readme-only:start -->The [quick start](https://laithalsaadoon.github.io/atif-sql/quickstart/)
+`atif://projects-demo/e16f3a27-4d8b-4c59-a3e0-9b7c5d21f605#2-11`.<!-- readme-only:start -->
+The [quick start](https://laithalsaadoon.github.io/atif-sql/quickstart/)
 on the site has what each command prints, the platforms in full, and the Codex details.<!-- readme-only:end -->
 
 ## When your agent looks
@@ -314,8 +314,8 @@ Rules:
 
 With the guide in place, ask in your own words. A question about what happened becomes
 `sessions`, `search`, or `find`, and then `read`. Anything else becomes SQL the agent writes, and
-[Questions worth asking](#questions-worth-asking) has both kinds.
-<!-- readme-only:start -->[Use it with your agent](https://laithalsaadoon.github.io/atif-sql/with-your-agent/)
+[Questions worth asking](#questions-worth-asking) has both kinds.<!-- readme-only:start -->
+[Use it with your agent](https://laithalsaadoon.github.io/atif-sql/with-your-agent/)
 on the site works one question from start to finish.<!-- readme-only:end -->
 
 ## Questions worth asking
@@ -443,8 +443,8 @@ record of one agent session: every message, tool call, tool result, and token co
 Each session gets a directory in the corpus with its trajectory, a byte-for-byte copy of its
 source files, and a loss report that counts the records converted, captured, and dropped. The
 lake, a DuckDB catalog over Parquet files, holds every corpus, and the commands answer from views
-over it. Everything is a file under `~/.atif-sql/`, and the corpus is the source of truth.
-<!-- readme-only:start -->[How it works](https://laithalsaadoon.github.io/atif-sql/how-it-works/)
+over it. Everything is a file under `~/.atif-sql/`, and the corpus is the source of truth.<!-- readme-only:start -->
+[How it works](https://laithalsaadoon.github.io/atif-sql/how-it-works/)
 on the site follows a session file to an answer and shows where each layer lives on disk.<!-- readme-only:end -->
 
 ## Contributing
