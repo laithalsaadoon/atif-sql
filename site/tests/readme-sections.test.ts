@@ -446,6 +446,14 @@ describe("a README-only span", () => {
     )
   })
 
+  it("leaves out a span that opens at the end of a line and runs to the end of the paragraph", () => {
+    // The form the README uses. A start marker at the head of the second line would make that
+    // line an HTML block on GitHub and PyPI, which show the link after it as written.
+    const body = `Kept.${START}\nThe [walkthrough](https://example.com/)\nis on the site.${END}`
+    expect(expand(`${body}\n\nAfter.`)).toBe("Kept.\n\nAfter.")
+    expect(expand(body)).toBe("Kept.")
+  })
+
   it("leaves out more than one span in a section", () => {
     const body = `One.\n\n${START}\nA.\n${END}\n\nTwo.\n\n${START}\nB.\n${END}\n\nThree.`
     expect(expand(body)).toBe("One.\n\nTwo.\n\nThree.")
