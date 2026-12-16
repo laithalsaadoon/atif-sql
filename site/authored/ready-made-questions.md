@@ -1,6 +1,6 @@
 ---
 title: Questions worth asking
-description: "Questions about past sessions that only the log answers, each with the commands an agent runs, and the ready-made macros that count and rank with no SQL to write."
+description: "Questions about past sessions that the log answers, each with the commands an agent runs, and the ready-made macros that count and rank with no SQL to write."
 sidebar:
   order: -4
 ---

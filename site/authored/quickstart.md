@@ -25,7 +25,7 @@ says when.
 ## The commands, step by step
 
 The outputs from here to the end of this page come from a second small synthetic set: three
-sessions, one of them about a failing checkout test.
+sessions, one of them a shorter session about the same failing checkout test.
 
 1. Install the CLI on the machine where your agent runs. To try a command without installing
    anything, run `uvx atif-sql schema`.
