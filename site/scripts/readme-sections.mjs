@@ -34,6 +34,10 @@
  *   hide an HTML comment, so the README can say "the full walkthrough is on the documentation
  *   site" to a reader there, and the sentence does not appear on the page it points to. A span
  *   sits inside one section, around whole blocks or inside a paragraph, and spans do not nest.
+ *   A marker that begins a line stands alone on it, because to GitHub and PyPI a line that
+ *   begins with `<!--` is an HTML block, and they show the rest of it as written. Inside a
+ *   paragraph, a span opens at the end of a line.
+ *   `packages/atif-cli/tests/test_markdown_renders.py` fails on a marker line that carries text.
  *
  * Everything else, a `<details>` block included, passes through as written.
  *

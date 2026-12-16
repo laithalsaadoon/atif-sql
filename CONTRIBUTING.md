@@ -141,7 +141,10 @@ states each rule:
   included. GitHub and PyPI hide the two comments, so the README can tell a reader there that
   the full account is on the documentation site, and the sentence stays off the page it
   points to. A span wraps whole blocks or part of a paragraph, sits inside one section, and
-  does not nest.
+  does not nest. A marker that begins a line stands alone on it, because GitHub and PyPI read
+  a line that begins with `<!--` as HTML and show the rest of it as written, a link included.
+  Inside a paragraph, open the span at the end of a line.
+  `packages/atif-cli/tests/test_markdown_renders.py` fails on a marker line that carries text.
 
 The build stops, with the page and the token, on a section the README does not have or that has
 no text left for a page, a link to a file or a heading that does not exist, a link to a heading
