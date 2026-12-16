@@ -8,14 +8,15 @@
 
 **Your coding agent's past sessions are its memory.** atif-sql keeps your Claude Code and Codex
 sessions step by step and gives the agent one CLI over them, with four moves: list, search, read,
-and SQL. Nothing is summarized ahead of time, so the agent decides what matters when the question
-arrives, and a stronger model gets more out of the same history.
+and SQL. Nothing replaces the log with a summary, so the agent decides what matters when the
+question arrives.
 
 [Documentation](https://laithalsaadoon.github.io/atif-sql/) · [Quick start](https://laithalsaadoon.github.io/atif-sql/quickstart/) · [Use it with your agent](https://laithalsaadoon.github.io/atif-sql/with-your-agent/) · [For agents](https://laithalsaadoon.github.io/atif-sql/agents/) · [Questions worth asking](https://laithalsaadoon.github.io/atif-sql/ready-made-questions/) · [Why it exists](https://laithalsaadoon.github.io/atif-sql/why/) · [CLI reference](https://laithalsaadoon.github.io/atif-sql/reference/cli/)
 
 ## Quick start
 
-You need Python 3.13 or newer and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+You need Python 3.13 or newer and [uv](https://docs.astral.sh/uv/getting-started/installation/),
+on Linux, macOS on Apple silicon, or Windows on x86_64.
 
 ```bash
 uv tool install atif-sql
@@ -28,34 +29,48 @@ atif-sql guide >> CLAUDE.md
 that outlives the source files. `lake rebuild` builds the store and the search index once, and
 later `materialize` runs keep both current. `guide` appends a short section to your agent's
 instructions file: when to look at past sessions, which command to run, and the rules for
-answering. None of the four calls a model, needs a key, or sends anything off your machine, and
-the first `lake rebuild` downloads two DuckDB extensions. For Codex, also run
-`atif-sql materialize --agent codex`, and append the guide to `AGENTS.md`.
+answering. Run that line in a project's directory to cover the project, or append to
+`~/.claude/CLAUDE.md` to cover every project. A second run appends a second copy. None of the
+four calls a model, needs a key, or sends anything off your machine, and the first `lake rebuild`
+downloads two DuckDB extensions, the larger of them 93 MB on Linux x86_64.
+
+If you use only Codex, run `export ATIF_SQL_AGENT=codex` before the four commands, keep that
+line in your shell profile so that later commands read your Codex sessions, and append the guide
+to `AGENTS.md`. If you use both agents, run the four commands as they are, then
+`atif-sql materialize --agent codex`, and append the guide to `AGENTS.md` as well.
 
 Then ask your agent about earlier work, in your own words:
 
 ```text
-The client tests fail on an unexpected keyword argument 'proxies'.
-Have we hit this before, and what fixed it?
+The checkout test fails with a connect timeout again.
+Have we hit this before, and where did we leave it?
 Which session made commit 4c1e9ab, and what did it weigh first?
 The backfill job stopped last night. What is left to run?
 ```
 
-The agent runs the CLI and answers from the steps it reads. For the first question, on a small
-synthetic set of sessions, it runs two commands:
+The agent runs the CLI and answers from the steps it reads. A step is one turn of a session: a
+message from you, or one from the agent with its tool calls and their results. For the first
+question, on a small synthetic set of sessions, it runs three commands:
 
 ```bash
-# One hit: step 6 of a session, where `pytest -q` failed.
-atif-sql find 'unexpected keyword argument' --since 14d
-# The six steps after it, word for word.
-atif-sql read 7a1e4c90 --from 7 --to 12
+# Five hits in one session. Step 2 is the failing test.
+atif-sql find 'connect timeout' --since 14d
+# Steps 2 to 11 of that session, word for word.
+atif-sql read e16f3a27 --from 2 --to 11
+# What you typed there. The guide quotes a person from this view.
+atif-sql query --max-rows 50 --max-cell-chars 2000 "
+  SELECT step_id, message FROM human_turns
+  WHERE session_id LIKE 'e16f3a27%' ORDER BY step_id"
 ```
 
-Its answer cites those steps. Step 10 says that httpx 0.28 removed the `proxies` argument and
-that the upgrade moved httpx from 0.27.2 to 0.28.1, step 11 pins `httpx>=0.27,<0.28`, and `read`
-prints the reference to cite: `atif://projects-demo/7a1e4c90-3b52-4d1f-9e6a-0c8f2b61d0a1#7-12`.
+Its answer cites those steps. Steps 3 and 4 show the cause: the settings named port 8443 and the
+test stub listened on 9443. Step 7 changes the port in the settings, and step 8 shows the test
+passing. The fix was not committed in that session. At step 10 you typed
+`do not commit yet, I want to run the refund tests first.` Step 11 shows `config/settings.toml`
+modified, and `read` prints the reference to cite:
+`atif://projects-demo/e16f3a27-4d8b-4c59-a3e0-9b7c5d21f605#2-11`.
 <!-- readme-only:start -->The [quick start](https://laithalsaadoon.github.io/atif-sql/quickstart/)
-on the site has the platforms, what each command prints, and the Codex details.<!-- readme-only:end -->
+on the site has what each command prints, the platforms in full, and the Codex details.<!-- readme-only:end -->
 
 ## When your agent looks
 
@@ -69,7 +84,7 @@ The guide names five moments, and what the agent reads at each one changes what 
 | picks work back up | `atif-sql sessions --since 7d`, then `read` each session's last steps | no key (stories: a model host) |
 | relies on an earlier report | `read` the steps behind its claims, then `atif-sql query` over `session_findings` | no key (findings: a model host) |
 
-Every hit carries a reference such as
+Every hit and every `read` prints a reference such as
 `atif://projects-demo/7a1e4c90-3b52-4d1f-9e6a-0c8f2b61d0a1#13-18`, and `atif-sql read` opens those
 steps word for word. The guide tells the agent to read them before it says what happened, and to
 cite the reference.
@@ -120,31 +135,34 @@ $ atif-sql read 7a1e4c90 --uuid 78f1a612-530d-52aa-82df-dd7ea49eb6d2
 ```
 
 The steps hold the partial rerun and the closing claim, so the first thing to do on that branch is
-to run `pytest -q`. The sessions are a small synthetic set. The story and the finding are what
-atif-sql 0.12.0 wrote for them in one recorded run, which narrated and reviewed four sessions for
-0.1291 USD by the tool's own count, and another run can word them differently. The `read` output
-is what a terminal prints, cut at each `...` line. An agent gets the same steps as JSON.
+to run `pytest -q`. The sessions are a small synthetic set of five. The story and the finding are
+what atif-sql 0.12.0 wrote in one recorded run, which narrated and reviewed four of them for
+0.1291 USD by the tool's own count. A second run covered the fifth for 0.0221 USD, and another
+run can word them differently. The `read` output is what a terminal prints, cut at each `...`
+line. An agent gets the same steps as JSON.
 
 ## Why keep the whole log
 
-- **The source files go away.** Claude Code deletes session transcripts after 30 days by default
+- **The source files go away.** Claude Code deletes its terminal session transcripts after 30
+  days by default
   ([settings reference](https://code.claude.com/docs/en/settings-reference#cleanupperioddays)),
   and its documentation says that the file format changes between versions, "so scripts that
   parse these files directly can break on any release"
   ([Manage sessions](https://code.claude.com/docs/en/sessions)). atif-sql converts each session
   to ATIF, an open JSON format, and keeps it in a directory that outlives the source files.
-- **A note is a guess about the future.** Claude Code's auto memory is "notes Claude writes itself
-  based on your corrections and preferences," and it "skips anything it can derive from the
-  codebase, such as architecture, file paths, or debugging fixes"
+- **Notes are written before the question is known.** Claude Code's auto memory is "notes Claude
+  writes itself based on your corrections and preferences," and it "skips anything it can derive
+  from the codebase, such as architecture, file paths, or debugging fixes"
   ([How Claude remembers your project](https://code.claude.com/docs/en/memory)). The log holds
   every message, tool call, and tool result of both agents, and waits for the question.
-- **Search over the log improves with the model.** One public study gave an agent tools to list,
-  search, read, and query its raw session log, with no step that writes memories. It reports that
-  the setup led on three of five memory benchmarks, and that a stronger model gained the most on
-  the longest histories
+- **One public study found that search over the raw log gains as the model gets stronger.** Its
+  agent had full-text search and read-only SQL over its raw log, and no step that writes
+  memories. The study reports that this led on three of the five benchmarks it ran, and that
+  scores rose with model strength, most on the longest histories
   ([The bitter lesson for agent memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory),
-  2026-12-02). The numbers are the study's own, and none of its benchmarks holds coding sessions.
-  atif-sql has no benchmark number of its own.
+  2026-12-02). The numbers are the study's own, from a company blog post. Its benchmarks hold
+  conversations, web and enterprise tasks, and SQL work, and none holds coding sessions. atif-sql
+  has no benchmark number of its own, and
   [Why it exists](https://laithalsaadoon.github.io/atif-sql/why/) reads the study's limits.
 
 ## Layers over the log
@@ -164,19 +182,23 @@ Each layer is optional, and each one points back to steps that `read` opens.
   stopped. It needs `atif-sql analyze --narrate --no-dry-run` on a model host you choose, and
   session text goes to that host.
 - **Findings.** What the agent should have done beside what it did, with quotes checked against
-  the steps they cite. Add `--review`. Session text goes to the same host.
+  the steps they cite. It needs `--review` beside `--narrate`, and session text goes to the same
+  host.
 
-`analyze` runs four more stages by default, over the sessions and turns a person took part in:
-a category of work and a goal per session (`classify`), where you and the agent disagreed
-(`conflicts`), your short messages that show a correction or confusion (`friction`), and the
-turns where you pointed out an agent error or rejected an action (`perceived`).
+`analyze` runs four more stages by default, which read interactive sessions and the turns
+recorded as a person's. They write a category of work and a goal per session (`classify`), where
+you and the agent disagreed (`conflicts`), your short messages that show a correction or
+confusion (`friction`), and the turns where you pointed out an agent error or rejected an action
+(`perceived`). A real run pays for them too unless you pass
+`--skip-classify --skip-conflicts --skip-friction --skip-perceived`.
 
 A model host is Amazon Bedrock, the default, or the OpenAI, Anthropic, or Gemini API. There is no
 local model host, so stories, findings, and those four stages always send session text to the
 host. `analyze` is a dry run until you pass `--no-dry-run`, and a real run reads at most 50
 sessions per stage and starts no new call once it has spent 25 USD, unless you raise
-`--max-sessions` or `--max-cost-usd`. Under any layer, what your agent reads goes to its own model
-provider as part of the conversation.
+`--max-sessions` or `--max-cost-usd`. The schedule that `atif-sql cron install` prints sets both
+ceilings to 1,000,000, so neither bounds it. Under any layer, what your agent reads goes to its
+own model provider as part of the conversation.
 [What costs money](https://laithalsaadoon.github.io/atif-sql/quickstart/#what-costs-money) says
 what each paid command sends and spends, and the site lists the
 [model hosts](https://laithalsaadoon.github.io/atif-sql/quickstart/#pick-a-model-host), the
@@ -298,9 +320,10 @@ on the site works one question from start to finish.<!-- readme-only:end -->
 
 ## Questions worth asking
 
-Each of these asks for a pair that only the log holds: a commit with the discussion before it, a
-rule with what was done after it, a claim with the steps behind it. The commands are what an agent
-runs on the small synthetic set, with what came back. Four of the six need no key.
+Each of these asks for a pair the log holds together: a commit with the discussion before it, a
+decision with the person who made it, a rule with what was done after it, a claim with the steps
+behind it. The commands are what an agent runs on the small synthetic set, with what came back.
+Five of the seven need no key.
 
 **Which session made commit 4c1e9ab, and what did it weigh first?** It needs nothing more. One hit
 comes back, at step 16. In step 10 the agent weighs migrating `build_client` against a pin.
@@ -324,37 +347,59 @@ atif-sql query --max-rows 50 --max-cell-chars 2000 "
   ORDER BY step_id"
 ```
 
-**What was decided about the nightly build's cache key, and what settled it?** It needs the
-text index. The top hit is a closing message: the key held a timestamp, the fix keys the cache on
-a hash of `uv.lock`, and the build went from 18m58s to 5m48s.
+**Who chose to change the settings and not the test stub, and why?** It needs the text index.
+The top hit is step 6 of the checkout session, and the step before it lays out both fixes.
+`human_turns` holds what you answered:
+`Change the settings. Leave the stub alone, the refund tests share it.`
 
 ```bash
-atif-sql search 'nightly build cache key' --since 14d -k 3
-atif-sql read c94a02e7 --from 17
+atif-sql search 'why change the settings and not the test stub' \
+  --since 14d -k 3
+atif-sql read e16f3a27 --around 6 --context 1
+atif-sql query --max-rows 50 --max-cell-chars 2000 "
+  SELECT message FROM human_turns
+  WHERE session_id LIKE 'e16f3a27%' AND step_id = 6"
 ```
 
-**Which job did the server refuse, in words the session never used?** It needs local embeddings.
-The first hit, at similarity 0.75, reads "The upload returned 403. Checking that the token
-variable is set." The default mode returns three steps of other sessions for the same text.
+**Is there a standing rule about the connect timeout, and has a later session edited those
+settings?** It needs nothing more. Two of your turns name the timeout, and the later one, step 10
+of the checkout session, says `Keep the timeout at 5 seconds, do not raise it.` Four edits come
+after it, in three other sessions, and none is to `config/settings.toml`.
+
+```bash
+atif-sql query --max-rows 50 --max-cell-chars 2000 "
+  SELECT session_id, step_id, ts, message FROM human_turns
+  WHERE message ILIKE '%timeout%' ORDER BY ts"
+atif-sql query --max-rows 50 --max-cell-chars 2000 "
+  SELECT session_id, step_id, tool_input->>'file_path' AS path
+  FROM tool_calls
+  WHERE tool_name = 'Edit' AND ts > '2026-12-11 17:57:28'
+  ORDER BY ts"
+```
+
+**Which job did the server turn away?** It needs local embeddings. The question below shares no
+word with the session that answers it. The first hit, at similarity 0.75, reads "The upload
+returned 403. Checking that the token variable is set." The default mode and `--mode hybrid`
+return three steps of other sessions for the same text.
 
 ```bash
 atif-sql search --mode dense -k 3 \
   'server answered forbidden, verifying the auth secret exists'
 ```
 
-**Where did each session stop?** It needs stories. `sessions` lists the first sentence of each,
-and the query returns four whole. One ends "no post-pin full-suite run was shown," and one says
-that batches 8 and 9 remained pending.
+**Where did each session leave off?** It needs stories. `sessions` lists the first sentence of
+each, and the query returns five whole. One ends "no post-pin full-suite run was shown," one says
+that batches 8 and 9 remained pending, and one says that the refund tests had not been run.
 
 ```bash
 atif-sql sessions --since 7d
 atif-sql query --max-rows 50 --max-cell-chars 2000 "
   SELECT session_id, story FROM session_stories
-  WHERE started_at >= '2026-12-12' ORDER BY started_at"
+  WHERE started_at >= '2026-12-09' ORDER BY started_at"
 ```
 
 **What did an agent report that its own steps do not support?** It needs findings. Four come
-back, in two of the four sessions. One quotes `upload failed: HTTP/2 403` beside
+back, in two of the five sessions. One quotes `upload failed: HTTP/2 403` beside
 `The 3.1 changelog page is published.`, and `read` opens the step of the first quote.
 
 ```bash
@@ -382,17 +427,18 @@ Unless a row says otherwise, a command is free and sends nothing off your machin
 | Check that recent work is included | [`atif-sql status`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#status) | Session counts, and what another `materialize` run would convert. |
 | Search by meaning on your machine | [`atif-sql embed --limit 200`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#embed) | Vectors for up to 200 step messages, free with the local provider. It needs the `local` extra. |
 | Get a story for each session | [`atif-sql analyze --narrate`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#analyze) | A dry run: the plan and an estimate. `--no-dry-run` runs it, and it is paid. |
-| Review what the agent reported | [`atif-sql analyze --narrate --review`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#analyze) | The same, with findings whose quotes are checked. |
-| Keep the history refreshed | [`atif-sql cron install --script <path>`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#cron-install) | Crontab lines to review. They embed and analyze unattended, and they do not narrate or review. |
+| Review what the agent reported | [`atif-sql analyze --narrate --review`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#analyze) | The same, with findings whose quotes are checked. A first dry run prices narration only, because review is planned from narrations. |
+| Keep the history refreshed | [`atif-sql cron install --script <path>`](https://laithalsaadoon.github.io/atif-sql/reference/cli/#cron-install) | Crontab lines to review. The schedule runs paid analysis unattended, and `embed`, which is paid under a hosted provider. It does not narrate or review. |
 
 ## How it works
 
 atif-sql converts once, at the boundary. Each Claude Code session and Codex CLI rollout (a
 Codex session file) becomes an ATIF trajectory under an explicit, tested fidelity policy for
 what conversion drops. Every view, search, and analysis reads the converted form, so no SQL
-view has to re-derive what a session means from raw JSON. ATIF is a JSON format specified by
-Harbor, an open source project. In it, a trajectory is the ordered record of one agent session:
-every message, tool call, tool result, and token count.
+view has to re-derive what a session means from raw JSON. ATIF, the
+[Agent Trajectory Interchange Format](https://github.com/harbor-framework/harbor/blob/main/rfcs/0001-trajectory-format.md),
+is a JSON format specified by Harbor, an open source project. In it, a trajectory is the ordered
+record of one agent session: every message, tool call, tool result, and token count.
 
 Each session gets a directory in the corpus with its trajectory, a byte-for-byte copy of its
 source files, and a loss report that counts the records converted, captured, and dropped. The

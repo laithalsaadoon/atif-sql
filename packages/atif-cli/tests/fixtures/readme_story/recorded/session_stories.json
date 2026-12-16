@@ -58,5 +58,20 @@
     "model_id": "global.openai.gpt-6-luna",
     "prompt_digest": "f8519ac88f5a0753",
     "narrated_at": "2026-12-15T21:12:50.472771+00:00"
+  },
+  {
+    "session_id": "e16f3a27-4d8b-4c59-a3e0-9b7c5d21f605",
+    "story": "The human asked the agent to diagnose and fix a checkout test failing with a connection timeout; the agent found `config/settings.toml` pointed to port 8443 while the shared stub in `tests/conftest.py` used 9443, and asked which to change. The human chose to update the settings and leave the stub alone, so the agent changed the payments port to 9443. `pytest tests/test_checkout.py -q` then passed with 1 test in 0.42s. The human asked to keep the timeout at 5 seconds and not commit until the refund tests had run; the agent left the timeout unchanged, and the refund tests remained unrun.",
+    "window_count": 2,
+    "step_count": 12,
+    "subagent_count": 0,
+    "subagent_window_count": 0,
+    "first_step_uuid": "6e62be62-3147-5637-903a-2abbf42b0d95",
+    "last_step_uuid": "bc7be43e-ee7c-53c0-b675-4b840c9c3325",
+    "started_at": "2026-12-11T17:54:02+00:00",
+    "ended_at": "2026-12-11T17:57:41+00:00",
+    "model_id": "global.openai.gpt-6-luna",
+    "prompt_digest": "f8519ac88f5a0753",
+    "narrated_at": "2026-12-16T00:34:01.126854+00:00"
   }
 ]

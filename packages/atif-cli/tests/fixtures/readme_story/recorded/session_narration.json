@@ -66,5 +66,39 @@
     "model_id": "global.openai.gpt-6-luna",
     "prompt_digest": "1064bbd121906ddf",
     "narrated_at": "2026-12-15T21:12:48.570520+00:00"
+  },
+  {
+    "session_id": "e16f3a27-4d8b-4c59-a3e0-9b7c5d21f605",
+    "agent_id": null,
+    "window_index": 0,
+    "first_step_uuid": "6e62be62-3147-5637-903a-2abbf42b0d95",
+    "last_step_uuid": "f69a6b20-39ec-5d8b-a9bd-6c56019192ad",
+    "started_at": "2026-12-11T17:54:02+00:00",
+    "ended_at": "2026-12-11T17:54:46+00:00",
+    "step_count": 5,
+    "boundary": "human_turn",
+    "intent": "The human asked the agent to find why the checkout test failed with a connect timeout and fix it.",
+    "actions": "The agent ran `pytest tests/test_checkout.py -q`, which failed in `test_checkout_total` with `httpx.ConnectTimeout` after 5.0s connecting to `payments.test:8443`. It read `config/settings.toml`, which sets the payments URL to port 8443 and `connect_timeout_s` to 5.0, then ran `grep -rn 'PaymentsStub(' tests/`, which showed `tests/conftest.py` starts the stub on port 9443. The agent explained the port mismatch and asked whether to change the port in `config/settings.toml` or move the stub to 8443 in `tests/conftest.py`.",
+    "outcome": "The agent had identified that the configured port and test stub port differed, but had not changed either file and was waiting for the human to choose a fix.",
+    "model_id": "global.openai.gpt-6-luna",
+    "prompt_digest": "1064bbd121906ddf",
+    "narrated_at": "2026-12-16T00:33:56.050005+00:00"
+  },
+  {
+    "session_id": "e16f3a27-4d8b-4c59-a3e0-9b7c5d21f605",
+    "agent_id": null,
+    "window_index": 1,
+    "first_step_uuid": "4b32a214-6a73-5701-a3b7-854d4e13730e",
+    "last_step_uuid": "bc7be43e-ee7c-53c0-b675-4b840c9c3325",
+    "started_at": "2026-12-11T17:56:00+00:00",
+    "ended_at": "2026-12-11T17:57:41+00:00",
+    "step_count": 7,
+    "boundary": "session_end",
+    "intent": "The human asked the agent to change the payments port in the settings and leave the shared test stub alone. The human later asked to keep the timeout at 5 seconds and not commit until the refund tests had been run.",
+    "actions": "The agent changed `config/settings.toml` from port 8443 to 9443, leaving `tests/conftest.py` unchanged. It reran `pytest tests/test_checkout.py -q`, which reported 1 passed in 0.42s. The agent offered to raise `connect_timeout_s`, but the human said not to; the agent then ran `git status --short`, which showed only `config/settings.toml` modified.",
+    "outcome": "The payments port setting was 9443, the timeout remained 5 seconds, and nothing was committed. The refund tests had not yet been run.",
+    "model_id": "global.openai.gpt-6-luna",
+    "prompt_digest": "1064bbd121906ddf",
+    "narrated_at": "2026-12-16T00:33:58.991987+00:00"
   }
 ]

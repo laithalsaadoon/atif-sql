@@ -2,11 +2,13 @@
 
 """The README's worked example is what atif-sql returns for the sessions it names.
 
-`README.md` prints commands and results for four synthetic sessions: a `find` and a `read` in
-its quick start, a story, a finding and a `read` under "One night, read back", and six
-questions with their commands under "Questions worth asking". `fixtures/readme_story/` holds
-those sessions, and what one recorded run of the narrate and review stages wrote about them
-(its `README.md` says how). This file holds the README to both:
+`README.md` prints commands and results for five synthetic sessions: a `find`, a `read` and a
+statement over `human_turns` in its quick start, a story, a finding and a `read` under "One
+night, read back", and seven questions with their commands under "Questions worth asking".
+Four of the sessions are scheduled jobs, and the fifth is one a person steered, so that the
+quick start and two of the questions recall what a person typed. `fixtures/readme_story/`
+holds those sessions, and what two recorded runs of the narrate and review stages wrote about
+them (its `README.md` says how). This file holds the README to both:
 
 - The sessions are converted by the real converter into a temporary corpus with a lake, and
   every `atif-sql` command the README prints for them is run as the README spells it. A
@@ -20,7 +22,12 @@ those sessions, and what one recorded run of the narrate and review stages wrote
 
 What this cannot see: whether a sentence of the README that no entry names is true, and
 whether a search by meaning returns what the README says, since that needs the embedding model
-(`NOT_RUN` holds that one command, with the reason).
+(`NOT_RUN` holds that one command, with the reason). A few sentences that state a number the
+fixture or the code holds are bound one by one at the end of the README cases: how many
+questions need no key, the two ceilings of `analyze` and the ceilings the printed schedule
+sets, the Python floor, how many hits `search` returns, the size of the local embedding model,
+the commands of the moments table, and what the default search mode returns for the question
+the README answers by meaning.
 
 Anti-vacuity: the README must print several commands of several kinds, each parser fails on
 a README without its block, and the output comparison is proved on planted drift.
@@ -29,6 +36,7 @@ a README without its block, and the output comparison is proved on planted drift
 from __future__ import annotations
 
 import contextlib
+import inspect
 import io
 import json
 import os
@@ -68,7 +76,19 @@ LOCKFILE = "7a1e4c90-3b52-4d1f-9e6a-0c8f2b61d0a1"
 CHANGELOG = "b2d7f035-6c1a-4e88-a94d-51e3c7a08b02"
 NIGHTLY = "c94a02e7-1f3d-4b6c-8a25-7d0e9f31c403"
 BACKFILL = "d05b8e61-92c4-4a7f-b1d3-3e6a4c82f504"
-SESSIONS = (LOCKFILE, CHANGELOG, NIGHTLY, BACKFILL)
+#: The one session a person steered: three turns of theirs among its twelve steps.
+CHECKOUT = "e16f3a27-4d8b-4c59-a3e0-9b7c5d21f605"
+SESSIONS = (LOCKFILE, CHANGELOG, NIGHTLY, BACKFILL, CHECKOUT)
+
+#: What the person typed in the checkout session, by step.
+TYPED = {
+    1: "The checkout test fails with a connect timeout. Find out why and fix it.",
+    6: "Change the settings. Leave the stub alone, the refund tests share it.",
+    10: (
+        "No. Keep the timeout at 5 seconds, do not raise it. And do not commit yet, "
+        "I want to run the refund tests first."
+    ),
+}
 
 #: The column types of each recorded table, as `analyze` wrote them to Parquet.
 RECORDED_TABLES: dict[str, dict[str, str]] = {
@@ -495,18 +515,32 @@ class Shown(NamedTuple):
     says: tuple[str, ...]
 
 
-def _the_error(payload: Any) -> None:
-    assert [hit["ref"] for hit in payload["hits"]] == [ref(LOCKFILE, 6, 6)]
+def _the_timeout(payload: Any) -> None:
+    hits = payload["hits"]
+    assert {hit["session_id"] for hit in hits} == {CHECKOUT}
+    assert sorted(hit["step_id"] for hit in hits) == [1, 2, 3, 5, 9]
+    (failing,) = [hit for hit in hits if hit["step_id"] == 2]
+    assert failing["matched_in"] == "results"
     assert payload["more"] is False
 
 
-def _the_fix(payload: Any) -> None:
-    assert payload["ref"] == ref(LOCKFILE, 7, 12)
-    assert [entry["step_id"] for entry in payload["steps"]] == [7, 8, 9, 10, 11, 12]
-    assert "httpx 0.28 removed the `proxies` argument" in step(payload, 10)
-    assert "moved httpx from 0.27.2 to 0.28.1" in step(payload, 10)
-    assert "httpx>=0.27,<0.28" in step(payload, 11)
+def _the_checkout_session(payload: Any) -> None:
+    assert payload["ref"] == ref(CHECKOUT, 2, 11)
+    assert [entry["step_id"] for entry in payload["steps"]] == list(range(2, 12))
+    assert "connect timeout after 5.0s (payments.test:8443)" in step(payload, 2)
+    assert "payments.test:8443" in step(payload, 3)
+    assert "PaymentsStub(port=9443)" in step(payload, 4)
+    edit = step(payload, 7)
+    assert "config/settings.toml" in edit
+    assert "payments.test:9443" in edit
+    assert "1 passed" in step(payload, 8)
+    assert TYPED[10] in step(payload, 10)
+    assert "M config/settings.toml" in step(payload, 11)
     assert payload["truncated"] is False
+
+
+def _what_the_person_typed(payload: Any) -> None:
+    assert payload == [{"step_id": at, "message": text} for at, text in TYPED.items()]
 
 
 def _the_commit(payload: Any) -> None:
@@ -531,21 +565,39 @@ def _after_the_last_edit(payload: Any) -> None:
     ]
 
 
-def _the_cache_key(payload: Any) -> None:
+def _the_decision(payload: Any) -> None:
     hits = payload["hits"]
     assert len(hits) == 3
-    assert {hit["session_id"] for hit in hits} == {NIGHTLY}
-    assert hits[0]["ref"] == ref(NIGHTLY, 17, 17)
+    assert [hit["ref"] for hit in hits[:2]] == [ref(CHECKOUT, 6, 6), ref(CHECKOUT, 5, 5)]
+    assert hits[0]["source"] == "user"
 
 
-def _the_closing_message(payload: Any) -> None:
-    assert payload["ref"] == ref(NIGHTLY, 17, 17)
-    assert payload["more_after"] is False
-    closing = step(payload, 17)
-    assert "contained a timestamp" in closing
-    assert "a hash of uv.lock" in closing
-    assert "Before: 18m58s" in closing
-    assert "took 5m48s" in closing
+def _around_the_decision(payload: Any) -> None:
+    assert payload["ref"] == ref(CHECKOUT, 5, 7)
+    offered = step(payload, 5)
+    assert "change the port in config/settings.toml" in offered
+    assert "move the stub to 8443 in tests/conftest.py" in offered
+    assert TYPED[6] in step(payload, 6)
+
+
+def _the_decision_in_their_words(payload: Any) -> None:
+    assert payload == [{"message": TYPED[6]}]
+
+
+def _the_turns_about_the_timeout(payload: Any) -> None:
+    assert [(row["session_id"], row["step_id"]) for row in payload] == [
+        (CHECKOUT, 1),
+        (CHECKOUT, 10),
+    ]
+    assert payload[1]["message"] == TYPED[10]
+    # The second statement of the question starts from this turn's time.
+    assert payload[1]["ts"] == "2026-12-11 17:57:28"
+
+
+def _the_edits_after_the_rule(payload: Any) -> None:
+    assert len(payload) == 4
+    assert {row["session_id"] for row in payload} == {LOCKFILE, CHANGELOG, NIGHTLY}
+    assert not any(row["path"].endswith("config/settings.toml") for row in payload)
 
 
 def _the_story_lines(payload: Any) -> None:
@@ -563,6 +615,7 @@ def _the_stories(payload: Any) -> None:
     stories = {row["session_id"]: row["story"] for row in payload}
     assert stories[LOCKFILE].endswith("no post-pin full-suite run was shown.")
     assert "Batches 8 and 9 remained pending" in stories[BACKFILL]
+    assert stories[CHECKOUT].endswith("the refund tests remained unrun.")
 
 
 def _the_findings(payload: Any) -> None:
@@ -587,18 +640,31 @@ def _the_refused_upload(payload: Any) -> None:
 
 
 SHOWN: dict[str, Shown] = {
-    "atif-sql find 'unexpected keyword argument' --since 14d": Shown(
-        _the_error, ("One hit: step 6 of a session, where `pytest -q` failed.",)
+    "atif-sql find 'connect timeout' --since 14d": Shown(
+        _the_timeout, ("Five hits in one session. Step 2 is the failing test.",)
     ),
-    "atif-sql read 7a1e4c90 --from 7 --to 12": Shown(
-        _the_fix,
+    "atif-sql read e16f3a27 --from 2 --to 11": Shown(
+        _the_checkout_session,
         (
-            "The six steps after it, word for word.",
+            "Steps 2 to 11 of that session, word for word.",
             (
-                "Step 10 says that httpx 0.28 removed the `proxies` argument and that the "
-                "upgrade moved httpx from 0.27.2 to 0.28.1, step 11 pins `httpx>=0.27,<0.28`"
+                "Steps 3 and 4 show the cause: the settings named port 8443 and the test stub "
+                "listened on 9443. Step 7 changes the port in the settings, and step 8 shows "
+                "the test passing."
             ),
-            f"`{ref(LOCKFILE, 7, 12)}`",
+            "Step 11 shows `config/settings.toml` modified",
+            f"`{ref(CHECKOUT, 2, 11)}`",
+        ),
+    ),
+    (
+        'atif-sql query --max-rows 50 --max-cell-chars 2000 "\n'
+        "  SELECT step_id, message FROM human_turns\n"
+        "  WHERE session_id LIKE 'e16f3a27%' ORDER BY step_id\""
+    ): Shown(
+        _what_the_person_typed,
+        (
+            "What you typed there.",
+            "At step 10 you typed `do not commit yet, I want to run the refund tests first.`",
         ),
     ),
     "atif-sql find 4c1e9ab --since 14d": Shown(_the_commit, ("One hit comes back, at step 16.",)),
@@ -623,15 +689,51 @@ SHOWN: dict[str, Shown] = {
             ),
         ),
     ),
-    "atif-sql search 'nightly build cache key' --since 14d -k 3": Shown(
-        _the_cache_key, ("The top hit is a closing message",)
-    ),
-    "atif-sql read c94a02e7 --from 17": Shown(
-        _the_closing_message,
+    ("atif-sql search 'why change the settings and not the test stub' \n  --since 14d -k 3"): Shown(
+        _the_decision,
         (
             (
-                "the key held a timestamp, the fix keys the cache on a hash of `uv.lock`, and "
-                "the build went from 18m58s to 5m48s."
+                "The top hit is step 6 of the checkout session, and the step before it lays "
+                "out both fixes."
+            ),
+        ),
+    ),
+    "atif-sql read e16f3a27 --around 6 --context 1": Shown(
+        _around_the_decision, ("the step before it lays out both fixes.",)
+    ),
+    (
+        'atif-sql query --max-rows 50 --max-cell-chars 2000 "\n'
+        "  SELECT message FROM human_turns\n"
+        "  WHERE session_id LIKE 'e16f3a27%' AND step_id = 6\""
+    ): Shown(
+        _the_decision_in_their_words,
+        (f"`human_turns` holds what you answered: `{TYPED[6]}`",),
+    ),
+    (
+        'atif-sql query --max-rows 50 --max-cell-chars 2000 "\n'
+        "  SELECT session_id, step_id, ts, message FROM human_turns\n"
+        "  WHERE message ILIKE '%timeout%' ORDER BY ts\""
+    ): Shown(
+        _the_turns_about_the_timeout,
+        (
+            (
+                "Two of your turns name the timeout, and the later one, step 10 of the "
+                "checkout session, says `Keep the timeout at 5 seconds, do not raise it.`"
+            ),
+        ),
+    ),
+    (
+        'atif-sql query --max-rows 50 --max-cell-chars 2000 "\n'
+        "  SELECT session_id, step_id, tool_input->>'file_path' AS path\n"
+        "  FROM tool_calls\n"
+        "  WHERE tool_name = 'Edit' AND ts > '2026-12-11 17:57:28'\n"
+        '  ORDER BY ts"'
+    ): Shown(
+        _the_edits_after_the_rule,
+        (
+            (
+                "Four edits come after it, in three other sessions, and none is to "
+                "`config/settings.toml`."
             ),
         ),
     ),
@@ -641,13 +743,14 @@ SHOWN: dict[str, Shown] = {
     (
         'atif-sql query --max-rows 50 --max-cell-chars 2000 "\n'
         "  SELECT session_id, story FROM session_stories\n"
-        "  WHERE started_at >= '2026-12-12' ORDER BY started_at\""
+        "  WHERE started_at >= '2026-12-09' ORDER BY started_at\""
     ): Shown(
         _the_stories,
         (
-            "the query returns four whole.",
+            "the query returns five whole.",
             'One ends "no post-pin full-suite run was shown,"',
-            "one says that batches 8 and 9 remained pending.",
+            "one says that batches 8 and 9 remained pending",
+            "one says that the refund tests had not been run.",
         ),
     ),
     (
@@ -658,7 +761,7 @@ SHOWN: dict[str, Shown] = {
     ): Shown(
         _the_findings,
         (
-            "Four come back, in two of the four sessions.",
+            "Four come back, in two of the five sessions.",
             "One quotes `upload failed: HTTP/2 403` beside `The 3.1 changelog page is published.`",
         ),
     ),
@@ -675,13 +778,15 @@ SETUP = {
     "atif-sql guide >> CLAUDE.md",
 }
 
+#: The question the README answers by meaning, in words its session never uses.
+BY_MEANING = "server answered forbidden, verifying the auth secret exists"
+
 #: A command the README prints that this file does not run, with the reason.
 NOT_RUN = {
-    (
-        "atif-sql search --mode dense -k 3 \n"
-        "  'server answered forbidden, verifying the auth secret exists'"
-    ): "A search by meaning needs the `local` extra and a 207 MB embedding model, and the "
-    "suite downloads neither. It was run by hand on 2026-12-15 against these sessions.",
+    f"atif-sql search --mode dense -k 3 \n  '{BY_MEANING}'": (
+        "A search by meaning needs the `local` extra and a 207 MB embedding model, and the "
+        "suite downloads neither. It was run by hand on 2026-12-16 against these sessions."
+    ),
 }
 
 
@@ -748,6 +853,77 @@ def test_the_reference_the_readme_cites_as_an_example_opens(cli: Cli) -> None:
     assert [entry["step_id"] for entry in payload["steps"]] == [13, 14, 15, 16, 17, 18]
 
 
+def section(text: str, heading: str) -> str:
+    """The body of one `##` section of a Markdown document."""
+    lines = text.splitlines()
+    start = lines.index(f"## {heading}") + 1
+    end = next((at for at in range(start, len(lines)) if lines[at].startswith("## ")), len(lines))
+    return "\n".join(lines[start:end])
+
+
+_COUNT_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+#: A question of "Questions worth asking": a bold sentence, then "It needs <what>."
+_QUESTION = re.compile(r"^\*\*[^*]+\*\* It\s+needs ([^.]+)\.", re.MULTILINE)
+#: What a question needs that is a paid model host's work.
+_NEEDS_A_KEY = {"stories", "findings"}
+
+
+def test_the_count_of_questions_that_need_no_key_is_the_count_of_those_that_say_so() -> None:
+    needs = _QUESTION.findall(section(readme(), "Questions worth asking"))
+    assert len(needs) >= 5
+    free = [need for need in needs if one_space(need) not in _NEEDS_A_KEY]
+    assert sorted(set(needs) & _NEEDS_A_KEY) == sorted(_NEEDS_A_KEY)
+    claim = f"{_COUNT_WORDS[len(free)].capitalize()} of the {_COUNT_WORDS[len(needs)]} need no key."
+    assert claim in one_space(readme())
+
+
+def test_the_default_mode_misses_the_question_the_readme_answers_by_meaning(cli: Cli) -> None:
+    """The README says the default mode returns three steps of other sessions for that text."""
+    assert "The default mode and `--mode hybrid` return three steps of other sessions" in (
+        one_space(readme())
+    )
+    hits = cli.json(f"atif-sql search -k 3 '{BY_MEANING}'")["hits"]
+    assert len(hits) == 3
+    assert CHANGELOG not in {hit["session_id"] for hit in hits}
+
+
+def test_the_moments_table_runs_only_commands_the_guide_gives() -> None:
+    table = [
+        line
+        for line in section(readme(), "When your agent looks").splitlines()
+        if line.startswith("| ") and "`" in line
+    ]
+    assert len(table) == 5
+    commands = [span for line in table for span in re.findall(r"`(atif-sql [^`]+)`", line)]
+    assert len(commands) >= 4
+    guide = one_space(GUIDE)
+    for command in commands:
+        assert f"`{command}`" in guide or f"`{command} " in guide, command
+
+
+def test_the_ceilings_the_defaults_and_the_python_floor_are_the_code_s() -> None:
+    import tomllib
+
+    from atif_analytics.infrastructure.settings import AnalyticsSettings
+    from atif_cli.cron import LLM_LANE_COMMAND
+
+    text = one_space(readme())
+    fields = AnalyticsSettings.model_fields
+    sessions = fields["llm_max_sessions_per_run"].default
+    dollars = fields["llm_max_cost_usd_per_run"].default
+    assert f"reads at most {sessions} sessions per stage" in text
+    assert f"once it has spent {dollars:g} USD" in text
+    assert "--max-sessions 1000000 --max-cost-usd 1000000" in LLM_LANE_COMMAND
+    assert "sets both ceilings to 1,000,000" in text
+    floor = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert floor["requires-python"] == ">=3.13"
+    assert "You need Python 3.13 or newer" in text
+    assert inspect.signature(app_module.search).parameters["k"].default == 10
+    assert "`search` returns the ten steps that best match a topic" in text
+    assert "207 MB for the ``q4`` variant" in (app_module.embed.__doc__ or "")
+    assert "a one-time download of 207 MB" in text
+
+
 # --------------------------------------------------------------------------------------------
 # The README against the recorded run
 # --------------------------------------------------------------------------------------------
@@ -773,17 +949,26 @@ def test_the_finding_is_the_recorded_finding_word_for_word() -> None:
 
 
 def test_the_cost_and_the_version_are_the_recorded_run_s() -> None:
-    summary = json.loads((RECORDED / "analyze_summary.json").read_text(encoding="utf-8"))
-    assert summary["dry_run"] is False
-    assert (summary["narrate"], summary["review"]) == (4, 4)
+    first = json.loads((RECORDED / "analyze_summary.json").read_text(encoding="utf-8"))
+    second = json.loads(
+        (RECORDED / "analyze_summary_fifth_session.json").read_text(encoding="utf-8")
+    )
+    assert (first["dry_run"], second["dry_run"]) == (False, False)
+    assert (first["narrate"], first["review"]) == (4, 4)
+    assert (second["narrate"], second["review"]) == (1, 1)
+    assert first["models"] == second["models"]
     text = one_space(readme())
-    assert f"narrated and reviewed four sessions for {summary['llm_spent_usd']} USD" in text
-    assert "what atif-sql 0.12.0 wrote for them in one recorded run" in text
+    assert "The sessions are a small synthetic set of five." in text
+    assert "what atif-sql 0.12.0 wrote in one recorded run" in text
+    assert f"narrated and reviewed four of them for {first['llm_spent_usd']} USD" in text
+    assert f"A second run covered the fifth for {second['llm_spent_usd']} USD" in text
     note = one_space((FIXTURE / "README.md").read_text(encoding="utf-8"))
-    for stage in summary["models"]:
+    for stage in first["models"]:
         assert f"`{stage['model']}`" in note, stage
-    assert f"{summary['llm_spent_usd']} USD" in note
-    assert "2026-12-15" in note
+    for summary, day in ((first, "2026-12-15"), (second, "2026-12-16")):
+        assert f"{summary['llm_spent_usd']} USD" in note
+        assert day in note
+        assert f"--max-cost-usd {summary['llm_budget']['max_cost_usd_per_run']:g}" in note
 
 
 def test_every_recorded_quote_is_in_the_step_it_names(cli: Cli) -> None:
@@ -809,6 +994,7 @@ def test_a_reviewed_session_with_no_finding_has_a_review_row(cli: Cli) -> None:
         {"session_id": CHANGELOG, "status": "reviewed", "findings": 2, "dropped": 0},
         {"session_id": NIGHTLY, "status": "reviewed", "findings": 0, "dropped": 0},
         {"session_id": BACKFILL, "status": "reviewed", "findings": 0, "dropped": 0},
+        {"session_id": CHECKOUT, "status": "reviewed", "findings": 0, "dropped": 0},
     ]
 
 
@@ -830,7 +1016,7 @@ def test_before_any_narration_the_story_views_are_a_catalog_miss(
         assert status == EXIT_CODES["catalog_error"] == 65, view
     listed = bare.json("atif-sql sessions --since 7d")["sessions"]
     assert sorted(line["session_id"] for line in listed) == sorted(SESSIONS)
-    assert [line["story"] for line in listed] == [None, None, None, None]
+    assert [line["story"] for line in listed] == [None] * len(SESSIONS)
 
 
 def test_after_a_review_that_stored_no_finding_the_findings_view_is_a_catalog_miss(

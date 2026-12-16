@@ -70,5 +70,23 @@
     "prompt_digest": "8a27351e83e9a512",
     "rubric_digest": "4f427173818e61c8",
     "reviewed_at": "2026-12-15T21:12:59.904864+00:00"
+  },
+  {
+    "session_id": "e16f3a27-4d8b-4c59-a3e0-9b7c5d21f605",
+    "route": "narration",
+    "status": "reviewed",
+    "windows_offered": 2,
+    "windows_opened": 1,
+    "steps_read": 7,
+    "calls": 2,
+    "findings": 0,
+    "dropped": 0,
+    "dropped_reasons": "{}",
+    "first_step_uuid": "6e62be62-3147-5637-903a-2abbf42b0d95",
+    "last_step_uuid": "bc7be43e-ee7c-53c0-b675-4b840c9c3325",
+    "model_id": "global.anthropic.claude-sonnet-5-5",
+    "prompt_digest": "8a27351e83e9a512",
+    "rubric_digest": "4f427173818e61c8",
+    "reviewed_at": "2026-12-16T00:34:05.251657+00:00"
   }
 ]

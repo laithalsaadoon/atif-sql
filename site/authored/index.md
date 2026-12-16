@@ -7,8 +7,8 @@ sidebar:
 
 **Your coding agent's past sessions are its memory.** atif-sql keeps your Claude Code and Codex
 sessions step by step and gives the agent one CLI over them, with four moves: list, search, read,
-and SQL. Nothing is summarized ahead of time, so the agent decides what matters when the question
-arrives, and a stronger model gets more out of the same history.
+and SQL. Nothing replaces the log with a summary, so the agent decides what matters when the
+question arrives.
 
 ## When your agent looks
 
@@ -31,8 +31,9 @@ atif-sql read '<ref>'                   # read that passage word for word
 atif-sql query --max-rows 50 --max-cell-chars 2000 '<sql>'   # anything else, in SQL
 ```
 
-[Questions worth asking](ready-made-questions.md) shows what an agent runs for six questions
-that only the log answers, and lists the macros that count and rank with no SQL to write.
+[Questions worth asking](ready-made-questions.md) shows what an agent runs for seven questions,
+two of them about what you said in a session, and lists the macros that count and rank with no
+SQL to write.
 
 ## Get started
 
@@ -116,8 +117,8 @@ runs, and it converts a session only when you run `materialize`.
   sessions, with what the commands print.
 - [Use it with your agent](with-your-agent.md) has the guide your agent follows, and one question
   worked from start to finish.
-- [Questions worth asking](ready-made-questions.md) works six questions that only the log
-  answers, and lists the ready-made macros that count and rank.
+- [Questions worth asking](ready-made-questions.md) works seven questions from the log, and
+  lists the ready-made macros that count and rank.
 - [What you can do](what-you-can-do.md) lists every task by job, with its command, what it
   costs, and what it needs.
 - [How it works](how-it-works.md) follows a session file to an answer and shows where each layer
