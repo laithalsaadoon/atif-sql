@@ -300,7 +300,7 @@ taxonomy module, apart from the driver-dependent classifier
   the one-view report (`packages/atif-cli/src/atif_cli/describe.py:149`).
 - `packages/atif-cli/src/atif_cli/guide.py`: the `guide` command and the text it prints: the guide
   a coding agent follows, held word for word to the fenced block in the "Use it with your
-  agent" section of `README.md` (`packages/atif-cli/src/atif_cli/guide.py:28`, `:96`).
+  agent" section of `README.md` (`packages/atif-cli/src/atif_cli/guide.py:28`, `:123`).
 - `packages/atif-cli/src/atif_cli/scope.py`: the `--since`, `--until`, and `--kind` values `sessions`, `find`,
   and `search` accept, parsed in one place (`packages/atif-cli/src/atif_cli/scope.py:58`, `:127`).
 - `packages/atif-cli/src/atif_cli/lake.py`: the `lake` sub-app: `rebuild`, `verify`,
