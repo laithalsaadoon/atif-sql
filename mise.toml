@@ -207,7 +207,7 @@ run = "python3 scripts/verify_single_yaml_document.py site/pnpm-lock.yaml lint:p
 
 [tasks.test]
 description = "Run the full pytest suite across all members"
-sources = ["packages/*/src/**/*.py", "packages/*/tests/**/*.py", "fuzz/**/*.py", "fuzz/corpus/**", "fuzz/regressions/**", "fuzz/*.dict", "conformance/**", "scripts/conformance_release_watch.py", ".github/conformance-*.json", ".github/workflows/conformance.yml", "packages/atif-cli/tests/fixtures/conformance_watch/**", "packages/atif-cli/tests/fixtures/readme_story/**", "site/authored/**", "AGENTS.md", "mise.toml", "pyproject.toml", "packages/*/pyproject.toml", "README.md", "docs/reference/**", "scripts/docs_views_reference.py", "scripts/atif-sql-refresh.sh", "security/atif-sql.openvex.json", "site/src/lib/llms-patterns.json", "site/src/lib/content-tree.ts", "site/astro.config.ts"]
+sources = ["packages/*/src/**/*.py", "packages/*/tests/**/*.py", "fuzz/**/*.py", "fuzz/corpus/**", "fuzz/regressions/**", "fuzz/*.dict", "conformance/**", "scripts/conformance_release_watch.py", ".github/conformance-*.json", ".github/workflows/conformance.yml", "packages/atif-cli/tests/fixtures/conformance_watch/**", "packages/atif-cli/tests/fixtures/readme_story/**", "site/authored/**", "*.md", "docs/**/*.md", "packages/*/README.md", "mise.toml", "pyproject.toml", "packages/*/pyproject.toml", "docs/reference/**", "scripts/docs_views_reference.py", "scripts/atif-sql-refresh.sh", "security/atif-sql.openvex.json", "site/src/lib/llms-patterns.json", "site/src/lib/content-tree.ts", "site/astro.config.ts"]
 run = "uv run pytest --no-header -q"
 
 [tasks."test:cov"]
@@ -944,8 +944,8 @@ run = "uv run pytest --no-header -q conformance/tests packages/atif-cli/tests/te
 # views-and-macros.md to the static catalog (test_views_reference.py). The first two are written
 # by hand and the tests name what is missing. The third is generated: the task below rewrites
 # it, and its test fails on a committed page that differs from what the script emits.
-# `[tasks.test] sources` lists README.md, AGENTS.md, docs/reference/, site/authored/, the README's
-# fixture and both scripts for these tests and the ones that read a page, so an edit to a page is not served a cached pass.
+# `[tasks.test] sources` lists the root manuals, docs/, site/authored/, each package's README, the README's
+# fixture and both scripts for these tests and the ones that read a page (test_markdown_renders.py reads every one), so an edit to a page is not served a cached pass.
 # Appended here, like the conformance tasks, so that no line a doc cites moves.
 # ---------------------------------------------------------------------------
 
