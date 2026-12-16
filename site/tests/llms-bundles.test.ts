@@ -32,14 +32,16 @@ const base = SITE_BASE.replace(/\/$/, "")
  * before the README was rewritten around the log (2026-12-15), under a ceiling of 560,000, and
  * 574,063 after it, once the landing page carried the worked story and finding, the questions
  * page the six worked questions, and the guide its list of when to look: again no page was
- * added. The ceiling is about a tenth above that: room for those pages to grow with the product,
- * and not room for another category.
- * It exists so that the bundle growing past it is a decision someone makes: a page added to the
- * site lands in the bundle unless `src/lib/llms-patterns.json` leaves it out, and without a
- * ceiling the file an agent loads whole grows unseen. When this fails, decide whether the page
- * that tipped it belongs in the bundle before raising the number.
+ * added. It measured 578,030 bytes on 2026-12-16, once the README's example gained a session a
+ * person steered and the guide said what a missing story or finding can mean.
+ * The ceiling is one percent above the 574,063 measurement, not a tenth: each earlier ceiling
+ * restored a tenth of headroom, so the ceiling followed the bundle instead of holding it. What it
+ * protects is the one file an agent loads whole, about 140,000 tokens at this size. A page added
+ * to the site lands in the bundle unless `src/lib/llms-patterns.json` leaves it out, and without
+ * a ceiling that file grows unseen. When this fails, shorten what tipped it, or decide whether a
+ * page belongs in the bundle, before raising the number.
  */
-const SMALL_BUNDLE_MAX_BYTES = 630_000
+const SMALL_BUNDLE_MAX_BYTES = 580_000
 
 const readDist = (relative: string): string => {
   const path = join(dist, relative)
