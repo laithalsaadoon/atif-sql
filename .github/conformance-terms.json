@@ -40,7 +40,12 @@
     "claude-code": [
       "stored with every request",
       "queued message",
-      "hook output"
+      "hook output",
+      "default model",
+      "default opus",
+      "default sonnet",
+      "default haiku",
+      ".claude/projects"
     ],
     "codex": [
       "dynamic tool",

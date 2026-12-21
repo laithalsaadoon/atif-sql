@@ -173,7 +173,7 @@ returning the enriched trajectory and a `LossReport` whose `records_dropped` is 
 the materialized trajectory is missing. With `archive`, the same verifying re-read also streams
 every source file into that writer.
 
-`packages/atif-converter/src/atif_converter/application/convert_and_audit.py:222-296`
+`packages/atif-converter/src/atif_converter/application/convert_and_audit.py:284-359`
 
 ### `convert_codex_and_audit`
 

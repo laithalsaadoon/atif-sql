@@ -536,6 +536,27 @@ def test_the_committed_terms_flag_the_lines_an_audit_found_by_hand(
     assert any(found.startswith(term) for found in matched), matched
 
 
+#: Synthetic Claude Code note lines of two kinds that change what a session converts to
+#: with no record changing: a release's new default model, which needs a price, and a new
+#: folder under the root the corpus scans. The 2.1.354 notes held one of each, and no
+#: transcript term matched either.
+OFF_FORMAT_LINES = [
+    ("Added Claude Example 9.1 (`claude-example-9-1`), now the default Opus model", "default opus"),
+    ("Added Claude Example 9.1, now the default Sonnet model on most plans", "default sonnet"),
+    ("Changed the default Haiku for background requests", "default haiku"),
+    ("Changed the default model on one provider to Example 9.1", "default model"),
+    ("Added saving example files in `example-folder` under `~/.claude/projects`", ".claude/pro"),
+]
+
+
+@pytest.mark.parametrize(("line", "term"), OFF_FORMAT_LINES)
+def test_the_committed_terms_flag_a_new_default_model_and_a_new_folder_under_the_session_root(
+    line: str, term: str
+) -> None:
+    matched = watch.load_terms(TERMS)["claude-code"].matches(line)
+    assert any(found.startswith(term) for found in matched), matched
+
+
 @pytest.mark.parametrize(("upstream", "name", "phrase"), UNRELATED_LINES)
 def test_the_committed_terms_leave_an_unrelated_line_alone(
     upstream: str, name: str, phrase: str

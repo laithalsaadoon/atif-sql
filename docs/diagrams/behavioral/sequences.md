@@ -54,7 +54,7 @@ Sources, in dispatch order:
 - RealConverter: `packages/atif-cli/src/atif_cli/converter_adapter.py:80`, which calls the Codex
   use case for a Codex corpus and the Claude Code one otherwise (`:121-126`).
 - converter: for Claude Code,
-  `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:222` over the
+  `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:284` over the
   conversion at
   `packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:1015`, reached from the
   seam at `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:138`. For

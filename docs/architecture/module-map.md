@@ -514,7 +514,7 @@ forbids the import (`packages/atif-corpus/src/atif_corpus/domain/agents.py:25`).
 
 `convert_and_audit` returns a conversion result paired with a loss report: the trajectory plus an
 accounting of what the conversion dropped
-(`packages/atif-converter/src/atif_converter/application/convert_and_audit.py:222`). The Claude
+(`packages/atif-converter/src/atif_converter/application/convert_and_audit.py:284`). The Claude
 Code conversion is `convert_claude_code_records`, a port of harbor 0.28.0's converter that lives
 in this repository and builds on the public ATIF data classes
 (`packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:1015`). It is
@@ -550,7 +550,7 @@ are the parity oracle, reached from the tests only
 goldens and compare it with the live corpus.
 
 The known conversion gaps are types rather than prose: `FidelityGap` enumerates them
-(`packages/atif-converter/src/atif_converter/domain/fidelity.py:83`) and a pure enrichment pass repairs
+(`packages/atif-converter/src/atif_converter/domain/fidelity.py:92`) and a pure enrichment pass repairs
 some of them by re-running harbor's deterministic normalization order over the raw records
 (`packages/atif-converter/src/atif_converter/domain/enrichment.py:241`). Codex has its own set
 (`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:91`), all values namespaced
@@ -625,13 +625,13 @@ a dev dependency, for the identity test only.
   (`packages/atif-converter/src/atif_converter/infrastructure/source_archive.py:81`).
 - `packages/atif-converter/src/atif_converter/domain/schema_version.py`: `CONVERTER_SCHEMA_VERSION`,
   the value a session's `meta.json` records and a different running value makes stale
-  (`packages/atif-converter/src/atif_converter/domain/schema_version.py:206`).
+  (`packages/atif-converter/src/atif_converter/domain/schema_version.py:228`).
 - `packages/atif-converter/src/atif_converter/application/convert_and_audit.py`: the use
-  case (`packages/atif-converter/src/atif_converter/application/convert_and_audit.py:222`) and its
-  refusal on any mid-window mutation (`:201`).
+  case (`packages/atif-converter/src/atif_converter/application/convert_and_audit.py:284`) and its
+  refusal on any mid-window mutation (`:263`).
 - `packages/atif-converter/src/atif_converter/domain/fidelity.py`: `RecordType`
   (`packages/atif-converter/src/atif_converter/domain/fidelity.py:26`), `FidelityGap`
-  (`:83`), and the `LossReport` value object (`:160`).
+  (`:92`), and the `LossReport` value object (`:188`).
 - `packages/atif-converter/src/atif_converter/domain/edges.py`: one `edges.jsonl` line per
   raw record, key order fixed by the contract
   (`packages/atif-converter/src/atif_converter/domain/edges.py:22`).

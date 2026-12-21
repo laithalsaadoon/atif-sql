@@ -55,6 +55,25 @@ class TestScanner:
         assert str(record_file) in session.source_files
         assert str(spill) not in session.source_files
 
+    @pytest.mark.parametrize("in_project", [False, True])
+    def test_a_file_a_connector_saved_under_the_root_is_not_a_session(
+        self, source_root: Path, in_project: bool
+    ) -> None:
+        # Claude Code 2.1.354 on saves files a connector offers in `connector-downloads`
+        # under the projects root, each in a directory of its own. One named *.jsonl is
+        # deeper than a transcript and under no session's side directory.
+        write_session(source_root, SESSION_A, mtime_ns=STALE_NS)
+        main = next(source_root.rglob(f"{SESSION_A}.jsonl"))
+        folder = (main.parent if in_project else source_root) / "connector-downloads"
+        saved = folder / "00000000-0000-4000-8000-00000000000a" / "download-0000000a.jsonl"
+        saved.parent.mkdir(parents=True)
+        saved.write_text('{"made-up": "not a record"}\n', encoding="utf-8")
+
+        (session,) = scan_source_root(source_root)
+
+        assert session.session_id == SESSION_A
+        assert str(saved) not in session.source_files
+
     def test_missing_root_yields_empty(self, tmp_path: Path) -> None:
         assert scan_source_root(tmp_path / "nope") == ()
 

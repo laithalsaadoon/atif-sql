@@ -48,6 +48,27 @@ def test_a_side_file_belongs_to_its_session_and_is_not_one(tmp_path: Path) -> No
     assert all(len(path.relative_to(root).parts) == 2 for path in found.sessions)
 
 
+@pytest.mark.parametrize("under", ["", "-home-dev-example"])
+def test_a_file_a_connector_saved_under_the_root_is_no_session_and_no_side_file(
+    tmp_path: Path, under: str
+) -> None:
+    """Claude Code 2.1.354 saves connector files in ``connector-downloads`` under the root.
+
+    Such a file can be named ``*.jsonl`` and is not a transcript. It sits in a
+    directory of its own below that folder, so it is deeper than a session
+    file and under no session's side directory, whether the folder is the
+    root's or a project's: the set hands over neither its path nor its lines.
+    """
+    root = copy_claude_fixtures(tmp_path / "projects")
+    before = _set(session_set_from_root(AgentSource.CLAUDE_CODE, "local", root))
+    saved = root / under / "connector-downloads" / "00000000-0000-4000-8000-00000000000a"
+    saved.mkdir(parents=True)
+    (saved / "download-0000000a.jsonl").write_text('{"made-up": "not a record"}\n', "utf-8")
+    after = _set(session_set_from_root(AgentSource.CLAUDE_CODE, "local", root))
+    assert after.sessions == before.sessions
+    assert [file.path for file in after.files] == [file.path for file in before.files]
+
+
 def test_newest_keeps_the_most_recent_sessions_and_only_their_side_files(tmp_path: Path) -> None:
     root = copy_claude_fixtures(tmp_path / "projects")
     project = root / "-home-dev-example"

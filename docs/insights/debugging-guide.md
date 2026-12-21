@@ -70,9 +70,9 @@ On a pipe the envelope is the last line on stderr, in this shape:
 | A session stays `live` forever and warns about a FUTURE mtime | The writing host's clock is ahead, so the age is negative and never meets the threshold | Fix the clock on the host writing the transcript | `packages/atif-corpus/src/atif_corpus/domain/sessions.py:108-114` |
 | `materialize` re-converts every quiescent session after `watermark.json` is damaged | An unreadable, wrong-shaped, or non-numeric watermark degrades to empty with a WARNING, so every session reads as stale | Grep `treating corpus as unmaterialized`; the pass writes a fresh watermark, and the cost is one full re-materialization | `packages/atif-corpus/src/atif_corpus/application/materialize.py:425-452` |
 | Every session fails conversion at once, on the same `ConversionError` | The converter is a port of harbor's, so a systematic failure is a bug in the port or a transcript shape it never saw | Run `mise run conformance`: it runs sessions through the whole chain and names the point that broke and the file to fix. For a difference from harbor, run the parity oracle: `ATIF_PARITY_LIMIT=0 uv run pytest packages/atif-converter/tests/test_parity_live.py`, and read the diff paths | `mise.toml:876-878`, `mise.toml:898-900`, `packages/atif-converter/tests/harbor_oracle.py:368` |
-| One session fails with `N source file(s) changed while converting …` | The session is still being written; the snapshot re-check refused to publish inconsistent artifacts | Retry once the session goes quiet; this is self-clearing | `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:201-220`, `packages/atif-converter/src/atif_converter/domain/errors.py:57` |
+| One session fails with `N source file(s) changed while converting …` | The session is still being written; the snapshot re-check refused to publish inconsistent artifacts | Retry once the session goes quiet; this is self-clearing | `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:263-282`, `packages/atif-converter/src/atif_converter/domain/errors.py:57` |
 | `convert` prints a trajectory and then exits 65 | The enriched trajectory failed the `TrajectoryValidator` vendored from harbor | Read `validation_errors` in the JSON it already printed | `packages/atif-cli/src/atif_cli/app.py:882-894`, `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:84` |
-| `loss_report.json` shows `records_dropped > 0` | Fidelity gap 2: only user and assistant records become steps, and a record `session_events.jsonl` doesn't keep is dropped | Check `gaps_observed` against the named gaps; these are documented losses, not defects. A Codex session's gaps are prefixed `codex_`, and a forked sub-agent's report carries `codex_inherited_history_dropped` for the parent turns its rollout copied | `packages/atif-converter/src/atif_converter/domain/fidelity.py:101-107`, `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:164-173` |
+| `loss_report.json` shows `records_dropped > 0` | Fidelity gap 2: only user and assistant records become steps, and a record `session_events.jsonl` doesn't keep is dropped | Check `gaps_observed` against the named gaps; these are documented losses, not defects. A Codex session's gaps are prefixed `codex_`, and a forked sub-agent's report carries `codex_inherited_history_dropped` for the parent turns its rollout copied | `packages/atif-converter/src/atif_converter/domain/fidelity.py:111-117`, `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:164-173` |
 | `analyze` summary carries `budget_exhausted: true` and a stage `{"skipped": "budget_exhausted", "consecutive_skips": N}` | The dollar ceiling was crossed against running actual usage | Read `llm_spent_usd` in the same summary; raise `--max-cost-usd` or wait for the next run | `packages/atif-analytics/src/atif_analytics/application/analyze.py:234-250`, `packages/atif-analytics/src/atif_analytics/application/analyze.py:272-274` |
 | An LLM stage skips the same sessions every run, forever | The retry queue is exhausted at 5 attempts; `attempts >= 5` with `completed_at IS NULL` is permanent and nothing resets it | `sqlite3 <corpus_root>/analytics/state.db 'SELECT * FROM retry_queue'` (the pipeline names are `classify`, `conflicts`, `user_friction`, `perceived`, `narrate`, and `review`; friction is never spelled `friction`) | `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/retry_queue.py:199-204`, `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/checkpointer.py:37-44` |
 | An LLM run stalls for minutes with no output | The model host answered with a transient error (a rate limit, an unavailable or overloaded service, a server error, a dropped connection or a timeout, an empty response) or, on the `bedrock` host, with one of the eight `BEDROCK_RETRY_CODES`, and the adapter retries it under tenacity: 10 attempts, exponential 2 s to 60 s. The retries of the host's own SDK are off, so attempts do not multiply | The per-backoff WARNING `model request retry N/10 in S s after <error class>` names the attempt number and the sleep | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:176-179`, `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1189-1195`, `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:965-983`, `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1032-1041` |
@@ -147,7 +147,7 @@ shell-side refresh log.
 | Embed terminal marker | one file per corpus beside the refresh log; four lines: store path, store mtime, reason, and the cause state (the provider in force with its install and readiness, the keys file's time and size, a checksum of the embedding model and width settings) | the reason string, parsed out of the exit-78 envelope | `scripts/atif-sql-refresh.sh:893-898` |
 | Analytics durable state | `<corpus_root>/analytics/state.db`, sqlite in WAL mode, no read command | `retry_queue`, `budget_skips`, `session_checkpoint` | `packages/atif-analytics/src/atif_analytics/domain/layout.py:117-119`, `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/checkpointer.py:46-64` |
 | Analyze summary | stdout JSON | `budget_exhausted`, `llm_spent_usd`, `consecutive_skips` | `packages/atif-analytics/src/atif_analytics/application/analyze.py:249`, `packages/atif-analytics/src/atif_analytics/application/analyze.py:272-274` |
-| Per-session loss accounting | `loss_report.json` inside each corpus session dir | `gaps_observed`, `records_dropped`, `records_total` | `packages/atif-converter/src/atif_converter/domain/fidelity.py:160-183` |
+| Per-session loss accounting | `loss_report.json` inside each corpus session dir | `gaps_observed`, `records_dropped`, `records_total` | `packages/atif-converter/src/atif_converter/domain/fidelity.py:188-211` |
 
 These properties of this surface change how you read it.
 
@@ -297,7 +297,7 @@ Cheapest first. Steps 1 through 6 are free and read-only; step 10 spends money.
   fingerprints are re-checked (stat and digest) once the artifacts are built,
   refusing rather than publishing; retrying once the session goes quiet succeeds.
   `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:11-24`,
-  `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:201-220`
+  `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:263-282`
 - **`SuspiciousEmptyScanError`:** a wrong `source_root` (a typo, an unmounted
   disk, a stale env var) makes the scan empty, and the pass would then
   mark the entire corpus source-removed. Signal: exit 78 with kind `suspicious_scan`,
@@ -338,14 +338,18 @@ Cheapest first. Steps 1 through 6 are free and read-only; step 10 spends money.
   summaries unhandled, the cache split only partially preserved, and the event
   uuid not preserved. Gap 1 (workflow-nested subagents missed by harbor's own
   discovery) is retired, because the converter discovers every side file itself.
-  One member isn't upstream's: `model_call_records_unread` says the session has a
+  Three members aren't upstream's: `model_call_records_unread` says the session has a
   `*.jsonl.record` file, Claude Code's record of model calls made outside the
-  main thread, which no converter reads. Codex has
+  main thread, which no converter reads; `call_started_records_unread` says it
+  holds `call-started` records, which are counted and dropped; and
+  `wire_tool_inputs_unread` says an assistant record carries a second copy of a
+  tool call's input that differs from the stored one, or has no stored one in the
+  same record to compare with. Codex has
   its own list, `CodexFidelityGap`, with every value prefixed `codex_`. Signal: `records_dropped > 0` or a non-empty `gaps_observed` in a
   `loss_report.json`. Mitigation: none is intended; the converter's job is
   honest loss accounting, and unit tests pin each gap so a harbor bump that
   changes behavior trips the suite.
-  `packages/atif-converter/src/atif_converter/domain/fidelity.py:83-145`,
+  `packages/atif-converter/src/atif_converter/domain/fidelity.py:92-173`,
   `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:91-173`
 - **Budget overshoot and the starved stage:** the cost ceiling stops dispatch
   at an 8-unit batch boundary rather than capping spend exactly, and a stage

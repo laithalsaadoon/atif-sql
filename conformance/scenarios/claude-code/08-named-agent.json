@@ -1,0 +1,30 @@
+{
+  "name": "named-agent",
+  "summary": "The CLI is started as a named agent, the way a host that runs Claude Code as an agent starts it. Such a session opens with an agent-setting record that names the agent.",
+  "agent": "conformance-example",
+  "session_must_hold": {"record_types": ["agent-setting"]},
+  "allowed_tools": ["Read"],
+  "files": {
+    ".claude/agents/conformance-example.md": "---\nname: conformance-example\ndescription: A made-up agent for the conformance recording.\n---\n\nYou are the made-up agent of a conformance recording. Answer briefly.\n",
+    "notes.txt": "first line\nsecond line\n"
+  },
+  "prompts": ["conformance scenario named-agent: read notes.txt and name its last word."],
+  "scripts": [
+    {
+      "marker": "conformance scenario named-agent",
+      "turns": [
+        {
+          "content": [
+            {
+              "type": "tool_use",
+              "name": "Read",
+              "input": {"file_path": "{project}/notes.txt"},
+              "result_holds": "second line"
+            }
+          ]
+        },
+        {"content": [{"type": "text", "text": "The last word of notes.txt is line."}]}
+      ]
+    }
+  ]
+}
