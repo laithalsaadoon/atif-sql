@@ -1038,6 +1038,26 @@ how to read each row, and where each kind of fix goes.
   includes it.
   `conformance/tests/test_conformance_side_files.py` holds the section, the
   converter's discovery and the scanner's watch list to each other.
+- Sessions a host starts as a named agent. Claude Code run with `--agent`
+  opens its session with an `agent-setting` record, which names the agent
+  and is dropped. Sessions a host starts that way can also hold
+  `call-started` records (a tool call the CLI started; the released binary
+  holds the name from 2.1.349) and, on assistant records, `wireToolInputs`
+  (a second copy of the record's tool inputs, keyed by call id) and
+  `staysIfReplyIsCut`. Which releases write the three, and what makes one
+  write them, isn't established. None is read into a
+  trajectory: a tool call's stored arguments are the `tool_use` block's.
+  The loss report says `call_started_records_unread` for a session that
+  holds a `call-started` record, and `wire_tool_inputs_unread` where a copy
+  under `wireToolInputs` isn't the same JSON value as the block's input, or has no
+  `tool_use` block of its id in the same record to compare with; which of the two ran
+  isn't established. The `named-agent` scenario records `agent-setting` and
+  the `ultrathink` scenario the `ultrathink_effort` attachment. A scenario
+  that exists for one name lists it under `session_must_hold`, so a release
+  that stops writing the name fails the recording instead of passing it. No
+  recording writes the other three names, so a hand-written fixture holds
+  them, and CONFORMING.md ("What the tool does not check") says what each
+  costs.
 - The tool, `conformance/atif_conformance`. A session source
   (`model.Source`) hands over one agent's sessions as a `SessionSet`, a leg
   (`model.Leg`) checks them, and `registry.py` lists both. Every leg reports
@@ -1063,11 +1083,14 @@ how to read each row, and where each kind of fix goes.
   (`SessionSet.scripted`): the stand-in scripted every answer, so the
   prompts, answers, reasoning, tool calls and results, model, and token
   counts are known. A scenario file says what a script cannot (`result_holds`,
-  `result_is_error`, `kept_as_summary`). One Codex scenario sets
-  `release_default_model` and runs with no model configured, so its rollout
+  `result_is_error`, `kept_as_summary`). One scenario of each agent sets
+  `release_default_model` and runs with no model configured, so its session
   names the model that release defaults to: the recorder reads the name off
   the model call, the `values` row asks each agent step for it, and the
-  `price` row says whether the price table holds it.
+  `price` row says whether the price table holds it. For Claude Code that is
+  the default for an API key at a custom base URL (`claude-opus-5-6` from
+  2.1.354); a release picks by plan and provider, and the other defaults
+  reach the row only through `local` sessions.
 - The legs. `shapes` holds the sessions to the allowlist. `convert` runs the
   converter, the vendored validator, and the price table, and its `values`
   row checks that the trajectories carry what the sessions held

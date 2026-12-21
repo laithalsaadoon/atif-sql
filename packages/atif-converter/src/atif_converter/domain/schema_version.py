@@ -197,12 +197,34 @@ History:
   of a model call made outside the main thread, such as a compaction's
   summary request). The file is not read, so no other artifact changes; the
   source archive already kept it.
+* 18: Claude Code: ``loss_report.json`` counts ``agent-setting`` and
+  ``call-started`` records under their own names in ``record_counts``, where
+  they were ``other`` (``agent-setting`` names the agent a session started
+  with ``claude --agent`` runs as; ``call-started`` holds a tool call the CLI
+  started, seen in sessions a host starts as a named agent). Both
+  are dropped, as they were. ``gaps_observed`` names
+  ``call_started_records_unread`` for a session that holds a ``call-started``
+  record, and ``wire_tool_inputs_unread`` for one where an assistant record's
+  ``wireToolInputs`` (a second copy of its tool calls' inputs) holds another
+  JSON value than the input of the ``tool_use`` block of the same call, holds
+  a copy under an id that no ``tool_use`` block of the same record carries,
+  or is not an object. The release either name starts at is not established.
+  The stored arguments of a tool call stay the block's, and these records
+  change no trajectory, edge or session event. Same generation: the price
+  table prices ``claude-opus-5-6`` and ``claude-sonnet-5-6``, the Opus and
+  Sonnet that Claude Code defaults to from 2.1.354, from Anthropic's published
+  rates (two local overrides, until a litellm release carries the entries). A
+  step on either model gains ``metrics.cost_usd`` where it had none, labeled
+  ``litellm_estimate+local_overrides`` under ``metrics.extra.cost_source``,
+  and its session gains ``total_cost_usd`` with the same label in
+  ``final_metrics.extra``. No other model's rate changes. The models' Amazon
+  Bedrock ids stay unpriced.
 """
 
 from __future__ import annotations
 
 from typing import Final
 
-CONVERTER_SCHEMA_VERSION: Final = 17
+CONVERTER_SCHEMA_VERSION: Final = 18
 
 __all__ = ["CONVERTER_SCHEMA_VERSION"]

@@ -48,6 +48,7 @@ from atif_converter.domain.fidelity import (
     AnyRecordType,
     FidelityGap,
     LossReport,
+    RecordType,
 )
 from atif_converter.domain.result_signals import annotate_claude_code_trajectory
 from atif_converter.domain.session_events import (
@@ -105,6 +106,62 @@ def _has_cache_creation_usage(records: list[dict[str, Any]]) -> bool:
     return False
 
 
+def _same_json(left: Any, right: Any) -> bool:
+    """Whether two parsed JSON values are the same value of the same kind.
+
+    Python's ``==`` holds ``1 == True`` and ``1 == 1.0``, which are different
+    JSON, so the kinds are compared first. The walk keeps its own stack, so two
+    values nested as deep as the parser allows cost no recursion.
+    """
+    pending = [(left, right)]
+    while pending:
+        a, b = pending.pop()
+        if type(a) is not type(b):
+            return False
+        if isinstance(a, dict):
+            if a.keys() != b.keys():
+                return False
+            pending.extend((value, b[key]) for key, value in a.items())
+        elif isinstance(a, list):
+            if len(a) != len(b):
+                return False
+            pending.extend(zip(a, b, strict=True))
+        elif a != b and not (a != a and b != b):  # noqa: PLR0124 - NaN is the one value unequal to itself
+            return False
+    return True
+
+
+def _wire_inputs_differ(records: list[dict[str, Any]]) -> bool:
+    """Whether an assistant record's ``wireToolInputs`` holds another input than its blocks.
+
+    ``wireToolInputs`` maps a tool call's id to a copy of its input. True when
+    a copy is not the same JSON value (:func:`_same_json`) as the ``input`` of
+    the ``tool_use`` block of that id in the same record, when no such block
+    exists, and when the member is not an object, which leaves nothing to
+    compare. Only the comparison is made: the copy is never stored.
+    """
+    for record in records:
+        if record.get("type") != "assistant" or "wireToolInputs" not in record:
+            continue
+        wire = record["wireToolInputs"]
+        if not isinstance(wire, dict):
+            return True
+        message = record.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        inputs: dict[str, Any] = {}
+        for block in content if isinstance(content, list) else ():
+            if not isinstance(block, dict) or block.get("type") != "tool_use":
+                continue
+            block_id = block.get("id")
+            # An id of another kind is no key of a JSON object, so no copy is filed under it.
+            if isinstance(block_id, str):
+                inputs.setdefault(block_id, block.get("input"))
+        for call_id, copy in wire.items():
+            if call_id not in inputs or not _same_json(copy, inputs[call_id]):
+                return True
+    return False
+
+
 def _unrepaired_gaps(enriched: dict[str, Any], records: list[dict[str, Any]]) -> set[FidelityGap]:
     """The three gaps enrichment repairs, reported only where it DIDN'T.
 
@@ -139,6 +196,7 @@ def _loss_report(
     *,
     captured: int,
     unrepaired: set[FidelityGap],
+    wire_inputs_differ: bool = False,
 ) -> LossReport:
     converted = sum(
         count
@@ -155,6 +213,10 @@ def _loss_report(
         gaps.add(FidelityGap.SUBAGENTS_INLINED)
     if census.model_call_files:
         gaps.add(FidelityGap.MODEL_CALL_RECORDS_UNREAD)
+    if census.record_counts.get(RecordType.CALL_STARTED):
+        gaps.add(FidelityGap.CALL_STARTED_RECORDS_UNREAD)
+    if wire_inputs_differ:
+        gaps.add(FidelityGap.WIRE_TOOL_INPUTS_UNREAD)
     # Named rather than inlined: LossReport is shared by both agents, so its
     # key type is the UNION of the two record taxonomies and a same-typed dict
     # of one agent's members does not match the constructor overload without
@@ -282,6 +344,7 @@ def convert_and_audit(
         census,
         captured=len(events),
         unrepaired=_unrepaired_gaps(enriched, records),
+        wire_inputs_differ=_wire_inputs_differ(records),
     )
     del pairs, loaded, records, events
     _refuse_if_mutated(snapshot, archive)

@@ -14,7 +14,9 @@ is the one the binary reports.
 With the stand-in the set also says what each session must hold
 (``SessionSet.scripted``): the prompts, answers, reasoning, tool calls, model
 and token counts of its scenario, which the ``values`` row asks the converted
-trajectory for. Against the real model nothing is scripted, so it does not.
+trajectory for. One scenario names no model, so its session names the model
+the release defaults to and the ``price`` row sees it. Against the real model
+nothing is scripted, so it does not.
 
 It never reads as a pass when it could not record: no binary, a binary at
 another version than the caller asked for, a prompt that failed or timed out,
@@ -33,7 +35,6 @@ from typing import TYPE_CHECKING, Final
 
 from atif_conformance.live_claude.recorder import (
     CREDENTIAL_VARIABLES,
-    MODEL,
     PROMPT_TIMEOUT,
     RECORDER_FILE,
     USAGE,
@@ -109,7 +110,9 @@ def _record(options: Options, prompt_timeout: float) -> SessionSet:
         ()
         if options.real_model
         else tuple(
-            scripted_session(scenario, session, model=MODEL, usage=USAGE)
+            scripted_session(
+                scenario, session, model=recording.model_of(scenario.name), usage=USAGE
+            )
             for scenario, session in recording.sessions
         )
     )

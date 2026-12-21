@@ -35,6 +35,20 @@ each later one resuming it. ``files`` are written into the project directory
 before the first prompt. ``allowed_tools`` are the tools the CLI may run
 without asking.
 
+Two optional keys are for a scenario that exists to make a release write one
+name. ``"agent"`` starts the CLI as a named agent (``--agent``), which a
+scenario defines itself with a file under ``.claude/agents/`` in ``files``.
+``"session_must_hold"`` lists what the session file has to hold once the
+prompts have run, as ``{"record_types": [...], "attachment_types": [...]}``:
+a release that stops writing one of them fails the recording, so the
+scenario never reads as having covered a name it no longer produces.
+
+``"release_default_model": true`` runs the scenario with no ``--model``, so
+the CLI asks for the model that release picks by itself and the session
+names it. The recorder reads the name off the scenario's model calls, the
+``values`` row asks each agent step for it, and the ``price`` row says
+whether the price table holds it.
+
 A SCRIPT is the model's side of one conversation. The CLI opens one
 conversation for the session and another for each sub-agent, and every
 request carries its whole conversation, so the stand-in needs no memory: the
@@ -90,6 +104,12 @@ BLOCK_TYPES: Final = frozenset({"text", "thinking", "tool_use"})
 #: off the block the stand-in sends.
 RESULT_HOLDS: Final = "result_holds"
 RESULT_IS_ERROR: Final = "result_is_error"
+
+#: The key of a scenario that runs as the model the installed release defaults to.
+RELEASE_DEFAULT_MODEL: Final = "release_default_model"
+
+#: The lists a scenario's ``session_must_hold`` may carry.
+MUST_HOLD_KINDS: Final = ("record_types", "attachment_types")
 
 
 class ScenarioError(ValueError):
@@ -158,6 +178,14 @@ class Scenario:
     files: tuple[tuple[str, str], ...]
     scripts: tuple[Script, ...]
     file: str
+    #: The named agent the CLI is started as (``--agent``), or None for the default.
+    agent: str | None = None
+    #: Record types the session file has to hold after the prompts ran.
+    must_hold_record_types: tuple[str, ...] = ()
+    #: Attachment types the session file has to hold after the prompts ran.
+    must_hold_attachment_types: tuple[str, ...] = ()
+    #: Whether the CLI is given no ``--model``, so the release picks the model.
+    release_default_model: bool = False
 
     def in_project(self, project: Path) -> Scenario:
         """The scenario with every ``{project}`` replaced by ``project``."""
@@ -196,6 +224,10 @@ class Scenario:
                 for script in self.scripts
             ),
             file=self.file,
+            agent=self.agent,
+            must_hold_record_types=self.must_hold_record_types,
+            must_hold_attachment_types=self.must_hold_attachment_types,
+            release_default_model=self.release_default_model,
         )
 
 
@@ -282,6 +314,42 @@ def _script(raw: Any) -> Script:
         raise _DocumentError(message) from exc
 
 
+def _agent(document: dict[str, Any]) -> str | None:
+    agent = document.get("agent")
+    if agent is None:
+        return None
+    if not isinstance(agent, str) or not agent or agent.startswith("-"):
+        # It becomes an argument of the CLI, so it may not read as an option.
+        message = "`agent` must be the name of an agent, as a string"
+        raise _DocumentError(message)
+    return agent
+
+
+def _must_hold(document: dict[str, Any]) -> dict[str, tuple[str, ...]]:
+    raw = document.get("session_must_hold", {})
+    if not isinstance(raw, dict):
+        message = "`session_must_hold` must be an object"
+        raise _DocumentError(message)
+    lists = cast("dict[str, Any]", raw)
+    unknown = sorted(set(lists) - set(MUST_HOLD_KINDS))
+    if unknown:
+        message = (
+            f"`session_must_hold` holds {', '.join(unknown)}; "
+            f"it may hold {' and '.join(MUST_HOLD_KINDS)}"
+        )
+        raise _DocumentError(message)
+    held: dict[str, tuple[str, ...]] = {}
+    for kind in MUST_HOLD_KINDS:
+        names = lists.get(kind, [])
+        if not isinstance(names, list) or not all(
+            isinstance(name, str) and name for name in cast("list[Any]", names)
+        ):
+            message = f"`session_must_hold.{kind}` must be an array of names"
+            raise _DocumentError(message)
+        held[kind] = tuple(cast("list[str]", names))
+    return held
+
+
 def _scenario(document: dict[str, Any], file: str) -> Scenario:
     name = cast("str", _field(document, "name", str))
     prompts = _strings(document, "prompts")
@@ -300,6 +368,11 @@ def _scenario(document: dict[str, Any], file: str) -> Scenario:
     if not all(isinstance(content, str) for content in files.values()):
         message = "every entry of `files` must map a file name to its text"
         raise _DocumentError(message)
+    must_hold = _must_hold(document)
+    release_default_model = document.get(RELEASE_DEFAULT_MODEL, False)
+    if not isinstance(release_default_model, bool):
+        message = f"`{RELEASE_DEFAULT_MODEL}` must be true or false"
+        raise _DocumentError(message)
     return Scenario(
         name=name,
         summary=cast("str", _field(document, "summary", str)),
@@ -308,6 +381,10 @@ def _scenario(document: dict[str, Any], file: str) -> Scenario:
         files=tuple(sorted(cast("dict[str, str]", files).items())),
         scripts=scripts,
         file=file,
+        agent=_agent(document),
+        must_hold_record_types=must_hold["record_types"],
+        must_hold_attachment_types=must_hold["attachment_types"],
+        release_default_model=release_default_model,
     )
 
 
@@ -408,7 +485,9 @@ def scripted_session(
 
 __all__ = [
     "BLOCK_TYPES",
+    "MUST_HOLD_KINDS",
     "PROJECT_PLACEHOLDER",
+    "RELEASE_DEFAULT_MODEL",
     "RESULT_HOLDS",
     "RESULT_IS_ERROR",
     "SCENARIO_DIRECTORY",

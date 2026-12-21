@@ -126,7 +126,7 @@ console script declared at `pyproject.toml:74`.
 | `AtifCliApp` | atif-cli | `cron` | `packages/atif-cli/src/atif_cli/cron.py:495` (`install`), `:542` (`status`) |
 | `AtifCliApp` | atif-cli | `lake` | `packages/atif-cli/src/atif_cli/lake.py:91` (`rebuild`), `:212` (`verify`), `:342` (`status`), `:400` (`compact`) |
 | `AtifCliApp` | atif-cli | `corpus` | `packages/atif-cli/src/atif_cli/corpus.py:315` (`slim`) |
-| `AtifConverter` | atif-converter | `convert_and_audit` | `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:222` |
+| `AtifConverter` | atif-converter | `convert_and_audit` | `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:284` |
 | `AtifConverter` | atif-converter | `convert_codex_and_audit` | `packages/atif-converter/src/atif_converter/application/convert_codex.py:153` |
 | `AtifConverter` | atif-converter | `convert_session` | `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:167` |
 | `AtifConverter` | atif-converter | `enrich_trajectory` | `packages/atif-converter/src/atif_converter/domain/enrichment.py:241` |

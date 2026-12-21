@@ -7,7 +7,9 @@ directory and point the source at it. It does what the source relies on the
 real CLI to do, and nothing else: it answers ``--version``; for a prompt it
 talks to the endpoint in ``ANTHROPIC_BASE_URL`` over the Messages API with a
 streamed request per turn, runs the tool calls it is answered with (reading
-a file, failing a shell command, saving the output of a ``seq`` command that
+a file, writing a file and marking the result record with the kind of write as
+the real CLI does from 2.1.352, failing a shell command, saving the output of a
+``seq`` command that
 is too large for the transcript to a file under the session's
 ``tool-results/`` directory, starting a sub-agent conversation, and
 ``/compact`` replacing the conversation by its summary and leaving the record
@@ -15,7 +17,12 @@ of that model call under ``subagents/model-calls/``), and writes a session
 file under ``<CLAUDE_CONFIG_DIR>/projects/`` whose records are copies of the
 committed fixture's with the conversation put in: each answer with the
 message id and the usage the endpoint sent, each tool result, and for a
-compaction the command and the summary record.
+compaction the command and the summary record. Started with ``--agent`` it
+opens the session with an ``agent-setting`` record that names the agent, and
+a prompt that carries the keyword ``ultrathink`` leaves an
+``ultrathink_effort`` attachment, as the real CLI does. Given no ``--model``
+it runs as a model of its own choice (:data:`DEFAULT_MODEL`), as a release
+runs as its default.
 
 ``mode`` plants one failure per test: see :data:`MODES`. Every mode leaves
 the environment it was started with in ``<CLAUDE_CONFIG_DIR>/fake-environment.json``.
@@ -60,9 +67,26 @@ MODES = (
     "phones-home",
     "new-record-type",
     "renames-model",
+    "no-agent-setting",
+    "unpriced-default",
+    "misnames-default",
 )
 
-_TOOLS = [{"name": name, "input_schema": {"type": "object"}} for name in ("Read", "Bash", "Agent")]
+#: The model the fake runs as when it is given no ``--model``: one the price table holds.
+DEFAULT_MODEL = "claude-opus-5-5"
+#: The default of a release whose new default model no price table holds yet.
+UNPRICED_DEFAULT_MODEL = "a-model-no-table-prices"
+#: What a release that asks for one model and stores another name writes in its session.
+MISNAMED_DEFAULT_MODEL = "claude-sonnet-5-5"
+
+#: Members of the fixture's records that belong to that one record (a second copy of its
+#: tool inputs, a mark on a reply), so no copy of the record carries them.
+_OWN_TO_THE_FIXTURE_RECORD = ("wireToolInputs", "staysIfReplyIsCut", "toolResultParts")
+
+_TOOLS = [
+    {"name": name, "input_schema": {"type": "object"}}
+    for name in ("Read", "Write", "Bash", "Agent")
+]
 
 #: The most characters of a shell command's output the fake keeps in the transcript; a larger
 #: output is saved to a file and the transcript keeps a preview of this many characters.
@@ -122,7 +146,13 @@ class _Fake:
     def __init__(self, arguments: list[str], mode: str, version: str) -> None:
         self.mode = mode
         self.version = version
-        self.model = _option(arguments, "--model") or os.environ.get("ANTHROPIC_MODEL", "m")
+        default = UNPRICED_DEFAULT_MODEL if mode == "unpriced-default" else DEFAULT_MODEL
+        named = _option(arguments, "--model")
+        self.model = named or os.environ.get("ANTHROPIC_MODEL", default)
+        #: The name the session's records carry: the model asked for, but for the planted case.
+        self.stored_model = (
+            MISNAMED_DEFAULT_MODEL if mode == "misnames-default" and named is None else self.model
+        )
         self.session_id = str(_option(arguments, "--session-id") or _option(arguments, "--resume"))
         self.config = Path(os.environ["CLAUDE_CONFIG_DIR"])
         self.base_url = os.environ.get("ANTHROPIC_BASE_URL")
@@ -130,9 +160,16 @@ class _Fake:
         self.session_file = self.config / "projects" / project / f"{self.session_id}.jsonl"
         fixture = [json.loads(line) for line in _TEMPLATE.read_text("utf-8").splitlines()]
         self.templates = {
-            kind: next(record for record in fixture if record["type"] == kind)
-            for kind in ("user", "assistant")
+            kind: {
+                key: value
+                for key, value in next(
+                    record for record in fixture if record["type"] == kind
+                ).items()
+                if key not in _OWN_TO_THE_FIXTURE_RECORD
+            }
+            for kind in ("user", "assistant", "attachment")
         }
+        self.agent = _option(arguments, "--agent")
         self.records: list[tuple[Path, dict[str, Any]]] = []
         self.parents: dict[Path, str] = {}
 
@@ -183,9 +220,13 @@ class _Fake:
         result: dict[str, Any] = {"type": "tool_result", "tool_use_id": call["id"]}
         if call["name"] == "Read":
             path = Path(call["input"]["file_path"])
-            if path.is_file():
-                return {**result, "content": path.read_text("utf-8"), "is_error": False}
-            return {**result, "content": "File does not exist.", "is_error": True}
+            found = path.is_file()
+            content = path.read_text("utf-8") if found else "File does not exist."
+            return {**result, "content": content, "is_error": not found}
+        if call["name"] == "Write":
+            path = Path(call["input"]["file_path"])
+            path.write_text(call["input"]["content"], "utf-8")
+            return {**result, "content": f"File written: {path}", "is_error": False}
         if call["name"] == "Agent":
             side = self.session_file.with_suffix("") / "subagents" / "agent-a1.jsonl"
             side.with_suffix(".meta.json").parent.mkdir(parents=True, exist_ok=True)
@@ -250,15 +291,21 @@ class _Fake:
             messages.append({"role": "assistant", "content": reply})
             # A release that renames a member the conversion reads: the planted case.
             model_key = "model_id" if self.mode == "renames-model" else "model"
-            self.note(file, "assistant", {**answer, model_key: self.model}, **extra)
+            self.note(file, "assistant", {**answer, model_key: self.stored_model}, **extra)
             if self.mode == "renames-model":
                 del self.records[-1][1]["message"]["model"]
             calls = [block for block in reply if block["type"] == "tool_use"]
             if not calls or self.mode == "skips-tools":
                 return "".join(str(block.get("text", "")) for block in reply)
+            # The record that answers a Write call says whether it made the file or replaced it.
+            written = [call["input"]["file_path"] for call in calls if call["name"] == "Write"]
+            kind: dict[str, str] = {}
+            if written:
+                replaced = Path(written[-1]).exists()
+                kind["toolResultWriteKind"] = "update" if replaced else "create"
             results = [self.tool_result(call) for call in calls]
             messages.append({"role": "user", "content": results})
-            self.note(file, "user", messages[-1], **extra)
+            self.note(file, "user", messages[-1], **extra, **kind)
 
     def prompt(self, text: str) -> str:
         state = self.config / "fake-state" / f"{self.session_id}.json"
@@ -287,6 +334,8 @@ class _Fake:
             else:
                 messages.append({"role": "user", "content": text})
             self.note(self.session_file, "user", {"content": text})
+            if "ultrathink" in text.lower():
+                self.attach({"type": "ultrathink_effort"})
             answer = self.converse(messages, self.session_file)
             if self.mode == "extra-turn":
                 messages.append({"role": "user", "content": "Go on."})
@@ -295,7 +344,29 @@ class _Fake:
         state.write_text(json.dumps(messages), "utf-8")
         return answer
 
+    def attach(self, attachment: dict[str, Any]) -> None:
+        """Queue an attachment record under the session's last record."""
+        identifier = str(uuid.uuid4())
+        record = {
+            **self.templates["attachment"],
+            "sessionId": self.session_id,
+            "uuid": identifier,
+            "parentUuid": self.parents.get(self.session_file),
+            "cwd": str(Path.cwd()),
+            "version": self.version,
+            "attachment": attachment,
+        }
+        self.parents[self.session_file] = identifier
+        self.records.append((self.session_file, record))
+
     def write_session(self) -> None:
+        if self.agent is not None and self.mode != "no-agent-setting":
+            setting = {
+                "type": "agent-setting",
+                "agentSetting": self.agent,
+                "sessionId": self.session_id,
+            }
+            self.records.insert(0, (self.session_file, setting))
         if self.mode == "new-record-type":
             self.records.append(
                 (self.session_file, {"type": "holo-frame", "sessionId": self.session_id})

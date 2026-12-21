@@ -11,7 +11,7 @@ labels are source names from each machine's `Defined at:` file.
 
 No entity in this workspace carries a `status` enum with declared transitions, and the enums the
 workspace declares aren't lifecycles either. `RecordType` (`packages/atif-converter/src/atif_converter/domain/fidelity.py:26`)
-and `FidelityGap` (`:83`) are closed classification vocabularies whose members never move into one
+and `FidelityGap` (`:92`) are closed classification vocabularies whose members never move into one
 another. `OutputFormat` (`packages/atif-cli/src/atif_cli/output.py:89`) has one resolution:
 `resolve_format` maps `AUTO` to `TABLE` on a TTY and `JSON` otherwise (`:115`), but that is an
 idempotent function evaluated per emit, a no-op for every explicit format (`:113-114`), whose result

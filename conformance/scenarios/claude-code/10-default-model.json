@@ -1,0 +1,16 @@
+{
+  "name": "default-model",
+  "summary": "One prompt and one text answer with no model named, so the session names the model this release defaults to and the price row says whether the price table holds it.",
+  "release_default_model": true,
+  "allowed_tools": [],
+  "files": {},
+  "prompts": ["conformance scenario default-model: answer in one short sentence."],
+  "scripts": [
+    {
+      "marker": "conformance scenario default-model",
+      "turns": [
+        {"content": [{"type": "text", "text": "This is the stand-in answering as the release's default model."}]}
+      ]
+    }
+  ]
+}

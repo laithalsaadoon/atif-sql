@@ -69,6 +69,10 @@ class TestCommittedScenarios:
             "subagent",
             "compaction",
             "large-result",
+            "named-agent",
+            "ultrathink",
+            "default-model",
+            "write-file",
         ]
         files = sorted(path.name for path in (REPO_ROOT / SCENARIO_DIRECTORY).glob("*.json"))
         assert [Path(scenario.file).name for scenario in _SCENARIOS] == files
@@ -91,6 +95,29 @@ class TestCommittedScenarios:
         assert len(_BY_NAME["subagent"].scripts) == 2, "the session's script and the sub-agent's"
         assert "/compact" in _BY_NAME["compaction"].prompts
         assert tools("large-result") == ["Bash"]
+        named = _BY_NAME["named-agent"]
+        assert named.agent == "conformance-example"
+        assert f".claude/agents/{named.agent}.md" in dict(named.files), "it defines its own agent"
+        assert named.must_hold_record_types == ("agent-setting",)
+        keyword = _BY_NAME["ultrathink"]
+        assert "ultrathink" in keyword.prompts[0].split(": ", 1)[1], "outside the marker too"
+        assert keyword.must_hold_attachment_types == ("ultrathink_effort",)
+        others = [s for s in _SCENARIOS if s.name not in {"named-agent", "ultrathink"}]
+        assert all(scenario.agent is None for scenario in others)
+        assert not any(
+            scenario.must_hold_record_types or scenario.must_hold_attachment_types
+            for scenario in others
+        )
+        assert not any("ultrathink" in prompt.lower() for s in others for prompt in s.prompts)
+
+    def test_every_name_a_scenario_must_make_a_release_write_is_in_the_allowlist(self) -> None:
+        """A scenario is a name's detector, so the name it waits for is one the allowlist holds."""
+        shapes = json.loads((REPO_ROOT / "conformance/known_shapes.json").read_text("utf-8"))
+        for scenario in _SCENARIOS:
+            for name in scenario.must_hold_record_types:
+                assert name in shapes["claude_code"]["record_types"], scenario.name
+            for name in scenario.must_hold_attachment_types:
+                assert name in shapes["claude_code"]["attachment_types"], scenario.name
 
     def test_a_scenario_allows_exactly_the_tools_its_scripts_call(self) -> None:
         for scenario in _SCENARIOS:
@@ -234,6 +261,38 @@ class TestParsing:
         ]
         assert len(summaries) == 1
 
+    def test_the_agent_and_what_the_session_must_hold_are_optional(self) -> None:
+        plain = parse_scenario(json.dumps(_document()), "sample.json")
+        assert plain.agent is None
+        assert plain.must_hold_record_types == ()
+        assert plain.must_hold_attachment_types == ()
+        document = _document(
+            agent="example",
+            session_must_hold={"record_types": ["agent-setting"], "attachment_types": ["a", "b"]},
+        )
+        scenario = parse_scenario(json.dumps(document), "sample.json")
+        assert scenario.agent == "example"
+        assert scenario.must_hold_record_types == ("agent-setting",)
+        assert scenario.must_hold_attachment_types == ("a", "b")
+        placed = scenario.in_project(Path("/work/project"))
+        assert (placed.agent, placed.must_hold_record_types, placed.must_hold_attachment_types) == (
+            "example",
+            ("agent-setting",),
+            ("a", "b"),
+        )
+
+    def test_only_the_default_model_scenario_leaves_the_model_to_the_release(self) -> None:
+        assert [scenario.name for scenario in _SCENARIOS if scenario.release_default_model] == [
+            "default-model"
+        ]
+        plain = parse_scenario(json.dumps(_document()), "sample.json")
+        assert plain.release_default_model is False
+        scenario = parse_scenario(json.dumps(_document(release_default_model=True)), "sample.json")
+        assert scenario.release_default_model is True
+        assert scenario.in_project(Path("/work/project")).release_default_model is True
+        with pytest.raises(ScenarioError, match="`release_default_model` must be true or false"):
+            parse_scenario(json.dumps(_document(release_default_model="yes")), "sample.json")
+
     def test_a_turn_that_calls_a_tool_says_so(self) -> None:
         scenario = parse_scenario(json.dumps(_document()), "sample.json")
         first, second = scenario.scripts[0].turns
@@ -253,6 +312,22 @@ class TestParsing:
             ),
             ({"files": {"a.txt": 1}}, "every entry of `files` must map a file name to its text"),
             ({"allowed_tools": "Read"}, "`allowed_tools` must be a JSON array"),
+            ({"agent": 3}, "`agent` must be the name of an agent"),
+            ({"agent": ""}, "`agent` must be the name of an agent"),
+            ({"agent": "--dangerously-skip-permissions"}, "`agent` must be the name of an agent"),
+            ({"session_must_hold": []}, "`session_must_hold` must be an object"),
+            (
+                {"session_must_hold": {"subtypes": ["x"]}},
+                "`session_must_hold` holds subtypes; it may hold record_types and attachment_types",
+            ),
+            (
+                {"session_must_hold": {"record_types": "agent-setting"}},
+                "`session_must_hold.record_types` must be an array of names",
+            ),
+            (
+                {"session_must_hold": {"attachment_types": [""]}},
+                "`session_must_hold.attachment_types` must be an array of names",
+            ),
             ({"scripts": [{"marker": "sample marker", "turns": []}]}, "needs at least one turn"),
             ({"scripts": [{"marker": "", "turns": [{}]}]}, "`marker` must not be empty"),
             (

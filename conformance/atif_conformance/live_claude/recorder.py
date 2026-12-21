@@ -26,9 +26,17 @@ With ``--real-model`` there is no stand-in: the CLI gets the developer's
 environment, with only the config directory replaced, and talks to whatever
 that environment's credentials reach.
 
+THE MODEL. Every scenario asks for :data:`MODEL` by name, except one that
+sets ``release_default_model``: the CLI is then given no ``--model``, and the
+session names the model the release picks for an API key at a custom base
+URL, which is what the stand-in looks like to it.
+
 THE CHECKS. A prompt that exits nonzero, reports an error in its JSON
 result, or outlives its timeout fails the recording, and so does a scenario
-whose session file is missing. With the stand-in, a scenario also fails when
+whose session file is missing or lacks a record type or attachment type the
+scenario says it must hold (``session_must_hold``: a scenario that exists to
+make a release write one name is not a pass once the release stops writing
+it). With the stand-in, a scenario also fails when
 the CLI did not ask for every scripted turn (a tool call it never made) or
 asked for more turns than the script holds. Each failure is a
 :class:`RecordingError` that names the scenario and the file to edit; the
@@ -58,7 +66,9 @@ if TYPE_CHECKING:
     from atif_conformance.live_claude.scenarios import Scenario
     from atif_conformance.live_claude.standin import Exchange
 
-#: The model every scenario asks for: one the price table holds, so a healthy recording prices.
+#: The model a scenario asks for: one the price table holds, so a healthy recording prices.
+#: A scenario that sets ``release_default_model`` names no model, and runs as the model the
+#: installed release picks by itself.
 MODEL: Final = "claude-sonnet-5"
 #: The seconds one prompt gets. A scripted turn takes a second or two; this is for a slow start.
 PROMPT_TIMEOUT: Final = 180.0
@@ -153,12 +163,18 @@ class Recording:
 
     ``sessions`` holds, per scenario in run order, the scenario as it ran
     (its project directory filled in) and the session file the CLI wrote for
-    it.
+    it. ``release_models`` holds, for each scenario that left the model to
+    the release, the scenario's name and the model its calls asked for.
     """
 
     scenarios: tuple[str, ...]
     exchanges: tuple[Exchange, ...]
     sessions: tuple[tuple[Scenario, Path], ...] = ()
+    release_models: tuple[tuple[str, str], ...] = ()
+
+    def model_of(self, scenario: str) -> str:
+        """The model ``scenario`` ran as: the recorder's, or the one the release picked."""
+        return dict(self.release_models).get(scenario, MODEL)
 
     def summary(self) -> str:
         """One clause for the session set's description: scenarios, requests, refusals."""
@@ -262,15 +278,19 @@ def prompt_command(
     model: str | None,
     allowed_tools: Sequence[str],
     resume: bool,
+    agent: str | None = None,
 ) -> list[str]:
     """The command that gives the CLI one prompt, non-interactively.
 
     The prompt comes before the options because ``--allowedTools`` takes
-    every argument after it.
+    every argument after it. ``agent`` starts the session as that named
+    agent, which is how a host that runs Claude Code as an agent starts it.
     """
     command = [binary, "--print", prompt, "--output-format", "json"]
     if model is not None:
         command += ["--model", model]
+    if agent is not None:
+        command += ["--agent", agent]
     command += ["--resume", session_id] if resume else ["--session-id", session_id]
     if allowed_tools:
         command += ["--allowedTools", ",".join(allowed_tools)]
@@ -378,6 +398,84 @@ def check_scripts(scenario: Scenario, exchanges: Sequence[Exchange]) -> None:
             raise RecordingError(message, fix_here)
 
 
+def model_ran_as(scenario: Scenario, exchanges: Sequence[Exchange]) -> str:
+    """The model a scenario that names none ran as: the one its scripted calls asked for.
+
+    Raises unless every scripted call of the scenario named the same model:
+    with none, or with two, nothing says which model the session's steps
+    have to name.
+    """
+    asked = sorted(
+        {
+            exchange.model or ""
+            for exchange in exchanges
+            if exchange.scenario == scenario.name and exchange.kind is Kind.SCRIPTED
+        }
+    )
+    if len(asked) != 1 or not asked[0]:
+        named = ", ".join(f"`{model}`" if model else "none" for model in asked) or "none"
+        message = (
+            f"scenario {scenario.name}: the scenario leaves the model to the release, and its "
+            f"model call(s) asked for {named} where one model name was expected"
+        )
+        raise RecordingError(message, (FixHere(scenario.file), FixHere(STANDIN_FILE)))
+    return asked[0]
+
+
+def names_written(session: Path) -> tuple[set[str], set[str]]:
+    """The record types and the attachment types of one session file, as two sets of names."""
+    record_types: set[str] = set()
+    attachment_types: set[str] = set()
+    try:
+        lines = session.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return record_types, attachment_types
+    for line in lines:
+        try:
+            raw = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(raw, dict):
+            continue
+        record = cast("dict[str, Any]", raw)
+        record_type = record.get("type")
+        if isinstance(record_type, str):
+            record_types.add(record_type)
+        attachment = record.get("attachment")
+        if record_type == "attachment" and isinstance(attachment, dict):
+            attachment_type = cast("dict[str, Any]", attachment).get("type")
+            if isinstance(attachment_type, str):
+                attachment_types.add(attachment_type)
+    return record_types, attachment_types
+
+
+def check_session_holds(scenario: Scenario, session: Path) -> None:
+    """Raise unless ``session`` holds every name the scenario says the release must write."""
+    if not scenario.must_hold_record_types and not scenario.must_hold_attachment_types:
+        return
+    record_types, attachment_types = names_written(session)
+    missing = [
+        f"record type `{name}`"
+        for name in scenario.must_hold_record_types
+        if name not in record_types
+    ] + [
+        f"attachment type `{name}`"
+        for name in scenario.must_hold_attachment_types
+        if name not in attachment_types
+    ]
+    if missing:
+        message = (
+            f"scenario {scenario.name}: the session the CLI wrote holds no "
+            f"{', no '.join(missing)}, which the scenario exists to make a release write; "
+            "this release no longer writes it for that run, so nothing here says what it "
+            "writes instead"
+        )
+        raise RecordingError(
+            message,
+            (FixHere(scenario.file, "session_must_hold"), FixHere(RECORDER_FILE, "prompt_command")),
+        )
+
+
 def _record_scenario(
     binary: str,
     scenario: Scenario,
@@ -394,6 +492,8 @@ def _record_scenario(
         path.write_text(text, encoding="utf-8")
     session_id = str(uuid.uuid4())
     fix_here = (FixHere(scenario.file), FixHere(RECORDER_FILE, "prompt_command"))
+    if scenario.release_default_model:
+        model = None
     for index, prompt in enumerate(scenario.prompts):
         run_prompt(
             prompt_command(
@@ -403,6 +503,7 @@ def _record_scenario(
                 model=model,
                 allowed_tools=scenario.allowed_tools,
                 resume=index > 0,
+                agent=scenario.agent,
             ),
             tree=tree,
             environment=environment,
@@ -417,6 +518,7 @@ def _record_scenario(
             f"under {tree.projects}"
         )
         raise RecordingError(message, fix_here)
+    check_session_holds(scenario, written[0])
     return written[0]
 
 
@@ -448,6 +550,7 @@ def record(
         ]
         return Recording(names, (), tuple(sessions))
     sessions = []
+    release_models: list[tuple[str, str]] = []
     with StandIn(tree.request_log) as standin:
         environment = standin_environment(tree, standin.url)
         for scenario in placed:
@@ -456,8 +559,10 @@ def record(
                 binary, scenario, tree, environment, model=MODEL, timeout=timeout
             )
             check_scripts(scenario, standin.exchanges)
+            if scenario.release_default_model:
+                release_models.append((scenario.name, model_ran_as(scenario, standin.exchanges)))
             sessions.append((scenario, session))
-        return Recording(names, standin.exchanges, tuple(sessions))
+        return Recording(names, standin.exchanges, tuple(sessions), tuple(release_models))
 
 
 __all__ = [
@@ -473,8 +578,11 @@ __all__ = [
     "RecordingError",
     "Tree",
     "check_scripts",
+    "check_session_holds",
     "has_credentials",
     "isolated_environment",
+    "model_ran_as",
+    "names_written",
     "prompt_command",
     "read_version",
     "real_model_environment",

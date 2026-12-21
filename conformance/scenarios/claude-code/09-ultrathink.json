@@ -1,0 +1,25 @@
+{
+  "name": "ultrathink",
+  "summary": "A prompt that carries the keyword ultrathink, which asks for more reasoning on that turn. The CLI notes the request in the session as an ultrathink_effort attachment.",
+  "session_must_hold": {"attachment_types": ["ultrathink_effort"]},
+  "allowed_tools": [],
+  "files": {},
+  "prompts": ["conformance scenario ultrathink: ultrathink, then answer in one short sentence."],
+  "scripts": [
+    {
+      "marker": "conformance scenario ultrathink",
+      "turns": [
+        {
+          "content": [
+            {
+              "type": "thinking",
+              "thinking": "One short sentence is asked for.",
+              "signature": "c3RhbmQtaW4gc2lnbmF0dXJl"
+            },
+            {"type": "text", "text": "This is the stand-in answering the ultrathink scenario."}
+          ]
+        }
+      ]
+    }
+  ]
+}

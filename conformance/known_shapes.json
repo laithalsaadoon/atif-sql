@@ -1,9 +1,10 @@
 {
   "schema": 1,
   "claude_code": {
-    "verified_through": "2.1.346",
+    "verified_through": "2.1.354",
     "record_types": {
       "agent-name": "dropped",
+      "agent-setting": "dropped",
       "api-request": "dropped",
       "api-request-blob": "dropped",
       "api-request-route": "dropped",
@@ -11,6 +12,7 @@
       "assistant": "converted",
       "atis-latch": "dropped",
       "attachment": "captured",
+      "call-started": "dropped",
       "cost-state": "captured",
       "custom-title": "dropped",
       "file-history-delta": "dropped",
@@ -71,7 +73,8 @@
       "structured_output": "dropped",
       "task_reminder": "dropped",
       "task_status": "dropped",
-      "total_tokens_reminder": "dropped"
+      "total_tokens_reminder": "dropped",
+      "ultrathink_effort": "dropped"
     },
     "origin_kinds": {
       "coordinator": "converted",
@@ -100,6 +103,11 @@
     "top_level_keys": {
       "agent-name": [
         "agentName",
+        "sessionId",
+        "type"
+      ],
+      "agent-setting": [
+        "agentSetting",
         "sessionId",
         "type"
       ],
@@ -172,6 +180,7 @@
         "sessionId",
         "session_id",
         "slug",
+        "staysIfReplyIsCut",
         "streamCutCause",
         "streamCutError",
         "thinkingDisplay",
@@ -183,7 +192,8 @@
         "userType",
         "uuid",
         "version",
-        "wireIngestContext"
+        "wireIngestContext",
+        "wireToolInputs"
       ],
       "atis-latch": [
         "atis",
@@ -211,6 +221,16 @@
         "userType",
         "uuid",
         "version"
+      ],
+      "call-started": [
+        "input",
+        "lastRowUuid",
+        "name",
+        "promptUuid",
+        "sessionId",
+        "timestamp",
+        "toolUseId",
+        "type"
       ],
       "cost-state": [
         "hasUnknownModelCost",
@@ -396,8 +416,10 @@
         "toolEndsTurn",
         "toolLimits",
         "toolResultFileRefusal",
+        "toolResultParts",
         "toolResultRemedy",
         "toolResultScreened",
+        "toolResultWriteKind",
         "toolUseResult",
         "turnCompanion",
         "turnOrigin",

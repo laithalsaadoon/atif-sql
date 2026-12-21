@@ -140,11 +140,11 @@ what differs for Codex.
    is structural for every conversion, and the rest are added from what the
    census found and from what enrichment didn't repair:
    `packages/atif-converter/src/atif_converter/infrastructure/census.py:61`,
-   `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:137`.
+   `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:194`.
 6. Re-check each fingerprint's stat and digest. Any movement since the
    read raises `SourceMutatedDuringConversion` rather than publishing
    artifacts that describe bytes the session no longer holds:
-   `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:201`,
+   `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:263`,
    `packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:748`.
 7. Re-validate the enriched trajectory, and write it plus `edges.jsonl`
    beside it or stream the trajectory to stdout; a validation error exits 65:
@@ -186,7 +186,7 @@ differ:
 - `packages/atif-converter/src/atif_converter/infrastructure/census.py:61`
 - `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:84`
 - `packages/atif-converter/src/atif_converter/domain/errors.py:47`
-- `packages/atif-converter/src/atif_converter/domain/fidelity.py:83`
+- `packages/atif-converter/src/atif_converter/domain/fidelity.py:92`
 - `packages/atif-cli/src/atif_cli/errors.py:30`
 
 ## `lake rebuild`: load every corpus into a fresh lake

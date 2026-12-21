@@ -64,9 +64,10 @@ Sessions come from three sources, and each row says which one it ran over:
   (`--source local`): then it is a `not-run` row.
 - `live`: fresh sessions, recorded by driving the installed `claude` and `codex` through
   scripted scenarios (a text turn, a tool call, a failing tool, thinking or reasoning,
-  compaction, for Claude Code a sub-agent and a tool result too large to keep in the
-  transcript, and for Codex a second turn that resumes the session and a turn with no model
-  configured) in a throwaway configuration directory. The
+  compaction, for Claude Code a sub-agent, a tool result too large to keep in the
+  transcript, a session started as a named agent, a prompt that carries the keyword
+  `ultrathink` and a file written, for Codex a second turn that resumes the session, and
+  for both a turn with no model configured) in a throwaway configuration directory. The
   CLI talks to a stand-in for its model endpoint on `127.0.0.1` that replays scripted
   responses, so the real CLI writes a real session file at its real version with no model
   call and no credential. Because the stand-in scripted every answer, the tool knows what
@@ -169,14 +170,36 @@ The CLI writes something the allowlist, `conformance/known_shapes.json`, does no
   the conversion reads is gone and this is its new name. A row that says a scope "is not an
   object", or a `content-blocks` row naming `(not text or a list of blocks)`, is a value
   that changed kind, and is fixed in the conversion, not in the allowlist.
+  `toolResultParts` is a key the conversion ignores. Claude Code 2.1.352 and later write it
+  on the user record that carries an `Agent` call's result (a recording of 2.1.351 lacks
+  it and one of 2.1.352 holds it; no release note names it): a list of objects with a `kind`
+  (`note`, `wording`, `report`, `other` in a recording) and a `length`, which say how the
+  result's one text divides into the sub-agent's report and the harness's wording around
+  it. The lengths add up to the text's length. The text itself and `toolUseResult` are
+  where they were, and the trajectory already holds the report alone under the step's
+  `extra.tool_result_metadata`, so the key is listed and not read.
+  `toolResultWriteKind` is another. Claude Code 2.1.352 and later write it on the user
+  record that carries a `Write` call's result (recordings of 2.1.351 lack it and those of
+  2.1.352 to 2.1.354 hold it; no release note names it): `create` for a file the call
+  made and `update` for one it replaced, the same word as `toolUseResult.type` of that
+  record, which is where it was and which the trajectory keeps under the result's
+  `extra.tool_result_metadata.tool_use_result`. The `write-file` scenario
+  records it. No scenario called `Write` before, so no recording held the key and it was
+  first met in a `local` session.
 - **`convert`** and **`validate`**: the converter raised, or wrote a trajectory the vendored
   validator rejects. The row names the session and the agent's `*_conversion.py`.
 - **`price`**: a model has no price. Refresh the price table with
-  `scripts/update_prices.py`; never edit the JSON by hand. Over `live` Codex sessions the
-  model is usually the release's new default: the `07-default-model` scenario runs with no
-  model configured, so the rollout names the model that release picks (every other scenario
+  `scripts/update_prices.py`; never edit the JSON by hand. Over `live` sessions the
+  model is usually the release's new default: each agent's default-model scenario
+  (`07-default-model` for Codex, `10-default-model` for Claude Code) runs with no
+  model configured, so the session names the model that release picks (every other scenario
   runs as a model the recorder names, which the table holds). From Codex 0.177.3 that
-  default is `gpt-6.3-astra`, for everyone who configures no model. When no litellm
+  default is `gpt-6.3-astra`, for everyone who configures no model. From Claude Code
+  2.1.354 it is `claude-opus-5-6` for a session that reaches the Claude API with an API
+  key, which is what a recording is; the release's notes make Opus 5.6 and Sonnet 5.6
+  (`claude-sonnet-5-6`) the default Opus and Sonnet "on most plans and providers", and
+  name the exceptions (Enterprise plans until an admin allows them, the Claude apps
+  gateway, some Amazon Bedrock regions). Both are priced from overrides. When no litellm
   release prices the model yet, check its rates on the vendor's pricing page and add it to
   `OVERRIDES` in the script with that source. A step priced from an override carries
   `metrics.extra.cost_source`, and the parity oracle expects that label on it and on the
@@ -250,6 +273,17 @@ row of its own: `side-files`, above. Claude Code 2.1.339 and later write
 `subagents/model-calls/calls.jsonl.record` for a session that compacted. The changelog
 has no note of it and no record of the main transcript says so, so no row that reads
 records can see the file.
+
+Claude Code 2.1.354 and later also save the files a connector offers in a folder named
+`connector-downloads` under `~/.claude/projects` (its notes: in the terminal, VS Code and
+the desktop app, not with `-p`, and on Team and Enterprise plans once an owner allows file
+transfers). It holds no session. The released binary keeps each saved file in a directory
+of its own below that folder, so a file there, whatever its suffix, is deeper than a
+session file and under no session's side directory: the corpus's discovery, the converter
+and this tool's session grouping never take it, and a test holds each of the first and
+the last to that (`test_infrastructure.py` in atif-corpus, `test_conformance_sources.py`
+here). No recording can make the CLI write one, so where the folder sits (under the root,
+or under a project) was not read off a file a release wrote, and the tests plant both.
 
 A form change also goes through the `codex_compressed` fuzz target (or a new one), the
 fixtures, and the text that names the file: `docs/CONTRACT.md`, the README, and the
@@ -335,6 +369,8 @@ Finish with `mise run conformance` and `mise run check`.
 | `sessions` (live) | the binary reports another version than the run asked for | install the version you named |
 | `sessions` (live) | the CLI exited nonzero, did not finish, or wrote no session file | rerun with `--workdir DIR` and read the CLI's output under `DIR/live/<agent>/` |
 | `sessions` (live) | the CLI made fewer or more model calls than the scenario scripts | the release changed when it calls the model, or renamed a tool: adjust the scenario under `conformance/scenarios/` |
+| `sessions` (live) | the session the CLI wrote holds no record type or attachment type its scenario names under `session_must_hold` | the scenario exists to make a release write that name (`agent-setting` for a session started as a named agent, `ultrathink_effort` for the keyword), and this release no longer does: read what the kept recording holds in its place, then change the scenario and the allowlist together |
+| `sessions` (live) | a default-model scenario's model calls asked for no model name, or for more than one | the scenario leaves the model to the release, so nothing says which model its session must name: read the request log, then make the scenario simpler or teach the stand-in the new call |
 | `sessions` (local) | the run asked for the `local` source and the directory is absent | name one with `--claude-dir` or `--codex-dir`, or drop `--source local` |
 | `shapes`, `convert` | the leg had nothing to check | no source delivered sessions to it; the `sessions` row above it says why |
 | `read-sessions` | a line written in full is not a JSON object, or a file ends in a line cut short | the names on that line were compared with nothing; the row names the file. Only the `local` source accepts a last line cut short, as a session still being written |
@@ -390,8 +426,9 @@ On a pull request the workflow runs the tool's tests and `mise run conformance:o
 
 `--real-model` drives the CLI against the real model endpoint with the credentials in your
 environment instead of the stand-in. It spends money, it is never the default, and no test
-or workflow sets it. The Codex scenarios run as the recorder's own model, except
-`07-default-model`, which runs as whatever model the installed release defaults to, at that
+or workflow sets it. The scenarios run as the recorder's own model, except each agent's
+default-model scenario (`07-default-model` for Codex, `10-default-model` for Claude Code),
+which runs as whatever model the installed release defaults to for your account, at that
 model's rates, and fails the recording when your key has no access to it. Use the flag when
 you suspect the stand-in is hiding a shape the real API produces.
 
@@ -404,7 +441,64 @@ you suspect the stand-in is hiding a shape the real API produces.
   `codex exec` once with the feature enabled, and read the result with `--source local`.
 - Only non-interactive runs are recorded (`claude --print`, `codex exec`), so a record that
   only an interactive session writes appears in `local` sessions and not in `live` ones.
-- The default-model scenario names the default of the bundled catalog under a custom
+- Five names were first met in sessions a host starts as a named agent (Claude Code run
+  with `--agent` by a program, not typed into by a person), and a recording writes two of
+  them. The `named-agent` scenario writes the record type `agent-setting` (`agentSetting`,
+  the agent's name, and `sessionId`). The `ultrathink` scenario writes the attachment type
+  `ultrathink_effort` (a `type` and nothing else: the keyword was in the prompt, which the
+  user step already holds); it needs the keyword only, and that scenario starts no agent.
+  Both are counted and dropped, and cost a reader of the lake nothing a step held; a
+  recording of 2.1.346 writes both, so neither is new. No recording writes the other
+  three, though the named-agent scenario starts the CLI the same way, so what makes a
+  release write them is not established, and neither is the release each starts at: the
+  released binaries were searched for the names (2.1.330, and 2.1.345 to 2.1.354), a name
+  in a binary says the release knows it and not that it writes it, and the sessions read
+  were written by 2.1.345 to 2.1.348 and 2.1.351 to 2.1.354. A hand-written fixture holds
+  the three, and they reach a report only through `local` sessions:
+  - `call-started` (a record type; the binary holds the name from 2.1.349 and not in
+    2.1.348, and the sessions read that hold it are 2.1.351's and later, with none of
+    2.1.349 or 2.1.350 read): a tool call the CLI started, with the call's id
+    (`toolUseId`), the tool's `name` and `input`, and the prompt and row it follows
+    (`promptUuid`, `lastRowUuid`). It is counted and dropped, and the loss report names
+    `call_started_records_unread`. A step's tool calls come from `tool_use` blocks alone,
+    so a call with a `call-started` record and no `tool_use` block in any of the session's
+    files is in no step. One read of real sessions held such records and a later read of
+    the same directory held none, so they may have been sessions still being written;
+    whether a finished session keeps one, and whether such a call ran, is not established.
+    The 2.1.349 notes say a resumed session is now told that a command or
+    edit may have run already when the CLI was killed in the middle of a reply; that this
+    record is how is likely and not established.
+  - `wireToolInputs` (a key of the `assistant` record; the binary holds the name in every
+    release searched, and sessions of every release read hold the key, so where it starts
+    is not established): a second copy of the record's tool inputs, keyed by call id. The
+    stored arguments of a tool call are the `tool_use` block's, as they always were, and
+    the copy is not read into the trajectory. A copy can equal the block's input. Where
+    one is another JSON value (`1` is not `true`), or has no `tool_use` block of its id
+    in the same record to compare with, the loss report names
+    `wire_tool_inputs_unread`. Two kinds of difference were seen: a `Bash` call whose
+    `command` under `wireToolInputs` is longer and contains the block's, and, in records
+    of 2.1.354, an `Edit` call whose block input holds `replace_all` where the copy has
+    no such member and every member both hold is equal. Which of the two
+    copies is the one that ran is not established, so for such a `Bash` call
+    `tool_calls.arguments` may not be the command that ran. Where both exist, the
+    `call-started` record's input is the block's.
+  - `staysIfReplyIsCut` (a key of the `assistant` record; the binary holds the name in
+    every release searched, and the sessions read hold the key from 2.1.347 and not in
+    2.1.345 or 2.1.346; what changed there is not established): `true` on records whose
+    content is thinking alone. It is not read, and costs no value a step holds; what the
+    CLI does with the mark is not established.
+- The Claude Code default-model scenario names the model a release picks for an API key
+  at a custom base URL, which is what the stand-in is to the CLI: `claude-opus-5-6` at
+  2.1.354. A release picks by plan and provider, and a recording has one of each, so the
+  default of a subscription plan, of an Enterprise plan, and of Amazon Bedrock, Google
+  Cloud or Microsoft Foundry reaches the `price` row only through `local` sessions. The
+  bare ids `claude-opus-5-6` and `claude-sonnet-5-6` have a price. Their Amazon Bedrock
+  ids (`anthropic.claude-opus-5-6`, `anthropic.claude-sonnet-5-6` and the forms with a
+  region prefix) have none, because AWS sets those rates and no source for them was
+  checked: a session on one has no `total_cost_usd`. Fast mode and US-only inference
+  cost more than the table's rates for every Claude model, and no step is priced for
+  either.
+- The Codex default-model scenario names the default of the bundled catalog under a custom
   provider, which is the direct OpenAI id. The ids the same model has on Amazon Bedrock
   (`openai.gpt-6.3-astra`, and its `us.` and `global.` forms) reach the `price` row only
   through `local` sessions recorded against Bedrock, and they have no price. On Google
@@ -450,6 +544,9 @@ you suspect the stand-in is hiding a shape the real API produces.
 - The `side-files` row reads names, never contents, and over a recording it sees only the
   files the scenarios make a release write. What a side file's records mean for the
   trajectory is a decision a person makes by reading one.
-- The recorded scenarios call `Read`, `Bash` and `Agent`. The tools behind the todo, task
+- The recorded scenarios call `Read`, `Write`, `Bash` and `Agent`. A key that a release
+  writes on the result of another tool (`Edit`, a web or MCP tool) reaches a report only
+  through `local` sessions, as `toolResultWriteKind` did before a scenario called `Write`.
+  The tools behind the todo, task
   and skill views are not offered to a non-interactive run, so a change to their input
   shape shows in `local` sessions and in the fixtures' views, not in a recording.

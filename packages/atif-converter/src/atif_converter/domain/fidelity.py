@@ -73,6 +73,15 @@ class RecordType(Enum):
     AGENT_NAME = "agent-name"
     FILE_HISTORY_SNAPSHOT = "file-history-snapshot"
     FILE_HISTORY_DELTA = "file-history-delta"
+    #: The name of the agent a session runs as (``agentSetting``), written when
+    #: the CLI is started as a named agent (``claude --agent <name>``).
+    AGENT_SETTING = "agent-setting"
+    #: A tool call the CLI started: the call's id, the tool's name and input,
+    #: the prompt and the row it follows. Seen in sessions a host starts as a
+    #: named agent. The released binary holds the name from Claude Code
+    #: 2.1.349; which releases write the record is not established. Not read
+    #: (:attr:`FidelityGap.CALL_STARTED_RECORDS_UNREAD`).
+    CALL_STARTED = "call-started"
     OTHER = "other"
 
 
@@ -89,7 +98,8 @@ class FidelityGap(Enum):
     parity port of it, so these losses are OURS now, by choice: the parity
     oracle holds the port to harbor's output, and fixing a gap means deciding
     to diverge from that oracle on purpose. Member 8 names a file neither
-    converter reads.
+    converter reads, and members 9 and 10 a record type and a record member
+    neither reads.
     """
 
     #: (1) RETIRED. ``workflow_subagents_missed`` named harbor's discovery,
@@ -143,6 +153,24 @@ class FidelityGap(Enum):
     #: a session that compacted differ by those calls. This file is the only
     #: place that itemizes their usage. The source archive keeps the file.
     MODEL_CALL_RECORDS_UNREAD = "model_call_records_unread"
+
+    #: (9) Not harbor's: the session holds ``call-started`` records
+    #: (:attr:`RecordType.CALL_STARTED`), which are counted and dropped. A step's
+    #: tool calls come from the ``tool_use`` blocks of assistant records alone,
+    #: so a call that has a ``call-started`` record and no ``tool_use`` block
+    #: is in no step. Whether a finished session holds such a call, and
+    #: whether it ran, is not established.
+    CALL_STARTED_RECORDS_UNREAD = "call_started_records_unread"
+
+    #: (10) Not harbor's: an assistant record carries ``wireToolInputs``, a
+    #: second copy of its tool calls' inputs keyed by call id, and a copy there
+    #: is another JSON value than the input of the ``tool_use`` block of that
+    #: id in the same record, or has no such block to compare with (or the
+    #: member is no object). A tool call's stored arguments are the block's,
+    #: as they always were; the copy is not read into the trajectory. Which of
+    #: the two ran is not established. Seen in sessions a host starts as a
+    #: named agent; the release the key starts at is not established.
+    WIRE_TOOL_INPUTS_UNREAD = "wire_tool_inputs_unread"
 
 
 #: Either agent's raw-record taxonomy. ``LossReport.record_counts`` is keyed

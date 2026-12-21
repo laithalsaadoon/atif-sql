@@ -11,6 +11,7 @@ is planted in the fake.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,7 +19,11 @@ from typing import Any, cast
 
 import pytest
 from conformance_helpers import REPO_ROOT, make_options
-from conformance_live_claude_fake import write_fake_claude
+from conformance_live_claude_fake import (
+    DEFAULT_MODEL,
+    UNPRICED_DEFAULT_MODEL,
+    write_fake_claude,
+)
 
 from atif_conformance.allowlist import SIDE_FILES_SECTION, load_known_shapes
 from atif_conformance.cli import main
@@ -27,10 +32,15 @@ from atif_conformance.live_claude.recorder import (
     MODEL,
     PLACEHOLDER_API_KEY,
     USAGE,
+    RecordingError,
     Tree,
+    check_session_holds,
+    model_ran_as,
+    names_written,
     prompt_command,
 )
 from atif_conformance.live_claude.scenarios import SCENARIO_DIRECTORY, load_scenarios
+from atif_conformance.live_claude.standin import Exchange, Kind
 from atif_conformance.model import NotRun, Options, Point, SessionSet, Status
 from atif_conformance.report import EXIT_NOT_RUN, EXIT_PASS
 from atif_conformance.runner import run
@@ -138,7 +148,11 @@ class TestRecording:
         turns = sum(len(script.turns) for scenario in _SCENARIOS for script in scenario.scripts)
         assert [entry["answered"] for entry in log] == ["scripted"] * turns
         assert {entry["target"] for entry in log} == {"/v1/messages"}
-        assert {entry["model"] for entry in log} == {MODEL}
+        # Every scenario names the recorder's model but the one that leaves it to the CLI.
+        assert {entry["model"] for entry in log} == {MODEL, DEFAULT_MODEL}
+        assert [entry["scenario"] for entry in log if entry["model"] == DEFAULT_MODEL] == [
+            "default-model"
+        ]
         assert all(entry["stream"] for entry in log)
         assert f"received {turns} request(s) and answered {turns} with a scripted turn" in (
             found.description
@@ -153,14 +167,25 @@ class TestRecording:
     def test_the_sessions_hold_what_the_scenarios_scripted(self, recorded: _Recorded) -> None:
         found = recorded.found
         blocks: list[dict[str, Any]] = []
+        write_kinds: list[str] = []
         for file in found.files:
             for line in file.path.read_text("utf-8").splitlines():
-                content = json.loads(line)["message"]["content"]
+                record = json.loads(line)
+                if "toolResultWriteKind" in record:
+                    write_kinds.append(record["toolResultWriteKind"])
+                if "message" not in record:
+                    # What the named-agent and the keyword scenarios add to a session.
+                    assert record["type"] in {"agent-setting", "attachment"}
+                    continue
+                content = record["message"]["content"]
                 blocks.extend(block for block in content if isinstance(block, dict))
         kinds = {block["type"] for block in blocks}
         assert kinds == {"text", "thinking", "tool_use", "tool_result"}
+        # The write-file scenario's one Write call makes a file, and its result record says so.
+        assert write_kinds == ["create"]
         assert {block["name"] for block in blocks if block["type"] == "tool_use"} == {
             "Read",
+            "Write",
             "Bash",
             "Agent",
         }
@@ -169,7 +194,8 @@ class TestRecording:
         thinking = [block for block in blocks if block["type"] == "thinking"]
         # The fake asks for thinking not to be displayed, as the CLI does: the text is withheld
         # as the API withholds it, except from the block the scenario marks as shown.
-        assert sorted(bool(block["thinking"]) for block in thinking) == [False, True]
+        # Two are withheld: the thinking scenario's second block and the keyword scenario's.
+        assert sorted(bool(block["thinking"]) for block in thinking) == [False, False, True]
         assert all(block["signature"] for block in thinking)
         project = _tree(recorded.options).project
         read = {
@@ -222,7 +248,10 @@ class TestRecording:
         by_name = {entry.scenario: entry for entry in recorded.scripted}
         assert list(by_name) == [scenario.name for scenario in _SCENARIOS]
         assert {entry.session for entry in recorded.scripted} == set(recorded.sessions)
-        assert {entry.model for entry in recorded.scripted} == {MODEL}
+        assert by_name["default-model"].model == DEFAULT_MODEL
+        assert {entry.model for name, entry in by_name.items() if name != "default-model"} == {
+            MODEL
+        }
         thinking = by_name["thinking"]
         # Only the block the API sends in clear is asked for; the other is a signature.
         assert thinking.reasoning == (
@@ -266,6 +295,52 @@ class TestRecording:
         assert "no agent step names a model" in values
         assert f"do not name the scripted model `{MODEL}`" in values
         assert drift["values"].fix_here[0].file.endswith("claude_code_conversion.py")
+
+    def test_a_release_whose_default_model_has_no_price_is_drift_at_the_price(
+        self, tmp_path: Path
+    ) -> None:
+        report = run(_options(tmp_path, mode="unpriced-default"))
+        drift = {result.check: result for result in report.results if result.status is Status.DRIFT}
+        assert set(drift) == {"price"}, report.to_markdown()
+        (line,) = drift["price"].evidence
+        assert line.startswith(f"`{UNPRICED_DEFAULT_MODEL}` has no price, first in ")
+        assert drift["price"].fix_here[0].file.endswith("model_prices.json")
+        # The session still carries what its scenario scripted, the asked-for model included.
+        values = next(result for result in report.results if result.check == "values")
+        assert values.status is Status.PASS
+
+    def test_a_default_model_the_session_names_differently_is_drift_at_the_values(
+        self, tmp_path: Path
+    ) -> None:
+        report = run(_options(tmp_path, mode="misnames-default"))
+        drift = {result.check: result for result in report.results if result.status is Status.DRIFT}
+        assert set(drift) == {"values"}, report.to_markdown()
+        evidence = "\n".join(drift["values"].evidence)
+        assert "scenario default-model: 1 of 1 agent step(s) do not name the scripted model" in (
+            evidence
+        )
+        assert f"`{DEFAULT_MODEL}`" in evidence
+
+    def test_a_default_model_scenario_whose_calls_name_no_one_model_fails_the_recording(
+        self,
+    ) -> None:
+        scenario = next(scenario for scenario in _SCENARIOS if scenario.release_default_model)
+
+        def call(model: str | None) -> Exchange:
+            return Exchange(scenario.name, "POST", "/v1/messages", Kind.SCRIPTED, model=model)
+
+        assert model_ran_as(scenario, [call("a"), call("a")]) == "a"
+        # Another scenario's calls, and a call the stand-in did not answer from the script,
+        # say nothing about the model this scenario ran as.
+        others = [
+            Exchange("plain-text", "POST", "/v1/messages", Kind.SCRIPTED, model="b"),
+            Exchange(scenario.name, "POST", "/v1/messages", Kind.OUTSIDE, model="c"),
+        ]
+        assert model_ran_as(scenario, [call("a"), *others]) == "a"
+        for calls in ([], [call(None)], [call("a"), call("b")]):
+            with pytest.raises(RecordingError, match="where one model name was expected") as raised:
+                model_ran_as(scenario, calls)
+            assert raised.value.fix_here[0].file == scenario.file
 
     def test_a_shape_the_new_cli_writes_is_a_drift_row_over_the_live_sessions(
         self, tmp_path: Path
@@ -323,14 +398,34 @@ class TestIsolation:
         commands = [json.loads(line) for line in log.read_text("utf-8").splitlines()]
         assert len(commands) == sum(len(scenario.prompts) for scenario in _SCENARIOS)
         assert commands[0][:2] == ["--print", _SCENARIOS[0].prompts[0]]
+        # One scenario leaves the model to the CLI; every other names the priced one.
+        unnamed = [command for command in commands if "--model" not in command]
+        assert [command[1] for command in unnamed] == [
+            "conformance scenario default-model: answer in one short sentence."
+        ]
         assert all(
             command[command.index("--model") + 1] == MODEL == "claude-sonnet-5"
             for command in commands
+            if command not in unnamed
         )
         assert "--allowedTools" not in commands[0], "the plain text scenario allows no tool"
         tool_call = next(command for command in commands if "scenario tool-call" in command[1])
         assert tool_call[tool_call.index("--allowedTools") + 1] == "Read"
         assert not any("--dangerously-skip-permissions" in command for command in commands)
+
+    def test_only_the_named_agent_scenario_starts_the_cli_as_an_agent(
+        self, recorded: _Recorded
+    ) -> None:
+        log = _tree(recorded.options).config / "fake-commands.jsonl"
+        commands = [json.loads(line) for line in log.read_text("utf-8").splitlines()]
+        as_agent = [command for command in commands if "--agent" in command]
+        assert len(as_agent) == 1
+        assert "scenario named-agent" in as_agent[0][1]
+        assert as_agent[0][as_agent[0].index("--agent") + 1] == "conformance-example"
+        command = prompt_command(
+            "claude", "p", "id-1", model=None, allowed_tools=("A",), resume=False, agent="x"
+        )
+        assert command[5:] == ["--agent", "x", "--session-id", "id-1", "--allowedTools", "A"]
 
     def test_a_later_prompt_resumes_the_session_the_first_one_started(self) -> None:
         first = prompt_command(
@@ -434,6 +529,53 @@ class TestNotRun:
             f"{SCENARIO_DIRECTORY}/02-tool-call.json",
             "conformance/atif_conformance/live_claude/standin.py",
         ]
+
+    def test_a_cli_that_stops_writing_the_name_a_scenario_exists_for(self, tmp_path: Path) -> None:
+        """A detector that no longer detects is not a pass: the whole source is not-run."""
+        options = _options(tmp_path, mode="no-agent-setting")
+        outcome = _not_run(live_claude.SOURCE.collect(options))
+        assert outcome.reason.startswith(
+            "scenario named-agent: the session the CLI wrote holds no record type `agent-setting`"
+        )
+        assert [(fix.file, fix.where) for fix in outcome.fix_here] == [
+            (f"{SCENARIO_DIRECTORY}/08-named-agent.json", "session_must_hold"),
+            ("conformance/atif_conformance/live_claude/recorder.py", "prompt_command"),
+        ]
+
+    def test_what_a_session_must_hold_is_read_off_its_records(self, tmp_path: Path) -> None:
+        session = tmp_path / "s.jsonl"
+        session.write_text(
+            "\n".join(
+                [
+                    json.dumps({"type": "agent-setting", "agentSetting": "example"}),
+                    json.dumps({"type": "attachment", "attachment": {"type": "ultrathink_effort"}}),
+                    # A name inside a text is not a record of that type.
+                    json.dumps({"type": "user", "message": {"content": "call-started"}}),
+                    json.dumps({"type": "user", "attachment": {"type": "not_an_attachment"}}),
+                    "[1]",
+                    '{"type": "cut-sho',
+                ]
+            ),
+            encoding="utf-8",
+        )
+        assert names_written(session) == (
+            {"agent-setting", "attachment", "user"},
+            {"ultrathink_effort"},
+        )
+        assert names_written(tmp_path / "missing.jsonl") == (set(), set())
+        scenario = _SCENARIOS[0]
+        check_session_holds(scenario, session)
+        wanted = dataclasses.replace(
+            scenario,
+            must_hold_record_types=("agent-setting", "call-started"),
+            must_hold_attachment_types=("ultrathink_effort", "not_an_attachment"),
+        )
+        with pytest.raises(RecordingError) as raised:
+            check_session_holds(wanted, session)
+        assert (
+            "holds no record type `call-started`, no attachment type `not_an_attachment`, which"
+            in raised.value.reason
+        )
 
     def test_a_cli_that_asks_for_more_turns_than_the_script_holds(self, tmp_path: Path) -> None:
         outcome = _not_run(live_claude.SOURCE.collect(_options(tmp_path, mode="extra-turn")))

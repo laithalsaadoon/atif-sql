@@ -127,6 +127,55 @@ OVERRIDES: dict[str, dict[str, Any]] = {
             "sources": ["https://developers.openai.com/api/docs/pricing"],
         },
     },
+    # Claude Code's default Opus and Sonnet from 2.1.354, "on most plans and providers"
+    # (the first two lines of that release's notes; a recording of 2.1.354 with an API key
+    # and no model named asks for claude-opus-5-6). No litellm release through v1.114.2
+    # prices either id; litellm's main branch does, at these rates. They are Anthropic's
+    # published ones, per token, and equal the 5.5 models': input, output, the 5-minute and
+    # 1-hour cache writes, cache reads at 0.05x the input rate, and the Batch API's half
+    # price. Both models take the 1M context window at these rates, so there is no
+    # above-N-tokens key.
+    # Not priced, as for every Claude model here: fast mode (Opus 5.6 at twice these rates)
+    # and US-only inference (1.1x), because the conversion hands the arithmetic neither.
+    # Only the bare ids are priced. The Amazon Bedrock ids (anthropic.claude-opus-5-6,
+    # anthropic.claude-sonnet-5-6 and their geo-prefixed forms) stay unpriced until a
+    # source for their rates is checked: AWS sets them, not this page. A price is keyed by
+    # model name alone, so a session that names the bare id is priced at these rates
+    # whatever platform served it; what Google Cloud bills for it was not checked.
+    "claude-opus-5-6": {
+        "litellm_provider": "anthropic",
+        "mode": "chat",
+        "input_cost_per_token": 4e-06,
+        "input_cost_per_token_batches": 2e-06,
+        "output_cost_per_token": 2e-05,
+        "output_cost_per_token_batches": 1e-05,
+        "cache_creation_input_token_cost": 5e-06,
+        "cache_creation_input_token_cost_above_1hr": 8e-06,
+        "cache_creation_input_token_cost_batches": 2.5e-06,
+        "cache_read_input_token_cost": 2e-07,
+        "cache_read_input_token_cost_batches": 1e-07,
+        OVERRIDE_MARKER: {
+            "checked": "2026-12-21",
+            "sources": ["https://platform.claude.com/docs/en/about-claude/pricing"],
+        },
+    },
+    "claude-sonnet-5-6": {
+        "litellm_provider": "anthropic",
+        "mode": "chat",
+        "input_cost_per_token": 2e-06,
+        "input_cost_per_token_batches": 1e-06,
+        "output_cost_per_token": 1e-05,
+        "output_cost_per_token_batches": 5e-06,
+        "cache_creation_input_token_cost": 2.5e-06,
+        "cache_creation_input_token_cost_above_1hr": 4e-06,
+        "cache_creation_input_token_cost_batches": 1.25e-06,
+        "cache_read_input_token_cost": 1e-07,
+        "cache_read_input_token_cost_batches": 5e-08,
+        OVERRIDE_MARKER: {
+            "checked": "2026-12-21",
+            "sources": ["https://platform.claude.com/docs/en/about-claude/pricing"],
+        },
+    },
 }
 
 

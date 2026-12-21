@@ -57,7 +57,7 @@ print a schedule and read a log. [Processes](../behavior/processes.md) has the s
    `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py`
    (`convert_loaded_session`, validated by the `TrajectoryValidator` vendored from harbor), then builds
    the loss report and edges from the same records, enriches the trajectory, and refuses the result
-   if any source moved since the read (`packages/atif-converter/src/atif_converter/application/convert_and_audit.py:222`).
+   if any source moved since the read (`packages/atif-converter/src/atif_converter/application/convert_and_audit.py:284`).
    The side files of a subagent are read with the session, and its steps land in the session's
    own step list.
 8. For Codex, `convert_codex_and_audit` reads the one rollout it is given, plain or

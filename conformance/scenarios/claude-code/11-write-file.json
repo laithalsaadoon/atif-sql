@@ -1,0 +1,24 @@
+{
+  "name": "write-file",
+  "summary": "The model writes a new project file: a Write call, whose result record says what kind of write it was.",
+  "allowed_tools": ["Write"],
+  "files": {},
+  "prompts": ["conformance scenario write-file: write the word done to written.txt."],
+  "scripts": [
+    {
+      "marker": "conformance scenario write-file",
+      "turns": [
+        {
+          "content": [
+            {
+              "type": "tool_use",
+              "name": "Write",
+              "input": {"file_path": "{project}/written.txt", "content": "done\n"}
+            }
+          ]
+        },
+        {"content": [{"type": "text", "text": "written.txt holds the word."}]}
+      ]
+    }
+  ]
+}

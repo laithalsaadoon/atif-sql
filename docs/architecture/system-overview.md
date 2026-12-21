@@ -60,7 +60,7 @@ flowchart TD
    (`packages/atif-corpus/src/atif_corpus/application/materialize.py:794`). The loss report
    beside each trajectory counts what conversion dropped, as members of `FidelityGap` and
    `CodexFidelityGap`
-   (`packages/atif-converter/src/atif_converter/domain/fidelity.py:83`,
+   (`packages/atif-converter/src/atif_converter/domain/fidelity.py:92`,
    `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:91`).
 3. **Subagents.** A Claude Code subagent is part of its session: its steps sit in the session's
    step list and carry an `agent_id` that names the subagent

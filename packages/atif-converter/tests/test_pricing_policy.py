@@ -589,6 +589,62 @@ class TestLocalOverrides:
             == expected
         )
 
+    @pytest.mark.parametrize(
+        ("model", "per_million"),
+        [
+            # Input, output, cache read, 5-minute cache write, 1-hour cache write, in USD.
+            ("claude-opus-5-6", (4.0, 20.0, 0.2, 5.0, 8.0)),
+            ("claude-sonnet-5-6", (2.0, 10.0, 0.1, 2.5, 4.0)),
+        ],
+    )
+    def test_the_claude_code_default_models_are_priced_at_their_published_rates(
+        self, model: str, per_million: tuple[float, float, float, float, float]
+    ) -> None:
+        # Claude Code defaults to these two from 2.1.354; an override prices each until a
+        # litellm release does.
+        prompt_rate, completion_rate, read_rate, write_rate, hour_write_rate = per_million
+        assert pricing.is_local_override(model)
+        prompt_cost, completion_cost = _price(model, (1_000_000, 1_000_000, 0, 0))
+        assert prompt_cost == pytest.approx(prompt_rate)
+        assert completion_cost == pytest.approx(completion_rate)
+        cached = _price(model, (3_000_000, 0, 1_000_000, 1_000_000))
+        assert cached[0] == pytest.approx(prompt_rate + read_rate + write_rate)
+        table = pricing.load_table()
+        assert table is not None
+        entry = table.entries[model]
+        assert entry["cache_creation_input_token_cost_above_1hr"] * 1e6 == pytest.approx(
+            hour_write_rate
+        )
+
+    @pytest.mark.parametrize(
+        ("model", "total"),
+        [("claude-opus-5-6", 0.004 + 0.02), ("claude-sonnet-5-6", 0.002 + 0.01)],
+    )
+    def test_a_session_on_a_claude_code_default_model_has_a_labeled_cost(
+        self, model: str, total: float
+    ) -> None:
+        # A session a release writes with no model configured: 1,000 prompt and 1,000
+        # completion tokens. Before the override the step had no cost and the session
+        # no total.
+        records = [_user("u1", "01"), _assistant("a1", "02", model, msg_id="m1")]
+        (metrics,) = _agent_step_metrics(records)
+        assert metrics["cost_usd"] == pytest.approx(total)
+        assert metrics["extra"]["cost_source"] == pricing.COST_SOURCE_WITH_OVERRIDES
+        final = _final(records)
+        assert final["total_cost_usd"] == pytest.approx(total)
+        assert final["extra"]["cost_source"] == pricing.COST_SOURCE_WITH_OVERRIDES
+
+    @pytest.mark.parametrize(
+        "model",
+        ["anthropic.claude-opus-5-6", "us.anthropic.claude-sonnet-5-6"],
+    )
+    def test_the_bedrock_ids_of_the_claude_code_default_models_stay_unpriced(
+        self, model: str
+    ) -> None:
+        # Their rates are AWS's and were not checked: unknown is no cost, never $0.
+        final = _final([_user("u1", "01"), _assistant("a1", "02", model, msg_id="m1")])
+        assert "total_cost_usd" not in final
+
 
 class TestFrozenPrices:
     @pytest.mark.parametrize(("model", "shape", "tier", "expected"), FROZEN_PRICES)

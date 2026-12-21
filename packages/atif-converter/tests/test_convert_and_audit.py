@@ -13,6 +13,7 @@ is a decision to diverge from harbor, and the policy is where that is recorded.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,16 @@ Converted = tuple[ConversionResult, LossReport]
 #: ``dict[Unknown, Unknown]``, which leaks Unknown into every ``.get`` chained
 #: onto the ``or`` result.
 _NO_EXTRA: Mapping[str, Any] = {}
+
+
+def _an_equal_copy(block_input: dict[str, Any]) -> dict[str, Any]:
+    """A ``wireToolInputs`` whose copy is the block's own input."""
+    return {"toolu_01": dict(block_input)}
+
+
+def _another_input(block_input: dict[str, Any]) -> dict[str, Any]:
+    """A ``wireToolInputs`` whose copy holds a member the block's input lacks."""
+    return {"toolu_01": {**block_input, "made_up_member": "made up"}}
 
 
 @pytest.fixture
@@ -236,6 +247,216 @@ class TestLossReport:
 
         assert FidelityGap.MODEL_CALL_RECORDS_UNREAD not in report.gaps_observed
 
+    def test_a_call_started_record_is_counted_named_and_not_read(
+        self, synthetic_session: Path, converted: Converted
+    ) -> None:
+        """Seen in sessions a host starts as a named agent; the release holds the name from 2.1.349."""
+        _, before = converted
+        assert FidelityGap.CALL_STARTED_RECORDS_UNREAD not in before.gaps_observed
+        started = [
+            # One for the call the session's assistant record holds, one for a call no
+            # assistant record holds, and one whose members are of other kinds.
+            {"type": "call-started", "toolUseId": "toolu_01", "name": "Bash", "input": {"a": 1}},
+            {"type": "call-started", "toolUseId": "toolu_99", "name": "Bash", "input": {"b": 2}},
+            {"type": "call-started", "toolUseId": 7, "name": None, "input": "text"},
+        ]
+        with synthetic_session.open("a", encoding="utf-8") as handle:
+            handle.writelines(json.dumps(record) + "\n" for record in started)
+
+        result, report = convert_and_audit(synthetic_session)
+
+        assert report.record_counts[RecordType.CALL_STARTED] == 3
+        assert RecordType.OTHER not in report.record_counts
+        assert report.records_dropped == before.records_dropped + 3
+        assert report.records_converted == before.records_converted
+        assert report.gaps_observed >= before.gaps_observed | {
+            FidelityGap.CALL_STARTED_RECORDS_UNREAD,
+            FidelityGap.NON_MESSAGE_RECORDS_DROPPED,
+        }
+        assert FidelityGap.CALL_STARTED_RECORDS_UNREAD.value == "call_started_records_unread"
+        # No step gains or loses a call: toolu_99 is in the loss report alone.
+        assert result.trajectory == converted[0].trajectory
+        assert "toolu_99" not in json.dumps(result.trajectory)
+
+    def test_an_agent_setting_record_is_counted_under_its_own_name(
+        self, synthetic_session: Path, converted: Converted
+    ) -> None:
+        """Written when the CLI is started as a named agent (``claude --agent``)."""
+        session_id = converted[0].trajectory["session_id"]
+        setting = {"type": "agent-setting", "agentSetting": "example", "sessionId": session_id}
+        with synthetic_session.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(setting) + "\n")
+
+        result, report = convert_and_audit(synthetic_session)
+
+        assert report.record_counts[RecordType.AGENT_SETTING] == 1
+        assert RecordType.OTHER not in report.record_counts
+        assert report.records_dropped == converted[1].records_dropped + 1
+        assert FidelityGap.NON_MESSAGE_RECORDS_DROPPED in report.gaps_observed
+        assert result.trajectory == converted[0].trajectory
+
+    @staticmethod
+    def _with_wire_inputs(session: Path, wire: Any) -> dict[str, Any]:
+        """Put ``wire`` on the session's tool-calling assistant record; return the block's input."""
+        records = [json.loads(line) for line in session.read_text("utf-8").splitlines()]
+        holder = next(
+            record
+            for record in records
+            if record["type"] == "assistant"
+            and any(block["type"] == "tool_use" for block in record["message"]["content"])
+        )
+        block = next(b for b in holder["message"]["content"] if b["type"] == "tool_use")
+        assert block["id"] == "toolu_01"
+        holder["wireToolInputs"] = wire(block["input"]) if callable(wire) else wire
+        session.write_text("".join(json.dumps(r) + "\n" for r in records), "utf-8")
+        return block["input"]
+
+    @pytest.mark.parametrize(
+        "wire",
+        [
+            _an_equal_copy,
+            {},
+        ],
+        ids=["an equal copy", "no copy"],
+    )
+    def test_a_wire_copy_equal_to_the_blocks_input_loses_nothing(
+        self, synthetic_session: Path, converted: Converted, wire: Any
+    ) -> None:
+        self._with_wire_inputs(synthetic_session, wire)
+
+        result, report = convert_and_audit(synthetic_session)
+
+        assert report.gaps_observed == converted[1].gaps_observed
+        assert result.trajectory == converted[0].trajectory
+
+    @pytest.mark.parametrize(
+        "wire",
+        [
+            _another_input,
+            {"toolu_other": {}},
+            {"toolu_01": "text"},
+            {"toolu_01": None},
+            "text",
+            ["toolu_01"],
+            None,
+            7,
+        ],
+        ids=[
+            "another input",
+            "a call no block holds",
+            "a copy that is text",
+            "a null copy",
+            "text",
+            "a list",
+            "null",
+            "a number",
+        ],
+    )
+    def test_a_wire_copy_that_differs_is_named_and_the_blocks_input_is_stored(
+        self, synthetic_session: Path, converted: Converted, wire: Any
+    ) -> None:
+        """Seen in sessions a host starts as a named agent; where the key starts is not established."""
+        assert FidelityGap.WIRE_TOOL_INPUTS_UNREAD not in converted[1].gaps_observed
+        block_input = self._with_wire_inputs(synthetic_session, wire)
+
+        result, report = convert_and_audit(synthetic_session)
+
+        assert report.gaps_observed == converted[1].gaps_observed | {
+            FidelityGap.WIRE_TOOL_INPUTS_UNREAD
+        }
+        assert FidelityGap.WIRE_TOOL_INPUTS_UNREAD.value == "wire_tool_inputs_unread"
+        assert report.record_counts == converted[1].record_counts
+        # The stored arguments are the tool_use block's, and no artifact holds the other copy.
+        assert result.trajectory == converted[0].trajectory
+        call = next(
+            call for step in result.trajectory["steps"] for call in step.get("tool_calls") or []
+        )
+        assert call["arguments"] == block_input
+        assert "made_up_member" not in json.dumps(result.trajectory)
+
+    def test_a_block_whose_id_is_not_text_is_compared_with_nothing(self) -> None:
+        """A list or an object as a block's id is no key: the audit must not use it as one.
+
+        The conversion refuses a session with such a block today, so the
+        comparison is asked directly: it may not be the part that raises.
+        """
+        from atif_converter.application.convert_and_audit import (
+            _wire_inputs_differ,  # pyright: ignore[reportPrivateUsage]
+        )
+
+        def record(blocks: Any, wire: Any) -> dict[str, Any]:
+            return {"type": "assistant", "message": {"content": blocks}, "wireToolInputs": wire}
+
+        hostile_ids = [
+            {"type": "tool_use", "id": ["a", "list"], "input": {}},
+            {"type": "tool_use", "id": {"an": "object"}, "input": {}},
+            {"type": "tool_use", "id": 7, "input": {}},
+            {"type": "tool_use", "input": {}},
+            "text",
+            None,
+        ]
+        assert _wire_inputs_differ([record(hostile_ids, {"toolu_a": {}})])
+        assert not _wire_inputs_differ([record(hostile_ids, {})])
+        assert _wire_inputs_differ(
+            [{"type": "assistant", "message": 3, "wireToolInputs": {"a": 1}}]
+        )
+        assert not _wire_inputs_differ([{"type": "assistant", "message": 3}])
+        assert not _wire_inputs_differ([{"type": "user", "wireToolInputs": "not an assistant's"}])
+        same = {"type": "tool_use", "id": "toolu_a", "input": {"k": [1, {"n": None}]}}
+        assert not _wire_inputs_differ([record([same], {"toolu_a": {"k": [1, {"n": None}]}})])
+        # Two blocks of one id: the copy is held to the first.
+        again = {"type": "tool_use", "id": "toolu_a", "input": {"k": "second"}}
+        assert _wire_inputs_differ([record([same, again], {"toolu_a": {"k": "second"}})])
+
+    @pytest.mark.parametrize(
+        ("block_input", "copy"),
+        [
+            ({"timeout": 1}, {"timeout": True}),
+            ({"background": False}, {"background": 0}),
+            ({"limit": 1}, {"limit": 1.0}),
+            ({"lines": [1, 2]}, {"lines": [1, 2, 3]}),
+            ({"a": 1}, {"b": 1}),
+            ({"a": {"b": [None]}}, {"a": {"b": [False]}}),
+        ],
+        ids=["1 and true", "false and 0", "1 and 1.0", "a longer list", "another key", "nested"],
+    )
+    def test_a_copy_of_another_json_kind_is_not_the_blocks_input(
+        self, block_input: Any, copy: Any
+    ) -> None:
+        """Python holds ``1 == True``; as JSON the two inputs differ, so the gap is named."""
+        from atif_converter.application.convert_and_audit import (
+            _wire_inputs_differ,  # pyright: ignore[reportPrivateUsage]
+        )
+
+        def record(wire: Any) -> dict[str, Any]:
+            block = {"type": "tool_use", "id": "toolu_a", "input": block_input}
+            return {"type": "assistant", "message": {"content": [block]}, "wireToolInputs": wire}
+
+        assert _wire_inputs_differ([record({"toolu_a": copy})])
+        assert not _wire_inputs_differ([record({"toolu_a": json.loads(json.dumps(block_input))})])
+
+    def test_inputs_nested_past_the_interpreters_recursion_limit_are_compared(self) -> None:
+        from atif_converter.application.convert_and_audit import (
+            _wire_inputs_differ,  # pyright: ignore[reportPrivateUsage]
+        )
+
+        def nested(leaf: Any) -> Any:
+            value: Any = leaf
+            for _ in range(200_000):
+                value = [value]
+            return value
+
+        def record(*, leaf: Any) -> dict[str, Any]:
+            block = {"type": "tool_use", "id": "toolu_a", "input": nested(1)}
+            return {
+                "type": "assistant",
+                "message": {"content": [block]},
+                "wireToolInputs": {"toolu_a": nested(leaf)},
+            }
+
+        assert not _wire_inputs_differ([record(leaf=1)])
+        assert _wire_inputs_differ([record(leaf=True)])
+
     def test_gaps_enrichment_repaired_are_not_reported(self, converted: Converted) -> None:
         """Every step attributed and cache_creation_total surfaced: the three repairable gaps stay out."""
         result, report = converted
@@ -284,6 +505,8 @@ class TestRecordTypeTaxonomy:
             ("pr-link", RecordType.PR_LINK),
             ("started", RecordType.STARTED),
             ("result", RecordType.RESULT),
+            ("agent-setting", RecordType.AGENT_SETTING),
+            ("call-started", RecordType.CALL_STARTED),
         ],
     )
     def test_new_members_map_in_census(self, tmp_path: Path, raw: str, member: RecordType) -> None:

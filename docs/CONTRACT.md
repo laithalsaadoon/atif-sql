@@ -94,7 +94,7 @@ proofs are out of scope for the workspace.
   the session; meta.source_files lists them too.
   Claude Code 2.1.339 and later also write
   subagents/model-calls/calls.jsonl.record (every release tried from 2.1.339
-  to 2.1.346 wrote it for a session that compacted; no release note names
+  to 2.1.354 wrote it for a session that compacted; no release note names
   it): the request, the prompt, the stop reason, and the token usage of each
   model call the session made outside its main thread. Its suffix keeps it
   out of the *.jsonl readers on purpose here: read as a transcript, its
@@ -112,6 +112,22 @@ proofs are out of scope for the workspace.
   includes their cost: for a session that compacted, the two cost figures
   differ by those calls, and the record file is the only place that
   itemizes their usage.
+  A session Claude Code writes when a host starts it as a named agent
+  (its --agent option) can hold three things that are not read. A
+  call-started record holds a tool call the CLI started: it is counted under
+  its own name in loss_report.record_counts, dropped, and
+  loss_report.gaps_observed names call_started_records_unread. An assistant
+  record's wireToolInputs is a second copy of its tool calls' inputs, keyed
+  by call id. tool_calls[].arguments is the input of the tool_use block, as
+  it always was, and where a copy under wireToolInputs is another JSON value
+  than the block's input for the same call, or has no tool_use block of
+  that id in the same record to compare with (or wireToolInputs is not an
+  object), gaps_observed names wire_tool_inputs_unread. Which of the two
+  the tool ran with is not established. An agent-setting record (the name of the agent the session
+  runs as) is counted under its own name and dropped. Which releases write
+  the first two is not established: the released binary holds the name
+  call-started from 2.1.349 and the name wireToolInputs in every release
+  looked at (the oldest 2.1.330), and no recording writes either.
 - Nothing outside sessions/<id>/ belongs to a session: materialize never
   deletes, moves or writes anything under a shared corpus directory such as
   blobs/ except to add a new blob, and the raw source archive lives only in
@@ -319,7 +335,7 @@ proofs are out of scope for the workspace.
      session_id.
    - A Claude Code assistant record from the <synthetic> model (an API error
      or an interruption notice) carries no metrics (harbor 0.28.0).
-   - atif_converter.domain.schema_version.CONVERTER_SCHEMA_VERSION (currently 17) is
+   - atif_converter.domain.schema_version.CONVERTER_SCHEMA_VERSION (currently 18) is
      bumped with any change to the converter's output for the same input.
 3. Census + edges + session events are derived from RAW jsonl (never from the
    trajectory). session_events keeps, as rows and NOT as steps: Claude Code

@@ -232,13 +232,32 @@ class TestFileContract:
         assert {"text"} <= _CODEX.keys["content_block_keys"]["input_text"]
 
     def test_the_keys_the_pinned_claude_code_release_writes_are_listed(self) -> None:
-        # The pin says 2.1.346 is verified, so what 2.1.346 writes has to be in the list.
+        # The pin says 2.1.354 is verified, so what 2.1.354 writes has to be in the list.
         top = _CLAUDE.keys["top_level_keys"]
         for scope in ("assistant", "attachment", "user"):
             assert "toolLimits" in top[scope], scope
         assert "toolResultFileRefusal" in top["user"]
         # On the first user record of a subagent's transcript, from 2.1.339.
         assert "brief" in top["user"]
+        # On the user record that carries an Agent call's result, from 2.1.352.
+        assert "toolResultParts" in top["user"]
+        # On the user record that carries a Write call's result, from 2.1.352.
+        assert "toolResultWriteKind" in top["user"]
+
+    def test_what_a_session_started_as_a_named_agent_holds_is_listed(self) -> None:
+        """The names a release writes when a host starts it as a named agent.
+
+        A recording writes ``agent-setting`` (the named-agent scenario) and
+        ``ultrathink_effort`` (the keyword scenario); the other three are in
+        the fixtures only. None of them is read into a trajectory.
+        """
+        assert _CLAUDE.names["record_types"]["agent-setting"] == "dropped"
+        assert _CLAUDE.names["record_types"]["call-started"] == "dropped"
+        assert _CLAUDE.names["attachment_types"]["ultrathink_effort"] == "dropped"
+        top = _CLAUDE.keys["top_level_keys"]
+        assert {"staysIfReplyIsCut", "wireToolInputs"} <= top["assistant"]
+        assert top["agent-setting"] == {"agentSetting", "sessionId", "type"}
+        assert {"input", "name", "toolUseId", "promptUuid", "lastRowUuid"} <= top["call-started"]
 
     @pytest.mark.parametrize(
         "document",

@@ -38,12 +38,19 @@ def test_every_session_id_is_a_placeholder() -> None:
 
 def test_the_fixtures_are_stamped_with_the_verified_cli_versions() -> None:
     shapes = load_known_shapes()
+    # A model-call record file is no transcript (its suffix keeps it out of
+    # ``*.jsonl``), and its records carry the release's stamp all the same.
+    record_files = sorted(CLAUDE_FIXTURES.rglob("*.jsonl.record"))
+    assert record_files, "a fixture session holds a model-call record file"
     claude = {
         record["version"]
-        for path in CLAUDE_FIXTURES.rglob("*.jsonl")
+        for path in (*sorted(CLAUDE_FIXTURES.rglob("*.jsonl")), *record_files)
         for record in read_records(path)
         if "version" in record
     }
+    assert all("version" in record for path in record_files for record in read_records(path)), (
+        "every record of a model-call record file is stamped"
+    )
     codex = {
         record["payload"]["cli_version"]
         for path in CODEX_FIXTURES.rglob(CODEX_ROLLOUT_GLOB)
