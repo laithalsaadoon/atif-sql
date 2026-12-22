@@ -759,7 +759,7 @@ the contract, not as a redundant smoke test), and
 ## Token semantics and the pricing table
 
 **Producer:** `packages/atif-duck/src/atif_duck/infrastructure/registry.py:73-76` (the semantics)
-and `packages/atif-duck/src/atif_duck/domain/catalog.py:947` (`DEFAULT_PRICING`)
+and `packages/atif-duck/src/atif_duck/domain/catalog.py:954` (`DEFAULT_PRICING`)
 
 **Consumers:**
 
@@ -778,7 +778,7 @@ and `packages/atif-duck/src/atif_duck/domain/catalog.py:947` (`DEFAULT_PRICING`)
 # Model pricing per 1M tokens (in_rate, out_rate) at public list rates from
 # Anthropic's published pricing page.
 DEFAULT_PRICING: dict[str, tuple[float, float]] = {
-    "claude-fable-5": (10.0, 50.0),
+    "claude-fable-5-2": (8.0, 40.0),
     ...
     "claude-opus-5": (5.0, 25.0),
     ...

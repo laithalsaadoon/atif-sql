@@ -944,18 +944,32 @@ DESCRIPTIONS: dict[str, str] = {
 # Base input/output rates only: prompt-cache write and read multipliers (1.25x
 # / 2x / 0.1x of base input) are NOT modeled, matching the macro's formula,
 # which charges uncached input at the base rate and leaves cache reads free.
+#
+# The table holds every bare Claude id the converter's vendored price table
+# holds but ``claude-mythos-preview``, at that table's base rates, and
+# packages/atif-cli/tests/test_price_tables_agree.py fails when the two
+# differ, so a bare Claude id the converter learns to price gets its row here
+# in the same change. Claude Haiku 5.5 is priced by prompt length; its row is
+# the rate for a prompt of up to 100,000 tokens, so a longer one is under-charged.
 DEFAULT_PRICING: dict[str, tuple[float, float]] = {
+    "claude-fable-5-2": (8.0, 40.0),
+    "claude-mythos-5-2": (8.0, 40.0),
     "claude-fable-5": (10.0, 50.0),
     "claude-mythos-5": (10.0, 50.0),
+    "claude-mythos-5-1": (10.0, 50.0),
     "claude-fable-5-1": (10.0, 50.0),
+    "claude-opus-5-6": (4.0, 20.0),
     "claude-opus-5-5": (4.0, 20.0),
     "claude-opus-5": (5.0, 25.0),
     "claude-opus-4-8": (5.0, 25.0),
     "claude-opus-4-7": (5.0, 25.0),
     "claude-opus-4-6": (5.0, 25.0),
     "claude-opus-4-5": (5.0, 25.0),
+    "claude-sonnet-5-6": (2.0, 10.0),
     "claude-sonnet-5": (2.0, 10.0),
+    "claude-sonnet-5-5": (2.0, 10.0),
     "claude-sonnet-4-6": (3.0, 15.0),
     "claude-sonnet-4-5": (3.0, 15.0),
+    "claude-haiku-5-5": (0.1, 0.5),
     "claude-haiku-4-5": (1.0, 5.0),
 }

@@ -74,7 +74,7 @@ The catalogs (`VIEW_NAMES`, `MACRO_NAMES`, `ANALYTICS_VIEW_NAMES`,
 | `test_duck_views.py::test_view_schema_matches_describe`: `DESCRIBE` output equals `VIEW_SCHEMA` column-for-column | test | yes | `packages/atif-duck/tests/test_duck_views.py:57-65` |
 | `test_duck_views.py::test_macro_signatures_match_ddl`: regex-parses the DDL and asserts equality | test | yes | `packages/atif-duck/tests/test_duck_views.py:73-114` |
 | `test_analytics_views.py::test_analytics_macro_signatures_match_ddl`: same for the analytics half | test | yes | `packages/atif-duck/tests/test_analytics_views.py:570-585` |
-| `test_duck_views.py::test_default_pricing_matches_published_list_rates_exactly`: oracle table, key-for-key | test | yes | `packages/atif-duck/tests/test_duck_views.py:540-548` |
+| `test_duck_views.py::test_default_pricing_matches_published_list_rates_exactly`: oracle table, key-for-key | test | yes | `packages/atif-duck/tests/test_duck_views.py:551-559` |
 | `test_app.py::TestSchema` / `TestExamples`: the JSON payload tests assert against the catalog and `build_examples()`, not literals | test | no | `packages/atif-cli/tests/test_app.py:142-156` and `packages/atif-cli/tests/test_app.py:190-209` |
 
 ### Blast-radius notes
@@ -409,11 +409,15 @@ it.
 
 ## Other notable surfaces
 
-- **`DEFAULT_PRICING`** (`packages/atif-duck/src/atif_duck/domain/catalog.py:947`): models with
+- **`DEFAULT_PRICING`** (`packages/atif-duck/src/atif_duck/domain/catalog.py:954`): models with
   published list rates. A model absent here lands in `cost_estimate`'s `unpriced_steps` rather than
   being dropped, and tests pin the table: an exact oracle
-  (`packages/atif-duck/tests/test_duck_views.py:540`) and a corpus-coverage gate
-  (`packages/atif-duck/tests/test_duck_views.py:614`).
+  (`packages/atif-duck/tests/test_duck_views.py:551`), a corpus-coverage gate
+  (`packages/atif-duck/tests/test_duck_views.py:625`), and a comparison with the converter's
+  price table (`packages/atif-cli/tests/test_price_tables_agree.py:68` and
+  `packages/atif-cli/tests/test_price_tables_agree.py:80`), which fails when that
+  table holds a bare Claude id this one lacks, other than the one the test names with its reason,
+  or the two disagree on a base rate.
 - **The model registry** (`packages/atif-models/src/atif_models/domain/registry.py:352`, `:355`, and
   `:408`): `MODELS` holds each model's facts by name, `HOST_MODEL_IDS` the id each host takes
   for it, and `SIZE_ALIASES` the `(family, size)` entries, which `resolve()` at

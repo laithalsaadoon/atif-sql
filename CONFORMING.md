@@ -201,7 +201,9 @@ The CLI writes something the allowlist, `conformance/known_shapes.json`, does no
   name the exceptions (Enterprise plans until an admin allows them, the Claude apps
   gateway, some Amazon Bedrock regions). Both are priced from overrides. When no litellm
   release prices the model yet, check its rates on the vendor's pricing page and add it to
-  `OVERRIDES` in the script with that source. A step priced from an override carries
+  `OVERRIDES` in the script with that source (a bare Claude id also needs its row in
+  `DEFAULT_PRICING`; see "Prices are vendored data" in `CONTRIBUTING.md`). A step priced
+  from an override carries
   `metrics.extra.cost_source`, and the parity oracle expects that label on it and on the
   session total (`tests/test_codex_override_pricing.py` in atif-converter). When the row
   says steps used tokens and name no model, no price is missing: the conversion lost the

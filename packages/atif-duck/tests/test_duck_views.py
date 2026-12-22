@@ -523,6 +523,9 @@ _EXPECTED_PRICING: dict[str, tuple[float, float]] = {
     # Both fetched 2026-09-27 from platform.claude.com/docs/en/models/<id>/overview.
     "claude-fable-5-1": (10.0, 50.0),
     "claude-opus-5-5": (4.0, 20.0),
+    # Both read 2026-12-22T19:56Z in the pricing page's table that is named below.
+    "claude-opus-5-6": (4.0, 20.0),
+    "claude-sonnet-5-6": (2.0, 10.0),
     "claude-fable-5": (10.0, 50.0),
     "claude-mythos-5": (10.0, 50.0),
     "claude-opus-5": (5.0, 25.0),
@@ -534,6 +537,14 @@ _EXPECTED_PRICING: dict[str, tuple[float, float]] = {
     "claude-sonnet-4-6": (3.0, 15.0),
     "claude-sonnet-4-5": (3.0, 15.0),
     "claude-haiku-4-5": (1.0, 5.0),
+    # The five below read 2026-12-22T19:56Z in the "Model pricing" table of
+    # platform.claude.com/docs/en/about-claude/pricing.md. Claude Haiku 5.5 has
+    # two rows there; this is the one "for prompts up to 100,000 tokens".
+    "claude-fable-5-2": (8.0, 40.0),
+    "claude-mythos-5-2": (8.0, 40.0),
+    "claude-mythos-5-1": (10.0, 50.0),
+    "claude-sonnet-5-5": (2.0, 10.0),
+    "claude-haiku-5-5": (0.1, 0.5),
 }
 
 
@@ -616,8 +627,8 @@ def test_default_pricing_covers_no_unpriced_agent_steps(
 ) -> None:
     """Every model the fixture corpus actually uses must be priced.
 
-    Guards the DEFAULT_PRICING/corpus drift that left 99.19% of the live
-    store's model-carrying steps unpriced (414,128 of 417,508). Only agent
+    Guards the DEFAULT_PRICING/corpus drift that once left nearly every
+    model-carrying step of a real store unpriced. Only agent
     steps carry a model_name.
     """
     unpriced = con.execute(

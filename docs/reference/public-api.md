@@ -235,10 +235,11 @@ DEFAULT_PRICING: dict[str, tuple[float, float]] = {
 
 The price table the `cost_estimate` macro joins against. It holds dollars per million input and
 output tokens for each Claude model it knows, at base rates, with cache reads charged at zero. A model absent from
-it is counted in the macro's `unpriced_steps`. `sessions.total_cost_usd` doesn't read this table; it
-comes from the converter's vendored prices.
+it is counted in the macro's `unpriced_steps`. Claude Haiku 5.5 is priced by prompt length, and
+its row is the rate for a prompt of up to 100,000 tokens, so a longer prompt is under-charged.
+`sessions.total_cost_usd` doesn't read this table; it comes from the converter's vendored prices.
 
-`packages/atif-duck/src/atif_duck/domain/catalog.py:947-961`
+`packages/atif-duck/src/atif_duck/domain/catalog.py:954-975`
 
 ### `DomainError`
 
