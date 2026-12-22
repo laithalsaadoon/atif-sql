@@ -158,18 +158,18 @@ sequenceDiagram
    the base views, the embeddings surface, the macros, the authorship macro with its views and the
    `session_briefs` macro, the `find_text` macro, the analytics views, and the analytics macros.
    Each later stage binds against the earlier one at `CREATE` time
-   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2432-2454`).
+   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2621-2643`).
 6. On the per-session path, the raw readers materialize `meta.json`, the edges, and
    `loss_report.json` as TEMP TABLEs over `<corpus_root>/sessions/`. An old-layout session whose
    own Parquet files are current is read lazily with `read_parquet`, and every other session is
    parsed from its stored trajectory into a TEMP TABLE; the two sets are unioned into one raw view
-   per surface (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:642`). The parse cost
+   per surface (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:643`). The parse cost
    is paid on every invocation, which is why the lake is the default. A session directory missing
    its `meta.json` contributes nothing to any view, the read-side half of flow 1's meta-last write
-   order (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:748-754`).
+   order (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:749-755`).
 7. The embeddings step `ATTACH`es the Lance store through the lance extension
-   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1778`) and reads the
-   store's stamped `model` and `dim` back out (`:1818`) before creating any view over it. A store
+   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1779`) and reads the
+   store's stamped `model` and `dim` back out (`:1819`) before creating any view over it. A store
    written by a different provider or width raises instead of binding, because vectors from
    different models live in incompatible spaces and would return numerically valid but meaningless
    cosine scores (`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:83`).
@@ -260,7 +260,7 @@ a model.
    (`packages/atif-cli/src/atif_cli/find.py:67-78`, `:247`).
 5. `read` resolves the id or prefix against `steps` (`packages/atif-cli/src/atif_cli/read.py:650`),
    plans the window of steps (`:214`), reads it through the `transcript` table macro (`:611`,
-   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2257`), and shares a character
+   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2442`), and shares a character
    budget across the steps (`packages/atif-cli/src/atif_cli/read.py:391`). It prints what it cut
    and the flags that continue.
 6. `describe` checks the name against the static catalog, then reads the view's columns, row

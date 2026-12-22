@@ -135,11 +135,11 @@ console script declared at `pyproject.toml:74`.
 | `CorpusMaterializer` | atif-corpus | `read_watermark` | `packages/atif-corpus/src/atif_corpus/application/materialize.py:425` |
 | `CorpusMaterializer` | atif-corpus | `scan_source_root` | `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:387` |
 | `CorpusMaterializer` | atif-corpus | `build_plan` | `packages/atif-corpus/src/atif_corpus/domain/sessions.py:218` |
-| `DuckRegistry` | atif-duck | `register` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2341` |
+| `DuckRegistry` | atif-duck | `register` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2526` |
 | `DuckRegistry` | atif-duck | `register_lake_raw` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1140` |
-| `DuckRegistry` | atif-duck | `register_views` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1029` |
-| `DuckRegistry` | atif-duck | `register_vss` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1700` |
-| `DuckRegistry` | atif-duck | `register_macros` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2016` |
+| `DuckRegistry` | atif-duck | `register_views` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1030` |
+| `DuckRegistry` | atif-duck | `register_vss` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1701` |
+| `DuckRegistry` | atif-duck | `register_macros` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2141` |
 | `DuckRegistry` | atif-duck | `register_authorship` | `packages/atif-duck/src/atif_duck/infrastructure/authorship.py:118` |
 | `DuckRegistry` | atif-duck | `register_find_text` | `packages/atif-duck/src/atif_duck/infrastructure/find_text.py:210` |
 | `DuckRegistry` | atif-duck | `register_analytics` | `packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191` |
@@ -174,7 +174,7 @@ console script declared at `pyproject.toml:74`.
 `register` binds the raw relations (through `register_lake_raw` when a lake is attached), then
 calls the other registrars in binding order: the views, the embeddings surface, the macros, the
 authorship surface, `find_text`, and the analytics pair
-(`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2432-2454`).
+(`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2621-2643`).
 `run_analyze` dispatches all six model stages from one table at
 `packages/atif-analytics/src/atif_analytics/application/analyze.py:224-231`.
 

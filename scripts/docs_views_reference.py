@@ -91,8 +91,8 @@ START_HERE: tuple[tuple[str, tuple[str, ...], str], ...] = (
         ("sessions", "cost_estimate", "model_used"),
         (
             "`sessions.total_cost_usd` is the estimate from token counts and "
-            "`sessions.reported_cost_usd` is what Claude Code recorded. `cost_estimate` is a "
-            "second estimate that charges cache reads at zero, so it is a lower bound."
+            "`sessions.reported_cost_usd` is what Claude Code recorded. `cost_estimate` gives two "
+            "more, one with every cache write at the 5-minute rate and one at the 1-hour rate."
         ),
     ),
     (

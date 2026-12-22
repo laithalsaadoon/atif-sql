@@ -20,6 +20,7 @@ import inspect
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import pytest
@@ -449,8 +450,10 @@ def test_cost_estimate_positive_and_prefix_matched(
 ) -> None:
     """Session 2 carries a DATED model id; the pricing join must strip it.
 
-    haiku pricing (1.0, 5.0): uncached input = 1000 - 300 = 700 tokens.
-    (700 * 1.0 + 200 * 5.0) / 1e6 = 0.0017 USD.
+    haiku pricing (1.0, 5.0, 0.1, 1.25, 2.0): of the step's 1000 prompt
+    tokens 300 are cache hits and 100 cache writes, so 600 are uncached.
+    (600 * 1.0 + 300 * 0.1 + 100 * 1.25 + 200 * 5.0) / 1e6 = 0.001755 USD,
+    and 0.00183 with the writes at the 1-hour rate.
 
     Also pins the trust signal's reachability: both counters skip steps with
     no model_name, so session 2's USER step lands in NEITHER bucket and
@@ -459,12 +462,14 @@ def test_cost_estimate_positive_and_prefix_matched(
     unreachable for any session containing a single user message.
     """
     row = con.execute(
-        "SELECT est_cost_usd, priced_steps, unpriced_steps FROM cost_estimate(?)",
+        "SELECT est_cost_usd, priced_steps, unpriced_steps, est_cost_usd_high "
+        "FROM cost_estimate(?)",
         [SESSION_IDS[1]],
     ).fetchone()
     assert row is not None
-    assert row[0] == pytest.approx(0.0017)
+    assert row[0] == pytest.approx(0.001755)
     assert (row[1], row[2]) == (1, 0)
+    assert row[3] == pytest.approx(0.00183)
     # Session 2 has a user step that carries no model; it must not inflate
     # either counter.
     user_steps = con.execute(
@@ -473,14 +478,250 @@ def test_cost_estimate_positive_and_prefix_matched(
     ).fetchone()
     assert user_steps is not None
     assert user_steps[0] == 1
-    # Session 1 is all claude-opus-4-6 at (5.0, 25.0). Its four agent steps sum
-    # to 97,953 uncached input and 1,244 completion tokens, so the estimate is
-    # (97953 * 5.0 + 1244 * 25.0) / 1e6. Asserted EXACTLY, not merely positive:
-    # a positivity check passes at any rate, so a 20x error on the one model
-    # every cost test exercises would go unseen.
-    opus = con.execute("SELECT est_cost_usd FROM cost_estimate(?)", [SESSION_IDS[0]]).fetchone()
+    # Session 1 is all claude-opus-4-6 at (5.0, 25.0, 0.5, 6.25, 10.0). Its four
+    # agent steps sum to 106 uncached input, 123,118 cache-hit, 97,847
+    # cache-write and 1,244 completion tokens, so the estimate is
+    # (106 * 5.0 + 123118 * 0.5 + 97847 * 6.25 + 1244 * 25.0) / 1e6, and the
+    # high one has the writes at 10.0. Asserted EXACTLY, not merely positive: a
+    # positivity check passes at any rate, so a 20x error on the one model every
+    # cost test exercises would go unseen.
+    opus = con.execute(
+        "SELECT est_cost_usd, est_cost_usd_high FROM cost_estimate(?)", [SESSION_IDS[0]]
+    ).fetchone()
     assert opus is not None
-    assert opus[0] == pytest.approx(0.520865)
+    assert opus[0] == pytest.approx(0.70473275)
+    assert opus[1] == pytest.approx(1.071659)
+
+
+def test_cost_estimate_charges_each_token_class_at_its_own_rate(corpus_root: Path) -> None:
+    """One rate at a time: the estimate moves by that class's tokens and no others.
+
+    Session 2's one agent step holds 600 uncached input, 300 cache-hit, 100
+    cache-write and 200 completion tokens. A row with a single rate set to 1.0
+    per million and the rest 0 prices exactly that class, so a rate applied to
+    the wrong column, or a class charged twice, shows as a wrong count here. A
+    row may not put the 1-hour write rate below the 5-minute one, so the
+    5-minute rate is told apart by the row that sets both.
+    """
+    expected = {
+        (1.0, 0.0, 0.0, 0.0, 0.0): (600, 600),
+        (0.0, 1.0, 0.0, 0.0, 0.0): (200, 200),
+        (0.0, 0.0, 1.0, 0.0, 0.0): (300, 300),
+        (0.0, 0.0, 0.0, 0.0, 1.0): (0, 100),
+        (0.0, 0.0, 0.0, 1.0, 1.0): (100, 100),
+    }
+    for rates, (low_tokens, high_tokens) in expected.items():
+        connection = duckdb.connect(":memory:")
+        register(connection, corpus_root, pricing={"claude-haiku-4-5": rates})
+        row = connection.execute(
+            "SELECT est_cost_usd, est_cost_usd_high FROM cost_estimate(?)", [SESSION_IDS[1]]
+        ).fetchone()
+        assert row is not None
+        assert row[0] == pytest.approx(low_tokens / 1e6), rates
+        assert row[1] == pytest.approx(high_tokens / 1e6), rates
+
+
+def test_cost_estimate_keeps_a_two_rate_row_at_the_estimate_it_gave(corpus_root: Path) -> None:
+    """A caller's (in_rate, out_rate) row prices as it did before cache rates.
+
+    That holds for a step whose cached and written counts fit inside its
+    prompt count, as every step here does; where they do not fit, uncached
+    input is zero where it used to be negative.
+    Cache hits are charged nothing and cache writes the input rate, so session
+    1 at (5.0, 25.0) is (97953 * 5.0 + 1244 * 25.0) / 1e6: the 106 uncached
+    and 97,847 cache-write tokens at the input rate, the 123,118 cache hits at
+    nothing. With one write rate there is one estimate, so the two columns
+    agree.
+    """
+    connection = duckdb.connect(":memory:")
+    register(connection, corpus_root, pricing={"claude-opus-4-6": (5.0, 25.0)})
+    row = connection.execute(
+        "SELECT est_cost_usd, est_cost_usd_high FROM cost_estimate(?)", [SESSION_IDS[0]]
+    ).fetchone()
+    assert row is not None
+    assert row[0] == pytest.approx(0.520865)
+    assert row[1] == pytest.approx(0.520865)
+
+
+def _reprice_session_two(corpus_root: Path, model: str, metrics: dict[str, int]) -> None:
+    """Put session 2's one agent step on ``model`` with the given token counts."""
+    path = corpus_root / "sessions" / SESSION_IDS[1] / "trajectory.json"
+    trajectory = json.loads(path.read_text())
+    trajectory["agent"]["model_name"] = model
+    (step,) = [step for step in trajectory["steps"] if step["source"] == "agent"]
+    step["model_name"] = model
+    step["metrics"]["prompt_tokens"] = metrics["prompt"]
+    step["metrics"]["cached_tokens"] = metrics["reads"]
+    step["metrics"]["completion_tokens"] = metrics["completion"]
+    step["metrics"]["extra"]["cache_creation_input_tokens"] = metrics["writes"]
+    path.write_text(json.dumps(trajectory, separators=(",", ":")))
+
+
+@pytest.mark.parametrize(
+    ("metrics", "low", "high"),
+    [
+        # 100,000 prompt tokens is not over the length: the first row's rates.
+        # (30000 * 0.1 + 60000 * 0.01 + 10000 * 0.125 + 1000 * 0.5) / 1e6, and the
+        # writes at 0.2.
+        (
+            {"prompt": 100_000, "reads": 60_000, "writes": 10_000, "completion": 1_000},
+            0.00535,
+            0.0061,
+        ),
+        # One token more is over it, cache hits and writes counted: the second row's.
+        # (30001 * 0.5 + 60000 * 0.05 + 10000 * 0.625 + 1000 * 2.5) / 1e6, and the
+        # writes at 1.0.
+        (
+            {"prompt": 100_001, "reads": 60_000, "writes": 10_000, "completion": 1_000},
+            0.0267505,
+            0.0305005,
+        ),
+        # (30000 * 0.5 + 100000 * 0.05 + 20000 * 0.625 + 1000 * 2.5) / 1e6, and the
+        # writes at 1.0.
+        (
+            {"prompt": 150_000, "reads": 100_000, "writes": 20_000, "completion": 1_000},
+            0.035,
+            0.0425,
+        ),
+    ],
+)
+def test_cost_estimate_prices_a_long_haiku_5_5_prompt_at_its_higher_rates(
+    corpus_root: Path, metrics: dict[str, int], low: float, high: float
+) -> None:
+    """Claude Haiku 5.5 is priced by prompt length, and the default table holds both rows.
+
+    The length is every input token of the request, so a prompt that is long
+    only because of its cache hits pays the higher rates on all of it.
+    """
+    _reprice_session_two(corpus_root, "claude-haiku-5-5", metrics)
+    connection = duckdb.connect(":memory:")
+    register(connection, corpus_root)
+    row = connection.execute(
+        "SELECT est_cost_usd, priced_steps, unpriced_steps, est_cost_usd_high "
+        "FROM cost_estimate(?)",
+        [SESSION_IDS[1]],
+    ).fetchone()
+    assert row is not None
+    assert (row[1], row[2]) == (1, 0)
+    assert row[0] == pytest.approx(low)
+    assert row[3] == pytest.approx(high)
+
+
+def test_a_caller_s_eleven_number_row_prices_a_second_tier(corpus_root: Path) -> None:
+    """The tier is a form of a row, not a property of one model's name."""
+    row = (1.0, 0.0, 0.0, 0.0, 0.0, 500, 3.0, 0.0, 0.0, 0.0, 0.0)
+    connection = duckdb.connect(":memory:")
+    register(connection, corpus_root, pricing={"claude-haiku-4-5": row})
+    # Session 2's step has a 1,000-token prompt, 600 of it uncached: over 500, so 3.0.
+    got = connection.execute(
+        "SELECT est_cost_usd, est_cost_usd_high FROM cost_estimate(?)", [SESSION_IDS[1]]
+    ).fetchone()
+    assert got is not None
+    assert got[0] == pytest.approx(600 * 3.0 / 1e6)
+    assert got[1] == pytest.approx(600 * 3.0 / 1e6)
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        (),
+        (5.0,),
+        (5.0, 25.0, 0.5),
+        (5.0, 25.0, 0.5, 6.25),
+        (5.0, 25.0, 0.5, 6.25, 10.0, 200_000),
+        (5.0, 25.0, 0.5, 6.25, 10.0, 200_000, 10.0, 37.5, 1.0, 12.5),
+        (5.0, 25.0, 0.5, 6.25, 10.0, 200_000, 10.0, 37.5, 1.0, 12.5, 20.0, 1.0),
+        "12345",
+        ("5.0", "25.0"),
+        (5.0, None),
+        (True, 25.0),
+        (-5.0, 25.0),
+        (float("nan"), 25.0),
+        (5.0, float("inf")),
+        (10**400, 25.0),
+        (5.0, 25.0, 0.5, 10.0, 6.25),
+        (5.0, 25.0, 0.5, 6.25, 10.0, 0, 10.0, 37.5, 1.0, 12.5, 20.0),
+        (5.0, 25.0, 0.5, 6.25, 10.0, 200_000, 10.0, 37.5, 1.0, 20.0, 12.5),
+    ],
+)
+def test_a_pricing_row_that_is_no_row_of_rates_is_refused(corpus_root: Path, row: Any) -> None:
+    """A row with a rate missing, or a value that is no rate, is an error that names the model.
+
+    Never a token class priced at nothing, a rate read out of a string, or a
+    second estimate that is the lower one.
+    """
+    connection = duckdb.connect(":memory:")
+    with pytest.raises(ValueError, match="claude-opus-4-6"):
+        register(connection, corpus_root, pricing={"claude-opus-4-6": row})
+
+
+def test_cost_estimate_high_is_never_below_the_estimate(con: duckdb.DuckDBPyConnection) -> None:
+    """The 1-hour write rate is the higher one, so the second estimate is the upper one."""
+    for session_id in SESSION_IDS:
+        row = con.execute(
+            "SELECT est_cost_usd, est_cost_usd_high FROM cost_estimate(?)", [session_id]
+        ).fetchone()
+        assert row is not None
+        assert row[0] <= row[1], session_id
+
+
+def test_cost_estimate_takes_a_session_id_from_a_caller_s_alias(
+    con: duckdb.DuckDBPyConnection,
+) -> None:
+    """A correlated call prices each session alone.
+
+    DuckDB puts the argument into the macro's body as written. A body that
+    read ``steps s`` and filtered on ``session_id`` took a caller's
+    ``s.session_id``, or its bare ``session_id``, for its own column and
+    returned the sum over every session on each row.
+    """
+    for argument in ("s.session_id", "session_id"):
+        rows = con.execute(
+            "SELECT s.session_id, c.est_cost_usd, c.est_cost_usd_high "
+            "FROM (SELECT DISTINCT session_id FROM steps) s, "
+            f"LATERAL cost_estimate({argument}) c"
+        ).fetchall()
+        assert {row[0] for row in rows} >= set(SESSION_IDS[:2]), argument
+        for session_id, low, high in rows:
+            alone = con.execute(
+                "SELECT est_cost_usd, est_cost_usd_high FROM cost_estimate(?)", [session_id]
+            ).fetchone()
+            assert alone == (low, high), (argument, session_id)
+        assert len({row[1] for row in rows if row[0] in SESSION_IDS[:2]}) == 2, argument
+
+
+@pytest.mark.parametrize(
+    ("pricing", "priced", "low"),
+    [
+        # No row holds a tier, and the model's own five-rate row prices its step:
+        # (600 * 5.0 + 300 * 0.5 + 100 * 6.25 + 50 * 25.0) / 1e6.
+        ({"__no_tier__": (5.0, 25.0, 0.5, 6.25, 10.0)}, 1, 0.005025),
+        # No row at all: the step is unpriced, not priced at nothing.
+        ({}, 0, None),
+    ],
+)
+def test_a_placeholder_row_matches_no_model_name(
+    corpus_root: Path, pricing: dict[str, tuple[float, ...]], priced: int, low: float | None
+) -> None:
+    """An empty ``VALUES`` list is not SQL, so each list gets a row when it has none.
+
+    That row's model is NULL, which no name equals: a step whose model is
+    named as the placeholder once was is priced from its own row or counted
+    unpriced.
+    """
+    name = "__no_tier__" if pricing else "__no_pricing__"
+    _reprice_session_two(
+        corpus_root, name, {"prompt": 1_000, "reads": 300, "writes": 100, "completion": 50}
+    )
+    connection = duckdb.connect(":memory:")
+    register(connection, corpus_root, pricing=pricing)
+    row = connection.execute(
+        "SELECT est_cost_usd, priced_steps, unpriced_steps FROM cost_estimate(?)",
+        [SESSION_IDS[1]],
+    ).fetchone()
+    assert row is not None
+    assert (row[1], row[2]) == (priced, 1 - priced)
+    assert row[0] == (pytest.approx(low) if low is not None else None)
 
 
 def test_cost_estimate_reports_unpriced_steps(corpus_root: Path) -> None:
@@ -559,37 +800,40 @@ def test_cost_estimate_leaves_a_synthetic_step_out_of_unpriced_steps(corpus_root
 
 
 #: Every model DEFAULT_PRICING is expected to carry, with the published per-1M
-#: (input, output) list rates. Transcribed from Anthropic's pricing page rather
-#: than from the table under test, so this is an independent oracle. Compared
-#: for EQUALITY, not containment: a subset check lets an entry be deleted or
-#: mispriced without any test noticing, and the fixture corpus's own model
-#: (claude-opus-4-6) sits in exactly that blind spot.
-_EXPECTED_PRICING: dict[str, tuple[float, float]] = {
-    # Both fetched 2026-09-27 from platform.claude.com/docs/en/models/<id>/overview.
-    "claude-fable-5-1": (10.0, 50.0),
-    "claude-opus-5-5": (4.0, 20.0),
-    # Both read 2026-12-22T19:56Z in the pricing page's table that is named below.
-    "claude-opus-5-6": (4.0, 20.0),
-    "claude-sonnet-5-6": (2.0, 10.0),
-    "claude-fable-5": (10.0, 50.0),
-    "claude-mythos-5": (10.0, 50.0),
-    "claude-opus-5": (5.0, 25.0),
-    "claude-opus-4-8": (5.0, 25.0),
-    "claude-opus-4-7": (5.0, 25.0),
-    "claude-opus-4-6": (5.0, 25.0),
-    "claude-opus-4-5": (5.0, 25.0),
-    "claude-sonnet-5": (2.0, 10.0),
-    "claude-sonnet-4-6": (3.0, 15.0),
-    "claude-sonnet-4-5": (3.0, 15.0),
-    "claude-haiku-4-5": (1.0, 5.0),
-    # The five below read 2026-12-22T19:56Z in the "Model pricing" table of
-    # platform.claude.com/docs/en/about-claude/pricing.md. Claude Haiku 5.5 has
-    # two rows there; this is the one "for prompts up to 100,000 tokens".
-    "claude-fable-5-2": (8.0, 40.0),
-    "claude-mythos-5-2": (8.0, 40.0),
-    "claude-mythos-5-1": (10.0, 50.0),
-    "claude-sonnet-5-5": (2.0, 10.0),
-    "claude-haiku-5-5": (0.1, 0.5),
+#: list rates: (input, output, cache hit, 5-minute cache write, 1-hour cache
+#: write). Transcribed from Anthropic's pricing page rather than from the table
+#: under test, so this is an independent oracle. Compared for EQUALITY, not
+#: containment: a subset check lets an entry be deleted or mispriced without
+#: any test noticing, and the fixture corpus's own model (claude-opus-4-6) sits
+#: in exactly that blind spot.
+#:
+#: Every row was read 2026-12-22T19:56Z in the "Model pricing" table of
+#: platform.claude.com/docs/en/about-claude/pricing.md, whose columns are base
+#: input, 5-minute cache writes, 1-hour cache writes, cache hits and output.
+#: Claude Haiku 5.5 has two rows there, "for prompts up to 100,000 tokens" and
+#: "for prompts over 100,000 tokens"; its row here is the first, the length,
+#: then the second.
+_EXPECTED_PRICING: dict[str, tuple[float, ...]] = {
+    "claude-fable-5-2": (8.0, 40.0, 0.20, 10.0, 16.0),
+    "claude-mythos-5-2": (8.0, 40.0, 0.20, 10.0, 16.0),
+    "claude-fable-5-1": (10.0, 50.0, 0.25, 12.50, 20.0),
+    "claude-mythos-5-1": (10.0, 50.0, 0.25, 12.50, 20.0),
+    "claude-fable-5": (10.0, 50.0, 1.0, 12.50, 20.0),
+    "claude-mythos-5": (10.0, 50.0, 1.0, 12.50, 20.0),
+    "claude-opus-5-6": (4.0, 20.0, 0.20, 5.0, 8.0),
+    "claude-opus-5-5": (4.0, 20.0, 0.20, 5.0, 8.0),
+    "claude-opus-5": (5.0, 25.0, 0.50, 6.25, 10.0),
+    "claude-opus-4-8": (5.0, 25.0, 0.50, 6.25, 10.0),
+    "claude-opus-4-7": (5.0, 25.0, 0.50, 6.25, 10.0),
+    "claude-opus-4-6": (5.0, 25.0, 0.50, 6.25, 10.0),
+    "claude-opus-4-5": (5.0, 25.0, 0.50, 6.25, 10.0),
+    "claude-sonnet-5-6": (2.0, 10.0, 0.10, 2.50, 4.0),
+    "claude-sonnet-5-5": (2.0, 10.0, 0.10, 2.50, 4.0),
+    "claude-sonnet-5": (2.0, 10.0, 0.20, 2.50, 4.0),
+    "claude-sonnet-4-6": (3.0, 15.0, 0.30, 3.75, 6.0),
+    "claude-sonnet-4-5": (3.0, 15.0, 0.30, 3.75, 6.0),
+    "claude-haiku-5-5": (0.10, 0.50, 0.01, 0.125, 0.20, 100_000, 0.50, 2.50, 0.05, 0.625, 1.0),
+    "claude-haiku-4-5": (1.0, 5.0, 0.10, 1.25, 2.0),
 }
 
 
@@ -605,15 +849,24 @@ def test_default_pricing_matches_published_list_rates_exactly() -> None:
 
 
 def test_default_pricing_rates_are_sane() -> None:
-    """Output tokens always cost more than input, and no rate is zero/negative.
+    """Every row holds five rates in the order the vendor's prices put them.
 
-    A transposed or zeroed pair still joins cleanly and still reports
+    A cache hit costs less than input, a 5-minute write more than input, a
+    1-hour write more than a 5-minute one, and output more than input. A
+    transposed or zeroed rate still joins cleanly and still reports
     unpriced_steps = 0, so the only thing standing between a typo and a
     confidently wrong cost estimate is this check.
     """
-    for model, (in_rate, out_rate) in DEFAULT_PRICING.items():
-        assert in_rate > 0, model
-        assert out_rate > in_rate, model
+    for model, row in DEFAULT_PRICING.items():
+        assert len(row) in (5, 11), model
+        tiers = [row[:5]] if len(row) == 5 else [row[:5], row[6:]]
+        for in_rate, out_rate, read_rate, write_5m_rate, write_1h_rate in tiers:
+            assert 0 < read_rate < in_rate < write_5m_rate < write_1h_rate, model
+            assert out_rate > in_rate, model
+        if len(row) == 11:
+            # The second tier starts at a real prompt length and costs more.
+            assert row[5] >= 1, model
+            assert all(above > below for below, above in zip(row[:5], row[6:], strict=True)), model
 
 
 def test_cost_estimate_trust_signal_is_reachable_and_discriminating(

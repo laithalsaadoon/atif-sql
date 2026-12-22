@@ -22,7 +22,7 @@ and two sample rows from your own corpus.
 | Steps: what was said, in order | [`steps`](#steps), [`transcript`](#transcript), [`subagent_steps`](#subagent_steps) | `steps` has one row per step with its message text. `transcript` returns a step range with each step's tool calls and results joined. `subagent_steps` keeps the sub-agent steps only. |
 | Tool calls: what the agent ran and what came back | [`tool_calls`](#tool_calls), [`tool_results`](#tool_results), [`tool_rank`](#tool_rank) | Join `tool_calls` to `tool_results` on `tool_use_id`. `tool_rank` counts calls per tool. |
 | Human turns: what a person typed | [`human_turns`](#human_turns), [`user_steps`](#user_steps) | `human_turns` holds the main-chain steps a person wrote. `user_steps` holds every user-role step, the machine-written ones included, with its `author`. |
-| Costs: what a session cost | [`sessions`](#sessions), [`cost_estimate`](#cost_estimate), [`model_used`](#model_used) | `sessions.total_cost_usd` is the estimate from token counts and `sessions.reported_cost_usd` is what Claude Code recorded. `cost_estimate` is a second estimate that charges cache reads at zero, so it is a lower bound. |
+| Costs: what a session cost | [`sessions`](#sessions), [`cost_estimate`](#cost_estimate), [`model_used`](#model_used) | `sessions.total_cost_usd` is the estimate from token counts and `sessions.reported_cost_usd` is what Claude Code recorded. `cost_estimate` gives two more, one with every cache write at the 5-minute rate and one at the 1-hour rate. |
 | A topic: the steps that best match a few words | [`search_text`](#search_text) | Ranked by relevance over the text index. Word forms match, and no model is called. `atif-sql search` runs it. |
 | A topic worded differently: the steps that match its words, raised by meaning | [`hybrid_search`](#hybrid_search) | The `search_text` ranking fused by rank with the embeddings' ranking, the first leading. It takes the query's vector as an argument. `atif-sql search --mode hybrid` embeds the text and runs it, which is free under the `gemma` provider and paid under each of the others. |
 | Words: every step that holds an exact term | [`find_text`](#find_text) | A scan with no index: pass it a time window. `atif-sql find` runs it. |
@@ -803,7 +803,7 @@ pass it by name, as in `search_text('lake rebuild', 10, since_ts := ago('7 days'
 | --- | --- | --- | --- |
 | [`ago(interval_text)`](#ago) | scalar | `core` | Timestamp N ago; use in filters like WHERE ts >= ago('7 days'). |
 | [`model_used(sid)`](#model_used) | scalar | `core` | Model name one session used. |
-| [`cost_estimate(sid)`](#cost_estimate) | table | `core` | Estimated USD cost of one session from token counts and pricing, as (`est_cost_usd`, `priced_steps`, `unpriced_steps`). |
+| [`cost_estimate(sid)`](#cost_estimate) | table | `core` | Estimated USD cost of one session as (`est_cost_usd`, `priced_steps`, `unpriced_steps`, `est_cost_usd_high`). |
 | [`tool_rank(last_n_days)`](#tool_rank) | table | `core` | Tool call counts over the last N days, most used first. |
 | [`todo_velocity(sid)`](#todo_velocity) | scalar | `core` | Completed-to-distinct-subject todo ratio for one session. |
 | [`subagent_fanout(sid)`](#subagent_fanout) | scalar | `core` | Number of Task/Agent subagent launches in one session. |
@@ -843,7 +843,7 @@ SELECT model_used((SELECT session_id FROM sessions LIMIT 1)) AS model_used
 
 ### `cost_estimate`
 
-`cost_estimate(sid)` is a table macro. Requires `core`. Estimated USD cost of one session from token counts and pricing, as (`est_cost_usd`, `priced_steps`, `unpriced_steps`).
+`cost_estimate(sid)` is a table macro. Requires `core`. Estimated USD cost of one session as (`est_cost_usd`, `priced_steps`, `unpriced_steps`, `est_cost_usd_high`).
 
 ```sql
 SELECT * FROM cost_estimate((SELECT session_id FROM sessions LIMIT 1)) LIMIT 10

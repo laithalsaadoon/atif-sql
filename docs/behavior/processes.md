@@ -174,7 +174,7 @@ differ:
    `agent.extra`: `parent_thread_id`, `agent_nickname`, `agent_path`, and `spawn_depth`
    (`packages/atif-converter/src/atif_converter/domain/codex_enrichment.py:145-153`). The
    `subagents` view reads `parent_thread_id` to list the session under its parent
-   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1494-1501`).
+   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1495-1502`).
 4. Each request is named and priced with the model of the turn it belongs to, so a session that
    changed models mid-way carries each step's own
    (`packages/atif-converter/src/atif_converter/domain/codex_conversion.py:26-28`).
@@ -274,14 +274,14 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:2128`
    `read_json` for the rest, unioned per surface),
    gating trajectory, edges, and loss on `meta.json` presence so a torn session
    directory contributes nothing to any view:
-   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:642`.
+   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:643`.
 5. Create the core views, then bind `message_embeddings` over the Lance store
    guard-before-bind: a store written by another provider raises rather than
-   returning numerically valid garbage cosine scores (`:1029`, `:1700`).
+   returning numerically valid garbage cosine scores (`:1030`, `:1701`).
 6. Create the macros and the authorship views (`user_steps`, `human_turns`,
    `session_outcomes`), then the `find_text` macro, then the analytics views and analytics macros over the
    analytics parquets, which bind against both the parquets and the base views
-   (`:2016`, `packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191`).
+   (`:2141`, `packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191`).
 7. Harden the connection in a fixed order (the memory cap, thread count and
    private spill directory were set before step 4, since registration is what
    needs them): a directory allowlist holding only the spill area, a file
@@ -314,7 +314,7 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:2128`
 
 ### Related
 
-- `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2341`
+- `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2526`
 - `packages/atif-duck/src/atif_duck/domain/catalog.py:59`
 - `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:56`
 - `packages/atif-cli/src/atif_cli/output.py:478`
@@ -345,7 +345,7 @@ Entry point: `packages/atif-cli/src/atif_cli/read.py:680`
 5. Read the window through the `transcript` table macro with the session id
    and the bounds bound as parameters, so each filter reaches the stored rows
    before the join (`:611`,
-   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2257`).
+   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2442`).
 6. For the text format, leave out of each tool result the `[stdout]` block
    that repeats it (`packages/atif-cli/src/atif_cli/read.py:274`, `:353`);
    JSON keeps the stored text and marks the result `stdout_repeat`.
@@ -359,7 +359,7 @@ Entry point: `packages/atif-cli/src/atif_cli/read.py:680`
 
 ### Related
 
-- `packages/atif-duck/src/atif_duck/domain/catalog.py:757`
+- `packages/atif-duck/src/atif_duck/domain/catalog.py:763`
 - `packages/atif-cli/src/atif_cli/errors.py:30`
 
 ## `analyze`: orchestrate the analytics stages
@@ -810,7 +810,7 @@ rule, and the output has the same shape:
    artifacts with a warning), then register the full catalog on a fresh
    in-memory connection; a registration failure or a provider mismatch leaves
    through the classified-error path (a provider mismatch exits 65):
-   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2341`,
+   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2526`,
    `packages/atif-cli/src/atif_cli/duck_errors.py:81`. `--all-corpora` scopes
    the steps to every corpus the lake holds and binds `message_embeddings`
    over each corpus's store (`register_vss_stores`).
@@ -852,7 +852,7 @@ rule, and the output has the same shape:
 
 ### Related
 
-- `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1700`
+- `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1701`
 - `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:56`
 - `packages/atif-cli/src/atif_cli/errors.py:30`
 
