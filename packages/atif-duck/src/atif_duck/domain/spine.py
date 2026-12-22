@@ -1,0 +1,309 @@
+# SPDX-License-Identifier: Apache-2.0
+
+"""The ATIF v2 spine: the lake's base tables, their columns, and their types as trees.
+
+The lake's base is the four tables of upstream's warehouse projection
+(``sessions``, ``trajectories``, ``steps``, ``actions``; see
+:mod:`atif_duck.domain.atif_v2`), plus one table of this project's own,
+``extensions``, for the top-level ``extension`` records the projection leaves
+to each deployment. This module turns the generated column listing into what
+the loader and the lake need:
+
+* :data:`SPINE_TABLES`: each table's upstream columns, then the few columns
+  the lake adds (:data:`LAKE_LOCAL_COLUMNS`). The added ones are all named
+  ``lake_*`` so a column a later ATIF minor adds cannot collide with one, and
+  each is derived at load time from the same document: nothing in them is
+  read from anywhere else.
+* :class:`SpineType`: a column type parsed into a tree, so the row builder
+  can walk a record beside it and tell a key the table has a place for from
+  one it has none for (:mod:`atif_duck.domain.spine_rows`).
+
+Names on the query surface: the catalog exposes the five tables as the views
+``atif_sessions``, ``atif_trajectories``, ``atif_steps``, ``atif_actions`` and
+``atif_extensions`` (:data:`SPINE_VIEW_PREFIX`). Upstream's own names cannot be
+used there, because ``sessions`` and ``steps`` are the names of the
+compatibility views every existing query reads.
+
+Pure constants and string parsing: no duckdb import, no filesystem access
+beyond the package data :mod:`atif_duck.domain.atif_v2` reads.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Final
+
+from atif_duck.domain.atif_v2 import spine_columns
+
+SESSIONS: Final = "sessions"
+TRAJECTORIES: Final = "trajectories"
+STEPS: Final = "steps"
+ACTIONS: Final = "actions"
+#: This project's own table: one row per top-level ``extension`` record, and
+#: one per value the typed tables have no column for (:data:`UNMAPPED_NAMESPACE`).
+EXTENSIONS: Final = "extensions"
+
+#: Every spine table, in load order.
+SPINE_TABLE_NAMES: tuple[str, ...] = (SESSIONS, TRAJECTORIES, STEPS, ACTIONS, EXTENSIONS)
+
+#: The prefix a spine table's catalog view carries (``atif_steps`` for ``steps``).
+SPINE_VIEW_PREFIX: Final = "atif_"
+
+#: The raw relation each spine table is bound as (``v_raw_atif_steps``), by the
+#: registry from staged parquet and by the lake reader from the lake's tables.
+SPINE_RELATION_PREFIX: Final = "v_raw_atif_"
+
+#: The reverse-DNS namespace of every extension this project writes.
+EXTENSION_NAMESPACE: Final = "io.github.laithalsaadoon.atif-sql"
+
+#: The namespace of an ``extensions`` row that holds a value a document
+#: carried and the typed tables have no column for: a field a later ATIF minor
+#: added, or a producer's own key outside ``extensions``. ``data`` is
+#: ``{record, trajectory_id, step_id, action_id, path, value}``.
+UNMAPPED_NAMESPACE: Final = f"{EXTENSION_NAMESPACE}.unmapped"
+
+#: ``extensions`` columns. ``extension_index`` is the record's position among
+#: the document's extension records, so their order survives the load.
+EXTENSION_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("schema_version", "VARCHAR"),
+    ("session_id", "VARCHAR"),
+    ("trajectory_id", "VARCHAR"),
+    ("extension_index", "BIGINT"),
+    ("namespace", "VARCHAR"),
+    ("data", "JSON"),
+)
+
+#: The step a row belongs to, numbered across the whole session: what the
+#: compatibility views call ``step_id``. A v2 ``step_id`` restarts in every
+#: trajectory, and a session read back as one transcript needs one sequence.
+LAKE_STEP_ID: Final = "lake_step_id"
+#: The owning step's start as a timezone-naive UTC ``TIMESTAMP``: what the
+#: compatibility views call ``ts``, and what the table is partitioned by.
+LAKE_TS: Final = "lake_ts"
+#: The owning trajectory's depth (0 on a root), so a step can be told from a
+#: subagent's without a join.
+LAKE_DEPTH: Final = "lake_depth"
+#: True on the one trajectory a session's row in the ``sessions`` view is read from.
+LAKE_SESSION_ROOT: Final = "lake_session_root"
+#: The logical path of the stored document the row was loaded from.
+LAKE_DOCUMENT_PATH: Final = "lake_document_path"
+
+#: The columns the lake adds after a table's upstream ones.
+LAKE_LOCAL_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
+    SESSIONS: (),
+    TRAJECTORIES: ((LAKE_SESSION_ROOT, "BOOLEAN"), (LAKE_DOCUMENT_PATH, "VARCHAR")),
+    STEPS: ((LAKE_STEP_ID, "BIGINT"), (LAKE_TS, "TIMESTAMP"), (LAKE_DEPTH, "BIGINT")),
+    ACTIONS: ((LAKE_STEP_ID, "BIGINT"), (LAKE_TS, "TIMESTAMP")),
+    EXTENSIONS: (),
+}
+
+#: A staged row's helper columns: values the row builder hands to DuckDB that
+#: are not table columns, as ``(name, type)``. An action row carries its
+#: step's start, which the lake column is computed from.
+STEP_START_HELPER: Final = "lake_step_start"
+STAGE_HELPER_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
+    ACTIONS: ((STEP_START_HELPER, "TIMESTAMP WITH TIME ZONE"),),
+}
+
+#: Lake columns DuckDB computes while it types a staged row, from another
+#: column of the same row, as ``(column, expression)``. ``timezone('UTC', ...)``
+#: and not a cast: a cast to ``TIMESTAMP`` reads the session's ``TimeZone``.
+COMPUTED_LOCAL_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
+    STEPS: ((LAKE_TS, "timezone('UTC', start_time)"),),
+    ACTIONS: ((LAKE_TS, f"timezone('UTC', {STEP_START_HELPER})"),),
+}
+
+#: Upstream's derived text columns. The projection leaves the separator open
+#: ("concatenating"); the loader joins the parts with a blank line, which is
+#: how a v1 list message was flattened, so a step's text reads the same.
+TEXT_PART_SEPARATOR: Final = "\n\n"
+
+
+class SpineTypeError(ValueError):
+    """A column type the parser does not understand."""
+
+
+@dataclass(frozen=True, slots=True)
+class SpineType:
+    """One DuckDB column type as a tree."""
+
+    #: ``scalar`` (one typed value), ``json`` (any JSON value), ``struct`` or ``list``.
+    kind: str
+    #: The type as DuckDB spells it.
+    sql: str
+    #: A struct's fields, in order.
+    fields: tuple[tuple[str, SpineType], ...] = ()
+    #: A list's element type.
+    element: SpineType | None = None
+
+    def field_type(self, name: str) -> SpineType | None:
+        """The type of struct field ``name``, or ``None`` when the struct has no such field."""
+        for field_name, field_type in self.fields:
+            if field_name == name:
+                return field_type
+        return None
+
+
+def _struct(sql: str, fields: tuple[tuple[str, SpineType], ...]) -> SpineType:
+    return SpineType(kind="struct", sql=sql, fields=fields)
+
+
+class _Parser:
+    """A recursive-descent reader of one DuckDB type string."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.pos = 0
+
+    def parse(self) -> SpineType:
+        parsed = self._type()
+        if self.pos != len(self.text):
+            msg = f"trailing text at {self.pos} in type {self.text!r}"
+            raise SpineTypeError(msg)
+        return parsed
+
+    def _type(self) -> SpineType:
+        start = self.pos
+        if self.text.startswith("STRUCT(", self.pos):
+            self.pos += len("STRUCT(")
+            fields: list[tuple[str, SpineType]] = []
+            while True:
+                name = self._name()
+                self._expect(" ")
+                fields.append((name, self._type()))
+                if self.text.startswith(", ", self.pos):
+                    self.pos += 2
+                    continue
+                self._expect(")")
+                break
+            parsed = _struct(self.text[start : self.pos], tuple(fields))
+        else:
+            while self.pos < len(self.text) and self.text[self.pos] not in ",)[":
+                self.pos += 1
+            sql = self.text[start : self.pos]
+            if not sql:
+                msg = f"empty type at {start} in {self.text!r}"
+                raise SpineTypeError(msg)
+            parsed = SpineType(kind="json" if sql == "JSON" else "scalar", sql=sql)
+        while self.text.startswith("[]", self.pos):
+            self.pos += 2
+            parsed = SpineType(kind="list", sql=self.text[start : self.pos], element=parsed)
+        return parsed
+
+    def _name(self) -> str:
+        if self.text.startswith('"', self.pos):
+            end = self.text.index('"', self.pos + 1)
+            name = self.text[self.pos + 1 : end]
+            self.pos = end + 1
+            return name
+        start = self.pos
+        while self.pos < len(self.text) and self.text[self.pos] != " ":
+            self.pos += 1
+        return self.text[start : self.pos]
+
+    def _expect(self, token: str) -> None:
+        if not self.text.startswith(token, self.pos):
+            msg = f"expected {token!r} at {self.pos} in type {self.text!r}"
+            raise SpineTypeError(msg)
+        self.pos += len(token)
+
+
+def parse_type(sql: str) -> SpineType:
+    """Parse one DuckDB type string (as ``DESCRIBE`` prints it) into a :class:`SpineType`."""
+    return _Parser(sql).parse()
+
+
+@dataclass(frozen=True, slots=True)
+class SpineTable:
+    """One spine table: its upstream columns and the columns the lake adds."""
+
+    name: str
+    #: The columns a document's records fill: upstream's, or this project's own
+    #: for ``extensions``.
+    document_columns: tuple[tuple[str, str], ...]
+    #: The ``lake_*`` columns, after the document columns.
+    local_columns: tuple[tuple[str, str], ...]
+
+    @property
+    def columns(self) -> tuple[tuple[str, str], ...]:
+        """Every column, document columns first."""
+        return (*self.document_columns, *self.local_columns)
+
+    @property
+    def view(self) -> str:
+        """The table's name on the query surface."""
+        return f"{SPINE_VIEW_PREFIX}{self.name}"
+
+    @property
+    def relation(self) -> str:
+        """The raw relation the table is bound as."""
+        return f"{SPINE_RELATION_PREFIX}{self.name}"
+
+    @property
+    def staged_filename(self) -> str:
+        """The parquet file a staged session holds this table's rows in."""
+        return f"{SPINE_VIEW_PREFIX}{self.name}.parquet"
+
+    def row_type(self) -> SpineType:
+        """The table's document columns as one struct type."""
+        return _row_type(self.name)
+
+
+def _document_columns(table: str) -> tuple[tuple[str, str], ...]:
+    return EXTENSION_COLUMNS if table == EXTENSIONS else spine_columns()[table]
+
+
+_ROW_TYPES: dict[str, SpineType] = {}
+
+
+def _row_type(table: str) -> SpineType:
+    cached = _ROW_TYPES.get(table)
+    if cached is None:
+        fields = tuple((name, parse_type(sql)) for name, sql in _document_columns(table))
+        cached = _struct(f"<{table}>", fields)
+        _ROW_TYPES[table] = cached
+    return cached
+
+
+#: Every spine table, keyed by name, in load order.
+SPINE_TABLES: dict[str, SpineTable] = {
+    name: SpineTable(
+        name=name,
+        document_columns=_document_columns(name),
+        local_columns=LAKE_LOCAL_COLUMNS[name],
+    )
+    for name in SPINE_TABLE_NAMES
+}
+
+#: The catalog view of each spine table.
+SPINE_VIEW_NAMES: tuple[str, ...] = tuple(SPINE_TABLES[name].view for name in SPINE_TABLE_NAMES)
+
+__all__ = [
+    "ACTIONS",
+    "COMPUTED_LOCAL_COLUMNS",
+    "EXTENSIONS",
+    "EXTENSION_COLUMNS",
+    "EXTENSION_NAMESPACE",
+    "LAKE_DEPTH",
+    "LAKE_DOCUMENT_PATH",
+    "LAKE_LOCAL_COLUMNS",
+    "LAKE_SESSION_ROOT",
+    "LAKE_STEP_ID",
+    "LAKE_TS",
+    "SESSIONS",
+    "SPINE_RELATION_PREFIX",
+    "SPINE_TABLES",
+    "SPINE_TABLE_NAMES",
+    "SPINE_VIEW_NAMES",
+    "SPINE_VIEW_PREFIX",
+    "STAGE_HELPER_COLUMNS",
+    "STEPS",
+    "STEP_START_HELPER",
+    "TEXT_PART_SEPARATOR",
+    "TRAJECTORIES",
+    "UNMAPPED_NAMESPACE",
+    "SpineTable",
+    "SpineType",
+    "SpineTypeError",
+    "parse_type",
+]
