@@ -298,6 +298,7 @@ class TestRows:
         assert line.startswith(f"a release that changed a type: the lake did not load: {error}")
         assert [fix.file for fix in load.fix_here] == [
             f"{_DUCK}/infrastructure/columnar.py",
+            f"{_DUCK}/infrastructure/atif_documents.py",
             f"{_DUCK}/domain/lake.py",
             f"{_DUCK}/domain/raw_readers.py",
         ]

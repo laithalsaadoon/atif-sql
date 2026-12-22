@@ -349,10 +349,17 @@ class TestExamples:
         # The Claude Code fixtures call every tool a view reads; what is left empty are the
         # embeddings no temporary corpus has and the examples that look back from today.
         assert (
-            "returned rows; 7 returned none, so they say nothing about these sessions"
+            "returned rows; 8 returned none, so they say nothing about these sessions"
             in (by_agent["claude-code"])
         )
-        for name in ("message_embeddings", "semantic_search", "tool_rank", "find_text"):
+        # No fixture session carries a top-level extension record, so that spine view is empty.
+        for name in (
+            "message_embeddings",
+            "semantic_search",
+            "tool_rank",
+            "find_text",
+            "atif_extensions",
+        ):
             assert f"`{name}`" in by_agent["claude-code"]
         for name in ("todo_events", "task_creations", "skill_invocations", "images"):
             assert f"`{name}`" not in by_agent["claude-code"]
@@ -416,11 +423,13 @@ class TestInvariants:
                 "steps",
                 "session_id = ? AND step_id = 1",
                 "steps: 5 in the trajectory, 4",
-                "step_columns",
+                "STEP_COLUMNS",
             ),
-            ("tool_calls", "session_id = ?", "tool calls: ", "CALL_COLUMNS"),
-            ("tool_results", "session_id = ?", "tool results: ", "RESULT_COLUMNS"),
-            ("sessions", "session_id = ?", "the `sessions` view has no row", "register_views"),
+            # A tool call and its result are one row of the spine's `actions`.
+            ("actions", "session_id = ?", "tool calls: ", "TOOL_CALL_COLUMNS"),
+            ("actions", "session_id = ?", "tool results: ", "TOOL_RESULT_COLUMNS"),
+            # The `sessions` view reads a session's row from its root trajectory.
+            ("trajectories", "session_id = ?", "the `sessions` view has no row", "register_views"),
         ],
     )
     def test_a_row_dropped_from_the_lake_is_drift_naming_the_session_and_the_mapping(
@@ -451,26 +460,26 @@ class TestInvariants:
             for line in row.evidence
         ), row.evidence
         assert symbol in [fix.where for fix in row.fix_here]
-        assert all(fix.file.startswith(f"{_DUCK}/infrastructure/") for fix in row.fix_here)
+        assert all(fix.file.startswith(f"{_DUCK}/") for fix in row.fix_here)
 
     @pytest.mark.parametrize(
         ("view", "column", "expression", "fact", "symbol"),
         [
-            ("steps", "message", "CAST(NULL AS VARCHAR)", "steps with a message: ", "step_columns"),
-            ("steps", "message", "reverse(message)", "message digest: ", "step_columns"),
+            ("steps", "message", "CAST(NULL AS VARCHAR)", "steps with a message: ", "STEP_COLUMNS"),
+            ("steps", "message", "reverse(message)", "message digest: ", "STEP_COLUMNS"),
             (
                 "tool_calls",
                 "tool_name",
                 "CAST(NULL AS VARCHAR)",
                 "tool calls with a name: ",
-                "CALL_COLUMNS",
+                "TOOL_CALL_COLUMNS",
             ),
             (
                 "tool_results",
                 "content",
                 "CAST(NULL AS JSON)",
                 "tool results with content: ",
-                "RESULT_COLUMNS",
+                "TOOL_RESULT_COLUMNS",
             ),
         ],
     )
@@ -534,6 +543,7 @@ class TestLake:
         )
         assert [fix.file for fix in row.fix_here] == [
             f"{_DUCK}/infrastructure/columnar.py",
+            f"{_DUCK}/infrastructure/atif_documents.py",
             f"{_DUCK}/domain/lake.py",
         ]
         assert by_check(report)["invariants"].evidence[0].startswith("codex: no lake to read: ")

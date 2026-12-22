@@ -30,8 +30,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Self
 
+from atif_duck.domain.compat import PRIMARY_UUID_SQL
 from atif_duck.domain.lake import CORPORA_TABLE, LAKE_ALIAS, SESSION_KEY
 from atif_duck.domain.raw_readers import CORPUS_COLUMN
+from atif_duck.domain.spine import LAKE_STEP_ID
 from atif_duck.domain.sql_literal import SqlFragment, sql_literal
 from atif_duck.infrastructure.lake import (
     DEFAULT_WRITER_MEMORY_BYTES,
@@ -51,12 +53,17 @@ if TYPE_CHECKING:
 #: The lake table the embeddable rows live in.
 STEPS_TABLE: str = "steps"
 
-#: A step's primary uuid: the key the embedding store uses.
-_PRIMARY_UUID: str = "json_extract_string(source_uuids, '$[0]')"
+#: A step's primary uuid: the key the embedding store uses. Over a row of the
+#: spine's ``steps`` table: the first raw record uuid an ATIF v1 step kept,
+#: else the step's first event id, which is the same uuid for a session the
+#: converter wrote.
+_PRIMARY_UUID: str = PRIMARY_UUID_SQL
 
-#: One corpus's steps with the key computed once (param: corpus).
+#: One corpus's steps with the key computed once (param: corpus). ``message``
+#: is the ``steps`` view's: the step's text parts joined, never NULL.
 _KEYED_STEPS: str = (
-    f"SELECT {SESSION_KEY} AS session_id, step_id, {_PRIMARY_UUID} AS uuid, message "  # noqa: S608  # nosec B608 - module constants only
+    f"SELECT {SESSION_KEY} AS session_id, {LAKE_STEP_ID} AS step_id, {_PRIMARY_UUID} AS uuid, "  # noqa: S608  # nosec B608 - module constants only
+    "coalesce(content_text, '') AS message "
     f"FROM {LAKE_ALIAS}.{STEPS_TABLE} WHERE {CORPUS_COLUMN} = ?"
 )
 

@@ -47,13 +47,15 @@ from atif_duck.domain.catalog import (
     VIEW_NAMES,
     VIEW_SCHEMA,
 )
+from atif_duck.domain.spine import SPINE_VIEW_NAMES
 
 #: What an example needs registered before it runs: the base corpus views
 #: (``core``), the analytics parquet views (``analytics``), the Lance-backed
 #: embeddings surface (``vss``), the text index ``materialize`` keeps under
-#: the lake (``text``), or both of those (``text+vss``, which the fused
-#: ranking reads).
-Requires = Literal["core", "analytics", "vss", "text", "text+vss"]
+#: the lake (``text``), both of those (``text+vss``, which the fused
+#: ranking reads), or the lake itself (``lake``: the ATIF v2 spine views,
+#: which bind without one and hold rows only with one).
+Requires = Literal["core", "analytics", "vss", "text", "text+vss", "lake"]
 
 #: Structural kind, derived from which catalog the object lives in and
 #: whether its DDL is ``AS TABLE`` (see
@@ -247,7 +249,8 @@ def object_requires(name: str) -> Requires:
 
     ``analytics`` for the parquet-gated analytics views and macros, ``vss``
     for the embeddings surface, ``text`` for ranked full-text search,
-    ``text+vss`` for the fusion of the two, ``core``
+    ``text+vss`` for the fusion of the two, ``lake`` for the ATIF v2 spine
+    views, ``core``
     for everything the corpus alone registers (the authorship views
     included). ``atif-sql schema`` prints this beside every view and macro,
     and each derived example carries it.
@@ -258,6 +261,8 @@ def object_requires(name: str) -> Requires:
         return "text+vss"
     if name in _TEXT_OBJECTS:
         return "text"
+    if name in SPINE_VIEW_NAMES:
+        return "lake"
     return "vss" if name in _VSS_OBJECTS else "core"
 
 

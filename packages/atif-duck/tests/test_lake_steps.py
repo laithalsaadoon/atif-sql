@@ -20,6 +20,7 @@ from duck_fixtures import SESSION_IDS, build_corpus
 from loguru import logger
 from test_vss import DIM, MODEL, _write_lance, write_lance_rows
 
+from atif_duck.domain.compat import PRIMARY_UUID_SQL
 from atif_duck.domain.embedding_guard import EmbeddingProviderMismatch
 from atif_duck.infrastructure.lake import (
     DuckLakeSessionSink,
@@ -119,8 +120,7 @@ class TestReads:
             session_uuids = {
                 str(row[0])
                 for row in steps.con.execute(
-                    "SELECT json_extract_string(source_uuids, '$[0]') FROM atif_lake.steps "
-                    "WHERE session_id = ?",
+                    f"SELECT {PRIMARY_UUID_SQL} FROM atif_lake.steps WHERE session_id = ?",
                     [SESSION_IDS[0]],
                 ).fetchall()
             }

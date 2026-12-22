@@ -17,6 +17,10 @@ from pathlib import Path
 
 #: Per-session artifact filenames fixed by CONTRACT.md.
 TRAJECTORY_FILENAME = "trajectory.json"
+#: The ATIF v2 trajectories document of a session that was ingested as one
+#: (``atif-sql ingest``). Such a session holds this file and no
+#: ``trajectory.json``.
+TRAJECTORY_DOCUMENT_FILENAME = "trajectory.atif.jsonl"
 LOSS_REPORT_FILENAME = "loss_report.json"
 EDGES_FILENAME = "edges.jsonl"
 #: One line per kept non-message record (hooks, API errors, cost-state, ...).
@@ -48,7 +52,8 @@ COMPRESSED_ARTIFACT_FILENAMES: tuple[str, ...] = (
 
 def stored_filename(name: str) -> str:
     """The name a NEW session stores the artifact ``name`` under."""
-    return f"{name}{COMPRESSED_SUFFIX}" if name in COMPRESSED_ARTIFACT_FILENAMES else name
+    compressed = name in COMPRESSED_ARTIFACT_FILENAMES or name == TRAJECTORY_DOCUMENT_FILENAME
+    return f"{name}{COMPRESSED_SUFFIX}" if compressed else name
 
 
 #: A blob's name: the lowercase hex SHA-256 of its bytes.
@@ -146,6 +151,10 @@ class CorpusLayout:
     def trajectory_path(self, session_id: str) -> Path:
         """Compact ATIF-v1.7 trajectory JSON for one session, as materialize stores it (zstd)."""
         return self.session_dir(session_id) / stored_filename(TRAJECTORY_FILENAME)
+
+    def trajectory_document_path(self, session_id: str) -> Path:
+        """The ATIF v2 trajectories document of an ingested session, as it is stored (zstd)."""
+        return self.session_dir(session_id) / stored_filename(TRAJECTORY_DOCUMENT_FILENAME)
 
     def loss_report_path(self, session_id: str) -> Path:
         """``atif_converter`` LossReport JSON for one session."""

@@ -5,14 +5,15 @@ This page is generated. Don't edit it: change the catalog in
 `mise run docs:reference`. `packages/atif-cli/tests/test_views_reference.py` fails when
 the page and the catalog differ.
 
-`atif-sql query` reads 34 views and 23 macros. This page lists each
+`atif-sql query` reads 39 views and 23 macros. This page lists each
 one with what it needs, its columns or its signature, and one statement that the test
 suite runs.
 
 The same facts come from the command line. `atif-sql schema` prints the columns and the
 signatures, and `atif-sql examples` prints the statements with a longer description of
 each object. Neither opens a corpus. `atif-sql describe VIEW` shows a view's row count
-and two sample rows from your own corpus.
+and two sample rows from your own corpus. A nested type too long for a table cell is
+printed here as `STRUCT(...)`, and `atif-sql schema` prints it whole.
 
 ## Where to start
 
@@ -45,6 +46,7 @@ that prints a cost estimate first, and the ceilings.
 | `vss` | 1 | Always. It holds rows once `atif-sql embed` has written the embeddings store, which is free under the `gemma` provider and paid under each of the others. | The view is empty. A query on `message_embeddings` or on `semantic_search` returns no rows and exits `0`, so an empty result doesn't say that nothing matched. `atif-sql status` reports `vector search: no_store`, or `extension_missing` when a store exists and DuckDB's `lance` extension isn't installed. |
 | `text` | 0 | The lake holds a text index, which `atif-sql lake rebuild` builds and `atif-sql materialize` keeps current. Free. It is one macro, `search_text`. | The macro is in the catalog and a call fails: a query that names it exits `2` with the command that builds the index. `atif-sql status` reports `text search: no_index`, or `extension_missing` when DuckDB's `lance` extension isn't installed. |
 | `text+vss` | 0 | The `vss` and the `text` condition both hold: a text index and an embeddings store. It is one macro, `hybrid_search`. | Without the text index a call fails as `search_text` does. Without embeddings the call runs and every hit comes from the lexical ranking alone (`arms` says so). |
+| `lake` | 5 | Always. The views are the tables of the ATIF v2 spine, and they hold rows when the query reads the lake, which `atif-sql lake rebuild` builds. Free. | The view is empty: without a lake, or under `--no-lake`, a query returns no rows and exits `0`. |
 
 ## Views
 
@@ -72,6 +74,11 @@ that prints a cost estimate first, and the ceilings.
 | [`user_steps`](#user_steps) | `core` | 10 | Every user-role step with its author: human, `stop_hook`, `task_notification`, harness, or `audit_prompt`. |
 | [`human_turns`](#human_turns) | `core` | 5 | Main-chain user steps a human wrote; the rate macros count these. |
 | [`session_outcomes`](#session_outcomes) | `core` | 6 | Deterministic per-session outcome. |
+| [`atif_sessions`](#atif_sessions) | `lake` | 11 | ATIF v2 spine: one row per session record a document carried (a standalone run has none). |
+| [`atif_trajectories`](#atif_trajectories) | `lake` | 30 | ATIF v2 spine: one row per trajectory: a root run, a subagent, a fork, a retry. |
+| [`atif_steps`](#atif_steps) | `lake` | 23 | ATIF v2 spine: one row per step, keyed (`trajectory_id`, `step_id`). |
+| [`atif_actions`](#atif_actions) | `lake` | 30 | ATIF v2 spine: one row per action (a tool call with its output), keyed (`trajectory_id`, `action_id`), `action_index` its place in the step. |
+| [`atif_extensions`](#atif_extensions) | `lake` | 8 | One row per top-level extension record of an ATIF v2 document, keyed by namespace, plus one per value the typed spine tables have no column for (namespace io.github.laithalsaadoon.atif-sql.unmapped). |
 | [`session_classifications`](#session_classifications) | `analytics` | 8 | LLM session labels: work category and goal. |
 | [`session_goals`](#session_goals) | `analytics` | 4 | Session goal text plus confidence (`session_classifications` projection). |
 | [`session_conflicts`](#session_conflicts) | `analytics` | 9 | LLM-detected agent/user conflicts per session. |
@@ -535,6 +542,163 @@ Requires `core`. Deterministic per-session outcome.
 
 ```sql
 SELECT * FROM session_outcomes LIMIT 10
+```
+
+### `atif_sessions`
+
+Requires `lake`. ATIF v2 spine: one row per session record a document carried (a standalone run has none).
+
+| Column | Type |
+| --- | --- |
+| `schema_version` | `VARCHAR` |
+| `session_id` | `VARCHAR` |
+| `title` | `VARCHAR` |
+| `principal` | `STRUCT(...)` |
+| `start_time` | `TIMESTAMP WITH TIME ZONE` |
+| `end_time` | `TIMESTAMP WITH TIME ZONE` |
+| `final_metrics` | `STRUCT(...)` |
+| `tags` | `VARCHAR[]` |
+| `extensions` | `JSON` |
+| `corpus` | `VARCHAR` |
+| `lake_session_id` | `VARCHAR` |
+
+```sql
+SELECT * FROM atif_sessions ORDER BY start_time DESC LIMIT 10
+```
+
+### `atif_trajectories`
+
+Requires `lake`. ATIF v2 spine: one row per trajectory: a root run, a subagent, a fork, a retry.
+
+| Column | Type |
+| --- | --- |
+| `schema_version` | `VARCHAR` |
+| `session_id` | `VARCHAR` |
+| `trajectory_id` | `VARCHAR` |
+| `version` | `VARCHAR` |
+| `parent_trajectory_id` | `VARCHAR` |
+| `parent_reason` | `VARCHAR` |
+| `parent_event_id` | `VARCHAR` |
+| `parent_action_id` | `VARCHAR` |
+| `parent_step_id` | `BIGINT` |
+| `parent_steps_excluded` | `BOOLEAN` |
+| `ancestor_trajectory_ids` | `VARCHAR[]` |
+| `child_trajectory_ids` | `VARCHAR[]` |
+| `trajectory_depth` | `BIGINT` |
+| `title` | `VARCHAR` |
+| `principal` | `STRUCT(...)` |
+| `status` | `VARCHAR` |
+| `error` | `STRUCT(...)` |
+| `agent` | `STRUCT(...)` |
+| `environments` | `STRUCT(...)[]` |
+| `final_metrics` | `STRUCT(...)` |
+| `start_time` | `TIMESTAMP WITH TIME ZONE` |
+| `end_time` | `TIMESTAMP WITH TIME ZONE` |
+| `step_count` | `BIGINT` |
+| `first_step_id` | `BIGINT` |
+| `tags` | `VARCHAR[]` |
+| `notes` | `VARCHAR` |
+| `modified_fields` | `JSON` |
+| `extensions` | `JSON` |
+| `corpus` | `VARCHAR` |
+| `lake_session_id` | `VARCHAR` |
+
+```sql
+SELECT * FROM atif_trajectories ORDER BY start_time DESC LIMIT 10
+```
+
+### `atif_steps`
+
+Requires `lake`. ATIF v2 spine: one row per step, keyed (`trajectory_id`, `step_id`).
+
+| Column | Type |
+| --- | --- |
+| `session_id` | `VARCHAR` |
+| `trajectory_id` | `VARCHAR` |
+| `step_id` | `BIGINT` |
+| `event_ids` | `VARCHAR[]` |
+| `original_trajectory_id` | `VARCHAR` |
+| `original_trajectory_reason` | `VARCHAR` |
+| `start_time` | `TIMESTAMP WITH TIME ZONE` |
+| `end_time` | `TIMESTAMP WITH TIME ZONE` |
+| `source` | `VARCHAR` |
+| `agent_name` | `VARCHAR` |
+| `model` | `STRUCT(...)` |
+| `compaction` | `STRUCT(...)` |
+| `content_text` | `VARCHAR` |
+| `content_reasoning` | `VARCHAR` |
+| `content` | `STRUCT(...)[]` |
+| `citations` | `STRUCT(...)[]` |
+| `error` | `STRUCT(...)` |
+| `stop_reason` | `VARCHAR` |
+| `metrics` | `STRUCT(...)` |
+| `modified_fields` | `JSON` |
+| `extensions` | `JSON` |
+| `corpus` | `VARCHAR` |
+| `lake_session_id` | `VARCHAR` |
+
+```sql
+SELECT * FROM atif_steps ORDER BY start_time DESC LIMIT 10
+```
+
+### `atif_actions`
+
+Requires `lake`. ATIF v2 spine: one row per action (a tool call with its output), keyed (`trajectory_id`, `action_id`), `action_index` its place in the step.
+
+| Column | Type |
+| --- | --- |
+| `action_id` | `VARCHAR` |
+| `session_id` | `VARCHAR` |
+| `trajectory_id` | `VARCHAR` |
+| `step_id` | `BIGINT` |
+| `action_index` | `BIGINT` |
+| `original_trajectory_id` | `VARCHAR` |
+| `event_ids` | `VARCHAR[]` |
+| `parent_action_id` | `VARCHAR` |
+| `executor` | `VARCHAR` |
+| `environment_name` | `VARCHAR` |
+| `task_id` | `VARCHAR` |
+| `task_detached` | `BOOLEAN` |
+| `type` | `VARCHAR` |
+| `errored` | `BOOLEAN` |
+| `error` | `STRUCT(...)` |
+| `name` | `VARCHAR` |
+| `uri` | `VARCHAR` |
+| `arguments` | `JSON` |
+| `approval` | `STRUCT(...)` |
+| `output_text` | `VARCHAR` |
+| `output` | `STRUCT(...)[]` |
+| `canonical` | `STRUCT(...)` |
+| `model` | `STRUCT(...)` |
+| `metrics` | `STRUCT(...)` |
+| `start_time` | `TIMESTAMP WITH TIME ZONE` |
+| `end_time` | `TIMESTAMP WITH TIME ZONE` |
+| `modified_fields` | `JSON` |
+| `extensions` | `JSON` |
+| `corpus` | `VARCHAR` |
+| `lake_session_id` | `VARCHAR` |
+
+```sql
+SELECT * FROM atif_actions ORDER BY start_time DESC LIMIT 10
+```
+
+### `atif_extensions`
+
+Requires `lake`. One row per top-level extension record of an ATIF v2 document, keyed by namespace, plus one per value the typed spine tables have no column for (namespace io.github.laithalsaadoon.atif-sql.unmapped).
+
+| Column | Type |
+| --- | --- |
+| `schema_version` | `VARCHAR` |
+| `session_id` | `VARCHAR` |
+| `trajectory_id` | `VARCHAR` |
+| `extension_index` | `BIGINT` |
+| `namespace` | `VARCHAR` |
+| `data` | `JSON` |
+| `corpus` | `VARCHAR` |
+| `lake_session_id` | `VARCHAR` |
+
+```sql
+SELECT * FROM atif_extensions LIMIT 10
 ```
 
 ### `session_classifications`

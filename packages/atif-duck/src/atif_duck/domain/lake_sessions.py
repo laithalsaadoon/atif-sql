@@ -26,12 +26,15 @@ Pure constants: no duckdb import, no filesystem access.
 
 from __future__ import annotations
 
-from atif_duck.domain.lake import LAKE_ALIAS, SESSION_KEY
+from atif_duck.domain.compat import ORDER_COLUMN
+from atif_duck.domain.lake import LAKE_ALIAS, LAKE_COMPAT_SOURCE, SESSION_KEY
 from atif_duck.domain.raw_readers import CORPUS_COLUMN
 from atif_duck.domain.sql_literal import SqlFragment
 
 _SCOPE: str = f"{CORPUS_COLUMN} = ? AND {SESSION_KEY} IN (SELECT unnest(?::VARCHAR[]))"
-_ORDER: str = f"ORDER BY {SESSION_KEY}, step_id, rowid"
+_STEP_ORDER: str = f"ORDER BY {SESSION_KEY}, step_id"
+#: A step's calls and results in the order the document holds them.
+_ORDER: str = f"{_STEP_ORDER}, {ORDER_COLUMN}"
 
 #: ``(session_id, materialized_at, source_mtime_ns)`` for every session of a
 #: corpus (param: corpus). What a session's ``meta.json`` said when the lake
@@ -56,13 +59,13 @@ TURNS_SQL: SqlFragment = SqlFragment(
     "SELECT "  # noqa: S608  # nosec B608 - constants only; corpus and ids are bound
     f"{SESSION_KEY}, step_id, ts, source, message, is_sidechain, is_compact_summary, "
     "CAST(source_uuids AS VARCHAR), agent_id, origin, is_meta "
-    f"FROM {LAKE_ALIAS}.steps WHERE {_SCOPE} {_ORDER}"
+    f"FROM {LAKE_COMPAT_SOURCE['steps']} WHERE {_SCOPE} {_STEP_ORDER}"
 )
 
 #: ``(session_id, step_id)`` of every step with an error result in a batch
 #: (params: corpus, ids). The gates need the flag, not the result bodies.
 ERROR_STEPS_SQL: SqlFragment = SqlFragment(
-    f"SELECT DISTINCT {SESSION_KEY}, step_id FROM {LAKE_ALIAS}.tool_results "  # noqa: S608  # nosec B608 - constants only; corpus and ids are bound
+    f"SELECT DISTINCT {SESSION_KEY}, step_id FROM {LAKE_COMPAT_SOURCE['tool_results']} "  # noqa: S608  # nosec B608 - constants only; corpus and ids are bound
     f"WHERE {_SCOPE} AND is_error"
 )
 
@@ -71,7 +74,7 @@ ERROR_STEPS_SQL: SqlFragment = SqlFragment(
 #: as JSON text.
 TOOL_CALLS_SQL: SqlFragment = SqlFragment(
     f"SELECT {SESSION_KEY}, step_id, tool_name, CAST(tool_input AS VARCHAR), tool_use_id "  # noqa: S608  # nosec B608 - constants only; corpus and ids are bound
-    f"FROM {LAKE_ALIAS}.tool_calls WHERE {_SCOPE} {_ORDER}"
+    f"FROM {LAKE_COMPAT_SOURCE['tool_calls']} WHERE {_SCOPE} {_ORDER}"
 )
 
 #: The declared subagents of one session (params: corpus, session id): the
@@ -79,7 +82,7 @@ TOOL_CALLS_SQL: SqlFragment = SqlFragment(
 #: the session declared none). The list the ``subagents`` view unnests.
 SUBAGENTS_SQL: SqlFragment = SqlFragment(
     "SELECT CAST(json_extract(extra, '$.subagents') AS VARCHAR) "  # noqa: S608  # nosec B608 - constants only; corpus and the id are bound
-    f"FROM {LAKE_ALIAS}.sessions WHERE {CORPUS_COLUMN} = ? AND {SESSION_KEY} = ?"
+    f"FROM {LAKE_COMPAT_SOURCE['sessions']} WHERE {CORPUS_COLUMN} = ? AND {SESSION_KEY} = ?"
 )
 
 #: Every tool result of a batch, in source order (params: corpus, ids):
@@ -87,7 +90,7 @@ SUBAGENTS_SQL: SqlFragment = SqlFragment(
 #: as JSON text.
 TOOL_RESULTS_SQL: SqlFragment = SqlFragment(
     f"SELECT {SESSION_KEY}, step_id, tool_use_id, CAST(content AS VARCHAR), is_error "  # noqa: S608  # nosec B608 - constants only; corpus and ids are bound
-    f"FROM {LAKE_ALIAS}.tool_results WHERE {_SCOPE} {_ORDER}"
+    f"FROM {LAKE_COMPAT_SOURCE['tool_results']} WHERE {_SCOPE} {_ORDER}"
 )
 
 #: The queued-command events of one session, in source order (params: corpus,

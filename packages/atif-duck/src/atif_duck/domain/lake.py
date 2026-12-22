@@ -2,30 +2,45 @@
 
 """The DuckLake the corpora are queried through: tables, partitions, schema identity.
 
-One lake holds every corpus (both Claude Code corpora and the Codex one). Each
-lake table is the registry's raw reader of the same artifact kind
-(:mod:`atif_duck.domain.raw_readers`) with two identity columns in front,
-``corpus`` (the corpus directory's name) and ``agent`` (the agent the corpus
-holds). The per-session artifacts stay the source of truth: the lake is
-loaded FROM the registry's raw relations over them, so a lake row is by
-construction the row the per-session path would have produced, and the views
-bind over either with no change.
+One lake holds every corpus (both Claude Code corpora, the Codex one, and a
+corpus of ingested documents). Its base is the ATIF v2 spine
+(:mod:`atif_duck.domain.spine`): ``sessions``, ``trajectories``, ``steps`` and
+``actions`` with the columns upstream's warehouse projection declares, and
+``extensions`` for a document's top-level extension records. Beside them sit
+the four tables for the artifacts a trajectory does not hold
+(``session_events``, ``edges``, ``loss_reports``, ``session_meta``), each the
+registry's raw reader of that artifact (:mod:`atif_duck.domain.raw_readers`).
+Every table starts with three identity columns: ``corpus`` (the corpus
+directory's name), ``agent`` (the agent the corpus holds) and ``session_id``
+(the session's directory name).
 
-Nothing here is declared twice. Every payload column comes from the raw
-reader shapes, which come from the catalog and the columnar contract; the
-only lake-local decisions are the identity columns, the rename rule for a
-source column that collides with one, the derived ``started_at`` the sessions
-table is partitioned by, and the partition specs.
+The per-session artifacts stay the source of truth: the lake is loaded FROM
+the registry's raw relations over them, the spine ones staged from each
+session's stored document by the loader. The relations every view reads
+(sessions, steps, tool calls, tool results) are not tables here: they are
+``SELECT`` statements over the spine (:mod:`atif_duck.domain.compat`), which
+is what :data:`LAKE_COMPAT_SOURCE` holds for the lake's own readers.
+
+Nothing here is declared twice. A spine column comes from the generated
+listing of upstream's DDL, and a sidecar column from the raw reader shapes;
+the only lake-local decisions are the identity columns, the rename rule for a
+source column that collides with one (a trajectory's own ``session_id`` and
+``agent`` are stored as ``src_session_id`` and ``src_agent``), the ``lake_*``
+columns the spine module declares, and the partition specs.
 
 Partitioning: every table is partitioned by ``agent`` and ``corpus`` first,
-then by month where a row has a time. ``corpus`` is there because a query is
+then by month for the step-level tables. ``corpus`` is there because a query is
 scoped to one corpus by default, and a corpus-pure file is what lets that scope
 skip the other corpora's files. It also keeps compaction from merging two
 corpora's rows into one file. ``agent`` is implied by ``corpus`` (one corpus
 holds one agent), so it adds no files, only a readable directory level. The
-two one-row-per-session tables (``loss_reports``, ``session_meta``) have no
-time column and stay at ``agent``/``corpus``: splitting a few thousand small
-rows by month would multiply files without pruning anything a query asks for.
+tables with a row or a few per session (``sessions``, ``trajectories``,
+``extensions``, ``loss_reports``, ``session_meta``) stay at
+``agent``/``corpus``: splitting a few thousand small rows by month would
+multiply files without pruning anything a query asks for. ``steps`` and
+``actions`` are split by the month of ``lake_ts``, the owning step's start in
+UTC, which is a plain ``TIMESTAMP`` so the split does not depend on the
+writer's time zone.
 
 Schema identity: the lake records :data:`LAKE_SCHEMA_VERSION`, a digest of
 the rendered table definitions (:func:`lake_schema_digest`), and the columnar
@@ -46,6 +61,7 @@ from dataclasses import dataclass
 
 from atif_duck.domain.catalog import VIEW_SCHEMA
 from atif_duck.domain.columnar import COLUMNAR_SCHEMA_VERSION
+from atif_duck.domain.compat import lake_compat_sources
 from atif_duck.domain.raw_readers import (
     CORPUS_COLUMN,
     EDGE_COLUMNS,
@@ -56,12 +72,14 @@ from atif_duck.domain.raw_readers import (
     RAW_LOSS_REPORTS,
     RAW_META,
     RAW_SESSION_EVENTS,
-    RAW_STEPS,
-    RAW_TOOL_CALLS,
-    RAW_TOOL_RESULTS,
-    RAW_TRAJECTORIES,
     SESSION_ID_PATH,
-    TRAJECTORY_RELATION_COLUMNS,
+)
+from atif_duck.domain.spine import (
+    ACTIONS,
+    LAKE_TS,
+    SPINE_TABLE_NAMES,
+    SPINE_TABLES,
+    STEPS,
 )
 from atif_duck.domain.sql_literal import SqlFragment
 
@@ -69,16 +87,19 @@ from atif_duck.domain.sql_literal import SqlFragment
 #: show (what a row is loaded from, how a key is derived). A change the
 #: definitions DO show moves :func:`lake_schema_digest` on its own; the pin test
 #: makes the author decide whether it also warrants a bump.
-LAKE_SCHEMA_VERSION: int = 1
+#:
+#: 2: the base tables are the ATIF v2 spine, loaded through the official SDK,
+#: and the four tables that held an ATIF v1 trajectory's rows are gone.
+LAKE_SCHEMA_VERSION: int = 2
 
-#: The lake tables whose rows keep their source order. A step's tool calls
-#: and results carry no ordinal, so their order within a step is the order the
-#: writer inserted them in, which DuckLake keeps as ``rowid``. A parallel
-#: partitioned insert interleaves rows from its threads (measured: results
-#: of one step out of order in a few sessions per hundred), so the writer
-#: inserts these tables on one thread. Part of :func:`lake_schema_digest`: a
-#: lake written without the guarantee reads back misordered, so it is stale.
-SOURCE_ORDERED_TABLES: tuple[str, ...] = ("steps", "tool_calls", "tool_results")
+#: The lake tables whose rows keep their source order: a session's steps in
+#: step order, and each step's actions in ``action_index`` order. A parallel
+#: partitioned insert interleaves rows from its threads, so the writer inserts
+#: these tables on one thread. An action carries its own ordinal, so the order
+#: is not what makes a read correct; it is what keeps a session's rows in the
+#: same few row groups, and what a scan with no ``ORDER BY`` returns. Part of
+#: :func:`lake_schema_digest`: a lake written otherwise is stale.
+SOURCE_ORDERED_TABLES: tuple[str, ...] = (STEPS, ACTIONS)
 
 #: Parquet row group size for every lake file. DuckDB's default (122,880 rows)
 #: puts a whole month of a corpus's tool results in one row group, so reading
@@ -124,14 +145,6 @@ CORPORA_COLUMNS: tuple[tuple[str, str], ...] = (
     (AGENT_COLUMN, "VARCHAR"),
     ("corpus_root", "VARCHAR"),
     ("registered_at", "VARCHAR"),
-)
-
-#: The source for the sessions table: the trajectory rows plus the first
-#: step's time, which the table is partitioned by.
-_SESSIONS_SOURCE: str = (
-    f"(SELECT t.*, s.started_at FROM {RAW_TRAJECTORIES} t LEFT JOIN "  # noqa: S608  # nosec B608 - module constants only
-    f"(SELECT session_id, min(ts) AS started_at FROM {RAW_STEPS} GROUP BY session_id) s "
-    f"ON s.session_id = t.{SESSION_ID_PATH})"
 )
 
 _MONTHLY: tuple[str, ...] = ("year({ts})", "month({ts})")
@@ -204,24 +217,23 @@ def _view_table(name: str, relation: str, view: str) -> LakeTable:
     )
 
 
-#: Every lake table, in load order. The sessions table reads the steps
-#: relation for ``started_at``, which the registry binds before the load runs.
-LAKE_TABLES: tuple[LakeTable, ...] = (
-    LakeTable(
-        name="sessions",
-        relation=RAW_TRAJECTORIES,
-        load_source=_SESSIONS_SOURCE,
+def _spine_table(name: str) -> LakeTable:
+    """One spine table: the columns the spine module declares, keyed by the session directory."""
+    table = SPINE_TABLES[name]
+    return LakeTable(
+        name=name,
+        relation=table.relation,
+        load_source=table.relation,
         key_source=SESSION_ID_PATH,
-        payload=(
-            *_payload(TRAJECTORY_RELATION_COLUMNS, key_source=SESSION_ID_PATH),
-            LakeColumn(name="started_at", sql_type="TIMESTAMP", source="started_at", derived=True),
-        ),
-        partition_by=_monthly("started_at"),
+        payload=_payload(table.columns, key_source=SESSION_ID_PATH),
+        partition_by=_monthly(LAKE_TS) if name in SOURCE_ORDERED_TABLES else (),
         relation_extras=(CORPUS_COLUMN,),
-    ),
-    _view_table("steps", RAW_STEPS, "steps"),
-    _view_table("tool_calls", RAW_TOOL_CALLS, "tool_calls"),
-    _view_table("tool_results", RAW_TOOL_RESULTS, "tool_results"),
+    )
+
+
+#: Every lake table, in load order: the spine, then the sidecar artifacts.
+LAKE_TABLES: tuple[LakeTable, ...] = (
+    *(_spine_table(name) for name in SPINE_TABLE_NAMES),
     _view_table("session_events", RAW_SESSION_EVENTS, "session_events"),
     LakeTable(
         name="edges",
@@ -361,6 +373,18 @@ LAKE_HASH_SQL: dict[str, SqlFragment] = {
 }
 
 
+#: The relations the lake held as tables before the spine (``sessions``,
+#: ``steps``, ``tool_calls``, ``tool_results``), each as a parenthesized
+#: subquery over the spine tables with the same columns, for the lake's own
+#: readers (the text index, the embedding discovery, the analytics reader).
+LAKE_COMPAT_SOURCE: dict[str, SqlFragment] = lake_compat_sources(
+    LAKE_ALIAS,
+    agent_column=AGENT_COLUMN,
+    session_key=SESSION_KEY,
+    collision_prefix=COLLISION_PREFIX,
+)
+
+
 def lake_schema_digest() -> str:
     """sha256 over every table's name, columns and partition spec, bookkeeping and file layout included."""
     spec = {
@@ -407,6 +431,7 @@ __all__ = [
     "INFO_SCHEMA_VERSION",
     "INSERT_SQL",
     "LAKE_ALIAS",
+    "LAKE_COMPAT_SOURCE",
     "LAKE_HASH_SQL",
     "LAKE_INFO_COLUMNS",
     "LAKE_INFO_TABLE",

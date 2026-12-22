@@ -230,7 +230,9 @@ def _session_one() -> dict[str, Any]:
                         },
                     },
                     # Result carries the id as JSON ``taskId`` instead of the
-                    # "Task #N" prose — the second COALESCE branch.
+                    # "Task #N" prose — the second COALESCE branch. The result
+                    # is JSON text: an ATIF result's content is a string or a
+                    # list of parts, never an object.
                     {
                         "tool_call_id": "toolu_07",
                         "function_name": "TaskCreate",
@@ -277,7 +279,7 @@ def _session_one() -> dict[str, Any]:
                             "source_call_id": "toolu_04",
                             "content": "Task #1 created successfully",
                         },
-                        {"source_call_id": "toolu_07", "content": {"taskId": "42"}},
+                        {"source_call_id": "toolu_07", "content": '{"taskId":"42"}'},
                         {"source_call_id": "toolu_08", "content": "Created successfully"},
                         {
                             "source_call_id": "toolu_05",
@@ -636,6 +638,39 @@ def build_corpus(root: Path) -> Path:
 def corpus_root(tmp_path: Path) -> Path:
     """Write the two-session contract-shaped corpus; return its root."""
     return build_corpus(tmp_path)
+
+
+def write_document_sessions(root: Path, source: Path) -> list[str]:
+    """Store the sessions of the ATIF file at ``source`` under ``root``, as ``atif-sql ingest`` does.
+
+    Each session becomes ``sessions/<id>/trajectory.atif.jsonl`` (one ATIF v2
+    trajectories document, read through the official SDK and split by session)
+    and a ``meta.json``. Returns the session directory names, in order.
+    """
+    from atif_duck.domain.artifacts import TRAJECTORY_ATIF_JSONL
+    from atif_duck.domain.session_documents import (
+        directory_name,
+        document_text,
+        merge_session_document,
+        parse_document_text,
+        split_sessions,
+    )
+    from atif_duck.infrastructure.atif_documents import records_from_file
+
+    written: list[str] = []
+    for key, document in split_sessions(records_from_file(source).records).items():
+        session_id = directory_name(key)
+        sdir = root / "sessions" / session_id
+        sdir.mkdir(parents=True, exist_ok=True)
+        target = sdir / TRAJECTORY_ATIF_JSONL
+        stored = (
+            parse_document_text(target.read_text(encoding="utf-8")) if target.is_file() else None
+        )
+        target.write_text(document_text(merge_session_document(stored, document)), encoding="utf-8")
+        meta = {**_meta(session_id), "agent": "atif", "source_files": [], "source_mtime_ns": None}
+        (sdir / "meta.json").write_text(json.dumps(meta, separators=(",", ":")))
+        written.append(session_id)
+    return written
 
 
 # ---------------------------------------------------------------------------

@@ -24,7 +24,7 @@ import pytest
 from duck_fixtures import SESSION_IDS, build_corpus, write_codex_session
 from test_columnar import add_columnar
 
-from atif_duck.domain import lake as lake_domain
+from atif_duck.domain import atif_v2, lake as lake_domain
 from atif_duck.domain.catalog import VIEW_SCHEMA
 from atif_duck.domain.columnar import COLUMNAR_SCHEMA_VERSION
 from atif_duck.domain.lake import (
@@ -34,6 +34,7 @@ from atif_duck.domain.lake import (
     lake_schema_digest,
 )
 from atif_duck.domain.raw_readers import EDGE_COLUMNS, META_COLUMNS
+from atif_duck.domain.spine import SPINE_TABLE_NAMES, SPINE_TABLES
 from atif_duck.infrastructure import lake as lake_mod
 from atif_duck.infrastructure.lake import (
     DuckLakeSessionSink,
@@ -58,7 +59,7 @@ from atif_duck.infrastructure.registry import register, register_raw
 #: LAKE_SCHEMA_VERSION bumped, then re-pin: a lake recording another digest is
 #: rebuilt by the next materialize, so the digest alone already forces the
 #: rebuild; the version is for a change the definitions do not show.
-PINNED_SCHEMA = (1, "ba49f66ad3ddc618d7a8aefd21a57e8461efd723acdddfab3dd0c4cba95b0c6d")
+PINNED_SCHEMA = (2, "baca4f384565b4160f4af2c1408fc10af8afc0e3674361844900ee85ebbe3ca8")
 
 
 def _corpus(root: Path) -> LakeCorpus:
@@ -115,16 +116,50 @@ def _all_rows(con: duckdb.DuckDBPyConnection) -> dict[str, list[tuple[Any, ...]]
 
 
 class TestSchema:
-    def test_step_tables_carry_their_views_columns_after_the_identity(self) -> None:
-        by_name = {table.name: table for table in LAKE_TABLES}
-        for view in ("steps", "tool_calls", "tool_results", "session_events"):
-            table = by_name[view]
+    def test_the_tables_are_the_spine_then_the_sidecars(self) -> None:
+        assert [table.name for table in LAKE_TABLES] == [
+            *SPINE_TABLE_NAMES,
+            "session_events",
+            "edges",
+            "loss_reports",
+            "session_meta",
+        ]
+        for table in LAKE_TABLES:
             assert table.columns[:3] == (
                 ("corpus", "VARCHAR"),
                 ("agent", "VARCHAR"),
                 ("session_id", "VARCHAR"),
             )
-            assert table.columns[3:] == tuple(c for c in VIEW_SCHEMA[view] if c[0] != "session_id")
+
+    def test_a_spine_table_carries_upstreams_columns_after_the_identity(self) -> None:
+        """Upstream's columns in upstream's order, the two that collide renamed, then the lake's own."""
+        by_name = {table.name: table for table in LAKE_TABLES}
+        for name in SPINE_TABLE_NAMES:
+            spine = SPINE_TABLES[name]
+            payload = by_name[name].payload
+            assert tuple((c.source, c.sql_type) for c in payload) == spine.columns
+            renamed = {c.source: c.name for c in payload if c.name != c.source}
+            assert renamed == {
+                source: f"src_{source}"
+                for source, _ in spine.columns
+                if source in {"session_id", "agent"}
+            }
+            assert all(name.startswith("lake_") for name, _ in spine.local_columns)
+        upstream = {
+            name: tuple(c.source for c in by_name[name].payload)[: len(columns)]
+            for name, columns in atif_v2.spine_columns().items()
+        }
+        assert upstream == {
+            name: tuple(column for column, _ in columns)
+            for name, columns in atif_v2.spine_columns().items()
+        }
+
+    def test_the_session_events_table_carries_its_views_columns_after_the_identity(self) -> None:
+        by_name = {table.name: table for table in LAKE_TABLES}
+        table = by_name["session_events"]
+        assert table.columns[3:] == tuple(
+            c for c in VIEW_SCHEMA["session_events"] if c[0] != "session_id"
+        )
 
     def test_json_artifact_tables_carry_the_raw_reader_columns(self) -> None:
         by_name = {table.name: table for table in LAKE_TABLES}
@@ -457,15 +492,13 @@ class TestVerify:
         layout = _lake(tmp_path, corpus)
         con = _writer(layout)
         con.execute(
-            f"DELETE FROM {LAKE_ALIAS}.tool_calls WHERE session_id = ? AND step_id = 2",
+            f"DELETE FROM {LAKE_ALIAS}.actions WHERE session_id = ? AND lake_step_id = 2",
             [SESSION_IDS[0]],
         )
         _publish(con, layout)
         report = verify_lake(layout)
         assert not report.clean
-        assert {(m.table, m.session_id) for m in report.mismatches} == {
-            ("tool_calls", SESSION_IDS[0])
-        }
+        assert {(m.table, m.session_id) for m in report.mismatches} == {("actions", SESSION_IDS[0])}
 
     def test_a_changed_value_with_the_same_row_count_is_named(self, tmp_path: Path) -> None:
         corpus = _corpus(tmp_path / "corpus")

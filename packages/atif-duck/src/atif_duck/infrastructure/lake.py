@@ -84,7 +84,12 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from atif_duck.domain.artifacts import SESSION_EVENTS_JSONL, TRAJECTORY_JSON
+from atif_duck.domain.artifacts import (
+    SESSION_EVENTS_JSONL,
+    TRAJECTORY_ATIF_JSONL,
+    TRAJECTORY_JSON,
+)
+from atif_duck.domain.compat import LAKE_READER_COMPAT_SQL
 from atif_duck.domain.lake import (
     AGENT_COLUMN,
     ARTIFACT_HASH_SQL,
@@ -568,32 +573,70 @@ def _stage_pool(staging: Staging) -> Generator[Staging]:
 
 
 def _stage_session(corpus_root: Path, stage_root: Path, session_id: str) -> bool:
-    """Write one session's five parquet files under ``stage_root/<id>/`` from its stored trajectory.
+    """Stage one session under ``stage_root/<id>/`` from its stored document.
+
+    The session's spine rows, as five parquet files
+    (:func:`atif_duck.infrastructure.spine_stage.write_staged_spine`), come
+    from its ATIF v2 trajectories document when it is stored as one (what
+    ``atif-sql ingest`` writes), and otherwise from its ATIF v1 trajectory
+    through THE V1 INGESTION PATH
+    (:func:`atif_duck.infrastructure.atif_documents.records_from_v1`): the
+    converter still writes v1, and this is where every session it wrote
+    becomes v2. A v1 session also gets the five columnar files, which hold
+    its ``session_events`` rows.
 
     Module-level so a spawned pool worker can run it. ``False`` when the
-    session has no readable trajectory document (the registry then reads it
-    through the JSON path, which reports the problem).
+    session has no readable document. A document that cannot be typed, or
+    that the SDK refuses, raises: the batch is not loaded, and the error names
+    the session, because a lake that silently lacked one would answer every
+    query about it with nothing.
     """
     import json
 
+    from atif_duck.domain.spine_rows import build_rows
+    from atif_duck.infrastructure.atif_documents import (
+        DocumentRefusedError,
+        records_from_bytes,
+        records_from_v1,
+    )
     from atif_duck.infrastructure.columnar import ColumnarArtifactProducer
+    from atif_duck.infrastructure.spine_stage import write_staged_spine
 
     session_dir = corpus_root / "sessions" / session_id
+    document_file = stored_artifact(session_dir, TRAJECTORY_ATIF_JSONL)
     trajectory_file = stored_artifact(session_dir, TRAJECTORY_JSON)
-    if trajectory_file is None:
-        return False
-    trajectory = json.loads(read_bytes(trajectory_file))
-    if not isinstance(trajectory, dict):
-        return False
     target = stage_root / session_id
-    shutil.rmtree(target, ignore_errors=True)
-    target.mkdir(parents=True)
-    ColumnarArtifactProducer(durable=False).produce(
-        target,
-        session_id=session_id,
-        trajectory=trajectory,
-        events_path=stored_artifact(session_dir, SESSION_EVENTS_JSONL),
-    )
+    if document_file is not None:
+        shutil.rmtree(target, ignore_errors=True)
+        target.mkdir(parents=True)
+        document_path = session_dir / TRAJECTORY_ATIF_JSONL
+        try:
+            loaded = records_from_bytes(read_bytes(document_file), name=TRAJECTORY_ATIF_JSONL)
+        except DocumentRefusedError as exc:
+            msg = f"session {session_id}: {exc}"
+            raise DocumentRefusedError(msg, exc.findings) from exc
+    elif trajectory_file is not None:
+        trajectory = json.loads(read_bytes(trajectory_file))
+        if not isinstance(trajectory, dict):
+            return False
+        shutil.rmtree(target, ignore_errors=True)
+        target.mkdir(parents=True)
+        ColumnarArtifactProducer(durable=False).produce(
+            target,
+            session_id=session_id,
+            trajectory=trajectory,
+            events_path=stored_artifact(session_dir, SESSION_EVENTS_JSONL),
+        )
+        document_path = session_dir / TRAJECTORY_JSON
+        try:
+            loaded = records_from_v1(trajectory, fallback_trajectory_id=session_id)
+        except DocumentRefusedError as exc:
+            msg = f"session {session_id}: {exc}"
+            raise DocumentRefusedError(msg, exc.findings) from exc
+    else:
+        return False
+    rows = build_rows([(loaded.records, str(document_path))])
+    write_staged_spine(rows, target, session_key=session_id)
     return True
 
 
@@ -1156,6 +1199,10 @@ def register_lake_raw(con: duckdb.DuckDBPyConnection, reader: LakeReader) -> Raw
         con.execute(
             f"CREATE OR REPLACE VIEW {table.relation} AS {READER_SELECT_SQL[table.name]}{where};"  # nosec B608 - constants; the corpus is a sql_literal
         )
+    # The four relations every view reads, each a SELECT over the spine
+    # relations just bound (so already scoped to the corpus).
+    for relation, select in LAKE_READER_COMPAT_SQL.items():
+        con.execute(f"CREATE OR REPLACE VIEW {relation} AS {select};")  # nosec B608 - module constants only
     return RawSources(
         columnar_session_ids=(),
         json_session_ids=(),
@@ -1206,7 +1253,6 @@ def verify_lake(
     corpora: Sequence[LakeCorpus] | None = None,
     *,
     memory_limit_bytes: int | None = None,
-    use_session_parquet: bool = True,
     batch_size: int = DEFAULT_LOAD_BATCH_SIZE,
     stage_workers: int = 1,
     stage_worker_setup: Callable[[], None] | None = None,
@@ -1216,15 +1262,13 @@ def verify_lake(
     Per (table, session): the row count and an order-free content hash
     (``sum(hash(columns))``) of the lake rows against the same over the
     registry's raw relation for that corpus, bound batch by batch exactly as
-    a load binds it (a session's own current parquet, else parquet staged
-    from its trajectory). A session present on one side only differs by
-    construction. Reads the published catalog, so it needs no lock and can
-    run beside a writer (a write that lands mid-verify can show up as a
-    difference; run it again).
-
-    ``use_session_parquet=False`` reads every session from its trajectory,
-    ignoring the parquet artifacts: what the corpus holds once they're gone,
-    which is what ``corpus slim`` checks before it deletes them.
+    a load binds it: every session staged from its stored document, so the
+    spine rows are the ones the loader would write now. A session's own
+    old-layout parquet is never read here, which is what lets ``corpus slim``
+    delete it once this comes back clean. A session present on one side only
+    differs by construction. Reads the published catalog, so it needs no lock
+    and can run beside a writer (a write that lands mid-verify can show up as
+    a difference; run it again).
     """
     if not layout.exists():
         return VerifyReport(stale=("no lake",), corpora=(), mismatches=())
@@ -1250,13 +1294,7 @@ def verify_lake(
             artifacts: dict[str, dict[str, tuple[int, int]]] = {t.name: {} for t in LAKE_TABLES}
             for batch in batches:
                 with _staged_columnar(staging, corpus.root) as stage:
-                    register_raw(
-                        con,
-                        corpus.root,
-                        session_ids=batch,
-                        use_session_parquet=use_session_parquet,
-                        stage_columnar=stage,
-                    )
+                    register_raw(con, corpus.root, session_ids=batch, stage_columnar=stage)
                     for table in LAKE_TABLES:
                         artifacts[table.name].update(
                             _hashes(con, ARTIFACT_HASH_SQL[table.name], [])

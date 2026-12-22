@@ -172,12 +172,12 @@ def test_without_a_lake_it_compresses_but_keeps_the_parquet(
 def test_a_session_that_differs_from_its_lake_rows_keeps_the_parquet(
     legacy_corpus: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The verify must read the trajectory: its parquet still matches the lake."""
+    """The verify reads the trajectory, never the parquet, which still matches the lake."""
     path = legacy_corpus / "sessions" / SESSION_B / "trajectory.json"
     trajectory = json.loads(path.read_text())
     trajectory["steps"] = trajectory["steps"][:-1]
     path.write_text(json.dumps(trajectory, separators=(",", ":")) + "\n")
-    assert _run(verify, capsys, corpus_root=[legacy_corpus])[0] == 0
+    assert _run(verify, capsys, corpus_root=[legacy_corpus])[0] == EXIT_CODES["lake_mismatch"]
     code, report = _run(slim, capsys, corpus_root=[legacy_corpus], dry_run=False)
     assert code == EXIT_CODES["lake_mismatch"]
     (row,) = report["corpora"]

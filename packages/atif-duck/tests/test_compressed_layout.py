@@ -17,8 +17,7 @@ from __future__ import annotations
 import functools
 import json
 import os
-from collections.abc import Callable, Generator, Sequence
-from contextlib import contextmanager
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -29,9 +28,18 @@ from duck_fixtures import SESSION_IDS, build_corpus, compress_artifacts
 from test_columnar import ALL_SESSION_IDS, _write_three_sessions, add_columnar
 
 from atif_duck.domain.artifacts import COMPRESSED_ARTIFACTS, stored_names
+from atif_duck.domain.compat import RAW_COMPAT_COLUMNS
 from atif_duck.domain.lake import LAKE_ALIAS, LAKE_TABLES
 from atif_duck.infrastructure import lake as lake_mod
-from atif_duck.infrastructure.lake import LakeCorpus, LakeLayout, rebuild_lake, verify_lake
+from atif_duck.infrastructure.lake import (
+    LakeCorpus,
+    LakeLayout,
+    LakeReader,
+    attach_lake_for_query,
+    rebuild_lake,
+    register_lake_raw,
+    verify_lake,
+)
 from atif_duck.infrastructure.registry import register, register_raw
 from atif_duck.infrastructure.stored_artifacts import (
     decoded_size,
@@ -208,30 +216,26 @@ def _touch_pid_file(directory: str) -> None:
     Path(directory, str(os.getpid())).touch()
 
 
-@contextmanager
-def _no_staging(
-    staging: lake_mod.Staging, corpus_root: Path
-) -> Generator[Callable[[Sequence[str]], dict[str, Path]]]:
-    """A stager that stages nothing, so the registry reads every session through DuckDB's JSON reader."""
-    del staging, corpus_root
-    yield lambda _ids: {}
-
-
 class TestStagedLoad:
-    def test_staged_rows_equal_the_json_readers_rows(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_the_lakes_compatibility_rows_equal_the_json_readers_rows(self, tmp_path: Path) -> None:
+        """The four trajectory relations, read from the spine, are the rows DuckDB's JSON reader yields."""
         root = _write_three_sessions(tmp_path / "corpus")
         compress_artifacts(root)
-        corpus = LakeCorpus(root, "claude-code")
-        staged = LakeLayout(tmp_path / "staged")
-        rebuild_lake(staged, [corpus])
-        with monkeypatch.context() as patch:
-            patch.setattr(lake_mod, "_staged_columnar", _no_staging)
-            json_layout = LakeLayout(tmp_path / "json")
-            rebuild_lake(json_layout, [corpus])
-        assert _lake_rows(staged) == _lake_rows(json_layout)
-        assert verify_lake(staged).clean
+        layout = LakeLayout(tmp_path / "lake")
+        rebuild_lake(layout, [LakeCorpus(root, "claude-code")])
+        json_con = duckdb.connect()
+        register_raw(json_con, root)
+        lake_con = duckdb.connect()
+        reader = attach_lake_for_query(lake_con, layout, corpus_root=root, all_corpora=False)
+        assert isinstance(reader, LakeReader), reader
+        register_lake_raw(lake_con, reader)
+        for relation, columns in RAW_COMPAT_COLUMNS.items():
+            names = ", ".join(name for name, _ in columns if not name.startswith("canonical_"))
+            query = f"SELECT {names} FROM {relation} ORDER BY ALL"
+            expected = _rows(json_con, query)
+            assert expected, relation
+            assert _rows(lake_con, query) == expected, relation
+        assert verify_lake(layout).clean
 
     def test_the_loader_stages_every_session_without_parquet_and_cleans_up(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -304,32 +308,40 @@ class TestStagedLoad:
         )
         assert list(marks.iterdir()) == []
 
-    def test_own_parquet_is_used_and_verify_can_ignore_it(self, tmp_path: Path) -> None:
-        """An old-layout session loads from its parquet; slim's verify reads its trajectory instead."""
+    def test_a_session_with_parquet_of_its_own_is_staged_like_any_other(
+        self, tmp_path: Path
+    ) -> None:
+        """The lake's rows come from a session's stored document, never from old-layout parquet."""
         root = _write_three_sessions(tmp_path / "corpus")
         add_columnar(root, ALL_SESSION_IDS)
-        con = duckdb.connect()
-        sources = register_raw(con, root, stage_columnar=lambda ids: pytest.fail(f"staged {ids}"))
-        assert sources.columnar_session_ids == tuple(sorted(ALL_SESSION_IDS))
+        asked: list[str] = []
+
+        def stage(ids: Sequence[str]) -> dict[str, Path]:
+            asked.extend(ids)
+            return {}
+
+        sources = register_raw(duckdb.connect(), root, stage_columnar=stage)
+        assert sorted(asked) == sorted(ALL_SESSION_IDS)
+        assert sources.columnar_session_ids == ()
+        # Without a stager the per-session readers still take the parquet.
+        plain = register_raw(duckdb.connect(), root)
+        assert plain.columnar_session_ids == tuple(sorted(ALL_SESSION_IDS))
         layout = LakeLayout(tmp_path / "lake")
         rebuild_lake(layout, [LakeCorpus(root, "claude-code")])
         assert verify_lake(layout).clean
-        assert verify_lake(layout, use_session_parquet=False).clean
 
-    def test_verify_without_parquet_sees_a_trajectory_the_parquet_hides(
-        self, tmp_path: Path
-    ) -> None:
-        """The check slim runs before it deletes parquet must read the trajectory, not the parquet."""
+    def test_verify_sees_a_trajectory_the_parquet_hides(self, tmp_path: Path) -> None:
+        """The check slim runs before it deletes parquet reads the trajectory, not the parquet."""
         root = _write_three_sessions(tmp_path / "corpus")
         add_columnar(root, ALL_SESSION_IDS)
         layout = LakeLayout(tmp_path / "lake")
         rebuild_lake(layout, [LakeCorpus(root, "claude-code")])
+        assert verify_lake(layout).clean
         path = root / "sessions" / SESSION_IDS[0] / "trajectory.json"
         trajectory = json.loads(path.read_text())
         trajectory["steps"] = trajectory["steps"][:-1]
         path.write_text(json.dumps(trajectory, separators=(",", ":")))
-        assert verify_lake(layout).clean
-        report = verify_lake(layout, use_session_parquet=False)
+        report = verify_lake(layout)
         assert {m.session_id for m in report.mismatches} == {SESSION_IDS[0]}
 
     def test_a_dead_processs_staging_dir_is_swept(self, tmp_path: Path) -> None:

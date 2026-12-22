@@ -16,9 +16,9 @@ existing artifact as it is.
    (:func:`atif_corpus.infrastructure.compress_artifacts.compress_in_place`:
    the compressed copy is read back and compared before the plain file goes,
    and it keeps the plain file's mtime);
-2. if any session still has parquet, verify the lake against the corpus read
-   WITHOUT the parquet (``verify_lake(use_session_parquet=False)``, the corpus
-   as it will be once they're gone);
+2. if any session still has parquet, verify the lake against the corpus
+   (``verify_lake`` stages every session from its stored document and never
+   reads the parquet, so it sees the corpus as it will be once they're gone);
 3. only when that verify is clean, delete the parquet files.
 
 A corpus the lake doesn't hold, or whose sessions differ from their lake rows
@@ -279,7 +279,6 @@ def _slim_corpus(
             layout,
             [corpus],
             memory_limit_bytes=memory_limit_bytes,
-            use_session_parquet=False,
             batch_size=batch_size,
             stage_workers=stage_workers,
             stage_worker_setup=stage_worker_setup,

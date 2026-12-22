@@ -33,15 +33,20 @@ const base = SITE_BASE.replace(/\/$/, "")
  * 574,063 after it, once the landing page carried the worked story and finding, the questions
  * page the six worked questions, and the guide its list of when to look: again no page was
  * added. It measured 578,030 bytes on 2026-12-16, once the README's example gained a session a
- * person steered and the guide said what a missing story or finding can mean.
- * The ceiling is one percent above the 574,063 measurement, not a tenth: each earlier ceiling
+ * person steered and the guide said what a missing story or finding can mean. It measured
+ * 594,850 bytes on 2026-12-22, once the CLI reference described `ingest` and the views reference
+ * the five views of the ATIF v2 spine: no page was added. The first build of that change
+ * measured 760,857 bytes, because a rendered table is padded to its widest cell and one column
+ * type was 3,479 characters long; the views reference now prints a long nested type by its outer
+ * shape (`scripts/docs_views_reference.py`), which is what brought it back.
+ * The ceiling is one percent above the 594,850 measurement, not a tenth: each earlier ceiling
  * restored a tenth of headroom, so the ceiling followed the bundle instead of holding it. What it
- * protects is the one file an agent loads whole, about 140,000 tokens at this size. A page added
+ * protects is the one file an agent loads whole, about 145,000 tokens at this size. A page added
  * to the site lands in the bundle unless `src/lib/llms-patterns.json` leaves it out, and without
  * a ceiling that file grows unseen. When this fails, shorten what tipped it, or decide whether a
  * page belongs in the bundle, before raising the number.
  */
-const SMALL_BUNDLE_MAX_BYTES = 580_000
+const SMALL_BUNDLE_MAX_BYTES = 601_000
 
 const readDist = (relative: string): string => {
   const path = join(dist, relative)

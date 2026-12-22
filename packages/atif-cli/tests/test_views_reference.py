@@ -74,6 +74,27 @@ def test_the_page_has_a_section_and_an_example_for_every_catalog_object() -> Non
         assert f"| `{column}` | `{column_type}` |" in page
 
 
+def test_a_long_nested_type_is_printed_by_its_outer_shape() -> None:
+    """One long cell pads every row of its table wherever the page is rendered again."""
+    long_struct = "STRUCT(" + ", ".join(f"field_{n} VARCHAR" for n in range(8)) + ")"
+    assert len(long_struct) > generator.LONG_TYPE_CHARS
+    assert generator.display_type(long_struct) == "STRUCT(...)"
+    assert generator.display_type(long_struct + "[]") == "STRUCT(...)[]"
+    assert generator.display_type("STRUCT(code VARCHAR, message VARCHAR)") == (
+        "STRUCT(code VARCHAR, message VARCHAR)"
+    )
+    assert generator.display_type("TIMESTAMP WITH TIME ZONE") == "TIMESTAMP WITH TIME ZONE"
+    page = generator.render()
+    widest = max(
+        len(line) for line in page.splitlines() if line.startswith("| `") and line.count("|") == 3
+    )
+    assert widest <= generator.LONG_TYPE_CHARS + 60
+    canonical = dict(VIEW_SCHEMA["atif_actions"])["canonical"]
+    assert len(canonical) > generator.LONG_TYPE_CHARS
+    assert "| `canonical` | `STRUCT(...)` |" in page
+    assert canonical not in page
+
+
 def test_the_page_says_it_is_generated_and_how_to_regenerate_it() -> None:
     head = generator.render().split("## ", 1)[0]
     assert "This page is generated" in head

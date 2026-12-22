@@ -24,8 +24,12 @@ Pure constants: no filesystem access.
 
 from __future__ import annotations
 
-#: The ATIF document.
+#: The ATIF document, as an ATIF v1 trajectory: what the converter writes.
 TRAJECTORY_JSON: str = "trajectory.json"
+#: The ATIF document, as an ATIF v2 trajectories document: what ``atif-sql
+#: ingest`` stores. A session holds one or the other, and a reader that finds
+#: both reads this one.
+TRAJECTORY_ATIF_JSONL: str = "trajectory.atif.jsonl"
 #: One line per raw transcript record.
 EDGES_JSONL: str = "edges.jsonl"
 #: One line per kept non-message record.
@@ -41,6 +45,10 @@ COMPRESSED_SUFFIX: str = ".zst"
 #: The artifacts materialize stores compressed.
 COMPRESSED_ARTIFACTS: tuple[str, ...] = (TRAJECTORY_JSON, EDGES_JSONL, SESSION_EVENTS_JSONL)
 
+#: Every artifact that may be stored as ``<name>.zst``: the three materialize
+#: writes, and the v2 document ``atif-sql ingest`` writes.
+_COMPRESSIBLE: frozenset[str] = frozenset({*COMPRESSED_ARTIFACTS, TRAJECTORY_ATIF_JSONL})
+
 
 def stored_names(name: str) -> tuple[str, ...]:
     """The file names ``name`` may be stored under, in the order a reader tries them.
@@ -49,7 +57,7 @@ def stored_names(name: str) -> tuple[str, ...]:
     slim`` writing ``<name>.zst`` and removing ``<name>`` holds both, with the
     same content, and either answer is right.
     """
-    if name in COMPRESSED_ARTIFACTS:
+    if name in _COMPRESSIBLE:
         return (f"{name}{COMPRESSED_SUFFIX}", name)
     return (name,)
 
@@ -61,6 +69,7 @@ __all__ = [
     "LOSS_REPORT_JSON",
     "META_JSON",
     "SESSION_EVENTS_JSONL",
+    "TRAJECTORY_ATIF_JSONL",
     "TRAJECTORY_JSON",
     "stored_names",
 ]

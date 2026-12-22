@@ -35,6 +35,7 @@ from test_columnar import add_columnar
 from test_vss import DIM, MODEL, _write_lance
 
 from atif_duck.domain.catalog import VIEW_NAMES
+from atif_duck.domain.spine import SPINE_VIEW_NAMES
 from atif_duck.infrastructure.columnar import ColumnarArtifactProducer, columnar_coverage
 from atif_duck.infrastructure.lake import (
     LakeCorpus,
@@ -302,9 +303,16 @@ class TestAdversarialContentIsData:
         _assert_adversarial_content_is_data(con, hostile_root)
         for view in VIEW_NAMES:
             query = f"SELECT * FROM {view}"
-            assert sorted(map(repr, con.execute(query).fetchall())) == sorted(
-                map(repr, per_session.execute(query).fetchall())
-            ), view
+            rows = sorted(map(repr, con.execute(query).fetchall()))
+            if view in SPINE_VIEW_NAMES:
+                # The spine holds rows only where the lake is read, and the
+                # hostile corpus name reaches its ``corpus`` column as data.
+                assert per_session.execute(query).fetchall() == []
+                if view != "atif_extensions":
+                    assert rows, view
+                    assert all(repr(HOSTILE_ROOT_NAME) in row for row in rows), view
+                continue
+            assert rows == sorted(map(repr, per_session.execute(query).fetchall())), view
 
     def test_a_lake_root_with_a_question_mark_is_refused(self, hostile_root: Path) -> None:
         layout = LakeLayout(hostile_root.parent / "lake?x")

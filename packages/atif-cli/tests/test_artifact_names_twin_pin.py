@@ -29,6 +29,7 @@ def test_the_suffix_matches_everywhere() -> None:
 def test_the_compressed_artifacts_match() -> None:
     assert layout.COMPRESSED_ARTIFACT_FILENAMES == artifacts.COMPRESSED_ARTIFACTS
     assert layout.TRAJECTORY_FILENAME == artifacts.TRAJECTORY_JSON
+    assert layout.TRAJECTORY_DOCUMENT_FILENAME == artifacts.TRAJECTORY_ATIF_JSONL
     assert layout.TRAJECTORY_FILENAME == corpus_reader.TRAJECTORY_FILENAME
     assert layout.TRAJECTORY_FILENAME == corpus_text_rows.TRAJECTORY_FILENAME
     assert layout.EDGES_FILENAME == artifacts.EDGES_JSONL == corpus_reader.EDGES_FILENAME
@@ -42,5 +43,5 @@ def test_the_compressed_artifacts_match() -> None:
 
 
 def test_every_writer_name_is_what_the_readers_try_first() -> None:
-    for name in layout.COMPRESSED_ARTIFACT_FILENAMES:
+    for name in (*layout.COMPRESSED_ARTIFACT_FILENAMES, layout.TRAJECTORY_DOCUMENT_FILENAME):
         assert layout.stored_filename(name) == artifacts.stored_names(name)[0]

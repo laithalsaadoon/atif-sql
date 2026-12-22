@@ -1,0 +1,489 @@
+# SPDX-License-Identifier: Apache-2.0
+
+"""The compatibility relations: today's ``steps``, ``tool_calls``, ``tool_results`` and session rows, read from the spine.
+
+The lake's base tables are the ATIF v2 spine (:mod:`atif_duck.domain.spine`).
+Every view and macro in the catalog, and every query written against them,
+reads the four relations an ATIF v1 trajectory used to be unpacked into:
+one row per session, per step, per tool call and per tool result. This module
+defines those four as ``SELECT`` statements over the spine, column for column
+what the v1 readers return (:mod:`atif_duck.infrastructure.projections`), so
+nothing above them changes.
+
+How a column is derived. Each one is read from the typed v2 field that
+carries the fact, and where the spine row came from a v1 trajectory, from the
+member the SDK kept under ``extensions["com.harborframework.v1"]`` first.
+That order is what makes a session the converter wrote read back exactly as
+it did, including the columns ATIF v2 has no typed field for:
+
+=====================  ==========================================================
+Column                 Source, first that is not null
+=====================  ==========================================================
+``step_id``            ``lake_step_id``: the step's number across the session
+``ts``                 ``lake_ts``: the step's ``start_time`` in UTC
+``message``            ``content_text``: the step's text parts, joined
+``is_sidechain``       v1 ``extra.is_sidechain``; the trajectory's depth above 0
+``is_compact_summary`` v1 ``extra.is_compact_summary``; ``compaction`` is set
+``prompt_tokens``      ``metrics.input_tokens`` (and so on for the token columns)
+``cache_creation``     v1 ``metrics.extra``; ``metrics.cache_write_tokens``
+``llm_call_count``     v1 ``llm_call_count`` (v2 has no such field)
+``source_uuids``       v1 ``extra.source_uuids``; ``event_ids``
+``agent_id``           v1 ``extra.agent_id``; the trajectory id of a child
+``images``             v1 ``extra.images`` (no v2 source: NULL for a native document)
+``origin``, ``is_meta``  v1 ``extra`` (no v2 source)
+``tool_use_id``        the v1 call id when the SDK had to make it unique; ``action_id``
+``tool_input``         ``arguments``
+``content``            ``output``, as the JSON string or the list of parts v1 held
+``is_error``           v1 ``is_error``; ``errored``
+``exit_code``          v1 ``exit_code``; the canonical overlay's ``exit_code``
+``interrupted``        v1 ``interrupted`` (no v2 source)
+``cwd``, ``git_branch``  v1 ``agent.extra``; ``environments[1]``
+=====================  ==========================================================
+
+A tool result is an action that holds one: an output, an error flag, or one
+of the marks the SDK leaves for a v1 result. A v1 result with no call (the
+SDK keeps it as an action of its own) is a result row with no call row.
+
+Two renderings of each relation, from the same expressions:
+
+* :data:`RAW_COMPAT_SQL` reads the raw spine relations (``v_raw_atif_*``) and
+  yields the raw relation the registry's views read (``v_raw_steps``, ...).
+* :data:`LAKE_COMPAT_SOURCE` reads the lake's tables and yields the shape the
+  lake's own readers expect, the session's ``corpus`` and ``session_id`` in
+  front: the text index, the embedding discovery and the analytics reader.
+
+Pure constants and string building: no duckdb import.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Final
+
+from atif_duck.domain.catalog import VIEW_SCHEMA
+from atif_duck.domain.raw_readers import (
+    CORPUS_COLUMN,
+    RAW_STEPS,
+    RAW_TOOL_CALLS,
+    RAW_TOOL_RESULTS,
+    RAW_TRAJECTORIES,
+    SESSION_ID_PATH,
+    TRAJECTORY_RELATION_COLUMNS,
+)
+from atif_duck.domain.spine import (
+    ACTIONS,
+    LAKE_DEPTH,
+    LAKE_DOCUMENT_PATH,
+    LAKE_SESSION_ROOT,
+    LAKE_STEP_ID,
+    LAKE_TS,
+    SESSIONS,
+    SPINE_TABLES,
+    STEPS,
+    TRAJECTORIES,
+)
+from atif_duck.domain.sql_literal import SqlFragment
+
+#: The JSONPath of the namespace the SDK keeps a v1 document's members under.
+_V1: Final = '$."com.harborframework.v1"'
+
+#: The extra columns ``v_raw_tool_calls`` carries after the ``tool_calls``
+#: view's own: the canonical kind, and the overlay's payload as JSON for the
+#: kinds a view reads. NULL on the per-session path, which has no overlay.
+TOOL_CALL_CANONICAL_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("canonical_type", "VARCHAR"),
+    ("canonical_payload", "JSON"),
+)
+
+#: The canonical kinds whose payload ``canonical_payload`` holds.
+PAYLOAD_KINDS: tuple[str, ...] = ("subagent", "skill_activate", "extension")
+
+#: The column that orders a session's tool calls and results inside a step.
+ORDER_COLUMN: Final = "ord"
+
+_AGENT_TYPE: Final = dict(TRAJECTORY_RELATION_COLUMNS)["agent"]
+_FINAL_METRICS_TYPE: Final = dict(TRAJECTORY_RELATION_COLUMNS)["final_metrics"]
+
+
+def _v1(column: str, path: str = "") -> str:
+    """``json_extract`` of a member of the v1 extension held in ``column``."""
+    suffix = f".{path}" if path else ""
+    return f"json_extract({column}, '{_V1}{suffix}')"
+
+
+def _v1_string(column: str, path: str) -> str:
+    return f"json_extract_string({column}, '{_V1}.{path}')"
+
+
+def _v1_flag(column: str, path: str) -> str:
+    return f"CAST({_v1(column, path)} AS BOOLEAN)"
+
+
+#: ``steps`` columns after the session key, as ``(expression, alias)``.
+STEP_COLUMNS: tuple[tuple[str, str], ...] = (
+    (LAKE_STEP_ID, "step_id"),
+    (LAKE_TS, "ts"),
+    ("source", "source"),
+    ('model."name"', "model_name"),
+    ("coalesce(content_text, '')", "message"),
+    (
+        f"coalesce({_v1_flag('extensions', 'extra.is_sidechain')}, {LAKE_DEPTH} > 0, false)",
+        "is_sidechain",
+    ),
+    (
+        f"coalesce({_v1_flag('extensions', 'extra.is_compact_summary')}, compaction IS NOT NULL)",
+        "is_compact_summary",
+    ),
+    ("metrics.input_tokens", "prompt_tokens"),
+    ("metrics.output_tokens", "completion_tokens"),
+    ("metrics.cache_read_tokens", "cached_tokens"),
+    (
+        (
+            f"coalesce(CAST({_v1('metrics.extensions', 'extra.cache_creation_input_tokens')} AS BIGINT), "
+            f"CAST({_v1('metrics.extensions', 'extra.cache_write_input_tokens')} AS BIGINT), "
+            "metrics.cache_write_tokens)"
+        ),
+        "cache_creation",
+    ),
+    (f"CAST({_v1('extensions', 'llm_call_count')} AS BIGINT)", "llm_call_count"),
+    (
+        (
+            f"coalesce({_v1('extensions', 'extra.source_uuids')}, "
+            "CASE WHEN event_ids IS NOT NULL THEN to_json(event_ids) END)"
+        ),
+        "source_uuids",
+    ),
+    (
+        (
+            f"coalesce({_v1_string('extensions', 'extra.agent_id')}, "
+            f"CASE WHEN {LAKE_DEPTH} > 0 THEN trajectory_id END)"
+        ),
+        "agent_id",
+    ),
+    (_v1("extensions", "extra.images"), "images"),
+    (
+        (
+            f"CASE WHEN json_type(extensions, '{_V1}.extra.origin') = 'VARCHAR' "
+            f"THEN {_v1_string('extensions', 'extra.origin')} END"
+        ),
+        "origin",
+    ),
+    (f"coalesce({_v1_flag('extensions', 'extra.is_meta')}, false)", "is_meta"),
+)
+
+#: A step's primary uuid, the key the embedding store uses, over a ``steps`` row.
+PRIMARY_UUID_SQL: Final = (
+    f"coalesce(json_extract_string(extensions, '{_V1}.extra.source_uuids[0]'), event_ids[1])"
+)
+
+_SYNTHETIC: Final = f"coalesce({_v1_flag('extensions', 'synthetic_observation')}, false)"
+_CALL_ID: Final = f"coalesce({_v1_string('extensions', 'original_tool_call_id')}, action_id)"
+
+#: ``tool_calls`` columns after the session key, then the canonical columns.
+TOOL_CALL_COLUMNS: tuple[tuple[str, str], ...] = (
+    (LAKE_STEP_ID, "step_id"),
+    (LAKE_TS, "ts"),
+    (f'coalesce({_v1_string("extensions", "original_function_name")}, "name")', "tool_name"),
+    (_CALL_ID, "tool_use_id"),
+    ("arguments", "tool_input"),
+    ('canonical."type"', "canonical_type"),
+    (
+        'CASE canonical."type" '
+        + " ".join(f"WHEN '{kind}' THEN to_json(canonical.{kind})" for kind in PAYLOAD_KINDS)
+        + " END",
+        "canonical_payload",
+    ),
+)
+
+#: Which actions are tool calls: every one but a v1 result that had no call.
+TOOL_CALL_FILTER: Final = f"NOT {_SYNTHETIC}"
+
+_RESULT_MARKS: tuple[str, ...] = (
+    "observation_content_was_string",
+    "observation_content_was_empty_list",
+    "observation_extra",
+    "has_empty_observation_result",
+    "observation_results",
+    "synthetic_observation",
+)
+
+#: Which actions hold a tool result.
+TOOL_RESULT_FILTER: Final = (
+    "((output IS NOT NULL AND len(output) > 0) OR errored IS NOT NULL OR "
+    + " OR ".join(f"{_v1('extensions', mark)} IS NOT NULL" for mark in _RESULT_MARKS)
+    + ")"
+)
+
+#: One output part as the JSON object an ATIF v1 content part is.
+_V1_PART: Final = (
+    "CASE WHEN part.\"type\" = 'text' THEN json_object('type', 'text', 'text', part.\"text\") "
+    "ELSE json_object('type', part.\"type\", 'source', json_object("
+    "'media_type', part.source.media_type, 'path', part.source.uri)) END"
+)
+
+_CONTENT: Final = (
+    "CASE "
+    f"WHEN {_v1_flag('extensions', 'observation_content_was_string')} "
+    'THEN to_json(output[1]."text") '
+    f"WHEN {_v1_flag('extensions', 'observation_content_was_empty_list')} "
+    "THEN CAST('[]' AS JSON) "
+    "WHEN output IS NULL OR len(output) = 0 THEN NULL "
+    f"WHEN {_v1('extensions')} IS NULL AND len(output) = 1 AND output[1].\"type\" = 'text' "
+    'THEN to_json(output[1]."text") '
+    f"ELSE to_json(list_transform(output, lambda part: {_V1_PART})) END"
+)
+
+#: ``tool_results`` columns after the session key.
+TOOL_RESULT_COLUMNS: tuple[tuple[str, str], ...] = (
+    (LAKE_STEP_ID, "step_id"),
+    (LAKE_TS, "ts"),
+    (f"CASE WHEN {_SYNTHETIC} THEN NULL ELSE {_CALL_ID} END", "tool_use_id"),
+    (_CONTENT, "content"),
+    (
+        f"coalesce({_v1_flag('extensions', 'observation_extra.is_error')}, errored)",
+        "is_error",
+    ),
+    (
+        (
+            f"coalesce(CAST({_v1('extensions', 'observation_extra.exit_code')} AS BIGINT), "
+            "canonical.shell_command.exit_code, canonical.script_exec.exit_code)"
+        ),
+        "exit_code",
+    ),
+    (_v1_flag("extensions", "observation_extra.interrupted"), "interrupted"),
+    (_v1("extensions", "observation_extra.images"), "images"),
+)
+
+#: The order of a step's calls, and of its results (a v1 document says when
+#: its results were not in call order).
+_CALL_ORDER: Final = "action_index"
+_RESULT_ORDER: Final = (
+    f"coalesce(CAST({_v1('extensions', 'observation_result_index')} AS BIGINT), action_index)"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class SpineSource:
+    """Where the spine is read from, and what its renamed columns are called there."""
+
+    #: ``{spine table: what to select it from}``.
+    tables: dict[str, str]
+    #: The column holding the lake's session key.
+    session_key: str
+    #: The trajectory's own ``session_id`` and ``agent`` columns.
+    upstream_session_id: str
+    agent: str
+    #: The columns that together name one session (the key alone, or the
+    #: corpus and the key where one relation holds every corpus).
+    session_columns: tuple[str, ...] = ()
+
+    @property
+    def join_columns(self) -> tuple[str, ...]:
+        """The columns a session's rows are joined and grouped on."""
+        return self.session_columns or (self.session_key,)
+
+
+def _trajectory_columns(source: SpineSource) -> tuple[tuple[str, str], ...]:
+    """``v_raw_trajectories`` columns before the session key, over ``t`` joined to ``s`` and ``k``."""
+    agent = f"t.{source.agent}"
+    environment = (
+        "CASE WHEN t.environments IS NOT NULL AND len(t.environments) > 0 THEN json_object("
+        "'cwd', t.environments[1].cwd, 'git', json_object('branch', t.environments[1].vcs.branch)) END"
+    )
+    from_v1 = f"{_v1('t.extensions')} IS NOT NULL"
+    cost = (
+        f"CASE WHEN {from_v1} THEN t.final_metrics.total_cost_usd "
+        "ELSE coalesce(s.final_metrics.total_cost_usd, t.final_metrics.total_cost_usd) END"
+    )
+    return (
+        (
+            f"coalesce({_v1_string('t.extensions', 'schema_version')}, t.schema_version)",
+            "schema_version",
+        ),
+        (f"t.{source.upstream_session_id}", "session_id"),
+        (
+            (
+                f"CASE WHEN coalesce({_v1_flag('t.extensions', 'omitted_trajectory_id')}, false) "
+                "THEN NULL ELSE t.trajectory_id END"
+            ),
+            "trajectory_id",
+        ),
+        (
+            (
+                f'CAST(struct_pack("name" := {agent}."name", "version" := {agent}."version", '
+                f'model_name := {agent}.model."name", '
+                f"extra := coalesce({_v1(f'{agent}.extensions', 'extra')}, {environment})) "
+                f"AS {_AGENT_TYPE})"
+            ),
+            "agent",
+        ),
+        (
+            (
+                f"CASE WHEN coalesce({_v1_flag('t.extensions', 'omitted_final_metrics')}, false) "
+                "OR t.final_metrics IS NULL THEN NULL ELSE CAST(struct_pack("
+                "total_prompt_tokens := t.final_metrics.total_input_tokens, "
+                "total_completion_tokens := t.final_metrics.total_output_tokens, "
+                "total_cached_tokens := t.final_metrics.total_cache_read_tokens, "
+                f"total_cost_usd := {cost}, "
+                "total_steps := t.final_metrics.total_steps, "
+                f"extra := {_v1('t.final_metrics.extensions', 'extra')}) "
+                f"AS {_FINAL_METRICS_TYPE}) END"
+            ),
+            "final_metrics",
+        ),
+        (f"coalesce({_v1('t.extensions', 'extra')}, k.extra)", "extra"),
+        (f"t.{LAKE_DOCUMENT_PATH}", "trajectory_path"),
+    )
+
+
+def _trajectory_from(source: SpineSource) -> str:
+    """The ``FROM`` of the session rows: the root trajectory, its session record, its children.
+
+    ``k`` holds, per session, the subagent trajectories as the JSON list a v1
+    trajectory declares under ``extra.subagents``, for a session whose root
+    carries no v1 ``extra`` of its own: the inverse of how the SDK turns a
+    v1.7 embedded subagent into a child trajectory.
+    """
+    keys = source.join_columns
+    trajectories = source.tables[TRAJECTORIES]
+    children = (
+        f"SELECT {', '.join(keys)}, to_json(struct_pack(subagents := list(struct_pack("  # noqa: S608  # nosec B608 - module constants only
+        "agent_id := trajectory_id, parent_tool_call_id := parent_action_id, "
+        "link_source := 'lineage', spawn_depth := trajectory_depth, "
+        "parent_agent_id := CASE WHEN trajectory_depth > 1 THEN parent_trajectory_id END) "
+        "ORDER BY start_time, trajectory_id))) AS extra "
+        f"FROM {trajectories} WHERE parent_reason = 'subagent' GROUP BY {', '.join(keys)}"
+    )
+    return (
+        f"{trajectories} t "
+        f"LEFT JOIN {source.tables[SESSIONS]} s ON {_on('s', keys)} "
+        f"LEFT JOIN ({children}) k ON {_on('k', keys)} "
+        f"WHERE t.{LAKE_SESSION_ROOT}"
+    )
+
+
+def _on(alias: str, keys: tuple[str, ...]) -> str:
+    return " AND ".join(f"{alias}.{key} = t.{key}" for key in keys)
+
+
+def _select(columns: tuple[tuple[str, str], ...]) -> str:
+    return ", ".join(f"{expression} AS {alias}" for expression, alias in columns)
+
+
+def _raw_relation(source: SpineSource, relation: str) -> SqlFragment:
+    key = source.session_key
+    if relation == RAW_TRAJECTORIES:
+        corpus = f", t.{CORPUS_COLUMN}" if CORPUS_COLUMN in source.session_columns else ""
+        return SqlFragment(
+            f"SELECT {_select(_trajectory_columns(source))}, t.{key} AS {SESSION_ID_PATH}{corpus} "  # noqa: S608  # nosec B608 - module constants only
+            f"FROM {_trajectory_from(source)}"
+        )
+    columns, table, where = {
+        RAW_STEPS: (STEP_COLUMNS, STEPS, ""),
+        RAW_TOOL_CALLS: (TOOL_CALL_COLUMNS, ACTIONS, f" WHERE {TOOL_CALL_FILTER}"),
+        RAW_TOOL_RESULTS: (TOOL_RESULT_COLUMNS, ACTIONS, f" WHERE {TOOL_RESULT_FILTER}"),
+    }[relation]
+    return SqlFragment(
+        f"SELECT {key} AS session_id, {_select(columns)} FROM {source.tables[table]}{where}"  # noqa: S608  # nosec B608 - module constants only
+    )
+
+
+#: The raw spine relations, as the registry and the lake reader bind them.
+RAW_SPINE_SOURCE: SpineSource = SpineSource(
+    tables={name: table.relation for name, table in SPINE_TABLES.items()},
+    session_key=SESSION_ID_PATH,
+    upstream_session_id="session_id",
+    agent="agent",
+)
+
+#: Each compatibility raw relation over the raw spine relations. The
+#: trajectories one ends with ``session_id_path``; the caller appends ``corpus``.
+RAW_COMPAT_SQL: dict[str, SqlFragment] = {
+    relation: _raw_relation(RAW_SPINE_SOURCE, relation)
+    for relation in (RAW_TRAJECTORIES, RAW_STEPS, RAW_TOOL_CALLS, RAW_TOOL_RESULTS)
+}
+
+#: The same over raw spine relations that hold every corpus the lake does
+#: (the lake reader's): a session is the corpus and the key together, and the
+#: trajectories relation ends with the row's own ``corpus``.
+LAKE_READER_COMPAT_SQL: dict[str, SqlFragment] = {
+    relation: _raw_relation(
+        SpineSource(
+            tables=RAW_SPINE_SOURCE.tables,
+            session_key=SESSION_ID_PATH,
+            upstream_session_id="session_id",
+            agent="agent",
+            session_columns=(CORPUS_COLUMN, SESSION_ID_PATH),
+        ),
+        relation,
+    )
+    for relation in (RAW_TRAJECTORIES, RAW_STEPS, RAW_TOOL_CALLS, RAW_TOOL_RESULTS)
+}
+
+#: Each compatibility raw relation's columns: a raw reader may carry more than its view shows.
+RAW_COMPAT_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
+    RAW_TRAJECTORIES: TRAJECTORY_RELATION_COLUMNS,
+    RAW_STEPS: VIEW_SCHEMA["steps"],
+    RAW_TOOL_CALLS: (*VIEW_SCHEMA["tool_calls"], *TOOL_CALL_CANONICAL_COLUMNS),
+    RAW_TOOL_RESULTS: VIEW_SCHEMA["tool_results"],
+}
+
+
+def lake_compat_sources(
+    lake_alias: str, *, agent_column: str, session_key: str, collision_prefix: str
+) -> dict[str, SqlFragment]:
+    """Each compatibility relation as a parenthesized subquery over the lake's own tables.
+
+    The keys are the names the lake's tables had before the spine
+    (``sessions``, ``steps``, ``tool_calls``, ``tool_results``), and each
+    subquery yields what that table held: ``corpus``, ``agent`` and
+    ``session_id`` first, then the relation's columns. The two step-level ones
+    end with :data:`ORDER_COLUMN`, which orders a step's calls and results.
+    """
+    source = SpineSource(
+        tables={name: f"{lake_alias}.{name}" for name in SPINE_TABLES},
+        session_key=session_key,
+        upstream_session_id=f"{collision_prefix}session_id",
+        agent=f"{collision_prefix}{agent_column}",
+        session_columns=(CORPUS_COLUMN, session_key),
+    )
+    identity = f"{CORPUS_COLUMN}, {agent_column}, {session_key}"
+    t_identity = f"t.{CORPUS_COLUMN}, t.{agent_column}, t.{session_key}"
+    trajectory_from = _trajectory_from(source)
+    actions = source.tables[ACTIONS]
+    return {
+        "sessions": SqlFragment(
+            f"(SELECT {t_identity}, {_select(_trajectory_columns(source))} "  # noqa: S608  # nosec B608 - module constants only
+            f"FROM {trajectory_from})"
+        ),
+        "steps": SqlFragment(
+            f"(SELECT {identity}, {_select(STEP_COLUMNS)} FROM {source.tables[STEPS]})"  # noqa: S608  # nosec B608 - module constants only
+        ),
+        "tool_calls": SqlFragment(
+            f"(SELECT {identity}, {_select(TOOL_CALL_COLUMNS)}, {_CALL_ORDER} AS {ORDER_COLUMN} "  # noqa: S608  # nosec B608 - module constants only
+            f"FROM {actions} WHERE {TOOL_CALL_FILTER})"
+        ),
+        "tool_results": SqlFragment(
+            f"(SELECT {identity}, {_select(TOOL_RESULT_COLUMNS)}, {_RESULT_ORDER} AS {ORDER_COLUMN} "  # noqa: S608  # nosec B608 - module constants only
+            f"FROM {actions} WHERE {TOOL_RESULT_FILTER})"
+        ),
+    }
+
+
+__all__ = [
+    "LAKE_READER_COMPAT_SQL",
+    "ORDER_COLUMN",
+    "PAYLOAD_KINDS",
+    "PRIMARY_UUID_SQL",
+    "RAW_COMPAT_COLUMNS",
+    "RAW_COMPAT_SQL",
+    "RAW_SPINE_SOURCE",
+    "STEP_COLUMNS",
+    "TOOL_CALL_CANONICAL_COLUMNS",
+    "TOOL_CALL_COLUMNS",
+    "TOOL_CALL_FILTER",
+    "TOOL_RESULT_COLUMNS",
+    "TOOL_RESULT_FILTER",
+    "SpineSource",
+    "lake_compat_sources",
+]

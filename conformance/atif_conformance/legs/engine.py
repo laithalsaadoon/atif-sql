@@ -97,7 +97,7 @@ REFERENCE_LOAD: Final = "reference-load"
 REFERENCE_QUERY: Final = "reference-query"
 
 _DUCK: Final = "packages/atif-duck/src/atif_duck"
-_PROJECTIONS: Final = f"{_DUCK}/infrastructure/projections.py"
+_COMPAT: Final = f"{_DUCK}/domain/compat.py"
 _REGISTRY: Final = f"{_DUCK}/infrastructure/registry.py"
 
 _CLAUDE_FIXTURES: Final = FIXTURE_ROOTS[AgentSource.CLAUDE_CODE]
@@ -132,8 +132,16 @@ _FIX_LAKE: Final = (
     FixHere(
         f"{_DUCK}/infrastructure/columnar.py",
         "ColumnarArtifactProducer",
-        "type the member the error or the differing table names; the column expressions are in "
-        "infrastructure/projections.py and the file schemas in domain/columnar.py",
+        "type the member the error names: the producer types every member of an ATIF v1 "
+        "session on its way to the lake (the column expressions are in "
+        "infrastructure/projections.py and the file schemas in domain/columnar.py)",
+    ),
+    FixHere(
+        f"{_DUCK}/infrastructure/atif_documents.py",
+        "records_from_v1",
+        "or the v1 ingestion path, when the ATIF SDK refuses the trajectory or a spine table "
+        "differs: the rows are built in domain/spine_rows.py and typed in "
+        "infrastructure/spine_stage.py",
     ),
     FixHere(
         f"{_DUCK}/domain/lake.py",
@@ -154,8 +162,8 @@ _FIX_REFERENCE_SCRIPT: Final = FixHere(
     reference.SCRIPT_FILE,
     "full_document",
     "write the reference trajectories the way that release's models accept, and set every "
-    "field they declare; then decide in infrastructure/projections.py whether a column "
-    "carries a new field",
+    "field they declare; then decide in domain/compat.py (and, for the per-session path, "
+    "infrastructure/projections.py) whether a column carries a new field",
 )
 _FIX_CATALOG: Final = FixHere(
     f"{_DUCK}/domain/catalog.py",
@@ -175,27 +183,29 @@ _FIX_ATTACH: Final = FixHere(
 )
 _FIX_BY_KIND: Final[dict[str, FixHere]] = {
     invariants.STEPS: FixHere(
-        _PROJECTIONS,
-        "step_columns",
-        "the expression that reads the step member the fact is taken from (`message`, "
-        "`model_name`, and the token columns that cast `metrics.prompt_tokens`, "
-        "`completion_tokens` and `cached_tokens`)",
+        _COMPAT,
+        "STEP_COLUMNS",
+        "the expression that reads the spine column the fact is taken from (`message` from "
+        "`content_text`, `model_name` from `model`, the token columns from `metrics`); the "
+        "per-session path reads the same members in infrastructure/projections.py "
+        "(`step_columns`)",
     ),
     invariants.TOOL_CALLS: FixHere(
-        _PROJECTIONS,
-        "CALL_COLUMNS",
-        "and how a step's `tool_calls` are unnested (`_call_rows` in infrastructure/columnar.py)",
+        _COMPAT,
+        "TOOL_CALL_COLUMNS",
+        "and which actions are tool calls (`TOOL_CALL_FILTER`); a step's actions become rows "
+        "in domain/spine_rows.py",
     ),
     invariants.TOOL_RESULTS: FixHere(
-        _PROJECTIONS,
-        "RESULT_COLUMNS",
-        "and how a step's `observation.results` are unnested (`_result_rows` in "
-        "infrastructure/columnar.py)",
+        _COMPAT,
+        "TOOL_RESULT_COLUMNS",
+        "and which actions hold a result (`TOOL_RESULT_FILTER`)",
     ),
     invariants.SESSION: FixHere(
         _REGISTRY,
         "register_views",
-        "the `sessions` view, and the session row domain/columnar.py declares (`SESSION_COLUMNS`)",
+        "the `sessions` view, and the session row domain/compat.py reads from the session's "
+        "root trajectory",
     ),
 }
 _FIX_BY_KIND[invariants.TOKENS] = _FIX_BY_KIND[invariants.STEPS]
