@@ -732,8 +732,10 @@ DESCRIPTIONS: dict[str, str] = {
         "Estimated USD cost of one session from token counts and pricing, as "
         "(est_cost_usd, priced_steps, unpriced_steps). est_cost_usd covers the "
         "PRICED steps only — trust it only when unpriced_steps = 0. Both counts "
-        "cover agent steps; user turns carry no model and are excluded. Cache "
-        "reads are charged at zero, so the estimate is a lower bound."
+        "cover agent steps; user turns carry no model and are excluded, and so "
+        "is a step from the model <synthetic> (an API error or an interruption "
+        "notice Claude Code wrote itself). Cache reads are charged at zero, so "
+        "the estimate is a lower bound."
     ),
     "tool_rank": "Tool call counts over the last N days, most used first.",
     "todo_velocity": "Completed-to-distinct-subject todo ratio for one session.",
@@ -938,8 +940,8 @@ DESCRIPTIONS: dict[str, str] = {
 # Anthropic's published pricing page. The ``cost_estimate`` macro LEFT JOINs
 # step models against this table with a dated-suffix-stripping prefix match; a
 # model absent here is counted in that macro's ``unpriced_steps`` rather than
-# silently dropped, so omitting an unpriceable model understates nothing — it
-# just declares itself.
+# silently dropped (but for ``<synthetic>``, which names no model call), so
+# omitting an unpriceable model understates nothing: it just declares itself.
 #
 # Base input/output rates only: prompt-cache write and read multipliers (1.25x
 # / 2x / 0.1x of base input) are NOT modeled, matching the macro's formula,

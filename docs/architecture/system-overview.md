@@ -83,7 +83,7 @@ flowchart TD
    (`packages/atif-duck/src/atif_duck/domain/catalog.py:30`), which is what `schema` prints and
    what the tested `examples` are derived from. `register` binds them on a connection in a fixed
    order, because each stage binds against the one before it
-   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2424-2446`).
+   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2432-2454`).
 6. **Asking.** `sessions`, `find`, `read`, and `describe` run statements the CLI wrote, with
    every value bound (`describe` has no values and names only a view the static catalog lists),
    on a connection that `registered_connection` prepares
@@ -192,7 +192,7 @@ structure, not separate installs: one wheel carries all seven (`site/authored/ho
 | --- | --- |
 | `atif-converter` | The Claude Code and Codex converters, ported from Harbor and held to parity with Harbor 0.31.0; the ATIF models and validator vendored from Harbor; the fidelity policy behind each loss report; and step pricing (`packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:2`, `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:2-3`) |
 | `atif-corpus` | Materialization: discovery, watermarks, the quiet rule, atomic writes, and the source archive (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1501`) |
-| `atif-duck` | The catalog of views and macros, the registry that binds them, and the lake (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2333`) |
+| `atif-duck` | The catalog of views and macros, the registry that binds them, and the lake (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2341`) |
 | `atif-models` | The model registry (the sizes, the models, and the id each host takes for a model), the one structured-output adapter for the model hosts (Amazon Bedrock and the OpenAI, Anthropic, and Gemini API), and the check that a host has a credential; its package docstring states that no other package hardcodes a chat model id (`packages/atif-models/src/atif_models/__init__.py:9-10`) |
 | `atif-embed` | The embedding providers, the Lance store written through DuckDB's `lance` extension, and the backfill (`packages/atif-embed/src/atif_embed/application/embed.py:64`) |
 | `atif-analytics` | The pipelines `analyze` runs: classify, conflicts, friction, perceived, narrate, and review (`packages/atif-analytics/src/atif_analytics/application/analyze.py:59`) |
