@@ -608,7 +608,10 @@ that override from the script then. Move the dev `litellm` pin to the same relea
 when you can, because `tests/test_pricing_identity.py` compares arithmetic only over
 entries the installed litellm shares with the table and fails when too few do. Every
 changed rate changes `total_cost_usd` for that model's sessions on their next
-materialize, so read the diff as a pricing change.
+materialize, so read the diff as a pricing change. A bare Claude id the table gains
+(`claude-opus-5-6`, not `us.anthropic.claude-opus-5-6`) also needs its row in atif-duck's
+`DEFAULT_PRICING` and in the oracle of `packages/atif-duck/tests/test_duck_views.py`, or
+`packages/atif-cli/tests/test_price_tables_agree.py` fails.
 
 ## Never spend money in a test
 
