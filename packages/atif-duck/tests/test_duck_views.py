@@ -17,6 +17,7 @@ Functional tests run over the synthetic contract-shaped corpus built in
 from __future__ import annotations
 
 import inspect
+import json
 import re
 from pathlib import Path
 
@@ -511,6 +512,50 @@ def test_cost_estimate_reports_unpriced_steps(corpus_root: Path) -> None:
     ).fetchone()
     assert priced is not None
     assert priced[0] > 0
+
+
+def test_cost_estimate_leaves_a_synthetic_step_out_of_unpriced_steps(corpus_root: Path) -> None:
+    """A step Claude Code wrote itself is no pricing gap.
+
+    Claude Code records an API error or an interruption notice as an assistant
+    message from the model ``<synthetic>``. No model was called for it, so no
+    price is missing: counted as unpriced, one such step would keep its session
+    from ever reaching ``unpriced_steps = 0``. Session 2 is one user step and
+    one haiku step; with a notice appended it reports the same priced step,
+    none unpriced, and the same dollars.
+    """
+    query = "SELECT est_cost_usd, priced_steps, unpriced_steps FROM cost_estimate(?)"
+    before = duckdb.connect(":memory:")
+    register(before, corpus_root)
+    expected = before.execute(query, [SESSION_IDS[1]]).fetchone()
+    assert expected is not None
+    assert (expected[1], expected[2]) == (1, 0)
+
+    path = corpus_root / "sessions" / SESSION_IDS[1] / "trajectory.json"
+    trajectory = json.loads(path.read_text())
+    trajectory["steps"].append(
+        {
+            "step_id": len(trajectory["steps"]) + 1,
+            "timestamp": "2026-08-21T09:00:09.000Z",
+            "source": "agent",
+            "model_name": "<synthetic>",
+            "message": "API Error: 529 Overloaded",
+            "extra": {"is_sidechain": False, "source_uuids": ["a2-synthetic"]},
+        }
+    )
+    path.write_text(json.dumps(trajectory, separators=(",", ":")))
+
+    after = duckdb.connect(":memory:")
+    register(after, corpus_root)
+    notices = after.execute(
+        "SELECT count(*) FROM steps WHERE session_id = ? AND model_name = '<synthetic>'",
+        [SESSION_IDS[1]],
+    ).fetchone()
+    assert notices == (1,)
+    row = after.execute(query, [SESSION_IDS[1]]).fetchone()
+    assert row is not None
+    assert row[0] == pytest.approx(expected[0])
+    assert (row[1], row[2]) == (1, 0)
 
 
 #: Every model DEFAULT_PRICING is expected to carry, with the published per-1M

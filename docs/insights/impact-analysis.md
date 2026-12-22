@@ -71,10 +71,10 @@ The catalogs (`VIEW_NAMES`, `MACRO_NAMES`, `ANALYTICS_VIEW_NAMES`,
 | `atif_cli.describe`: reads the four schema dicts and `DESCRIPTIONS` to describe one view | direct import | no | `packages/atif-cli/src/atif_cli/describe.py:214-221` |
 | `test_examples.py::test_every_example_executes`: parametrized over every derived example, `fetchall()` forces materialization | test | yes | `packages/atif-duck/tests/test_examples.py:123-130` |
 | `test_examples.py` drift catchers: description coverage, exemplar coverage, `AS TABLE` set equality, example-or-exclusion coverage | test | yes | `packages/atif-duck/tests/test_examples.py:316-381` |
-| `test_duck_views.py::test_view_schema_matches_describe`: `DESCRIBE` output equals `VIEW_SCHEMA` column-for-column | test | yes | `packages/atif-duck/tests/test_duck_views.py:57-65` |
-| `test_duck_views.py::test_macro_signatures_match_ddl`: regex-parses the DDL and asserts equality | test | yes | `packages/atif-duck/tests/test_duck_views.py:73-114` |
+| `test_duck_views.py::test_view_schema_matches_describe`: `DESCRIBE` output equals `VIEW_SCHEMA` column-for-column | test | yes | `packages/atif-duck/tests/test_duck_views.py:58-66` |
+| `test_duck_views.py::test_macro_signatures_match_ddl`: regex-parses the DDL and asserts equality | test | yes | `packages/atif-duck/tests/test_duck_views.py:74-115` |
 | `test_analytics_views.py::test_analytics_macro_signatures_match_ddl`: same for the analytics half | test | yes | `packages/atif-duck/tests/test_analytics_views.py:570-585` |
-| `test_duck_views.py::test_default_pricing_matches_published_list_rates_exactly`: oracle table, key-for-key | test | yes | `packages/atif-duck/tests/test_duck_views.py:551-559` |
+| `test_duck_views.py::test_default_pricing_matches_published_list_rates_exactly`: oracle table, key-for-key | test | yes | `packages/atif-duck/tests/test_duck_views.py:596-604` |
 | `test_app.py::TestSchema` / `TestExamples`: the JSON payload tests assert against the catalog and `build_examples()`, not literals | test | no | `packages/atif-cli/tests/test_app.py:142-156` and `packages/atif-cli/tests/test_app.py:190-209` |
 
 ### Blast-radius notes
@@ -147,7 +147,7 @@ places with no import edge between them.
   (`packages/atif-cli/tests/test_artifact_names_twin_pin.py:19-44`), so a name changed in one
   package fails there. What it does not compare is behavior: the `meta.json`-written-last torn-set
   rule is re-implemented in every reader, with one place per reader to edit if the completion marker
-  ever moves (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:683-688`,
+  ever moves (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:684-689`,
   `packages/atif-embed/src/atif_embed/infrastructure/corpus_text_rows.py:28-29`,
   `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:13-15`).
 - **`.staging` sits outside `sessions/` for a reader-visibility reason, not tidiness.** DuckDB's
@@ -409,11 +409,11 @@ it.
 
 ## Other notable surfaces
 
-- **`DEFAULT_PRICING`** (`packages/atif-duck/src/atif_duck/domain/catalog.py:954`): models with
+- **`DEFAULT_PRICING`** (`packages/atif-duck/src/atif_duck/domain/catalog.py:956`): models with
   published list rates. A model absent here lands in `cost_estimate`'s `unpriced_steps` rather than
-  being dropped, and tests pin the table: an exact oracle
-  (`packages/atif-duck/tests/test_duck_views.py:551`), a corpus-coverage gate
-  (`packages/atif-duck/tests/test_duck_views.py:625`), and a comparison with the converter's
+  being dropped (`<synthetic>`, which names no model call, is in neither count), and tests pin the table: an exact oracle
+  (`packages/atif-duck/tests/test_duck_views.py:596`), a corpus-coverage gate
+  (`packages/atif-duck/tests/test_duck_views.py:670`), and a comparison with the converter's
   price table (`packages/atif-cli/tests/test_price_tables_agree.py:68` and
   `packages/atif-cli/tests/test_price_tables_agree.py:80`), which fails when that
   table holds a bare Claude id this one lacks, other than the one the test names with its reason,

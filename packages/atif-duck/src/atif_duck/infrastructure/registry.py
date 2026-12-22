@@ -2093,6 +2093,12 @@ def register_macros(
         # no model and cost nothing, so counting them as unpriced would put
         # every session with a user turn above zero and make a real pricing
         # gap indistinguishable from an ordinary conversation.
+        # ``unpriced_steps`` leaves out ``<synthetic>`` for the same reason:
+        # Claude Code writes an API error or an interruption notice as an
+        # assistant record from that name, no model was called for it and the
+        # converter gives it no metrics, so no price is missing and a session
+        # that holds one can still reach ``unpriced_steps = 0``. No row of
+        # ``DEFAULT_PRICING`` matches the name, so ``priced_steps`` never counts it.
         con.execute(
             f"""
             CREATE OR REPLACE MACRO cost_estimate(sid) AS TABLE (
@@ -2105,7 +2111,9 @@ def register_macros(
                            WHERE s.model_name IS NOT NULL AND p.model IS NOT NULL
                        )                                          AS priced_steps,
                        count(*) FILTER (
-                           WHERE s.model_name IS NOT NULL AND p.model IS NULL
+                           WHERE s.model_name IS NOT NULL
+                             AND s.model_name <> '<synthetic>'
+                             AND p.model IS NULL
                        )                                          AS unpriced_steps
                 FROM steps s
                 LEFT JOIN (VALUES {pricing_rows}) p(model, in_rate, out_rate)
