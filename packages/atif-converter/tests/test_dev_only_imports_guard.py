@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 
-"""Production code imports nothing from harbor, litellm, or the ``atif`` SDK.
+"""Production code imports nothing from harbor, litellm or sqlglot.
 
-harbor and litellm are DEV dependencies: harbor for the parity oracle and the
-conformance test that holds the vendored ATIF models
-(``atif_converter.domain.atif``) to upstream, litellm for the pricing identity
-test. ``atif`` is the ATIF SDK that harbor 0.30.0 and later require, so the dev
-environment holds it through harbor. None of the three is installed with
-atif-sql, so a ``src/`` import of one is an ``ImportError`` on a user's machine
-that every test here would miss, because the dev environment has them all.
+All three are DEV dependencies: harbor for the parity oracle and the conformance
+test that holds the vendored ATIF models (``atif_converter.domain.atif``) to
+upstream, litellm for the pricing identity test, sqlglot for the generator of
+the lake's DuckDB DDL (``scripts/generate_spine_ddl.py``). None is installed with
+atif-sql, so a ``src/`` import of one is an ``ImportError`` on a user's
+machine that every test here would miss, because the dev environment has them.
+
+``atif``, the official ATIF SDK, is not on the list. harbor 0.30.0 and later
+install it with them, and atif-sql declares it as a runtime dependency of its
+own: the lake's loader reads every document through it.
 import-linter can't express "this external package, nowhere", so the boundary
 is pinned the way the twin enums are: by reading every member's ``src/`` tree
 with ``ast``.
@@ -24,9 +27,7 @@ import pytest
 PACKAGES = Path(__file__).resolve().parents[2]
 
 #: Distributions that are dev-only, so no production module may import them.
-#: ``atif`` is the ATIF SDK that harbor 0.30.0 and later install with them, so the dev
-#: environment holds it and a user's does not.
-DEV_ONLY: frozenset[str] = frozenset({"atif", "harbor", "litellm"})
+DEV_ONLY: frozenset[str] = frozenset({"harbor", "litellm", "sqlglot"})
 
 
 def _dev_only_imports(path: Path) -> list[tuple[int, str]]:

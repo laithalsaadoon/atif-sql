@@ -17,6 +17,11 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
+    # The official ATIF SDK (https://github.com/harbor-framework/atif, Apache-2.0). The lake
+    # loader reads every document through it: format detection, the v1 upgrade, validation
+    # and the built-in canonical action normalizer are its, never ours. The same range harbor
+    # 0.30 and later declare. Imported lazily, inside the loader.
+    "atif[pydantic]>=2.0,<2.1",
     "duckdb>=2.0.0,<3",
     "loguru>=0.7.3",
     # LakeSettings (atif_duck.infrastructure.lake_settings): the lake root and

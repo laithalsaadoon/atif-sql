@@ -40,6 +40,7 @@ classifiers = [
 # adding it here fails that test rather than shipping an ImportError.
 dependencies = [
     "anyio>=4.11.0",
+    "atif[pydantic]>=2.0,<2.1",
     "boto3>=1.42.91",
     "cyclopts>=5.1.1",
     "duckdb>=2.0.0,<3",
@@ -164,6 +165,11 @@ dev = [
     "pytest>=9.0.3",
     "pytest-cov>=7.1.0",
     "ruff>=0.15.11",
+    # The generator of the lake's DuckDB DDL (scripts/generate_spine_ddl.py) transpiles the
+    # vendored ATIF warehouse projection with it, and the drift test runs the same call. Never a
+    # runtime import: test_dev_only_imports_guard.py fails on one. Held below the next major
+    # because a new pretty-printer changes the generated text.
+    "sqlglot>=30.41.0,<31",
     "ty>=1.2.0",
 ]
 # The Atheris fuzz harnesses under fuzz/ (`mise run fuzz`), outside the default groups so
