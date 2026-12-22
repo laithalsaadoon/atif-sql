@@ -1,0 +1,489 @@
+# SPDX-License-Identifier: Apache-2.0
+
+"""Turn the records of ATIF v2 trajectories documents into rows of the spine tables.
+
+One :class:`SpineRowBuilder` holds one lake session. It is handed each of the
+session's documents as a list of JSON records, the first a ``meta`` record
+(:meth:`SpineRowBuilder.add_document`), and :meth:`SpineRowBuilder.finish`
+returns the rows of the five spine tables (:mod:`atif_duck.domain.spine`).
+
+What a reader of ATIF v2 owes a document, and where each is kept here:
+
+* Dispatch is on the first record, never on a file name: a document whose
+  first record is not a ``meta`` record of ``document_type: "trajectories"``
+  is refused (:class:`SpineDocumentError`). The SDK's loader has already
+  turned a v1 file or an events document into such records by then.
+* A record of a type this module does not know is skipped and counted
+  (:attr:`SpineRows.skipped_records`); so is a ``meta`` record after the first.
+* ``step`` records are taken in any order, interleaved across trajectories.
+* A ``session`` record is upserted on its ``session_id``, a ``trajectory``
+  record on its ``trajectory_id`` and a ``step`` record on its
+  ``(trajectory_id, step_id)``: the last one read wins, so a session whose
+  trajectories arrive in several documents, each repeating the session record,
+  ends as one ``sessions`` row.
+
+Nothing is dropped. Every value of a record is placed by walking the record
+beside the table's column types (:class:`~atif_duck.domain.spine.SpineType`):
+a key the table has a column or a struct field for goes there, a ``JSON``
+column takes its whole value, ``step.actions[]`` becomes ``actions`` rows with
+``step_id`` and ``action_index``, and a top-level ``extension`` record becomes
+an ``extensions`` row under its own namespace. A key with no place (a field a
+later ATIF minor added, a producer's own key outside ``extensions``) becomes an
+``extensions`` row under :data:`~atif_duck.domain.spine.UNMAPPED_NAMESPACE`
+whose ``data`` names the record, the path and the value. The no-drop test in
+``tests/test_spine_no_drop.py`` reads the tables back and checks every non-null
+leaf of every input record against them.
+
+The lake's own columns (``lake_*``) are filled here too, from the same
+records: the step's number across the session, the owning trajectory's depth,
+which trajectory is the session's root, and the stored document's path.
+
+Pure functions over JSON values: no duckdb import, no SDK import, no I/O.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Final
+
+from atif_duck.domain.spine import (
+    ACTIONS,
+    EXTENSION_NAMESPACE,
+    EXTENSIONS,
+    LAKE_DEPTH,
+    LAKE_DOCUMENT_PATH,
+    LAKE_SESSION_ROOT,
+    LAKE_STEP_ID,
+    SESSIONS,
+    SPINE_TABLE_NAMES,
+    SPINE_TABLES,
+    STEP_START_HELPER,
+    STEPS,
+    TEXT_PART_SEPARATOR,
+    TRAJECTORIES,
+    UNMAPPED_NAMESPACE,
+    SpineType,
+)
+
+#: The ``document_type`` this builder takes.
+TRAJECTORIES_DOCUMENT: Final = "trajectories"
+
+#: The key, inside a step's ``extensions[EXTENSION_NAMESPACE]``, of the number
+#: the step had in a session written as one flat list of steps. The v1
+#: ingestion path sets it on every step, so a step keeps the number its
+#: references and stored narrations were written against.
+SESSION_STEP_ID_KEY: Final = "session_step_id"
+
+_META: Final = "meta"
+_SESSION: Final = "session"
+_TRAJECTORY: Final = "trajectory"
+_STEP: Final = "step"
+_EXTENSION: Final = "extension"
+
+#: The columns of each table that the builder fills itself: the envelope's
+#: identifiers and the derived ones. A payload key of the same name has no
+#: place of its own and is kept as an unmapped value.
+_BUILDER_COLUMNS: dict[str, frozenset[str]] = {
+    SESSIONS: frozenset({"schema_version", "session_id"}),
+    TRAJECTORIES: frozenset({"schema_version", "session_id", "trajectory_id"}),
+    STEPS: frozenset({"session_id", "trajectory_id", "content_text", "content_reasoning"}),
+    ACTIONS: frozenset(
+        {
+            "session_id",
+            "trajectory_id",
+            "step_id",
+            "action_index",
+            "original_trajectory_id",
+            "output_text",
+        }
+    ),
+}
+
+#: The step member that is exploded into ``actions`` rows.
+_STEP_ACTIONS: Final = "actions"
+
+
+class SpineDocumentError(ValueError):
+    """A document the builder cannot place: no leading ``meta``, or not a trajectories document."""
+
+
+@dataclass(frozen=True, slots=True)
+class SpineRows:
+    """One session's rows, table by table, and what the builder left out of the typed tables."""
+
+    #: ``{table: rows}`` for every spine table, each row a JSON object keyed by column.
+    tables: dict[str, list[dict[str, Any]]]
+    #: ``{record type: count}`` of the records skipped as unknown (a later ``meta`` included).
+    skipped_records: dict[str, int]
+    #: How many values went to the unmapped namespace of ``extensions``.
+    unmapped_values: int
+
+
+@dataclass(slots=True)
+class _Context:
+    """Where an unmapped value was found."""
+
+    record: str
+    schema_version: str | None
+    session_id: str | None
+    trajectory_id: str | None
+    step_id: int | None = None
+    action_id: str | None = None
+
+
+@dataclass(slots=True)
+class SpineRowBuilder:
+    """Collects one lake session's documents and builds its spine rows."""
+
+    _sessions: dict[str, dict[str, Any]] = field(default_factory=dict[str, dict[str, Any]])
+    _trajectories: dict[str, dict[str, Any]] = field(default_factory=dict[str, dict[str, Any]])
+    _steps: dict[tuple[str, int], dict[str, Any]] = field(
+        default_factory=dict[tuple[str, int], dict[str, Any]]
+    )
+    _actions: dict[tuple[str, int], list[dict[str, Any]]] = field(
+        default_factory=dict[tuple[str, int], list[dict[str, Any]]]
+    )
+    _extensions: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    _unmapped: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    _skipped: dict[str, int] = field(default_factory=dict[str, int])
+
+    def add_document(
+        self, records: Iterable[Mapping[str, Any]], *, document_path: str | None = None
+    ) -> None:
+        """Take one document's records, the ``meta`` record first.
+
+        Raises
+        ------
+        SpineDocumentError
+            The first record is not a ``meta`` record of a trajectories document.
+        """
+        iterator = iter(records)
+        first = next(iterator, None)
+        meta = first.get(_META) if first is not None and first.get("type") == _META else None
+        if not isinstance(meta, Mapping):
+            msg = "a trajectories document starts with a meta record"
+            raise SpineDocumentError(msg)
+        if meta.get("document_type") != TRAJECTORIES_DOCUMENT:
+            msg = f"document_type is {meta.get('document_type')!r}, not {TRAJECTORIES_DOCUMENT!r}"
+            raise SpineDocumentError(msg)
+        schema_version = meta.get("schema_version")
+        version = schema_version if isinstance(schema_version, str) else None
+        for record in iterator:
+            self._add_record(record, version, document_path)
+
+    def _add_record(
+        self, record: Mapping[str, Any], schema_version: str | None, document_path: str | None
+    ) -> None:
+        kind = record.get("type")
+        session_id = _text(record.get("session_id"))
+        trajectory_id = _text(record.get("trajectory_id"))
+        payload = record.get(kind) if isinstance(kind, str) else None
+        if (
+            not isinstance(kind, str)
+            or not isinstance(payload, Mapping)
+            or kind not in {_SESSION, _TRAJECTORY, _STEP, _EXTENSION}
+            or (kind == _SESSION and session_id is None)
+            or (kind in {_TRAJECTORY, _STEP} and trajectory_id is None)
+        ):
+            label = kind if isinstance(kind, str) else "(untyped)"
+            self._skipped[label] = self._skipped.get(label, 0) + 1
+            return
+        context = _Context(kind, schema_version, session_id, trajectory_id)
+        for key, value in record.items():
+            if key not in {"type", "session_id", "trajectory_id", kind}:
+                self._keep_unmapped(context, key, value)
+        if kind == _SESSION and session_id is not None:
+            row = self._typed_row(SESSIONS, payload, context)
+            row.update(schema_version=schema_version, session_id=session_id)
+            self._sessions[session_id] = row
+        elif kind == _TRAJECTORY and trajectory_id is not None:
+            row = self._typed_row(TRAJECTORIES, payload, context)
+            row.update(
+                schema_version=schema_version, session_id=session_id, trajectory_id=trajectory_id
+            )
+            row[LAKE_DOCUMENT_PATH] = document_path
+            self._trajectories[trajectory_id] = row
+        elif kind == _STEP and trajectory_id is not None:
+            self._add_step(payload, context, trajectory_id)
+        else:
+            self._extensions.append(
+                {
+                    "schema_version": schema_version,
+                    "session_id": session_id,
+                    "trajectory_id": trajectory_id,
+                    "namespace": _text(payload.get("namespace")),
+                    "data": payload.get("data"),
+                }
+            )
+            for key, value in payload.items():
+                if key not in {"namespace", "data"}:
+                    self._keep_unmapped(context, f"{_EXTENSION}.{key}", value)
+
+    def _add_step(self, payload: Mapping[str, Any], context: _Context, trajectory_id: str) -> None:
+        raw_step_id = payload.get("step_id")
+        if isinstance(raw_step_id, bool) or not isinstance(raw_step_id, int):
+            self._skipped[_STEP] = self._skipped.get(_STEP, 0) + 1
+            return
+        context.step_id = raw_step_id
+        key = (trajectory_id, raw_step_id)
+        row = self._typed_row(STEPS, payload, context, skip=frozenset({_STEP_ACTIONS}))
+        row.update(session_id=context.session_id, trajectory_id=trajectory_id)
+        row["content_text"] = _joined_text(payload.get("content"))
+        row["content_reasoning"] = _joined_reasoning(payload.get("content"))
+        self._steps[key] = row
+        actions: list[dict[str, Any]] = []
+        raw_actions = payload.get(_STEP_ACTIONS)
+        if isinstance(raw_actions, list):
+            for index, action in enumerate(raw_actions):
+                if not isinstance(action, Mapping):
+                    self._keep_unmapped(context, f"{_STEP_ACTIONS}[{index}]", action)
+                    continue
+                action_context = _Context(
+                    "action",
+                    context.schema_version,
+                    context.session_id,
+                    trajectory_id,
+                    raw_step_id,
+                    _text(action.get("action_id")),
+                )
+                action_row = self._typed_row(ACTIONS, action, action_context)
+                action_row.update(
+                    session_id=context.session_id,
+                    trajectory_id=trajectory_id,
+                    step_id=raw_step_id,
+                    action_index=index,
+                    original_trajectory_id=payload.get("original_trajectory_id"),
+                    output_text=_joined_text(action.get("output")),
+                )
+                action_row[STEP_START_HELPER] = payload.get("start_time")
+                actions.append(action_row)
+        elif raw_actions is not None:
+            self._keep_unmapped(context, _STEP_ACTIONS, raw_actions)
+        self._actions[key] = actions
+
+    def _typed_row(
+        self,
+        table: str,
+        payload: Mapping[str, Any],
+        context: _Context,
+        *,
+        skip: frozenset[str] = frozenset(),
+    ) -> dict[str, Any]:
+        row_type = SPINE_TABLES[table].row_type()
+        reserved = _BUILDER_COLUMNS[table]
+        row: dict[str, Any] = {}
+        for key, value in payload.items():
+            if key in skip:
+                continue
+            column = None if key in reserved else row_type.field_type(key)
+            if column is None:
+                self._keep_unmapped(context, key, value)
+            else:
+                row[key] = self._placed(value, column, key, context)
+        return row
+
+    def _placed(self, value: Any, column: SpineType, path: str, context: _Context) -> Any:
+        """``value`` as the column holds it, with every key the type has no field for set aside."""
+        if value is None or column.kind in {"json", "scalar"}:
+            return value
+        if column.kind == "struct":
+            if not isinstance(value, Mapping):
+                self._keep_unmapped(context, path, value)
+                return None
+            placed: dict[str, Any] = {}
+            for key, member in value.items():
+                member_type = column.field_type(key)
+                if member_type is None:
+                    self._keep_unmapped(context, f"{path}.{key}", member)
+                else:
+                    placed[key] = self._placed(member, member_type, f"{path}.{key}", context)
+            return placed
+        element = column.element
+        if not isinstance(value, list) or element is None:
+            self._keep_unmapped(context, path, value)
+            return None
+        return [
+            self._placed(member, element, f"{path}[{index}]", context)
+            for index, member in enumerate(value)
+        ]
+
+    def _keep_unmapped(self, context: _Context, path: str, value: Any) -> None:
+        if value is None:
+            return
+        data: dict[str, Any] = {"record": context.record, "path": path, "value": value}
+        if context.step_id is not None:
+            data["step_id"] = context.step_id
+        if context.action_id is not None:
+            data["action_id"] = context.action_id
+        self._unmapped.append(
+            {
+                "schema_version": context.schema_version,
+                "session_id": context.session_id,
+                "trajectory_id": context.trajectory_id,
+                "namespace": UNMAPPED_NAMESPACE,
+                "data": data,
+            }
+        )
+
+    def finish(self) -> SpineRows:
+        """The session's rows. The builder can take no more documents after this."""
+        order = list(self._trajectories)
+        for trajectory_id, _ in self._steps:
+            if trajectory_id not in self._trajectories and trajectory_id not in order:
+                order.append(trajectory_id)
+        depths = {tid: _depth(tid, self._trajectories) for tid in order}
+        root = _session_root(order, self._trajectories)
+        for trajectory_id, row in self._trajectories.items():
+            row[LAKE_SESSION_ROOT] = trajectory_id == root
+
+        position = {tid: index for index, tid in enumerate(order)}
+        keys = sorted(self._steps, key=lambda key: (position[key[0]], key[1]))
+        numbers = _session_step_ids(keys, self._steps)
+        steps: list[dict[str, Any]] = []
+        actions: list[dict[str, Any]] = []
+        for key in sorted(keys, key=lambda key: numbers[key]):
+            row = self._steps[key]
+            row[LAKE_STEP_ID] = numbers[key]
+            row[LAKE_DEPTH] = depths[key[0]]
+            steps.append(row)
+            for action in self._actions[key]:
+                action[LAKE_STEP_ID] = numbers[key]
+                actions.append(action)
+
+        extensions: list[dict[str, Any]] = []
+        for index, row in enumerate(self._extensions):
+            extensions.append({**row, "extension_index": index})
+        # In an order the records' own order does not decide: a reader takes
+        # steps interleaved, and the same document must load to the same rows.
+        extensions.extend(sorted(self._unmapped, key=_unmapped_order))
+        tables = {
+            SESSIONS: list(self._sessions.values()),
+            TRAJECTORIES: [self._trajectories[tid] for tid in order if tid in self._trajectories],
+            STEPS: steps,
+            ACTIONS: actions,
+            EXTENSIONS: extensions,
+        }
+        return SpineRows(
+            tables={name: tables[name] for name in SPINE_TABLE_NAMES},
+            skipped_records=dict(self._skipped),
+            unmapped_values=len(self._unmapped),
+        )
+
+
+def build_rows(
+    documents: Sequence[tuple[Iterable[Mapping[str, Any]], str | None]],
+) -> SpineRows:
+    """The rows of one lake session whose documents are ``(records, document path)`` pairs."""
+    builder = SpineRowBuilder()
+    for records, document_path in documents:
+        builder.add_document(records, document_path=document_path)
+    return builder.finish()
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _unmapped_order(row: Mapping[str, Any]) -> tuple[str, str, int, str, str]:
+    data: Mapping[str, Any] = row["data"]
+    return (
+        str(data["record"]),
+        str(row["trajectory_id"] or ""),
+        int(data.get("step_id") or 0),
+        str(data.get("action_id") or ""),
+        str(data["path"]),
+    )
+
+
+def _joined_text(parts: object) -> str | None:
+    """The ``text`` of every text part, joined; ``None`` when there is none."""
+    if not isinstance(parts, list):
+        return None
+    texts: list[str] = []
+    for part in parts:
+        if not isinstance(part, Mapping) or part.get("type", "text") != "text":
+            continue
+        text = part.get("text")
+        if isinstance(text, str):
+            texts.append(text)
+    return TEXT_PART_SEPARATOR.join(texts) if texts else None
+
+
+def _joined_reasoning(parts: object) -> str | None:
+    """The reasoning text of every reasoning part, joined; ``None`` when there is none."""
+    if not isinstance(parts, list):
+        return None
+    texts: list[str] = []
+    for part in parts:
+        reasoning = part.get("reasoning") if isinstance(part, Mapping) else None
+        text = reasoning.get("text") if isinstance(reasoning, Mapping) else None
+        if isinstance(text, str):
+            texts.append(text)
+    return TEXT_PART_SEPARATOR.join(texts) if texts else None
+
+
+def _parent(trajectory_id: str, trajectories: Mapping[str, Mapping[str, Any]]) -> str | None:
+    row = trajectories.get(trajectory_id)
+    parent: object = row.get("parent_trajectory_id") if row is not None else None
+    return parent if isinstance(parent, str) and parent in trajectories else None
+
+
+def _depth(trajectory_id: str, trajectories: Mapping[str, Mapping[str, Any]]) -> int:
+    """The trajectory's stated depth, else how many parents it has among the session's own."""
+    row = trajectories.get(trajectory_id)
+    stated = row.get("trajectory_depth") if row is not None else None
+    if isinstance(stated, int) and not isinstance(stated, bool):
+        return stated
+    depth = 0
+    seen = {trajectory_id}
+    parent = _parent(trajectory_id, trajectories)
+    while parent is not None and parent not in seen:
+        seen.add(parent)
+        depth += 1
+        parent = _parent(parent, trajectories)
+    return depth
+
+
+def _session_root(
+    order: Sequence[str], trajectories: Mapping[str, Mapping[str, Any]]
+) -> str | None:
+    """The first trajectory with no parent among the session's own (the first one, failing that)."""
+    known = [tid for tid in order if tid in trajectories]
+    for trajectory_id in known:
+        if _parent(trajectory_id, trajectories) is None:
+            return trajectory_id
+    return known[0] if known else None
+
+
+def _stated_step_id(row: Mapping[str, Any]) -> int | None:
+    extensions = row.get("extensions")
+    ours = extensions.get(EXTENSION_NAMESPACE) if isinstance(extensions, Mapping) else None
+    stated = ours.get(SESSION_STEP_ID_KEY) if isinstance(ours, Mapping) else None
+    return stated if isinstance(stated, int) and not isinstance(stated, bool) else None
+
+
+def _session_step_ids(
+    keys: Sequence[tuple[str, int]], steps: Mapping[tuple[str, int], Mapping[str, Any]]
+) -> dict[tuple[str, int], int]:
+    """Each step's number across the session.
+
+    The number every step states for itself, when every step states one and no
+    two agree. Otherwise 1, 2, 3 and on, over the trajectories in the order
+    their records were first read and each one's steps in ``step_id`` order.
+    """
+    stated = [_stated_step_id(steps[key]) for key in keys]
+    usable = [number for number in stated if number is not None]
+    if keys and len(usable) == len(keys) and len(set(usable)) == len(keys):
+        return dict(zip(keys, usable, strict=True))
+    return {key: index for index, key in enumerate(keys, start=1)}
+
+
+__all__ = [
+    "SESSION_STEP_ID_KEY",
+    "TRAJECTORIES_DOCUMENT",
+    "SpineDocumentError",
+    "SpineRowBuilder",
+    "SpineRows",
+    "build_rows",
+]
