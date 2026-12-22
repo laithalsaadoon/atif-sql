@@ -529,12 +529,13 @@ you suspect the stand-in is hiding a shape the real API produces.
   2.1.354. A release picks by plan and provider, and a recording has one of each, so the
   default of a subscription plan, of an Enterprise plan, and of Amazon Bedrock, Google
   Cloud or Microsoft Foundry reaches the `price` row only through `local` sessions. The
-  bare ids `claude-opus-5-6` and `claude-sonnet-5-6` have a price. Their Amazon Bedrock
-  ids (`anthropic.claude-opus-5-6`, `anthropic.claude-sonnet-5-6` and the forms with a
-  region prefix) have none, because AWS sets those rates and no source for them was
-  checked: a session on one has no `total_cost_usd`. Fast mode and US-only inference
-  cost more than the table's rates for every Claude model, and no step is priced for
-  either.
+  bare ids `claude-opus-5-6` and `claude-sonnet-5-6` have a price, and so do their Amazon
+  Bedrock inference profile ids with the `global.`, `us.` and `us-gov.` prefixes and Sonnet
+  5.6's with `in.`, from the AWS Price List. The profile-less ids
+  (`anthropic.claude-opus-5-6`, `anthropic.claude-sonnet-5-6`) have none, because they name
+  no profile and the profiles differ in price: a session on one has no `total_cost_usd`. On
+  the Claude API, fast mode and US-only inference cost more than the table's rates for
+  every Claude model, and no step is priced for either.
 - The Codex default-model scenario names the default of the bundled catalog under a custom
   provider, which is the direct OpenAI id. The ids the same model has on Amazon Bedrock
   (`openai.gpt-6.3-astra`, and its `us.` and `global.` forms) reach the `price` row only

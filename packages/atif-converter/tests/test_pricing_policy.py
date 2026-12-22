@@ -226,6 +226,23 @@ def overridden_table(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterato
         pricing.load_table.cache_clear()
 
 
+#: USD per million tokens (input, output, cache read, 5-minute cache write, 1-hour cache
+#: write) for the Amazon Bedrock inference profiles of Claude Opus 5.6 and Sonnet 5.6: the
+#: `*_global_standard` and `*_standard` rows of the AWS Price List offer
+#: AmazonBedrockFoundationModels, for us-east-1, for ap-south-1 (the `in.` profile) and for
+#: us-gov-east-1 and us-gov-west-1 (the `us-gov.` profile); all four offers carry
+#: publicationDate 2026-12-22T18:22:39Z.
+_BEDROCK_5_6_PER_MILLION: dict[str, tuple[float, float, float, float, float]] = {
+    "global.anthropic.claude-opus-5-6": (4.0, 20.0, 0.2, 5.0, 8.0),
+    "us.anthropic.claude-opus-5-6": (4.4, 22.0, 0.22, 5.5, 8.8),
+    "global.anthropic.claude-sonnet-5-6": (2.0, 10.0, 0.1, 2.5, 4.0),
+    "us.anthropic.claude-sonnet-5-6": (2.2, 11.0, 0.11, 2.75, 4.4),
+    "in.anthropic.claude-sonnet-5-6": (2.2, 11.0, 0.11, 2.75, 4.4),
+    "us-gov.anthropic.claude-opus-5-6": (4.8, 24.0, 0.24, 6.0, 9.6),
+    "us-gov.anthropic.claude-sonnet-5-6": (2.4, 12.0, 0.12, 3.0, 4.8),
+}
+
+
 def _price(model: str, shape: tuple[int, int, int, int] = (1000, 1000, 0, 0)) -> Any:
     prompt, completion, creation, read = shape
     return pricing.priced_cost_per_token(
@@ -574,8 +591,9 @@ class TestLocalOverrides:
     def test_the_codex_default_model_is_priced_at_its_published_rates(
         self, shape: tuple[int, int, int, int], expected: tuple[float, float]
     ) -> None:
-        # Codex defaults to gpt-6.3-astra from 0.177.3; an override prices it until a
-        # litellm release does. Each expected value is the published rate times the count.
+        # Codex defaults to gpt-6.3-astra from 0.177.3; an override prices it until the
+        # table is cut from a litellm release that does. Each expected value is the
+        # published rate times the count.
         prompt, completion, creation, read = shape
         assert pricing.is_local_override("gpt-6.3-astra")
         assert (
@@ -634,16 +652,56 @@ class TestLocalOverrides:
         assert final["total_cost_usd"] == pytest.approx(total)
         assert final["extra"]["cost_source"] == pricing.COST_SOURCE_WITH_OVERRIDES
 
-    @pytest.mark.parametrize(
-        "model",
-        ["anthropic.claude-opus-5-6", "us.anthropic.claude-sonnet-5-6"],
-    )
-    def test_the_bedrock_ids_of_the_claude_code_default_models_stay_unpriced(
-        self, model: str
+    @pytest.mark.parametrize(("model", "per_million"), sorted(_BEDROCK_5_6_PER_MILLION.items()))
+    def test_the_bedrock_profiles_of_the_claude_code_default_models_are_priced_at_aws_rates(
+        self, model: str, per_million: tuple[float, float, float, float, float]
     ) -> None:
-        # Their rates are AWS's and were not checked: unknown is no cost, never $0.
-        final = _final([_user("u1", "01"), _assistant("a1", "02", model, msg_id="m1")])
-        assert "total_cost_usd" not in final
+        # An override prices each profile id until a litellm release does.
+        prompt_rate, completion_rate, read_rate, write_rate, hour_write_rate = per_million
+        assert pricing.is_local_override(model)
+        prompt_cost, completion_cost = _price(model, (1_000_000, 1_000_000, 0, 0))
+        assert prompt_cost == pytest.approx(prompt_rate)
+        assert completion_cost == pytest.approx(completion_rate)
+        cached = _price(model, (3_000_000, 0, 1_000_000, 1_000_000))
+        assert cached[0] == pytest.approx(prompt_rate + read_rate + write_rate)
+        # A write the usage block says lives an hour bills the 1-hour rate, through the arithmetic.
+        hour = pricing.priced_cost_per_token(
+            model=model,
+            prompt_tokens=1_000_000,
+            completion_tokens=0,
+            cache_creation_input_tokens=1_000_000,
+            cache_read_input_tokens=0,
+            service_tier="standard",
+            cache_creation_split=pricing.CacheCreationSplit(
+                ephemeral_5m_input_tokens=0, ephemeral_1h_input_tokens=1_000_000
+            ),
+        )
+        assert hour is not None
+        assert hour[0] == pytest.approx(hour_write_rate)
+
+    @pytest.mark.parametrize(("model", "per_million"), sorted(_BEDROCK_5_6_PER_MILLION.items()))
+    def test_a_session_on_a_bedrock_profile_of_a_default_model_has_a_labeled_cost(
+        self, model: str, per_million: tuple[float, float, float, float, float]
+    ) -> None:
+        # 1,000 prompt and 1,000 completion tokens: the step and the session total both gain
+        # the cost, each labeled as priced from a local override.
+        total = (per_million[0] + per_million[1]) / 1_000
+        records = [_user("u1", "01"), _assistant("a1", "02", model, msg_id="m1")]
+        (metrics,) = _agent_step_metrics(records)
+        assert metrics["cost_usd"] == pytest.approx(total)
+        assert metrics["extra"]["cost_source"] == pricing.COST_SOURCE_WITH_OVERRIDES
+        final = _final(records)
+        assert final["total_cost_usd"] == pytest.approx(total)
+        assert final["extra"]["cost_source"] == pricing.COST_SOURCE_WITH_OVERRIDES
+
+    @pytest.mark.parametrize("model", ["anthropic.claude-opus-5-6", "anthropic.claude-sonnet-5-6"])
+    def test_the_bedrock_ids_that_name_no_profile_stay_unpriced(self, model: str) -> None:
+        # A profile-less id names no profile, and the profiles differ in price. Unknown is
+        # no cost, never $0.
+        records = [_user("u1", "01"), _assistant("a1", "02", model, msg_id="m1")]
+        (metrics,) = _agent_step_metrics(records)
+        assert "cost_usd" not in metrics or metrics["cost_usd"] is None
+        assert "total_cost_usd" not in _final(records)
 
 
 class TestFrozenPrices:
