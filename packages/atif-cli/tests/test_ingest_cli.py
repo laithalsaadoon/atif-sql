@@ -1,0 +1,372 @@
+# SPDX-License-Identifier: Apache-2.0
+
+"""``atif-sql ingest``: documents from any producer are stored, upserted, and read like any session.
+
+The files are upstream's own (vendored under atif-duck's test fixtures): the
+ATIF v2 reference session as a trajectories document and as an events
+document, the conformance documents, and ATIF v1 trajectories. The tests lay
+them out the way a harness leaves a trial directory, ingest them, and then
+run the commands an agent reads history with, holding each one's output to
+the shape it has over a session the converter wrote.
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+from listing_fixtures import run_error, run_json
+
+from atif_cli.app import query, search
+from atif_cli.describe import describe
+from atif_cli.errors import EXIT_CODES
+from atif_cli.find import find
+from atif_cli.ingest import (
+    INGEST_CORPUS_NAME,
+    default_ingest_corpus_root,
+    discover_documents,
+    ingest,
+)
+from atif_cli.lake import rebuild, verify
+from atif_cli.output import OutputFormat
+from atif_cli.read import read
+from atif_cli.search_text import HIT_COLUMNS
+from atif_cli.sessions import sessions
+from atif_duck.domain.session_documents import DIGEST_PREFIX, directory_name
+from atif_duck.infrastructure.lake_settings import LakeSettings
+
+pytestmark = pytest.mark.integration
+
+ROOT = Path(__file__).resolve().parents[3]
+UPSTREAM = ROOT / "packages" / "atif-duck" / "tests" / "fixtures" / "atif_upstream"
+EXAMPLES = UPSTREAM / "spec" / "v2.0" / "examples"
+REFERENCE = EXAMPLES / "session.atif.jsonl"
+REFERENCE_EVENTS = EXAMPLES / "session.atif-e.jsonl"
+VALID = UPSTREAM / "conformance" / "v2" / "trajectories" / "valid"
+INVALID = UPSTREAM / "conformance" / "v2" / "trajectories" / "invalid"
+READER = UPSTREAM / "conformance" / "v2" / "reader"
+V1 = UPSTREAM / "conformance" / "v1" / "valid"
+
+#: The reference session's id, read off the fixture.
+REFERENCE_SESSION = next(
+    json.loads(line)["session_id"]
+    for line in REFERENCE.read_text(encoding="utf-8").splitlines()
+    if json.loads(line)["type"] == "session"
+)
+
+
+def _trial(tmp_path: Path, name: str = "trial-1") -> Path:
+    """A harness's trial directory: the v2 trajectories and events documents side by side."""
+    agent = tmp_path / "job" / name / "agent"
+    agent.mkdir(parents=True)
+    shutil.copy(REFERENCE, agent / "trajectory.atif.jsonl")
+    shutil.copy(REFERENCE_EVENTS, agent / "trajectory.atif-e.jsonl")
+    shutil.copy(V1 / "minimal-v1.0" / "input.json", agent / "trajectory.json")
+    return tmp_path / "job"
+
+
+def _ingest(capsys: pytest.CaptureFixture[str], *paths: Path, **kwargs: Any) -> dict[str, Any]:
+    report = run_json(capsys, ingest, list(paths), **kwargs)
+    assert isinstance(report, dict)
+    return report
+
+
+@pytest.fixture
+def ingest_root() -> Path:
+    return default_ingest_corpus_root()
+
+
+@pytest.fixture
+def ingested(tmp_path: Path, capsys: pytest.CaptureFixture[str], ingest_root: Path) -> Path:
+    """The reference session ingested from a trial directory, with a lake built over it."""
+    _ingest(capsys, _trial(tmp_path))
+    rebuild(fmt=OutputFormat.JSON)
+    capsys.readouterr()
+    return ingest_root
+
+
+class TestDiscovery:
+    def test_a_directory_yields_its_trajectories_documents_only(self, tmp_path: Path) -> None:
+        job = _trial(tmp_path)
+        files, missing = discover_documents([job])
+        assert [path.name for path in files] == ["trajectory.atif.jsonl"]
+        assert missing == []
+
+    def test_a_named_file_is_taken_whatever_it_is_called(self, tmp_path: Path) -> None:
+        odd = tmp_path / "export.dat"
+        shutil.copy(REFERENCE, odd)
+        files, missing = discover_documents([odd, tmp_path / "absent.jsonl"])
+        assert files == [odd]
+        assert missing == [tmp_path / "absent.jsonl"]
+
+    def test_the_default_corpus_sits_under_the_corpus_base(self, ingest_root: Path) -> None:
+        assert ingest_root == LakeSettings().corpus_base / INGEST_CORPUS_NAME
+
+
+class TestStoring:
+    def test_a_trial_directory_is_stored_as_one_session(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], ingest_root: Path
+    ) -> None:
+        report = _ingest(capsys, _trial(tmp_path))
+        assert report["corpus_root"] == str(ingest_root)
+        assert report["sessions_written"] == 1
+        assert report["refused"] == 0
+        (document,) = report["documents"]
+        assert document["status"] == "ingested"
+        assert document["format"] == "v2_trajectories"
+        assert document["schema_version"] == "ATIF-v2.0"
+        assert document["sessions"] == [REFERENCE_SESSION]
+        # No lake yet: the session is stored, and the output says what loads it.
+        assert report["lake"]["state"] == "no_lake"
+        assert "lake rebuild" in report["lake"]["hint"]
+        session_dir = ingest_root / "sessions" / REFERENCE_SESSION
+        assert sorted(p.name for p in session_dir.iterdir()) == [
+            "meta.json",
+            "trajectory.atif.jsonl.zst",
+        ]
+        meta = json.loads((session_dir / "meta.json").read_text())
+        assert meta["agent"] == "atif"
+        assert meta["session_key"] == REFERENCE_SESSION
+        assert [source["name"] for source in meta["ingested_from"]] == ["trajectory.atif.jsonl"]
+
+    def test_ingesting_again_changes_nothing(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], ingest_root: Path
+    ) -> None:
+        job = _trial(tmp_path)
+        _ingest(capsys, job)
+        meta = ingest_root / "sessions" / REFERENCE_SESSION / "meta.json"
+        before = meta.read_bytes()
+        report = _ingest(capsys, job)
+        assert report["sessions_written"] == 0
+        assert [d["status"] for d in report["documents"]] == ["unchanged"]
+        assert meta.read_bytes() == before
+
+    def test_the_events_document_and_a_gzipped_copy_are_the_same_session(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        packed = tmp_path / "session.atif.jsonl.gz"
+        packed.write_bytes(gzip.compress(REFERENCE.read_bytes(), mtime=0))
+        report = _ingest(capsys, REFERENCE_EVENTS, packed)
+        assert [d["format"] for d in report["documents"]] == ["v2_events", "v2_trajectories"]
+        assert {tuple(d["sessions"]) for d in report["documents"]} == {(REFERENCE_SESSION,)}
+        assert report["refused"] == 0
+
+    def test_a_v1_trajectory_is_upgraded_by_the_sdk(
+        self, capsys: pytest.CaptureFixture[str], ingest_root: Path
+    ) -> None:
+        report = _ingest(capsys, V1 / "embedded-subagent-v1.7" / "input.json")
+        (document,) = report["documents"]
+        assert document["format"] == "v1_trajectory"
+        assert document["schema_version"] == "ATIF-v1.7"
+        assert document["status"] == "ingested"
+        stored = list((ingest_root / "sessions").iterdir())
+        assert len(stored) == len(document["sessions"]) >= 1
+
+    def test_a_session_key_that_cannot_be_a_directory_is_stored_under_a_digest(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], ingest_root: Path
+    ) -> None:
+        key = "run/2026#retry 1"
+        source = tmp_path / "odd.atif.jsonl"
+        source.write_text(REFERENCE.read_text().replace(REFERENCE_SESSION, key), encoding="utf-8")
+        report = _ingest(capsys, source)
+        (name,) = report["documents"][0]["sessions"]
+        assert name == directory_name(key)
+        assert name.startswith(DIGEST_PREFIX)
+        meta = json.loads((ingest_root / "sessions" / name / "meta.json").read_text())
+        assert meta["session_key"] == key
+
+
+class TestRefusals:
+    def test_no_document_is_a_usage_error(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        code, error = run_error(capsys, ingest, [empty])
+        assert (code, error["kind"]) == (EXIT_CODES["invalid_input"], "invalid_input")
+        code, error = run_error(capsys, ingest, [tmp_path / "absent"])
+        assert code == EXIT_CODES["invalid_input"]
+        assert "absent" in error["message"]
+
+    def test_a_file_that_is_not_atif_is_refused_and_the_rest_is_stored(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        junk = tmp_path / "notes.txt"
+        junk.write_text("not a trajectory\n", encoding="utf-8")
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as info:
+            ingest([junk, REFERENCE], fmt=OutputFormat.JSON)
+        assert info.value.code == EXIT_CODES["validation_error"]
+        report = json.loads(capsys.readouterr().out)
+        assert [d["status"] for d in report["documents"]] == ["refused", "ingested"]
+        assert report["documents"][0]["reason"]
+        assert report["sessions_written"] == 1
+
+    def test_a_reader_accepts_what_the_strict_validator_rejects(
+        self, capsys: pytest.CaptureFixture[str], tmp_path: Path
+    ) -> None:
+        """An unknown record type and an unknown meta field: a reader must take both."""
+        source = READER / "unknown-record-and-meta-field" / "input.atif.jsonl"
+        report = _ingest(capsys, source, corpus_root=tmp_path / "lenient")
+        (document,) = report["documents"]
+        assert document["status"] == "ingested"
+        assert document["findings"].get("ERROR", 0) >= 1
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as info:
+            ingest([source], corpus_root=tmp_path / "strict", strict=True, fmt=OutputFormat.JSON)
+        assert info.value.code == EXIT_CODES["validation_error"]
+        strict = json.loads(capsys.readouterr().out)
+        assert [d["status"] for d in strict["documents"]] == ["refused"]
+        assert not (tmp_path / "strict" / "sessions").exists()
+
+    @pytest.mark.parametrize("case", sorted(p.name for p in VALID.iterdir()), ids=lambda name: name)
+    def test_every_valid_upstream_document_is_stored_under_strict(
+        self, case: str, capsys: pytest.CaptureFixture[str], tmp_path: Path
+    ) -> None:
+        report = _ingest(
+            capsys, VALID / case / "input.atif.jsonl", corpus_root=tmp_path / "c", strict=True
+        )
+        assert report["refused"] == 0
+        assert report["documents"][0]["findings"].get("ERROR", 0) == 0
+
+    @pytest.mark.parametrize(
+        "case", sorted(p.name for p in INVALID.iterdir()), ids=lambda name: name
+    )
+    def test_every_invalid_upstream_document_is_refused_under_strict(
+        self, case: str, capsys: pytest.CaptureFixture[str], tmp_path: Path
+    ) -> None:
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as info:
+            ingest(
+                [INVALID / case / "input.atif.jsonl"],
+                corpus_root=tmp_path / "c",
+                strict=True,
+                fmt=OutputFormat.JSON,
+            )
+        assert info.value.code == EXIT_CODES["validation_error"]
+        assert json.loads(capsys.readouterr().out)["sessions_written"] == 0
+
+
+class TestLake:
+    def test_an_ingest_beside_a_lake_writes_it(
+        self, ingested: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        report = _ingest(capsys, VALID / "multi-trajectory-manifest" / "input.atif.jsonl")
+        assert report["lake"]["state"] == "synced"
+        assert report["lake"]["sessions"] == 1
+        rows = run_json(
+            capsys,
+            query,
+            "SELECT session_id, step_count FROM sessions ORDER BY 1",
+            corpus_root=ingested,
+        )
+        assert {row["session_id"]: row["step_count"] for row in rows} == {
+            REFERENCE_SESSION: 4,
+            "sess-multi": 4,
+        }
+        report = run_json(capsys, verify)
+        assert report["mismatches"] == []
+
+    def test_a_newer_copy_of_a_trajectory_replaces_the_older_one(
+        self, ingested: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        newer = tmp_path / "newer.atif.jsonl"
+        lines = REFERENCE.read_text(encoding="utf-8").splitlines()
+        steps = [i for i, line in enumerate(lines) if json.loads(line)["type"] == "step"]
+        del lines[steps[-1]]
+        newer.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        report = _ingest(capsys, newer)
+        assert report["lake"]["state"] == "synced"
+        rows = run_json(capsys, query, "SELECT count(*) AS n FROM atif_steps", corpus_root=ingested)
+        assert rows == [{"n": 3}]
+        rows = run_json(capsys, query, "SELECT count(*) AS n FROM sessions", corpus_root=ingested)
+        assert rows == [{"n": 1}]
+
+    def test_no_lake_stores_and_leaves_the_lake_alone(
+        self, ingested: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        report = _ingest(capsys, VALID / "standalone-single" / "input.atif.jsonl", lake=False)
+        assert report["sessions_written"] == 1
+        assert report["lake"] == {"state": "nothing_to_sync"}
+        rows = run_json(capsys, query, "SELECT count(*) AS n FROM sessions", corpus_root=ingested)
+        assert rows == [{"n": 1}]
+
+
+class TestAgentCommands:
+    """The commands an agent reads history with return, over an ingested session, the shapes they always did."""
+
+    def test_sessions_lists_it(self, ingested: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        page = run_json(capsys, sessions, corpus_root=ingested, since="all")
+        (line,) = page["sessions"]
+        assert line["session_id"] == REFERENCE_SESSION
+        assert line["ref"].startswith(f"atif://{INGEST_CORPUS_NAME}/{REFERENCE_SESSION}#")
+
+    def test_sessions_lines_have_the_keys_a_converted_sessions_line_has(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], bare_corpus: Path
+    ) -> None:
+        converted = run_json(capsys, sessions, corpus_root=bare_corpus, since="all")
+        _ingest(capsys, _trial(tmp_path))
+        rebuild(fmt=OutputFormat.JSON)
+        capsys.readouterr()
+        ingested_page = run_json(
+            capsys, sessions, corpus_root=default_ingest_corpus_root(), since="all"
+        )
+        assert set(ingested_page) == set(converted)
+        assert set(ingested_page["sessions"][0]) == set(converted["sessions"][0])
+
+    def test_read_prints_its_steps_calls_and_results(
+        self, ingested: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        window = run_json(capsys, read, REFERENCE_SESSION, corpus_root=ingested)
+        assert [step["step_id"] for step in window["steps"]] == [1, 2, 3, 4]
+        calls = [call for step in window["steps"] for call in step["tool_calls"]]
+        results = [result for step in window["steps"] for result in step["tool_results"]]
+        assert len(calls) == len(results) == 1
+        assert calls[0]["tool_use_id"] == results[0]["tool_use_id"]
+        assert window["ref"].startswith(f"atif://{INGEST_CORPUS_NAME}/{REFERENCE_SESSION}#")
+
+    def test_find_finds_its_text(self, ingested: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        first = run_json(capsys, read, REFERENCE_SESSION, corpus_root=ingested)["steps"][0]
+        message = str(first["message"])
+        word = max(message.split(), key=len).strip(".,!?")
+        found = run_json(capsys, find, word, corpus_root=ingested, since="all")
+        assert found["hits"]
+        assert {hit["session_id"] for hit in found["hits"]} == {REFERENCE_SESSION}
+        assert found["hits"][0]["ref"].startswith(f"atif://{INGEST_CORPUS_NAME}/")
+
+    def test_search_ranks_its_text(
+        self, ingested: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        first = run_json(capsys, read, REFERENCE_SESSION, corpus_root=ingested)["steps"][0]
+        word = max(str(first["message"]).split(), key=len).strip(".,!?")
+        answer = run_json(capsys, search, word, corpus_root=ingested)
+        assert list(answer) == ["query", "ranking", "more", "hits"]
+        assert answer["query"]["mode"] == "lexical"
+        assert {hit["session_id"] for hit in answer["hits"]} == {REFERENCE_SESSION}
+        assert list(answer["hits"][0]) == [*HIT_COLUMNS, "ref"]
+        assert answer["hits"][0]["ref"].startswith(f"atif://{INGEST_CORPUS_NAME}/")
+
+    def test_describe_and_query_read_the_views_and_the_spine(
+        self, ingested: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        steps = run_json(capsys, describe, "steps", corpus_root=ingested)
+        assert steps["row_count"] == 4
+        spine = run_json(capsys, describe, "atif_actions", corpus_root=ingested)
+        assert spine["row_count"] == 1
+        assert spine["requires"] == "lake"
+        assert "canonical" in {column["column"] for column in spine["columns"]}
+        rows = run_json(
+            capsys,
+            query,
+            "SELECT c.tool_name, r.is_error FROM tool_calls c JOIN tool_results r USING (tool_use_id)",
+            corpus_root=ingested,
+        )
+        assert len(rows) == 1
+        extensions = run_json(
+            capsys, query, "SELECT namespace FROM atif_extensions", corpus_root=ingested
+        )
+        assert len(extensions) == 1

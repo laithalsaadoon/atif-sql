@@ -69,9 +69,9 @@ SPHINX_ROLE = re.compile(r"(?<![\w:]):(?:func|mod|data|class|meth|attr|obj|exc|r
 #: What a sentence, or a parenthesis around its end, closes with.
 SENTENCE_END = (".", ")", "?", "!")
 
-#: Pages the real app yields: the root, its seventeen commands (three of them groups), and the
+#: Pages the real app yields: the root, its eighteen commands (three of them groups), and the
 #: seven commands under ``lake``, ``cron`` and ``corpus``. A command added to the app raises it.
-PAGES = 25
+PAGES = 26
 
 Path_ = tuple[str, ...]
 

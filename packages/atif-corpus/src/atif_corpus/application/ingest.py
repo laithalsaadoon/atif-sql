@@ -1,0 +1,143 @@
+# SPDX-License-Identifier: Apache-2.0
+
+"""Store a session that arrived as an ATIF v2 document: the writer behind ``atif-sql ingest``.
+
+materialize converts an agent's own transcripts and writes each session as an
+ATIF v1 trajectory with its side artifacts. A document another producer wrote
+has no transcript here to convert, so its sessions are stored as they
+arrived: ``sessions/<id>/trajectory.atif.jsonl.zst``, one ATIF v2 trajectories
+document per session, and the ``meta.json`` that marks the session complete.
+There is no loss report, no edge list and no session events, because nothing
+was converted.
+
+The write is the one materialize makes: both files go into a staging
+directory under ``<corpus_root>/.staging/`` and the directory is swapped into
+place, so a reader sees the whole previous session or the whole new one.
+
+A corpus written this way holds sessions from any producer, so its
+``meta.agent`` is :data:`INGEST_AGENT` and not an agent's name. materialize
+refuses a corpus whose ``meta.agent`` is not the agent it was started for,
+which is what keeps a pass aimed at this corpus by mistake from marking every
+session in it as removed.
+
+atif-corpus may not import atif-duck, which reads documents through the ATIF
+SDK. The composition root does the reading, splitting and upserting, and
+hands each session here as text.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import shutil
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Final
+
+from atif_corpus.domain.layout import (
+    META_FILENAME,
+    TRAJECTORY_DOCUMENT_FILENAME,
+    CorpusLayout,
+    stored_filename,
+)
+from atif_corpus.domain.session_id import session_id_rejection
+from atif_corpus.infrastructure.atomic import (
+    replace_dir_atomic,
+    write_json_atomic,
+    write_text_zstd_atomic,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+#: ``meta.agent`` of a session stored from a document, and the agent a corpus
+#: of such sessions is registered under in the lake.
+INGEST_AGENT: Final = "atif"
+
+#: ``meta.json`` keys this writer adds beside the contract's.
+META_DOCUMENT_SHA256: Final = "document_sha256"
+META_SESSION_KEY: Final = "session_key"
+META_SOURCES: Final = "ingested_from"
+
+
+class InvalidIngestSessionError(ValueError):
+    """A session id that must not become a corpus path."""
+
+
+@dataclass(frozen=True, slots=True)
+class IngestedSession:
+    """One session to store: its directory name, its document, and where it came from."""
+
+    #: The ``sessions/<session_id>/`` directory name. Checked against the
+    #: session id boundary before it becomes a path.
+    session_id: str
+    #: The session's key in the documents it came from (its ``session_id``
+    #: there, or its root ``trajectory_id``), which may differ from the
+    #: directory name.
+    session_key: str
+    #: The ATIF v2 trajectories document, as NDJSON text.
+    document: str
+    #: What the document was built from, for ``meta.json``: one JSON object
+    #: per source file.
+    sources: tuple[Mapping[str, Any], ...] = field(default=())
+
+    @property
+    def document_sha256(self) -> str:
+        """Hex sha256 of the document's bytes: what an unchanged session is recognized by."""
+        return hashlib.sha256(self.document.encode("utf-8")).hexdigest()
+
+
+def write_ingested_session(
+    layout: CorpusLayout,
+    session: IngestedSession,
+    *,
+    materialized_at: str,
+    converter_version: str,
+) -> None:
+    """Write ``session``'s document and ``meta.json`` and swap them into ``sessions/<id>/``.
+
+    Raises
+    ------
+    InvalidIngestSessionError
+        ``session.session_id`` fails the session id boundary.
+    """
+    rejection = session_id_rejection(session.session_id)
+    if rejection is not None:
+        msg = f"session id {session.session_id!r} {rejection}"
+        raise InvalidIngestSessionError(msg)
+    staging = layout.staging_dir / f"{session.session_id}.tmp-{os.getpid()}"
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    try:
+        write_text_zstd_atomic(
+            staging / stored_filename(TRAJECTORY_DOCUMENT_FILENAME), session.document
+        )
+        write_json_atomic(
+            staging / META_FILENAME,
+            {
+                "session_id": session.session_id,
+                "source_mtime_ns": None,
+                "source_files": [],
+                "converter_version": converter_version,
+                "materialized_at": materialized_at,
+                "agent": INGEST_AGENT,
+                META_SESSION_KEY: session.session_key,
+                META_DOCUMENT_SHA256: session.document_sha256,
+                META_SOURCES: [dict(source) for source in session.sources],
+            },
+        )
+        layout.sessions_dir.mkdir(parents=True, exist_ok=True)
+        replace_dir_atomic(staging, layout.session_dir(session.session_id))
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+
+__all__ = [
+    "INGEST_AGENT",
+    "META_DOCUMENT_SHA256",
+    "META_SESSION_KEY",
+    "META_SOURCES",
+    "IngestedSession",
+    "InvalidIngestSessionError",
+    "write_ingested_session",
+]

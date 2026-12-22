@@ -8,12 +8,15 @@ Those five may never import each other, so every cross-package seam (the
 ConverterPort adapter, the clock, version pins, the DuckDB connection) is
 wired here, per docs/CONTRACT.md §CLI.
 
-The seventeen registered commands: nine ``@app.command`` functions, five
+The eighteen registered commands: nine ``@app.command`` functions, six
 commands that live in their own modules (``read``, ``find``, ``sessions``,
-``describe``, ``guide``), and the ``cron``, ``lake`` and ``corpus`` sub-apps:
+``describe``, ``guide``, ``ingest``), and the ``cron``, ``lake`` and ``corpus``
+sub-apps:
 
 * ``convert``      one-shot convert+audit for a single session JSONL
 * ``materialize``  sync the materialized corpus (RealConverter behind the port)
+* ``ingest``       store ATIF documents from any producer and load them into the lake
+  (:mod:`atif_cli.ingest`)
 * ``status``       corpus freshness — read-only, fast
 * ``query``        SQL over the atif-duck views/macros with classified errors
 * ``analyze``      run the analytics pipelines; ``--no-dry-run`` CALLS THE MODEL HOST, spends money
@@ -85,6 +88,7 @@ from atif_cli.describe import describe as describe_command
 from atif_cli.errors import EMBED_COST, EMBED_HINT, EXIT_CODES, ClassifiedError
 from atif_cli.find import find
 from atif_cli.guide import guide
+from atif_cli.ingest import ingest
 from atif_cli.lake import lake_app
 from atif_cli.output import (
     MIN_CELL_CHARS,
@@ -164,6 +168,9 @@ app.command(sessions_command, name="sessions")
 app.command(describe_command, name="describe")
 # `guide` prints a constant: its module imports the stdlib only.
 app.command(guide)
+# `ingest` lives in its own module, lean at import: the ATIF SDK, duckdb and
+# the corpus writer are imported inside its body.
+app.command(ingest)
 
 
 # ---------------------------------------------------------------------------
@@ -358,6 +365,16 @@ def parse_size(text: str) -> int:
 def query_memory_limit_bytes() -> int:
     """The host- and cgroup-derived DuckDB cap; the ``lake`` commands open their writers under it."""
     return _query_memory_limit_bytes()
+
+
+def now_iso() -> str:
+    """The wall clock as an ISO-8601 UTC instant, for a command in its own module."""
+    return _now_iso()
+
+
+def version_of(distribution: str) -> str:
+    """The installed version of ``distribution``, for a command in its own module."""
+    return _version_of(distribution)
 
 
 def _query_threads(memory_limit_bytes: int) -> int:

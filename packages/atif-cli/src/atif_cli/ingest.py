@@ -1,0 +1,389 @@
+# SPDX-License-Identifier: Apache-2.0
+
+"""``atif-sql ingest``: store ATIF documents from any producer and load them into the lake.
+
+materialize reads an agent's own transcripts. This command reads ATIF itself:
+a trajectories document another tool wrote (``*.atif.jsonl``, such as the
+``agent/trajectory.atif.jsonl`` of a harbor trial), an events document
+(``*.atif-e.jsonl``), or an ATIF v1 ``trajectory.json``. The official ``atif``
+SDK reads every one of them (:mod:`atif_duck.infrastructure.atif_documents`),
+so a file is recognized by its first line and never by its name.
+
+What it does with a document, in order:
+
+1. Reads it into ATIF v2 trajectory records, and asks the SDK's validator
+   what it thinks of the file.
+2. Splits the records by session and upserts each part into the session's
+   stored document in the ingest corpus
+   (:mod:`atif_duck.domain.session_documents`): a file ingested twice changes
+   nothing, and a newer copy of a trajectory replaces the older one.
+3. Hands the sessions that changed to the lake through the same sink
+   materialize uses, so their rows are replaced in one transaction.
+
+The ingest corpus is one more corpus under ``ATIF_SQL_CORPUS_BASE``
+(``ingest`` by default), so ``lake rebuild`` finds it and
+``query --all-corpora`` spans it. Its sessions are read through the lake
+only: the per-session readers parse ATIF v1 trajectories.
+
+Nothing here calls a model, and nothing leaves the machine.
+"""
+
+from __future__ import annotations
+
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Annotated, Any, Final
+
+import cyclopts
+
+from atif_cli.errors import EXIT_CODES, ClassifiedError
+from atif_cli.output import OutputFormat, emit_error, emit_json, resolve_format
+
+if TYPE_CHECKING:
+    from atif_corpus.domain.layout import CorpusLayout
+
+#: The ingest corpus's directory under ``ATIF_SQL_CORPUS_BASE``.
+INGEST_CORPUS_NAME: Final = "ingest"
+
+#: What a directory argument is searched for: trajectories documents, plain or gzipped.
+DOCUMENT_GLOBS: tuple[str, ...] = ("*.atif.jsonl", "*.atif.jsonl.gz")
+
+STATUS_INGESTED: Final = "ingested"
+STATUS_UNCHANGED: Final = "unchanged"
+STATUS_REFUSED: Final = "refused"
+
+LAKE_SYNCED: Final = "synced"
+LAKE_ABSENT: Final = "no_lake"
+LAKE_FAILED: Final = "failed"
+LAKE_NOTHING: Final = "nothing_to_sync"
+
+_REBUILD_HINT: Final = "run `atif-sql lake rebuild`: it loads every corpus, this one included"
+
+
+@dataclass(slots=True)
+class DocumentReport:
+    """What ingest did with one input file."""
+
+    path: str
+    status: str = STATUS_REFUSED
+    source_format: str | None = None
+    schema_version: str | None = None
+    sessions: list[str] = field(default_factory=list[str])
+    records: int = 0
+    findings: dict[str, int] = field(default_factory=dict[str, int])
+    reason: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        """The report as the JSON object the command prints."""
+        return {
+            "path": self.path,
+            "status": self.status,
+            "format": self.source_format,
+            "schema_version": self.schema_version,
+            "sessions": self.sessions,
+            "records": self.records,
+            "findings": self.findings,
+            "reason": self.reason,
+        }
+
+
+def default_ingest_corpus_root() -> Path:
+    """``<ATIF_SQL_CORPUS_BASE>/ingest``."""
+    from atif_duck.infrastructure.lake_settings import LakeSettings
+
+    return LakeSettings().corpus_base / INGEST_CORPUS_NAME
+
+
+def discover_documents(paths: list[Path]) -> tuple[list[Path], list[Path]]:
+    """``(files to read, arguments that name nothing)``.
+
+    A file is taken as given, whatever it is called. A directory is searched,
+    at any depth, for :data:`DOCUMENT_GLOBS`; an events document or a v1
+    trajectory in it is not picked up, because a harness that writes a
+    trajectories document writes those two beside it for the same session.
+    """
+    files: list[Path] = []
+    missing: list[Path] = []
+    for path in paths:
+        if path.is_dir():
+            found = sorted({match for glob in DOCUMENT_GLOBS for match in path.rglob(glob)})
+            files.extend(match for match in found if match.is_file())
+        elif path.is_file():
+            files.append(path)
+        else:
+            missing.append(path)
+    return files, missing
+
+
+def _stored_document(layout: CorpusLayout, session_id: str) -> list[dict[str, Any]] | None:
+    """The session's stored v2 document as records, or ``None`` when it has none."""
+    from atif_duck.domain.artifacts import TRAJECTORY_ATIF_JSONL
+    from atif_duck.domain.session_documents import parse_document_text
+    from atif_duck.infrastructure.stored_artifacts import read_bytes, stored_artifact
+
+    stored = stored_artifact(layout.session_dir(session_id), TRAJECTORY_ATIF_JSONL)
+    if stored is None:
+        return None
+    return parse_document_text(read_bytes(stored).decode("utf-8"))
+
+
+def _stored_digest(layout: CorpusLayout, session_id: str) -> str | None:
+    import json
+
+    from atif_corpus.application.ingest import META_DOCUMENT_SHA256
+
+    try:
+        meta = json.loads(layout.meta_path(session_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    digest = meta.get(META_DOCUMENT_SHA256) if isinstance(meta, dict) else None
+    return digest if isinstance(digest, str) else None
+
+
+def ingest_documents(
+    files: list[Path], corpus_root: Path, *, strict: bool, materialized_at: str, version: str
+) -> tuple[list[DocumentReport], list[str]]:
+    """Store ``files`` in the corpus at ``corpus_root``; return each file's report and the sessions written.
+
+    A file the SDK cannot read is reported as refused, and so is one its
+    validator has an error for when ``strict`` is set. Every other file is
+    stored, whatever else was refused.
+    """
+    import hashlib
+
+    from atif_corpus.application.ingest import IngestedSession, write_ingested_session
+    from atif_corpus.domain.layout import CorpusLayout
+    from atif_duck.domain.session_documents import (
+        SessionDocumentError,
+        directory_name,
+        document_text,
+        merge_session_document,
+        split_sessions,
+    )
+    from atif_duck.infrastructure.atif_documents import (
+        SEVERITY_ERROR,
+        DocumentRefusedError,
+        records_from_bytes,
+        validate_bytes,
+    )
+
+    layout = CorpusLayout(corpus_root)
+    reports: list[DocumentReport] = []
+    pending: dict[str, list[dict[str, Any]]] = {}
+    keys: dict[str, str] = {}
+    sources: dict[str, list[dict[str, Any]]] = {}
+    touched: dict[str, list[DocumentReport]] = {}
+    for path in files:
+        report = DocumentReport(path=str(path))
+        reports.append(report)
+        try:
+            data = path.read_bytes()
+            for finding in validate_bytes(data):
+                report.findings[finding.severity] = report.findings.get(finding.severity, 0) + 1
+            if strict and report.findings.get(SEVERITY_ERROR):
+                report.reason = "the ATIF validator reported an error, and --strict refuses one"
+                continue
+            loaded = records_from_bytes(data, name=path.name)
+            parts = split_sessions(loaded.records)
+        except (DocumentRefusedError, SessionDocumentError, OSError) as exc:
+            report.reason = str(exc)
+            continue
+        report.source_format = loaded.source_format
+        report.schema_version = loaded.source_schema_version
+        report.records = len(loaded.records)
+        source = {
+            "name": path.name,
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "format": loaded.source_format,
+            "schema_version": loaded.source_schema_version,
+        }
+        for key, document in parts.items():
+            session_id = directory_name(key)
+            keys[session_id] = key
+            stored = pending.get(session_id)
+            if stored is None:
+                stored = _stored_document(layout, session_id)
+            pending[session_id] = merge_session_document(stored, document)
+            sources.setdefault(session_id, []).append(source)
+            touched.setdefault(session_id, []).append(report)
+            report.sessions.append(session_id)
+        if not parts:
+            report.reason = "the document holds no session"
+
+    written: list[str] = []
+    for session_id, document in pending.items():
+        session = IngestedSession(
+            session_id=session_id,
+            session_key=keys[session_id],
+            document=document_text(document),
+            sources=tuple(sources[session_id]),
+        )
+        changed = session.document_sha256 != _stored_digest(layout, session_id)
+        if changed:
+            write_ingested_session(
+                layout, session, materialized_at=materialized_at, converter_version=version
+            )
+            written.append(session_id)
+        for report in touched[session_id]:
+            if changed or report.status == STATUS_REFUSED:
+                report.status = STATUS_INGESTED if changed else STATUS_UNCHANGED
+    return reports, sorted(written)
+
+
+def _sync_lake(corpus_root: Path, session_ids: list[str], lake_root: Path | None) -> dict[str, Any]:
+    """Hand ``session_ids`` to the lake; say what came of it."""
+    from atif_cli.lake import lake_layout, stage_worker_setup, writer_memory_limit
+    from atif_cli.text_index import text_index_config
+    from atif_corpus.application.ingest import INGEST_AGENT
+    from atif_duck.infrastructure.lake import DuckLakeSessionSink, LakeError
+
+    layout, settings = lake_layout(lake_root)
+    outcome: dict[str, Any] = {"root": str(layout.root)}
+    if not layout.exists():
+        return {**outcome, "state": LAKE_ABSENT, "hint": _REBUILD_HINT}
+    if not session_ids:
+        return {**outcome, "state": LAKE_NOTHING}
+    sink = DuckLakeSessionSink(
+        layout,
+        lock_timeout_seconds=settings.lake_lock_timeout_seconds,
+        load_batch_size=settings.lake_load_batch_size,
+        memory_limit_bytes=writer_memory_limit(),
+        stage_workers=settings.lake_stage_workers,
+        stage_worker_setup=stage_worker_setup(),
+        text_index=text_index_config(settings),
+    )
+    import duckdb
+
+    try:
+        sink.sync_sessions(corpus_root=corpus_root, agent=INGEST_AGENT, session_ids=session_ids)
+    except (LakeError, duckdb.Error, OSError) as exc:
+        return {
+            **outcome,
+            "state": LAKE_FAILED,
+            "error": f"{type(exc).__name__}: {exc}",
+            "hint": _REBUILD_HINT,
+        }
+    return {**outcome, "state": LAKE_SYNCED, "sessions": len(session_ids)}
+
+
+def ingest(
+    paths: Annotated[list[Path], cyclopts.Parameter(consume_multiple=True)],
+    /,
+    *,
+    corpus_root: Path | None = None,
+    lake_root: Path | None = None,
+    strict: bool = False,
+    lake: Annotated[bool, cyclopts.Parameter(negative="--no-lake")] = True,
+    fmt: Annotated[OutputFormat, cyclopts.Parameter(name="--format")] = OutputFormat.AUTO,
+) -> None:
+    """Store ATIF documents from any producer and load their sessions into the lake.
+
+    Takes ATIF v2 trajectories documents (``*.atif.jsonl``), ATIF v2 events
+    documents (``*.atif-e.jsonl``) and ATIF v1 trajectories
+    (``trajectory.json``), plain or gzipped, read through the official ``atif``
+    SDK. Each session is stored as one ATIF v2 trajectories document in the
+    ingest corpus and upserted on its ``session_id``: a file ingested twice
+    changes nothing, a newer copy of a trajectory replaces the older one, and
+    a session whose trajectories arrive in several files ends as one session.
+    The sessions that changed are then written to the lake, where ``sessions``,
+    ``find``, ``search``, ``read``, ``describe`` and ``query`` read them like
+    any other. No model is called.
+
+    ## Exit codes
+
+    - 0: every document was stored, or was already stored unchanged
+    - 64 ``invalid_input``: a path names nothing, or no document was found
+    - 65 ``validation_error``: at least one document was refused (the SDK
+      could not read it, or ``--strict`` and its validator reported an error);
+      the others were stored
+    - 78 ``lake_unavailable``: the documents were stored and the lake write
+      failed; ``atif-sql lake rebuild`` loads them
+
+    Parameters
+    ----------
+    paths
+        Files and directories. A file is read whatever its name. A directory
+        is searched at any depth for ``*.atif.jsonl`` and ``*.atif.jsonl.gz``,
+        so a harbor job directory can be given whole; an events document or a
+        v1 trajectory is ingested only when it is named.
+    corpus_root
+        The corpus the sessions are stored in. Default: ``ingest`` under
+        ``ATIF_SQL_CORPUS_BASE`` (``~/.atif-sql/corpus/ingest``).
+    lake_root
+        The lake to write. Default: ``ATIF_SQL_LAKE_ROOT``.
+    strict
+        Refuse a document the SDK's validator reports an error for. Without
+        it such a document is stored when the SDK's reader accepts it, and
+        the errors are counted in the output: the specification asks a reader
+        to accept documents its strict schema rejects, such as one with an
+        unknown record type.
+    lake
+        Write the changed sessions to the lake (the default). ``--no-lake``
+        only stores them; ``lake rebuild`` or the next ``ingest`` loads them.
+    fmt
+        ``auto`` is human lines on a terminal and JSON on a pipe.
+    """
+    from atif_cli.app import now_iso, version_of
+
+    files, missing = discover_documents(paths)
+    if missing or not files:
+        message = (
+            f"no such file or directory: {', '.join(str(path) for path in missing)}"
+            if missing
+            else "no ATIF document found"
+        )
+        err = ClassifiedError(
+            kind="invalid_input",
+            exit_code=EXIT_CODES["invalid_input"],
+            message=message,
+            hint="name a file, or a directory that holds *.atif.jsonl files",
+        )
+        emit_error(err, fmt)
+        raise SystemExit(err.exit_code)
+
+    root = corpus_root if corpus_root is not None else default_ingest_corpus_root()
+    reports, written = ingest_documents(
+        files, root, strict=strict, materialized_at=now_iso(), version=version_of("atif-sql")
+    )
+    lake_outcome: dict[str, Any] = (
+        _sync_lake(root, written, lake_root) if lake else {"state": LAKE_NOTHING}
+    )
+    refused = [report for report in reports if report.status == STATUS_REFUSED]
+    payload = {
+        "corpus_root": str(root),
+        "documents": [report.as_dict() for report in reports],
+        "sessions_written": len(written),
+        "refused": len(refused),
+        "lake": lake_outcome,
+    }
+    if resolve_format(fmt) is OutputFormat.TABLE:
+        lines = []
+        for report in reports:
+            detail = (
+                report.reason
+                if report.status == STATUS_REFUSED
+                else f"{report.schema_version}, {len(report.sessions)} session(s)"
+            )
+            lines.append(f"{report.status}: {report.path} ({detail})")
+        lines.append(f"{len(written)} session(s) written to {root}; lake: {lake_outcome['state']}")
+        sys.stdout.write("".join(f"{line}\n" for line in lines))
+        if "hint" in lake_outcome:
+            sys.stderr.write(f"  {lake_outcome['hint']}\n")
+    else:
+        emit_json(payload, fmt)
+    if refused:
+        raise SystemExit(EXIT_CODES["validation_error"])
+    if lake_outcome["state"] == LAKE_FAILED:
+        raise SystemExit(EXIT_CODES["lake_unavailable"])
+
+
+__all__ = [
+    "DOCUMENT_GLOBS",
+    "INGEST_CORPUS_NAME",
+    "DocumentReport",
+    "default_ingest_corpus_root",
+    "discover_documents",
+    "ingest",
+    "ingest_documents",
+]

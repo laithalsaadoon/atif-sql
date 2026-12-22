@@ -70,6 +70,7 @@ _COUNT_WORDS: dict[int, str] = {
     15: "fifteen",
     16: "sixteen",
     17: "seventeen",
+    18: "eighteen",
 }
 
 
