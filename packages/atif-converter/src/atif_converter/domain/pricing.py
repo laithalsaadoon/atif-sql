@@ -34,7 +34,7 @@ Everything else (a ``provider/model`` string, a fine-tune ``ft:`` id, a
 :func:`cost_per_token` raises :class:`UnpriceableModelError` and
 :func:`priced_cost_per_token` returns ``None``.
 
-LOCAL OVERRIDES. A few bare ids litellm doesn't price yet are priced from the
+LOCAL OVERRIDES. A few ids litellm doesn't price yet are priced from the
 vendor's published rates. They live in ``scripts/update_prices.py``, which
 writes them into the table with an :data:`OVERRIDE_MARKER` block citing the
 source, and drops each one the day upstream prices the same key. A session

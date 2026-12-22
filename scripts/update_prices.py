@@ -76,14 +76,35 @@ SPEC_KEY = "sample_spec"
 #: The marker an override entry carries; the converter labels a session it priced.
 OVERRIDE_MARKER = "atif_sql_override"
 
-#: Per-token USD rates for bare model ids upstream doesn't price yet, in litellm's own
+#: Where the Amazon Bedrock rates in :data:`OVERRIDES` were read: the AWS Price List offer
+#: for us-east-1, for ap-south-1 (a Region of the `in.` profile), and for the two AWS
+#: GovCloud (US) Regions of the `us-gov.` profile.
+BEDROCK_PRICE_LIST = (
+    "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/"
+    "AmazonBedrockFoundationModels/current/us-east-1/index.json"
+)
+BEDROCK_PRICE_LIST_AP_SOUTH_1 = (
+    "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/"
+    "AmazonBedrockFoundationModels/current/ap-south-1/index.json"
+)
+BEDROCK_PRICE_LIST_US_GOV_EAST_1 = (
+    "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/"
+    "AmazonBedrockFoundationModels/current/us-gov-east-1/index.json"
+)
+BEDROCK_PRICE_LIST_US_GOV_WEST_1 = (
+    "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/"
+    "AmazonBedrockFoundationModels/current/us-gov-west-1/index.json"
+)
+
+#: Per-token USD rates for model ids upstream doesn't price yet, in litellm's own
 #: field names so the converter prices them with the same arithmetic as any entry.
-#: Only models whose rates were checked against the vendor's pricing page belong here;
+#: Only models whose rates were checked against the vendor's published rates belong here;
 #: an unchecked model stays unpriced (NULL), never guessed.
 OVERRIDES: dict[str, dict[str, Any]] = {
     # Codex's default model from 0.177.3 (the first entry of the bundled catalog,
-    # codex-rs/models-manager/models.json at rust-v0.177.3). No litellm release prices it
-    # yet. The rates are OpenAI's published ones, per token: standard, Batch and Fast
+    # codex-rs/models-manager/models.json at rust-v0.177.3). litellm prices it from v1.115.0,
+    # at these rates, so the override is dropped once the table is cut from that release
+    # or a later one. The rates are OpenAI's published ones, per token: standard, Batch and Fast
     # (the tier litellm's keys call priority), each at and above 272k prompt tokens (the
     # page's "Short" and "Long" context lengths). The cache write rate is the page's
     # "30m write" column. Its "12h write" column, which litellm's main branch carries as
@@ -129,7 +150,7 @@ OVERRIDES: dict[str, dict[str, Any]] = {
     },
     # Claude Code's default Opus and Sonnet from 2.1.354, "on most plans and providers"
     # (the first two lines of that release's notes; a recording of 2.1.354 with an API key
-    # and no model named asks for claude-opus-5-6). No litellm release through v1.114.2
+    # and no model named asks for claude-opus-5-6). No litellm release through v1.115.0
     # prices either id; litellm's main branch does, at these rates. They are Anthropic's
     # published ones, per token, and equal the 5.5 models': input, output, the 5-minute and
     # 1-hour cache writes, cache reads at 0.05x the input rate, and the Batch API's half
@@ -137,11 +158,10 @@ OVERRIDES: dict[str, dict[str, Any]] = {
     # above-N-tokens key.
     # Not priced, as for every Claude model here: fast mode (Opus 5.6 at twice these rates)
     # and US-only inference (1.1x), because the conversion hands the arithmetic neither.
-    # Only the bare ids are priced. The Amazon Bedrock ids (anthropic.claude-opus-5-6,
-    # anthropic.claude-sonnet-5-6 and their geo-prefixed forms) stay unpriced until a
-    # source for their rates is checked: AWS sets them, not this page. A price is keyed by
-    # model name alone, so a session that names the bare id is priced at these rates
-    # whatever platform served it; what Google Cloud bills for it was not checked.
+    # A price is keyed by model name alone, so a session that names the bare id is priced
+    # at these rates whatever platform served it; what Google Cloud bills for it was not
+    # checked. The Amazon Bedrock inference profile ids are priced below, from AWS's own
+    # price list.
     "claude-opus-5-6": {
         "litellm_provider": "anthropic",
         "mode": "chat",
@@ -174,6 +194,128 @@ OVERRIDES: dict[str, dict[str, Any]] = {
         OVERRIDE_MARKER: {
             "checked": "2026-12-21",
             "sources": ["https://platform.claude.com/docs/en/about-claude/pricing"],
+        },
+    },
+    # The same two models under their Amazon Bedrock inference profile ids, which a session
+    # served by Bedrock can name. AWS sets these rates: they are the rows of the AWS Price
+    # List offer AmazonBedrockFoundationModels for us-east-1 (publicationDate
+    # 2026-12-22T18:22:39Z) for the models "Claude Opus 5.6" and "Claude Sonnet 5.6". Its
+    # `*_global_standard` rows price the `global.` profile and equal Anthropic's rates; its
+    # `*_standard` rows price the `us.` profile, 10% more; `cache_write_tokens` is the
+    # 5-minute write and `cache_write_tokens_1h` the 1-hour one; the `*_batch` rows are
+    # batch inference. The offer has no long-context row for either model. The `in.`
+    # profile of Sonnet 5.6 is priced from the same offer for ap-south-1, whose `*_standard`
+    # rows equal the `us.` ones, and the `us-gov.` profile of each model from the offers for
+    # us-gov-east-1 and us-gov-west-1, whose `*_standard` rows agree and are 20% over the
+    # `global.` ones. litellm's main branch carries the seven keys at these rates, in no
+    # release through v1.115.0.
+    # Not priced: the profile-less ids (anthropic.claude-opus-5-6,
+    # anthropic.claude-sonnet-5-6), which name no profile while the profiles differ in
+    # price. litellm's main branch prices them at the `global.` rates, and this script keeps
+    # such an entry, so a table cut from a release that carries them will price them.
+    "global.anthropic.claude-opus-5-6": {
+        "litellm_provider": "bedrock_converse",
+        "mode": "chat",
+        "input_cost_per_token": 4e-06,
+        "input_cost_per_token_batches": 2e-06,
+        "output_cost_per_token": 2e-05,
+        "output_cost_per_token_batches": 1e-05,
+        "cache_creation_input_token_cost": 5e-06,
+        "cache_creation_input_token_cost_above_1hr": 8e-06,
+        "cache_read_input_token_cost": 2e-07,
+        OVERRIDE_MARKER: {
+            "checked": "2026-12-22",
+            "sources": [BEDROCK_PRICE_LIST],
+        },
+    },
+    "us.anthropic.claude-opus-5-6": {
+        "litellm_provider": "bedrock_converse",
+        "mode": "chat",
+        "input_cost_per_token": 4.4e-06,
+        "input_cost_per_token_batches": 2.2e-06,
+        "output_cost_per_token": 2.2e-05,
+        "output_cost_per_token_batches": 1.1e-05,
+        "cache_creation_input_token_cost": 5.5e-06,
+        "cache_creation_input_token_cost_above_1hr": 8.8e-06,
+        "cache_read_input_token_cost": 2.2e-07,
+        OVERRIDE_MARKER: {
+            "checked": "2026-12-22",
+            "sources": [BEDROCK_PRICE_LIST],
+        },
+    },
+    "global.anthropic.claude-sonnet-5-6": {
+        "litellm_provider": "bedrock_converse",
+        "mode": "chat",
+        "input_cost_per_token": 2e-06,
+        "input_cost_per_token_batches": 1e-06,
+        "output_cost_per_token": 1e-05,
+        "output_cost_per_token_batches": 5e-06,
+        "cache_creation_input_token_cost": 2.5e-06,
+        "cache_creation_input_token_cost_above_1hr": 4e-06,
+        "cache_read_input_token_cost": 1e-07,
+        OVERRIDE_MARKER: {
+            "checked": "2026-12-22",
+            "sources": [BEDROCK_PRICE_LIST],
+        },
+    },
+    "us.anthropic.claude-sonnet-5-6": {
+        "litellm_provider": "bedrock_converse",
+        "mode": "chat",
+        "input_cost_per_token": 2.2e-06,
+        "input_cost_per_token_batches": 1.1e-06,
+        "output_cost_per_token": 1.1e-05,
+        "output_cost_per_token_batches": 5.5e-06,
+        "cache_creation_input_token_cost": 2.75e-06,
+        "cache_creation_input_token_cost_above_1hr": 4.4e-06,
+        "cache_read_input_token_cost": 1.1e-07,
+        OVERRIDE_MARKER: {
+            "checked": "2026-12-22",
+            "sources": [BEDROCK_PRICE_LIST],
+        },
+    },
+    "in.anthropic.claude-sonnet-5-6": {
+        "litellm_provider": "bedrock_converse",
+        "mode": "chat",
+        "input_cost_per_token": 2.2e-06,
+        "input_cost_per_token_batches": 1.1e-06,
+        "output_cost_per_token": 1.1e-05,
+        "output_cost_per_token_batches": 5.5e-06,
+        "cache_creation_input_token_cost": 2.75e-06,
+        "cache_creation_input_token_cost_above_1hr": 4.4e-06,
+        "cache_read_input_token_cost": 1.1e-07,
+        OVERRIDE_MARKER: {
+            "checked": "2026-12-22",
+            "sources": [BEDROCK_PRICE_LIST_AP_SOUTH_1],
+        },
+    },
+    "us-gov.anthropic.claude-opus-5-6": {
+        "litellm_provider": "bedrock_converse",
+        "mode": "chat",
+        "input_cost_per_token": 4.8e-06,
+        "input_cost_per_token_batches": 2.4e-06,
+        "output_cost_per_token": 2.4e-05,
+        "output_cost_per_token_batches": 1.2e-05,
+        "cache_creation_input_token_cost": 6e-06,
+        "cache_creation_input_token_cost_above_1hr": 9.6e-06,
+        "cache_read_input_token_cost": 2.4e-07,
+        OVERRIDE_MARKER: {
+            "checked": "2026-12-23",
+            "sources": [BEDROCK_PRICE_LIST_US_GOV_EAST_1, BEDROCK_PRICE_LIST_US_GOV_WEST_1],
+        },
+    },
+    "us-gov.anthropic.claude-sonnet-5-6": {
+        "litellm_provider": "bedrock_converse",
+        "mode": "chat",
+        "input_cost_per_token": 2.4e-06,
+        "input_cost_per_token_batches": 1.2e-06,
+        "output_cost_per_token": 1.2e-05,
+        "output_cost_per_token_batches": 6e-06,
+        "cache_creation_input_token_cost": 3e-06,
+        "cache_creation_input_token_cost_above_1hr": 4.8e-06,
+        "cache_read_input_token_cost": 1.2e-07,
+        OVERRIDE_MARKER: {
+            "checked": "2026-12-23",
+            "sources": [BEDROCK_PRICE_LIST_US_GOV_EAST_1, BEDROCK_PRICE_LIST_US_GOV_WEST_1],
         },
     },
 }

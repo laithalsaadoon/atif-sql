@@ -225,12 +225,23 @@ History:
   session or a Codex rollout writes, so no trajectory, edge, session event or
   loss report changes: the one byte that moves is the release ``meta.json``
   names.
+* 20: the price table prices the Amazon Bedrock inference profile ids of Claude
+  Opus 5.6 and Sonnet 5.6: the ``global.``, ``us.`` and ``us-gov.`` profiles of
+  ``anthropic.claude-opus-5-6`` and ``anthropic.claude-sonnet-5-6``, and
+  ``in.anthropic.claude-sonnet-5-6``, from the AWS Price List's rows for
+  us-east-1, ap-south-1 and the two AWS GovCloud (US) Regions (seven local
+  overrides, until a litellm release carries the entries). A step that names
+  one gains ``metrics.cost_usd`` where it had none, with the
+  ``litellm_estimate+local_overrides`` label, and its session gains
+  ``total_cost_usd``. No other model's rate changes. The profile-less ids
+  (``anthropic.claude-opus-5-6``, ``anthropic.claude-sonnet-5-6``) stay
+  unpriced.
 """
 
 from __future__ import annotations
 
 from typing import Final
 
-CONVERTER_SCHEMA_VERSION: Final = 19
+CONVERTER_SCHEMA_VERSION: Final = 20
 
 __all__ = ["CONVERTER_SCHEMA_VERSION"]
