@@ -41,7 +41,7 @@ Three variables decide it, and they aren't interchangeable.
 Don't pin `ATIF_SQL_CORPUS_ROOT` when you keep both agents' history. A pinned root is one corpus,
 and one corpus holds one agent. With it set, `--agent codex` and `ATIF_SQL_AGENT=codex` still
 resolve to the pinned corpus: `materialize --agent codex` exits `78` because that corpus holds
-Claude Code sessions (`packages/atif-cli/src/atif_cli/app.py:1185-1198`), the reading commands
+Claude Code sessions (`packages/atif-cli/src/atif_cli/app.py:1202-1215`), the reading commands
 answer from the Claude Code corpus, and the scheduled refresh skips its Codex pass
 (`scripts/atif-sql-refresh.sh:977-981`). Leave it unset and each agent takes its own default, or
 pass `--corpus-root` on the one call that needs another corpus.
@@ -62,7 +62,7 @@ Fields of `CorpusSettings`, `packages/atif-corpus/src/atif_corpus/infrastructure
 
 Fields of `LakeSettings`, `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:36-66`.
 The defaults for the batch sizes, the workers and the lock are at
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:133-148`.
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:138-153`.
 
 | Variable | Default | What it controls | Read by |
 | --- | --- | --- | --- |
@@ -284,7 +284,7 @@ stages that read transcripts.
 ## The command line
 
 Read by the CLI from the process environment
-(`packages/atif-cli/src/atif_cli/app.py:199-213`, `packages/atif-cli/src/atif_cli/app.py:4249-4259`).
+(`packages/atif-cli/src/atif_cli/app.py:206-220`, `packages/atif-cli/src/atif_cli/app.py:4266-4276`).
 
 | Variable | Default | What it controls | Read by |
 | --- | --- | --- | --- |
@@ -330,7 +330,7 @@ crontab. These are the exceptions:
 - **A ceiling set in the crontab doesn't bound the `llm` lane.** `ATIF_SQL_LLM_MAX_SESSIONS_PER_RUN`
   and `ATIF_SQL_LLM_MAX_COST_USD_PER_RUN` change nothing there. The script passes
   `--max-sessions 1000000 --max-cost-usd 1000000` (`scripts/atif-sql-refresh.sh:949`), and a flag
-  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:2939-2942`). The script has no
+  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:2956-2959`). The script has no
   setting for either number. To bound the lane, change the two numbers on that line in your copy of
   the script, or leave the `llm` line out of the crontab and schedule `analyze` yourself with the
   ceiling on the line. The [`cron`](cli.md#cron) section shows such a line.
@@ -470,13 +470,13 @@ on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
 
 One exit comes from cyclopts and not from a command: a usage error it refuses, such as an unknown
 option, prints the cyclopts error panel and exits `64`
-(`packages/atif-cli/src/atif_cli/app.py:4439-4443`). A setting that fails validation exits `64` too, as `invalid_input` on one line
+(`packages/atif-cli/src/atif_cli/app.py:4456-4460`). A setting that fails validation exits `64` too, as `invalid_input` on one line
 that names the variable and the values it takes, such as `ATIF_SQL_AGENT=claude` or an unknown
-`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:4320-4374`, `:4444-4449`). The line gives the length of the value it
+`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:4337-4391`, `:4461-4466`). The line gives the length of the value it
 refused in place of the value, because a variable can hold a secret by mistake and the refresh
 script appends stderr to a log file. The exception is a value that is one of the words the
 setting lists as its choices, such as `anthropic` for `ATIF_SQL_LLM_FAMILY`: it is public, and
-the line keeps it (`:4284-4311`). Exit `1` is an uncaught Python exception with a traceback,
+the line keeps it (`:4301-4328`). Exit `1` is an uncaught Python exception with a traceback,
 and a defect to report.
 
 ## See also

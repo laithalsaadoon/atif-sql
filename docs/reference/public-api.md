@@ -8,7 +8,7 @@ changing the code.
 
 This repository ships exactly
 one installable distribution, `atif-sql`, whose only console script is
-`atif-sql = "atif_cli.app:main"` (`pyproject.toml:74`). Every workspace member ships inside that
+`atif-sql = "atif_cli.app:main"` (`pyproject.toml:75`). Every workspace member ships inside that
 one wheel rather than as install targets, and the published name is deliberately split from the
 `atif_cli` module that provides the entry point (`pyproject.toml:16-18`). Install with `uvx atif-sql` or
 `uv tool install atif-sql`.
@@ -78,7 +78,7 @@ view, analytics views, then core macros, the VSS macro, analytics macros, then t
 of one object read as steps through `transcript`), so the CLI listing and the JSON array are
 deterministic across runs.
 
-`packages/atif-duck/src/atif_duck/domain/examples.py:335-407`
+`packages/atif-duck/src/atif_duck/domain/examples.py:340-412`
 
 ### `build_plan`
 
@@ -140,7 +140,7 @@ is an hour old, so a reader holding the previous published catalog keeps every f
 With `text_index`, the text index is caught up first and compacted after. `atif-sql lake compact`
 calls it.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1409-1480`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1447-1518`
 
 ### `ConversionOutput`
 
@@ -212,7 +212,7 @@ class CorpusLayout:
 Computes every contract path under one `corpus_root` as pure path arithmetic that never touches the
 filesystem, so the layout can be asserted against the contract without a tmpdir.
 
-`packages/atif-corpus/src/atif_corpus/domain/layout.py:64-168`
+`packages/atif-corpus/src/atif_corpus/domain/layout.py:69-177`
 
 ### `CorpusSettings`
 
@@ -240,7 +240,7 @@ notice it wrote itself, which is in neither count. Claude Haiku 5.5 is priced by
 its row is the rate for a prompt of up to 100,000 tokens, so a longer prompt is under-charged.
 `sessions.total_cost_usd` doesn't read this table; it comes from the converter's vendored prices.
 
-`packages/atif-duck/src/atif_duck/domain/catalog.py:956-977`
+`packages/atif-duck/src/atif_duck/domain/catalog.py:1003-1017`
 
 ### `DomainError`
 
@@ -277,7 +277,7 @@ installs its stderr log sink. With `text_index`, each batch that lands also brin
 up to the lake. That step never raises: `text_outcome` records what it came to, and an index it
 could not write stays behind until the next sync.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:929-1051`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:972-1094`
 
 ### `EmbeddingProviderMismatch`
 
@@ -373,7 +373,7 @@ Reads the published reader catalog and reports the schema identity, the corpora,
 file counts, and the last write. It takes no lock, so it never waits on a writer.
 `atif-sql lake status` and `atif-sql status` call it.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1330-1381`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1368-1419`
 
 ### `LakeCorpus`
 
@@ -388,7 +388,7 @@ One corpus the lake holds: its root directory and the agent whose sessions it ho
 the directory's name, which is the key the lake files a corpus under and the value `sessions.corpus`
 carries.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:228-238`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:233-243`
 
 ### `LakeLayout`
 
@@ -403,7 +403,7 @@ Every path under one lake root, as pure path arithmetic: the writer's `catalog.d
 that sits beside the root because a rebuild swaps the root. `exists()` is true when both catalogs
 are present.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:197-225`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:202-230`
 
 ### `LakeReader`
 
@@ -420,7 +420,7 @@ A lake attached to a query connection, and what the sandbox must grant for it: t
 views are scoped to (`None` for every corpus), every data and delete file of the attached snapshot,
 the corpora the lake holds, and their roots. `register` takes one as `lake`.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1059-1071`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1102-1114`
 
 ### `LakeSettings`
 
@@ -480,7 +480,7 @@ MACRO_NAMES: tuple[str, ...] = (
 The core macro names, in registration order. The analytics macros are the keys of
 `ANALYTICS_MACRO_SIGNATURES`.
 
-`packages/atif-duck/src/atif_duck/domain/catalog.py:336-352`
+`packages/atif-duck/src/atif_duck/domain/catalog.py:361-377`
 
 ### `MACRO_SIGNATURES`
 
@@ -516,10 +516,10 @@ Hand-maintained parameter names for every core macro, kept static because DuckDB
 `duckdb_functions()` returns NULL `parameters` for table macros and cannot recover them at runtime.
 A parameter a macro declares with a default is listed in `MACRO_OPTIONAL_PARAMS`, beside it.
 The eight analytics macros are in `ANALYTICS_MACRO_SIGNATURES` at
-`packages/atif-duck/src/atif_duck/domain/catalog.py:607-616`.
+`packages/atif-duck/src/atif_duck/domain/catalog.py:632-641`.
 [Views and macros](views-and-macros.md) lists every signature with a tested call.
 
-`packages/atif-duck/src/atif_duck/domain/catalog.py:360-384`
+`packages/atif-duck/src/atif_duck/domain/catalog.py:385-409`
 
 ### `main`
 
@@ -531,7 +531,7 @@ The console-script entry point behind the `atif-sql` command; it replaces loguru
 with WARNING-and-up (`ATIF_SQL_LOG_LEVEL` widens it) so routine reads keep stderr quiet, then hands
 off to the cyclopts app and turns a cyclopts usage error into exit `64`.
 
-`packages/atif-cli/src/atif_cli/app.py:4399-4449`
+`packages/atif-cli/src/atif_cli/app.py:4416-4466`
 
 ### `MaterializationReport`
 
@@ -739,7 +739,7 @@ session directories the id boundary rejected, and whether the raw relations are 
 lake. `register` and `register_raw` return it, and atif-cli grants the query sandbox exactly the
 files it names.
 
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:179-215`
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:189-228`
 
 ### `read_sink_pending`
 
@@ -776,7 +776,7 @@ lake being replaced, and a reader sees the whole old lake or the whole new one.
 is built inside the fresh lake before the rename, and the report's `text_index` says what the
 build came to.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:887-920`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:930-963`
 
 ### `RefusalError`
 
@@ -834,7 +834,7 @@ parquet, so on a corpus it wrote that is every session: the cost is O(sessions)
 per connection and a caller should reuse one connection per process. With `lake`, a `LakeReader`,
 the raw relations are views over the lake's tables and nothing loads eagerly.
 
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2341-2460`
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2481-2600`
 
 ### `register_macros`
 
@@ -851,7 +851,7 @@ Creates the macros the static catalog declares. It runs after `register_views`, 
 binds a macro body when the macro is created. `skip_vss=True` leaves out `semantic_search` for a
 connection with no embeddings surface.
 
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2016-2321`
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2164-2461`
 
 ### `register_raw`
 
@@ -868,9 +868,12 @@ def register_raw(
 
 Creates the raw readers over one corpus. They are TEMP tables over the per-session JSON artifacts,
 and lazy views over a session's own parquet where it still carries current files. Each glob or file
-list is one bound parameter and never statement text. It returns `RawSources`.
+list is one bound parameter and never statement text. With `stage_columnar`, which the lake loader
+passes, every session is staged, the staged directory holds the session's ATIF v2 spine tables
+too, and the five `v_raw_atif_*` relations read them. Without it those five bind empty. It returns
+`RawSources`.
 
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:642-1010`
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:701-1093`
 
 ### `register_views`
 
@@ -881,7 +884,7 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
 Creates the core views on top of the raw readers, in dependency order. It runs after
 `register_raw`.
 
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1029-1628`
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1129-1776`
 
 ### `registered_corpora`
 
@@ -892,7 +895,7 @@ def registered_corpora(layout: LakeLayout) -> dict[str, LakeCorpus]:
 The corpora the published lake holds, by name. It is empty when there is no lake or the lake
 can't be read.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:869-884`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:912-927`
 
 ### `review_prompt`
 
@@ -1053,7 +1056,6 @@ def verify_lake(
     corpora: Sequence[LakeCorpus] | None = None,
     *,
     memory_limit_bytes: int | None = None,
-    use_session_parquet: bool = True,
     batch_size: int = DEFAULT_LOAD_BATCH_SIZE,
     stage_workers: int = 1,
     stage_worker_setup: Callable[[], None] | None = None,
@@ -1062,11 +1064,11 @@ def verify_lake(
 
 Compares every session's rows, table by table, between the lake and its artifacts: the row count
 and an order-free content hash. It reads the published catalog, so it needs no lock and can run
-beside a writer. `use_session_parquet=False` reads every session from its trajectory and ignores
-the parquet artifacts, which is how `corpus slim` checks a corpus before it deletes them.
-`stage_worker_setup` is the hook `DuckLakeSessionSink` takes.
+beside a writer. Every session is staged from its stored document, as a load stages it, so a
+session's own old-layout parquet is never read, which is what lets `corpus slim` check a corpus
+before it deletes those files. `stage_worker_setup` is the hook `DuckLakeSessionSink` takes.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1204-1283`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1251-1321`
 
 ### `VIEW_NAMES`
 
@@ -1076,9 +1078,9 @@ VIEW_NAMES: tuple[str, ...] = (
 
 The core view names. The raw readers (`v_raw_*`) are left out on purpose: they describe corpus
 files, and a name listed here appears in `atif-sql schema`. The analytics view names are
-`ANALYTICS_VIEW_NAMES` at `packages/atif-duck/src/atif_duck/domain/catalog.py:429-442`.
+`ANALYTICS_VIEW_NAMES` at `packages/atif-duck/src/atif_duck/domain/catalog.py:454-467`.
 
-`packages/atif-duck/src/atif_duck/domain/catalog.py:30-53`
+`packages/atif-duck/src/atif_duck/domain/catalog.py:32-71`
 
 ### `VIEW_SCHEMA`
 
@@ -1089,10 +1091,10 @@ VIEW_SCHEMA: dict[str, tuple[tuple[str, str], ...]] = {
 The hand-maintained column schema for every core view, where column order is load-bearing: a drift
 test asserts tuple equality against DuckDB `DESCRIBE` output, so editing view DDL without updating
 this dict fails CI instead of surfacing as a runtime mystery. The analytics views are in
-`ANALYTICS_VIEW_SCHEMA` at `packages/atif-duck/src/atif_duck/domain/catalog.py:448-597`.
+`ANALYTICS_VIEW_SCHEMA` at `packages/atif-duck/src/atif_duck/domain/catalog.py:473-622`.
 [Views and macros](views-and-macros.md) lists every column.
 
-`packages/atif-duck/src/atif_duck/domain/catalog.py:56-322`
+`packages/atif-duck/src/atif_duck/domain/catalog.py:74-347`
 
 ### `window_frame`
 

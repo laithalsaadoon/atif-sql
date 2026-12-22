@@ -85,13 +85,14 @@ flowchart TD
 
 `<corpus>` is one agent's corpus directory: `~/.atif-sql/corpus/codex` for Codex, and
 `~/.atif-sql/corpus/projects-<suffix>` for Claude Code, where the suffix is eight hex digits of
-a hash of the source directory's path.
+a hash of the source directory's path. `~/.atif-sql/corpus/ingest` holds the sessions
+`atif-sql ingest` stored from ATIF files another tool wrote.
 
 | Layer | Path | Holds | Written by | Read by |
 | --- | --- | --- | --- | --- |
 | Session files | `~/.claude/projects` (`$CLAUDE_CONFIG_DIR/projects` when that variable is set), and `~/.codex/sessions` (`$CODEX_HOME/sessions`) | What the agents wrote | Claude Code, Codex | `materialize`, `convert`, `status` |
 | Corpus | `<corpus>/sessions/<id>/` | `trajectory.json.zst` (the ATIF document), `loss_report.json`, `meta.json`, the edges between source records, the session events, and the source archive under `source/` | `materialize` | `lake rebuild`, `lake verify`, `status`, and the query commands when no lake exists |
-| Lake | `~/.atif-sql/lake/` | One table per kind of row: sessions, steps, tool calls, tool results, session events, edges, loss reports, and session metadata | `materialize`, `lake rebuild`, `lake compact` | `query`, `sessions`, `find`, `read`, `describe`, `search`, `analyze`, `embed` |
+| Lake | `~/.atif-sql/lake/` | One table per kind of row. Five follow ATIF v2's warehouse projection: sessions, trajectories, steps, actions (one row per tool call, with its result), and extensions. Four hold what sits beside a trajectory: session events, edges, loss reports, and session metadata | `materialize`, `ingest`, `lake rebuild`, `lake compact` | `query`, `sessions`, `find`, `read`, `describe`, `search`, `analyze`, `embed` |
 | Text index | `~/.atif-sql/lake/text/` | Passages of at most 2,000 characters cut from every corpus's step messages, tool arguments, and the start and end of each tool result, in one Lance dataset with a full-text index, and a state file that says which lake snapshot it reflects | `lake rebuild`, `materialize`, `lake compact` | `search`, and `query` for its `search_text` and `hybrid_search` macros |
 | Embeddings | One directory per embedding provider under `<corpus>`: `embeddings_lance_gemma_q4` for the local one (`embeddings_lance_gemma` under its `fp32` variant), `embeddings_lance` for `cohere`, and `embeddings_lance_openai`, `embeddings_lance_google`, and `embeddings_lance_cohere_api` for `openai`, `google`, and `cohere-api` | One vector per step message | `embed` | `search --mode hybrid` and `--mode dense`, and `query` for its `semantic_search` and `hybrid_search` macros |
 | Analysis | `<corpus>/analytics/` | Classifications, conflicts, friction, perceived errors, narrations, stories, and findings | `analyze` | `query`, and `sessions` for the story column |
@@ -100,7 +101,10 @@ The corpus never deletes a session. When a source file disappears, the session s
 `meta.json` records that the source is gone. The `removed` counter of a `materialize` report
 counts sessions newly marked that way, never sessions deleted. `zstd -dc trajectory.json.zst`
 prints the plain ATIF document, and its `schema_version` field names the version of ATIF it
-follows: `ATIF-v1.7` at this release.
+follows: `ATIF-v1.7` at this release. The lake holds every session as ATIF v2 rows: the loader
+reads a stored v1 trajectory through the official `atif` SDK, which upgrades it in memory and
+changes no file. A corpus that `atif-sql ingest` wrote stores each session as an ATIF v2
+trajectories document, `trajectory.atif.jsonl.zst`, in place of `trajectory.json.zst`.
 
 :::caution
 Session files often hold secrets, private source, and command output. atif-sql copies them into

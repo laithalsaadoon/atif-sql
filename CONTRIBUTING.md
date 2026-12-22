@@ -613,6 +613,41 @@ materialize, so read the diff as a pricing change. A bare Claude id the table ga
 `DEFAULT_PRICING` and in the oracle of `packages/atif-duck/tests/test_duck_views.py`, or
 `packages/atif-cli/tests/test_price_tables_agree.py` fails.
 
+## The ATIF SDK is a dependency, and `sqlglot` is a dev tool
+
+The lake loader reads every ATIF document through the official `atif` SDK
+(`atif[pydantic]>=2.0,<2.1`, the range harbor declares): format detection, the v1 upgrade,
+validation and the built-in canonical action normalizer belong to the SDK. Don't write a second copy
+of any of them here. One module imports it, `atif_duck/infrastructure/atif_documents.py`, inside
+function bodies, and `packages/atif-cli/tests/test_lean_import.py` fails when starting the CLI
+imports it.
+
+`sqlglot` sits in the root `[dependency-groups] dev` beside harbor and litellm, and
+`packages/atif-converter/tests/test_dev_only_imports_guard.py` fails on a `src/` import of it. Its one user is `scripts/generate_spine_ddl.py`.
+
+**The lake's ATIF v2 tables are generated.** Three files in `atif_duck/domain/atif_v2/` are one
+thing: `warehouse.sql` (upstream's file byte for byte, with its commit, URL and sha256 in the
+package's `__init__`), `warehouse.duckdb.sql` and `spine_columns.json` (what the script writes
+from it). To take a newer upstream file, replace `warehouse.sql`, move the three constants, and
+run:
+
+```bash
+uv run python scripts/generate_spine_ddl.py          # rewrite the two generated files
+uv run python scripts/generate_spine_ddl.py --check  # exit 1 when they are stale
+```
+
+`packages/atif-duck/tests/test_spine_ddl.py` fails on an edited vendored file, on a stale generated
+one, and on DDL that DuckDB won't run. A changed column changes the lake's schema digest, so
+`LAKE_SCHEMA_VERSION` and the digest pinned in `packages/atif-duck/tests/test_lake.py` move with
+it, and the next `materialize` rebuilds an existing lake.
+
+**Upstream's conformance documents are vendored test inputs.**
+`packages/atif-duck/tests/fixtures/atif_upstream/` holds the documents of
+`harbor-framework/atif` (Apache-2.0) at the commit `UPSTREAM.json` names, each with its sha256,
+beside upstream's `LICENSE`. The loader tests read them, and the no-drop test
+(`packages/atif-duck/tests/test_spine_no_drop.py`) holds that every value in them reaches a lake
+table. Refresh them as a set, from one upstream commit, and rewrite the manifest with them.
+
 ## Never spend money in a test
 
 Three paths can call a paid model host and bill the caller:

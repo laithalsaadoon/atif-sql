@@ -131,11 +131,11 @@ stateDiagram-v2
 - With `--no-lake` no sink is injected and the ledger does nothing (`:369`, `:394`). With a sink
   and no lake on disk, the sink returns normally, so the session leaves the file; `lake rebuild`
   loads every session when it creates the lake
-  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:963-965`).
+  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1006-1008`).
 - Readers see the state. `query` warns how many sessions of the corpus are pending and reads the
-  lake's older rows for them (`packages/atif-cli/src/atif_cli/app.py:2594-2602`), `status` counts
-  them (`:1624`), and a real `embed --prune-orphans` refuses while any are pending, because their
-  vectors would look orphaned (`:3368-3380`).
+  lake's older rows for them (`packages/atif-cli/src/atif_cli/app.py:2611-2619`), `status` counts
+  them (`:1641`), and a real `embed --prune-orphans` refuses while any are pending, because their
+  vectors would look orphaned (`:3385-3397`).
 
 Defined at: `packages/atif-corpus/src/atif_corpus/application/materialize.py:356`
 
@@ -144,7 +144,7 @@ Defined at: `packages/atif-corpus/src/atif_corpus/application/materialize.py:356
 The lake is one directory for every corpus. Its state is whether the directory exists, whether
 the three values recorded in its `lake_info` table match the running code, and whether it holds
 the corpus a command asks for. The state names are the ones `status` prints
-(`packages/atif-cli/src/atif_cli/app.py:1605-1614`).
+(`packages/atif-cli/src/atif_cli/app.py:1622-1631`).
 
 ```mermaid The lake as one corpus sees it: absent until lake rebuild creates it, ready while its recorded schema matches the code, stale after a code change until the next write rebuilds it, and missing a corpus it does not hold until the first sync loads that corpus.
 stateDiagram-v2
@@ -159,35 +159,35 @@ stateDiagram-v2
 
 - `absent` is the state before `lake rebuild` has ever run, and only that command leaves it
   (`packages/atif-cli/src/atif_cli/lake.py:91`). While the lake is absent the materialize sink
-  returns without writing (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:963-965`) and
-  every reader takes the per-session files (`:1109-1110`).
+  returns without writing (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1006-1008`) and
+  every reader takes the per-session files (`:1152-1153`).
 - `ready --> stale` takes no write. The lake records its schema version, a digest of its table
   definitions, and the columnar schema version it was loaded under, and any of the three differing
-  from the running code makes it stale (`packages/atif-duck/src/atif_duck/domain/lake.py:379-391`).
+  from the running code makes it stale (`packages/atif-duck/src/atif_duck/domain/lake.py:403-415`).
   A code upgrade is what moves them.
 - `stale --> ready` is the writer's job. The first sink call that finds the lake stale rebuilds it
   from every corpus it held plus the one being synced
-  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:969-984`, `:1033-1041`). A reader falls
-  back to the per-session files in the meantime and says why (`:1121-1122`).
+  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1012-1027`, `:1076-1084`). A reader falls
+  back to the per-session files in the meantime and says why (`:1164-1165`).
 - `corpus_missing` has no incoming edge. It is the state of a corpus materialized after the lake
-  was built from others. Its first sink call loads the whole corpus (`:992-993`, `:1042-1044`), and
-  until then a reader of that corpus falls back (`:1124-1126`). `status` prints the same name
+  was built from others. Its first sink call loads the whole corpus (`:1035-1036`, `:1085-1087`), and
+  until then a reader of that corpus falls back (`:1167-1169`). `status` prints the same name
   when the lake holds a corpus of that name from another root. That case does not leave by
   `_load_corpus`: the sink raises `LakeCorpusConflictError`, the sessions stay pending, and
-  `lake rebuild` with the intended roots is the way out (`:1045-1050`,
-  `packages/atif-cli/src/atif_cli/app.py:1611-1612`).
+  `lake rebuild` with the intended roots is the way out (`:1088-1093`,
+  `packages/atif-cli/src/atif_cli/app.py:1628-1629`).
 - `ready --> ready` is every ordinary write: one sync batch is one transaction followed by a fresh
-  published catalog copy (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:995-1002`), and `lake compact` merges, expires, and publishes under the
-  same lock (`:1437-1462`).
+  published catalog copy (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1038-1045`), and `lake compact` merges, expires, and publishes under the
+  same lock (`:1475-1500`).
 - A rebuild builds the new lake beside the old one and renames it into place, so a reader sees
   the whole old lake or the whole new one, or for the instant between the two renames none, and
   then reads the per-session files
-  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:841-854`, `:900-903`).
+  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:884-897`, `:943-946`).
 - `status` also prints `extension_missing`. That describes the host, not the lake: the `ducklake`
   extension is not installed, so nothing can attach it
-  (`packages/atif-cli/src/atif_cli/app.py:1607-1608`).
+  (`packages/atif-cli/src/atif_cli/app.py:1624-1625`).
 
-Defined at: `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1033`
+Defined at: `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1076`
 
 ## Embed store schema version
 

@@ -4,7 +4,7 @@ One section per package: what the package does, then the files in it that carry 
 with the line to open. The [system overview](system-overview.md) says how the packages fit
 together, and [data flow](data-flow.md) follows a command through them.
 
-The uv workspace members live under `packages/*`, declared at `pyproject.toml:111`. The root is
+The uv workspace members live under `packages/*`, declared at `pyproject.toml:112`. The root is
 both the workspace and the one published distribution: its `[project]` table builds a single
 `atif-sql` wheel carrying all seven module trees, its dependency list is the union of the members'
 third-party requirements, and it also holds the shared dev dependency-group and the shared tool
@@ -135,12 +135,12 @@ is the one member permitted to import a sibling: atif-models and nothing else (`
 ## atif-duck
 
 `register(con, corpus_root)` binds a DuckDB connection to one corpus and exposes the core views and
-macros (`packages/atif-duck/src/atif_duck/domain/catalog.py:30`,
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2341`). The raw relations under the
+macros (`packages/atif-duck/src/atif_duck/domain/catalog.py:32`,
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2481`). The raw relations under the
 views are views over the lake's tables when the caller attached a lake, and readers over the
-per-session files otherwise (`:2432-2437`). The rest registers over them in one order: the views,
+per-session files otherwise (`:2572-2577`). The rest registers over them in one order: the views,
 the embeddings surface, the macros, the authorship surface, `find_text`, then the analytics views
-and macros (`:2438-2454`). Those names are not introspected
+and macros (`:2578-2594`). Those names are not introspected
 at runtime: a static catalog answers `atif-sql schema` in under 50 ms with no DuckDB bind, and two
 drift tests assert it column-for-column against `DESCRIBE` and signature-for-signature against the
 DDL (`packages/atif-duck/src/atif_duck/domain/catalog.py:3`). The analytics views and
@@ -151,10 +151,10 @@ macros register separately, each only when its backing parquet is populated, bec
 it carries no layers contract (`pyproject.toml:571`).
 
 - `packages/atif-duck/src/atif_duck/infrastructure/registry.py`: the raw readers
-  (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:642`), most of the core views
-  (`:1029`) and macros (`:2016`), and the Lance attach path (`:1700`). The `subagents` view lists
-  a Codex sub-agent session under the session that spawned it (`:1451-1456`), and the `transcript`
-  table macro returns the rows `read` prints (`:2257`).
+  (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:701`), most of the core views
+  (`:1129`) and macros (`:2164`), and the Lance attach path (`:1848`). The `subagents` view lists
+  a Codex sub-agent session under the session that spawned it (`:1599-1604`), and the `transcript`
+  table macro returns the rows `read` prints (`:2397`).
 - `packages/atif-duck/src/atif_duck/domain/raw_readers.py`: the raw relation names and
   column shapes the registry binds and the lake stores, so neither declares them twice.
 - `packages/atif-duck/src/atif_duck/domain/lake.py`: the lake's tables, partition specs and
@@ -188,15 +188,15 @@ it carries no layers contract (`pyproject.toml:571`).
   `ATIF_SQL_`-prefixed lake root, corpus base, batch sizes, stage worker count, lock timeout and
   snapshot expiry.
 - `packages/atif-duck/src/atif_duck/domain/catalog.py`: `VIEW_NAMES`
-  (`packages/atif-duck/src/atif_duck/domain/catalog.py:30`), `MACRO_SIGNATURES` (`:360`), the
-  analytics catalogs (`:429-616`), and one `DESCRIPTIONS` entry per object (`:646`).
+  (`packages/atif-duck/src/atif_duck/domain/catalog.py:32`), `MACRO_SIGNATURES` (`:385`), the
+  analytics catalogs (`:454-641`), and one `DESCRIPTIONS` entry per object (`:671`).
 - `packages/atif-duck/src/atif_duck/infrastructure/analytics.py`: the v2 views and macros
   over the analytics parquet outputs, gated on file presence
   (`packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191`).
 - `packages/atif-duck/src/atif_duck/domain/examples.py`: `build_examples` derives one
   runnable query per catalog object from `ARG_EXEMPLARS` rather than hardcoding strings
-  (`packages/atif-duck/src/atif_duck/domain/examples.py:335`), then the hop examples, which open a
-  row of one object as the steps it points at (`:169`, category `hop` at `:62`).
+  (`packages/atif-duck/src/atif_duck/domain/examples.py:340`), then the hop examples, which open a
+  row of one object as the steps it points at (`:171`, category `hop` at `:64`).
 - `packages/atif-duck/src/atif_duck/domain/authorship.py`: the `step_author` rule table:
   prefix matches after stripping leading whitespace, first rule wins, twinned in atif-analytics
   (`packages/atif-duck/src/atif_duck/domain/authorship.py:83`). Three rules sit outside the text,
@@ -254,22 +254,22 @@ The composition root: it declares five of its six siblings as `==`-pinned depend
 (`packages/atif-cli/pyproject.toml:32-36`) and wires every cross-package seam: the `ConverterPort`
 adapter, the clock, version pins, the DuckDB connection (`packages/atif-cli/src/atif_cli/app.py:7-9`).
 The commands hang off one cyclopts `App`: nine `@app.command` functions from `convert`
-(`packages/atif-cli/src/atif_cli/app.py:802`) to `schema` (`:4169`); `read`, `find`, `sessions`,
+(`packages/atif-cli/src/atif_cli/app.py:819`) to `schema` (`:4186`); `read`, `find`, `sessions`,
 and `describe`, each registered from its own module; and the `cron`, `lake`, and `corpus` sub-apps
-(`:152-164`), with `main` (`:4399`) exposed as the single console script named `atif-sql`
-(`pyproject.toml:74`). Heavy imports (duckdb, the ATIF models through
+(`:156-168`), with `main` (`:4416`) exposed as the single console script named `atif-sql`
+(`pyproject.toml:75`). Heavy imports (duckdb, the ATIF models through
 atif-converter, pydantic through atif-corpus) are deferred into the command bodies that use them so
 `schema`, `--help`, and `--version` stay on a lean import graph that a fresh-interpreter test pins
-(`packages/atif-cli/src/atif_cli/app.py:61-64`).
+(`packages/atif-cli/src/atif_cli/app.py:64-67`).
 
 `query` is the one command that runs SQL a caller wrote, so it alone sandboxes its connection.
-`_harden_query_connection` (`packages/atif-cli/src/atif_cli/app.py:646`) grants one directory, the
+`_harden_query_connection` (`packages/atif-cli/src/atif_cli/app.py:663`) grants one directory, the
 private spill area, and the individual files the views read, turns external access off, and locks
-the configuration. `_refused_statement_kinds` (`:597`) then holds the statement to an allowlist of
-kinds (`:575`), so a kind outside it, or one the Python binding has no name for, is refused before
-anything runs. `registered_connection` (`:2653`) is the same connection without the sandbox, for
+the configuration. `_refused_statement_kinds` (`:614`) then holds the statement to an allowlist of
+kinds (`:592`), so a kind outside it, or one the Python binding has no name for, is refused before
+anything runs. `registered_connection` (`:2670`) is the same connection without the sandbox, for
 the commands that run statements the CLI wrote. Every command that opens the catalog, and
-`analyze`, first refuses to run as uid 0 (`:517`).
+`analyze`, first refuses to run as uid 0 (`:534`).
 
 Failures resolve to stable exit codes. 64 means the call has to change. 65 means a name or a
 datum isn't there. 70 is a runtime failure or a statement the sandbox refuses, 77 is a run as
@@ -297,7 +297,7 @@ taxonomy module, apart from the driver-dependent classifier
   session-id resolver `find --session` shares (`:650`).
 - `packages/atif-cli/src/atif_cli/sessions.py` and `packages/atif-cli/src/atif_cli/describe.py`: the session listing over
   atif-duck's `session_briefs` macro (`packages/atif-cli/src/atif_cli/sessions.py:279`) and
-  the one-view report (`packages/atif-cli/src/atif_cli/describe.py:149`).
+  the one-view report (`packages/atif-cli/src/atif_cli/describe.py:150`).
 - `packages/atif-cli/src/atif_cli/guide.py`: the `guide` command and the text it prints: the guide
   a coding agent follows, held word for word to the fenced block in the "Use it with your
   agent" section of `README.md` (`packages/atif-cli/src/atif_cli/guide.py:28`, `:130`).
@@ -326,7 +326,7 @@ taxonomy module, apart from the driver-dependent classifier
   `fetchmany` batches so the client holds one batch (`:374`). `OutputCaps` (`:119`) is the
   opt-in row and cell cap `query` exposes as `--max-rows` and `--max-cell-chars`, with defaults
   from `ATIF_SQL_QUERY_MAX_ROWS` and `ATIF_SQL_QUERY_MAX_CELL_CHARS`
-  (`packages/atif-cli/src/atif_cli/app.py:206-210`). A JSON result that was cut is an envelope
+  (`packages/atif-cli/src/atif_cli/app.py:213-217`). A JSON result that was cut is an envelope
   object in place of the bare array, and `--format json-envelope` writes the envelope on every
   call (`packages/atif-cli/src/atif_cli/output.py:104`, `:440-447`). `clip_cell` (`:226`) is the
   middle clip `read` and `describe` share with it.
@@ -502,7 +502,7 @@ forbids the import (`packages/atif-corpus/src/atif_corpus/domain/agents.py:25`).
   (`packages/atif-corpus/src/atif_corpus/domain/watermark.py:57`).
 - `packages/atif-corpus/src/atif_corpus/domain/layout.py`: `CorpusLayout` is the single
   writer-side computation of every contract path
-  (`packages/atif-corpus/src/atif_corpus/domain/layout.py:65`).
+  (`packages/atif-corpus/src/atif_corpus/domain/layout.py:70`).
 - `packages/atif-corpus/src/atif_corpus/infrastructure/fake_converter.py`: a scriptable
   `ConverterPort` fake shipped in `infrastructure` so the type checker holds it to the port on every
   run (`packages/atif-corpus/src/atif_corpus/infrastructure/fake_converter.py:3`).

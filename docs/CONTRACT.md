@@ -25,6 +25,9 @@ proofs are out of scope for the workspace.
   sessions/<session_id>/
     trajectory.json.zst            # compact JSON (separators=(',',':')), ATIF-v1.7,
                                    #  one zstd frame with its content size in the header
+    trajectory.atif.jsonl.zst      # INSTEAD of trajectory.json.zst, in a corpus
+                                   #  `atif-sql ingest` writes: the session as one ATIF
+                                   #  v2 trajectories document (NDJSON, `meta` first)
     loss_report.json               # atif_converter LossReport.to_json()
     edges.jsonl.zst                # one line per RAW record: {uuid, parent_uuid,
                                    #  message_id, type, ts, is_sidechain,
@@ -56,6 +59,9 @@ proofs are out of scope for the workspace.
   catalog.duckdb                   # the writer's DuckLake catalog
   catalog.reader.duckdb            # read-only (0444) copy the writer publishes after each write
   data/main/<table>/agent=<agent>/corpus=<corpus>/[year=<y>/month=<m>/]*.parquet
+                                   # <table>: sessions, trajectories, steps, actions and
+                                   #  extensions (the ATIF v2 spine), session_events,
+                                   #  edges, loss_reports, session_meta
 <lake_root>.lock                   # the writer's flock, beside the root
 ```
 
@@ -394,15 +400,30 @@ proofs are out of scope for the workspace.
 - Macro signatures are pinned against the DDL by a drift test.
 - sessions view carries `corpus`, the corpus directory's name, on both read
   paths.
+- The lake's base is the ATIF v2 spine: upstream's warehouse projection
+  (`sessions`, `trajectories`, `steps`, `actions`; the vendored
+  `domain/atif_v2/warehouse.sql`, translated for DuckDB by
+  `scripts/generate_spine_ddl.py`) plus `extensions`. The loader reads every
+  session through the official `atif` SDK into ATIF v2 trajectory records: a
+  stored ATIF v1 trajectory through `upgrade_v1` (the v1 ingestion path), a
+  stored v2 document as it is. `step.actions[]` becomes one `actions` row per
+  action with `step_id` and `action_index`; a top-level `extension` record
+  and any key the tables have no column for become `extensions` rows keyed
+  by namespace, so no key is dropped. Sessions are upserted on `session_id`.
 - DuckLakeSessionSink is the SessionSink implementation: per batch, one lake
   transaction that deletes the batch's sessions from every lake table and
-  inserts their rows from the registry's raw relations over the published
-  artifacts, then publishes catalog.reader.duckdb. It does nothing when the
+  inserts their spine rows and their sidecar rows (events, edges, loss
+  report, metadata), then publishes catalog.reader.duckdb. It does nothing when the
   lake doesn't exist, rebuilds a lake whose recorded schema is stale, and
   loads a corpus the lake doesn't hold yet in full.
 - register(con, corpus_root, lake=LakeReader) binds the raw relations as views
   over the lake tables (scoped to one corpus, or every corpus) instead of the
   TEMP-table readers; every view and macro above binds over them unchanged.
+  The trajectory, step, tool call and tool result relations are `SELECT` statements over
+  the spine (`atif_duck.domain.compat`), which keep the names and columns the
+  views had before the spine. The spine itself is queryable as `atif_sessions`,
+  `atif_trajectories`, `atif_steps`, `atif_actions` and `atif_extensions`;
+  those five bind empty on the per-session path.
   The lake is attached READ_ONLY from catalog.reader.duckdb before the sandbox
   locks the connection, and the grants name each live lake file.
 
@@ -453,6 +474,12 @@ atif-sql convert <session.jsonl> [--agent claude-code|codex]
 atif-sql materialize [--force] [--quiesce-seconds N] [--agent ...] [--workers N] [--no-lake]  # sync corpus
                                        # report adds rejected / rejected_session_ids,
                                        # lake_synced / lake_pending / lake_error
+atif-sql ingest <file-or-dir>... [--corpus-root P] [--lake-root P] [--strict] [--no-lake]
+                                       # ATIF v2 documents and ATIF v1 trajectories from
+                                       # any producer, read through the `atif` SDK; one
+                                       # v2 document per session in the `ingest` corpus,
+                                       # upserted on session_id, then the lake; 64 no
+                                       # document, 65 a document refused, 78 lake write
 atif-sql status [--agent ...]          # corpus freshness, counts, watermark age
 atif-sql status --vector-probe         # times search's top-10 scan over the store instead
                                        # of reporting; no model call; 2 no_embeddings,
@@ -543,7 +570,7 @@ atif-sql describe <view> [--all-corpora]
                                        # columns, row count, time range and two
                                        # clipped sample rows; 65 for an unknown name
 atif-sql schema                        # static, <50ms, no duckdb bind
-atif-sql examples [--requires core|analytics|vss] [--category view|table-macro|scalar-macro|hop]
+atif-sql examples [--requires core|analytics|vss|text|lake] [--category view|table-macro|scalar-macro|hop]
                                        # tested example queries derived from the catalog;
                                        # static like schema
 atif-sql analyze [--since-days N] [--limit N] [--max-sessions N] [--max-cost-usd X]

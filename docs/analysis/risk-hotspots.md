@@ -66,7 +66,7 @@ Notes on the inputs:
   (`packages/atif-cli/src/atif_cli/cron.py:379`, `:385`) and a record-type constant it takes for a
   password (`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:56`). `semgrep`
   reports three MD5 uses in `conformance/`, outside the scored tree, and the 72-hour dependency
-  cooldown at `pyproject.toml:125`, which the comment at `:116-124` says is deliberate.
+  cooldown at `pyproject.toml:126`, which the comment at `:117-125` says is deliberate.
 - **SQL built as text is audited, not scanned.** ruff counts 91 statements under `packages/*/src`
   that interpolate (`ruff check --select S608 --ignore-noqa`), in 16 files, 27 of them in the
   registry. bandit, which splits statements differently, counts 90 with `--ignore-nosec`, 28 of them
@@ -111,12 +111,12 @@ missing cost, not as an error.
 
 The composition root, and the only module that imports the other members together
 (`packages/atif-cli/src/atif_cli/app.py:3-9`). It has more commits than any other source file: 34,
-ten of them in the window. Its uncovered units sit in `status` (`:1685-1937`, the table rendering at
-`:1873-1899`), in `registered_connection` (`:2653-2764`), which every reading command opens the
-catalog through, and in `materialize` (`:1023-1221`). Two of those gaps are error paths a user meets:
-the exit 78 refusal when a pass is aimed at the other agent's corpus (`:1189-1198`), and the exit 64
-for a malformed `ATIF_SQL_QUERY_MEMORY_LIMIT` or `ATIF_SQL_QUERY_THREADS` (`:2704-2713`). It builds
-no SQL text of its own: `search_rows` (`:3973`) binds its values as parameters.
+ten of them in the window. Its uncovered units sit in `status` (`:1702-1954`, the table rendering at
+`:1890-1916`), in `registered_connection` (`:2670-2781`), which every reading command opens the
+catalog through, and in `materialize` (`:1040-1238`). Two of those gaps are error paths a user meets:
+the exit 78 refusal when a pass is aimed at the other agent's corpus (`:1206-1215`), and the exit 64
+for a malformed `ATIF_SQL_QUERY_MEMORY_LIMIT` or `ATIF_SQL_QUERY_THREADS` (`:2721-2730`). It builds
+no SQL text of its own: `search_rows` (`:3990`) binds its values as parameters.
 
 ### `atif_analytics.application.use_cases.friction`
 
