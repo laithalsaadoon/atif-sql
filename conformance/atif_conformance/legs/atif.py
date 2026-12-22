@@ -26,7 +26,13 @@ It builds one throwaway environment holding that release
   that release's ``Trajectory`` does.
 * ``spec-version``: both accept the same ATIF schema versions and write the
   same one by default, and the release accepts the version each converter
-  stamps on its output.
+  stamps on its output. It also asks which ATIF major versions the release
+  writes (``JobConfig.atif_versions``): the vendored files can match byte
+  for byte while the release writes a second major version through another
+  package, as harbor 0.30.0 and later do with ATIF v2 and the ``atif`` SDK. A major
+  version nobody here has read is drift, one listed in
+  :data:`ATIF_MAJORS_NOT_YET_HELD` is named in the passing row, and a
+  release that stops writing the converters' major version is drift.
 * ``validate-output``: that release's validator accepts every trajectory
   the converter writes. One row per session source, with a line per agent,
   so a row is still identified by its check, point and source.
@@ -34,8 +40,13 @@ It builds one throwaway environment holding that release
 Nothing is installed into the workspace environment and ``uv.lock`` is not
 touched. uv resolves the isolated environment under the repository's own
 ``[tool.uv]`` settings, so the dependency cooldown (``exclude-newer``)
-applies: "the newest release" is the newest one older than that window, and
-asking by version for a younger one is ``not-run`` with uv's reason.
+applies, and so does an ``exclude-newer-package`` entry that admits harbor up
+to a later instant: "the newest release" is the newest one older than that
+window or admitted by that entry, and asking by version for a younger one is
+``not-run`` with uv's reason. The ``upstream-release`` row names such an
+entry in either mode. Once the window has reached the instant the entry
+states, the entry admits nothing the window would not and keeps out every
+later harbor release, so the row says to delete it.
 """
 
 from __future__ import annotations
@@ -46,6 +57,7 @@ import json
 import re
 import tomllib
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from itertools import islice
 from typing import TYPE_CHECKING, Any, Final
 
@@ -71,7 +83,7 @@ NAME: Final = "atif"
 #: The script the isolated environment runs, relative to the repository root.
 PROBE_SCRIPT: Final = "conformance/isolated/harbor_probe.py"
 #: The answer layout this leg reads (``PROBE_VERSION`` in the script).
-PROBE_VERSION: Final = 1
+PROBE_VERSION: Final = 2
 
 _DOMAIN: Final = "packages/atif-converter/src/atif_converter/domain"
 #: The vendored tree, relative to the repository root.
@@ -101,6 +113,30 @@ CONVERTER_STAMPS: Final[tuple[tuple[str, str], ...]] = (
     (f"{_DOMAIN}/claude_code_conversion.py", "SCHEMA_VERSION"),
     (f"{_DOMAIN}/codex_conversion.py", "_SCHEMA_VERSION"),
 )
+
+#: ATIF major versions a harbor release writes that nothing at this commit reads or writes
+#: yet, each with what was read before it was listed. The converters, the vendored models
+#: and the lake hold the major version the converters stamp. A major version a release
+#: offers that is neither that one nor listed here is a ``spec-version`` drift row; a listed
+#: one is named in the row's evidence on every run, so the distance stays in every report
+#: until the entry is deleted with the change that reads and writes that version. Major
+#: version 2 is one atif-sql follows, by the maintainer's decision: CONFORMING.md ("An ATIF
+#: model change").
+ATIF_MAJORS_NOT_YET_HELD: Final[dict[str, str]] = {
+    "2": (
+        "harbor 0.30.0 and 0.31.0, read in the installed releases: each requires the `atif` "
+        "SDK (`atif[pydantic]>=2.0,<2.1`, another package with models of its own) and, with "
+        "`atif_versions` unset, a trial of an agent that has an SDK adapter and syncs its "
+        "session logs (Claude Code and Codex among them) writes `trajectory.atif.jsonl` and "
+        "`trajectory.atif-e.jsonl` beside the ATIF v1 `trajectory.json`, which it still "
+        "writes. `harbor.models.trajectories` and the validator are unchanged and hold "
+        "ATIF-v1.0 to ATIF-v1.8. atif-sql converts sessions itself and reads no file harbor "
+        "writes, so nothing it stores changes until it reads and writes ATIF v2 itself"
+    ),
+}
+
+_ORACLE_FILE: Final = "packages/atif-converter/tests/harbor_oracle.py"
+_RUNBOOK: Final = "CONFORMING.md"
 
 #: The module that builds each agent's trajectory, and the one that enriches it afterwards.
 _CONVERSION_MODULES: Final[dict[AgentSource, tuple[str, str]]] = {
@@ -168,6 +204,21 @@ class Verdict:
 
 
 @dataclass(frozen=True, slots=True)
+class AtifMajors:
+    """The ATIF major versions a release writes.
+
+    ``offered`` is ``None`` for a release with no setting for it, which
+    writes the one major version its models hold. ``native`` maps each
+    agent this repository converts to the major versions the release writes
+    from that agent's own logs.
+    """
+
+    offered: tuple[str, ...] | None
+    sdk_version: str | None
+    native: dict[str, tuple[str, ...]]
+
+
+@dataclass(frozen=True, slots=True)
 class Answer:
     """The probe's answer, with each part ``None`` when the release did not offer it.
 
@@ -182,6 +233,7 @@ class Answer:
     validator_source: str | None
     exports: tuple[str, ...] | None
     json_schema: dict[str, Any] | None
+    atif_majors: AtifMajors | None
     validations: dict[str, Verdict] | None
     errors: dict[str, str]
 
@@ -232,6 +284,37 @@ def _verdicts(value: object) -> dict[str, Verdict] | None:
     return verdicts
 
 
+def _texts(value: object) -> tuple[str, ...] | None:
+    if not isinstance(value, list):
+        return None
+    entries: list[Any] = value
+    texts = tuple(entry for entry in entries if isinstance(entry, str))
+    return texts if len(texts) == len(entries) else None
+
+
+def _atif_majors(value: object) -> AtifMajors | None:
+    """The ``atif_majors`` part, or ``None`` when it is not in the form this leg reads."""
+    if not isinstance(value, dict):
+        return None
+    fields: dict[Any, Any] = value
+    offered = fields.get("offered")
+    listed = _texts(offered)
+    native: object = fields.get("native")
+    sdk_version = fields.get("sdk_version")
+    if (offered is not None and not listed) or not isinstance(native, dict):
+        return None
+    if sdk_version is not None and not isinstance(sdk_version, str):
+        return None
+    agents: dict[Any, Any] = native
+    by_agent: dict[str, tuple[str, ...]] = {}
+    for agent, majors in agents.items():
+        written = _texts(majors)
+        if not isinstance(agent, str) or written is None:
+            return None
+        by_agent[agent] = written
+    return AtifMajors(offered=listed, sdk_version=sdk_version, native=by_agent)
+
+
 def _answer_fields(stdout: str) -> dict[Any, Any] | str:
     """The JSON object on the last line of the probe's output, or why there is none."""
     lines = [line for line in stdout.splitlines() if line.strip()]
@@ -273,23 +356,81 @@ def parse_answer(stdout: str) -> Answer | str:
         validator_source=_text(fields.get("validator_source")),
         exports=tuple(str(name) for name in exports) if isinstance(exports, list) else None,
         json_schema=dict(schema) if isinstance(schema, dict) else None,
+        atif_majors=_atif_majors(fields.get("atif_majors")),
         validations=_verdicts(fields.get("validations")),
         errors=_text_map(fields.get("errors")) or {},
     )
 
 
-def _cooldown(context: LegContext) -> str | None:
-    """The repository's ``[tool.uv] exclude-newer`` window, which the isolated run inherits."""
+def _uv_settings(context: LegContext) -> dict[str, Any]:
+    """The repository's ``[tool.uv]`` table, which the isolated run inherits."""
     try:
         with (context.options.repo_root / "pyproject.toml").open("rb") as handle:
             document = tomllib.load(handle)
     except (OSError, ValueError):
-        return None
-    window = document.get("tool", {}).get("uv", {}).get("exclude-newer")
+        return {}
+    tool = document.get("tool")
+    settings: object = tool.get("uv") if isinstance(tool, dict) else None
+    return settings if isinstance(settings, dict) else {}
+
+
+def _cooldown(context: LegContext) -> str | None:
+    """The repository's ``[tool.uv] exclude-newer`` window."""
+    window = _uv_settings(context).get("exclude-newer")
     return window if isinstance(window, str) else None
 
 
-def _unavailable(outcome: IsolatedRun, requirement: str) -> Unavailable:
+def _harbor_exemption(context: LegContext) -> str | None:
+    """The instant ``[tool.uv] exclude-newer-package`` admits harbor up to, when it names one."""
+    exemptions = _uv_settings(context).get("exclude-newer-package")
+    instant: object = exemptions.get("harbor") if isinstance(exemptions, dict) else None
+    return instant if isinstance(instant, str) else None
+
+
+_WINDOW: Final = re.compile(r"\s*(\d+)\s*(hour|day|week)s?\s*")
+_WINDOW_HOURS: Final = {"hour": 1, "day": 24, "week": 168}
+_MANIFEST: Final = "pyproject.toml"
+
+
+def _outlived_exemption(context: LegContext, now: datetime | None = None) -> str | None:
+    """The line a harbor exemption earns once the window has reached the instant it states.
+
+    uv reads ``exclude-newer-package`` as harbor's cutoff in place of the window. Before
+    ``instant + window`` that only admits more; after it the entry is a cap, which keeps out
+    every harbor release uploaded later, however old. ``None`` when there is no entry, when
+    it is still inside the window, or when either value is in a form this does not read.
+    """
+    instant = _harbor_exemption(context)
+    spelled = _WINDOW.fullmatch(_cooldown(context) or "")
+    if instant is None or spelled is None:
+        return None
+    try:
+        admitted = datetime.fromisoformat(instant)
+    except ValueError:
+        return None
+    if admitted.tzinfo is None:
+        # A date, or a time with no offset: uv places it in the system's time zone.
+        return None
+    window = timedelta(hours=int(spelled.group(1)) * _WINDOW_HOURS[spelled.group(2)])
+    if (now or datetime.now(UTC)) <= admitted + window:
+        return None
+    return (
+        f"the `exclude-newer-package` entry for harbor in {_MANIFEST} is past the time the "
+        f"window reached it, and now keeps out every harbor release uploaded after {instant}, "
+        "however old: delete it"
+    )
+
+
+_DELETE_EXEMPTION: Final = FixHere(
+    _MANIFEST,
+    "tool.uv.exclude-newer-package",
+    "delete the harbor entry, which the window has passed, then `uv lock`",
+)
+
+
+def _unavailable(
+    outcome: IsolatedRun, requirement: str, outlived: str | None = None
+) -> Unavailable:
     """Why a run that did not exit 0 produced no answer."""
     command = f"`uv run --isolated --no-project --with {requirement}`"
     stderr = [_short(line, _LINE_LIMIT) for line in outcome.stderr.splitlines() if line.strip()]
@@ -299,11 +440,14 @@ def _unavailable(outcome: IsolatedRun, requirement: str) -> Unavailable:
     if outcome.returncode == RETURNCODE_TIMED_OUT:
         return Unavailable((f"{command} was stopped at its time limit", *tail))
     lines = [f"{command} exited {outcome.returncode}, so there is no environment to ask", *tail]
+    if "exclude-newer" in outcome.stderr and outlived:
+        return Unavailable((*lines, outlived), (_DELETE_EXEMPTION,))
     if "exclude-newer" in outcome.stderr:
         lines.append(
             "the release is younger than the dependency cooldown (`[tool.uv] exclude-newer` in "
-            "pyproject.toml), which the isolated environment is resolved under; it can be "
-            "tested once it is older than that window"
+            "pyproject.toml, with any `exclude-newer-package` entry for harbor), which the "
+            "isolated environment is resolved under; it can be tested once it is older than "
+            "that window"
         )
     return Unavailable(tuple(lines))
 
@@ -324,7 +468,7 @@ def ask_upstream(
         requirements=[requirement],
     )
     if not outcome.ok:
-        return _unavailable(outcome, requirement)
+        return _unavailable(outcome, requirement, _outlived_exemption(context))
     answer = parse_answer(outcome.stdout)
     if isinstance(answer, str):
         fix = FixHere(PROBE_SCRIPT, "main", "print the answer as one JSON object, last")
@@ -761,6 +905,86 @@ def _model_version_differences(ours: SpecVersions, theirs: SpecVersions, release
     return lines
 
 
+def _stamped_majors(stamps: Sequence[tuple[str, str, str]]) -> set[str]:
+    """The ATIF major version of each stamp the converters write."""
+    return {str(_spec_key(stamp)[0]) for _file, _constant, stamp in stamps}
+
+
+def _major_drift(majors: AtifMajors, held: set[str], release: str) -> list[str]:
+    """What the major versions a release writes ask of this repository, as evidence lines."""
+    if majors.offered is None:
+        return []
+    lines: list[str] = []
+    unknown = sorted(set(majors.offered) - held - set(ATIF_MAJORS_NOT_YET_HELD))
+    if unknown:
+        through = f", with the `atif` SDK {majors.sdk_version}" if majors.sdk_version else ""
+        lines.append(
+            f"harbor {release} writes ATIF major version(s) {_listed(unknown)} "
+            f"(`JobConfig.atif_versions`{through}), which nothing here reads, writes or lists "
+            "as read"
+        )
+    lines.extend(
+        f"harbor {release} no longer offers to write ATIF major version `{major}`, which the "
+        "converters stamp"
+        for major in sorted(held - set(majors.offered))
+    )
+    for agent, written in sorted(majors.native.items()):
+        lines.extend(
+            f"harbor {release}'s `{agent}` agent no longer writes ATIF major version `{major}` "
+            "from its own logs, so the parity oracle has nothing to compare the port with"
+            for major in sorted(held - set(written))
+        )
+    return lines
+
+
+def _major_fixes(majors: AtifMajors, held: set[str]) -> list[FixHere]:
+    if majors.offered is None:
+        return []
+    fixes: list[FixHere] = []
+    if set(majors.offered) - held - set(ATIF_MAJORS_NOT_YET_HELD):
+        fixes.append(
+            FixHere(
+                _THIS_FILE,
+                "ATIF_MAJORS_NOT_YET_HELD",
+                "read what the release writes for that major version and who gets it, then "
+                "either read and write it here or list it with what was read, and say so in "
+                f'{_RUNBOOK} ("An ATIF model change")',
+            )
+        )
+    lost = held - set(majors.offered)
+    lost.update(*(held - set(written) for written in majors.native.values()))
+    if lost:
+        fixes.append(
+            FixHere(
+                _ORACLE_FILE,
+                None,
+                "the release this repository's ATIF is held to no longer writes it: decide "
+                "which release the oracle stays on, and when the converters move to the major "
+                "version it writes",
+            )
+        )
+    return fixes
+
+
+def _major_note(majors: AtifMajors, release: str) -> list[str]:
+    """The line a passing row carries for each listed major version nothing here holds yet."""
+    if majors.offered is None:
+        return [f"harbor {release} has no setting for the ATIF major version it writes"]
+    listed = sorted(set(majors.offered) & set(ATIF_MAJORS_NOT_YET_HELD))
+    if not listed:
+        return [f"harbor {release} offers to write ATIF major version(s) {_listed(majors.offered)}"]
+    agents = sorted(agent for agent, written in majors.native.items() if set(written) & set(listed))
+    whose = f"; from their own logs for {_listed(agents)}" if agents else ""
+    sdk = f" with the `atif` SDK {majors.sdk_version}" if majors.sdk_version else ""
+    return [
+        (
+            f"harbor {release} also writes ATIF major version(s) {_listed(listed)}{sdk}{whose}. "
+            "Nothing here reads or writes it yet: `ATIF_MAJORS_NOT_YET_HELD` in "
+            f"`{_THIS_FILE}` says what was read, and {_RUNBOOK} that atif-sql follows it"
+        )
+    ]
+
+
 def _spec_drift(
     context: LegContext,
     vendored_dir: Path,
@@ -768,6 +992,7 @@ def _spec_drift(
     model_lines: Sequence[str],
     stamps: Sequence[tuple[str, str, str]],
     rejected: Sequence[tuple[str, str, str]],
+    majors: AtifMajors,
 ) -> Result:
     shown_dir = context.shown(vendored_dir)
     fixes: list[FixHere] = []
@@ -784,10 +1009,13 @@ def _spec_drift(
         "decide whether the converter moves to the version upstream now writes: the stamp says "
         "which fields a reader may expect"
     )
-    fixes.extend(
-        FixHere(file, constant, stamp_again if (file, constant, stamp) in rejected else decide)
-        for file, constant, stamp in stamps
-    )
+    if model_lines or rejected:
+        fixes.extend(
+            FixHere(file, constant, stamp_again if (file, constant, stamp) in rejected else decide)
+            for file, constant, stamp in stamps
+        )
+    held = _stamped_majors(stamps)
+    fixes.extend(_major_fixes(majors, held))
     stamp_lines = [
         f"the converter stamps `{stamp}` (`{constant}` in `{file}`), which harbor {release} rejects"
         for file, constant, stamp in rejected
@@ -796,8 +1024,8 @@ def _spec_drift(
         release,
         "spec-version",
         Status.DRIFT,
-        (*model_lines, *stamp_lines),
-        (*fixes, *_release_fixes(shown_dir, release)),
+        (*model_lines, *stamp_lines, *_major_drift(majors, held, release)),
+        (*fixes, *(_release_fixes(shown_dir, release) if model_lines or rejected else ())),
     )
 
 
@@ -805,9 +1033,12 @@ def _spec_row(
     context: LegContext, answer: Answer, vendored_dir: Path, vendored_schema: dict[str, Any]
 ) -> Result:
     release = answer.harbor_version
-    if answer.json_schema is None:
-        return _part_missing(answer, "spec-version", ("json_schema",))
-    ours, theirs = spec_versions(vendored_schema), spec_versions(answer.json_schema)
+    schema, majors = answer.json_schema, answer.atif_majors
+    if schema is None or majors is None:
+        parts = {"json_schema": schema, "atif_majors": majors}
+        missing = [part for part, value in parts.items() if value is None]
+        return _part_missing(answer, "spec-version", missing)
+    ours, theirs = spec_versions(vendored_schema), spec_versions(schema)
     if ours is None or theirs is None:
         side = "the vendored schema" if ours is None else f"harbor {release}'s schema"
         reason = f"{side} does not enumerate the values of `schema_version`"
@@ -817,8 +1048,9 @@ def _spec_row(
     model_lines = _model_version_differences(ours, theirs, release)
     stamps, unread = _converter_stamps(context)
     rejected = [entry for entry in stamps if entry[2] not in theirs_accepted]
-    if model_lines or rejected:
-        return _spec_drift(context, vendored_dir, release, model_lines, stamps, rejected)
+    major_lines = [] if unread else _major_drift(majors, _stamped_majors(stamps), release)
+    if model_lines or rejected or major_lines:
+        return _spec_drift(context, vendored_dir, release, model_lines, stamps, rejected, majors)
     if unread:
         reason = f"could not read the version the converter stamps: {', '.join(unread)}"
         fix = FixHere(_THIS_FILE, "CONVERTER_STAMPS", "name the constant that holds the stamp")
@@ -829,7 +1061,9 @@ def _spec_row(
     )
     stamped = ", ".join(f"`{stamp}` (`{constant}` in `{file}`)" for file, constant, stamp in stamps)
     accepts = f"harbor {release} accepts what the converter stamps: {stamped}"
-    return _row(release, "spec-version", Status.PASS, (same, accepts))
+    return _row(
+        release, "spec-version", Status.PASS, (same, accepts, *_major_note(majors, release))
+    )
 
 
 # --------------------------------------------------------------------------- the converter's output
@@ -947,14 +1181,28 @@ def _validate_rows(context: LegContext, answer: Answer) -> list[Result]:
 # --------------------------------------------------------------------------- the leg
 
 
-def _release_row(context: LegContext, answer: Answer, vendored_dir: Path) -> Result:
+def _release_row(
+    context: LegContext, answer: Answer, vendored_dir: Path, now: datetime | None = None
+) -> Result:
     release = answer.harbor_version
+    exemption = _harbor_exemption(context)
     if context.options.expected_versions.get("harbor"):
         asked = f"harbor {release} is the release `--harbor-version` asked for"
+        if exemption:
+            asked += (
+                f"; `exclude-newer-package` in {_MANIFEST} admits harbor up to {exemption}, "
+                "so the release may be younger than the dependency cooldown"
+            )
     else:
         window = _cooldown(context)
         asked = f"harbor {release} is the newest release uv resolves"
-        if window:
+        if window and exemption:
+            asked += (
+                f' under `[tool.uv] exclude-newer = "{window}"` in pyproject.toml, which keeps '
+                "younger releases out, and `exclude-newer-package`, which admits harbor up to "
+                f"{exemption}"
+            )
+        elif window:
             asked += (
                 f' under `[tool.uv] exclude-newer = "{window}"` in pyproject.toml, which keeps '
                 "younger releases out"
@@ -967,7 +1215,9 @@ def _release_row(context: LegContext, answer: Answer, vendored_dir: Path) -> Res
         f"the vendored files record harbor {_recorded_release(vendored_dir) or 'no release'}, "
         f"and the verified pin is {context.pins.get('harbor', 'unreadable')}"
     )
-    return _row(release, "upstream-release", Status.PASS, (asked, installed, recorded))
+    outlived = _outlived_exemption(context, now)
+    evidence = (asked, installed, recorded, *((outlived,) if outlived else ()))
+    return _row(release, "upstream-release", Status.PASS, evidence)
 
 
 def _not_run_rows(context: LegContext, reason: Unavailable) -> list[Result]:

@@ -15,10 +15,10 @@ one wheel rather than as install targets, and the published name is deliberately
 
 What follows documents the **internal seam**: the symbols that one workspace member imports from
 another. That seam is enforced rather than conventional: the root `pyproject.toml`
-declares `[tool.importlinter]` over every root package at `pyproject.toml:565-566`, with an
-`independence` contract at `pyproject.toml:617-620` forbidding atif-converter, atif-corpus, atif-duck,
+declares `[tool.importlinter]` over every root package at `pyproject.toml:571-572`, with an
+`independence` contract at `pyproject.toml:623-626` forbidding atif-converter, atif-corpus, atif-duck,
 atif-models, and atif-embed from importing each other at all, and a `forbidden` contract at
-`pyproject.toml:622-626` limiting atif-analytics to atif-models alone. Every symbol below is a real
+`pyproject.toml:628-632` limiting atif-analytics to atif-models alone. Every symbol below is a real
 declaration read at the cited line. Every symbol with three or more import sites across a member
 boundary has an entry. The lake seam comes first by that measure: `LakeLayout` and `LakeSettings` have the
 most import sites of any symbol. Below that count the entries are a selection: the settings

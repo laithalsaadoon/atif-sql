@@ -27,6 +27,8 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
+from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -94,6 +96,11 @@ def _vendored_answer(trajectories: Sequence[str], release: str) -> dict[str, Any
         "validator_source": validator_source,
         "exports": sorted(set(vendored.__all__) - {"UPSTREAM_DISTRIBUTION", "UPSTREAM_VERSION"}),
         "json_schema": vendored.Trajectory.model_json_schema(),
+        "atif_majors": {
+            "offered": ["1", "2"],
+            "sdk_version": "2.0.0",
+            "native": {"claude-code": ["1", "2"], "codex": ["1", "2"]},
+        },
         "validations": validations,
         "errors": {},
     }
@@ -234,6 +241,105 @@ class TestAnUpstreamThatIsTheVendoredCopy:
         assert "exclude-newer" in release.evidence[0]
         assert f"the vendored files record harbor {_RECORDED}" in release.evidence[2]
 
+    @pytest.mark.parametrize(
+        ("exemption", "said"),
+        [
+            ('exclude-newer-package = { harbor = "2026-01-02T03:04:05Z" }\n', True),
+            ('exclude-newer-package = { other = "2026-01-02T03:04:05Z" }\n', False),
+            ("exclude-newer-package = 7\n", False),
+            ("", False),
+        ],
+    )
+    def test_the_newest_release_row_names_an_exemption_that_admits_harbor(
+        self, tmp_path: Path, exemption: str, said: bool
+    ) -> None:
+        """With an exemption, "keeps younger releases out" alone is not what uv resolved under."""
+        context = _context(tmp_path)
+        root = tmp_path / "root"
+        root.mkdir()
+        (root / "pyproject.toml").write_text(
+            f'[tool.uv]\nexclude-newer = "72 hours"\n{exemption}', encoding="utf-8"
+        )
+        moved = replace(context, options=replace(context.options, repo_root=root))
+        answer = parse_answer(json.dumps(_vendored_answer([], _RECORDED)))
+        assert isinstance(answer, atif.Answer)
+        line = atif._release_row(moved, answer, _VENDORED).evidence[0]
+        assert 'exclude-newer = "72 hours"' in line
+        assert ("admits harbor up to 2026-01-02T03:04:05Z" in line) is said
+
+    @staticmethod
+    def _under(tmp_path: Path, settings: str, *, harbor: str | None = None) -> LegContext:
+        """A context whose repository root holds only a manifest with these uv settings."""
+        context = _context(tmp_path, harbor=harbor)
+        root = tmp_path / "root"
+        root.mkdir()
+        (root / "pyproject.toml").write_text(f"[tool.uv]\n{settings}", encoding="utf-8")
+        return replace(context, options=replace(context.options, repo_root=root))
+
+    @pytest.mark.parametrize(
+        ("exemption", "said"),
+        [
+            ('exclude-newer-package = { harbor = "2026-01-02T03:04:05Z" }\n', True),
+            ('exclude-newer-package = { other = "2026-01-02T03:04:05Z" }\n', False),
+            ("", False),
+        ],
+    )
+    def test_a_release_asked_for_by_version_names_the_exemption_too(
+        self, tmp_path: Path, exemption: str, said: bool
+    ) -> None:
+        """`--harbor-version` is how a pin's run is made: the row says what admitted it."""
+        context = self._under(tmp_path, f'exclude-newer = "72 hours"\n{exemption}', harbor="1.2.3")
+        answer = parse_answer(json.dumps(_vendored_answer([], "1.2.3")))
+        assert isinstance(answer, atif.Answer)
+        line = atif._release_row(context, answer, _VENDORED).evidence[0]
+        assert "is the release `--harbor-version` asked for" in line
+        assert ("admits harbor up to 2026-01-02T03:04:05Z" in line) is said
+
+    @pytest.mark.parametrize(
+        ("settings", "now", "said"),
+        [
+            # 72 hours after the instant is 2026-01-05T03:04:05Z: the boundary is not past it.
+            ('exclude-newer = "72 hours"\n{entry}', "2026-01-05T03:04:05+00:00", False),
+            ('exclude-newer = "72 hours"\n{entry}', "2026-01-05T03:04:06+00:00", True),
+            ('exclude-newer = "3 days"\n{entry}', "2026-01-05T03:04:06+00:00", True),
+            ('exclude-newer = "1 week"\n{entry}', "2026-01-05T03:04:06+00:00", False),
+            ('exclude-newer = "72 hours"\n{entry}', "2026-01-02T03:04:06+00:00", False),
+            # Nothing to outlive, or a value in a form the leg does not read: never said.
+            ('exclude-newer = "72 hours"\n', "2030-01-01T00:00:00+00:00", False),
+            ('exclude-newer = "2026-01-01T00:00:00Z"\n{entry}', "2030-01-01T00:00:00+00:00", False),
+            (
+                'exclude-newer = "72 hours"\nexclude-newer-package = { harbor = "soon" }\n',
+                "2030-01-01T00:00:00+00:00",
+                False,
+            ),
+            # uv reads a bare date as the end of that day in the system's time zone, which
+            # is not an instant this leg can state, so it says nothing.
+            (
+                'exclude-newer = "72 hours"\nexclude-newer-package = { harbor = "2026-01-02" }\n',
+                "2030-01-01T00:00:00+00:00",
+                False,
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("harbor", [None, "1.2.3"])
+    def test_an_exemption_the_window_has_reached_is_named_as_one_to_delete(
+        self, tmp_path: Path, settings: str, now: str, said: bool, harbor: str | None
+    ) -> None:
+        """Past its time the entry is a cap on harbor, and a passing row has to say so."""
+        entry = 'exclude-newer-package = { harbor = "2026-01-02T03:04:05Z" }\n'
+        context = self._under(tmp_path, settings.replace("{entry}", entry), harbor=harbor)
+        answer = parse_answer(json.dumps(_vendored_answer([], "1.2.3")))
+        assert isinstance(answer, atif.Answer)
+        row = atif._release_row(context, answer, _VENDORED, datetime.fromisoformat(now))
+        assert row.status is Status.PASS
+        expected = (
+            "the `exclude-newer-package` entry for harbor in pyproject.toml is past the time "
+            "the window reached it, and now keeps out every harbor release uploaded after "
+            "2026-01-02T03:04:05Z, however old: delete it"
+        )
+        assert (row.evidence[-1] == expected) is said
+        assert len(row.evidence) == (4 if said else 3)
+
     def test_with_no_session_set_the_four_rows_that_read_no_session_still_run(
         self, tmp_path: Path
     ) -> None:
@@ -282,18 +388,63 @@ class TestTheEnvironmentCouldNotBeBuilt:
         assert said in release.evidence[0]
         assert release.evidence[1] == "the reason"
 
-    def test_a_release_inside_the_dependency_cooldown_says_so(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "exemption",
+        [
+            "",
+            # An entry the window has not reached admits more and caps nothing yet.
+            'exclude-newer-package = { harbor = "2999-01-01T00:00:00Z" }\n',
+        ],
+    )
+    def test_a_release_inside_the_dependency_cooldown_says_so(
+        self, tmp_path: Path, exemption: str
+    ) -> None:
+        """Over a manifest of its own: the repository's entry would tie this to the clock."""
         stderr = (
             "error: No solution found when resolving `--with` dependencies\n"
             "hint: `harbor` was filtered by `exclude-newer` to only include packages uploaded "
             "before a cutoff.\n"
         )
-        rows = atif_rows(_context(tmp_path, harbor=_NEWER), isolated=_failed(1, stderr))
+        context = _context(tmp_path, harbor=_NEWER)
+        root = tmp_path / "root"
+        root.mkdir()
+        (root / "pyproject.toml").write_text(
+            f'[tool.uv]\nexclude-newer = "72 hours"\n{exemption}', encoding="utf-8"
+        )
+        moved = replace(context, options=replace(context.options, repo_root=root))
+        rows = atif_rows(moved, isolated=_failed(1, stderr))
         release = _checks(rows)["upstream-release"]
         assert release.status is Status.NOT_RUN
         assert release.version == _NEWER
         assert f"--with harbor=={_NEWER}" in release.evidence[0]
         assert "dependency cooldown" in release.evidence[-1]
+        assert not release.fix_here
+
+    def test_a_release_kept_out_by_an_exemption_the_window_has_reached_names_the_entry(
+        self, tmp_path: Path
+    ) -> None:
+        """A release older than the window that uv still filters is the entry's doing."""
+        stderr = (
+            "error: No solution found when resolving `--with` dependencies\n"
+            "hint: `harbor` was filtered by `exclude-newer` to only include packages uploaded "
+            "before a cutoff.\n"
+        )
+        context = _context(tmp_path, harbor=_NEWER)
+        root = tmp_path / "root"
+        root.mkdir()
+        (root / "pyproject.toml").write_text(
+            '[tool.uv]\nexclude-newer = "72 hours"\n'
+            'exclude-newer-package = { harbor = "2020-01-02T03:04:05Z" }\n',
+            encoding="utf-8",
+        )
+        moved = replace(context, options=replace(context.options, repo_root=root))
+        release = _checks(atif_rows(moved, isolated=_failed(1, stderr)))["upstream-release"]
+        assert release.status is Status.NOT_RUN
+        assert "uploaded after 2020-01-02T03:04:05Z, however old: delete it" in release.evidence[-1]
+        assert not any("it can be tested once" in line for line in release.evidence)
+        assert [(fix.file, fix.where) for fix in release.fix_here] == [
+            ("pyproject.toml", "tool.uv.exclude-newer-package")
+        ]
 
     @pytest.mark.parametrize(
         ("stdout", "said"),
@@ -570,6 +721,111 @@ class TestSpecVersion:
         assert f"harbor {_RECORDED}'s schema does not enumerate" in row.evidence[0]
         assert _checks(rows)["json-schema"].status is Status.DRIFT
 
+    def test_a_major_version_listed_as_not_yet_held_passes_and_is_named_in_the_row(
+        self, tmp_path: Path
+    ) -> None:
+        assert set(atif.ATIF_MAJORS_NOT_YET_HELD) == {"2"}
+        row = _checks(atif_rows(_context(tmp_path), isolated=_Upstream()))["spec-version"]
+        assert row.status is Status.PASS
+        assert row.evidence[-1] == (
+            f"harbor {_RECORDED} also writes ATIF major version(s) `2` with the `atif` SDK "
+            "2.0.0; from their own logs for `claude-code`, `codex`. Nothing here reads or "
+            "writes it yet: `ATIF_MAJORS_NOT_YET_HELD` in "
+            "`conformance/atif_conformance/legs/atif.py` says what was read, and CONFORMING.md "
+            "that atif-sql follows it"
+        )
+
+    def test_a_major_version_nobody_read_is_drift_naming_the_list(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Major version 2 with no entry in the list, and a third one a release starts to offer."""
+        monkeypatch.setattr(atif, "ATIF_MAJORS_NOT_YET_HELD", {})
+        row = _checks(atif_rows(_context(tmp_path), isolated=_Upstream()))["spec-version"]
+        _assert_drift_names_a_real_file(row)
+        assert row.evidence == (
+            (
+                f"harbor {_RECORDED} writes ATIF major version(s) `2` (`JobConfig.atif_versions`, "
+                "with the `atif` SDK 2.0.0), which nothing here reads, writes or lists as read"
+            ),
+        )
+        assert [(fix.file, fix.where) for fix in row.fix_here] == [
+            ("conformance/atif_conformance/legs/atif.py", "ATIF_MAJORS_NOT_YET_HELD")
+        ]
+        monkeypatch.undo()
+
+        def offer_a_third(document: dict[str, Any]) -> None:
+            document["atif_majors"]["offered"] = ["1", "2", "3"]
+
+        rows = atif_rows(_context(tmp_path / "third"), isolated=_Upstream(edit=offer_a_third))
+        row = _checks(rows)["spec-version"]
+        _assert_drift_names_a_real_file(row)
+        assert "writes ATIF major version(s) `3` " in row.evidence[0]
+
+    def test_a_release_that_stops_writing_the_converters_major_version_is_drift(
+        self, tmp_path: Path
+    ) -> None:
+        def only_the_second(document: dict[str, Any]) -> None:
+            document["atif_majors"]["offered"] = ["2"]
+            document["atif_majors"]["native"]["codex"] = ["2"]
+
+        rows = atif_rows(_context(tmp_path), isolated=_Upstream(edit=only_the_second))
+        row = _checks(rows)["spec-version"]
+        _assert_drift_names_a_real_file(row)
+        assert row.evidence == (
+            (
+                f"harbor {_RECORDED} no longer offers to write ATIF major version `1`, which the "
+                "converters stamp"
+            ),
+            (
+                f"harbor {_RECORDED}'s `codex` agent no longer writes ATIF major version `1` from "
+                "its own logs, so the parity oracle has nothing to compare the port with"
+            ),
+        )
+        assert _files(row) == ["packages/atif-converter/tests/harbor_oracle.py"]
+
+    def test_a_release_with_no_setting_writes_one_major_version_and_passes(
+        self, tmp_path: Path
+    ) -> None:
+        def before_the_setting(document: dict[str, Any]) -> None:
+            document["atif_majors"] = {"offered": None, "sdk_version": None, "native": {}}
+
+        rows = atif_rows(_context(tmp_path), isolated=_Upstream(edit=before_the_setting))
+        row = _checks(rows)["spec-version"]
+        assert row.status is Status.PASS
+        assert row.evidence[-1] == (
+            f"harbor {_RECORDED} has no setting for the ATIF major version it writes"
+        )
+
+    @pytest.mark.parametrize(
+        "part",
+        [
+            None,
+            "2",
+            {"offered": [], "sdk_version": None, "native": {}},
+            {"offered": ["1", 2], "sdk_version": None, "native": {}},
+            {"offered": ["1"], "sdk_version": 2, "native": {}},
+            {"offered": ["1"], "sdk_version": None, "native": {"codex": "1"}},
+            {"offered": ["1"], "sdk_version": None},
+        ],
+    )
+    def test_major_versions_the_probe_did_not_give_are_not_run_and_never_a_pass(
+        self, tmp_path: Path, part: object
+    ) -> None:
+        def plant(document: dict[str, Any]) -> None:
+            document["atif_majors"] = part
+            document["errors"] = {"atif_majors": "LookupError: a made-up reason"}
+
+        rows = atif_rows(_context(tmp_path), isolated=_Upstream(edit=plant))
+        row = _checks(rows)["spec-version"]
+        assert row.status is Status.NOT_RUN
+        assert row.evidence == (
+            (
+                f"the probe could not read `atif_majors` from harbor {_RECORDED}: "
+                "LookupError: a made-up reason"
+            ),
+        )
+        assert _files(row) == [PROBE_SCRIPT]
+
     def test_the_stamps_the_leg_reads_are_the_ones_the_converters_write(self) -> None:
         read = {
             constant: assigned_literals(REPO_ROOT / file)[constant]
@@ -707,6 +963,10 @@ class TestTheProbeAgainstTheLockedHarbor:
         assert _statuses(report.results) == _ALL_PASS, [row.to_json() for row in report.results]
         assert report.exit_code == EXIT_PASS
         assert {row.version for row in report.results} == {_RECORDED}
+        # The real release answered the question about major versions: the row names the one
+        # it writes beside the converters' own.
+        spec = _checks(report.results)["spec-version"]
+        assert f"harbor {_RECORDED} also writes ATIF major version(s) `2`" in spec.evidence[-1]
 
     def test_the_real_validator_rejects_a_planted_invalid_trajectory(self, tmp_path: Path) -> None:
         pytest.importorskip("harbor")

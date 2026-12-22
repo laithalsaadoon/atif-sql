@@ -294,13 +294,13 @@ Rules of the road:
   `src/` imports nothing from either, and
   `packages/atif-converter/tests/test_dev_only_imports_guard.py` fails on any
   import, in any member. The ATIF data classes and the validator are harbor
-  0.28.0's, vendored under Apache-2.0 in `atif_converter.domain.atif` (each
+  0.31.0's, vendored under Apache-2.0 in `atif_converter.domain.atif` (each
   file byte for byte upstream apart from its header and import path; ruff and
   ty skip the directory so it stays that way). The raw-JSONL → `Trajectory`
   conversion is ours (`atif_converter.domain.claude_code_conversion`,
   `domain.codex_conversion`, ported from harbor and held to parity with
-  0.28.0). harbor 0.28.0 also nests a Codex child thread's trajectory in its
-  parent's when it is given both rollouts; here one rollout stays one session.
+  0.31.0). harbor 0.28.0 and later also nest a Codex child thread's trajectory in its
+  parent's when given both rollouts; here one rollout stays one session.
   A forked Codex sub-agent's rollout opens with a copy of its parent's turns
   (the records below `session_meta.subagent_history_start_ordinal`), and the
   conversion drops them as harbor does, so a parent's turns aren't counted
