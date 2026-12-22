@@ -311,8 +311,11 @@ class TestCodexInventory:
         assert not diff.has_new_shapes
 
     def test_the_cli_version_comes_from_session_meta(self) -> None:
-        diff = _codex_diff({"type": "session_meta", "payload": {"cli_version": "0.178.0"}})
-        assert [entry.version for entry in diff.new_cli_versions] == ["0.178.0"]
+        # A version no release reaches, so a pin move never turns it into a verified one.
+        diff = _codex_diff({"type": "session_meta", "payload": {"cli_version": "999.0.0"}})
+        assert [entry.version for entry in diff.new_cli_versions] == ["999.0.0"]
+        verified = {"type": "session_meta", "payload": {"cli_version": _CODEX.verified_through}}
+        assert not _codex_diff(verified).new_cli_versions
 
 
 def _write(path: Path, *lines: str) -> Path:
