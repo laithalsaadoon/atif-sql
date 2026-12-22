@@ -12,6 +12,12 @@ every comparison; this file only reads what the installed release has:
   vendored copies;
 * the names the models package exports, and the JSON Schema of its
   ``Trajectory``;
+* the ATIF major versions the release can be asked to write (the values of
+  ``JobConfig.atif_versions``), which of them its Claude Code and Codex
+  agents write from their native logs, and the version of the ``atif`` SDK
+  installed with it. A release from before the setting has neither, and
+  says so; a release that installs the SDK and has no setting this file can
+  read is an error, never "one major version";
 * the verdict of the release's ``TrajectoryValidator`` on each trajectory
   file listed in the JSON array that ``--trajectories`` names. Each file is
   parsed here and validated as a document, the way the converter validates
@@ -40,10 +46,19 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
 #: The version of the answer's layout; the leg refuses an answer it was not written for.
-PROBE_VERSION = 1
+PROBE_VERSION = 2
 
 MODELS_MODULE = "harbor.models.trajectories"
 VALIDATOR_MODULE = "harbor.utils.trajectory_validator"
+JOB_CONFIG_MODULE = "harbor.models.job.config"
+TRIAL_CONFIG_MODULE = "harbor.models.trial.config"
+AGENT_FACTORY_MODULE = "harbor.agents.factory"
+#: The job setting that lists the ATIF major versions a run writes.
+ATIF_VERSIONS_FIELD = "atif_versions"
+#: The distribution that holds the ATIF SDK a release writes its second major version with.
+ATIF_SDK_DISTRIBUTION = "atif"
+#: harbor's names for the two agents this repository converts.
+CONVERTED_AGENTS = ("claude-code", "codex")
 
 #: The exit code when harbor is not installed in the environment this file runs in.
 EXIT_NO_HARBOR = 2
@@ -67,6 +82,54 @@ def _exports() -> list[str]:
 
 def _json_schema() -> dict[str, Any]:
     return importlib.import_module(MODELS_MODULE).Trajectory.model_json_schema()
+
+
+def _enumerated(node: Any) -> list[str] | None:
+    """The first ``enum`` under a JSON Schema node, as text."""
+    if isinstance(node, dict):
+        values = node.get("enum")
+        if isinstance(values, list) and values:
+            return [str(value) for value in values]
+        for child in node.values():
+            found = _enumerated(child)
+            if found is not None:
+                return found
+    elif isinstance(node, list):
+        for child in node:
+            found = _enumerated(child)
+            if found is not None:
+                return found
+    return None
+
+
+def _atif_majors() -> dict[str, Any]:
+    """The ATIF major versions the release offers to write, and who writes which.
+
+    ``offered`` is ``None`` for a release with no ``atif_versions`` setting
+    and no ``atif`` SDK: it writes the one major version its models hold.
+    """
+    sdk_version = _installed_version(ATIF_SDK_DISTRIBUTION)
+    schema = importlib.import_module(JOB_CONFIG_MODULE).JobConfig.model_json_schema()
+    field = schema.get("properties", {}).get(ATIF_VERSIONS_FIELD)
+    if field is None:
+        if sdk_version is not None:
+            message = (
+                f"the `{ATIF_SDK_DISTRIBUTION}` SDK {sdk_version} is installed and `JobConfig` "
+                f"has no `{ATIF_VERSIONS_FIELD}`"
+            )
+            raise LookupError(message)
+        return {"offered": None, "sdk_version": None, "native": {}}
+    offered = _enumerated(field)
+    if offered is None:
+        message = f"`JobConfig.{ATIF_VERSIONS_FIELD}` does not enumerate its values"
+        raise LookupError(message)
+    factory = importlib.import_module(AGENT_FACTORY_MODULE).AgentFactory
+    agent_config = importlib.import_module(TRIAL_CONFIG_MODULE).AgentConfig
+    native = {
+        name: sorted(str(major) for major in factory.native_atif_versions(agent_config(name=name)))
+        for name in CONVERTED_AGENTS
+    }
+    return {"offered": sorted(offered), "sdk_version": sdk_version, "native": native}
 
 
 def _validate(validator_class: Any, path: str) -> dict[str, Any]:
@@ -120,6 +183,7 @@ def answer(list_file: str | None) -> dict[str, Any]:
         "validator_source": _validator_source,
         "exports": _exports,
         "json_schema": _json_schema,
+        "atif_majors": _atif_majors,
         "validations": lambda: _validations(list_file),
     }
     for name, read in parts.items():

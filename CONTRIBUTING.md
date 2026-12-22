@@ -273,7 +273,8 @@ table, and then asks whether the trajectory still carries what the session held 
 `values` row): over any source that no kind of value is missing from the whole set, and
 over a recording that each session carries every value its scenario scripted. `atif` installs a harbor release into a throwaway environment (`uv run --isolated`,
 so the workspace and `uv.lock` stay as they are) and holds the vendored model and validator
-files, the `Trajectory` JSON Schema, the accepted spec versions, and the converter's output
+files, the `Trajectory` JSON Schema, the accepted spec versions, the ATIF major versions the
+release writes, and the converter's output
 to it: the newest release `uv` resolves, or the one `--harbor-version` names. `engine` runs
 the path after conversion in a temporary corpus and lake: the `materialize` use case, `lake
 rebuild` and `lake verify`, every catalog view and macro, every derived example query (the row
@@ -286,8 +287,10 @@ only to what the converter happens to write. The analytics views are outside it:
 the output of the analyze pipelines, which no session produces.
 
 The isolated environment resolves under this repository's `[tool.uv] exclude-newer = "72 hours"`
-rule, so a harbor release less than 72 hours old cannot be installed, and its rows are
-`not-run` and say so.
+rule and any `exclude-newer-package` entry beside it, so a harbor release less than 72 hours
+old that no such entry admits cannot be installed, and its rows are `not-run` and say so.
+An entry left in place after the window has reached its instant keeps every later harbor
+release out, and the `upstream-release` row says to delete it.
 
 Every leg reports rows of one shape: the point of the chain (`claude-code`, `codex`, `atif`
 or `engine`), the upstream version tested, the check, a status, the evidence, and where to
@@ -485,7 +488,9 @@ Other rules live in ruff rather than import-linter:
 `pyproject.toml` and `uv.lock` move together. Commit both: `uv lock --check`
 runs in the pre-commit hook and as `mise run lock:check`, and a stale lock is a
 failure. Two rules decide which releases can come in. `[tool.uv] exclude-newer = "72 hours"`
-keeps the resolver from seeing a release until it is 72 hours old, and the
+keeps the resolver from seeing a release until it is 72 hours old, unless an
+`exclude-newer-package` line beside it admits one package up to a stated instant (harbor
+0.31.0 has one, with the time after which it is deleted), and the
 `dependency diff review` job fails a pull request that adds a dependency under a GPL, AGPL, or
 SSPL license. `mise run upgrade` re-resolves every dependency to its newest allowed version
 (`uv lock --upgrade`, then a sync), and `mise run tools:bump` does the same for the tools
@@ -542,18 +547,18 @@ bump, because the loss report's counts change. `AGENTS.md` ("Conformance") has t
 
 Neither is installed with atif-sql. Both sit in the root `[dependency-groups] dev`,
 and `packages/atif-converter/tests/test_dev_only_imports_guard.py` fails if any
-member's `src/` imports either one.
+member's `src/` imports either one, or `atif`, the ATIF SDK harbor installs with it.
 
 **The ATIF models are vendored.** The data classes from `harbor.models.trajectories`
 (RFC 0001) and `harbor.utils.trajectory_validator` live in
-`atif_converter.domain.atif`, copied from harbor 0.28.0 under Apache-2.0. Each file
+`atif_converter.domain.atif`, copied from harbor 0.31.0 under Apache-2.0. Each file
 carries an attribution header and is otherwise upstream's file byte for byte, with
 the import path rewritten; ruff and ty skip the directory so no formatter rewrites
 it into ours. `UPSTREAM_VERSION` in its `__init__` records the release, and `meta.json`
 stamps it as `harbor_version`. The conversion from a Claude Code session or a Codex
 rollout to a `Trajectory` is ours, in `atif_converter.domain.claude_code_conversion`
 and `atif_converter.domain.codex_conversion`, ported from harbor and held to parity
-with harbor 0.28.0. One thing harbor 0.28.0 does is not ported: given a directory that holds a
+with harbor 0.31.0. One thing harbor does since 0.28.0 is not ported: given a directory that holds a
 Codex thread and the sub-agent threads it spawned, harbor nests each child's trajectory in its
 parent's and adds the child's totals to the parent's. Here one rollout is one session. The
 oracle stages one rollout alone, where harbor nests nothing, so the two agree, and

@@ -219,12 +219,18 @@ History:
   and its session gains ``total_cost_usd`` with the same label in
   ``final_metrics.extra``. No other model's rate changes. The models' Amazon
   Bedrock ids stay unpriced.
+* 19: ``meta.json`` records ``harbor_version`` 0.31.0. The vendored models and
+  validator are harbor 0.31.0's, which are harbor 0.28.0's byte for byte, and
+  no release between them changed what harbor's conversion of a Claude Code
+  session or a Codex rollout writes, so no trajectory, edge, session event or
+  loss report changes: the one byte that moves is the release ``meta.json``
+  names.
 """
 
 from __future__ import annotations
 
 from typing import Final
 
-CONVERTER_SCHEMA_VERSION: Final = 18
+CONVERTER_SCHEMA_VERSION: Final = 19
 
 __all__ = ["CONVERTER_SCHEMA_VERSION"]

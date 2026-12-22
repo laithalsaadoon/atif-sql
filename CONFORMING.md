@@ -43,7 +43,7 @@ look is never a pass.
 | `atif` | `atif` | `upstream-release` | never drift; `not-run` when harbor could not be installed |
 | | | `vendored-models` | a vendored model or validator file differs from that harbor release, or the files match and the recorded release is older |
 | | | `json-schema` | the `Trajectory` JSON Schema differs from upstream's |
-| | | `spec-version` | upstream accepts or writes an ATIF version the vendored models do not, or rejects the version a converter stamps |
+| | | `spec-version` | upstream accepts or writes an ATIF version the vendored models do not, rejects the version a converter stamps, writes an ATIF major version nobody here has read, or no longer writes the converters' major version |
 | | | `validate-output` | upstream's validator rejects what the converter writes |
 | `engine` | `engine` | `materialize` | a session that converts is not in the corpus, or is stored differently from the converter's output |
 | | | `lake` | the lake did not load, or `lake verify` finds a difference |
@@ -306,6 +306,28 @@ harbor changed a model, the validator, or the spec version.
   `claude_code_conversion.py`, `_SCHEMA_VERSION` in `codex_conversion.py`) is a decision,
   because the stamp tells a reader which fields to expect. When upstream rejects the stamped
   version the row says so, and the edit is no longer optional.
+  The row also asks the release which ATIF major versions it writes, because a release
+  can write a second one through another package and leave every vendored file as it
+  was. harbor 0.30.0 and 0.31.0 do: each requires the `atif` SDK (`atif[pydantic]>=2.0,<2.1`, with
+  models of its own for ATIF v2.0) and, for every job that leaves `atif_versions` unset,
+  a trial of an agent the SDK has an adapter for (Claude Code and Codex among them)
+  writes `trajectory.atif.jsonl` and `trajectory.atif-e.jsonl` beside the ATIF v1
+  `trajectory.json`, which it still writes. `--atif-version` is hidden in both releases'
+  help, and only a job that asks for major version 2 alone drops the v1 file. harbor
+  0.28.0 and 0.29.0 have no such setting. A major version the release offers that is
+  neither the converters' own nor listed in `ATIF_MAJORS_NOT_YET_HELD`
+  (`conformance/atif_conformance/legs/atif.py`) is drift: read what the release writes
+  and who gets it, then either read and write it here or list it there with what was
+  read. A listed one is named in the passing row on every run. Major version 2 is
+  listed. atif-sql reads and writes ATIF v1 today: the converters stamp `ATIF-v1.7`,
+  the vendored models and validator hold ATIF-v1.0 to ATIF-v1.8 and are still
+  upstream's byte for byte, and no stored trajectory, lake row or query changed with
+  the harbor releases that write v2, because atif-sql converts sessions itself and
+  reads no file harbor writes. The maintainer decided that atif-sql follows ATIF v2.
+  Reading and writing it is a change of its own, and the entry stays in the list, and
+  in every report, until that change deletes it. The row turns to drift again when a release
+  stops offering major version 1, or when its Claude Code or Codex agent stops writing
+  it, because the parity oracle then has no upstream conversion to compare with.
 - **`validate-output`**: upstream's validator rejects what the converter writes. Re-vendor
   first; if the row stays, fix the conversion or the enrichment that emits the field the
   message names.
@@ -393,7 +415,20 @@ The ATIF and engine legs build their harbor environment under this repository's
 `[tool.uv] exclude-newer = "72 hours"` rule. A harbor release less than 72 hours old cannot
 be installed, so its rows are `not-run` and name the window, and "the newest release" means
 the newest one at least 72 hours old. The daily workflow tests the release again once the
-window has passed.
+window has passed. The one exception is a release that an `exclude-newer-package` entry
+for harbor in the root `pyproject.toml` admits, up to the instant the entry states: the
+legs resolve under that entry too, and the `upstream-release` row names it, with
+`--harbor-version` and without. harbor 0.31.0 is admitted that way, by the maintainer's
+decision, until the window reaches it. Adding such an entry is the maintainer's call and
+never a way to clear a `not-run` row.
+
+uv reads such an entry as harbor's cutoff in place of the window. Until the window reaches
+the instant it states (72 hours after it), that only admits more. Left in place after that,
+it keeps out every harbor release uploaded later, however old: "the newest release" stops
+at the admitted one, and a newer release asked for by version is `not-run`. The
+`upstream-release` row then says the entry is past its time and to delete it, and on the
+`not-run` row its fix-here line names `tool.uv.exclude-newer-package` in `pyproject.toml`.
+That is the row to act on: delete the line and run `uv lock`.
 
 ## What the workflow does with a new release
 
@@ -523,6 +558,11 @@ you suspect the stand-in is hiding a shape the real API produces.
   `conformance/scenarios/`.
 - The analytics views and macros are not part of `views-bind` and `examples`: they read the
   output of the analyze pipelines, which no session produces.
+- ATIF v2 is not checked yet. atif-sql follows it by the maintainer's decision, and at
+  this commit it reads and writes ATIF v1 (`ATIF-v1.7`). The `spec-version` row says
+  that a harbor release writes v2, and until atif-sql reads and writes it nothing
+  compares a trajectory here with the `atif` SDK's v2 models, its adapters for Claude
+  Code and Codex, or its upgrade of a v1 document.
 - An ATIF field with no column in the lake is not compared, because there is nothing to
   compare it with. A step's reasoning is one: the convert leg checks that the trajectory
   carries it, and no view has a column for it.

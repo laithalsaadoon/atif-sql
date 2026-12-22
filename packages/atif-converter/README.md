@@ -1,7 +1,7 @@
 # atif-converter
 
 Converts Claude Code session JSONL and Codex rollouts into ATIF trajectories
-(converters ported from harbor and held to parity with harbor 0.28.0, on harbor's ATIF models vendored in
+(converters ported from harbor and held to parity with harbor 0.31.0, on harbor's ATIF models vendored in
 `atif_converter.domain.atif`), and owns the FIDELITY POLICY: the known upstream
 conversion gaps are encoded as `atif_converter.domain.fidelity.FidelityGap` (six
 for Claude Code, plus one retired number and three members that aren't harbor's:
@@ -11,7 +11,7 @@ for Claude Code, plus one retired number and three members that aren't harbor's:
 stored one, or has no stored one in the same record to compare with) and
 `atif_converter.domain.codex_fidelity.CodexFidelityGap` (ten for Codex),
 and every conversion is audited into a `LossReport` (raw-side census vs
-converted output). harbor is a dev dependency only; the tests pin harbor 0.28.0
+converted output). harbor is a dev dependency only; the tests pin harbor 0.31.0
 behavior and hold the vendored models to it, so they are the drift alarm for a
 harbor bump.
 
@@ -46,9 +46,9 @@ the split in `usage.cache_creation` (`ephemeral_5m_input_tokens` and
 `cache_creation_input_token_cost_above_1hr`, which is 1.6 times the base
 write rate in every entry of the current table that carries one. A model with
 no 1-hour rate, a step with no split, and writes the split doesn't cover bill
-at the base write rate. harbor does the same since 0.28.0, the release the
-tests pin, so the parity oracle holds the cost of a step with 1-hour writes
-equal to harbor's.
+at the base write rate. harbor does the same since 0.28.0, and the tests pin
+harbor 0.31.0, so the parity oracle holds the cost of a step with 1-hour
+writes equal to harbor's.
 
 Anything else (a `provider/model` string, a fine-tune id, a `tiered_pricing`
 table, a model the table doesn't hold) is unpriced, and so is its step: harbor

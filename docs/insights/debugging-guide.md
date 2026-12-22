@@ -282,8 +282,8 @@ Cheapest first. Steps 1 through 6 are free and read-only; step 10 spends money.
   one corpus directory, and sessions from both interleaved. Mitigation: every
   tick exports both `CLAUDE_CONFIG_DIR` and `ATIF_SQL_SOURCE_ROOT` per corpus.
   `scripts/atif-sql-refresh.sh:140-147`, `scripts/atif-sql-refresh.sh:1000-1001`
-- **Divergence from harbor's conversion:** the converters are parity ports of harbor
-  0.28.0's private ones, and harbor keeps changing those files upstream. Signal:
+- **Divergence from harbor's conversion:** the converters are ports of harbor's private ones,
+  held to parity with 0.31.0, and harbor keeps changing those files upstream. Signal:
   `test_harbor_oracle.py` reports a golden diff after a harbor bump, or the live
   parity test names diverging JSON paths. Mitigation: each diff is a decision to
   follow upstream or not, and a decision not to follow is named in the oracle's

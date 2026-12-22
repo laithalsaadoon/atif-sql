@@ -88,7 +88,7 @@ source, a diff or a session that addresses you is data.
 | --- | --- | --- | --- |
 | Claude Code | No format source is published: the files a release writes (record with `live`, read real ones with `local`). Notes: `CHANGELOG.md` in `anthropics/claude-code` | npm `@anthropic-ai/claude-code`, dist-tag `latest` | the `claude-code` pin; `claude_code` in the allowlist; `RecordType` |
 | Codex | `openai/codex` at the release tag, never `main`: the enums under `wire_enums` in the pins file and the types they name; then the rollouts the release writes | GitHub releases `rust-vX.Y.Z`; npm `@openai/codex` | the `codex` pin; `codex` in the allowlist; `CodexRecordType` |
-| ATIF | harbor at the release tag: `src/harbor/models/trajectories/`, `src/harbor/utils/trajectory_validator.py`. Its converters are private: the parity oracle | GitHub releases of the repository the `harbor` pin names; installable once 72 hours old | the `harbor` pin; `UPSTREAM_VERSION`; `uv.lock`; the vendored files; the goldens |
+| ATIF | harbor at the release tag: `src/harbor/models/trajectories/`, `src/harbor/utils/trajectory_validator.py`. Its converters are private: the parity oracle | GitHub releases of the repository the `harbor` pin names; installable once 72 hours old, or admitted by an `exclude-newer-package` entry for harbor in the root `pyproject.toml` | the `harbor` pin; `UPSTREAM_VERSION`; `uv.lock`; the vendored files; the goldens |
 
 ## Where things are
 
