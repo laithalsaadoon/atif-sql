@@ -1,0 +1,15 @@
+{
+  "schema_version": "ATIF-v1.7",
+  "trajectory_id": "root-only-traj-id",
+  "agent": {
+    "name": "test-agent",
+    "version": "1.0.0"
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "source": "user",
+      "message": "hi"
+    }
+  ]
+}
