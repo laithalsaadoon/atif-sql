@@ -22,7 +22,14 @@ What a reader of ATIF v2 owes a document, and where each is kept here:
   trajectories arrive in several documents, each repeating the session record,
   ends as one ``sessions`` row.
 
-Nothing is dropped. Every value of a record is placed by walking the record
+Nothing a record holds is dropped, with two exceptions that are stated
+rather than silent: the ``meta`` record's ``manifest`` (a preview of the
+document's own records, which goes stale the moment a stored document is
+upserted), and a record of an unknown type, which the SDK's reader removes
+before this module sees the document. Every other member of the ``meta``
+record is kept as one ``extensions`` row under
+:data:`~atif_duck.domain.spine.META_NAMESPACE`. Every value of every other
+record is placed by walking the record
 beside the table's column types (:class:`~atif_duck.domain.spine.SpineType`):
 a key the table has a column or a struct field for goes there, a ``JSON``
 column takes its whole value, ``step.actions[]`` becomes ``actions`` rows with
@@ -62,6 +69,7 @@ from atif_duck.domain.spine import (
     LAKE_STEP_ID,
     LAKE_STEP_KEY,
     LAKE_SUBAGENT_ID,
+    META_NAMESPACE,
     SESSIONS,
     SPINE_TABLE_NAMES,
     SPINE_TABLES,
@@ -87,6 +95,10 @@ SESSION_STEP_ID_KEY: Final = "session_step_id"
 SUBAGENT_REASON: Final = "subagent"
 
 _META: Final = "meta"
+#: The ``meta`` members that are not kept as the meta row's ``data``: the two
+#: the builder reads (the version is a column of every row, and the document
+#: type is the one this builder takes), and the manifest.
+_META_NOT_KEPT: frozenset[str] = frozenset({"schema_version", "document_type", "manifest"})
 _SESSION: Final = "session"
 _TRAJECTORY: Final = "trajectory"
 _STEP: Final = "step"
@@ -157,6 +169,7 @@ class SpineRowBuilder:
     )
     _extensions: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     _unmapped: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    _meta_rows: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     _skipped: dict[str, int] = field(default_factory=dict[str, int])
 
     def add_document(
@@ -180,8 +193,33 @@ class SpineRowBuilder:
             raise SpineDocumentError(msg)
         schema_version = meta.get("schema_version")
         version = schema_version if isinstance(schema_version, str) else None
+        self._add_meta(first or {}, meta, version)
         for record in iterator:
             self._add_record(record, version, document_path)
+
+    def _add_meta(
+        self, record: Mapping[str, Any], meta: Mapping[str, Any], schema_version: str | None
+    ) -> None:
+        """Keep what the ``meta`` record carries beside its version, its type and its manifest."""
+        kept = {
+            key: value
+            for key, value in meta.items()
+            if key not in _META_NOT_KEPT and value is not None
+        }
+        if kept:
+            self._meta_rows.append(
+                {
+                    "schema_version": schema_version,
+                    "session_id": None,
+                    "trajectory_id": None,
+                    "namespace": META_NAMESPACE,
+                    "data": kept,
+                }
+            )
+        context = _Context(_META, schema_version, None, None)
+        for key, value in record.items():
+            if key not in {"type", _META}:
+                self._keep_unmapped(context, key, value)
 
     def _add_record(
         self, record: Mapping[str, Any], schema_version: str | None, document_path: str | None
@@ -372,6 +410,7 @@ class SpineRowBuilder:
         extensions: list[dict[str, Any]] = []
         for index, row in enumerate(self._extensions):
             extensions.append({**row, "extension_index": index})
+        extensions.extend(self._meta_rows)
         # In an order the records' own order does not decide: a reader takes
         # steps interleaved, and the same document must load to the same rows.
         extensions.extend(sorted(self._unmapped, key=_unmapped_order))

@@ -42,6 +42,7 @@ from atif_duck.domain.spine import (
     EXTENSIONS,
     LAKE_SESSION_ROOT,
     LAKE_STEP_ID,
+    META_NAMESPACE,
     SESSIONS,
     SPINE_TABLES,
     STEPS,
@@ -92,16 +93,84 @@ def test_the_reference_session_fills_the_tables_as_the_projection_describes(tmp_
         TRAJECTORIES: 2,
         STEPS: 4,
         ACTIONS: 1,
-        EXTENSIONS: 1,
+        EXTENSIONS: 2,
     }
     (action,) = tables[ACTIONS]
     assert action["action_index"] == 0
     assert action["canonical"]["type"] == "shell_command"
     assert [row[LAKE_SESSION_ROOT] for row in tables[TRAJECTORIES]] == [True, False]
     assert sorted(row[LAKE_STEP_ID] for row in tables[STEPS]) == [1, 2, 3, 4]
-    (extension,) = tables[EXTENSIONS]
+    # The document's one extension record, then what its meta record carried.
+    extension, meta = tables[EXTENSIONS]
     assert extension["extension_index"] == 0
     assert extension["namespace"]
+    assert meta["namespace"] == META_NAMESPACE
+    assert meta["extension_index"] is None
+    assert meta["data"] == {"create_time": records[0]["meta"]["create_time"]}
+
+
+# ---------------------------------------------------------------------------
+# The meta record
+# ---------------------------------------------------------------------------
+
+
+def _with_meta_members() -> list[dict[str, Any]]:
+    """The reference session with a meta record that carries everything a meta record may."""
+    records = copy.deepcopy(read_records(REFERENCE_TRAJECTORIES))
+    records[0]["meta"]["extensions"] = {"com.example.converter": {"converted_from": "ATIF-v1.6"}}
+    records[0]["meta"]["future_hint"] = "v2.1-preview"
+    records[0]["envelope_key"] = {"kept": True}
+    return records
+
+
+def test_what_the_meta_record_carries_is_kept_in_one_row(tmp_path: Path) -> None:
+    records = _with_meta_members()
+    tables = _load([records], tmp_path / "staged")
+    assert dropped_paths([records], tables) == []
+    (meta,) = [row for row in tables[EXTENSIONS] if row["namespace"] == META_NAMESPACE]
+    assert meta["data"] == {
+        "create_time": records[0]["meta"]["create_time"],
+        "extensions": {"com.example.converter": {"converted_from": "ATIF-v1.6"}},
+        "future_hint": "v2.1-preview",
+    }
+    assert meta["schema_version"] == "ATIF-v2.0"
+    # The manifest is the one member that is not kept: it previews the file's own records.
+    assert "manifest" in records[0]["meta"]
+    assert "manifest" not in json.dumps([row["data"] for row in tables[EXTENSIONS]])
+    (envelope,) = [
+        row["data"]
+        for row in tables[EXTENSIONS]
+        if row["namespace"] == UNMAPPED_NAMESPACE and row["data"]["record"] == "meta"
+    ]
+    assert envelope == {"record": "meta", "path": "envelope_key", "value": {"kept": True}}
+
+
+def test_a_meta_record_with_nothing_of_its_own_adds_no_row(tmp_path: Path) -> None:
+    records = [META, *read_records(REFERENCE_TRAJECTORIES)[1:]]
+    tables = _load([records], tmp_path / "staged")
+    assert [
+        row["namespace"] for row in tables[EXTENSIONS] if row["namespace"] == META_NAMESPACE
+    ] == []
+    assert dropped_paths([records], tables) == []
+
+
+def test_the_check_reports_a_meta_member_when_the_meta_row_is_taken_away(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GUARD: the comparison reads the first record too, and names what is missing from it."""
+    records = _with_meta_members()
+
+    def keep_nothing(*_args: object) -> None:
+        """Stand in for the meta row: keep nothing of the meta record."""
+
+    monkeypatch.setattr(SpineRowBuilder, "_add_meta", keep_nothing)
+    dropped = dropped_paths([records], _load([records], tmp_path / "staged"))
+    assert dropped == [
+        "meta.create_time",
+        "meta.extensions.com.example.converter.converted_from",
+        "meta.future_hint",
+        "meta.envelope_key.kept",
+    ]
 
 
 # ---------------------------------------------------------------------------

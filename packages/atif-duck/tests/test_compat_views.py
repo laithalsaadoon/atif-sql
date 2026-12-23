@@ -327,7 +327,8 @@ class TestNativeDocuments:
             "atif_trajectories": 2,
             "atif_steps": 4,
             "atif_actions": 1,
-            "atif_extensions": 1,
+            # The document's one extension record, and what its meta record carried.
+            "atif_extensions": 2,
         }
         # A timestamp with an offset is stored as the instant it names.
         assert _all(con, "SELECT count(*) FROM steps WHERE ts IS NOT NULL") == [(4,)]

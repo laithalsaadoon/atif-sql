@@ -50,7 +50,7 @@ from atif_duck.domain.session_documents import (
     session_keys,
     split_sessions,
 )
-from atif_duck.domain.spine import EXTENSION_NAMESPACE
+from atif_duck.domain.spine import EXTENSION_NAMESPACE, META_NAMESPACE
 from atif_duck.domain.spine_rows import SESSION_STEP_ID_KEY, build_rows
 from atif_duck.domain.v1_bridge import (
     INLINE_STEP_ID_KEY,
@@ -111,10 +111,21 @@ class TestReading:
         trajectories = records_from_file(REFERENCE_TRAJECTORIES)
         assert events.source_format == FORMAT_V2_EVENTS
         assert _kinds(events.records) == _kinds(trajectories.records)
-        assert (
-            build_rows([(events.records, None)]).tables
-            == build_rows([(trajectories.records, None)]).tables
-        )
+        from_events = build_rows([(events.records, None)]).tables
+        from_trajectories = build_rows([(trajectories.records, None)]).tables
+        # The two files were written at different times, and say so in their
+        # meta records; every row a record of the session makes is the same.
+        own_meta = [
+            row for row in from_trajectories["extensions"] if row["namespace"] == META_NAMESPACE
+        ]
+        assert [row["data"] for row in own_meta] == [
+            {"create_time": read_records(REFERENCE_TRAJECTORIES)[0]["meta"]["create_time"]}
+        ]
+        for tables in (from_events, from_trajectories):
+            tables["extensions"] = [
+                row for row in tables["extensions"] if row["namespace"] != META_NAMESPACE
+            ]
+        assert from_events == from_trajectories
 
     def test_a_file_is_recognized_by_its_first_line_not_its_name(self, tmp_path: Path) -> None:
         renamed = tmp_path / "notes.txt"

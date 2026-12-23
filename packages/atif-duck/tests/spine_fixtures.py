@@ -12,7 +12,11 @@ where the loader's rules put it:
   ``action_index``;
 * a top-level extension record in ``extensions`` under its namespace;
 * a value the typed tables have no column for in ``extensions`` under the
-  unmapped namespace, with the record and path it came from.
+  unmapped namespace, with the record and path it came from;
+* a member of the ``meta`` record in the ``extensions`` row under the meta
+  namespace, at the same path. Its ``schema_version`` is a column of every
+  row; its ``document_type`` and its ``manifest`` are the two members the
+  loader does not keep (:data:`META_NOT_KEPT`).
 
 An empty list is "nothing was dropped". The tests that use it also plant a
 key and take the loader's router away, to show the list is not always empty.
@@ -31,6 +35,7 @@ import duckdb
 from atif_duck.domain.spine import (
     ACTIONS,
     EXTENSIONS,
+    META_NAMESPACE,
     SESSIONS,
     SPINE_TABLE_NAMES,
     SPINE_TABLES,
@@ -205,6 +210,10 @@ def _path_text(path: Sequence[Any]) -> str:
     return text
 
 
+#: The ``meta`` members the loader does not keep as a value of their own.
+META_NOT_KEPT = frozenset({"schema_version", "document_type", "manifest"})
+
+
 def dropped_paths(
     documents: Sequence[Sequence[Mapping[str, Any]]],
     tables: Mapping[str, Sequence[Mapping[str, Any]]],
@@ -216,7 +225,12 @@ def dropped_paths(
     actions = {
         (row["trajectory_id"], row["step_id"], row["action_index"]): row for row in tables[ACTIONS]
     }
-    extensions = [row for row in tables[EXTENSIONS] if row["namespace"] != UNMAPPED_NAMESPACE]
+    extensions = [
+        row
+        for row in tables[EXTENSIONS]
+        if row["namespace"] not in {UNMAPPED_NAMESPACE, META_NAMESPACE}
+    ]
+    metas = [row["data"] for row in tables[EXTENSIONS] if row["namespace"] == META_NAMESPACE]
     unmapped: dict[tuple[Any, ...], Any] = {}
     for row in tables[EXTENSIONS]:
         if row["namespace"] == UNMAPPED_NAMESPACE:
@@ -254,6 +268,20 @@ def dropped_paths(
                 dropped.append(f"{label}.{_path_text(path)}")
 
     for records in documents:
+        head = records[0]
+        meta = {key: value for key, value in head["meta"].items() if key not in META_NOT_KEPT}
+        for path, leaf in _leaves(meta):
+            if not any(_same(leaf, _walk(data, path)) for data in metas):
+                dropped.append(f"meta.{_path_text(path)}")
+        envelope = {key: value for key, value in head.items() if key not in {"type", "meta"}}
+        check("meta", "meta", None, None, None, envelope)
+        versions = {
+            row["schema_version"]
+            for name in (SESSIONS, TRAJECTORIES, EXTENSIONS)
+            for row in tables[name]
+        }
+        if versions and head["meta"].get("schema_version") not in versions:
+            dropped.append("meta.schema_version")
         for record in records[1:]:
             kind = record.get("type")
             session_id, trajectory_id = record.get("session_id"), record.get("trajectory_id")
@@ -309,6 +337,7 @@ def dropped_paths(
 
 __all__ = [
     "INVALID_TRAJECTORIES",
+    "META_NOT_KEPT",
     "META_RECORD",
     "READER_CASES",
     "REFERENCE_EVENTS",

@@ -62,6 +62,14 @@ EXTENSION_NAMESPACE: Final = "io.github.laithalsaadoon.atif-sql"
 #: ``{record, trajectory_id, step_id, action_id, path, value}``.
 UNMAPPED_NAMESPACE: Final = f"{EXTENSION_NAMESPACE}.unmapped"
 
+#: The namespace of the ``extensions`` row that holds what a document's
+#: ``meta`` record carried beside its ``schema_version`` and ``document_type``
+#: (``create_time``, the document's own ``extensions``, a field a later ATIF
+#: minor added): ``data`` is those members as they were written. The
+#: ``manifest`` is not among them: it is a preview of the document's own
+#: records, and a stored session's document is upserted record by record.
+META_NAMESPACE: Final = f"{EXTENSION_NAMESPACE}.meta"
+
 #: ``extensions`` columns. ``extension_index`` is the record's position among
 #: the document's extension records, so their order survives the load.
 EXTENSION_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -343,6 +351,7 @@ __all__ = [
     "LAKE_STEP_KEY",
     "LAKE_SUBAGENT_ID",
     "LAKE_TS",
+    "META_NAMESPACE",
     "SESSIONS",
     "SPINE_RELATION_PREFIX",
     "SPINE_TABLES",

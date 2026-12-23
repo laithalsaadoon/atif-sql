@@ -367,6 +367,11 @@ class TestAgentCommands:
         )
         assert len(rows) == 1
         extensions = run_json(
-            capsys, query, "SELECT namespace FROM atif_extensions", corpus_root=ingested
+            capsys,
+            query,
+            "SELECT namespace FROM atif_extensions ORDER BY extension_index NULLS LAST",
+            corpus_root=ingested,
         )
-        assert len(extensions) == 1
+        # The document's one extension record, then what its meta record carried.
+        assert len(extensions) == 2
+        assert extensions[1] == {"namespace": "io.github.laithalsaadoon.atif-sql.meta"}
