@@ -162,6 +162,9 @@ DIFFERENCES: Final[dict[str, dict[str, tuple[str, str]]]] = {
         "response_ids": RESPONSE_IDS,
         "cost": COST,
     },
+    # The official adapter reads no ``images`` list either: both sides carry the stand-in
+    # picture the record holds, and the count of the listed images is not a facet.
+    "stored_images": {"response_ids": RESPONSE_IDS, "cost": COST},
 }
 
 

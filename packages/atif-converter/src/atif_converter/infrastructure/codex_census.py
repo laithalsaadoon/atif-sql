@@ -31,6 +31,7 @@ from atif_converter.domain.codex_fidelity import (
     CODEX_CONVERTIBLE_ITEM_TYPES,
     CodexRecordType,
     inherited_record_flags,
+    stored_image_count,
 )
 
 _KNOWN_TYPES: dict[str, CodexRecordType] = {
@@ -53,6 +54,10 @@ class CodexSessionCensus:
     parent thread. They are in ``record_counts``, because they are lines of
     the file and of edges.jsonl, and in neither ``convertible_items`` nor
     ``item_type_counts``, because the conversion drops them unread.
+
+    ``stored_images`` are the images the rollout's own records say Codex kept
+    in its image store, where the record holds a stand-in picture. The ATIF v2
+    use case names them in its loss report.
     """
 
     session_jsonl: Path
@@ -60,6 +65,7 @@ class CodexSessionCensus:
     item_type_counts: dict[str, int] = field(default_factory=dict)
     convertible_items: int = 0
     inherited_records: int = 0
+    stored_images: int = 0
 
     @property
     def response_items(self) -> int:
@@ -89,12 +95,14 @@ def codex_census_from_records(
     convertible = 0
     flags = inherited_record_flags([record for record, _source_file in records])
     inherited = 0
+    stored_images = 0
     for position, (record, _source_file) in enumerate(records):
         record_type = _record_type(record)
         counts[record_type] = counts.get(record_type, 0) + 1
         if flags is not None and flags[position]:
             inherited += 1
             continue
+        stored_images += stored_image_count(record)
         if record_type is not CodexRecordType.RESPONSE_ITEM:
             continue
         payload = record.get("payload")
@@ -110,4 +118,5 @@ def codex_census_from_records(
         item_type_counts=item_counts,
         convertible_items=convertible,
         inherited_records=inherited,
+        stored_images=stored_images,
     )

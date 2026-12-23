@@ -593,6 +593,71 @@ def reasoning_outside_output() -> list[dict[str, Any]]:
     return rollout.records
 
 
+#: A small PNG in base64: the stand-in a record holds where Codex stored the image elsewhere.
+STAND_IN_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAYAAAACCAIAAAD0PzoJAAAADklEQVR42mOIwgAMmEIA8J4MqZBJPyIAAAAASUVORK5CYII="
+
+
+def stored_image(
+    pointer: str,
+    digit: str,
+    *,
+    prefix: str = "data:image/png;base64,",
+    dimensions: tuple[int, int] | None = (8, 8),
+) -> dict[str, Any]:
+    """One entry of a line's ``images`` list: where the image was, and what Codex kept of it."""
+    entry: dict[str, Any] = {"pointer": pointer, "digest": digit * 64, "prefix": prefix}
+    if dimensions is not None:
+        entry["dimensions"] = list(dimensions)
+    return entry
+
+
+def stored_images() -> list[dict[str, Any]]:
+    """A prompt with an image attached and an image the agent drew, both kept in Codex's image store.
+
+    Each record holds a stand-in picture where its image was, and its line
+    lists the stored image under ``images``, beside ``payload``.
+    """
+    rollout = Rollout()
+    rollout.start_turn()
+    rollout.add(
+        "response_item",
+        {
+            "type": "message",
+            "id": "msg_image",
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": '<image name=[Image #1] path="swatch.png">'},
+                {
+                    "type": "input_image",
+                    "image_url": f"data:image/png;base64,{STAND_IN_PNG}",
+                    "detail": "high",
+                },
+                {"type": "input_text", "text": "</image>"},
+                {"type": "input_text", "text": "Say which color the swatch is, then draw one."},
+            ],
+        },
+        images=[stored_image("/payload/content/1/image_url", "a")],
+    )
+    rollout.add(
+        "event_msg",
+        {
+            "type": "item_completed",
+            "turn_id": TURN,
+            "item": {
+                "type": "ImageGeneration",
+                "id": "ig_0001",
+                "status": "completed",
+                "result": STAND_IN_PNG,
+            },
+        },
+        images=[stored_image("/payload/item/result", "b", prefix="", dimensions=None)],
+    )
+    rollout.assistant("The swatch is a flat blue, and a second one like it is drawn.")
+    rollout.close("resp_1", usage_block(700, 14))
+    rollout.complete()
+    return rollout.records
+
+
 #: Every rollout, by name.
 ROLLOUTS: dict[str, Callable[[], list[dict[str, Any]]]] = {
     "plain_exchange": plain_exchange,
@@ -609,6 +674,7 @@ ROLLOUTS: dict[str, Callable[[], list[dict[str, Any]]]] = {
     "exclusive_input_tokens": exclusive_input_tokens,
     "response_without_items": response_without_items,
     "reasoning_outside_output": reasoning_outside_output,
+    "stored_images": stored_images,
 }
 
 

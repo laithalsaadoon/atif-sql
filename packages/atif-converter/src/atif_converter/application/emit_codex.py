@@ -18,6 +18,9 @@ converted (it became at least one event), captured (it is a session event
 and nothing else) or dropped. It no longer names what ATIF v2 has a place
 for: a compaction is a step, a record's id is its event's id, encrypted
 reasoning is a reasoning part, and a ``developer`` message keeps its role.
+It names one loss the ATIF v1 use case does not: the images a rollout's own
+lines list as kept in Codex's image store, which no reader here opens
+(``CodexFidelityGap.IMAGES_STORED_OUTSIDE_ROLLOUT``).
 """
 
 from __future__ import annotations
@@ -82,6 +85,8 @@ def _loss_report(census: CodexSessionCensus, *, converted: int, captured: int) -
         gaps.add(CodexFidelityGap.INTER_AGENT_METADATA_DROPPED)
     if census.inherited_records:
         gaps.add(CodexFidelityGap.INHERITED_HISTORY_DROPPED)
+    if census.stored_images:
+        gaps.add(CodexFidelityGap.IMAGES_STORED_OUTSIDE_ROLLOUT)
     for item_type, gap in _ITEM_TYPE_GAPS.items():
         if census.item_type_counts.get(item_type):
             gaps.add(gap)

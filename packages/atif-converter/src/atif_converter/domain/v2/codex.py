@@ -175,6 +175,8 @@ else a completed ``ContextCompaction``      compaction, made from the richest re
                                             ``action.extensions[ns]``
 ``task_complete`` / ``turn_aborted``        ``step.stop_reason``, ``trajectory.status``
 ``error`` events                            a ``system`` step with ``error``
+a line's top-level ``images`` list          ``trajectory.extensions[ns].stored_image_count``:
+                                            how many images the rollout's own lines list
 ==========================================  ====================================================
 
 ``ns`` is :data:`~atif_converter.domain.v2.EXTENSION_NAMESPACE`. The
@@ -186,6 +188,12 @@ Not carried: a tool call's unparsed argument text beside its parsed
 cost member in ``token_count.info`` (Codex writes none:
 :mod:`.codex_usage`), and the records the loss report names as dropped. A sub-agent rollout's inherited
 records are not read at all (:func:`~atif_converter.domain.codex_fidelity.inherited_record_flags`).
+
+A line that lists ``images`` names images Codex kept in its image store, and
+its record holds a stand-in picture where each one was. That store is not
+read: the stand-in is the image the step or the action carries, and the
+trajectory counts the listed images
+(:func:`~atif_converter.domain.codex_fidelity.stored_image_count`).
 """
 
 from __future__ import annotations
@@ -200,7 +208,7 @@ from typing import Any, Final
 from atif_converter.domain.blobs import BlobIndex, BlobRef
 from atif_converter.domain.codex_conversion import structured_output_text
 from atif_converter.domain.codex_enrichment import message_text
-from atif_converter.domain.codex_fidelity import inherited_record_flags
+from atif_converter.domain.codex_fidelity import inherited_record_flags, stored_image_count
 from atif_converter.domain.codex_nested_calls import (
     VIA_EXEC,
     nested_result_content,
@@ -216,6 +224,7 @@ from atif_converter.domain.v2 import (
     STEP_SESSION_STEP_ID,
     TRAJECTORY_AGENT_ID,
     TRAJECTORY_LINK_SOURCE,
+    TRAJECTORY_STORED_IMAGES,
 )
 from atif_converter.domain.v2.claude_code_step_keys import StepKey
 from atif_converter.domain.v2.codex_calls import (
@@ -1433,14 +1442,18 @@ def _counts(
         counts[TRAJECTORY_COPIED_RECORDS] = sum(
             1 for position in range(copied.start + 1, copied.end) if own[position]
         )
+    stored_images = 0
     for position, record in enumerate(records):
         if not own[position] or not isinstance(record, dict):
             continue
         entry: dict[str, Any] = record  # pyright: ignore[reportUnknownVariableType]
+        stored_images += stored_image_count(entry)
         kind = _obj(entry.get("payload")).get("type")
         member = _COUNTED_ITEMS.get(kind) if isinstance(kind, str) else None
         if entry.get("type") == "response_item" and member is not None:
             counts[member] = counts.get(member, 0) + 1
+    if stored_images:
+        counts[TRAJECTORY_STORED_IMAGES] = stored_images
     return counts
 
 

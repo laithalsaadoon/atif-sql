@@ -293,6 +293,18 @@ History:
   ``copied_record_count``. Text that holds ``NaN``, ``Infinity`` or a number
   too large for a float is kept as text.
 
+  Codex images kept outside the rollout: a rollout line that carries a
+  top-level ``images`` list names images Codex kept in its image store in
+  place of the line's inline ones (Codex 0.180.0's ``rollout_image_blobs``
+  feature, under development and off by default at that release), and the
+  record holds a stand-in picture where each image was. For a rollout whose
+  own records hold such a list, the loss report names
+  ``codex_images_stored_outside_rollout`` under ``gaps_observed`` and the
+  trajectory's ``stored_image_count``, under the atif-sql extension
+  namespace, says how many images the lists name. The store is not read, and
+  the image a step or an action carries for such a member is the stand-in
+  the rollout holds.
+
   Times: a step stamped earlier than the step before it states that step's
   time and keeps its record's own as ``recorded_time``; a record before the
   first dated one takes that record's time, and only a session with no

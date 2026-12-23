@@ -75,6 +75,11 @@ ACTION_EXIT_CODE: Final = "exit_code"
 #: a Codex thread id), and how the link to its spawning call was found.
 TRAJECTORY_AGENT_ID: Final = "agent_id"
 TRAJECTORY_LINK_SOURCE: Final = "link_source"
+#: On a Codex trajectory: how many images the rollout's own records list as
+#: kept in Codex's image store, each leaving a stand-in picture in the record
+#: (:func:`~atif_converter.domain.codex_fidelity.stored_image_count`). Absent
+#: when the rollout lists none. The conformance tool reads it by name.
+TRAJECTORY_STORED_IMAGES: Final = "stored_image_count"
 
 #: The namespaces of top-level ``extension`` records the emitters write.
 LOSS_REPORT_NAMESPACE: Final = f"{EXTENSION_NAMESPACE}.loss_report"
@@ -97,4 +102,5 @@ __all__ = [
     "STEP_SESSION_STEP_ID",
     "TRAJECTORY_AGENT_ID",
     "TRAJECTORY_LINK_SOURCE",
+    "TRAJECTORY_STORED_IMAGES",
 ]

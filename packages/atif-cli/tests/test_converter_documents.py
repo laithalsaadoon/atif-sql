@@ -305,6 +305,29 @@ class TestWhatAtifV2HasNoFieldFor:
             con, "SELECT session_id, agent_id, link_source, spawn_depth FROM subagents"
         ) == [(codex.PARENT_ID, codex.SESSION_ID, "session_meta", 1)]
 
+    def test_a_codex_rollout_that_keeps_images_elsewhere_says_so_in_the_lake(
+        self, tmp_path: Path
+    ) -> None:
+        corpus = codex_corpus(tmp_path, codex.ROLLOUTS["stored_images"]())
+        con = assert_paths_agree(corpus, tmp_path / "lake")
+        # The count is the trajectory's, under atif-sql's namespace: no view has a column for it.
+        assert _all(
+            con,
+            "SELECT json_extract(extensions, "
+            "'$.\"io.github.laithalsaadoon.atif-sql\".stored_image_count')::BIGINT "
+            "FROM atif_trajectories",
+        ) == [(2,)]
+        gaps = _all(
+            con,
+            "SELECT count(*) FROM loss_reports WHERE "
+            "gaps_observed::VARCHAR LIKE '%\"codex_images_stored_outside_rollout\"%'",
+        )
+        assert gaps == [(1,)]
+        # What the lake holds of the attached image is the stand-in the rollout kept.
+        rows = _all(con, "SELECT origin, media_type, width, height, blob_path FROM images")
+        assert [row[:4] for row in rows] == [("user_message", "image/png", 6, 2)]
+        assert (corpus / rows[0][4]).is_file()
+
     def test_a_codex_scripts_commands_keep_their_exit_codes(self, tmp_path: Path) -> None:
         con = staged(codex_corpus(tmp_path, codex.ROLLOUTS["code_mode"]()))
         codes = _all(con, "SELECT count(exit_code) FROM tool_results")

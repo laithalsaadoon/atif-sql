@@ -20,7 +20,9 @@ protocol source of ``openai/codex`` at ``rust-v0.175.0`` and checked against
 harbor 0.28.0's converter, which dispatches on the same six payload types and
 reads none of the three. Gap (11) is harbor 0.28.0's own behavior, followed
 here by the maintainer's decision: a sub-agent rollout's inherited records
-are left out of its steps (:func:`inherited_record_flags`).
+are left out of its steps (:func:`inherited_record_flags`). Gap (12) was read
+off the rollout writer of ``openai/codex`` at ``rust-v0.180.0`` and off a
+rollout that release wrote with its ``rollout_image_blobs`` feature on.
 """
 
 from __future__ import annotations
@@ -172,6 +174,23 @@ class CodexFidelityGap(Enum):
     #: ``trajectory.extra["codex_inherited_record_count"]`` says how many.
     INHERITED_HISTORY_DROPPED = "codex_inherited_history_dropped"
 
+    #: (12) Codex 0.180.0 can keep a rollout's images in a store beside the
+    #: sessions (``rollout-images/images_1.sqlite`` under the Codex home; the
+    #: ``rollout_image_blobs`` feature, under development and off by default
+    #: at that release). The record then holds a small stand-in picture that
+    #: reads "Image unavailable" where the image was, and the line names the
+    #: stored one in a top-level ``images`` list: a JSON pointer to the
+    #: member, a digest of the bytes, the data URL prefix and the dimensions
+    #: (``codex-rs/rollout/src/image_envelope.rs``). The converter reads the
+    #: rollout and never that store, so the image a step or a tool result
+    #: carries for such a member is the stand-in, not the one the session
+    #: held. The ATIF v2 trajectory says how many images the rollout's own
+    #: records name that way, as ``stored_image_count`` under the converter's
+    #: extension namespace (:func:`stored_image_count`,
+    #: :data:`~atif_converter.domain.v2.TRAJECTORY_STORED_IMAGES`). Only the
+    #: ATIF v2 use case reports this gap.
+    IMAGES_STORED_OUTSIDE_ROLLOUT = "codex_images_stored_outside_rollout"
+
 
 #: Gaps every harbor 0.22.0 Codex conversion exhibits regardless of rollout
 #: content — the structural set, mirroring the Claude Code policy's.
@@ -188,6 +207,26 @@ CODEX_STRUCTURAL_GAPS: frozenset[CodexFidelityGap] = frozenset(
 HISTORY_START_KEY = "subagent_history_start_ordinal"
 #: The per-file position Codex stamps on each record of a paginated rollout.
 ORDINAL_KEY = "ordinal"
+
+
+#: The top-level member of a rollout line that lists the images Codex kept in
+#: its image store in place of the line's inline ones (``encode`` in
+#: ``codex-rs/rollout/src/image_envelope.rs``, read at ``rust-v0.180.0``).
+STORED_IMAGES_KEY = "images"
+
+
+def stored_image_count(record: object) -> int:
+    """How many images one rollout line says are kept outside the rollout.
+
+    Codex writes one object per image. An ``images`` member of another kind,
+    or an entry that is not an object, names no image and counts as none.
+    """
+    if not isinstance(record, dict):
+        return 0
+    images = record.get(STORED_IMAGES_KEY)
+    if not isinstance(images, list):
+        return 0
+    return sum(1 for image in images if isinstance(image, dict))
 
 
 def _history_start(records: Sequence[Any]) -> tuple[int, int] | None:
