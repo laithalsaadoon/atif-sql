@@ -711,7 +711,7 @@ string enum value that differs from the schema only in letter case onto the decl
 pydantic validation. A transient error is retried under tenacity, ten attempts at most, and then
 raised as `ProviderUnavailable`. Constructing it builds no client and reads no credential.
 
-`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1044-1431`
+`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1127-1514`
 
 ### `QuiescencePolicy`
 

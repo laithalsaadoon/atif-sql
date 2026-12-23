@@ -412,7 +412,7 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:2773`
    `packages/atif-cli/src/atif_cli/app.py:2972-2983`). A request the host rejects for any other
    reason, an input over the context window for one, is that one unit's: it goes to the retry
    queue with the attempt counted and the run carries on
-   (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1207-1251`).
+   (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1290-1334`).
    One case of that ends the run all the same. When three or more units of a stage are
    rejected with no named cause, no unit of the stage was answered, and none failed another
    way, the stage stops dispatching after that batch, queues those units with the attempt
@@ -484,7 +484,7 @@ the same table and do not share the shape; each has its own section after this o
    `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:282`,
    `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:223`,
    `packages/atif-analytics/src/atif_analytics/application/prompts.py:1086`,
-   `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1178`.
+   `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1261`.
    Dispatch also stops after a sub-batch in which a unit drew `ProviderMisconfigured`, since
    the next one would be rejected the same way
    (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:321-322`).

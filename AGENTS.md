@@ -84,8 +84,8 @@ wheel bundles every member; members under `packages/*`):
   pydantic-ai's `direct.model_request`, built by
   `infrastructure.providers.build_structured_provider`. On Bedrock it speaks
   each vendor's own protocol to `bedrock-runtime` (the OpenAI Responses API
-  for GPT, Anthropic Messages through `InvokeModel` for Claude) and uses
-  neither Converse nor the `bedrock-mantle` endpoint. Retries have one owner,
+  under `/openai/v1`, the Anthropic Messages API under `/anthropic`) and uses
+  none of `InvokeModel`, Converse and the `bedrock-mantle` endpoint. Retries have one owner,
   the adapter's tenacity policy, with each SDK's own retries off. A named
   configuration error (an authentication or permission failure, a model the host
   does not have, a feature the model lacks, a used-up quota, AWS credentials

@@ -168,14 +168,16 @@ anything is sent. The `cohere` embedding provider calls through boto3, which rea
 configuration.
 
 **Permissions on Amazon Bedrock.** Both Bedrock routes of `analyze` call `bedrock-runtime`
-with each vendor's own protocol and are authorized by `bedrock:InvokeModel`. The Claude route
-uses `InvokeModel`. The GPT route uses the OpenAI Responses API, and the AWS user guide
-(`docs.aws.amazon.com/bedrock/latest/userguide/inference.html`, read 2026-12-14) says that
-API checks `bedrock:InvokeModel` on one resource more: the account's default project,
-`arn:aws:bedrock:<region>:<account>:project/default`, beside the inference profile and its
-foundation models. A policy with `Resource: "*"` covers it, and a policy scoped to model ARNs
-has to name it. This was read in AWS documentation and wasn't tested with a scoped policy:
-the calls made while building it ran under a role with broad Bedrock access.
+with each vendor's own protocol, on that protocol's own route: the Anthropic Messages API
+under `/anthropic` for Claude, and the OpenAI Responses API under `/openai/v1` for GPT. The AWS
+user guide (`docs.aws.amazon.com/bedrock/latest/userguide/inference.html`, read 2026-12-14)
+says the Responses API checks `bedrock:InvokeModel` on the inference profile, on its foundation
+models, and on the account's default project,
+`arn:aws:bedrock:<region>:<account>:project/default`. A policy with `Resource: "*"` covers it,
+and a policy scoped to model ARNs has to name the project. The guide's page on the Messages API
+(`.../inference-messages-api.html`, read 2026-12-22) names no action for the `/anthropic`
+route. None of this was tested with a scoped policy: the calls made while building it ran
+under a role with broad Bedrock access.
 
 A run of `analyze` has two ceilings: `--max-sessions` (by default the 50 newest sessions a
 stage) and `--max-cost-usd` (by default 25 dollars across the stages). The dollar ceiling
