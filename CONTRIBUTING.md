@@ -585,6 +585,18 @@ fails until they agree: an enum member in `domain/fidelity.py` or `domain/codex_
 an entry with its disposition in `conformance/known_shapes.json`, and a converter schema
 bump, because the loss report's counts change. `AGENTS.md` ("Conformance") has the steps.
 
+**A fixture, or an id in an example.** Name a session by an id no agent could have written: a
+UUID whose three middle groups are each one digit four times or one digit and three zeros,
+such as `00000000-0000-4000-8000-000000000001` for a Claude Code session and
+`00000000-0000-7000-8000-000000000001` for a Codex one. Both agents name sessions with random
+UUIDs, so an id copied from your own session directory reads like one typed for a test, and
+publishing it says which sessions are yours. Write a fixture's prompts, paths, and tool output
+by hand too, in the shape the agent writes, and never trim them from a real session.
+`packages/atif-cli/tests/test_synthetic_ids.py` reads every file git would commit, compressed
+ones decompressed, and fails on a UUID of any other shape. Version 5 UUIDs pass, because
+neither agent mints them, and so do the few ids the worked example already uses, which that
+file lists.
+
 ## harbor and litellm are test oracles, not dependencies
 
 Neither is installed with atif-sql. Both sit in the root `[dependency-groups] dev`,
