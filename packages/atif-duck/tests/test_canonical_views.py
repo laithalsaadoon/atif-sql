@@ -24,6 +24,7 @@ from typing import Any
 import duckdb
 import pytest
 from duck_fixtures import build_corpus, codex_trajectory, register_via, write_codex_session
+from spine_fixtures import META_RECORD, step_record, tool_action, trajectory_record
 
 from atif_duck.domain.canonical_gap import (
     ALIASES,
@@ -39,12 +40,15 @@ from atif_duck.domain.canonical_gap import (
     NORMALIZER_VERSION,
     extension_namespace,
     gap_canonical,
+    is_code_mode_agent,
     override_canonical,
 )
+from atif_duck.domain.session_documents import document_text
 from atif_duck.domain.spine import EXTENSION_NAMESPACE
 from atif_duck.infrastructure.atif_documents import (
     SEVERITY_ERROR,
     AtifSqlActionNormalizer,
+    records_from_bytes,
     records_from_v1,
     validate_records,
 )
@@ -163,17 +167,30 @@ class TestRuleTable:
             assert extension_namespace(kind) == f"{EXTENSION_NAMESPACE}.{kind}"
 
     def test_the_override_is_one_call_only(self) -> None:
-        assert override_canonical("exec", {"input": "await tools.exec_command({cmd: 'ls'})"}) == {
+        script = {"input": "await tools.exec_command({cmd: 'ls'})"}
+        assert override_canonical("exec", script, agent_name="codex") == {
             "type": "script_exec",
             "script_exec": {
                 "language": "javascript",
                 "source": "await tools.exec_command({cmd: 'ls'})",
             },
         }
-        assert override_canonical("exec", {"cmd": "ls"}) is None
-        assert override_canonical("exec", {"input": "x", "command": "ls"}) is None
-        assert override_canonical("exec", None) is None
-        assert override_canonical("exec_command", {"input": "x"}) is None
+        assert override_canonical("exec", {"cmd": "ls"}, agent_name="codex") is None
+        assert (
+            override_canonical("exec", {"input": "x", "command": "ls"}, agent_name="codex") is None
+        )
+        assert override_canonical("exec", None, agent_name="codex") is None
+        assert override_canonical("exec_command", {"input": "x"}, agent_name="codex") is None
+
+    @pytest.mark.parametrize("agent_name", ["codex", "Codex", "codex-cli", "codex_cli", " codex "])
+    def test_the_override_is_codexs(self, agent_name: str) -> None:
+        assert is_code_mode_agent(agent_name)
+        assert override_canonical("exec", {"input": "code()"}, agent_name=agent_name) is not None
+
+    @pytest.mark.parametrize("agent_name", [None, "", "my-python-harness", "claude-code", "codexa"])
+    def test_another_agents_exec_is_left_to_the_sdk_table(self, agent_name: str | None) -> None:
+        assert not is_code_mode_agent(agent_name)
+        assert override_canonical("exec", {"input": "code()"}, agent_name=agent_name) is None
 
 
 def _action(name: str, arguments: dict[str, Any] | None) -> Any:
@@ -210,9 +227,17 @@ class TestNormalizerChain:
         builtin = atif.BuiltinActionNormalizer().normalize(_action("exec", {"input": "code()"}))
         assert builtin is not None
         assert builtin.type == "shell_command"
-        ours = AtifSqlActionNormalizer().normalize(_action("exec", {"input": "code()"}))
+        ours = AtifSqlActionNormalizer("codex").normalize(_action("exec", {"input": "code()"}))
         assert ours.type == "script_exec"
         assert _stamp(ours)["name"] == NORMALIZER_NAME
+
+    def test_a_chain_with_no_codex_agent_gives_exec_the_sdk_tables_answer(self) -> None:
+        for agent_name in (None, "my-python-harness"):
+            canonical = AtifSqlActionNormalizer(agent_name).normalize(
+                _action("exec", {"input": "print('python, not javascript')"})
+            )
+            assert canonical.type == "shell_command"
+            assert _stamp(canonical)["name"] == BUILTIN_NORMALIZER_NAME
 
     def test_an_alias_is_the_sdk_tables_own_answer(self) -> None:
         import atif
@@ -240,6 +265,73 @@ class TestNormalizerChain:
         assert kept.canonical is not None
         assert kept.canonical.type == "shell_command"
         assert kept.canonical.extensions is None
+
+
+def _exec_document(agent_name: str) -> bytes:
+    """A native document of two trajectories: ``agent_name``'s ``exec`` call, and Codex's."""
+    script = {"input": "print('python, not javascript')"}
+    records = [
+        META_RECORD,
+        trajectory_record("exec-session", "theirs", agent=agent_name),
+        step_record("exec-session", "theirs", 1, actions=[tool_action("a1", "exec", script)]),
+        trajectory_record("exec-session", "codex", agent="codex"),
+        step_record(
+            "exec-session",
+            "codex",
+            1,
+            actions=[
+                tool_action("a1", "exec", script),
+                tool_action(
+                    "a2",
+                    "exec",
+                    script,
+                    canonical={"type": "shell_command", "shell_command": {"command": "theirs"}},
+                ),
+            ],
+        ),
+    ]
+    return document_text(records).encode("utf-8")
+
+
+class TestOverrideScope:
+    """The Codex ``exec`` rule reaches a Codex trajectory's actions and no other's."""
+
+    def test_a_native_document_is_typed_trajectory_by_trajectory(self) -> None:
+        records = records_from_bytes(_exec_document("my-python-harness")).records
+        overlays = {
+            (record["trajectory_id"], action["action_id"]): action["canonical"]
+            for record in records
+            if record["type"] == "step"
+            for action in record["step"]["actions"]
+        }
+        theirs = overlays["theirs", "a1"]
+        assert theirs["type"] == "shell_command"
+        assert (
+            theirs["extensions"][EXTENSION_NAMESPACE][NORMALIZER_KEY]["name"]
+            == BUILTIN_NORMALIZER_NAME
+        )
+        ours = overlays["codex", "a1"]
+        assert ours["script_exec"]["language"] == "javascript"
+        assert ours["extensions"][EXTENSION_NAMESPACE][NORMALIZER_KEY] == {
+            "name": NORMALIZER_NAME,
+            "version": NORMALIZER_VERSION,
+        }
+        # A producer's own overlay stands, in a Codex trajectory too.
+        assert overlays["codex", "a2"] == {
+            "type": "shell_command",
+            "shell_command": {"command": "theirs"},
+        }
+        assert [f for f in validate_records(records) if f.severity == SEVERITY_ERROR] == []
+
+    def test_a_v1_trajectory_is_typed_by_its_agent(self) -> None:
+        def kind(agent_name: str) -> str:
+            trajectory = _codex_code_mode()
+            trajectory["agent"]["name"] = agent_name
+            actions = _actions(records_from_v1(trajectory).records)
+            return str(actions["exec_1"]["canonical"]["type"])
+
+        assert kind("codex") == "script_exec"
+        assert kind("my-python-harness") == "shell_command"
 
 
 def _codex_code_mode() -> dict[str, Any]:

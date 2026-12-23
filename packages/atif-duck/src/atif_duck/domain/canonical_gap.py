@@ -14,20 +14,25 @@ that counts a command twice.
 Three kinds of rule, applied in this order by
 :mod:`atif_duck.infrastructure.atif_documents`:
 
-1. :func:`override_canonical` runs BEFORE the SDK's table, for one call only.
-   Codex in code mode calls one ``exec`` tool whose argument is a JavaScript
-   program, and that program's ``exec_command`` calls are recorded as nested
-   actions of their own. The SDK's table types both as ``shell_command``, so
+1. :func:`override_canonical` runs BEFORE the SDK's table, for one call of
+   one agent only. Codex in code mode calls one ``exec`` tool whose argument
+   is a JavaScript program, and that program's ``exec_command`` calls are
+   recorded as nested actions of their own. The rule is scoped to a
+   trajectory whose agent is Codex (:func:`is_code_mode_agent`): another
+   producer's ``exec`` may take a shell command or a program in any
+   language, and gets whatever the SDK's table says. The SDK's table types both as ``shell_command``, so
    every command is counted once for the script and once for itself. The
    catalog has two candidates for the script: ``multi`` ("ordered or
    concurrent batch of canonical actions dispatched within a single wrapper
    or code-mode action") and ``script_exec`` ("executing a script file,
-   notebook cell, or inline workflow program"). The script is typed
-   ``script_exec``: it is a program with its own source and exit status, and
-   ``multi`` would hold the nested actions a second time inside
-   ``multi.actions`` while they are already rows of their own, linked by
-   ``parent_action_id``, which is the field the specification names for
-   "nested, code-mode" actions. A chain of normalizers is first match wins, so
+   notebook cell, or inline workflow program"). The catalog's own example
+   mappings for ``multi`` name "code-mode action batches", so ``multi`` is
+   the kind the catalog points a code-mode call at, and typing the script
+   ``script_exec`` departs from that example on purpose: the script is a
+   program with its own source and exit status, and ``multi`` would hold the
+   nested actions a second time inside ``multi.actions`` while they are
+   already rows of their own, linked by ``parent_action_id``, which is the
+   field the specification names for "nested, code-mode" actions. A chain of normalizers is first match wins, so
    a rule that corrects the SDK's answer has to run before it.
 2. :data:`ALIASES` name a call the SDK's table knows under another spelling
    (``ListAgents`` is its ``list_agents``); the overlay is the SDK's own.
@@ -85,6 +90,9 @@ EXTENSION_KINDS: tuple[str, ...] = (
 #: A call the SDK's table types under another name: ``{raw name: the name it knows}``.
 ALIASES: dict[str, str] = {"ListAgents": "list_agents"}
 
+#: The agent whose ``exec`` tool takes a code-mode script: ``Trajectory.agent.name``
+#: of a Codex session, as this project's converter and Codex itself write it.
+CODE_MODE_AGENT: Final = "codex"
 #: The language of a Codex code-mode script.
 CODE_MODE_LANGUAGE: Final = "javascript"
 #: The Codex tool whose argument is a code-mode script, and the argument that holds it.
@@ -232,13 +240,26 @@ GAP_RULES: dict[str, Callable[[Mapping[str, Any]], dict[str, Any] | None]] = {
 }
 
 
-def override_canonical(name: str, arguments: Mapping[str, Any] | None) -> dict[str, Any] | None:
+def is_code_mode_agent(agent_name: str | None) -> bool:
+    """True when ``agent_name`` names Codex: ``codex``, in any case, alone or before a separator."""
+    if agent_name is None:
+        return False
+    folded = agent_name.strip().lower()
+    return folded == CODE_MODE_AGENT or folded.startswith(
+        tuple(f"{CODE_MODE_AGENT}{separator}" for separator in "-_ /")
+    )
+
+
+def override_canonical(
+    name: str, arguments: Mapping[str, Any] | None, *, agent_name: str | None
+) -> dict[str, Any] | None:
     """The overlay that replaces the SDK table's answer, or ``None`` to let its answer stand.
 
-    One rule: a Codex code-mode ``exec`` call, recognized by its one string
-    argument ``input`` (the script) and no command argument.
+    One rule: a Codex code-mode ``exec`` call, recognized by the trajectory's
+    agent (``agent_name``), its one string argument ``input`` (the script) and
+    no command argument.
     """
-    if name != CODE_MODE_TOOL or arguments is None:
+    if name != CODE_MODE_TOOL or arguments is None or not is_code_mode_agent(agent_name):
         return None
     source = arguments.get(CODE_MODE_SOURCE_ARGUMENT)
     if not isinstance(source, str) or "cmd" in arguments or "command" in arguments:
@@ -260,6 +281,7 @@ def gap_canonical(name: str, arguments: Mapping[str, Any] | None) -> dict[str, A
 __all__ = [
     "ALIASES",
     "BUILTIN_NORMALIZER_NAME",
+    "CODE_MODE_AGENT",
     "CODE_MODE_LANGUAGE",
     "CODE_MODE_SOURCE_ARGUMENT",
     "CODE_MODE_TOOL",
@@ -277,6 +299,7 @@ __all__ = [
     "NORMALIZER_VERSION",
     "extension_namespace",
     "gap_canonical",
+    "is_code_mode_agent",
     "normalizer_stamp",
     "override_canonical",
 ]

@@ -51,6 +51,7 @@ from atif_duck.domain.canonical_gap import (
     NORMALIZER_NAME,
     NORMALIZER_VERSION,
     gap_canonical,
+    is_code_mode_agent,
     normalizer_stamp,
     override_canonical,
 )
@@ -161,13 +162,35 @@ class AtifSqlActionNormalizer:
     (:mod:`atif_duck.domain.canonical_gap` says why the override runs first).
     The overlay it returns carries, in ``canonical.extensions``, the name and
     version of the table that produced it.
+
+    ``agent_name`` is the ``agent.name`` of the trajectory whose actions the
+    chain is typing. The override rule is one agent's, so a chain built
+    without a name, or with another agent's, has no override at all.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, agent_name: str | None = None) -> None:
         import atif
 
         self._builtin = atif.BuiltinActionNormalizer()
         self._builtin_version = str(atif.__version__)
+        self._agent_name = agent_name
+
+    @property
+    def overrides(self) -> bool:
+        """True when this chain's agent has a rule that runs before the SDK's table."""
+        return is_code_mode_agent(self._agent_name)
+
+    def override(self, action: Any) -> Any:
+        """The overlay atif-sql's override rule gives ``action``, stamped, or ``None``."""
+        from atif.v2.canonical_actions import CanonicalAction
+
+        arguments = dict(action.arguments) if isinstance(action.arguments, Mapping) else None
+        overridden = override_canonical(action.name or "", arguments, agent_name=self._agent_name)
+        if overridden is None:
+            return None
+        return self._stamped(
+            CanonicalAction.model_validate(overridden), NORMALIZER_NAME, NORMALIZER_VERSION
+        )
 
     def normalize(self, action: Any) -> Any:
         """The canonical overlay for ``action``, or ``None`` when no table knows the call."""
@@ -175,11 +198,9 @@ class AtifSqlActionNormalizer:
 
         name = action.name or ""
         arguments = dict(action.arguments) if isinstance(action.arguments, Mapping) else None
-        overridden = override_canonical(name, arguments)
+        overridden = self.override(action)
         if overridden is not None:
-            return self._stamped(
-                CanonicalAction.model_validate(overridden), NORMALIZER_NAME, NORMALIZER_VERSION
-            )
+            return overridden
         builtin = self._builtin.normalize(action)
         alias = ALIASES.get(name)
         if builtin is None and alias is not None:
@@ -199,6 +220,35 @@ class AtifSqlActionNormalizer:
         extensions.update(normalizer_stamp(name, version))
         canonical.extensions = extensions
         return canonical
+
+
+def _agent_name(holder: Any) -> str | None:
+    """``agent.name`` of a trajectory, given as a JSON object or as the SDK's model."""
+    agent = holder.get("agent") if isinstance(holder, Mapping) else getattr(holder, "agent", None)
+    name = agent.get("name") if isinstance(agent, Mapping) else getattr(agent, "name", None)
+    return name if isinstance(name, str) else None
+
+
+def _normalized(document: Any) -> Any:
+    """``document`` with every action that has no canonical overlay given one, where a table knows it.
+
+    The SDK hands a normalizer one action and never its trajectory, and
+    atif-sql's override rule belongs to one agent. So the override is applied
+    first, trajectory by trajectory, to the document this module has just
+    loaded and owns; the SDK then runs the rest of the chain over every
+    action still untyped.
+    """
+    import atif
+
+    for entry in document.trajectories:
+        scoped = AtifSqlActionNormalizer(_agent_name(entry.trajectory))
+        if not scoped.overrides:
+            continue
+        for step in entry.steps:
+            for action in step.actions or ():
+                if action.canonical is None:
+                    action.canonical = scoped.override(action)
+    return atif.normalize_document_actions(document, AtifSqlActionNormalizer())
 
 
 def _dump_records(document: Any) -> list[dict[str, Any]]:
@@ -249,7 +299,10 @@ def records_from_v1(
         document = atif.upgrade_v1(
             model,
             trajectory_id=None if _names_itself(trajectory) else fallback_trajectory_id,
-            normalizer=AtifSqlActionNormalizer(),
+            # One chain for the whole document: an embedded subagent's actions
+            # are typed under the root's agent, which is the agent the
+            # converter gives every subagent it inlines.
+            normalizer=AtifSqlActionNormalizer(_agent_name(trajectory)),
             on_finding=lambda raw: findings.append(_finding(raw)),
         )
     except (pydantic.ValidationError, atif.AtifError) as exc:
@@ -296,7 +349,7 @@ def records_from_bytes(data: bytes, *, name: str = "document") -> LoadedDocument
             trajectory = json.loads(loaded.model_dump_json(exclude_none=True))
         else:
             document = atif.load_trajectories(io.BytesIO(data), on_finding=collect, limits=limits)
-            document = atif.normalize_document_actions(document, AtifSqlActionNormalizer())
+            document = _normalized(document)
             return LoadedDocument(
                 records=_dump_records(document),
                 source_format=str(detected.kind),
