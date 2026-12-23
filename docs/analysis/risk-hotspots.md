@@ -178,8 +178,8 @@ picks up.
 ### `atif_corpus.application.materialize`
 
 The materialize pass (`packages/atif-corpus/src/atif_corpus/application/materialize.py:3-24`).
-`materialize` (`:1501-1830`) sets the `max-args = 19` ratchet. Eight of its 36 uncovered units are
-the pool worker's setup and task functions (`:816-862`), which run in spawned processes that the
+`materialize` (`:1509-1838`) sets the `max-args = 19` ratchet. Eight of its 36 uncovered units are
+the pool worker's setup and task functions (`:824-870`), which run in spawned processes that the
 coverage run does not follow (`pyproject.toml:651`), so they read as missed although the pool tests
 execute them. The gaps that are real are the arm at
 `packages/atif-corpus/src/atif_corpus/application/materialize.py:1261-1266`, for a session with no
