@@ -29,6 +29,7 @@ import pytest
 from duck_fixtures import (
     SESSION_IDS,
     build_corpus,
+    codex_trajectory,
     register_via,
     write_codex_session,
     write_document_records,
@@ -227,6 +228,32 @@ class TestExactness:
         register_via(lake, root, "lake", skip_vss=True)
         expected = _rows(per_session, relation)
         assert expected
+        assert _rows(lake, relation) == expected
+
+    @pytest.mark.parametrize("relation", [RAW_TRAJECTORIES, RAW_STEPS])
+    def test_a_cached_count_above_the_input_count_reads_back(
+        self, tmp_path: Path, relation: str
+    ) -> None:
+        """A v1 producer that counts input without its cached part keeps its cached count.
+
+        ATIF v2 makes ``input_tokens`` include the cached tokens, so the SDK's
+        upgrade does not promote a v1 ``cached_tokens`` larger than
+        ``prompt_tokens``: it sets the number aside under the v1 extension.
+        The compatibility relations read it from there, so the session
+        answers what its v1 file says.
+        """
+        trajectory = codex_trajectory()
+        metered = [step for step in trajectory["steps"] if step.get("metrics")]
+        metered[0]["metrics"].update(prompt_tokens=2, cached_tokens=10_574)
+        trajectory["final_metrics"].update(total_prompt_tokens=1_102, total_cached_tokens=11_574)
+        root = tmp_path / "corpus"
+        write_codex_session(root, trajectory)
+        per_session = duckdb.connect(":memory:")
+        register_via(per_session, root, "per-session", skip_vss=True)
+        lake = duckdb.connect(":memory:")
+        register_via(lake, root, "lake", skip_vss=True)
+        expected = _rows(per_session, relation)
+        assert any("10574" in row or "11574" in row for row in expected)
         assert _rows(lake, relation) == expected
 
     def test_the_canonical_columns_are_filled_only_from_the_lake(

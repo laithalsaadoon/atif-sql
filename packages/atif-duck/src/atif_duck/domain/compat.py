@@ -25,6 +25,8 @@ Column                 Source, first that is not null
 ``is_sidechain``       v1 ``extra.is_sidechain``; the step belongs to a subagent
 ``is_compact_summary`` v1 ``extra.is_compact_summary``; ``compaction`` is set
 ``prompt_tokens``      ``metrics.input_tokens`` (and so on for the token columns)
+``cached_tokens``      ``metrics.cache_read_tokens``; v1 ``cached_tokens`` where the SDK
+                       left it unpromoted (a count larger than the input count)
 ``cache_creation``     v1 ``metrics.extra``; ``metrics.cache_write_tokens``
 ``llm_call_count``     v1 ``llm_call_count`` (v2 has no such field)
 ``source_uuids``       v1 ``extra.source_uuids``; ``event_ids``
@@ -176,7 +178,13 @@ STEP_COLUMNS: tuple[tuple[str, str], ...] = (
     ),
     ("metrics.input_tokens", "prompt_tokens"),
     ("metrics.output_tokens", "completion_tokens"),
-    ("metrics.cache_read_tokens", "cached_tokens"),
+    (
+        (
+            "coalesce(metrics.cache_read_tokens, "
+            f"CAST({_v1('metrics.extensions', 'unpromoted_cached_tokens')} AS BIGINT))"
+        ),
+        "cached_tokens",
+    ),
     (
         (
             f"coalesce(CAST({_v1('metrics.extensions', 'extra.cache_creation_input_tokens')} AS BIGINT), "
@@ -385,7 +393,8 @@ def _trajectory_columns(source: SpineSource) -> tuple[tuple[str, str], ...]:
                 f"OR (t.final_metrics IS NULL AND {cost} IS NULL) THEN NULL ELSE CAST(struct_pack("
                 "total_prompt_tokens := t.final_metrics.total_input_tokens, "
                 "total_completion_tokens := t.final_metrics.total_output_tokens, "
-                "total_cached_tokens := t.final_metrics.total_cache_read_tokens, "
+                "total_cached_tokens := coalesce(t.final_metrics.total_cache_read_tokens, CAST("
+                f"{_v1('t.final_metrics.extensions', 'unpromoted_total_cached_tokens')} AS BIGINT)), "
                 f"total_cost_usd := {cost}, "
                 "total_steps := t.final_metrics.total_steps, "
                 f"extra := {_v1('t.final_metrics.extensions', 'extra')}) "
