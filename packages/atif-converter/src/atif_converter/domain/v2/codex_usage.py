@@ -35,7 +35,11 @@ the cache tokens left out.
 
 The price is :mod:`atif_converter.domain.pricing`'s, for the model the call
 ran on, looked up as the name is written and then with any ``provider/``
-prefix cut. A model the table doesn't price has no cost.
+prefix cut. A model the table doesn't price has no cost. Every cost is an
+estimate: a rollout states none. Codex's ``token_count.info`` holds the two
+usage blocks, ``last_usage_includes_reasoning`` and the context window
+(``TokenUsageInfo`` in ``codex-rs/protocol/src/protocol.rs``), so a
+``total_cost`` or ``cost_usd`` member there is not Codex's and is not read.
 """
 
 from __future__ import annotations
@@ -48,9 +52,8 @@ from atif_converter.domain import pricing
 from atif_converter.domain.v2 import EXTENSION_NAMESPACE
 from atif_converter.domain.v2.events import without_none
 
-#: ``metrics.cost_source`` values.
+#: ``metrics.cost_source`` of a cost the price table gave.
 COST_ESTIMATED: Final = "estimated"
-COST_REPORTED: Final = "reported"
 
 #: Members of ``metrics.extensions[EXTENSION_NAMESPACE]``.
 #: The usage block's own ``total_tokens``.
@@ -198,7 +201,6 @@ def step_metrics(usage: CallUsage, model: str | None) -> dict[str, Any]:
 
 __all__ = [
     "COST_ESTIMATED",
-    "COST_REPORTED",
     "METRICS_COST_BASIS",
     "METRICS_REPORTED_INPUT",
     "METRICS_REPORTED_OUTPUT",

@@ -129,8 +129,9 @@ consolidator replaces a namespace's object whenever a later event of the same
 step or action carries one, so each event repeats what the earlier ones said.
 
 Not carried: a tool call's unparsed argument text beside its parsed
-``arguments`` (the same content), a compaction's ``replacement_history``, and
-the records the loss report names as dropped. A sub-agent rollout's inherited
+``arguments`` (the same content), a compaction's ``replacement_history``, a
+cost member in ``token_count.info`` (Codex writes none:
+:mod:`.codex_usage`), and the records the loss report names as dropped. A sub-agent rollout's inherited
 records are not read at all (:func:`~atif_converter.domain.codex_fidelity.inherited_record_flags`).
 """
 
@@ -174,12 +175,7 @@ from atif_converter.domain.v2.codex_calls import (
     strict_loads,
 )
 from atif_converter.domain.v2.codex_step_keys import codex_step_keys
-from atif_converter.domain.v2.codex_usage import (
-    COST_REPORTED,
-    CallUsage,
-    normalize_usage,
-    step_metrics,
-)
+from atif_converter.domain.v2.codex_usage import normalize_usage, step_metrics
 from atif_converter.domain.v2.events import (
     REASON_FORK,
     REASON_SUBAGENT,
@@ -315,8 +311,6 @@ class CodexEvents:
     converted: frozenset[int]
     #: How many events are a step's content or declare an action.
     content_events: int
-    #: The session's cost as the rollout reports it, when it does.
-    reported_cost: float | None = None
 
 
 def _obj(value: Any) -> dict[str, Any]:
@@ -598,9 +592,6 @@ class _Emitter:
         self._call_ours: dict[str, Any] = {}
         self._call_ends_in_plain_text = False
         self._action_ours: dict[str, dict[str, Any]] = {}
-        #: Each closed call's usage, by its response id or the position of the record that closed it.
-        self._usages: dict[str, CallUsage] = {}
-        self._last_key = _HEADER_EVENT
         # rollbacks
         self._last_exec_event: str | None = None
         self._user_anchors: list[str | None] = []
@@ -759,7 +750,6 @@ class _Emitter:
     # --- records --------------------------------------------------------------
     def feed(self, position: int, record: dict[str, Any]) -> None:
         self._now = self._stamp(record.get("timestamp"))
-        self._last_key = self._keys[position]
         payload = _obj(record.get("payload"))
         record_type = record.get("type")
         kind = payload.get("type")
@@ -1107,7 +1097,6 @@ class _Emitter:
             step["model"] = self._model_meta(model)
             step["extensions"] = {EXTENSION_NAMESPACE: {STEP_NO_ITEMS: True}}
         self._step(position, step, response_id=closing.response_id, patch=not closing.without_items)
-        self._usages[closing.response_id or f"@{position}"] = usage
         self._turn_has_agent = True
         self._last_response_id = closing.response_id
         self._call_open = False
@@ -1125,31 +1114,6 @@ class _Emitter:
         self._turn_id = None
         if stop_reason == STOP_CANCELLED:
             self._call_open = False
-
-    def finish(self) -> None:
-        """Write the session's totals when the rollout reports its cost: the reported cost replaces the estimate."""
-        cost = self._plan.reported_cost
-        if cost is None or not self._usages:
-            return
-        usages = list(self._usages.values())
-
-        def total(counts: list[int | None]) -> int | None:
-            stated = [count for count in counts if count is not None]
-            return sum(stated) if stated else None
-
-        final_metrics = without_none(
-            {
-                "total_input_tokens": sum(usage.input_tokens for usage in usages),
-                "total_output_tokens": sum(usage.output_tokens for usage in usages),
-                "total_cache_read_tokens": total([usage.cache_read_tokens for usage in usages]),
-                "total_cache_write_tokens": total([usage.cache_write_tokens for usage in usages]),
-                "total_reasoning_tokens": total([usage.reasoning_tokens for usage in usages]),
-                "total_cost_usd": cost,
-                "cost_source": COST_REPORTED,
-                "total_llm_calls": len(usages),
-            }
-        )
-        self._trajectory(self._last_key, {"final_metrics": final_metrics})
 
     def _compaction(self, position: int, payload: dict[str, Any]) -> None:
         summary = _text(payload.get("message"))
@@ -1297,14 +1261,12 @@ def codex_events(
     for position, record in enumerate(records):
         if own[position] and isinstance(record, dict):
             emitter.feed(position, record)  # pyright: ignore[reportUnknownArgumentType]
-    emitter.finish()
     return CodexEvents(
         session_id=session_id,
         records=(meta_record(), *emitter.events),
         create_time=emitter.last_time,
         converted=frozenset(emitter.converted),
         content_events=emitter.content_events,
-        reported_cost=plan.reported_cost,
     )
 
 

@@ -134,8 +134,6 @@ class CallPlan:
     outcomes: dict[str, Outcome] = field(default_factory=dict[str, Outcome])
     #: ``token_usage_record`` and ``token_count`` records that end a model call.
     closings: dict[int, Closing] = field(default_factory=dict[int, Closing])
-    #: The session's cost as the rollout reports it (``total_cost`` / ``cost_usd``), if it does.
-    reported_cost: float | None = None
 
 
 def _obj(value: Any) -> dict[str, Any]:
@@ -468,11 +466,6 @@ class _Planner:
 
     def token_count(self, position: int, payload: dict[str, Any]) -> None:
         info = _obj(payload.get("info"))
-        for key in ("total_cost", "cost_usd"):
-            cost = info.get(key)
-            if isinstance(cost, int | float) and not isinstance(cost, bool):
-                self.plan.reported_cost = float(cost)
-                break
         total = info.get("total_token_usage")
         usage = info.get("last_token_usage")
         repeat = isinstance(total, dict) and total == self._previous_total

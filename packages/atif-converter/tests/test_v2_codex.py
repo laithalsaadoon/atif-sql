@@ -478,6 +478,43 @@ class TestStepSources:
         assert doc.root["final_metrics"]["total_input_tokens"] == 850
 
 
+#: A ``metrics`` member and the ``final_metrics`` member that totals it.
+TOTALS = (
+    ("input_tokens", "total_input_tokens"),
+    ("output_tokens", "total_output_tokens"),
+    ("cache_read_tokens", "total_cache_read_tokens"),
+    ("cache_write_tokens", "total_cache_write_tokens"),
+    ("reasoning_tokens", "total_reasoning_tokens"),
+)
+
+
+def assert_totals_are_the_documents(doc: Document) -> None:
+    """Every trajectory's totals are its steps', and the session's are every native step's.
+
+    Each cost is an estimate, and the count of model calls is the count of
+    steps that state metrics.
+    """
+    native: list[dict[str, Any]] = []
+    for trajectory_id, trajectory in doc.trajectories.items():
+        steps = doc.steps[trajectory_id]
+        native += [step for step in steps if "original_trajectory_id" not in step]
+        _assert_totals(trajectory.get("final_metrics", {}), steps)
+    _assert_totals(doc.session.get("final_metrics", {}), native)
+
+
+def _assert_totals(totals: dict[str, Any], steps: list[dict[str, Any]]) -> None:
+    metered = [step["metrics"] for step in steps if "metrics" in step]
+    for member, total in TOTALS:
+        assert totals.get(total, 0) == sum(metrics.get(member, 0) for metrics in metered)
+    assert totals.get("total_llm_calls", 0) == len(metered)
+    assert totals.get("cost_source", "estimated") == "estimated"
+    assert {metrics.get("cost_source", "estimated") for metrics in metered} <= {"estimated"}
+    if "total_cost_usd" in totals:
+        assert totals["total_cost_usd"] == pytest.approx(
+            sum(metrics["cost_usd"] for metrics in metered)
+        )
+
+
 def agent_steps(doc: Document) -> list[dict[str, Any]]:
     return [step for step in doc.root_steps if step["source"] == "agent"]
 
@@ -653,7 +690,13 @@ class TestRollback:
 
     def test_the_undone_calls_tokens_leave_the_trunk(self, tmp_path: Path) -> None:
         doc = document(tmp_path, "rollback")
+        assert_totals_are_the_documents(doc)
         assert doc.root["final_metrics"]["total_input_tokens"] == 300 + 330
+        assert (
+            doc.trajectories[f"{SESSION_ID}#rewind-1"]["final_metrics"]["total_input_tokens"] == 320
+        )
+        assert doc.session["final_metrics"]["total_input_tokens"] == 300 + 320 + 330
+        assert doc.session["final_metrics"]["total_llm_calls"] == 3
 
 
 class TestStatusAndStopReason:
@@ -1031,19 +1074,31 @@ class TestTokens:
         (step,) = agent_steps(doc)
         assert (step["metrics"]["input_tokens"], step["metrics"]["output_tokens"]) == (100, 5)
 
-    def test_a_cost_the_rollout_reports_is_the_sessions_cost(self, tmp_path: Path) -> None:
+    def test_a_cost_member_in_a_token_count_is_not_read(self, tmp_path: Path) -> None:
         rollout = Rollout()
         rollout.start_turn()
-        rollout.user("Hello.")
-        rollout.assistant("Hi.")
-        rollout.respond("resp_1", usage_block(100, 5, cached=60))
-        rollout.token_count(total_cost=0.25)
+        rollout.user("Name the function.")
+        rollout.assistant("Call it parse.")
+        rollout.close("resp_1", usage_block(300, 5, cached=60))
+        rollout.complete()
+        rollout.start_turn("turn-2")
+        rollout.user("Now delete it.")
+        rollout.assistant("Deleted.")
+        rollout.close("resp_2", usage_block(320, 4))
+        rollout.complete("turn-2")
+        rollout.event("thread_rolled_back", num_turns=1)
+        rollout.start_turn("turn-3")
+        rollout.user("Now rename it.")
+        rollout.assistant("Renamed.")
+        rollout.respond("resp_3", usage_block(330, 6))
+        rollout.token_count(total_cost=1.25, cost_usd=1.25)
+        rollout.complete("turn-3")
         conversion, _report = convert(tmp_path, rollout.records)
-        totals = Document(conversion.trajectories_document).root["final_metrics"]
-        assert totals["total_cost_usd"] == 0.25
-        assert totals["cost_source"] == "reported"
-        assert totals["total_input_tokens"] == 100
-        assert totals["total_cache_read_tokens"] == 60
+        doc = Document(conversion.trajectories_document)
+        assert_totals_are_the_documents(doc)
+        assert doc.root["final_metrics"]["total_input_tokens"] == 630
+        assert doc.session["final_metrics"]["total_input_tokens"] == 950
+        assert b"1.25" not in conversion.trajectories_document
         assert conversion.findings == ()
 
     def test_a_model_the_table_does_not_price_has_no_cost(self, tmp_path: Path) -> None:

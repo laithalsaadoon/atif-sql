@@ -573,6 +573,12 @@ class Document:
     def root_steps(self) -> list[dict[str, Any]]:
         return self.steps[SESSION_ID]
 
+    @property
+    def session(self) -> dict[str, Any]:
+        """The document's one session record."""
+        (session,) = (record["session"] for record in self.records if record["type"] == "session")
+        return session
+
     def all_steps(self) -> list[dict[str, Any]]:
         return [step for steps in self.steps.values() for step in steps]
 
