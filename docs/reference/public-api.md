@@ -240,7 +240,7 @@ notice it wrote itself, which is in neither count. Claude Haiku 5.5 is priced by
 its row is the rate for a prompt of up to 100,000 tokens, so a longer prompt is under-charged.
 `sessions.total_cost_usd` doesn't read this table; it comes from the converter's vendored prices.
 
-`packages/atif-duck/src/atif_duck/domain/catalog.py:1003-1017`
+`packages/atif-duck/src/atif_duck/domain/catalog.py:1010-1031`
 
 ### `DomainError`
 

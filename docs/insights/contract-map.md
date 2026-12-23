@@ -760,7 +760,7 @@ the contract, not as a redundant smoke test), and
 ## Token semantics and the pricing table
 
 **Producer:** `packages/atif-duck/src/atif_duck/infrastructure/registry.py:75-78` (the semantics)
-and `packages/atif-duck/src/atif_duck/domain/catalog.py:1003` (`DEFAULT_PRICING`)
+and `packages/atif-duck/src/atif_duck/domain/catalog.py:1010` (`DEFAULT_PRICING`)
 
 **Consumers:**
 
