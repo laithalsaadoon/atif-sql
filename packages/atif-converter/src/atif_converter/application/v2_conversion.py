@@ -6,8 +6,9 @@ An emitter (:mod:`atif_converter.domain.v2.claude_code`,
 :mod:`atif_converter.domain.v2.codex`) turns a session's raw records into the
 records of an events document. :func:`build_documents` is what happens next,
 the same for both agents: the events are serialized, the SDK consolidates them
-into the trajectories document, exit codes reach the canonical overlays that
-have a place for one, and the SDK's validator is asked about the result.
+into the trajectories document, exit codes and working directories reach the
+canonical overlays that have a place for one, and the SDK's validator is
+asked about the result.
 """
 
 from __future__ import annotations
@@ -78,6 +79,43 @@ def _place_exit_codes(records: list[dict[str, Any]]) -> None:
                 payload.setdefault("exit_code", exit_code)
 
 
+def _place_working_directories(records: list[dict[str, Any]]) -> None:
+    """Give a ``shell_command`` overlay the working directory of the environment its action names.
+
+    The SDK's normalizer types a call from its name and arguments, after
+    consolidation, so it has no working directory to write. An action that
+    names its environment has one: the ``cwd`` of that environment of its
+    trajectory. An action that names none is left alone, because a
+    trajectory's one unnamed environment says where the run ended, not where
+    each command ran.
+    """
+    environments: dict[str, dict[str, str]] = {}
+    for record in records:
+        trajectory = record.get("trajectory") if record.get("type") == "trajectory" else None
+        listed = trajectory.get("environments") if isinstance(trajectory, dict) else None
+        named = {
+            environment["name"]: environment["cwd"]
+            for environment in (listed if isinstance(listed, list) else ())
+            if isinstance(environment, dict)
+            and isinstance(environment.get("name"), str)
+            and isinstance(environment.get("cwd"), str)
+        }
+        if named:
+            environments[str(record.get("trajectory_id"))] = named
+    for record in records:
+        step = record.get("step") if record.get("type") == "step" else None
+        actions = step.get("actions") if isinstance(step, dict) else None
+        known = environments.get(str(record.get("trajectory_id")), {})
+        for action in actions if isinstance(actions, list) else ():
+            canonical = action.get("canonical") if isinstance(action, dict) else None
+            if not isinstance(canonical, dict) or canonical.get("type") != "shell_command":
+                continue
+            payload = canonical.get("shell_command")
+            cwd = known.get(str(action.get("environment_name")))
+            if isinstance(payload, dict) and cwd is not None:
+                payload.setdefault("cwd", cwd)
+
+
 def build_documents(
     events: Iterable[Mapping[str, Any]], *, create_time: str | None = None
 ) -> tuple[bytes, bytes, tuple[SdkFinding, ...]]:
@@ -95,6 +133,7 @@ def build_documents(
     events_bytes = events_document(events)
     records, noted = consolidate_events(events_bytes, create_time=create_time)
     _place_exit_codes(records)
+    _place_working_directories(records)
     trajectories_bytes = events_document(records)
     strict = strict_findings(trajectories_bytes)
     kept = tuple(finding for finding in noted if finding.severity in {"ERROR", "WARNING"})

@@ -243,6 +243,58 @@ class TestBuildDocuments:
         assert actions["c3"]["canonical"] == own
         assert "canonical" not in actions["c4"]
 
+    def test_a_shell_command_gets_the_working_directory_of_the_environment_it_names(self) -> None:
+        root = {"session_id": SESSION, "trajectory_id": SESSION}
+        stream = [
+            meta_record(),
+            trajectory_event(
+                **root,
+                event_id="init",
+                timestamp=_at(0),
+                patch={
+                    "agent": {"name": "claude-code"},
+                    "environments": [
+                        {"name": "env-1", "cwd": "/work/app"},
+                        {"name": "env-2", "cwd": "/work/app/docs"},
+                    ],
+                },
+            ),
+            step_event(
+                **root,
+                event_id="u1",
+                timestamp=_at(1),
+                step={"source": SOURCE_USER, "content": [text_part("build both")]},
+            ),
+            *(
+                action_event(
+                    **root,
+                    event_id=f"e-{action_id}",
+                    timestamp=_at(2),
+                    response_id="msg_1",
+                    action=without_none(
+                        {
+                            "action_id": action_id,
+                            "name": "Bash",
+                            "arguments": {"command": "make"},
+                            "environment_name": environment,
+                        }
+                    ),
+                )
+                for action_id, environment in (("c1", "env-2"), ("c2", None), ("c3", "env-9"))
+            ),
+        ]
+        _, trajectories, findings = build_documents(stream)
+        assert findings == ()
+        overlays = {
+            action["action_id"]: action["canonical"]["shell_command"]
+            for record in _records(trajectories)
+            if record["type"] == "step"
+            for action in record["step"].get("actions", [])
+        }
+        assert overlays["c1"]["cwd"] == "/work/app/docs"
+        assert "cwd" not in overlays["c2"]
+        assert "cwd" not in overlays["c3"]
+
     def test_a_child_is_tied_to_the_call_that_spawned_it(self) -> None:
         _, trajectories, _ = build_documents(_stream())
         child = next(
