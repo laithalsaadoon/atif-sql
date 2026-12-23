@@ -13,6 +13,7 @@ verify and compact.
 from __future__ import annotations
 
 import contextlib
+import gc
 import json
 import shutil
 from collections.abc import Generator
@@ -674,6 +675,57 @@ class TestRefusedSessions:
             ids = {row[0] for row in _rows(con, f"SELECT DISTINCT {key} FROM {relation}")}
             assert ids <= {kept}, relation
         assert _rows(con, "SELECT count(*) FROM v_raw_steps") != [(0,)]
+
+    @pytest.mark.parametrize("found_enabled", [True, False])
+    def test_the_collector_is_paused_while_a_session_is_staged_and_left_as_found(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, found_enabled: bool
+    ) -> None:
+        corpus = _corpus(tmp_path / "corpus")
+        seen: list[bool] = []
+        stage_files = lake_mod._stage_files
+
+        def watched(corpus_root: Path, target: Path, session_id: str) -> None:
+            seen.append(gc.isenabled())
+            stage_files(corpus_root, target, session_id)
+
+        monkeypatch.setattr(lake_mod, "_stage_files", watched)
+        was_enabled = gc.isenabled()
+        try:
+            if found_enabled:
+                gc.enable()
+            else:
+                gc.disable()
+            assert lake_mod._stage_session(corpus.root, tmp_path / "staged", SESSION_IDS[0]) is None
+            assert seen == [False]
+            assert gc.isenabled() is found_enabled
+            # A session that is refused leaves the collector as it was found too.
+            assert lake_mod._stage_session(corpus.root, tmp_path / "staged", "no-such-session")
+            assert gc.isenabled() is found_enabled
+        finally:
+            if was_enabled:
+                gc.enable()
+            else:
+                gc.disable()
+
+    def test_the_rows_staged_with_the_collector_paused_are_the_ones_staged_with_it_running(
+        self, tmp_path: Path
+    ) -> None:
+        corpus = _corpus(tmp_path / "corpus")
+        running, paused = tmp_path / "running", tmp_path / "paused"
+        con = duckdb.connect()
+        assert gc.isenabled()
+        for session_id in SESSION_IDS:
+            lake_mod._stage_files(corpus.root, running / session_id, session_id)
+            assert lake_mod._stage_session(corpus.root, paused, session_id) is None
+            names = sorted(path.name for path in (running / session_id).iterdir())
+            assert names == sorted(path.name for path in (paused / session_id).iterdir())
+            for name in names:
+                rows = [
+                    _rows(con, f"SELECT * FROM read_parquet('{root / session_id / name}')")
+                    for root in (running, paused)
+                ]
+                assert rows[0] == rows[1], name
+                assert rows[0] or name != "atif_steps.parquet"
 
     def test_a_v1_session_is_staged_as_its_spine_rows_and_its_events(self, tmp_path: Path) -> None:
         """The trajectory is typed once, as spine rows; the events come from their sidecar."""

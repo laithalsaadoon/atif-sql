@@ -74,6 +74,7 @@ import contextlib
 import dataclasses
 import errno
 import fcntl
+import gc
 import os
 import shutil
 import tempfile
@@ -702,6 +703,25 @@ def _stage_files(corpus_root: Path, target: Path, session_id: str) -> None:
     )
 
 
+@contextlib.contextmanager
+def _collector_paused() -> Generator[None]:
+    """Pause the cyclic garbage collector for the block, and leave it as it was found.
+
+    Staging one session builds its records, its rows and its typed columns:
+    many small containers that nothing frees until the session is staged, so
+    every pass the collector makes over them in between finds nothing. The
+    rows staged are the same either way. A collector that is already off
+    stays off afterwards: the caller that turned it off turns it on again.
+    """
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_enabled:
+            gc.enable()
+
+
 def _stage_session(corpus_root: Path, stage_root: Path, session_id: str) -> str | None:
     """Stage one session under ``stage_root/<id>/`` from its stored document; say why if it cannot be.
 
@@ -714,7 +734,9 @@ def _stage_session(corpus_root: Path, stage_root: Path, session_id: str) -> str 
     session an older version converted, whose source is gone, stays readable
     that way. Beside them goes ``session_events.parquet``, typed from the
     session's own sidecar. This is the one loader: the lake stages every
-    batch through it, and so does a registration that reads no lake.
+    batch through it, and so does a registration that reads no lake. The
+    cyclic garbage collector is paused while the session is staged
+    (:func:`_collector_paused`).
 
     Module-level so a spawned pool worker can run it. Returns ``None`` when
     the session is staged, and otherwise the reason it is REFUSED: the SDK
@@ -737,7 +759,8 @@ def _stage_session(corpus_root: Path, stage_root: Path, session_id: str) -> str 
     target = stage_root / session_id
     shutil.rmtree(target, ignore_errors=True)
     try:
-        _stage_files(corpus_root, target, session_id)
+        with _collector_paused():
+            _stage_files(corpus_root, target, session_id)
     except (
         MemoryError,
         OSError,
