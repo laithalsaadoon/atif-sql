@@ -59,7 +59,9 @@ reported, else 0, else absent when it ran no command.
 A call's outcome otherwise comes from its completed item (the item's id is
 the ``call_id``), then from the ``Process exited with code N`` / ``Exit code:
 N`` header or the legacy ``metadata.exit_code`` of its output. Any statement
-of failure wins, and the item's exit code outranks the header's.
+of failure wins, and the item's exit code outranks the header's. A call
+with more than one output failed when any of them says so, and its exit
+code is the first that is not zero, else the first stated.
 """
 
 from __future__ import annotations
@@ -239,6 +241,17 @@ def _combine(primary: Outcome, fallback: Outcome) -> Outcome:
     return Outcome(errored=errored, exit_code=exit_code)
 
 
+def _fold(first: Outcome, later: Outcome) -> Outcome:
+    """Two outputs of one call: any failure wins, and the first exit code that is not zero."""
+    if first.errored is True or later.errored is True:
+        errored: bool | None = True
+    else:
+        errored = first.errored if first.errored is not None else later.errored
+    codes = [code for code in (first.exit_code, later.exit_code) if code is not None]
+    exit_code = next((code for code in codes if code != 0), codes[0] if codes else None)
+    return Outcome(errored=errored, exit_code=exit_code)
+
+
 def _output_text(output: Any) -> str | None:
     if isinstance(output, str):
         return output
@@ -407,7 +420,8 @@ class _Planner:
             else _output_outcome(payload.get("output"))
         )
         if outcome is not None:
-            self._output_outcomes.setdefault(action_id, outcome)
+            known = self._output_outcomes.get(action_id)
+            self._output_outcomes[action_id] = outcome if known is None else _fold(known, outcome)
 
     # --- events -------------------------------------------------------------
     def item_completed(self, position: int, payload: dict[str, Any]) -> None:

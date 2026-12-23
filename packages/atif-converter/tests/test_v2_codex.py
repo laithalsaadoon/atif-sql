@@ -1351,6 +1351,25 @@ class TestRefusals:
         assert ours(action) == {"item_type": "function_call_output", "exit_code": 3}
         assert conversion.findings == ()
 
+    def test_a_second_output_for_one_call_can_fail_it(self, tmp_path: Path) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Run it.")
+        rollout.call("exec_command", {"cmd": "make"}, "call_make")
+        rollout.respond("resp_1", usage_block(100, 5))
+        rollout.output("call_make", "Process exited with code 0\nOutput:\nfirst\n")
+        rollout.output("call_make", "Process exited with code 7\nOutput:\nsecond\n")
+        rollout.token_count()
+        conversion, _report = convert(tmp_path, rollout.records)
+        action = Document(conversion.trajectories_document).action("call_make")
+        text = "".join(part["text"] for part in action["output"])
+        assert "first" in text
+        assert "second" in text
+        assert action["errored"] is True
+        assert ours(action)["exit_code"] == 7
+        assert action["canonical"]["shell_command"]["exit_code"] == 7
+        assert conversion.findings == ()
+
 
 class TestSdkAdapter:
     def test_the_registered_adapter_writes_the_emitters_events(self, tmp_path: Path) -> None:
