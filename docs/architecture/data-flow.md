@@ -62,7 +62,7 @@ print a schedule and read a log. [Processes](../behavior/processes.md) has the s
    document and validate it. It builds the loss report, the edges, and the session events from the
    same records, writes the loss report into the document as an `extension` record, and refuses
    the result if any source moved since the read
-   (`packages/atif-converter/src/atif_converter/application/emit_claude_code.py:215`,
+   (`packages/atif-converter/src/atif_converter/application/emit_claude_code.py:217`,
    `packages/atif-converter/src/atif_converter/application/v2_conversion.py:153`). The side files
    of a subagent are read with the session, and each subagent is a trajectory of its own in the
    document, tied to the call that spawned it.

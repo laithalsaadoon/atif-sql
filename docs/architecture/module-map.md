@@ -562,7 +562,7 @@ forbids the import (`packages/atif-corpus/src/atif_corpus/domain/agents.py:25`).
 
 The converter has two use cases per agent. The ATIF v2 ones write what the corpus stores:
 `emit_claude_code_v2`
-(`packages/atif-converter/src/atif_converter/application/emit_claude_code.py:215`) and
+(`packages/atif-converter/src/atif_converter/application/emit_claude_code.py:217`) and
 `emit_codex_v2` (`packages/atif-converter/src/atif_converter/application/emit_codex.py:124`) map
 a session's raw records to the events of one ATIF v2 events document, and `build_documents` has
 the official `atif` SDK consolidate the events into the trajectories document and validate it
@@ -691,7 +691,7 @@ a dev dependency, for the identity test only.
 - `packages/atif-converter/src/atif_converter/application/emit_claude_code.py` and
   `packages/atif-converter/src/atif_converter/application/emit_codex.py`: the ATIF v2 use cases,
   each with the same refusal on any mid-window mutation
-  (`packages/atif-converter/src/atif_converter/application/emit_claude_code.py:189`,
+  (`packages/atif-converter/src/atif_converter/application/emit_claude_code.py:191`,
   `packages/atif-converter/src/atif_converter/application/emit_codex.py:107`).
 - `packages/atif-converter/src/atif_converter/application/v2_conversion.py`: `V2Conversion`, what
   one ATIF v2 conversion yields, and `build_documents`, the step both emitters end with

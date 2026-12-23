@@ -55,7 +55,7 @@ Sources, in dispatch order:
   use case for a Codex corpus and the Claude Code one otherwise, and raises for a document the
   ATIF validator calls invalid (`:144-153`).
 - converter: for Claude Code,
-  `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:215` over the
+  `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:217` over the
   pure map to ATIF v2 events at
   `packages/atif-converter/src/atif_converter/domain/v2/claude_code.py:1302`. For
   Codex, `packages/atif-converter/src/atif_converter/application/emit_codex.py:124` over

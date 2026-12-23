@@ -128,11 +128,11 @@ behind the converter port. The Claude Code steps come first, then what differs f
    function. The main transcript is the root trajectory and each subagent transcript a
    trajectory of its own, tied to the call that spawned it. A session none of whose records
    makes a step or an action raises `EmptySessionError`:
-   `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:243-259`,
+   `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:245-261`,
    `packages/atif-converter/src/atif_converter/domain/v2/claude_code.py:1302`.
 4. Count the same records into the census, and derive the `edges.jsonl` lines and the
    `session_events.jsonl` lines from them:
-   `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:260-264`,
+   `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:262-266`,
    `packages/atif-converter/src/atif_converter/domain/edges.py:111`.
 5. Build the loss report: every record is converted, captured, or dropped, and the gaps named
    are the ones a v2 document leaves open (records that become nothing, an unread model-call
@@ -140,7 +140,7 @@ behind the converter port. The Claude Code steps come first, then what differs f
    subagents, record ids, compaction summaries, and the cache split have a place in ATIF v2 and
    are not reported. The report is added to the events as an `extension` record:
    `packages/atif-converter/src/atif_converter/infrastructure/census.py:61`,
-   `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:146-186`, `:269`.
+   `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:146-188`, `:271`.
 6. Serialize the events, have the official `atif` SDK consolidate them into the trajectories
    document, place exit codes on the canonical overlays that hold one, and ask the SDK
    validator about the result, as `atif validate --strict` does:
@@ -148,7 +148,7 @@ behind the converter port. The Claude Code steps come first, then what differs f
 7. Re-check each fingerprint's stat and digest. Any movement since the
    read raises `SourceMutatedDuringConversion` rather than publishing
    artifacts that describe bytes the session no longer holds:
-   `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:189-203`,
+   `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:191-205`,
    `packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:748`.
 8. Write the form `--to` names: the trajectories document, the events document, or one ATIF v1
    trajectory the SDK downgrades to (`render` in `packages/atif-cli/src/atif_cli/export.py`). The

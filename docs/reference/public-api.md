@@ -333,7 +333,7 @@ findings, the `edges.jsonl` and `session_events.jsonl` lines, and the blobs. Thi
 `materialize` runs behind `ConverterPort` and `convert` runs directly. With `archive`, the
 verifying re-read also streams every source file into that writer.
 
-`packages/atif-converter/src/atif_converter/application/emit_claude_code.py:215-283`
+`packages/atif-converter/src/atif_converter/application/emit_claude_code.py:217-285`
 
 ### `emit_codex_v2`
 
