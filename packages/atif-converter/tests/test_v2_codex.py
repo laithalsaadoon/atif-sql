@@ -20,7 +20,7 @@ from __future__ import annotations
 import base64
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import pytest
 from atif import adapters
@@ -432,6 +432,7 @@ class TestRepeatedCallId:
         class CountingSet(set[str]):
             probes = 0
 
+            @override
             def __contains__(self, item: object) -> bool:
                 CountingSet.probes += 1
                 return super().__contains__(item)

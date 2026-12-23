@@ -548,10 +548,8 @@ def _decision(raw: Any) -> tuple[str | None, str | None]:
 
 
 def _is_subagent(meta: dict[str, Any]) -> bool:
-    return (
-        _obj(meta.get("source")).get("subagent") is not None
-        or meta.get("thread_source") == "subagent"
-    )
+    source = _text(meta.get("thread_source"))
+    return _obj(meta.get("source")).get("subagent") is not None or source == "subagent"
 
 
 def _lineage(meta: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -1289,8 +1287,9 @@ def _ends_compaction(entry: dict[str, Any]) -> bool:
     """Whether a record is past a compaction's own: a response item, or the start of a turn."""
     if entry.get("type") == "response_item":
         return True
-    kind = _obj(entry.get("payload")).get("type")
-    return entry.get("type") == "event_msg" and isinstance(kind, str) and kind in _TURN_STARTS
+    if entry.get("type") != "event_msg":
+        return False
+    return _text(_obj(entry.get("payload")).get("type")) in _TURN_STARTS
 
 
 def _compaction_steps(records: Sequence[Any], own: Sequence[bool]) -> frozenset[int]:

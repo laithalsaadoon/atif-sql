@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import Any, cast
 
 from hypothesis import given, settings, strategies as st
 from v2_codex_fixtures import ENVIRONMENT_CONTEXT, Document, Rollout, usage_block, write_rollout
@@ -329,7 +329,7 @@ def _last_running_total(records: list[dict[str, Any]]) -> dict[str, int]:
     """The ``total_token_usage`` of the rollout's last ``token_count`` event, or nothing."""
     for record in reversed(records):
         if record["type"] == "event_msg" and record["payload"]["type"] == "token_count":
-            return record["payload"]["info"]["total_token_usage"]
+            return cast("dict[str, int]", record["payload"]["info"]["total_token_usage"])
     return {}
 
 
