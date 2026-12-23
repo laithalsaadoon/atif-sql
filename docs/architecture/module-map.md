@@ -4,7 +4,7 @@ One section per package: what the package does, then the files in it that carry 
 with the line to open. The [system overview](system-overview.md) says how the packages fit
 together, and [data flow](data-flow.md) follows a command through them.
 
-The uv workspace members live under `packages/*`, declared at `pyproject.toml:112`. The root is
+The uv workspace members live under `packages/*`, declared at `pyproject.toml:120`. The root is
 both the workspace and the one published distribution: its `[project]` table builds a single
 `atif-sql` wheel carrying all seven module trees, its dependency list is the union of the members'
 third-party requirements, and it also holds the shared dev dependency-group and the shared tool
@@ -12,12 +12,12 @@ config (`pyproject.toml:1`, `:16`, `:34`). The internal import graph is a
 star: atif-cli declares five of its six siblings as `==`-pinned dependencies
 (`packages/atif-cli/pyproject.toml:32-36`) and reaches atif-models only through atif-analytics,
 plus one further edge from atif-analytics to atif-models that a `forbidden` import-linter contract
-leaves open while it closes every other atif-analytics edge (`pyproject.toml:635`), with every pair
-among the other five members closed by an `independence` contract (`pyproject.toml:630`). Outside
+leaves open while it closes every other atif-analytics edge (`pyproject.toml:643`), with every pair
+among the other five members closed by an `independence` contract (`pyproject.toml:638`). Outside
 atif-cli's adapter modules, which `atif_cli.app` imports only inside command bodies, every
 cross-package import sits inside a function body or a `TYPE_CHECKING` block, so the CLI's fast path
 pulls in no duckdb, harbor, boto3, or polars, which is why `PLC0415` is ignored
-workspace-wide (`pyproject.toml:234`).
+workspace-wide (`pyproject.toml:242`).
 
 ## atif-analytics
 
@@ -50,7 +50,7 @@ domain models whose field descriptions are themselves part of the prompt surface
 (`packages/atif-analytics/src/atif_analytics/domain/models.py:3`). Who wrote a user step comes from
 `atif_analytics.domain.authorship`, a pinned twin of the rule table in atif-duck
 (`packages/atif-analytics/src/atif_analytics/domain/authorship.py`). Apart from atif-cli, this
-is the one member permitted to import a sibling: atif-models and nothing else (`pyproject.toml:635`).
+is the one member permitted to import a sibling: atif-models and nothing else (`pyproject.toml:643`).
 
 - `packages/atif-analytics/src/atif_analytics/application/prompts.py`: the system prompts, public
   constants assembled at `packages/atif-analytics/src/atif_analytics/application/prompts.py:1053-1065`
@@ -148,7 +148,7 @@ macros register separately, each only when its backing parquet is populated, bec
 `atif-sql analyze` run is the default state
 (`packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191`). It has `domain/` and
 `infrastructure/` but no `application/`, and unlike atif-models, the other member with that shape,
-it carries no layers contract (`pyproject.toml:577`).
+it carries no layers contract (`pyproject.toml:585`).
 
 - `packages/atif-duck/src/atif_duck/infrastructure/registry.py`: the raw readers
   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:710`), most of the core views
@@ -647,7 +647,7 @@ a dev dependency, for the identity test only.
 A deliberately narrow seam: a system prompt, a user prompt, and a pydantic schema in; a validated
 instance of that schema out (`packages/atif-models/src/atif_models/domain/ports.py:185`). Its only
 in-repo consumer is atif-analytics, the single edge the `forbidden` contract leaves open
-(`pyproject.toml:635`). The registry is where the id a host takes for a chat model is written down
+(`pyproject.toml:643`). The registry is where the id a host takes for a chat model is written down
 (the embedding models' ids are defaults in atif-embed's provider table,
 `packages/atif-embed/src/atif_embed/domain/provider_table.py:115-228`). A host is who receives a
 call and bills it: `bedrock`, the default, or a vendor's own API, `openai`, `anthropic`, or
