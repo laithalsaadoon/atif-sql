@@ -133,10 +133,10 @@ def test_a_renamed_text_member_of_a_codex_message_block(tmp_path: Path) -> None:
     lost = "\n".join(rows["values"].evidence)
     assert "no agent step carries answer text" in lost
     # Two of the rollouts were compacted, and a compaction is a system step whose text is
-    # its summary: system steps with text are still there. The seven steps the user and
+    # its summary: system steps with text are still there. The thirteen steps the user and
     # developer messages made are the ones that lost theirs.
     assert "no user or system step carries text" not in lost
-    assert "no user or system step made from a message carries text, in 7 of them" in lost
+    assert "no user or system step made from a message carries text, in 13 of them" in lost
     assert rows["values"].fix_here[0].file == f"{_DOMAIN}/v2/codex.py"
     assert rows["validate"].status is Status.PASS
 
@@ -193,6 +193,17 @@ class TestWhatOnlyTheDocumentShows:
 
 def test_renamed_members_of_a_codex_token_count(tmp_path: Path) -> None:
     root = copy_codex_fixtures(tmp_path / "sessions")
+    # A rollout that also carries `token_usage_record` records keeps its counts through
+    # them, and `values` reports a kind of value only when the whole set lost it. The set
+    # here is the rollouts whose one source of usage is `token_count`.
+    with_usage_records = [
+        path
+        for path in sorted(root.rglob(CODEX_ROLLOUT_GLOB))
+        if any(record.get("type") == "token_usage_record" for record in read_records(path))
+    ]
+    assert len(with_usage_records) == 3
+    for path in with_usage_records:
+        path.unlink()
 
     def rename(record: dict[str, Any]) -> None:
         payload = record.get("payload") or {}
@@ -470,7 +481,7 @@ class TestASubagentRolloutHoldsItsOwnTurnsOnly:
         values = _by_check(report)["values"]
         assert values.status is Status.PASS
         assert any(
-            line.startswith("1 sub-agent rollout(s) state where their own history starts")
+            line.startswith("2 sub-agent rollout(s) state where their own history starts")
             for line in values.evidence
         )
 

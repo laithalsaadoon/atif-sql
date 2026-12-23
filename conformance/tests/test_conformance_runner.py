@@ -345,7 +345,7 @@ class TestPlantedDrift:
         )
         row = _one(report, "validate", Point.CODEX)
         assert row.status is Status.DRIFT, row.to_json()
-        assert len(row.evidence) == 4
+        assert len(row.evidence) == 7
         assert row.evidence[0] == (
             f"conformance/fixtures/codex/sessions/{CODEX_ROLLOUT}: 1 finding(s), first: ERROR "
             "step-count-mismatch: Trajectory '00000000-0000-7000-8000-000000000003' declared "
