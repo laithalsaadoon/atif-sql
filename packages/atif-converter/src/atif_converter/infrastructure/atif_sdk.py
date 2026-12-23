@@ -118,6 +118,30 @@ class _ActionNormalizer:
         return canonical
 
 
+def _type_untyped_actions(document: Any) -> None:
+    """Give each action of ``document`` that has no canonical overlay one, where a rule table knows the call.
+
+    ``document`` is the consolidator's own result, which nothing else holds,
+    so the overlay is attached to the action where it is: the document is
+    not copied to be typed. The SDK's ``normalize_action`` makes each
+    overlay, from a copy of the action that carries no output. The rule
+    tables read a call's name and arguments, and a tool's output is the
+    largest thing an action holds. A document in which no action lacks an
+    overlay is left as it is, with nothing copied.
+    """
+    import atif
+
+    normalizer = _ActionNormalizer()
+    for entry in document.trajectories:
+        for step in entry.steps:
+            for action in step.actions:
+                if action.canonical is not None:
+                    continue
+                typed = atif.normalize_action(action.model_copy(update={"output": []}), normalizer)
+                if typed.canonical is not None:
+                    action.canonical = typed.canonical
+
+
 def consolidate_events(
     events_document: bytes, *, create_time: str | None = None
 ) -> tuple[list[dict[str, Any]], tuple[SdkFinding, ...]]:
@@ -129,7 +153,8 @@ def consolidate_events(
     untyped, each overlay naming the table that made it. An overlay the
     emitter wrote is never replaced. The records come back as
     JSON objects in document order (``meta`` first), with what the SDK noted
-    on the way.
+    on the way. Each is the record's JSON-mode dump with the absent members
+    left out, the object the SDK's ``dump_record`` writes as text.
 
     ``create_time`` is written to the ``meta`` record; the caller passes a
     time taken from the session (its last record's), never the clock, so the
@@ -142,7 +167,6 @@ def consolidate_events(
     """
     import atif
     import pydantic
-    from atif.v2.documents import AtifEventsDocument
 
     findings: list[SdkFinding] = []
 
@@ -150,13 +174,17 @@ def consolidate_events(
         findings.append(_finding(raw))
 
     try:
-        events = atif.load(io.BytesIO(events_document), on_finding=collect, limits=_limits())
-        if not isinstance(events, AtifEventsDocument):
-            msg = f"not an events document: the SDK read a {type(events).__name__}"
-            raise ConsolidationError(msg)
+        # The consolidator keeps its own copy of every record it is fed, so it
+        # is fed the reader's stream: no loaded events document is held beside it.
+        events = atif.iter_records(
+            io.BytesIO(events_document), on_finding=collect, limits=_limits()
+        )
         trajectories = atif.consolidate(events, create_time=create_time, on_finding=collect)
-        trajectories = atif.normalize_document_actions(trajectories, _ActionNormalizer())
-        records = [json.loads(atif.dump_record(record)) for record in trajectories.to_records()]
+        _type_untyped_actions(trajectories)
+        records = [
+            record.model_dump(mode="json", exclude_none=True)
+            for record in trajectories.to_records()
+        ]
     except (pydantic.ValidationError, atif.AtifError, ValueError) as exc:
         msg = f"the SDK could not consolidate the events document: {type(exc).__name__}: {exc}"
         raise ConsolidationError(msg) from exc

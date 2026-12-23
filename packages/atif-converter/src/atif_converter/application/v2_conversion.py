@@ -9,11 +9,21 @@ the same for both agents: the events are serialized, the SDK consolidates them
 into the trajectories document, exit codes and working directories reach the
 canonical overlays that have a place for one, and the SDK's validator is
 asked about the result.
+
+The step holds a whole session several times over while it runs (the events,
+their bytes, the SDK's models, the records, their bytes), every object of it
+alive until the documents are written, and none of it in a reference cycle.
+The cyclic garbage collector walks all of it again each time enough new
+objects exist and finds nothing to free, so the collector is paused for the
+step (:func:`collector_paused`); reference counting frees each stage as it
+ends.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+import gc
+from collections.abc import Generator, Iterable, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -116,6 +126,22 @@ def _place_working_directories(records: list[dict[str, Any]]) -> None:
                 payload.setdefault("cwd", cwd)
 
 
+@contextmanager
+def collector_paused() -> Generator[None]:
+    """Pause the cyclic garbage collector for the block, and leave it as it was found.
+
+    A collector that is already off stays off afterwards: the caller that
+    turned it off turns it on again.
+    """
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_enabled:
+            gc.enable()
+
+
 def build_documents(
     events: Iterable[Mapping[str, Any]], *, create_time: str | None = None
 ) -> tuple[bytes, bytes, tuple[SdkFinding, ...]]:
@@ -130,14 +156,16 @@ def build_documents(
     atif_converter.infrastructure.atif_sdk.ConsolidationError
         The SDK could not consolidate the events.
     """
-    events_bytes = events_document(events)
-    records, noted = consolidate_events(events_bytes, create_time=create_time)
-    _place_exit_codes(records)
-    _place_working_directories(records)
-    trajectories_bytes = events_document(records)
-    strict = strict_findings(trajectories_bytes)
+    with collector_paused():
+        events_bytes = events_document(events)
+        records, noted = consolidate_events(events_bytes, create_time=create_time)
+        _place_exit_codes(records)
+        _place_working_directories(records)
+        trajectories_bytes = events_document(records)
+        del records
+        strict = strict_findings(trajectories_bytes)
     kept = tuple(finding for finding in noted if finding.severity in {"ERROR", "WARNING"})
     return events_bytes, trajectories_bytes, (*kept, *strict)
 
 
-__all__ = ["V2Conversion", "build_documents"]
+__all__ = ["V2Conversion", "build_documents", "collector_paused"]
