@@ -25,9 +25,41 @@ turn was aborted): ATIF's ``user`` is the human side of the exchange, and a
 view of what a person typed must not show injected context. Codex labels the
 parts of a message (``content_item_kinds`` beside the turn id); a message with
 a ``user.*`` kind is the person's. A message without labels is the harness's
-when every text block is one whole ``<tag>…</tag>`` element or starts with
-``# AGENTS.md instructions``. A ``developer`` message is a ``system`` step.
-The raw role is kept whenever the source does not say it.
+only when every text block is one whole element the harness writes (the table
+below) or starts with ``# AGENTS.md instructions``; anything else is the
+person's, an element of their own such as ``<task>…</task>`` included. A
+``developer`` message is a ``system`` step. The raw role is kept whenever the
+source does not say it.
+
+The elements (:data:`HARNESS_ELEMENTS`), with where the Codex source
+(``codex-rs/`` at release ``rust-v0.179.0``) writes or recognizes each. A
+block is one whole element when, without the whitespace around it, it opens
+with the tag (attributes allowed) and ends with the same tag's closing form.
+
+====================================  ==============================================================
+element                               where
+====================================  ==============================================================
+``environment_context``               ``core/src/context/world_state/environment.rs``
+``user_instructions``                 ``protocol/src/protocol.rs`` (the instructions block of
+                                      releases that predate ``# AGENTS.md instructions``)
+``user_shell_command``                ``core/src/context/user_shell_command.rs``
+``turn_aborted``                      ``core/src/context/turn_aborted.rs``
+``subagent_notification``             ``core/src/context/subagent_notification.rs``
+``skill``                             ``ext/skills/src/fragments.rs``
+``hook_prompt``                       ``protocol/src/items.rs``
+``codex_internal_context``            ``core/src/context/internal_model_context.rs``
+``goal_context``                      the same file (the name ``codex_internal_context`` replaced)
+``recommended_plugins``               ``core/src/context/recommended_plugins_instructions.rs``
+``agent_message_board_notification``  ``core/src/context/agent_message_board_notification.rs``
+``user_action``                       ``core/templates/review/history_message_completed.md`` and
+                                      ``history_message_interrupted.md``
+``external_<key>``                    ``core/src/context/world_state/additional_context.rs``
+``# AGENTS.md instructions``          ``core/src/context/user_instructions.rs``
+====================================  ==============================================================
+
+All but ``user_instructions`` and ``user_action`` are what Codex's own test
+for a contextual user message reads
+(``core/src/context/contextual_user_message.rs``).
 
 An assistant message with no text still is a step: the model call behind it
 used tokens, and its metrics need a step of their own.
@@ -228,7 +260,26 @@ _HEADER_EVENT: Final = "trajectory"
 _EPOCH: Final = "1970-01-01T00:00:00Z"
 _PASSTHROUGH_KEY: Final = "internal_chat_message_metadata_passthrough"
 _AGENTS_HEADER: Final = "# AGENTS.md instructions"
-_WHOLE_ELEMENT: Final = re.compile(r"\A<([a-z_][a-z0-9_]*)>.*</\1>\Z", re.DOTALL)
+#: The elements the Codex harness writes as the whole of a ``role: user`` text
+#: block (module docstring), read from the Codex source at ``rust-v0.179.0``.
+#: ``external_<key>`` is matched beside them.
+HARNESS_ELEMENTS: Final = (
+    "environment_context",
+    "user_instructions",
+    "user_shell_command",
+    "turn_aborted",
+    "subagent_notification",
+    "skill",
+    "hook_prompt",
+    "codex_internal_context",
+    "goal_context",
+    "recommended_plugins",
+    "agent_message_board_notification",
+    "user_action",
+)
+_HARNESS_ELEMENT: Final = re.compile(
+    rf"\A<({'|'.join(HARNESS_ELEMENTS)}|external_[^\s<>/]+)(?:\s[^>]*)?>.*</\1>\Z", re.DOTALL
+)
 _MS_PER_SECOND: Final = 1000
 
 STOP_COMPLETED: Final = "completed"
@@ -309,9 +360,9 @@ def _content_kinds(payload: dict[str, Any]) -> list[str]:
 
 
 def _injected(text: str) -> bool:
-    """Whether a text block is context the harness wrote: one whole element, or the AGENTS.md block."""
+    """Whether a text block is context the harness wrote: one whole element of its own, or the AGENTS.md block."""
     stripped = text.strip()
-    return stripped.startswith(_AGENTS_HEADER) or _WHOLE_ELEMENT.match(stripped) is not None
+    return stripped.startswith(_AGENTS_HEADER) or _HARNESS_ELEMENT.match(stripped) is not None
 
 
 def typed_by_person(payload: dict[str, Any]) -> bool:
@@ -1245,6 +1296,7 @@ def codex_events(
 
 
 __all__ = [
+    "HARNESS_ELEMENTS",
     "CodexEvents",
     "codex_events",
     "typed_by_person",

@@ -50,7 +50,7 @@ from atif_converter.domain.v2 import (
     EXTENSION_NAMESPACE,
     LOSS_REPORT_NAMESPACE,
 )
-from atif_converter.domain.v2.codex import typed_by_person
+from atif_converter.domain.v2.codex import HARNESS_ELEMENTS, typed_by_person
 from atif_converter.domain.v2.codex_usage import normalize_usage
 from atif_converter.infrastructure.atif_sdk import strict_findings
 
@@ -73,6 +73,14 @@ def convert(
 def document(tmp_path: Path, name: str) -> Document:
     conversion, _report = convert(tmp_path, ROLLOUTS[name]())
     return Document(conversion.trajectories_document)
+
+
+def user_message(text: str, kinds: list[str] | None = None) -> dict[str, Any]:
+    """A ``role: user`` message payload of one text block, labeled with ``kinds`` when given."""
+    payload: dict[str, Any] = {"role": "user", "content": [{"type": "input_text", "text": text}]}
+    if kinds is not None:
+        payload["internal_chat_message_metadata_passthrough"] = {"content_item_kinds": kinds}
+    return payload
 
 
 def ours(holder: dict[str, Any]) -> dict[str, Any]:
@@ -393,16 +401,70 @@ class TestStepSources:
             ("<environment_context>x</environment_context>", ["user.text"], True),
             ("Keep going.", ["goal.internal_context"], False),
             ("", None, True),
+            ("<task>Fix the login check and add a test.</task>", None, True),
+            ("<div>why does this render twice?</div>", None, True),
+            ("<p>one</p>\nplease explain\n<p>two</p>", None, True),
+            ("Is <turn_aborted>this</turn_aborted> yours?", None, True),
+            ("<turn_aborted>one</turn_aborted> and then <skill>two</skill> more", None, True),
+            ("<environment_context>x</turn_aborted>", None, True),
+            ("<environment_contexts>x</environment_contexts>", None, True),
+            ('<hook_prompt hook_run_id="run-1">Retry with tests.</hook_prompt>', None, False),
+            (
+                '<codex_internal_context source="goal">\nKeep going.\n</codex_internal_context>',
+                None,
+                False,
+            ),
+            ("<external_calendar>busy until noon</external_calendar>", None, False),
+            ("<external_calendar>busy until noon</external_notes>", None, True),
+            ("  <turn_aborted>\ninterrupted\n</turn_aborted>\n", None, False),
         ],
     )
     def test_the_rule(self, text: str, kinds: list[str] | None, person: bool) -> None:
-        payload: dict[str, Any] = {
-            "role": "user",
-            "content": [{"type": "input_text", "text": text}],
-        }
-        if kinds is not None:
-            payload["internal_chat_message_metadata_passthrough"] = {"content_item_kinds": kinds}
-        assert typed_by_person(payload) is person
+        assert typed_by_person(user_message(text, kinds)) is person
+
+    def test_the_harness_elements_are_a_closed_list(self) -> None:
+        assert HARNESS_ELEMENTS == (
+            "environment_context",
+            "user_instructions",
+            "user_shell_command",
+            "turn_aborted",
+            "subagent_notification",
+            "skill",
+            "hook_prompt",
+            "codex_internal_context",
+            "goal_context",
+            "recommended_plugins",
+            "agent_message_board_notification",
+            "user_action",
+        )
+
+    @pytest.mark.parametrize("element", HARNESS_ELEMENTS)
+    def test_a_message_that_is_one_harness_element_is_not_the_persons(self, element: str) -> None:
+        assert not typed_by_person(user_message(f"<{element}>\nwritten by Codex\n</{element}>"))
+        assert typed_by_person(user_message(f"<{element}>\nwritten by Codex\n</{element}> and me"))
+
+    @pytest.mark.parametrize(
+        "prompt",
+        [
+            "<task>Fix the login check and add a test.</task>",
+            "<div>why does this render twice?</div>",
+            "<p>one</p>\nplease explain\n<p>two</p>",
+        ],
+    )
+    def test_a_prompt_that_is_an_element_of_the_persons_own_is_a_user_step(
+        self, tmp_path: Path, prompt: str
+    ) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.message("user", ENVIRONMENT_CONTEXT)
+        rollout.message("user", prompt)
+        rollout.assistant("On it.")
+        rollout.close("resp_1", usage_block(100, 5))
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        assert [step["source"] for step in doc.root_steps] == ["system", "user", "agent"]
+        assert step_text(doc.root_steps[1]) == prompt
+        assert "role" not in ours(doc.root_steps[1])
 
     def test_an_empty_assistant_message_is_a_step_that_holds_its_call(self, tmp_path: Path) -> None:
         doc = document(tmp_path, "injected_context_and_empty_message")
