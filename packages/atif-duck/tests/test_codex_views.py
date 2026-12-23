@@ -163,6 +163,32 @@ def test_model_used_and_cost_estimate_still_bind(codex_con: duckdb.DuckDBPyConne
     assert total_cost[0] == pytest.approx(0.0256)
 
 
+def test_cost_estimate_prices_a_codex_session_from_a_caller_s_five_rate_row(
+    codex_con: duckdb.DuckDBPyConnection,
+) -> None:
+    """A Codex step's cached input and cache writes land in the same token classes.
+
+    The two agent steps hold 2,100 prompt tokens: 1,000 cached, 900 written to
+    the cache (Codex's ``cache_write_input_tokens``) and 200 neither, with 48
+    completion tokens. At (10, 50, 1, 12.5, 12.5) per million that is
+    (200 * 10 + 1000 * 1 + 900 * 12.5 + 48 * 50) / 1e6, and one write rate
+    makes the two estimates one.
+    """
+    from atif_duck.infrastructure.registry import register_macros
+
+    model = "bedrock-native/global.openai.gpt-6-astra"
+    register_macros(codex_con, pricing={model: (10.0, 50.0, 1.0, 12.5, 12.5)})
+    estimate = codex_con.execute(
+        "SELECT est_cost_usd, priced_steps, unpriced_steps, est_cost_usd_high "
+        "FROM cost_estimate(?)",
+        [CODEX_SESSION_ID],
+    ).fetchone()
+    assert estimate is not None
+    assert (estimate[1], estimate[2]) == (2, 0)
+    assert estimate[0] == pytest.approx(0.01665)
+    assert estimate[3] == pytest.approx(0.01665)
+
+
 _SUBAGENT_COLUMNS = (
     "session_id, agent_id, agent_type, description, parent_tool_call_id, parent_step_id, "
     "link_source, spawn_depth, parent_agent_id, first_ts::VARCHAR, last_ts::VARCHAR, step_count"

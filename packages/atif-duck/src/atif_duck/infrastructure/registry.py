@@ -78,6 +78,7 @@ Semantics a transcript-shaped reader gets wrong (documented per-view below)
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -1983,39 +1984,163 @@ def register_vss_stores(
 # ---------------------------------------------------------------------------
 
 
-def _pricing_values_clause(pricing: dict[str, tuple[float, float]]) -> SqlFragment:
-    """Render a pricing dict as an inline SQL ``VALUES`` row list.
+#: How many numbers a pricing row may hold: input and output alone; those two
+#: with the cache-read rate and the 5-minute and 1-hour cache-write rates; or
+#: those five, a prompt length, and the five rates of a prompt above it.
+_RATE_COUNTS = (2, 5, 11)
+
+#: Five rates per million tokens: input, output, cache read, 5-minute cache
+#: write, 1-hour cache write.
+_Rates = tuple[float, float, float, float, float]
+
+
+def _pricing_number(model: str, value: object) -> float:
+    """One number of a pricing row as a float, or a ``ValueError`` that names the model.
+
+    A rate has to be a finite number that is not negative: a NaN or an
+    infinity is no price, and neither renders as SQL. ``bool`` and ``str`` are
+    refused although ``float()`` would take them, since a row that holds one
+    was not built as a row of rates. A float is the declared type, and
+    atif-cli never passes a row, but this is a library meant to be embedded
+    in-process, so a caller that gets here with a ``str`` rate past the type
+    checker gets a ValueError instead of an injected VALUES row.
+    """
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        msg = f"pricing row for {model!r} holds {value!r}, which is not a number"
+        raise ValueError(msg)  # noqa: TRY004 - one error type for every bad row
+    try:
+        number = float(value)
+    except OverflowError:  # an int past the largest float
+        number = math.inf
+    if not math.isfinite(number) or number < 0:
+        msg = f"pricing row for {model!r} holds {value!r}; a rate is a finite number of 0 or more"
+        raise ValueError(msg)
+    return number
+
+
+def _five_rates(model: str, numbers: Sequence[float]) -> _Rates:
+    """Five numbers as rates, refusing a 1-hour write rate below the 5-minute one.
+
+    ``est_cost_usd_high`` prices cache writes at the 1-hour rate and is named
+    for being the higher figure; a row that put the rates the other way round
+    would make it the lower one.
+    """
+    in_rate, out_rate, read_rate, write_5m_rate, write_1h_rate = numbers
+    if write_1h_rate < write_5m_rate:
+        msg = (
+            f"pricing row for {model!r} has a 1-hour cache-write rate ({write_1h_rate}) below "
+            f"its 5-minute one ({write_5m_rate})"
+        )
+        raise ValueError(msg)
+    return (in_rate, out_rate, read_rate, write_5m_rate, write_1h_rate)
+
+
+def _pricing_rates(model: str, row: object) -> tuple[_Rates, tuple[float, _Rates] | None]:
+    """One row as its base rates and, for a model priced by prompt length, its second tier.
+
+    The base rates are ``(in, out, cache_read, cache_write_5m,
+    cache_write_1h)``. A row of two rates is the form every row had before the
+    table held cache rates, and it keeps the arithmetic it had then: cache
+    reads are charged nothing and cache writes the input rate. For a step
+    whose cached and written counts fit inside its prompt count that is the
+    figure the row gave then; where they do not fit, uncached input is zero
+    where it used to be negative. A row of eleven
+    numbers adds a tier: the prompt length above which a request is charged
+    the tier's rates, then those five rates. A row of any other length is
+    refused, since a missing rate read as zero would price a token class at
+    nothing without saying so.
+    """
+    if not isinstance(row, tuple | list) or len(row) not in _RATE_COUNTS:
+        held = f"{len(row)} numbers" if isinstance(row, tuple | list) else repr(row)
+        msg = (
+            f"pricing row for {model!r} holds {held}; give (in_rate, out_rate), or "
+            "(in_rate, out_rate, cache_read_rate, cache_write_5m_rate, cache_write_1h_rate), "
+            "or those five, a prompt length, and the five rates of a prompt above that length"
+        )
+        raise ValueError(msg)
+    numbers = [_pricing_number(model, value) for value in row]
+    if len(numbers) == _RATE_COUNTS[0]:
+        in_rate, out_rate = numbers
+        return (in_rate, out_rate, 0.0, in_rate, in_rate), None
+    base = _five_rates(model, numbers[:5])
+    if len(numbers) == _RATE_COUNTS[1]:
+        return base, None
+    over = numbers[5]
+    if over <= 0:
+        msg = f"pricing row for {model!r} starts its second tier above {over} prompt tokens"
+        raise ValueError(msg)
+    return base, (over, _five_rates(model, numbers[6:]))
+
+
+def _pricing_values_clause(pricing: Mapping[str, tuple[float, ...]]) -> SqlFragment:
+    """Render a pricing mapping's base rates as an inline SQL ``VALUES`` row list.
 
     Parameters
     ----------
     pricing
-        Mapping of ``model_name -> (input_rate, output_rate)`` per 1M tokens.
+        Mapping of ``model_name`` to its rates per 1M tokens: ``(input_rate,
+        output_rate)``; or those two followed by the cache-read rate and the
+        5-minute and 1-hour cache-write rates; or those five followed by a
+        prompt length and the five rates of a prompt above it.
 
     Returns
     -------
     str
-        Comma-separated ``('model', in, out)`` rows. Emits a sentinel row
-        that matches no real model if ``pricing`` is empty (DuckDB rejects
-        empty ``VALUES`` lists).
+        Comma-separated ``('model', in, out, cache_read, cache_write_5m,
+        cache_write_1h)`` rows. Emits a sentinel row that matches no real
+        model if ``pricing`` is empty (DuckDB rejects empty ``VALUES`` lists).
+
+    Raises
+    ------
+    ValueError
+        If a row holds a number of values other than two, five or eleven, a
+        value that is not a finite number of 0 or more, a 1-hour write rate
+        below its 5-minute one, or a tier that starts at no prompt length.
     """
     if not pricing:
-        return SqlFragment(f"({sql_literal('__no_pricing__')}, 0.0, 0.0)")
-    # The model NAME is escaped and the two rates are coerced with `float()`
-    # rather than interpolated as they arrive. Both are the declared type of the
-    # `pricing` parameter, and atif-cli never passes one — but this is a library
-    # meant to be embedded in-process, so a caller that reaches DuckDB with a
-    # `str` rate past the type checker gets a ValueError here instead of an
-    # injected VALUES row.
-    rows = [
-        f"({sql_literal(model)}, {float(in_rate)}, {float(out_rate)})"
-        for model, (in_rate, out_rate) in sorted(pricing.items())
-    ]
+        return SqlFragment("(CAST(NULL AS VARCHAR), 0.0, 0.0, 0.0, 0.0, 0.0)")
+    # The model NAME is escaped, and each rate is a `float()` at the point it
+    # enters the SQL text, so a row is numbers and one quoted string whatever
+    # the caller passed.
+    rows: list[str] = []
+    for model, row in sorted(pricing.items()):
+        (in_rate, out_rate, read_rate, write_5m_rate, write_1h_rate), _tier = _pricing_rates(
+            model, row
+        )
+        rows.append(
+            f"({sql_literal(model)}, {float(in_rate)}, {float(out_rate)}, {float(read_rate)}, "
+            f"{float(write_5m_rate)}, {float(write_1h_rate)})"
+        )
+    return SqlFragment(", ".join(rows))
+
+
+def _pricing_tier_values_clause(pricing: Mapping[str, tuple[float, ...]]) -> SqlFragment:
+    """Render the second tiers of a pricing mapping as an inline SQL ``VALUES`` row list.
+
+    One ``('model', over, in, out, cache_read, cache_write_5m,
+    cache_write_1h)`` row for each model whose row holds a tier: a step on
+    that model whose prompt is longer than ``over`` tokens is charged these
+    rates. Emits a sentinel row that matches no real model when no row holds
+    one. Raises ``ValueError`` as :func:`_pricing_values_clause` does.
+    """
+    rows: list[str] = []
+    for model, row in sorted(pricing.items()):
+        _base, tier = _pricing_rates(model, row)
+        if tier is None:
+            continue
+        over, (in_rate, out_rate, read_rate, write_5m_rate, write_1h_rate) = tier
+        rows.append(
+            f"({sql_literal(model)}, {float(over)}, {float(in_rate)}, {float(out_rate)}, "
+            f"{float(read_rate)}, {float(write_5m_rate)}, {float(write_1h_rate)})"
+        )
+    if not rows:
+        return SqlFragment("(CAST(NULL AS VARCHAR), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)")
     return SqlFragment(", ".join(rows))
 
 
 def register_macros(
     con: duckdb.DuckDBPyConnection,
-    pricing: dict[str, tuple[float, float]] | None = None,
+    pricing: Mapping[str, tuple[float, ...]] | None = None,
     *,
     skip_vss: bool = False,
 ) -> None:
@@ -2039,17 +2164,26 @@ def register_macros(
         Open DuckDB connection with views already registered.
     pricing
         Optional pricing override; falls back to
-        :data:`atif_duck.domain.catalog.DEFAULT_PRICING`.
+        :data:`atif_duck.domain.catalog.DEFAULT_PRICING`. A row holds two
+        rates per 1M tokens (input, output), or five (those, then cache read,
+        5-minute cache write, 1-hour cache write), or eleven (those five, a
+        prompt length, and the five rates of a prompt above it).
     skip_vss
         When ``True``, skip the ``semantic_search`` macro registration.
 
     Raises
     ------
+    ValueError
+        If a pricing row is none of the three forms or holds a value that is
+        no rate (:func:`_pricing_values_clause`). Raised before any macro is
+        created.
     duckdb.Error
         If any macro DDL fails. Logged via ``logger.exception`` before
         re-raise.
     """
-    pricing_rows = _pricing_values_clause(pricing if pricing is not None else DEFAULT_PRICING)
+    chosen = pricing if pricing is not None else DEFAULT_PRICING
+    pricing_rows = _pricing_values_clause(chosen)
+    tier_rows = _pricing_tier_values_clause(chosen)
 
     try:
         # ``ago('14 days')`` -> ``current_timestamp - INTERVAL 14 DAY``.
@@ -2074,19 +2208,41 @@ def register_macros(
 
         # COORDINATE SPACE: ATIF's ``prompt_tokens`` is the TOTAL input
         # (non-cached + cache_read + cache_creation), so it is NOT the
-        # billable uncached base. The charged base here is
-        # (prompt_tokens - cached_tokens) = non-cached + cache_creation.
-        # Billing cache_creation at the input rate and leaving cache reads
-        # uncharged is an approximation: it over-charges a cache write and
-        # under-charges a cache read relative to a provider's real rate card.
-        # The prefix match strips dated model suffixes
-        # (``claude-haiku-4-5-20251001`` -> ``claude-haiku-4-5``).
+        # billable uncached base. The uncached base is prompt_tokens -
+        # cached_tokens - cache_creation, never below zero; cache reads
+        # (``cached_tokens``) and cache writes (``cache_creation``) are
+        # charged at their own rates. The prefix match strips dated model
+        # suffixes (``claude-haiku-4-5-20251001`` -> ``claude-haiku-4-5``).
+        #
+        # TWO ESTIMATES. ``steps`` holds how many tokens a step wrote to the
+        # cache and not how long each write lives (the converter keeps the
+        # 5-minute and 1-hour split in ``metrics.extra``, which no view
+        # column carries), and the two lifetimes have two rates. So the
+        # writes are priced twice: ``est_cost_usd`` at the 5-minute rate, the
+        # lower one, and ``est_cost_usd_high`` at the 1-hour rate. For the
+        # requests the steps record, billed at the table's rates, the token
+        # cost lies between them. A model call that no step records (a
+        # compaction's summary request in Claude Code) and per-use tool fees
+        # are in neither. A two-rate pricing row gives both the same number
+        # (`_pricing_rates`).
+        #
+        # DuckDB puts the caller's argument into this body as written, so a
+        # name in it that the body also holds reads the body's own column: a
+        # correlated ``cost_estimate(s.session_id)`` or
+        # ``cost_estimate(session_id)`` summed every session while the body
+        # read ``steps s`` and ``s.session_id``. The body's relation is
+        # ``cost_step`` and its session column ``cost_step_session_id``.
+        #
+        # PROMPT LENGTH. A model priced by prompt length has a second row in
+        # ``t``: a step whose ``prompt_tokens`` (every input token of the
+        # request) is above ``t.over`` joins it and is charged its rates, and
+        # every other step falls back to the base row in ``p``.
         #
         # LEFT JOIN plus ``unpriced_steps`` is the honest-accounting shape: an
         # inner join silently drops steps whose model has no pricing row, so a
         # session mixing priced and unpriced models would return a PARTIAL
-        # number indistinguishable from a complete one. ``est_cost_usd``
-        # covers the priced steps only and is meaningful ONLY when
+        # number indistinguishable from a complete one. Both estimates
+        # cover the priced steps only and are meaningful ONLY when
         # ``unpriced_steps = 0``.
         #
         # Both counters filter on ``model_name IS NOT NULL``: USER steps carry
@@ -2103,22 +2259,51 @@ def register_macros(
             f"""
             CREATE OR REPLACE MACRO cost_estimate(sid) AS TABLE (
                 SELECT sum(
-                           (coalesce(s.prompt_tokens, 0) - coalesce(s.cached_tokens, 0))
-                               * p.in_rate
-                           + coalesce(s.completion_tokens, 0) * p.out_rate
+                           uncached * in_rate + reads * read_rate
+                           + writes * write_5m_rate + completion * out_rate
                        ) / 1e6                                   AS est_cost_usd,
                        count(*) FILTER (
-                           WHERE s.model_name IS NOT NULL AND p.model IS NOT NULL
+                           WHERE model_name IS NOT NULL AND model IS NOT NULL
                        )                                          AS priced_steps,
                        count(*) FILTER (
-                           WHERE s.model_name IS NOT NULL
-                             AND s.model_name <> '<synthetic>'
-                             AND p.model IS NULL
-                       )                                          AS unpriced_steps
-                FROM steps s
-                LEFT JOIN (VALUES {pricing_rows}) p(model, in_rate, out_rate)
-                  ON regexp_replace(s.model_name, '-\\d{{8}}$', '') = p.model
-                WHERE s.session_id = sid
+                           WHERE model_name IS NOT NULL
+                             AND model_name <> '<synthetic>'
+                             AND model IS NULL
+                       )                                          AS unpriced_steps,
+                       sum(
+                           uncached * in_rate + reads * read_rate
+                           + writes * write_1h_rate + completion * out_rate
+                       ) / 1e6                                   AS est_cost_usd_high
+                FROM (
+                    SELECT cost_step.model_name,
+                           p.model,
+                           greatest(
+                               coalesce(cost_step.prompt_tokens, 0)
+                               - coalesce(cost_step.cached_tokens, 0)
+                               - coalesce(cost_step.cache_creation, 0),
+                               0
+                           )                                          AS uncached,
+                           coalesce(cost_step.cached_tokens, 0)       AS reads,
+                           coalesce(cost_step.cache_creation, 0)      AS writes,
+                           coalesce(cost_step.completion_tokens, 0)   AS completion,
+                           coalesce(t.in_rate, p.in_rate)             AS in_rate,
+                           coalesce(t.out_rate, p.out_rate)           AS out_rate,
+                           coalesce(t.read_rate, p.read_rate)         AS read_rate,
+                           coalesce(t.write_5m_rate, p.write_5m_rate) AS write_5m_rate,
+                           coalesce(t.write_1h_rate, p.write_1h_rate) AS write_1h_rate
+                    FROM (
+                        SELECT session_id AS cost_step_session_id, model_name, prompt_tokens,
+                               completion_tokens, cached_tokens, cache_creation
+                        FROM steps
+                    ) cost_step
+                    LEFT JOIN (VALUES {pricing_rows})
+                        p(model, in_rate, out_rate, read_rate, write_5m_rate, write_1h_rate)
+                      ON regexp_replace(cost_step.model_name, '-\\d{{8}}$', '') = p.model
+                    LEFT JOIN (VALUES {tier_rows})
+                        t(model, over, in_rate, out_rate, read_rate, write_5m_rate, write_1h_rate)
+                      ON t.model = p.model AND coalesce(cost_step.prompt_tokens, 0) > t.over
+                    WHERE cost_step.cost_step_session_id = sid
+                )
             );
             """  # noqa: S608  # nosec B608 - pricing model names escaped by sql_literal; the rates are floats
         )
@@ -2341,7 +2526,7 @@ def analytics_roots(corpus_root: Path, lake: LakeReader | None) -> tuple[Path, .
 def register(
     con: duckdb.DuckDBPyConnection,
     corpus_root: Path,
-    pricing: dict[str, tuple[float, float]] | None = None,
+    pricing: Mapping[str, tuple[float, ...]] | None = None,
     *,
     skip_vss: bool = False,
     lance_uri: Path | None = None,
@@ -2379,7 +2564,8 @@ def register(
     corpus_root
         Materialized corpus root (the directory containing ``sessions/``).
     pricing
-        Optional pricing override for :func:`register_macros`.
+        Optional pricing override for :func:`register_macros`, in the row
+        forms it takes.
     skip_vss
         When ``True``, neither :func:`register_vss` nor the
         ``semantic_search`` macro registers. The embed backfill needs this:
@@ -2417,6 +2603,9 @@ def register(
 
     Raises
     ------
+    ValueError
+        If a pricing row is none of the forms :func:`register_macros` takes.
+        The views are registered by then; no macro is.
     duckdb.Error
         If any registration step fails (register-or-fail-loud).
     """

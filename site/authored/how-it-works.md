@@ -165,12 +165,15 @@ which steps a person wrote (`human_turns`), each session's kind, tool use, token
 cost estimates. The views and macros that `query` exposes are declared in one static catalog,
 which is what `schema` prints and what the tested `examples` are derived from.
 
-The cost estimates come from two price tables shipped in the package, and the two disagree for
-the same session. `sessions.total_cost_usd`, the figure the `sessions` command prints as
-`cost_usd`, is priced when a session is converted, and it charges cache reads and cache writes
-at their own rates. It is empty when a step's model has no price. The `cost_estimate` macro
-prices a session when you query it, from a second table. It bills cache writes at the plain
-input rate, leaves cache reads uncharged, and counts the steps it could not price. A third
+The cost estimates come from two price tables shipped in the package.
+`sessions.total_cost_usd`, the figure the `sessions` command prints as `cost_usd`, is priced when
+a session is converted, and it charges cache reads and cache writes at their own rates. It is
+empty when a step's model has no price. The `cost_estimate` macro prices a session when you query
+it, from a second table, and counts the steps it could not price. It charges cache reads and
+cache writes at their own rates too, but the `steps` view it reads does not carry how long a
+cache write lives. So it gives two figures, one with every write at the 5-minute rate and one
+with every write at the 1-hour rate. When `unpriced_steps` is 0 and `sessions.total_cost_usd` is
+not empty, that column lies between the two, to within floating-point rounding. A third
 figure, `sessions.reported_cost_usd`, is the cost Claude Code itself recorded. It is empty for
 Codex and for a session with no such record.
 

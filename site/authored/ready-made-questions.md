@@ -21,7 +21,7 @@ index that `atif-sql lake rebuild` builds, which is free.
 | --- | --- | --- | --- |
 | Which tools does your agent lean on? | `atif-sql query 'SELECT * FROM tool_rank(30) LIMIT 10'` | Tools ranked by calls over the last 30 days. | The corpus |
 | Which skills and slash commands get used? | `atif-sql query 'SELECT * FROM skill_rank(30) LIMIT 10'` | Skills ranked by uses over the last 30 days, each with its plugin and the number of sessions that used it. | The corpus |
-| What did this session cost, and was every step priced? | `atif-sql query "SELECT * FROM cost_estimate('<session-id>')"` | A second estimate in USD, with the count of steps it priced and the count it could not. It leaves cache reads uncharged, so it can be lower than the `cost_usd` that `sessions` prints. | The corpus |
+| What did this session cost, and was every step priced? | `atif-sql query "SELECT * FROM cost_estimate('<session-id>')"` | Two more estimates in USD, one with every cache write at the 5-minute rate and one at the 1-hour rate, with the count of steps it priced and the count it could not. | The corpus |
 | Which model ran this session? | `atif-sql query "SELECT model_used('<session-id>')"` | A model's name. For a session that changed models, it is one of them. | The corpus |
 | How many sub-agents did this session start? | `atif-sql query "SELECT subagent_fanout('<session-id>')"` | The number of sub-agent launches in the session. | The corpus |
 | How much of its to-do list did this session finish? | `atif-sql query "SELECT todo_velocity('<session-id>')"` | Completed to-dos divided by distinct ones: 0.5 means half. Empty for a session with no to-do list. | The corpus |

@@ -230,17 +230,19 @@ unset is derived from the agent, and an explicit root wins.
 ### `DEFAULT_PRICING`
 
 ```py
-DEFAULT_PRICING: dict[str, tuple[float, float]] = {
+DEFAULT_PRICING: dict[str, tuple[float, ...]] = {
 ```
 
-The price table the `cost_estimate` macro joins against. It holds dollars per million input and
-output tokens for each Claude model it knows, at base rates, with cache reads charged at zero. A model absent from
+The price table the `cost_estimate` macro joins against. For each Claude model it knows, a row
+holds five list rates in dollars per million tokens: input, output, a cache hit, a 5-minute cache
+write and a 1-hour cache write. Claude Haiku 5.5 is priced by prompt length, so its row holds
+eleven numbers: those five, the prompt length past which its higher rates apply (100,000 tokens,
+counting every input token of the request), and those five higher rates. A model absent from
 it is counted in the macro's `unpriced_steps`, except `<synthetic>`, the name Claude Code gives a
-notice it wrote itself, which is in neither count. Claude Haiku 5.5 is priced by prompt length, and
-its row is the rate for a prompt of up to 100,000 tokens, so a longer prompt is under-charged.
-`sessions.total_cost_usd` doesn't read this table; it comes from the converter's vendored prices.
+notice it wrote itself, which is in neither count. `sessions.total_cost_usd` doesn't read this table; it
+comes from the converter's vendored prices.
 
-`packages/atif-duck/src/atif_duck/domain/catalog.py:956-977`
+`packages/atif-duck/src/atif_duck/domain/catalog.py:969-991`
 
 ### `DomainError`
 
@@ -739,7 +741,7 @@ session directories the id boundary rejected, and whether the raw relations are 
 lake. `register` and `register_raw` return it, and atif-cli grants the query sandbox exactly the
 files it names.
 
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:179-215`
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:180-216`
 
 ### `read_sink_pending`
 
@@ -809,7 +811,7 @@ host means the request or the account. `host` is the host that rejected the requ
 def register(
     con: duckdb.DuckDBPyConnection,
     corpus_root: Path,
-    pricing: dict[str, tuple[float, float]] | None = None,
+    pricing: Mapping[str, tuple[float, ...]] | None = None,
     *,
     skip_vss: bool = False,
     lance_uri: Path | None = None,
@@ -832,16 +834,17 @@ ranking over `message_embeddings`, and refuses the same way without an index. Wi
 each session that has no current per-session parquet into TEMP tables. Materialize writes no
 parquet, so on a corpus it wrote that is every session: the cost is O(sessions)
 per connection and a caller should reuse one connection per process. With `lake`, a `LakeReader`,
-the raw relations are views over the lake's tables and nothing loads eagerly.
+the raw relations are views over the lake's tables and nothing loads eagerly. `pricing` goes to
+`register_macros` as given.
 
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2341-2460`
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2526-2649`
 
 ### `register_macros`
 
 ```py
 def register_macros(
     con: duckdb.DuckDBPyConnection,
-    pricing: dict[str, tuple[float, float]] | None = None,
+    pricing: Mapping[str, tuple[float, ...]] | None = None,
     *,
     skip_vss: bool = False,
 ) -> None:
@@ -851,7 +854,13 @@ Creates the macros the static catalog declares. It runs after `register_views`, 
 binds a macro body when the macro is created. `skip_vss=True` leaves out `semantic_search` for a
 connection with no embeddings surface.
 
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2016-2321`
+`pricing` replaces `DEFAULT_PRICING` in `cost_estimate`. A row is `(in_rate, out_rate)`, which
+charges cache hits nothing and cache writes the input rate; or five rates in `DEFAULT_PRICING`'s
+order; or eleven numbers, for a model priced by prompt length. Any other row, a value that is
+not a finite number of 0 or more, a 1-hour write rate below the 5-minute one, or a second tier
+that starts at no prompt length raises `ValueError` before any macro is created.
+
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2141-2506`
 
 ### `register_raw`
 
@@ -870,7 +879,7 @@ Creates the raw readers over one corpus. They are TEMP tables over the per-sessi
 and lazy views over a session's own parquet where it still carries current files. Each glob or file
 list is one bound parameter and never statement text. It returns `RawSources`.
 
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:642-1010`
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:643-1011`
 
 ### `register_views`
 
@@ -881,7 +890,7 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
 Creates the core views on top of the raw readers, in dependency order. It runs after
 `register_raw`.
 
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1029-1628`
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1030-1629`
 
 ### `registered_corpora`
 

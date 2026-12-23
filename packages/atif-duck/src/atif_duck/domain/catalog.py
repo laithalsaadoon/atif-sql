@@ -729,13 +729,19 @@ DESCRIPTIONS: dict[str, str] = {
     "ago": "Timestamp N ago; use in filters like WHERE ts >= ago('7 days').",
     "model_used": "Model name one session used.",
     "cost_estimate": (
-        "Estimated USD cost of one session from token counts and pricing, as "
-        "(est_cost_usd, priced_steps, unpriced_steps). est_cost_usd covers the "
-        "PRICED steps only — trust it only when unpriced_steps = 0. Both counts "
-        "cover agent steps; user turns carry no model and are excluded, and so "
-        "is a step from the model <synthetic> (an API error or an interruption "
-        "notice Claude Code wrote itself). Cache reads are charged at zero, so "
-        "the estimate is a lower bound."
+        "Estimated USD cost of one session as (est_cost_usd, priced_steps, "
+        "unpriced_steps, est_cost_usd_high). The two estimates come from token "
+        "counts and a price table: est_cost_usd charges every cache write the "
+        "5-minute rate and est_cost_usd_high the 1-hour rate, because the steps "
+        "view does not carry how long a write lives. Uncached input, cache reads, "
+        "cache writes and output are each charged at the model's rate for the "
+        "step's prompt length. Both estimates cover the PRICED steps only: trust "
+        "them only when unpriced_steps = 0. Both counts cover agent steps; user "
+        "turns carry no model and are excluded, and so is a step from the model "
+        "<synthetic> (an API error or an interruption notice Claude Code wrote "
+        "itself). For the requests the steps record, billed at the table's rates, "
+        "the token cost lies between the two estimates. A model call that no "
+        "step records and per-use tool fees are in neither."
     ),
     "tool_rank": "Tool call counts over the last N days, most used first.",
     "todo_velocity": "Completed-to-distinct-subject todo ratio for one session.",
@@ -936,42 +942,50 @@ DESCRIPTIONS: dict[str, str] = {
     "conflicts_over_time": "Conflicts on the conversation-time axis over the last N days.",
 }
 
-# Model pricing per 1M tokens (in_rate, out_rate) at public list rates from
-# Anthropic's published pricing page. The ``cost_estimate`` macro LEFT JOINs
-# step models against this table with a dated-suffix-stripping prefix match; a
+# Model pricing per 1M tokens at public list rates from Anthropic's published
+# pricing page. A row is (in_rate, out_rate, cache_read_rate,
+# cache_write_5m_rate, cache_write_1h_rate): base input, output, a cache hit,
+# and a cache write that lives 5 minutes or 1 hour. A model priced by prompt
+# length has six more numbers: the prompt length its higher rates start above
+# (every input token of a request, cache hits and cache writes included) and
+# the same five rates above it. The ``cost_estimate`` macro LEFT JOINs step
+# models against this table with a dated-suffix-stripping prefix match; a
 # model absent here is counted in that macro's ``unpriced_steps`` rather than
 # silently dropped (but for ``<synthetic>``, which names no model call), so
 # omitting an unpriceable model understates nothing: it just declares itself.
 #
-# Base input/output rates only: prompt-cache write and read multipliers (1.25x
-# / 2x / 0.1x of base input) are NOT modeled, matching the macro's formula,
-# which charges uncached input at the base rate and leaves cache reads free.
+# The ``steps`` view carries how many tokens a step wrote to the cache and not
+# how long each write lives, so the macro prices the writes twice, once at
+# each write rate (``est_cost_usd`` and ``est_cost_usd_high``). A row of two
+# rates, (in_rate, out_rate), is still accepted from a caller: its cache
+# reads are charged nothing and its cache writes the input rate, which is
+# what every row meant before the table held cache rates.
 #
 # The table holds every bare Claude id the converter's vendored price table
-# holds but ``claude-mythos-preview``, at that table's base rates, and
+# holds but ``claude-mythos-preview``, at that table's rates, and
 # packages/atif-cli/tests/test_price_tables_agree.py fails when the two
-# differ, so a bare Claude id the converter learns to price gets its row here
-# in the same change. Claude Haiku 5.5 is priced by prompt length; its row is
-# the rate for a prompt of up to 100,000 tokens, so a longer one is under-charged.
-DEFAULT_PRICING: dict[str, tuple[float, float]] = {
-    "claude-fable-5-2": (8.0, 40.0),
-    "claude-mythos-5-2": (8.0, 40.0),
-    "claude-fable-5": (10.0, 50.0),
-    "claude-mythos-5": (10.0, 50.0),
-    "claude-mythos-5-1": (10.0, 50.0),
-    "claude-fable-5-1": (10.0, 50.0),
-    "claude-opus-5-6": (4.0, 20.0),
-    "claude-opus-5-5": (4.0, 20.0),
-    "claude-opus-5": (5.0, 25.0),
-    "claude-opus-4-8": (5.0, 25.0),
-    "claude-opus-4-7": (5.0, 25.0),
-    "claude-opus-4-6": (5.0, 25.0),
-    "claude-opus-4-5": (5.0, 25.0),
-    "claude-sonnet-5-6": (2.0, 10.0),
-    "claude-sonnet-5": (2.0, 10.0),
-    "claude-sonnet-5-5": (2.0, 10.0),
-    "claude-sonnet-4-6": (3.0, 15.0),
-    "claude-sonnet-4-5": (3.0, 15.0),
-    "claude-haiku-5-5": (0.1, 0.5),
-    "claude-haiku-4-5": (1.0, 5.0),
+# differ, so a bare Claude id the converter learns to price is priced here in
+# the same change.
+DEFAULT_PRICING: dict[str, tuple[float, ...]] = {
+    "claude-fable-5-2": (8.0, 40.0, 0.2, 10.0, 16.0),
+    "claude-mythos-5-2": (8.0, 40.0, 0.2, 10.0, 16.0),
+    "claude-fable-5": (10.0, 50.0, 1.0, 12.5, 20.0),
+    "claude-mythos-5": (10.0, 50.0, 1.0, 12.5, 20.0),
+    "claude-mythos-5-1": (10.0, 50.0, 0.25, 12.5, 20.0),
+    "claude-fable-5-1": (10.0, 50.0, 0.25, 12.5, 20.0),
+    "claude-opus-5-6": (4.0, 20.0, 0.2, 5.0, 8.0),
+    "claude-opus-5-5": (4.0, 20.0, 0.2, 5.0, 8.0),
+    "claude-opus-5": (5.0, 25.0, 0.5, 6.25, 10.0),
+    "claude-opus-4-8": (5.0, 25.0, 0.5, 6.25, 10.0),
+    "claude-opus-4-7": (5.0, 25.0, 0.5, 6.25, 10.0),
+    "claude-opus-4-6": (5.0, 25.0, 0.5, 6.25, 10.0),
+    "claude-opus-4-5": (5.0, 25.0, 0.5, 6.25, 10.0),
+    "claude-sonnet-5-6": (2.0, 10.0, 0.1, 2.5, 4.0),
+    "claude-sonnet-5": (2.0, 10.0, 0.2, 2.5, 4.0),
+    "claude-sonnet-5-5": (2.0, 10.0, 0.1, 2.5, 4.0),
+    "claude-sonnet-4-6": (3.0, 15.0, 0.3, 3.75, 6.0),
+    "claude-sonnet-4-5": (3.0, 15.0, 0.3, 3.75, 6.0),
+    # Up to 100,000 prompt tokens, then the rates of a longer prompt.
+    "claude-haiku-5-5": (0.1, 0.5, 0.01, 0.125, 0.2, 100_000, 0.5, 2.5, 0.05, 0.625, 1.0),
+    "claude-haiku-4-5": (1.0, 5.0, 0.1, 1.25, 2.0),
 }
