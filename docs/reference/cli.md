@@ -30,7 +30,7 @@ Exit codes come from one table, `EXIT_CODES` at `packages/atif-cli/src/atif_cli/
 
 ### What stderr carries
 
-stderr carries WARNING level and higher only, so a piped read emits data on stdout and warnings on stderr. A reading command warns when the lake doesn't hold the corpus, `query` warns when the corpus has no embeddings store, and `search` warns when the text index is behind the lake, so stderr is quiet only once the lake and the store exist and the index is current. `ATIF_SQL_LOG_LEVEL` widens it (`INFO`, `DEBUG`) and is the only way to reach the INFO surface, because the entry point replaces loguru's default handler and with it the `LOGURU_LEVEL` that would have parameterized it (`packages/atif-cli/src/atif_cli/app.py:4450-4457`). The worker processes that `materialize` and the lake commands start install the same handler at the same level, so they add nothing below it (`packages/atif-cli/src/atif_cli/app.py:1024-1042`, `packages/atif-duck/src/atif_duck/infrastructure/lake.py:596-600`).
+stderr carries WARNING level and higher only, so a piped read emits data on stdout and warnings on stderr. A reading command warns when the lake doesn't hold the corpus, `query` warns when the corpus has no embeddings store, and `search` warns when the text index is behind the lake, so stderr is quiet only once the lake and the store exist and the index is current. `ATIF_SQL_LOG_LEVEL` widens it (`INFO`, `DEBUG`) and is the only way to reach the INFO surface, because the entry point replaces loguru's default handler and with it the `LOGURU_LEVEL` that would have parameterized it (`packages/atif-cli/src/atif_cli/app.py:4450-4457`). The worker processes that `materialize` and the lake commands start install the same handler at the same level, so they add nothing below it (`packages/atif-cli/src/atif_cli/app.py:1024-1042`, `packages/atif-duck/src/atif_duck/infrastructure/lake.py:606-610`).
 
 ### What costs money
 
@@ -89,7 +89,7 @@ Nothing is ever deleted. A session whose source transcript vanished keeps its ar
 
 The convert-write stage runs across a process pool by default. Each worker builds its own converter once and writes through the same per-session staging directory and atomic swap the single-process path uses, so the artifacts are byte-identical either way and a crash still costs at most the session in flight. `--workers 1` is the single-process reference path. The report's `convert_seconds` is the per-session sum, so with several workers it can exceed `total_seconds`, which stays the wall clock; `workers` in the report is the pool size the pass actually used, which is never more than the number of sessions planned (`packages/atif-corpus/src/atif_corpus/application/materialize.py:245-248`).
 
-Under `--agent codex` each rollout is one session. A Codex sub-agent's rollout is a session of its own, and the `subagents` view lists it under the session that spawned it (`packages/atif-duck/src/atif_duck/domain/catalog.py:741`).
+Under `--agent codex` each rollout is one session. A Codex sub-agent's rollout is a session of its own, and the `subagents` view lists it under the session that spawned it (`packages/atif-duck/src/atif_duck/domain/catalog.py:742`).
 
 Flags:
 
@@ -180,7 +180,7 @@ atif-sql ingest [OPTIONS] PATHS...
 ```
 
 Store ATIF documents from any producer and load their sessions into the lake.
-`packages/atif-cli/src/atif_cli/ingest.py:432`
+`packages/atif-cli/src/atif_cli/ingest.py:458`
 
 `materialize` reads an agent's own transcripts. `ingest` reads ATIF itself: an ATIF v2 trajectories document (`*.atif.jsonl`), an ATIF v2 events document (`*.atif-e.jsonl`), or an ATIF v1 `trajectory.json`. Each may be plain, a `.gz` file, or zstd-compressed (`.zst`, one frame or several), which is how the `ingest` corpus stores a document, so the command reads the files it writes. A zstd file whose last frame is cut off is refused, not read as the part that is there. The official `atif` SDK reads all three, so a file is recognized by its first line and never by its name. The SDK upgrades a v1 trajectory and consolidates an events document, and what is stored is always an ATIF v2 trajectories document.
 
@@ -188,13 +188,13 @@ A file is read under the default bounds of the SDK: 16 MiB a line, 512 MiB a doc
 
 Flags:
 
-- `PATHS`: required positional-only. One or more files and directories. A file is read whatever it is called. A directory is searched at any depth for `*.atif.jsonl`, `*.atif.jsonl.gz` and `*.atif.jsonl.zst` (`packages/atif-cli/src/atif_cli/ingest.py:67`), so a harness's job directory can be given whole. An events document or a v1 trajectory is ingested only when it is named, because a harness that writes a trajectories document writes those two beside it for the same session. `:433`
-- `--corpus-root`: the corpus the sessions are stored in. Default: `ingest` under `ATIF_SQL_CORPUS_BASE`, which is `~/.atif-sql/corpus/ingest`. `lake rebuild` finds it there with the other corpora. `:436`
-- `--lake-root`: the lake to write. Default: `ATIF_SQL_LAKE_ROOT`. `:437`
-- `--strict`: refuse a document that the SDK validator reports an error for. Without the flag such a document is stored when the SDK reader accepts it, and the errors are counted in the output. The ATIF specification asks a reader to accept documents that its strict schema rejects, such as one that holds a record of an unknown type. `:438`
-- `--raise-limits`: read each file under the bounds the lake's loader reads the corpus with, 128 MiB a line and 8 GiB a document, in place of the default bounds. A file over the bound in force is refused. `:439`
-- `--lake` / `--no-lake`: write the sessions that changed to the lake, which is the default, with every session an earlier run left owed to it. `--no-lake` only stores them and leaves them owed: the next `ingest` without the flag writes them, and so does `lake rebuild`. `:440`
-- `--format`: `auto` prints one line a document on a terminal and JSON on a pipe. `:441`
+- `PATHS`: required positional-only. One or more files and directories. A file is read whatever it is called. A directory is searched at any depth for `*.atif.jsonl`, `*.atif.jsonl.gz` and `*.atif.jsonl.zst` (`packages/atif-cli/src/atif_cli/ingest.py:68`), so a harness's job directory can be given whole. An events document or a v1 trajectory is ingested only when it is named, because a harness that writes a trajectories document writes those two beside it for the same session. `:459`
+- `--corpus-root`: the corpus the sessions are stored in. Default: `ingest` under `ATIF_SQL_CORPUS_BASE`, which is `~/.atif-sql/corpus/ingest`. `lake rebuild` finds it there with the other corpora. `:462`
+- `--lake-root`: the lake to write. Default: `ATIF_SQL_LAKE_ROOT`. `:463`
+- `--strict`: refuse a document that the SDK validator reports an error for. Without the flag such a document is stored when the SDK reader accepts it, and the errors are counted in the output. The ATIF specification asks a reader to accept documents that its strict schema rejects, such as one that holds a record of an unknown type. `:464`
+- `--raise-limits`: read each file under the bounds the lake's loader reads the corpus with, 128 MiB a line and 8 GiB a document, in place of the default bounds. A file over the bound in force is refused. `:465`
+- `--lake` / `--no-lake`: write the sessions that changed to the lake, which is the default, with every session an earlier run left owed to it. `--no-lake` only stores them and leaves them owed: the next `ingest` without the flag writes them, and so does `lake rebuild`. `:466`
+- `--format`: `auto` prints one line a document on a terminal and JSON on a pipe. `:467`
 
 A session is stored as one document, `sessions/<id>/trajectory.atif.jsonl.zst`, with a `meta.json` beside it, and it is upserted on its `session_id`. A file ingested twice changes nothing. A newer copy of a trajectory replaces the older one and its steps. A session whose trajectories arrive in several files, each repeating the session record, ends as one session. A file that holds several sessions is split, one stored document a session. A run over many files writes sessions as it reads, so what it holds in memory does not grow with the number of files. A trajectory that states no `session_id` is keyed by the `trajectory_id` of its root, and a key that can't be a directory name, or is longer than 200 characters, is stored under a digest of it, with the key itself in `meta.json`. Sessions are merged on that key alone, with no producer in it: two tools that both write session `sess-1` end as one session. Where two files of one run hold the same trajectory, the file read later replaces the earlier one, and a directory's files are read in the sorted order of their paths, so "newer" there means the later path, not the later file time.
 
@@ -481,7 +481,7 @@ With no range flag the session is read from its first step. `--from` / `--to`, `
 
 A step reference is `atif://<corpus>/<session>#<from>-<to>`: the corpus directory's name (what `sessions.corpus` holds, percent-encoded), the session id, and an inclusive step range. `#<step>` is one step, and a reference with no fragment is the whole session (`:95-98`, `:144`, `:157`). `read` takes one in place of a session id and prints the reference of the window it returned, and `sessions`, `find`, and `search` print one per row, so a note can cite a passage and a later call can reopen it. A reference names its corpus. When that isn't the selected corpus, `read` looks the name up among the corpora the lake holds, and exits `64` when it isn't there or when `--agent` or `--corpus-root` picked a different one (`packages/atif-cli/src/atif_cli/app.py:2633`). A reference with a fragment can't be combined with the range flags.
 
-The rows come from the `transcript(sid, from_step, to_step)` table macro (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2450`). It filters `steps`, `tool_calls`, and `tool_results` on the session and the step range and then joins them, so `atif-sql query "SELECT * FROM transcript('<session id>', 1, 30)"` returns the same window with no caps. `read` binds the session id and the bounds as parameters (`packages/atif-cli/src/atif_cli/read.py:611`), and DuckDB pushes bound values into the scans like literals. Over the lake a step's tool calls and results come back in source order; the per-session reader yields them in no fixed order.
+The rows come from the `transcript(sid, from_step, to_step)` table macro (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2454`). It filters `steps`, `tool_calls`, and `tool_results` on the session and the step range and then joins them, so `atif-sql query "SELECT * FROM transcript('<session id>', 1, 30)"` returns the same window with no caps. `read` binds the session id and the bounds as parameters (`packages/atif-cli/src/atif_cli/read.py:611`), and DuckDB pushes bound values into the scans like literals. Over the lake a step's tool calls and results come back in source order; the per-session reader yields them in no fixed order.
 
 A window is at most `--max-steps` steps. A range over the cap keeps its first steps, a range given by `--to` alone keeps its last, and an anchor keeps as many steps on each side as fit (`:214`). The character budget counts messages, tool arguments, and tool results. The window's steps share it: a step under its share stays whole, the longer steps split what is left, and no step is cut below 256 characters (`:252`, `:391`). A text over its share keeps its opening and its ending around `...[N chars clipped]...`, the marker `query --max-cell-chars` leaves, because both cuts are made by the one clip helper (see [Clipped values](#clipped-values)). That helper cuts no text below 40 characters, so a step made of many long texts can run a little over its share. The output reports what was left out: `truncated`, each step's `truncated` and full `chars`, `more_before` and `more_after` with `prev_to` and `next_from` (the `--to` and `--from` that continue), and the `policy` in force (`:468`).
 
@@ -953,13 +953,13 @@ atif-sql lake rebuild [OPTIONS]
 ```
 
 Load every corpus's per-session artifacts into a fresh lake, then swap it into place.
-`packages/atif-cli/src/atif_cli/lake.py:127`
+`packages/atif-cli/src/atif_cli/lake.py:167`
 
 Flags:
 
-- `--corpus-root`: a corpus to load; repeat for more. Default: every corpus the current lake holds, plus every directory under `ATIF_SQL_CORPUS_BASE` (default `~/.atif-sql/corpus`) that holds `sessions/`. `:129`
-- `--empty-corpus-root`: the spelling cyclopts gives an empty list. It selects the default, the same as leaving `--corpus-root` out. `:129`
-- `--lake-root`: the lake to rebuild. `:130`
+- `--corpus-root`: a corpus to load; repeat for more. Default: every corpus the current lake holds, plus every directory under `ATIF_SQL_CORPUS_BASE` (default `~/.atif-sql/corpus`) that holds `sessions/`. `:169`
+- `--empty-corpus-root`: the spelling cyclopts gives an empty list. It selects the default, the same as leaving `--corpus-root` out. `:169`
+- `--lake-root`: the lake to rebuild. `:170`
 - `--text-index` / `--no-text-index`: build the text index inside the new lake (default), installing DuckDB's `lance` extension first when it is missing. `--no-text-index` skips both, and the lake then has no index until a `materialize` pass builds one, which it does only where the extension is already installed.
 - `--format`: report format.
 
@@ -980,15 +980,15 @@ atif-sql lake verify [OPTIONS]
 ```
 
 Compare every session's lake rows with its per-session artifacts.
-`packages/atif-cli/src/atif_cli/lake.py:287`
+`packages/atif-cli/src/atif_cli/lake.py:328`
 
 Flags:
 
-- `--corpus-root`: verify only this corpus; repeat for more. Default: every corpus the lake holds. `:289`
-- `--empty-corpus-root`: the spelling cyclopts gives an empty list. It selects the default, the same as leaving `--corpus-root` out. `:289`
-- `--lake-root`: the lake to verify. `:290`
-- `--limit`: how many differences to list; all are counted. Default `20`. `:291`
-- `--format`: report format. `:292`
+- `--corpus-root`: verify only this corpus; repeat for more. Default: every corpus the lake holds. `:330`
+- `--empty-corpus-root`: the spelling cyclopts gives an empty list. It selects the default, the same as leaving `--corpus-root` out. `:330`
+- `--lake-root`: the lake to verify. `:331`
+- `--limit`: how many differences to list; all are counted. Default `20`. `:332`
+- `--format`: report format. `:333`
 
 Per table and session it compares the row count and an order-free content hash of the lake's rows against the same read from the per-session path. The report carries `clean`, `mismatched_sessions` and the first `--limit` mismatches. A session whose stored document can't be loaded is a difference too, whether or not the lake holds rows for it: `refused` counts such sessions, `refused_sessions` lists the first `--limit` with their `corpus`, `session_id` and `reason`, and they count in `mismatched_sessions`. `lake rebuild` and `materialize` leave such a session out of the lake, and without this a lake that lacks a session would verify as clean.
 
@@ -1003,12 +1003,12 @@ atif-sql lake status [OPTIONS]
 ```
 
 Report the lake: present, schema current, corpora, snapshots, files, last write.
-`packages/atif-cli/src/atif_cli/lake.py:430`
+`packages/atif-cli/src/atif_cli/lake.py:471`
 
 Flags:
 
-- `--lake-root`: the lake to report on. `:432`
-- `--format`: report format. `:433`
+- `--lake-root`: the lake to report on. `:473`
+- `--format`: report format. `:474`
 
 It reads the published reader catalog, so it never waits on a writer. A missing lake is a normal answer (`present: false`), not an error.
 
@@ -1021,14 +1021,14 @@ atif-sql lake compact [OPTIONS]
 ```
 
 Merge small files, expire old snapshots, and remove the files nothing references.
-`packages/atif-cli/src/atif_cli/lake.py:488`
+`packages/atif-cli/src/atif_cli/lake.py:529`
 
 Flags:
 
-- `--expire-older-than-days`: expire snapshots older than this; default `ATIF_SQL_LAKE_EXPIRE_DAYS`, else `30`. Files only expired snapshots referenced are removed once they are an hour old, so a reader in flight keeps every file it names. `:490`
-- `--memory-limit`: DuckDB's memory budget for the run, as a size such as `2GiB` or `1500MB`, instead of the one derived from the host and cgroup. The writer's own 2 GiB ceiling still applies. The nightly refresh lane passes one that fits its memory scope. `:491`
-- `--lake-root`: the lake to compact. `:492`
-- `--format`: report format. `:493`
+- `--expire-older-than-days`: expire snapshots older than this; default `ATIF_SQL_LAKE_EXPIRE_DAYS`, else `30`. Files only expired snapshots referenced are removed once they are an hour old, so a reader in flight keeps every file it names. `:531`
+- `--memory-limit`: DuckDB's memory budget for the run, as a size such as `2GiB` or `1500MB`, instead of the one derived from the host and cgroup. The writer's own 2 GiB ceiling still applies. The nightly refresh lane passes one that fits its memory scope. `:532`
+- `--lake-root`: the lake to compact. `:533`
+- `--format`: report format. `:534`
 
 The report carries the data file and snapshot counts before and after. If a merge runs out of memory nothing was published, so readers keep the previous catalog and the next run starts over.
 

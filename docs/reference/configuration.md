@@ -62,7 +62,7 @@ Fields of `CorpusSettings`, `packages/atif-corpus/src/atif_corpus/infrastructure
 
 Fields of `LakeSettings`, `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:36-66`.
 The defaults for the batch sizes, the workers and the lock are at
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:138-153`.
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:148-163`.
 
 | Variable | Default | What it controls | Read by |
 | --- | --- | --- | --- |

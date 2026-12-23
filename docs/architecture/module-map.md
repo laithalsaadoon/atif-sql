@@ -136,11 +136,11 @@ is the one member permitted to import a sibling: atif-models and nothing else (`
 
 `register(con, corpus_root)` binds a DuckDB connection to one corpus and exposes the core views and
 macros (`packages/atif-duck/src/atif_duck/domain/catalog.py:32`,
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2534`). The raw relations under the
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2538`). The raw relations under the
 views are views over the lake's tables when the caller attached a lake, and readers over the
-per-session files otherwise (`:2625-2630`). The rest registers over them in one order: the views,
+per-session files otherwise (`:2629-2634`). The rest registers over them in one order: the views,
 the embeddings surface, the macros, the authorship surface, `find_text`, then the analytics views
-and macros (`:2631-2647`). Those names are not introspected
+and macros (`:2635-2651`). Those names are not introspected
 at runtime: a static catalog answers `atif-sql schema` in under 50 ms with no DuckDB bind, and two
 drift tests assert it column-for-column against `DESCRIBE` and signature-for-signature against the
 DDL (`packages/atif-duck/src/atif_duck/domain/catalog.py:3`). The analytics views and
@@ -152,9 +152,9 @@ it carries no layers contract (`pyproject.toml:577`).
 
 - `packages/atif-duck/src/atif_duck/infrastructure/registry.py`: the raw readers
   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:710`), most of the core views
-  (`:1174`) and macros (`:2209`), and the Lance attach path (`:1893`). The `subagents` view lists
-  a Codex sub-agent session under the session that spawned it (`:1644-1649`), and the `transcript`
-  table macro returns the rows `read` prints (`:2450`).
+  (`:1174`) and macros (`:2213`), and the Lance attach path (`:1897`). The `subagents` view lists
+  a Codex sub-agent session under the session that spawned it (`:1648-1653`), and the `transcript`
+  table macro returns the rows `read` prints (`:2454`).
 - `packages/atif-duck/src/atif_duck/domain/raw_readers.py`: the raw relation names and
   column shapes the registry binds and the lake stores, so neither declares them twice.
 - `packages/atif-duck/src/atif_duck/domain/lake.py`: the lake's tables, partition specs and
@@ -502,7 +502,7 @@ forbids the import (`packages/atif-corpus/src/atif_corpus/domain/agents.py:25`).
   (`packages/atif-corpus/src/atif_corpus/domain/watermark.py:57`).
 - `packages/atif-corpus/src/atif_corpus/domain/layout.py`: `CorpusLayout` is the single
   writer-side computation of every contract path
-  (`packages/atif-corpus/src/atif_corpus/domain/layout.py:70`).
+  (`packages/atif-corpus/src/atif_corpus/domain/layout.py:72`).
 - `packages/atif-corpus/src/atif_corpus/infrastructure/fake_converter.py`: a scriptable
   `ConverterPort` fake shipped in `infrastructure` so the type checker holds it to the port on every
   run (`packages/atif-corpus/src/atif_corpus/infrastructure/fake_converter.py:3`).

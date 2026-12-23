@@ -99,7 +99,7 @@ Without DuckDB's `lance` extension the report says `extension_missing` and nothi
 ### Related
 
 - `packages/atif-corpus/src/atif_corpus/domain/ports.py:101`
-- `packages/atif-corpus/src/atif_corpus/domain/layout.py:70`
+- `packages/atif-corpus/src/atif_corpus/domain/layout.py:72`
 - `packages/atif-corpus/src/atif_corpus/infrastructure/settings.py:88`
 - `packages/atif-corpus/src/atif_corpus/infrastructure/atomic.py:51`
 - `packages/atif-cli/src/atif_cli/app.py:919`
@@ -174,7 +174,7 @@ differ:
    `agent.extra`: `parent_thread_id`, `agent_nickname`, `agent_path`, and `spawn_depth`
    (`packages/atif-converter/src/atif_converter/domain/codex_enrichment.py:145-153`). The
    `subagents` view reads `parent_thread_id` to list the session under its parent
-   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1687-1694`).
+   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1691-1698`).
 4. Each request is named and priced with the model of the turn it belongs to, so a session that
    changed models mid-way carries each step's own
    (`packages/atif-converter/src/atif_converter/domain/codex_conversion.py:26-28`).
@@ -191,7 +191,7 @@ differ:
 
 ## `lake rebuild`: load every corpus into a fresh lake
 
-Entry point: `packages/atif-cli/src/atif_cli/lake.py:127`
+Entry point: `packages/atif-cli/src/atif_cli/lake.py:167`
 
 This is the command that creates the lake. Until it has run, the materialize sink does nothing
 and every reader takes the per-session path.
@@ -200,19 +200,19 @@ and every reader takes the per-session path.
    plus every directory under `ATIF_SQL_CORPUS_BASE` that holds `sessions/` (`:80-98`). None at
    all exits 64.
 2. Install DuckDB's `ducklake` extension when it is missing, the one network fetch the lake makes
-   (`:216`, `packages/atif-duck/src/atif_duck/infrastructure/lake.py:344`).
+   (`:256`, `packages/atif-duck/src/atif_duck/infrastructure/lake.py:354`).
 3. Take the lake's writer lock, the `flock` every materialize pass and `lake compact` take, so no
-   other writer touches the lake being replaced (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1097`).
+   other writer touches the lake being replaced (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1134`).
 4. Remove build directories a dead process left, then build the new lake beside the old one at
-   `<root>.rebuild-<pid>` and create its tables (`:991-1001`).
+   `<root>.rebuild-<pid>` and create its tables (`:1028-1038`).
 5. Load each corpus in batches. A session with current Parquet of its own is read from it, and
    every other session is staged: its stored trajectory is decoded in Python and typed into
-   Parquet that the batch reads and then deletes (`:866`, `:645`).
+   Parquet that the batch reads and then deletes (`:903`, `:674`).
 6. Merge the small files the batches left, expire the build's snapshots, and remove the files
-   only they referenced (`:1015-1022`).
+   only they referenced (`:1052-1059`).
 7. Publish the read-only catalog copy, rename the old root aside and the new root into place, and
-   delete the old one (`:1025-1038`). A reader sees the whole old lake or the whole new one, or for
-   the instant between the two renames none, and then reads the per-session files (`:1086-1089`).
+   delete the old one (`:1062-1075`). A reader sees the whole old lake or the whole new one, or for
+   the instant between the two renames none, and then reads the per-session files (`:1123-1126`).
 
 Unless `--no-text-index` is given, the command also builds the text index that `search` ranks.
 Before step 3 it installs DuckDB's `lance` extension when that is missing, a second network
@@ -268,7 +268,7 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:2155`
    corpus: every raw relation is then a view over the lake's tables scoped to
    that corpus, and nothing loads before the statement runs
    (`packages/atif-cli/src/atif_cli/app.py:2585`,
-   `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1351`). Otherwise
+   `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1388`). Otherwise
    warn once and register the raw readers over the contract layout (trajectory rows come
    from `read_parquet` for sessions with current columnar artifacts and from
    `read_json` for the rest, unioned per surface),
@@ -277,11 +277,11 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:2155`
    `packages/atif-duck/src/atif_duck/infrastructure/registry.py:710`.
 5. Create the core views, then bind `message_embeddings` over the Lance store
    guard-before-bind: a store written by another provider raises rather than
-   returning numerically valid garbage cosine scores (`:1174`, `:1893`).
+   returning numerically valid garbage cosine scores (`:1174`, `:1897`).
 6. Create the macros and the authorship views (`user_steps`, `human_turns`,
    `session_outcomes`), then the `find_text` macro, then the analytics views and analytics macros over the
    analytics parquets, which bind against both the parquets and the base views
-   (`:2209`, `packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191`).
+   (`:2213`, `packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191`).
 7. Harden the connection in a fixed order (the memory cap, thread count and
    private spill directory were set before step 4, since registration is what
    needs them): a directory allowlist holding only the spill area, a file
@@ -314,7 +314,7 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:2155`
 
 ### Related
 
-- `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2534`
+- `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2538`
 - `packages/atif-duck/src/atif_duck/domain/catalog.py:77`
 - `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:56`
 - `packages/atif-cli/src/atif_cli/output.py:478`
@@ -345,7 +345,7 @@ Entry point: `packages/atif-cli/src/atif_cli/read.py:680`
 5. Read the window through the `transcript` table macro with the session id
    and the bounds bound as parameters, so each filter reaches the stored rows
    before the join (`:611`,
-   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2450`).
+   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2454`).
 6. For the text format, leave out of each tool result the `[stdout]` block
    that repeats it (`packages/atif-cli/src/atif_cli/read.py:274`, `:353`);
    JSON keeps the stored text and marks the result `stdout_repeat`.
@@ -359,7 +359,7 @@ Entry point: `packages/atif-cli/src/atif_cli/read.py:680`
 
 ### Related
 
-- `packages/atif-duck/src/atif_duck/domain/catalog.py:813`
+- `packages/atif-duck/src/atif_duck/domain/catalog.py:814`
 - `packages/atif-cli/src/atif_cli/errors.py:30`
 
 ## `analyze`: orchestrate the analytics stages
@@ -810,7 +810,7 @@ rule, and the output has the same shape:
    artifacts with a warning), then register the full catalog on a fresh
    in-memory connection; a registration failure or a provider mismatch leaves
    through the classified-error path (a provider mismatch exits 65):
-   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2534`,
+   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2538`,
    `packages/atif-cli/src/atif_cli/duck_errors.py:81`. `--all-corpora` scopes
    the steps to every corpus the lake holds and binds `message_embeddings`
    over each corpus's store (`register_vss_stores`).
@@ -852,7 +852,7 @@ rule, and the output has the same shape:
 
 ### Related
 
-- `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1893`
+- `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1897`
 - `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:56`
 - `packages/atif-cli/src/atif_cli/errors.py:30`
 
@@ -974,19 +974,19 @@ one (`cohere`, `openai`, `google`, or `cohere-api`) and the second through
 - describe: entry at `packages/atif-cli/src/atif_cli/describe.py:150`. Checks the name
   against the static catalog, then reads the view's columns, row count, time range, and two sample
   rows whose long cells are clipped (`:78`).
-- lake verify: entry at `packages/atif-cli/src/atif_cli/lake.py:287`. For each table and session,
+- lake verify: entry at `packages/atif-cli/src/atif_cli/lake.py:328`. For each table and session,
   compares the row count and an order-free content hash of the lake's rows with the same over the
   session's artifacts, reading the published catalog so it needs no lock
-  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1423`). A difference exits 65, and no
-  lake or a stale one exits 78 (`packages/atif-cli/src/atif_cli/lake.py:363-369`, `:350-351`).
-- lake status: entry at `packages/atif-cli/src/atif_cli/lake.py:430`. Reads the published
+  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1460`). A difference exits 65, and no
+  lake or a stale one exits 78 (`packages/atif-cli/src/atif_cli/lake.py:404-410`, `:391-392`).
+- lake status: entry at `packages/atif-cli/src/atif_cli/lake.py:471`. Reads the published
   catalog copy and reports whether the lake is present and current, its corpora, snapshots, files,
-  and last write (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1548`).
-- lake compact: entry at `packages/atif-cli/src/atif_cli/lake.py:488`. Under the writer lock,
+  and last write (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1585`).
+- lake compact: entry at `packages/atif-cli/src/atif_cli/lake.py:529`. Under the writer lock,
   merges small files, rewrites delete-heavy ones, expires snapshots older than
   `--expire-older-than-days`, removes unreferenced files once they are an hour old, and publishes a
-  fresh catalog copy (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1655-1680`). A
-  DuckDB error exits 70 and publishes nothing (`packages/atif-cli/src/atif_cli/lake.py:570-579`).
+  fresh catalog copy (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1692-1717`). A
+  DuckDB error exits 70 and publishes nothing (`packages/atif-cli/src/atif_cli/lake.py:611-620`).
 - examples: entry at `packages/atif-cli/src/atif_cli/app.py:4089`. Derives one
   runnable example per view and macro from the static catalog, then the hop examples that open a
   row of one object as its steps, and filters by `--category` (which takes `hop`) and
