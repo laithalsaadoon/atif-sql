@@ -52,6 +52,22 @@
       ]
     },
     {
+      "id": "claude-code/untyped-call-kind",
+      "agent": "claude-code",
+      "class": "ours-carries-more",
+      "field": "`action.canonical` on a call the SDK's rule table leaves untyped (a to-do or task tool, a plan, a structured output, an agent wait): the catalog's `extension` kind under atif-sql's namespace, with the fields the views read, naming the rule table and version that made it. The official adapter leaves such a call without an overlay.",
+      "matchers": [
+        {
+          "check": "oracle-action-fields",
+          "field": "canonical.type",
+          "when": {
+            "ours": "extension",
+            "theirs": "none"
+          }
+        }
+      ]
+    },
+    {
       "id": "claude-code/meta-step",
       "agent": "claude-code",
       "class": "ours-carries-more",
