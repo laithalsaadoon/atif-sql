@@ -92,7 +92,7 @@ list names them as a requirement of their own:
   extras of the one `pydantic-ai-slim` requirement, which atif-models and atif-embed both declare
   (`packages/atif-models/pyproject.toml:27-31`, `packages/atif-embed/pyproject.toml:26-28`).
   atif-models imports the first two by name where it builds a client
-  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:697-698`, `:754-755`), and
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:814-815`, `:869`, `:699`), and
   atif-embed imports `google.genai` the same way
   (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:359`). `botocore`
   arrives with boto3 and is imported at
@@ -154,10 +154,10 @@ on import-site count, then on the member's own src line count, descending.
 | pydantic-settings | atif-analytics | `packages/atif-analytics/pyproject.toml:28` | `packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:22` |
 | tenacity | atif-embed | `packages/atif-embed/pyproject.toml:30` | `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:36` |
 | pyarrow | atif-duck | `packages/atif-duck/pyproject.toml:29` | `packages/atif-duck/src/atif_duck/infrastructure/columnar.py:287` |
-| anyio | atif-models | `packages/atif-models/pyproject.toml:19` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:107` |
+| anyio | atif-models | `packages/atif-models/pyproject.toml:19` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:114` |
 | cyclopts | atif-cli | `packages/atif-cli/pyproject.toml:37` | `packages/atif-cli/src/atif_cli/app.py:80` |
 | boto3 | atif-embed | `packages/atif-embed/pyproject.toml:20` | `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:136` |
-| pydantic-ai-slim | atif-models | `packages/atif-models/pyproject.toml:31` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:110` |
+| pydantic-ai-slim | atif-models | `packages/atif-models/pyproject.toml:31` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:117` |
 
 What the drawn edge deliberately compresses:
 
@@ -173,7 +173,7 @@ What the drawn edge deliberately compresses:
   `:30`). tenacity is imported by two files of atif-embed
   (`packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:36`,
   `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:59`) and by one of
-  atif-models (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:125`),
+  atif-models (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:132`),
   so its edge is atif-embed's. pydantic-ai is imported by one file of each, the chat adapter and
   the embedding adapter
   (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:704`), and the tie
@@ -221,7 +221,7 @@ session text.
 
 | What | From | When |
 | --- | --- | --- |
-| Chat requests to a model host | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1203`, the one place the adapter sends a request, on the client `build_model` builds at `:833` | `analyze --no-dry-run`, for each stage it runs. A prompt holds text rendered from the session |
+| Chat requests to a model host | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1286`, the one place the adapter sends a request, on the client `build_model` builds at `:910` | `analyze --no-dry-run`, for each stage it runs. A prompt holds text rendered from the session |
 | Embedding requests to a hosted embedding provider | `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:136` for the `cohere` provider, and `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:746` for `openai`, `google`, and `cohere-api` | A real `embed` run with text to embed, and a `search` in `hybrid` or `dense` mode, when the corpus's provider is one of those four. `embed` sends step text and `search` sends the query. Under `gemma` neither sends a request |
 | The `ducklake` extension, from DuckDB's extension repository | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:310-318` | `lake rebuild`, when the extension is missing (`packages/atif-cli/src/atif_cli/lake.py:165`) |
 | The `lance` extension, from the same repository, 93 MB to download and 317 MB on disk on Linux x86_64 | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1684-1692` (the size is stated at `:1675`) and `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:67` | A real `embed` run, a real `embed --prune-orphans`, or `embed --install-extension` (`packages/atif-cli/src/atif_cli/app.py:3320`, `:3386`, `:3281-3283`) |
@@ -234,10 +234,10 @@ URL below is the one a test reads off a mock transport.
 
 | Model host | Destination | Client built at | Test |
 | --- | --- | --- | --- |
-| `bedrock` | The `bedrock-runtime` endpoint the AWS SDK resolves for the Region in `ATIF_SQL_LLM_REGION` (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:539-559`), which is `https://bedrock-runtime.<region>.amazonaws.com` unless the AWS configuration names another: `/openai/v1/responses` for a GPT model, through `AsyncOpenAI` over the Bedrock runtime provider of the OpenAI SDK, and `/model/<id>/invoke` for a Claude model, through `AsyncAnthropicBedrock` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:712-721`, `:804-810` | `packages/atif-models/tests/test_provider_wire.py:363`, `:369`, `:385`, `:1922` |
-| `openai` | `https://api.openai.com/v1/responses` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:723-729` | `packages/atif-models/tests/test_provider_wire.py:411` |
-| `anthropic` | `https://api.anthropic.com/v1/messages` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:770-776` | `packages/atif-models/tests/test_provider_wire.py:417` |
-| `google` | `https://generativelanguage.googleapis.com/v1beta/models/<id>:generateContent` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:827-829` | `packages/atif-models/tests/test_provider_wire.py:422` |
+| `bedrock` | The `bedrock-runtime` endpoint the AWS SDK resolves for the Region in `ATIF_SQL_LLM_REGION` (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:561-581`), which is `https://bedrock-runtime.<region>.amazonaws.com` unless the AWS configuration names another: `/openai/v1/responses` for a GPT model, through `AsyncOpenAI` over the Bedrock runtime provider of the OpenAI SDK, and `/anthropic/v1/messages` for a Claude model, through the client the Anthropic SDK has for the Messages API on Bedrock, pointed at `bedrock-runtime` and signed for it | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:829-838`, `:673-731` | `packages/atif-models/tests/test_provider_wire.py:364`, `:371`, `:439`, `:2073` |
+| `openai` | `https://api.openai.com/v1/responses` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:840-846` | `packages/atif-models/tests/test_provider_wire.py:488` |
+| `anthropic` | `https://api.anthropic.com/v1/messages` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:888-894` | `packages/atif-models/tests/test_provider_wire.py:494` |
+| `google` | `https://generativelanguage.googleapis.com/v1beta/models/<id>:generateContent` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:904-906` | `packages/atif-models/tests/test_provider_wire.py:499` |
 
 The provider that embeds a corpus is `ATIF_SQL_EMBED_PROVIDER`. With that unset,
 `choose_provider` decides from the stores the corpus holds, and a corpus with no store gets
@@ -256,17 +256,17 @@ picks one of three adapters (`packages/atif-embed/src/atif_embed/infrastructure/
 
 A call goes to the host or provider the plan names. Each vendor API client is built with that
 vendor's own endpoint
-(`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:278-282`,
+(`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:300-304`,
 `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:106-110`), so a
 base-URL variable set for another tool (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`,
 `ANTHROPIC_BEDROCK_BASE_URL`, `AWS_BEDROCK_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`, `CO_API_URL`)
 does not move a call, and no setting names a gateway or another base URL
-(`packages/atif-models/tests/test_provider_wire.py:1778`,
+(`packages/atif-models/tests/test_provider_wire.py:1929`,
 `packages/atif-embed/tests/test_embedder_wire.py:234`, `:253`). The chat adapter sends none of
 the headers `ANTHROPIC_CUSTOM_HEADERS` and `OPENAI_CUSTOM_HEADERS` name, and gives the
 Anthropic client its key, so `ANTHROPIC_AUTH_TOKEN` is not sent
-(`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:654-690`,
-`:766-777`). The `openai` embedding provider sends none of the headers `OPENAI_CUSTOM_HEADERS`
+(`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:771-807`,
+`:886-894`). The `openai` embedding provider sends none of the headers `OPENAI_CUSTOM_HEADERS`
 names either
 (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:294-335`,
 `packages/atif-embed/tests/test_embedder_wire.py:532`). Both adapters read a client's headers
@@ -278,9 +278,9 @@ endpoint is the one the AWS SDK resolves, so the AWS endpoint configuration is h
 boto3 honors it (`AWS_ENDPOINT_URL_BEDROCK_RUNTIME`, `AWS_ENDPOINT_URL`, a profile's
 `endpoint_url`, the FIPS and dual-stack settings, and `AWS_CA_BUNDLE`), and a VPC interface
 endpoint serves the calls
-(`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:539-641`). A
+(`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:561-758`). A
 Region that is not a Region code, and an endpoint setting that names another Region's public
-`bedrock-runtime` host, end the run before anything is sent (`:499-515`, `:583-604`).
+`bedrock-runtime` host, end the run before anything is sent (`:521-537`, `:605-626`).
 
 The registry records which Bedrock ids have answered a live call
 (`packages/atif-models/src/atif_models/domain/registry.py:389-398`). The ids of the `openai`,
@@ -293,14 +293,14 @@ botocore's default credential chain is asked whether it holds credentials when
 `AWS_BEARER_TOKEN_BEDROCK` is unset. The chain can run a profile's helper program and ask AWS's
 token and metadata services, and sends nothing to Amazon Bedrock
 (`packages/atif-models/src/atif_models/infrastructure/readiness.py:224-246`, called from
-`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:488-494`).
+`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:510-516`).
 `atif-sql status` does not ask the chain: it reads the environment and the two AWS files and
 reports `not checked` where the chain would have to answer
 (`packages/atif-models/src/atif_models/infrastructure/readiness.py:284-345`). The chat adapter's
 module sets `PYDANTIC_AI_NO_BANNER` and `PYDANTIC_AI_NO_VERSION_CHECK` when it is imported, so
 that pydantic-ai's first-run banner, and the request for its latest version that the banner can
 start, stay off for the process
-(`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:162-168`).
+(`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:170-176`).
 
 `lake rebuild` also downloads the `lance` extension when it is missing, for the text index
 (`packages/atif-duck/src/atif_duck/infrastructure/text_index.py:266-280`).

@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 import anyio
 import pytest
+from botocore.exceptions import NoCredentialsError
 from openai import OpenAIError
 from pydantic import BaseModel, Field
 from pydantic_ai import ModelRequest, ModelResponse, TextPart, ThinkingPart, UserPromptPart
@@ -1124,18 +1125,15 @@ class TestErrorMapping:
     @pytest.mark.parametrize(
         ("target", "error"),
         [
-            (
-                "bedrock:claude-haiku-5-5",
-                RuntimeError("Could not resolve AWS credentials from session"),
-            ),
+            ("bedrock:claude-haiku-5-5", NoCredentialsError()),
             (
                 "bedrock:gpt-6-luna",
                 OpenAIError("Could not find credentials for Bedrock. Pass a bearer credential."),
             ),
         ],
-        ids=["anthropic-sdk", "openai-sdk"],
+        ids=["claude-route-signer", "openai-sdk"],
     )
-    def test_an_sdk_that_finds_no_aws_credentials_ends_the_run(
+    def test_a_route_that_finds_no_aws_credentials_ends_the_run(
         self, target: str, error: Exception, answered_first: bool
     ):
         script = Script(reply(), error) if answered_first else Script(error)

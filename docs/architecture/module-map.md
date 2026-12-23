@@ -671,48 +671,49 @@ pydantic-ai with it, when a provider is built
 `pydantic_ai.direct.model_request` per call, and the spec's host and family pick the pydantic-ai
 model class and the client under it, five routes in all: the OpenAI Responses API and Anthropic
 Messages on each vendor's own API, the same two protocols on `bedrock-runtime`, and the Gemini
-Developer API (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:14-23`,
-`:833`). Each route asks for the host's native structured output with the schema in strict mode,
-sends the spec's output cap, and sends the reasoning effort in the family's own field (`:387`,
-`:326`). The schema it passes is pydantic's own, and each pydantic-ai model class rewrites it for
+Developer API (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:14-24`,
+`:910`). Each route asks for the host's native structured output with the schema in strict mode,
+sends the spec's output cap, and sends the reasoning effort in the family's own field (`:409`,
+`:348`). The schema it passes is pydantic's own, and each pydantic-ai model class rewrites it for
 its host; a test reads the rewritten schema off a mock transport for the nine schemas the
 pipelines ask for
 (`packages/atif-analytics/tests/test_wire_schemas.py:138`, `:153`, `:174`). Calls run under a
 capacity limiter, with tenacity owning the retry loop (ten attempts, exponential from 2 to 60
 seconds, over pydantic-ai's transient errors and, on `bedrock`, the Bedrock retry codes) and
 the retries of each host SDK turned off
-(`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1076`, `:1189-1195`,
-`:965-983`, `:358`). Constructing a provider builds no client and reads no credential, and the model is
-built on the first call (`:1053-1057`). The registry records which Bedrock ids answered a call
+(`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1159`, `:1272-1278`,
+`:1048-1066`, `:380`). Constructing a provider builds no client and reads no credential, and the model is
+built on the first call (`:1136-1140`). The registry records which Bedrock ids answered a call
 through this adapter (`packages/atif-models/src/atif_models/domain/registry.py:389-398`). It
 records no answered call for the `openai`, `anthropic`, or `google` host: their ids were read
 from each vendor's documentation (`:413-441`), and their routes are held by tests over a mock
-HTTP transport (`packages/atif-models/tests/test_provider_wire.py:411`, `:417`, `:422`).
+HTTP transport (`packages/atif-models/tests/test_provider_wire.py:488`, `:494`, `:499`).
 
 - `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py`:
   `PydanticAiStructuredProvider`
-  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1044`), which
-  records a response's usage first (`:1347-1352`), raises `RefusalError` on a `content_filter`
-  finish (`:1356-1358`), retries a `length` finish once, at the next lower effort that changes
-  the request, inside the same limiter slot (`:1139-1156`), joins the text parts and skips a thinking part (`:1369`), and folds a
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1127`), which
+  records a response's usage first (`:1430-1435`), raises `RefusalError` on a `content_filter`
+  finish (`:1439-1441`), retries a `length` finish once, at the next lower effort that changes
+  the request, inside the same limiter slot (`:1222-1239`), joins the text parts and skips a thinking part (`:1452`), and folds a
   string enum value that differs from the schema only in letter case onto the declared one
-  (`fold_enum_case`, `:419`) before pydantic validates it (`:1381`). `_domain_error` turns a
+  (`fold_enum_case`, `:441`) before pydantic validates it (`:1464`). `_domain_error` turns a
   failed request into `ProviderMisconfigured` for a named configuration error (an authentication or permission failure, a model the host does not have, a feature the model lacks, a used-up quota, or AWS credentials or an AWS configuration that do not resolve),
   and into `ProviderUnavailable` otherwise, which fails that one unit and leaves the run going;
   a rejection the host gives no category is the subclass `RequestRejected`, which the pipelines
-  count (`:1207-1251`). A client that cannot be built ends the run as well: `_model` wraps what
+  count (`:1290-1334`). A client that cannot be built ends the run as well: `_model` wraps what
   stops it, a key with whitespace at an end, a Region that is not a Region code or an endpoint
-  an SDK refuses, as `ProviderMisconfigured` (`:1091-1119`, `:449-515`). `build_model`
-  (`:833`) imports the SDK of a host inside the branch that needs it and passes each client its
-  vendor's own endpoint (`:278-282`). On `bedrock` the endpoint is the one the AWS SDK resolves
-  for `bedrock-runtime` (`:539-559`). There a GPT model is reached through `AsyncOpenAI` over
-  the Bedrock runtime provider of the OpenAI SDK (`:712-721`), and a Claude model through
-  `AsyncAnthropicBedrock` (`:804-810`). The headers `ANTHROPIC_CUSTOM_HEADERS` and
+  an SDK refuses, as `ProviderMisconfigured` (`:1174-1202`, `:471-537`). `build_model`
+  (`:910`) imports the SDK of a host inside the branch that needs it and passes each client its
+  vendor's own endpoint (`:300-304`). On `bedrock` the endpoint is the one the AWS SDK resolves
+  for `bedrock-runtime` (`:561-581`). There a GPT model is reached through `AsyncOpenAI` over
+  the Bedrock runtime provider of the OpenAI SDK (`:829-838`), and a Claude model through the
+  client the Anthropic SDK has for the Messages API on Bedrock, which `_bedrock_messages_client`
+  points at `bedrock-runtime` and signs for it (`:673-731`, `:878-884`). The headers `ANTHROPIC_CUSTOM_HEADERS` and
   `OPENAI_CUSTOM_HEADERS` name are dropped from each client, and a client that would still send
-  one is refused (`:654-690`). Beside them: the settings and
-  parameters of one call (`:326`, `:387`), usage extraction (`:403`), the one-step effort ladder
-  for a truncated response (`:188`), the `LengthTruncation` marker (`:313`), and the backoff log
-  line (`:1032`).
+  one is refused (`:771-807`). Beside them: the settings and
+  parameters of one call (`:348`, `:409`), usage extraction (`:425`), the one-step effort ladder
+  for a truncated response (`:196`), the `LengthTruncation` marker (`:335`), and the backoff log
+  line (`:1115`).
 - `packages/atif-models/src/atif_models/infrastructure/readiness.py`: `check_host`
   (`packages/atif-models/src/atif_models/infrastructure/readiness.py:348`) and `check_hosts`
   (`:396`) report, by presence alone, whether a host has a credential: one of the host's key

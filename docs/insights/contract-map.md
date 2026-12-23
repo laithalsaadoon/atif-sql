@@ -341,12 +341,12 @@ either a `layers` contract or a place in the `independence` list in the same com
 - `packages/atif-models/src/atif_models/infrastructure/providers.py:20`: `build_structured_provider`,
   which builds the one adapter for the spec it is given and returns it typed as the port
   (`:20-35`).
-- `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1044`:
+- `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1127`:
   `PydanticAiStructuredProvider`, the adapter for the four hosts (`bedrock`, `openai`,
   `anthropic`, `google`). The spec's host and family pick one of five routes, each a pydantic-ai
   model class over a client (the table at
-  `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:14-23`, built by
-  `build_model` at `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:833-870`).
+  `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:14-24`, built by
+  `build_model` at `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:910-947`).
 - `packages/atif-models/tests/test_models_ports.py:34-45`: binds `PydanticAiStructuredProvider`
   to the port on each host by annotation, `isinstance`, and a member sweep.
 - `packages/atif-analytics/tests/analytics_fixtures.py:311`: the deterministic double.
@@ -390,14 +390,14 @@ class LlmStructuredProvider(Protocol):
   units do reach the loop, so each is queued with the attempt counted
   (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:188-279`). The
   adapter maps each response onto the split: a `content_filter` finish reason raises
-  `RefusalError` (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1356-1358`),
+  `RefusalError` (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1439-1441`),
   and a truncated response is retried once, at the next lower `EFFORT_DEGRADE` effort that
   changes the request the host receives, before it raises `ProviderUnavailable`
-  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1137-1156`).
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1220-1239`).
   A failed request goes through `_domain_error`: a named configuration error is
   `ProviderMisconfigured` (an authentication or permission failure, a model the host does not have, a feature the model lacks, a used-up quota, or AWS credentials or an AWS configuration that do not resolve), and any other rejected request, a prompt over the
   model's context window included, is `ProviderUnavailable`, which belongs to that one unit
-  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1207-1251`).
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1290-1334`).
 - **`usage` is a member of the Protocol, and the cost ceiling reads it with no fallback.**
   `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:98` and `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:153` both call `provider.usage.summary()`. The port
   declares the property and says why
@@ -410,12 +410,12 @@ class LlmStructuredProvider(Protocol):
   (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:56-58`), which works because
   construction makes no client and reads no credential; the adapter builds its pydantic-ai model
   on the first call, in the event loop that makes the call
-  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1053-1057` and
-  `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1091-1119`). A host
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1136-1140` and
+  `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1174-1202`). A host
   with no credential therefore fails on that first call, as `ProviderMisconfigured`, and so
   does any other client that cannot be built: a key with whitespace at an end, a Region that
   is not a Region code, an endpoint an SDK refuses
-  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:449-515`). A
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:471-537`). A
   caller that wants to know before any call asks `check_analyze_hosts`, which reads presence
   alone (`packages/atif-analytics/src/atif_analytics/application/analyze.py:103-128`).
 - **`CallUsage` counts are PER CALL, and some of them are subsets of others.**
@@ -428,11 +428,11 @@ class LlmStructuredProvider(Protocol):
   (`packages/atif-models/src/atif_models/domain/registry.py:593-601`).
 - **`input_tokens` is the TOTAL billed input on each route, and `output_tokens` includes
   reasoning or thinking tokens.** The adapter copies four counters from pydantic-ai's
-  `RequestUsage` (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:403-416`)
+  `RequestUsage` (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:425-438`)
   and relies on pydantic-ai to normalize the hosts, since Anthropic reports cache reads and writes
   apart from `input_tokens`, and Gemini reports thought tokens apart from candidate tokens. Three
   tests feed each vendor's usage JSON through the real model class over a mock transport and
-  check the sums (`packages/atif-models/tests/test_provider_wire.py:605`, `:619`, and `:628`). An
+  check the sums (`packages/atif-models/tests/test_provider_wire.py:677`, `:691`, and `:700`). An
   adapter that copied a vendor's own field as-is would under-report Claude input or Gemini
   output.
 - **`UsageAccumulator` is thread-safe.** Its counters sit behind a `threading.Lock`
@@ -440,8 +440,8 @@ class LlmStructuredProvider(Protocol):
   or fed from another thread stays consistent, as the module docstring states at
   `packages/atif-models/src/atif_models/domain/ports.py:29-31`. The adapter itself awaits
   `model_request` on the event loop and adds the usage there
-  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1203-1205` and
-  `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1347-1352`).
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1286-1288` and
+  `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1430-1435`).
 - **The budget is a stop-dispatch trigger, not a cap.** `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:129-136` documents the
   overshoot bound as `max_cost_usd` plus at most `BUDGET_CHECK_BATCH` units in flight; a consumer
   treating `max_cost_usd` as a hard ceiling is wrong.
@@ -451,13 +451,13 @@ class LlmStructuredProvider(Protocol):
 - **A call over `long_context_threshold` bills WHOLE at the long rates**
   (`packages/atif-models/src/atif_models/domain/registry.py:92-96`). The adapter marks such a
   call through `is_long_context` before it adds the usage
-  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1347-1352`), so
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1430-1435`), so
   an adapter that skipped the mark would price a long call at the standard rate.
 
 - **The adapter names the port in docstrings alone.** It imports `CallUsage`, `DomainError`,
   `ProviderMisconfigured`, `ProviderUnavailable`, `RefusalError`, `SchemaT`, and
   `UsageAccumulator` from the port module and not the Protocol
-  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:127-136`). The
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:134-143`). The
   static link is the factory's annotated return:
   `packages/atif-models/src/atif_models/infrastructure/providers.py:26` declares
   `LlmStructuredProvider` and `:35` returns the adapter, so ty and pyright check it at that
@@ -465,12 +465,12 @@ class LlmStructuredProvider(Protocol):
   `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:47-49` passes the
   port type on as `tuple[LlmStructuredProvider, ModelSpec]`. The conformance test runs once per
   host (`packages/atif-models/tests/test_models_ports.py:34-45`), and
-  `packages/atif-models/tests/test_pydantic_ai_provider.py:1468` checks that the factory returns
+  `packages/atif-models/tests/test_pydantic_ai_provider.py:1466` checks that the factory returns
   the adapter bound to its spec on each of the five routes.
 - **`build_structured_provider` has no branch: it passes the spec to the one adapter**
   (`packages/atif-models/src/atif_models/infrastructure/providers.py:33-35`), and the
   adapter picks its route by `spec.host` and `spec.family`
-  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:858-866`). A
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:935-943`). A
   spec whose host does not serve its model is not built by either resolver: `resolve` and `resolve_model` raise
   `KeyError` for such a pair
   (`packages/atif-models/src/atif_models/domain/registry.py:505-550`), and settings load
@@ -1114,14 +1114,14 @@ rather than skipping a file that no longer contains the current version; the gua
   them again.
 - **The retry policy, declared three times**: ten attempts with an exponential wait of 2 to 60
   seconds, in the LLM adapter
-  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:176-179`), in the
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:184-187`), in the
   vendor API embedder (`packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:115-116`),
   and in the Bedrock embedder
   (`packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:159-160`). atif-models and
   atif-embed can't import each other, so no symbol ties the three. What counts as retryable is
   declared per adapter: the two pydantic-ai adapters retry on pydantic-ai's
   `TRANSIENT_MODEL_ERRORS`
-  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:965-983`, where
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1048-1066`, where
   the `bedrock` host adds its `BEDROCK_RETRY_CODES`,
   `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:472-476`, where a
   timeout is added), and the Bedrock embedder retries on its own `RETRY_CODES` set of Bedrock

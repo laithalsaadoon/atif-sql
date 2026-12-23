@@ -270,22 +270,22 @@ Sources, in dispatch order:
   `packages/atif-models/src/atif_models/infrastructure/providers.py:20`, which returns
   `PydanticAiStructuredProvider`, the one adapter for every host and family, bound to the
   stage's `ModelSpec`
-  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1044`;
-  `classify_structured` at `:1121`, the request sent under the retry policy at `:1189-1205`, usage
-  recorded at `:1347-1352`, and the response text parsed into the schema instance at `:1369-1381`).
-  Building it makes no client and reads no credential (`:1053-1057`), so a dry run builds one too.
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1127`;
+  `classify_structured` at `:1204`, the request sent under the retry policy at `:1272-1288`, usage
+  recorded at `:1430-1435`, and the response text parsed into the schema instance at `:1452-1464`).
+  Building it makes no client and reads no credential (`:1136-1140`), so a dry run builds one too.
 - model host: the `host` of the stage's `ModelSpec`, which
   `packages/atif-models/src/atif_models/infrastructure/settings.py:188` resolves from
   `ATIF_SQL_LLM_HOST` (`:56`, `bedrock` when unset) or from a `host:name` value of the stage's
   model setting. The adapter sends one `pydantic_ai.direct.model_request` per attempt
-  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1203`) on the
-  pydantic-ai model that `build_model` builds on the first call (`:833`, `:1091-1119`). On
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1286`) on the
+  pydantic-ai model that `build_model` builds on the first call (`:910`, `:1174-1202`). On
   `bedrock` that is the OpenAI Responses API under `/openai/v1` of the `bedrock-runtime`
-  endpoint the AWS SDK resolves for the Region, for a GPT model (`:539-559`, `:712-721`), and
-  Anthropic Messages through `InvokeModel` on the same endpoint for a Claude model
-  (`:804-819`). On `openai`, `anthropic`, and `google` it is the vendor's own API, at the
-  vendor's own endpoint, with the key from the environment (`:278-282`, `:723-729`,
-  `:770-778`, `:827-830`).
+  endpoint the AWS SDK resolves for the Region, for a GPT model (`:561-581`, `:829-838`), and
+  the Anthropic Messages API under `/anthropic` of the same endpoint for a Claude model
+  (`:673-731`, `:878-896`). On `openai`, `anthropic`, and `google` it is the vendor's own API, at the
+  vendor's own endpoint, with the key from the environment (`:300-304`, `:840-846`,
+  `:886-894`, `:904-907`).
 - analytics dir: `<corpus_root>/analytics/`, defined at
   `packages/atif-analytics/src/atif_analytics/domain/layout.py:62`, holding both the sharded parquet
   caches (`write_part`

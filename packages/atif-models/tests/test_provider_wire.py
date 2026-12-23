@@ -257,6 +257,7 @@ GPT_MODELS = [target for target in EVERY_MODEL if MODELS[target.split(":")[1]].f
 CLAUDE_MODELS = [
     target for target in EVERY_MODEL if MODELS[target.split(":")[1]].family == "anthropic"
 ]
+BEDROCK_CLAUDE_MODELS = [target for target in CLAUDE_MODELS if target.startswith("bedrock:")]
 
 #: A host's JSON for a failed request, by family.
 ERROR_BODY: dict[str, dict[str, Any]] = {
@@ -327,7 +328,7 @@ class TestRoute:
         ("target", "model_class", "client_class"),
         [
             ("bedrock:gpt-6-luna", "OpenAIResponsesModel", "AsyncOpenAI"),
-            ("bedrock:claude-haiku-5-5", "BedrockClaudeModel", "AsyncAnthropicBedrock"),
+            ("bedrock:claude-haiku-5-5", "AnthropicModel", "BedrockRuntimeMessagesClient"),
             ("openai:gpt-6-luna", "OpenAIResponsesModel", "AsyncOpenAI"),
             ("anthropic:claude-haiku-5-5", "AnthropicModel", "AsyncAnthropic"),
             ("google:gemini-4-hydrogen", "GoogleModel", "Client"),
@@ -366,20 +367,73 @@ class TestRoute:
         assert wire.body["model"] == "global.openai.gpt-6-luna"
         assert wire.headers[-1]["authorization"].startswith("AWS4-HMAC-SHA256 ")
 
-    def test_claude_on_bedrock_calls_invoke_model_on_bedrock_runtime(self):
-        wire = _sent("bedrock:claude-haiku-5-5")
-        assert wire.url == (
-            "https://bedrock-runtime.us-east-1.amazonaws.com"
-            "/model/global.anthropic.claude-haiku-5-5/invoke"
+    @pytest.mark.parametrize("target", BEDROCK_CLAUDE_MODELS)
+    def test_claude_on_bedrock_calls_the_messages_api_on_bedrock_runtime(self, target: str):
+        """The native route: the model id in the body, the version in a header, SigV4 for bedrock."""
+        wire = _sent(target)
+        assert wire.url == "https://bedrock-runtime.us-east-1.amazonaws.com/anthropic/v1/messages"
+        assert wire.body["model"] == resolve_model(target).model_id
+        assert wire.body["model"].startswith("global.anthropic.")
+        assert "anthropic_version" not in wire.body
+        headers = wire.headers[-1]
+        assert headers["anthropic-version"] == "2023-06-01"
+        assert headers["authorization"].startswith("AWS4-HMAC-SHA256 ")
+        assert "/us-east-1/bedrock/aws4_request" in headers["authorization"]
+        # The route answers 400 to an API key header beside a signature.
+        assert "x-api-key" not in headers
+
+    def test_the_signature_covers_the_version_header_and_not_the_connection_header(self):
+        headers = _sent("bedrock:claude-haiku-5-5").headers[-1]
+        signed = headers["authorization"].partition("SignedHeaders=")[2].partition(",")[0]
+        assert {"host", "anthropic-version", "x-amz-date"} <= set(signed.split(";"))
+        assert "connection" not in signed.split(";")
+
+    def test_a_copy_of_the_bedrock_claude_client_signs_as_the_client_does(self):
+        """The SDK copies a client to change an option; the copy must not go out unsigned."""
+        target = "bedrock:claude-haiku-5-5"
+        wire = Wire((200, ok_reply(target)))
+        model: Any = build_model(resolve_model(target), region=REGION, http_client=wire.client())
+        copy = model.client.with_options(timeout=5)
+
+        async def send() -> None:
+            await copy.messages.create(
+                model="global.anthropic.claude-haiku-5-5",
+                max_tokens=16,
+                messages=[{"role": "user", "content": "hello"}],
+            )
+
+        anyio.run(send)
+        headers = wire.headers[-1]
+        assert "/us-east-1/bedrock/aws4_request" in headers["authorization"]
+        assert headers["anthropic-version"] == "2023-06-01"
+        assert wire.url.endswith("/anthropic/v1/messages")
+
+    def test_the_bedrock_claude_route_retries_the_server_error_the_route_sends(self):
+        """As the /anthropic route answered one request in four on 2026-12-22."""
+        target = "bedrock:claude-sonnet-5-6"
+        failed: Reply = (
+            500,
+            {
+                "type": "error",
+                "error": {
+                    "type": "api_error",
+                    "message": "The server had an error while processing your request. "
+                    "Sorry about that!",
+                },
+            },
         )
-        assert wire.body["anthropic_version"] == "bedrock-2023-05-31"
-        assert wire.headers[-1]["authorization"].startswith("AWS4-HMAC-SHA256 ")
+        wire = Wire(failed, (200, ok_reply(target)))
+        assert run(wire_provider(target, wire)).verdict is Verdict.BUG
+        assert len(wire.sent) == 2
 
     @pytest.mark.parametrize("target", ["bedrock:gpt-6-luna", "bedrock:claude-haiku-5-5"])
-    def test_neither_bedrock_route_uses_converse_or_bedrock_mantle(self, target: str):
+    def test_neither_bedrock_route_uses_invoke_model_converse_or_bedrock_mantle(self, target: str):
         wire = _sent(target)
         assert "bedrock-mantle" not in wire.url
         assert "/converse" not in wire.url
+        assert "/invoke" not in wire.url
+        assert "/model/" not in wire.url
+        assert "bedrock-mantle" not in wire.headers[-1]["authorization"]
 
     @pytest.mark.parametrize("target", ["bedrock:gpt-6-luna", "bedrock:claude-haiku-5-5"])
     def test_the_region_argument_picks_the_bedrock_endpoint(self, target: str):
@@ -398,6 +452,29 @@ class TestRoute:
         wire = _sent(target)
         assert wire.headers[-1]["authorization"] == "Bearer bedrock-api-key-not-a-key"
         assert "bedrock-runtime.us-east-1.amazonaws.com" in wire.url
+        assert "x-api-key" not in wire.headers[-1]
+
+    def test_a_bedrock_api_key_goes_to_the_messages_route_with_the_version_header(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.delenv("AWS_ACCESS_KEY_ID")
+        monkeypatch.delenv("AWS_SECRET_ACCESS_KEY")
+        monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "bedrock-api-key-not-a-key")
+        wire = _sent("bedrock:claude-sonnet-5-6")
+        assert wire.url == "https://bedrock-runtime.us-east-1.amazonaws.com/anthropic/v1/messages"
+        assert wire.headers[-1]["anthropic-version"] == "2023-06-01"
+        assert wire.body["model"] == "global.anthropic.claude-sonnet-5-6"
+        assert "anthropic_version" not in wire.body
+
+    @pytest.mark.parametrize("variable", ["ANTHROPIC_AWS_API_KEY", "ANTHROPIC_API_KEY"])
+    def test_another_anthropic_key_in_the_environment_is_not_sent_to_bedrock(
+        self, variable: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The SDK's Bedrock Messages client would read the first; readiness knows neither."""
+        monkeypatch.setenv(variable, "sk-ant-another-products-key")
+        headers = _sent("bedrock:claude-haiku-5-5").headers[-1]
+        assert "sk-ant-another-products-key" not in json.dumps(headers)
+        assert headers["authorization"].startswith("AWS4-HMAC-SHA256 ")
 
     @pytest.mark.parametrize("target", ["bedrock:gpt-6-luna", "bedrock:claude-haiku-5-5"])
     def test_an_empty_bedrock_api_key_variable_is_no_key(
@@ -522,11 +599,12 @@ class TestClaudeBody:
         assert _sent(target, effort="max").body["output_config"]["effort"] == "max"
 
     @pytest.mark.parametrize("name", ["claude-sonnet-5-5", "claude-sonnet-5-6"])
-    def test_a_call_at_the_full_output_cap_stays_on_invoke_model(self, name: str):
-        """Streaming is a second IAM action on Bedrock; the cap alone must not switch routes."""
+    def test_a_call_at_the_full_output_cap_is_not_streamed_on_bedrock(self, name: str):
+        """The cap alone must not turn the one request into a stream."""
         wire = _sent(f"bedrock:{name}", full=True)
         assert wire.body["max_tokens"] == 128_000
-        assert wire.url.endswith(f"/model/global.anthropic.{name}/invoke")
+        assert wire.body["stream"] is False
+        assert wire.url.endswith("/anthropic/v1/messages")
 
     @pytest.mark.parametrize("name", ["claude-opus-5-5", "claude-opus-5-6"])
     def test_a_call_at_the_full_output_cap_is_not_streamed_on_anthropics_api(self, name: str):
@@ -534,19 +612,13 @@ class TestClaudeBody:
         assert wire.body["max_tokens"] == 128_000
         assert wire.body["stream"] is False
 
-    def test_fable_keeps_native_output_on_bedrock_where_pydantic_ai_alone_switches_it_off(self):
-        """The reason for the Bedrock subclass; when the plain class agrees, the subclass can go."""
-        from pydantic_ai.models.anthropic import AnthropicModel
-
-        spec = resolve_model("bedrock:claude-fable-5-2")
-        ours: Any = build_model(spec, region="us-east-1")
-        assert isinstance(ours, AnthropicModel)
-        assert ours.profile.get("supports_json_schema_output") is True
-        plain = AnthropicModel(spec.model_id, provider=ours._provider)
-        assert plain.profile.get("supports_json_schema_output") is False
-        sent = _sent("bedrock:claude-fable-5-2").body["output_config"]["format"]
-        assert sent["type"] == "json_schema"
-        assert sent == _sent("bedrock:claude-haiku-5-5").body["output_config"]["format"]
+    def test_every_claude_model_on_bedrock_sends_the_same_native_output_format(self):
+        """Native structured output is on for each of them, with no profile of this module's."""
+        formats = [
+            _sent(target).body["output_config"]["format"] for target in BEDROCK_CLAUDE_MODELS
+        ]
+        assert all(sent["type"] == "json_schema" for sent in formats)
+        assert all(sent == formats[0] for sent in formats)
 
     @pytest.mark.parametrize("target", CLAUDE_MODELS)
     def test_the_schema_is_closed_and_its_constraints_leave_the_wire(self, target: str):
@@ -891,8 +963,41 @@ class TestHostErrors:
                 403,
                 {"message": "You don't have access to the model with the specified model ID."},
             ),
+            # The next two as the /anthropic route answered on 2026-12-22: a
+            # bearer token that is no Bedrock API key, and a signature scoped
+            # to another service.
+            (
+                "bedrock:claude-haiku-5-5",
+                403,
+                {
+                    "type": "error",
+                    "error": {
+                        "type": "permission_error",
+                        "message": "Invalid API Key format: Must start with pre-defined prefix",
+                    },
+                },
+            ),
+            (
+                "bedrock:claude-haiku-5-5",
+                401,
+                {
+                    "type": "error",
+                    "error": {
+                        "type": "authentication_error",
+                        "message": "Credential should be scoped to correct service: 'bedrock'. ",
+                    },
+                },
+            ),
         ],
-        ids=["openai", "anthropic", "google", "bedrock-gpt", "bedrock-claude"],
+        ids=[
+            "openai",
+            "anthropic",
+            "google",
+            "bedrock-gpt",
+            "bedrock-claude",
+            "bedrock-claude-key",
+            "bedrock-claude-scope",
+        ],
     )
     def test_a_rejected_credential_ends_the_run_after_one_request(
         self, target: str, status: int, body: dict[str, Any]
@@ -904,9 +1009,26 @@ class TestHostErrors:
         assert caught.value.host == resolve_model(target).host
         assert "may call" in caught.value.hint
 
-    @pytest.mark.parametrize("target", ["bedrock:gpt-6.3-astra", "bedrock:claude-opus-5-5"])
-    def test_a_model_id_bedrock_does_not_know_ends_the_run(self, target: str):
-        wire = Wire((400, {"message": "The provided model identifier is invalid."}))
+    @pytest.mark.parametrize(
+        ("target", "body"),
+        [
+            ("bedrock:gpt-6.3-astra", {"message": "The provided model identifier is invalid."}),
+            # As the /anthropic route answered an id it does not know on 2026-12-22.
+            (
+                "bedrock:claude-opus-5-5",
+                {
+                    "type": "error",
+                    "error": {
+                        "type": "invalid_request_error",
+                        "message": "The provided model identifier is invalid.",
+                    },
+                },
+            ),
+        ],
+        ids=["bedrock-gpt", "bedrock-claude"],
+    )
+    def test_a_model_id_bedrock_does_not_know_ends_the_run(self, target: str, body: dict[str, Any]):
+        wire = Wire((400, body))
         with pytest.raises(ProviderMisconfigured, match="model identifier is invalid") as caught:
             run(wire_provider(target, wire))
         assert len(wire.sent) == 1
@@ -1049,6 +1171,31 @@ CONTENT_REJECTIONS: list[tuple[str, int, dict[str, Any]]] = [
         {
             "message": "Malformed input request: #/messages/0/content: string too long, "
             "please reformat your input and try again."
+        },
+    ),
+    # The next two as the /anthropic route answered on 2026-12-22: a parameter
+    # the model refuses, and an API key header beside a signature.
+    (
+        "bedrock:claude-sonnet-5-6",
+        400,
+        {
+            "type": "error",
+            "error": {
+                "type": "invalid_request_error",
+                "message": "`temperature` is deprecated for this model.",
+            },
+        },
+    ),
+    (
+        "bedrock:claude-sonnet-5-6",
+        400,
+        {
+            "type": "error",
+            "error": {
+                "type": "invalid_request_error",
+                "message": "Cannot provide both x-api-key and Authorization headers. "
+                "Use one authentication method.",
+            },
         },
     ),
     (
@@ -1748,7 +1895,7 @@ GATEWAY = "https://llm-gateway.example.com"
 #: The endpoint each route calls, whatever an SDK's own environment variable says.
 VENDOR_ORIGIN = {
     "bedrock:gpt-6-luna": "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1/",
-    "bedrock:claude-haiku-5-5": "https://bedrock-runtime.us-east-1.amazonaws.com/model/",
+    "bedrock:claude-haiku-5-5": "https://bedrock-runtime.us-east-1.amazonaws.com/anthropic/v1/",
     "openai:gpt-6-luna": "https://api.openai.com/v1/",
     "anthropic:claude-haiku-5-5": "https://api.anthropic.com/v1/",
     "google:gemini-4-hydrogen": "https://generativelanguage.googleapis.com/v1beta/",
@@ -1763,6 +1910,10 @@ class TestPinnedEndpoints:
         [
             ("anthropic:claude-haiku-5-5", {"ANTHROPIC_BASE_URL": GATEWAY}),
             ("bedrock:claude-haiku-5-5", {"ANTHROPIC_BEDROCK_BASE_URL": f"{GATEWAY}/bedrock"}),
+            (
+                "bedrock:claude-haiku-5-5",
+                {"ANTHROPIC_BEDROCK_MANTLE_BASE_URL": f"{GATEWAY}/anthropic"},
+            ),
             ("bedrock:claude-haiku-5-5", {"ANTHROPIC_BASE_URL": GATEWAY}),
             ("bedrock:gpt-6-luna", {"AWS_BEDROCK_BASE_URL": f"{GATEWAY}/openai/v1"}),
             ("bedrock:gpt-6-luna", {"OPENAI_BASE_URL": f"{GATEWAY}/v1"}),
@@ -1811,7 +1962,7 @@ class TestPinnedEndpoints:
             (
                 "bedrock:claude-haiku-5-5",
                 "ANTHROPIC_CUSTOM_HEADERS",
-                "anthropic.lib.bedrock.AsyncAnthropicBedrock",
+                "anthropic.lib.bedrock.AsyncAnthropicBedrockMantle",
             ),
             ("openai:gpt-6-luna", "OPENAI_CUSTOM_HEADERS", "openai.AsyncOpenAI"),
             ("bedrock:gpt-6-luna", "OPENAI_CUSTOM_HEADERS", "openai.AsyncOpenAI"),
@@ -1878,7 +2029,7 @@ VPC_ENDPOINT = "https://vpce-0abc-example.bedrock-runtime.us-east-1.vpce.amazona
 #: The path each Bedrock route appends to the ``bedrock-runtime`` endpoint.
 BEDROCK_PATH = {
     "bedrock:gpt-6-luna": "/openai/v1/responses",
-    "bedrock:claude-haiku-5-5": "/model/global.anthropic.claude-haiku-5-5/invoke",
+    "bedrock:claude-haiku-5-5": "/anthropic/v1/messages",
 }
 
 
@@ -2191,12 +2342,31 @@ class TestBedrockOpenAiPath:
         monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", endpoint)
         assert _sent("bedrock:gpt-6-luna").url == url
 
-    def test_a_trailing_slash_does_not_double_on_the_claude_route(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("endpoint", "url"),
+        [
+            (f"{VPC_ENDPOINT}/", f"{VPC_ENDPOINT}/anthropic/v1/messages"),
+            (f"{VPC_ENDPOINT}//", f"{VPC_ENDPOINT}/anthropic/v1/messages"),
+            ("https://gw.example.com/anthropic", "https://gw.example.com/anthropic/v1/messages"),
+            ("https://gw.example.com/anthropic/", "https://gw.example.com/anthropic/v1/messages"),
+            (
+                "https://gw.example.com/bedrock",
+                "https://gw.example.com/bedrock/anthropic/v1/messages",
+            ),
+        ],
+        ids=[
+            "trailing-slash",
+            "two-trailing-slashes",
+            "already-ends-in-the-path",
+            "already-ends-in-the-path-and-a-slash",
+            "a-path-of-its-own",
+        ],
+    )
+    def test_the_claude_routes_path_is_appended_once_with_one_slash(
+        self, endpoint: str, url: str, monkeypatch: pytest.MonkeyPatch
     ):
-        monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", f"{VPC_ENDPOINT}/")
-        url = _sent("bedrock:claude-haiku-5-5").url
-        assert url == f"{VPC_ENDPOINT}/model/global.anthropic.claude-haiku-5-5/invoke"
+        monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", endpoint)
+        assert _sent("bedrock:claude-haiku-5-5").url == url
 
 
 class TestKeyWithWhitespace:
