@@ -154,15 +154,39 @@ def _has_steps(records: Iterable[Record]) -> bool:
     return any(record.get("type") in _STEP_TYPES for record in records)
 
 
+def _inline_agent(record: Record, chains: dict[str, str]) -> str:
+    """The name of the inline subagent a sidechain record with no ``agentId`` belongs to.
+
+    Such records say which subagent wrote them only through the record they
+    continue from, so each chain of them is one subagent: a record takes the
+    name of the record its ``parentUuid`` names, and one that continues from
+    none of them starts the next (``sidechain``, ``sidechain-2``, ...).
+    """
+    parent = record.get("parentUuid")
+    name = chains.get(parent) if isinstance(parent, str) else None
+    if name is None:
+        started = len(set(chains.values()))
+        name = _INLINE_AGENT if started == 0 else f"{_INLINE_AGENT}-{started + 1}"
+    uuid = _text(record.get("uuid"))
+    if uuid is not None:
+        chains[uuid] = name
+    return name
+
+
 def _split_main(records: Sequence[Any]) -> tuple[list[Record], dict[str, list[Record]]]:
-    """The main transcript's own records, and the sidechain records in it by ``agentId``."""
+    """The main transcript's own records, and the sidechain records in it by subagent."""
     own: list[Record] = []
     inline: dict[str, list[Record]] = {}
+    chains: dict[str, str] = {}
     for record in records:
         if not isinstance(record, dict):
             continue
-        if record.get("isSidechain") is True and record.get("type") in _STEP_TYPES:
-            inline.setdefault(_text(record.get("agentId")) or _INLINE_AGENT, []).append(record)
+        sidechain = record.get("isSidechain") is True
+        agent_id = _text(record.get("agentId"))
+        if sidechain and agent_id is None:
+            agent_id = _inline_agent(record, chains)
+        if sidechain and agent_id is not None and record.get("type") in _STEP_TYPES:
+            inline.setdefault(agent_id, []).append(record)
         else:
             own.append(record)
     return own, inline
