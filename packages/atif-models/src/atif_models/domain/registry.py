@@ -297,9 +297,12 @@ _CARDS: tuple[ModelCard, ...] = (
     # family's measured figure, not one measured on these models.
     #
     # On Amazon Bedrock, Opus 5.6 answers only an account whose data
-    # retention mode is ``aws_review`` (or one approved for zero data
-    # retention), and Bedrock keeps that model's inputs and outputs for up
-    # to 30 days for abuse detection (its Bedrock card, "Data Retention").
+    # retention mode is ``aws_review`` or one approved for zero data
+    # retention. Except for an approved account, Bedrock keeps that model's
+    # inputs and outputs for abuse detection, up to 30 days in its own
+    # storage, and flagged traffic may receive human review (its Bedrock card,
+    # "Data Retention"). Fable 5.2's card asks for the same mode and names no
+    # such approval.
     ModelCard(
         family="anthropic",
         size="medium",
@@ -386,8 +389,8 @@ MODELS: dict[str, ModelCard] = {card.name: card for card in _CARDS}
 
 #: The id each host takes for each model it serves.
 HOST_MODEL_IDS: dict[Host, dict[str, str]] = {
-    # Bedrock GLOBAL inference-profile ids. Every one is listed ACTIVE by
-    # ``aws bedrock list-inference-profiles --region us-east-1`` on
+    # Bedrock GLOBAL inference-profile ids. All but the two 5.6 ids are listed
+    # ACTIVE by ``aws bedrock list-inference-profiles --region us-east-1`` on
     # 2026-12-14. Luna, 6.1 Sol, 6 Astra and the three Claude 5.5 ids
     # answered a structured-output call in us-east-1 on 2026-10-12, and 6.1
     # Terra on 2026-11-15. Through the pydantic-ai adapter on 2026-12-14:
@@ -395,7 +398,9 @@ HOST_MODEL_IDS: dict[Host, dict[str, str]] = {
     # took ``max_tokens`` 128,000 there). The Sonnet 5.6 and Opus 5.6 ids
     # were listed ACTIVE on 2026-12-22 and answered through the adapter in
     # us-east-1 that day: Sonnet 5.6 every schema but perceived's, one at
-    # ``max_tokens`` 128,000, and Opus 5.6 the perceived schema.
+    # ``max_tokens`` 128,000, and Opus 5.6 the perceived schema. Those calls
+    # were on InvokeModel; on the Messages route the adapter uses now, each
+    # of the six Claude ids answered through it the same day.
     "bedrock": {
         "gpt-6-luna": "global.openai.gpt-6-luna",
         "gpt-6.1-sol": "global.openai.gpt-6.1-sol",
@@ -422,7 +427,7 @@ HOST_MODEL_IDS: dict[Host, dict[str, str]] = {
     },
     # Anthropic's API takes the model's own name
     # (platform.claude.com/docs/en/about-claude/models/overview, read
-    # 2026-12-14).
+    # 2026-12-14, and 2026-12-22 for the two 5.6 ids).
     "anthropic": {
         "claude-haiku-5-5": "claude-haiku-5-5",
         "claude-sonnet-5-5": "claude-sonnet-5-5",

@@ -186,7 +186,7 @@ import-graph query reaches it.
 | --- | --- | --- | --- |
 | `LlmStructuredProvider` ← the atif-analytics use-case modules, every one importing it under `if TYPE_CHECKING:` | direct import | yes | `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:39-43`, `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:73`, `packages/atif-analytics/src/atif_analytics/application/use_cases/conflicts.py:85`, `packages/atif-analytics/src/atif_analytics/application/use_cases/friction.py:83`, `packages/atif-analytics/src/atif_analytics/application/use_cases/perceived.py:96`, `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:230`, `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:174` |
 | `build_structured_provider`: builds the one adapter for the spec and returns it typed as the port, so it's where ty and pyright check the adapter against it | direct import | yes | `packages/atif-models/src/atif_models/infrastructure/providers.py:16` and `packages/atif-models/src/atif_models/infrastructure/providers.py:20-35` |
-| `PydanticAiStructuredProvider`: the one real adapter, which serves the four hosts over five routes; it imports `CallUsage` / `DomainError` / `ProviderMisconfigured` / `ProviderUnavailable` / `RefusalError` / `SchemaT` / `UsageAccumulator` from the port module and NOT the Protocol | indirect | yes | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:134-143` and `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1127` |
+| `PydanticAiStructuredProvider`: the one real adapter, which serves the four hosts over five routes; it imports `CallUsage` / `DomainError` / `ProviderMisconfigured` / `ProviderUnavailable` / `RefusalError` / `SchemaT` / `UsageAccumulator` from the port module and NOT the Protocol | indirect | yes | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:134-143` and `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1131` |
 | `test_models_ports.py`: binds `PydanticAiStructuredProvider` to the port on each host by annotation, `isinstance`, and a member sweep, and checks that a class with no `usage` is not the port | test | yes | `packages/atif-models/tests/test_models_ports.py:34-45`, `packages/atif-models/tests/test_models_ports.py:55` |
 | `FakeProvider`: the deterministic double, named in prose only | test | yes | `packages/atif-analytics/tests/analytics_fixtures.py:311` |
 | `ConverterPort` ← `materialize` use case, in several signature positions | direct import | yes | `packages/atif-corpus/src/atif_corpus/application/materialize.py:616`, `packages/atif-corpus/src/atif_corpus/application/materialize.py:878`, `packages/atif-corpus/src/atif_corpus/application/materialize.py:1505` |
@@ -418,11 +418,11 @@ it.
   `packages/atif-cli/tests/test_price_tables_agree.py:80`), which fails when that
   table holds a bare Claude id this one lacks, other than the one the test names with its reason,
   or the two disagree on a base rate.
-- **The model registry** (`packages/atif-models/src/atif_models/domain/registry.py:385`, `:388`, and
-  `:450`): `MODELS` holds each model's facts by name, `HOST_MODEL_IDS` the id each host takes
+- **The model registry** (`packages/atif-models/src/atif_models/domain/registry.py:388`, `:391`, and
+  `:455`): `MODELS` holds each model's facts by name, `HOST_MODEL_IDS` the id each host takes
   for it, and `SIZE_ALIASES` the `(family, size)` entries, which `resolve()` at
-  `packages/atif-models/src/atif_models/domain/registry.py:535` turns into a `ModelSpec` on a host;
-  `resolve_model()` at `packages/atif-models/src/atif_models/domain/registry.py:505` does the same
+  `packages/atif-models/src/atif_models/domain/registry.py:540` turns into a `ModelSpec` on a host;
+  `resolve_model()` at `packages/atif-models/src/atif_models/domain/registry.py:510` does the same
   for a model asked for by name or as `host:name`. `ModelSpec` reaches every
   atif-analytics pipeline, narrate and review included, through the shared provider builder
   (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:47-85`), and more
@@ -439,7 +439,7 @@ it.
   (`packages/atif-models/src/atif_models/domain/registry.py:73-78`), and a branch in two
   functions of the adapter, `build_model` and `request_settings`, each of which sends a family
   that is neither `openai` nor `anthropic` down the Gemini route
-  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:939-943` and
+  (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:943-947` and
   `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:371-379`).
 - **`RECOVERY_HINT`** (`packages/atif-embed/src/atif_embed/domain/embedding_guard.py:31` and its
   atif-duck twin): one operator instruction, pinned by assertions including one that forbids naming a

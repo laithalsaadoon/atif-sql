@@ -374,19 +374,19 @@ stage would call.
    (`packages/atif-models/src/atif_models/infrastructure/providers.py:20`). Its `_request` is the
    one place it calls a host: a single `pydantic_ai.direct.model_request` under tenacity retry,
    with each response's token usage accumulated against the budget
-   (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1279-1288`,
-   `:1430-1435`). The spec's host and family pick the route the request leaves by: the OpenAI
+   (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1283-1292`,
+   `:1434-1439`). The spec's host and family pick the route the request leaves by: the OpenAI
    Responses API or the Anthropic Messages API, each on its own route of `bedrock-runtime`, for
    the `bedrock` host; the same two protocols on the vendor's own API for `openai` and
    `anthropic`; and the Gemini Developer API for `google` (`:14-30`). A truncated response is retried once at
-   the next lower reasoning effort that changes the request (`:196`, `:1245-1255`), and a refusal raises the terminal `RefusalError`
-   (`:1439-1441`). A named configuration error (a missing or refused credential, a model the
+   the next lower reasoning effort that changes the request (`:196`, `:1249-1259`), and a refusal raises the terminal `RefusalError`
+   (`:1443-1445`). A named configuration error (a missing or refused credential, a model the
    host does not serve, a feature the model lacks, a used-up quota) raises
-   `ProviderMisconfigured`, as does a client that cannot be built (`:1174-1202`), and any
+   `ProviderMisconfigured`, as does a client that cannot be built (`:1178-1206`), and any
    other rejected request fails its one unit, which is queued for retry with the attempt
    counted. On `ProviderMisconfigured` the stage writes and
    stamps what its other units produced, puts no rejected unit on the retry queue, and raises
-   the error, which ends the run before a later stage starts (`:1290-1334`,
+   the error, which ends the run before a later stage starts (`:1294-1338`,
    `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:342`). A stage
    in which three or more units are rejected with no named cause, none is answered, and none
    fails another way raises the same error after that batch. Those units are queued, and the

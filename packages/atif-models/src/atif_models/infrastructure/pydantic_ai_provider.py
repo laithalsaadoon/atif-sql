@@ -43,16 +43,16 @@ read 2026-12-14). The user guide's page on the Messages API
 Endpoints. A call goes to the host the spec names. Each vendor's client is
 built with that vendor's own endpoint passed in, so a base-URL variable an
 SDK would read (``OPENAI_BASE_URL``, ``ANTHROPIC_BASE_URL``,
-``ANTHROPIC_BEDROCK_BASE_URL``, ``AWS_BEDROCK_BASE_URL``,
+``ANTHROPIC_BEDROCK_MANTLE_BASE_URL``, ``AWS_BEDROCK_BASE_URL``,
 ``GOOGLE_GEMINI_BASE_URL``), set for another tool, does not move a call or
 the key that rides on it, and the headers ``ANTHROPIC_CUSTOM_HEADERS`` and
 ``OPENAI_CUSTOM_HEADERS`` name are not sent. The bedrock host is different in
 one way: its endpoint is the one the AWS SDK resolves for ``bedrock-runtime``
 (:func:`bedrock_runtime_endpoint`), so a person's own AWS configuration, a VPC
 interface endpoint or a FIPS endpoint, is honored as boto3 honors it, and so
-is ``AWS_CA_BUNDLE``. A trailing slash on that endpoint is dropped, and the
-GPT route's ``/openai/v1`` is added only where the endpoint does not end in
-it already.
+is ``AWS_CA_BUNDLE``. A trailing slash on that endpoint is dropped, and a
+route's path (``/openai/v1`` for GPT, ``/anthropic`` for Claude) is added
+only where the endpoint does not end in it already.
 
 Request. Every host gets its native structured output with the schema in
 strict mode (``output_mode='native'``), the spec's output cap, and the spec's
@@ -60,7 +60,7 @@ reasoning effort sent alone: ``output_config.effort`` for Claude with no
 ``thinking`` block, ``reasoning.effort`` for GPT with no stored response and
 no encrypted reasoning, and a thinking level for Gemini with no thought
 summaries. No ``temperature``, ``top_p`` or assistant prefill is sent; the
-Claude 5.5 and 5.6 models reject all three.
+Claude 5.5 and 5.6 models take no prefill and no sampling value but a default.
 
 Response. Usage is recorded first, because a refused or truncated call still
 billed tokens. Then the finish reason gates: a content filter is a
@@ -265,10 +265,10 @@ _BEDROCK_OPENAI_PATH = "/openai/v1"
 _BEDROCK_ANTHROPIC_PATH = "/anthropic"
 
 #: The Messages API version the Claude route on Bedrock asks for, in the
-#: ``anthropic-version`` header: the one the Bedrock user guide names for the
-#: route (inference-messages-api.html, read 2026-12-22), and the version
-#: whose responses this module's parsing was written against. The SDK's own
-#: default is a later version.
+#: ``anthropic-version`` header: the one the Bedrock user guide's examples
+#: for the route send (inference-messages-api.html, read 2026-12-22). The
+#: SDK's own default, which the anthropic host is sent, is a later version;
+#: this module sets none there.
 _BEDROCK_ANTHROPIC_VERSION = "2023-06-01"
 
 #: The service name a SigV4 signature for ``bedrock-runtime`` is scoped to.
@@ -521,7 +521,7 @@ def _require_aws_credentials() -> None:
 def _require_region(region: str | None) -> None:
     """Raise :class:`ProviderMisconfigured` when ``region`` is given and is not a Region code.
 
-    The two Bedrock SDKs treat a malformed Region differently: one refuses
+    The two Bedrock routes treat a malformed Region differently: one refuses
     it and the other signs for it and sends, to a host that does not exist
     or that answers 403. Checked here, both routes end the same way, before
     anything is resolved or sent. ``None`` leaves the Region to the AWS
@@ -650,9 +650,12 @@ def _sigv4_headers(session: Any, region: str | None, request: httpx2.Request) ->
 
     The credentials are the botocore ``session``'s, asked for on every call,
     so temporary ones are refreshed as they expire and a failed refresh is
-    raised as botocore raises it. ``region`` is the Region the signature is
-    scoped to; ``None`` takes the session's. The ``connection`` header is
-    left out of the signature, since a proxy on the way may drop it.
+    raised as botocore raises it. They are frozen before signing: several
+    calls sign at once in worker threads, and a refresh between the reads of
+    the key id, the secret and the token would sign with parts of two
+    credentials. ``region`` is the Region the signature is scoped to;
+    ``None`` takes the session's. The ``connection`` header is left out of
+    the signature, since a proxy on the way may drop it.
     """
     from botocore.auth import SigV4Auth
     from botocore.awsrequest import AWSRequest
@@ -666,7 +669,8 @@ def _sigv4_headers(session: Any, region: str | None, request: httpx2.Request) ->
         method=request.method, url=str(request.url), headers=headers, data=request.read()
     )
     scope = region or session.get_config_variable("region")
-    SigV4Auth(credentials, _BEDROCK_SIGNING_NAME, scope).add_auth(signed)
+    frozen = credentials.get_frozen_credentials()
+    SigV4Auth(frozen, _BEDROCK_SIGNING_NAME, scope).add_auth(signed)
     return {name: value for name, value in signed.prepare().headers.items() if value is not None}
 
 
