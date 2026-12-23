@@ -34,7 +34,7 @@ from typing import Any, Final
 
 import pytest
 from atif import adapters
-from v2_codex_fixtures import ROLLOUTS, Document, write_rollout
+from v2_codex_fixtures import ROLLOUTS, Document, rollout_name, write_rollout
 
 from atif_converter.application.emit_codex import emit_codex_v2
 
@@ -86,8 +86,10 @@ INHERITED: Final = classified("inherited-records")
 ONE_ACTION_PER_ID: Final = classified("one-action-per-call-id")
 EMPTY_MESSAGE: Final = classified("empty-assistant-message")
 SCRIPT_OUTCOME: Final = classified("script-outcome")
-#: A rollout stored compressed is read here and not there; the last test shows it.
+#: A rollout stored compressed is read here and not there; a test below shows it.
 COMPRESSED: Final = classified("compressed-rollout")
+#: A record whose line holds a Unicode line boundary is dropped there; the last test shows it.
+LINE_SEPARATOR: Final = classified("line-separator")
 
 #: Every facet on which the two outputs differ, per rollout, with its class and reason.
 DIFFERENCES: Final[dict[str, dict[str, tuple[str, str]]]] = {
@@ -209,8 +211,9 @@ def test_every_rollout_has_its_classification() -> None:
 def test_every_codex_entry_of_the_classification_file_is_shown_here() -> None:
     assert set(_ENTRIES) == _USED, CLASSIFICATION
     # Reading a form the official adapter does not claim to read is something kept, not a
-    # defect of that adapter.
+    # defect of that adapter; dropping a record of a form it does read is one.
     assert COMPRESSED[0] == OURS_CARRIES_MORE
+    assert LINE_SEPARATOR[0] == THEIRS_WRONG
 
 
 @pytest.mark.parametrize("name", sorted(ROLLOUTS))
@@ -265,4 +268,30 @@ class TestWhatEachSideSays:
         with pytest.raises(AtifError):
             adapters.convert(path, tmp_path / "official.atif.jsonl", from_format="codex")
         conversion, _report = emit_codex_v2(path)
+        assert conversion.findings == ()
+
+    @pytest.mark.parametrize("boundary", ["\u2028", "\u2029", "\u0085"])
+    def test_a_prompt_with_a_unicode_line_boundary_is_dropped_there(
+        self, tmp_path: Path, boundary: str
+    ) -> None:
+        records = ROLLOUTS["plain_exchange"]()
+        prompt = next(
+            record["payload"]
+            for record in records
+            if record["type"] == "response_item" and record["payload"].get("role") == "user"
+        )
+        prompt["content"][0]["text"] = f"Run the tests,{boundary}then report."
+        # The boundary is written as Codex writes it: inside the JSON string, unescaped.
+        lines = [json.dumps(record, ensure_ascii=False) for record in records]
+        path = tmp_path / rollout_name()
+        path.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+        official = tmp_path / "official.atif.jsonl"
+        adapters.convert(path, official, from_format="codex")
+        conversion, _report = emit_codex_v2(path)
+        ours, theirs = (
+            facets(Document(conversion.trajectories_document)),
+            facets(Document(official.read_bytes())),
+        )
+        assert ours["steps"]["user"] == 1
+        assert "user" not in theirs["steps"]
         assert conversion.findings == ()

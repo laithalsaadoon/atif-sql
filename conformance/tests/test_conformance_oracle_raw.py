@@ -352,6 +352,28 @@ class TestWhatACodexScriptRan:
 
 
 class TestACodexRollout:
+    def test_a_line_that_holds_a_unicode_line_boundary_is_marked(self, tmp_path: Path) -> None:
+        call = {
+            "type": "function_call",
+            "id": "fc_1",
+            "call_id": "call_1",
+            "name": "exec_command",
+            "arguments": json.dumps({"cmd": "printf 'one\u0085two'"}, ensure_ascii=False),
+        }
+        rollout = _rollout(
+            tmp_path,
+            [
+                _user("msg_1", "first,\u2028then second"),
+                _user("msg_2", "a plain prompt"),
+                ("response_item", call),
+            ],
+        )
+        assert b"\xc2\x85" in rollout.read_bytes()
+        index = codex_index(rollout)
+        assert [found.separator for found in index.records.values()] == [True, False, True]
+        assert index.record_name(["msg_1"]) == "line-separator"
+        assert index.call_name("call_1") == "line-separator"
+
     def test_how_it_came_to_be_is_read_off_its_session_meta(self, tmp_path: Path) -> None:
         spawn = {"subagent": {"thread_spawn": {"parent_thread_id": "thread-1", "depth": 1}}}
         subagent = codex_index(
@@ -432,6 +454,20 @@ def _sidecar(tmp_path: Path, agent_id: str, **stated: Any) -> None:
 
 
 class TestAClaudeCodeSession:
+    def test_a_line_that_holds_a_unicode_line_boundary_is_marked(self, tmp_path: Path) -> None:
+        session = _session(
+            tmp_path,
+            [
+                _prompt("u-1", "one\u2028two"),
+                _prompt("u-2", "one\u2029two"),
+                _prompt("u-3", "one\u0085two"),
+                _prompt("u-4", "one two"),
+            ],
+        )
+        index = claude_code_index(session)
+        assert [found.separator for found in index.records.values()] == [True, True, True, False]
+        assert index.record_name(["u-3"]) == "line-separator"
+
     def test_a_responses_usage_is_read_inclusively_and_the_last_record_states_it(
         self, tmp_path: Path
     ) -> None:

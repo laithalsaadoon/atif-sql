@@ -133,10 +133,10 @@ def test_a_renamed_text_member_of_a_codex_message_block(tmp_path: Path) -> None:
     lost = "\n".join(rows["values"].evidence)
     assert "no agent step carries answer text" in lost
     # Two of the rollouts were compacted, and a compaction is a system step whose text is
-    # its summary: system steps with text are still there. The thirteen steps the user and
+    # its summary: system steps with text are still there. The fifteen steps the user and
     # developer messages made are the ones that lost theirs.
     assert "no user or system step carries text" not in lost
-    assert "no user or system step made from a message carries text, in 13 of them" in lost
+    assert "no user or system step made from a message carries text, in 15 of them" in lost
     assert rows["values"].fix_here[0].file == f"{_DOMAIN}/v2/codex.py"
     assert rows["validate"].status is Status.PASS
 
@@ -201,7 +201,7 @@ def test_renamed_members_of_a_codex_token_count(tmp_path: Path) -> None:
         for path in sorted(root.rglob(CODEX_ROLLOUT_GLOB))
         if any(record.get("type") == "token_usage_record" for record in read_records(path))
     ]
-    assert len(with_usage_records) == 3
+    assert len(with_usage_records) == 4
     for path in with_usage_records:
         path.unlink()
 

@@ -20,8 +20,8 @@ a subagent, the calls a script ran. A difference is accepted only when this
 repository's value is the one the log states, so a wrong value cannot pass
 behind an entry written for a right one.
 
-Structure is read: types, roles, ids, flags, counts, times and the two
-Unicode line separators a JSON string may hold unescaped. Of a Codex message's
+Structure is read: types, roles, ids, flags, counts, times and the three
+Unicode line boundaries a JSON string may hold unescaped. Of a Codex message's
 text only its first and last tag are read, and compared with the tags the
 Codex harness writes. No text of a session leaves this module.
 
@@ -29,7 +29,7 @@ CLAUDE CODE. A record is known by its ``uuid``, which is also the event id
 both converters give it. Beside its kind sit: how many of the session's
 transcript files hold the record (a forked subagent's transcript repeats its
 parent's records) and which of them it belongs to; whether its line holds
-U+2028 or U+2029, which a reader that splits on every Unicode line
+U+2028, U+2029 or U+0085, which a reader that splits on every Unicode line
 boundary cuts in two; and, for an assistant record, the usage and the
 response id it states.
 
@@ -172,8 +172,8 @@ _INTERRUPTIONS: Final = frozenset(
 #: What the harness writes for a call the user refused, in the record and in the result.
 _REJECTION_RESULT: Final = "User rejected tool use"
 _REJECTION_TEXT: Final = "The user doesn't want to proceed with this tool use."
-#: U+2028 and U+2029 as UTF-8: JSON lets a string hold either unescaped.
-_SEPARATORS: Final = (b"\xe2\x80\xa8", b"\xe2\x80\xa9")
+#: U+2028, U+2029 and U+0085 as UTF-8: JSON lets a string hold each unescaped.
+_SEPARATORS: Final = (b"\xe2\x80\xa8", b"\xe2\x80\xa9", b"\xc2\x85")
 _SUBAGENT_PREFIX: Final = "agent-"
 _TRANSCRIPT_SUFFIX: Final = ".jsonl"
 _SIDECAR_SUFFIX: Final = ".meta.json"
@@ -197,7 +197,7 @@ class RawRecord:
     kind: str
     #: How many transcript files of the session hold the record (Claude Code).
     files: int = 1
-    #: Whether the record's line holds U+2028 or U+2029.
+    #: Whether the record's line holds U+2028, U+2029 or U+0085.
     separator: bool = False
     #: Whether the record is part of a sub-agent rollout's copied prefix (Codex).
     inherited: bool = False

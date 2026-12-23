@@ -203,6 +203,7 @@ class TestSourceRoot:
             "05",
             "06",
             "07",
+            "08",
         ]
         assert (root / CODEX_COMPRESSED_ROLLOUT).is_symlink()
 
@@ -534,7 +535,7 @@ class TestInvariants:
     ) -> None:
         one = {_SESSION: loaded.trajectories[_SESSION]}
         others = sorted(session_id for session_id in loaded.trajectories if session_id != _SESSION)
-        assert len(others) == 6
+        assert len(others) == 7
         assert [
             (item.session_id, item.kind, item.message)
             for item in invariants.disagreements(connection, one)

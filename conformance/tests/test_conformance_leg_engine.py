@@ -766,7 +766,7 @@ class TestMaterialize:
         assert "the adapter refused this session" in line
         assert row.fix_here[0].file == "packages/atif-cli/src/atif_cli/converter_adapter.py"
         assert _statuses(report)["invariants"] is Status.PASS
-        assert by_check(report)["invariants"].evidence[0].startswith("codex: 6 session(s): ")
+        assert by_check(report)["invariants"].evidence[0].startswith("codex: 7 session(s): ")
 
     def test_a_stored_document_that_is_not_the_converters_is_drift_naming_what_differs(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -788,7 +788,7 @@ class TestMaterialize:
         report = run_engine(tmp_path)
         row = by_check(report)["materialize"]
         assert row.status is Status.DRIFT
-        assert len(row.evidence) == 7
+        assert len(row.evidence) == 8
         # The rollout's document has a meta, a session and a trajectory record, then five steps.
         assert row.evidence[0] == (
             f"codex: {_CODEX_SESSION_FILE}: the stored document is not the converter's "

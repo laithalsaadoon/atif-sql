@@ -296,11 +296,11 @@
       "agent": "claude-code",
       "class": "theirs-wrong",
       "evidence": {
-        "official": "The transcript is split with `str.splitlines()`, which also breaks at U+2028 and U+2029. JSON allows both unescaped inside a string, so a record whose line holds one is cut in two, neither half parses, and the record is dropped with its step, its tool calls and its tokens. A later result for a dropped call becomes an action named `tool_output`, in a step that starts at the result's time and not at the call's.",
+        "official": "The transcript is split with `str.splitlines()`, which also breaks at U+2028, U+2029 and U+0085. JSON allows all three unescaped inside a string, so a record whose line holds one is cut in two, neither half parses, and the record is dropped with its step, its tool calls and its tokens. A later result for a dropped call becomes an action named `tool_output`, in a step that starts at the result's time and not at the call's.",
         "sdk": [
           "atif/adapters/_common/_helpers.py:248"
         ],
-        "raw": "One line of the JSONL file holds U+2028 or U+2029 inside a JSON string (a prompt, or a `Write` call's `content`), and `json.loads` of the whole line succeeds."
+        "raw": "One line of the JSONL file holds U+2028, U+2029 or U+0085 inside a JSON string (a prompt, or a `Write` call's `content`), and `json.loads` of the whole line succeeds."
       },
       "matchers": [
         {
@@ -491,6 +491,15 @@
             "ours": "logged",
             "theirs": "unset",
             "condition": "repeated-call-id"
+          }
+        },
+        {
+          "check": "oracle-tokens",
+          "field": "response_id",
+          "when": {
+            "ours": "logged",
+            "theirs": "unset",
+            "condition": "line-separator"
           }
         }
       ]
@@ -827,6 +836,39 @@
             "ours": "logged",
             "theirs": "unset",
             "condition": "usage-exclusive"
+          }
+        }
+      ]
+    },
+    {
+      "id": "codex/line-separator",
+      "agent": "codex",
+      "class": "theirs-wrong",
+      "evidence": {
+        "official": "The rollout is split with `str.splitlines()`, which also breaks at U+2028, U+2029 and U+0085. JSON allows all three unescaped inside a string, so a record whose line holds one is cut in two, neither half parses, and the record is dropped: a prompt makes no `user` step, and the output of a dropped call, with no call to answer, becomes an action named `tool_output`.",
+        "sdk": [
+          "atif/adapters/_common/_helpers.py:248",
+          "atif/adapters/codex/norm.py:171"
+        ],
+        "raw": "One line of the rollout holds U+2028, U+2029 or U+0085 inside a JSON string (a prompt, or a call's `arguments`), and `json.loads` of the whole line succeeds."
+      },
+      "matchers": [
+        {
+          "check": "oracle-steps",
+          "field": "step",
+          "when": {
+            "side": "ours-only",
+            "ours": "1",
+            "source": "user",
+            "record": "line-separator"
+          }
+        },
+        {
+          "check": "oracle-actions",
+          "field": "name",
+          "when": {
+            "theirs": "tool_output",
+            "record": "line-separator"
           }
         }
       ]
