@@ -283,13 +283,15 @@ table, and then asks whether the document still carries what the session held (t
 over a recording that each session carries every value its scenario scripted. `oracle`
 converts each session twice, with this repository's ATIF v2 emitters and with the
 `claude-code` and `codex` adapters the `atif` SDK ships, and compares what the two documents state:
-the trajectories and their links, the steps by source, the actions by id and name, the kind
-of each canonical overlay, exit codes, approvals, the four token counts, the compaction
-steps, and the SDK validator's findings about each. Every difference is held to
+the trajectories and their links, the steps by source and start time, the actions by id and
+name, the kind of each canonical overlay, exit codes, approvals, the four token counts, the
+compaction steps, and the SDK validator's findings about each. Every difference is held to
 `conformance/oracle_differences.json`, where an entry says the official adapter is wrong
-(with the SDK file and line) or that this repository's output carries more (with the
-field). A difference no entry accepts is drift, and over the fixtures so is an entry no
-session shows. The SDK release is the one `uv.lock` pins, run with the dev environment's
+(with the SDK file and line), that this repository's output carries more (with the
+field), or that neither is wrong and the emitter decided (with what that gives up). A value
+only this repository's output states is accepted when it is the one the raw log states. A
+difference no entry accepts is drift, and over the fixtures so is an entry no session
+shows. The SDK release is the one `uv.lock` pins, run with the dev environment's
 interpreter and no network, or the one `--atif-version` names, built in a throwaway
 environment. `atif` installs a harbor release into a throwaway environment (`uv run --isolated`,
 so the workspace and `uv.lock` stay as they are) and holds the vendored model and validator

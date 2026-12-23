@@ -41,13 +41,13 @@ look is never a pass.
 | | | `validate` | the validator of the official `atif` SDK, run as `atif validate --strict` runs it, rejects a document the converter wrote |
 | | | `price` | a model that used tokens has no price, or a step that used tokens names no model |
 | | | `values` | the documents do not carry what the sessions held: a kind of value (answer text, prompt text, a model, token counts, tool names, tool results, step times) is missing from the whole set, a recorded session lacks a value its scenario scripted, or a Codex sub-agent rollout's trajectory holds its parent's turns or lacks its own |
-| | `oracle` | `oracle-emit` | this repository's ATIF v2 emitter raised on a session |
+| | `oracle` | `oracle-emit` | this repository's ATIF v2 emitter raised on a session (one it calls empty is skipped here and compared in the rows below when the official adapter writes steps for it) |
 | | | `oracle-adapter` | the official adapter refuses a file, and no entry of `conformance/oracle_differences.json` accepts that; `not-run` when the `atif` release could not be reached |
 | | | `oracle-trajectories` | the two outputs differ in which trajectories a session has, or in a trajectory's `parent_reason`, its parent trajectory or the action that spawned it, and no entry accepts the difference |
-| | | `oracle-steps` | a step only one output holds, or holds more often, or holds under another `source` or in another trajectory, and no entry accepts it |
+| | | `oracle-steps` | a step only one output holds, or holds more often, or holds under another `source` or in another trajectory, or a step both hold that starts at another time, and no entry accepts it; a session this repository's emitter calls empty and the official adapter writes steps for |
 | | | `oracle-actions` | an action (by `action_id`) only one output holds, or holds more often, or holds under another tool name or in another trajectory, and no entry accepts it |
 | | | `oracle-action-fields` | for an action both hold under one name: another kind of canonical overlay, or an exit code, an approval or `errored` that only one states, and no entry accepts it |
-| | | `oracle-tokens` | for a step both hold: one of the four token counts differs, or only one states a cost or a response id, and no entry accepts it |
+| | | `oracle-tokens` | for a step both hold: one of the four token counts differs, or only one states a cost or a response id, and no entry accepts it; an entry accepts a count or a response id of this repository's only when it is the one the step's own records state |
 | | | `oracle-compaction` | one compaction is not one compaction step in both outputs, and no entry accepts it |
 | | | `oracle-strict` | the SDK's validator has a finding at WARNING or above: any about this repository's document, or one about the official adapter's that no entry accepts |
 | | | `oracle-classification` | over the fixtures, a matcher of `conformance/oracle_differences.json` matched no difference (the entry is stale, or no fixture shows it), or the file is not in the form its reader takes |
@@ -340,31 +340,65 @@ same session and state something else about it. A drift row lists each such diff
 entry of `conformance/oracle_differences.json` accepts, one line per session and kind:
 
 ```text
-<session>: 2 unclassified difference(s) on `step` (side=ours-only, source=user, record=user-meta), at m-1, m-2
+<session>: 2 unclassified difference(s) on `step` (side=ours-only, ours=1, source=user, record=user-meta), at m-1, m-2
 ```
 
 The check is the row's name, the word in backticks is the field, and the words in
 parentheses are the facts: which output holds the thing (`ours` is this repository's,
-`theirs` the official adapter's), which way a count leans, and the name the tool gives the
-raw record the difference sits on (`atif_conformance/oracle/raw.py` lists the names). The
-ids after `at` are record, action or trajectory ids of a synthetic session; over `local`
-sessions they are left out. To see both outputs, run with `--workdir DIR`: each session's
-two documents are kept under `DIR/oracle/<source>/<agent>/<n>/`, as `ours.atif.jsonl` and
-one `official-<n>.atif.jsonl` per file the official adapter converted.
+`theirs` the official adapter's), how often this repository's holds it, which way a count
+leans, and the name the tool gives the raw record the difference sits on
+(`atif_conformance/oracle/raw.py` lists the names). The ids after `at` are record, action
+or trajectory ids of a synthetic session; over `local` sessions they are left out. To see
+both outputs, run with `--workdir DIR`: each session's two documents are kept under
+`DIR/oracle/<source>/<agent>/<n>/`, as `ours.atif.jsonl` and one `official-<n>.atif.jsonl`
+per file the official adapter converted.
 
-Read the raw record first, then decide which of three things the difference is.
+Where this repository's output states a value the official output does not, the fact says
+whether that value is the one the session's own records state. The tool reads the records
+itself and takes nothing from either output:
+
+| Fact | Says |
+| --- | --- |
+| `ours=logged` on a token count | the count is the one the step's usage block states, read inclusively; `other` when it is not, `unread` when the step's records state no usage the tool can read |
+| `ours=logged` on `response_id`, `parent_action_id`, `approval` | the response id a record of the step states; the call the log says spawned the subagent; an approval on a call whose result states a decision. `other` otherwise |
+| `log=error`, `no-error`, `unread` on `errored` | what the call's first result says of `is_error`, and for a Codex script whether a call it ran failed or its output says it did |
+| `record=copied` | several transcripts hold the record or the call, and this output keeps it once, in the transcript it belongs to; `copied-elsewhere` when it keeps it in another |
+| `record=nested` | the rollout holds a completed item of that id, completed while that script was open; any other nested call is `unknown` |
+| `record=no-transcript` | a subagent a spawn result names, with no transcript file; `unnamed` when no result names it |
+| `record=message-harness-context` | an unlabeled Codex `role: user` message whose every text block is one whole fragment the Codex harness writes (`CODEX_HARNESS_TAGS` in `raw.py`, the `<external_*>` elements and the `# AGENTS.md instructions` block); anything else unlabeled is `message-user` |
+| `ours=other-than-logged`, `parent=other-than-logged` | a rollout's `parent_reason`, or a parent trajectory, where the log names another |
+| `recorded=kept`, `absent`, `other` on `start_time` | whether a step that starts at another time than the official one states its record's own time as `recorded_time` under the step's extension of this repository |
+
+An entry is written for the logged value, so the same difference with a wrong value of this
+repository's is a drift row. What has no such fact is compared by presence only: a cost, an
+exit code, and the kind of a canonical overlay.
+
+Read the raw record first, then decide which of four things the difference is.
 
 - **This repository's output is wrong.** Fix the map
   (`atif_converter.domain.v2.claude_code` or `domain.v2.codex`) with a test, and list
-  nothing. A difference where ours is the wrong side has no class.
-- **The official adapter is wrong** (`theirs-wrong`): its output misstates the log. The
-  entry carries what an upstream issue needs, written so it can be pasted into one:
-  `evidence.official` (what the adapter does, in full sentences), `evidence.sdk` (each place
-  in the SDK as `atif/<path>.py:<line>` or `:<first>-<last>`, read at the release the file's
-  `atif_version` names), and `evidence.raw` (what the raw log says, in field names).
+  nothing. A difference where ours is the wrong side has no class. That includes one where
+  the official output states something the log states and ours does not.
+- **The official adapter is wrong** (`theirs-wrong`): its output misstates the log, or
+  breaks a rule of the format. The entry carries what an upstream issue needs, written so it
+  can be pasted into one: `evidence.official` (what the adapter does, in full sentences, and
+  the rule it breaks), `evidence.sdk` (each place in the SDK as `atif/<path>.py:<line>` or
+  `:<first>-<last>`, read at the release the file's `atif_version` names), and
+  `evidence.raw` (what the raw log says, in field names). A finding of the SDK's validator
+  about the official document is evidence only when it follows from such a defect: a
+  WARNING about a value the adapter copied faithfully from the log is not one.
 - **This repository's output carries more** (`ours-carries-more`): the official output is
-  right as far as it goes and ours keeps something the log states that it does not write.
-  The entry's `field` names the ATIF member and where its value comes from.
+  right as far as it goes and ours keeps something the log states that it does not write,
+  or reads a form of the session the official adapter does not read. The entry's `field`
+  names the ATIF member and where its value comes from.
+- **Neither is wrong, and the emitter decided** (`ours-decides`): both outputs state the
+  log within what the format allows, and they differ because the emitter chose one reading
+  of something the format leaves open (which of two results is a call's output, what a step
+  that the clock puts before its predecessor starts at, whether a refused call errored).
+  The entry's `decision` says what the emitter writes and why (`ours`), what the official
+  adapter writes (`official`), where in the SDK (`sdk`), and what the emitter's reading
+  does not carry that the official one does (`gives_up`). If you cannot name what is given
+  up, or the reason is that changing the emitter is work, it is the first case.
 
 An entry also has an `id` (`<agent>/<name>`, which a report and the converter's own oracle
 tests cite), its `agent`, and `matchers`. A matcher names a `check`, a `field`, and under
@@ -374,7 +408,10 @@ check, field and facts are exactly those: there is no pattern syntax and no fact
 open, so copy the facts from the drift line. One cause often shows on several fields (a
 record the official adapter drops is a missing step, a renamed action and four token
 counts), and each is one matcher of the same entry. Two entries cannot hold the same
-matcher.
+matcher. A line whose facts read `other`, `unread`, `other-than-logged`, `copied-elsewhere`,
+`unnamed` or `unknown` is one where the tool could not hold this repository's value to the
+log: it is the first case until the record shows otherwise, and a test keeps those words
+out of the committed file.
 
 Every matcher has to match something in the committed fixtures, so add a synthetic session
 under `conformance/fixtures/` that shows the difference, with made-up values and the
@@ -382,6 +419,12 @@ placeholder ids the other fixtures use. A new fixture session goes through every
 the tests that pin a count of fixtures move by what you added. Then run
 `mise run conformance:offline`: the row passes, and `oracle-classification` lists the entry
 with the sessions and occurrences it accepted.
+
+A session the emitter says holds nothing to convert is still handed to the official
+adapter. When that adapter writes steps for it, the session is compared as one this
+repository wrote nothing for, and every step and trajectory of the official output is a
+drift line. When it refuses the session or writes no step for it, the two agree and the
+session is skipped.
 
 An `oracle-classification` drift row is the other direction: a matcher that matched nothing
 over the fixtures. Either the release under test no longer differs there, which is how an
@@ -686,12 +729,24 @@ you suspect the stand-in is hiding a shape the real API produces.
 - The analytics views and macros are not part of `views-bind` and `examples`: they read the
   output of the analyze pipelines, which no session produces.
 - The oracle leg compares what the two ATIF v2 documents state about structure: the
-  trajectories and their links, steps by source, actions by id and name, the kind of a
-  canonical overlay, exit codes, approvals, `errored`, the four token counts, a cost and a
-  response id by presence, compaction steps, and the validator's findings. It does not
-  compare text, arguments, outputs, timestamps, `status`, environments, or the members of
-  an overlay beyond its kind and exit code (the official `shell_command` overlay carries a
-  `cwd`, for one).
+  trajectories and their links, steps by source and by start time, actions by id and name,
+  the kind of a canonical overlay, exit codes, approvals, `errored`, the four token counts,
+  a cost and a response id, compaction steps, and the validator's findings. Where this
+  repository's output states a value the official one does not, it is held to the raw log
+  for: a token count, a response id, the call that spawned a subagent, a subagent's parent,
+  a rollout's `parent_reason`, where a copied record is kept, the calls a script ran, an
+  approval's presence and `errored`. It is compared by presence only for a cost, an exit
+  code and the kind of an overlay, so a wrong price or exit code passes. The leg does not
+  compare content at all (text, arguments, outputs), nor end times, `status`, environments,
+  stop reasons, model names, or the members of an overlay beyond its kind and exit code
+  (the official `shell_command` overlay carries a `cwd`, for one).
+- A difference both outputs share is not seen: the oracle holds this repository's value to
+  the log only where the two outputs differ. A call a Codex script ran that this repository
+  drops shows nowhere, because the official adapter writes none of them.
+- For a Codex usage block the tool reads which counts hold their parts off the block's own
+  `total_tokens`. A block with no total, or one that fits two readings, is read as written
+  unless a count is smaller than the part it would hold; a block the tool cannot read makes
+  any count of this repository's on that step a drift line (`ours=unread`).
 - The official Codex adapter numbers its events, so a Codex step is tied to the other
   output's by its trajectory, its start time and its place among the steps that start at
   that instant. Two outputs that split one instant's records into steps differently show as

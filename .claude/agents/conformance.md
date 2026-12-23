@@ -64,8 +64,10 @@ forces you to touch is inside the edit space: report it.
 - **Oracle, difference, entry**: the oracle of the ATIF v2 emitters is the `atif` SDK's own
   `claude-code` and `codex` adapters, run on the same session. A difference is one thing the
   two documents state differently: a check, a field, and a few facts from a closed
-  vocabulary. An entry of `conformance/oracle_differences.json` accepts differences, as
-  `theirs-wrong` or `ours-carries-more`, through matchers that state every fact.
+  vocabulary, among them whether a value only this repository's output states is the one
+  the session's own records state (`logged`). An entry of
+  `conformance/oracle_differences.json` accepts differences, as `theirs-wrong`,
+  `ours-carries-more` or `ours-decides`, through matchers that state every fact.
 - **Drift, not-run, fix-here**: a row is `pass`, `drift` (this repository must change) or
   `not-run` (it did not look). Its `fix_here` lines name the file and symbol to edit.
 - **Session**: one Claude Code conversation on disk: `<session-id>.jsonl` in a project
@@ -164,11 +166,18 @@ protect.
    only by re-vendoring. For ATIF v2 the oracle is the official `atif` adapters. Read the raw
    record behind a difference, then decide which side is wrong. When the emitter is, fix it
    and list nothing. Otherwise record the difference in `conformance/oracle_differences.json`
-   and nowhere else: `theirs-wrong` with what the adapter does, the SDK file and line at the
-   pinned release and what the raw log says, written so it can be pasted into an upstream
-   issue, or `ours-carries-more` with the field. Give it matchers that state every fact of
-   each difference it accepts, and a fixture session that shows each. Why: the oracle turns
-   an upstream change into a named diff, and an entry wider than its difference accepts the
+   and nowhere else: `theirs-wrong` with what the adapter does, the rule it breaks, the SDK
+   file and line at the pinned release and what the raw log says, written so it can be
+   pasted into an upstream issue; `ours-carries-more` with the field; or `ours-decides`,
+   when neither output is wrong, with what the emitter writes and why, what the adapter
+   writes, and what the emitter's reading gives up. A validator WARNING about a value the
+   adapter copied from the log does not make the adapter wrong, and an output of ours that
+   lacks something the log states is ours to fix unless the entry can name the decision and
+   its cost. Give the entry matchers that state every fact of each difference it accepts,
+   and a fixture session that shows each. A drift line whose facts read `other`, `unread`,
+   `other-than-logged`, `copied-elsewhere`, `unnamed` or `unknown` says the emitter's value
+   is not the log's: fix the emitter, and write no matcher for it. Why: the oracle turns an
+   upstream change into a named diff, and an entry wider than its difference accepts the
    next defect.
 9. **Read not-run as unknown, and a pin as a claim.** "Verified at X" needs a run over
    sessions release X wrote, by a binary that reported X, with no not-run row and no drift row
@@ -312,7 +321,9 @@ choosing what changes least for a reader of existing data, and report.
   workflow owns its own).
 - Reach green only by fixing. A widened ignore list or allowlist prefix, a raised baseline, a
   test made to accept more than the truth, an oracle entry for a difference where the emitter
-  is the wrong side, an entry with no evidence or no fixture, `--no-verify`, or a pin moved
-  without its run is a finding in review and a stop in conform.
+  is the wrong side, an `ours-decides` entry that names nothing given up where something
+  is, a matcher that states a value the log does not, an entry with no evidence or no
+  fixture, `--no-verify`, or a pin moved without its run is a finding in review and a stop
+  in conform.
 - Add no runtime dependency, write nothing under `~/.claude`, `~/.codex` or `~/.atif-sql`, and
   leave `model_prices.json` and `CHANGELOG.md` to their scripts.

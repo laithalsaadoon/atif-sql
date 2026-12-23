@@ -1474,7 +1474,10 @@ how to read each row, and where each kind of fix goes.
   an upstream issue: what the adapter does, its place in the SDK as a file
   with a line at the release `atif_version` names, plus what the raw log says.
   `ours-carries-more` means the emitter keeps something the official
-  adapter doesn't write, and the entry names the field. A difference where
+  adapter doesn't write, and the entry names the field. `ours-decides` means
+  neither output is wrong and the emitter decided something the format leaves
+  open, and the entry says what it writes and why, what the adapter writes,
+  and what the emitter's reading gives up. A difference where
   the emitter is wrong is fixed and never listed. A matcher names a check,
   a field, and a value for every fact a difference on that field carries
   (`SIGNATURES` in `atif_conformance/oracle/classification.py`), and matches
