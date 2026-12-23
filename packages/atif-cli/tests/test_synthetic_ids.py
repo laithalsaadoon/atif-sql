@@ -6,21 +6,26 @@ Claude Code names a session with a version 4 UUID and Codex with a version 7
 UUID, and both are random bits, so an id copied out of a session directory
 reads exactly like one typed for a test. The fixtures, tests, docs and
 comments here therefore name sessions only by ids no agent could have written,
-and this module holds every file git would commit to that. A UUID-shaped token
-passes when one of these holds:
+and this module holds every file git would commit to that, by its content and
+by its path. A UUID-shaped token passes when one of these holds:
 
 * it is PATTERNED: each of its three middle groups is one hex digit four times
   (``0000``, ``aaaa``) or one hex digit and three zeros (``7000``, ``8000``),
   as in ``00000000-0000-7000-8000-000000000001``. Random bits land on that
   shape about once in ten billion ids;
-* it is NAME-BASED: a version 5 UUID, which is computed from a name. Neither
-  agent mints one, and the worked example's record ids are these;
 * it is LISTED in :data:`WRITTEN_BY_HAND`: the few ids typed for the docs'
-  worked example that look random.
+  worked example that look random;
+* it is LISTED in :data:`NAME_BASED`: the record ids of the worked example,
+  which are version 5 UUIDs, computed from a name. Neither agent mints one,
+  and the version alone passes nothing: each is listed, in a file of its own
+  under ``fixtures/synthetic_ids/``.
 
-Any other id fails with its file and line. A compressed file is read
-decompressed, because a zstd fuzz seed holds a whole rollout. The rule is the
-id's shape alone, so the check needs nobody's sessions to run.
+Any other id fails with its file and line, or with its file alone when the id
+is in the path. An id is found wherever its 36 characters sit, whatever is
+written against either end of it (``sessions%2F<id>``, ``<id>e2e``). A
+compressed file is read decompressed, because a zstd fuzz seed holds a whole
+rollout. The rule is the id's shape and the two lists, so the check needs
+nobody's sessions to run.
 """
 
 from __future__ import annotations
@@ -32,6 +37,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+import pytest
 import zstandard
 
 #: Repository root: `packages/atif-cli/tests/` -> three parents up.
@@ -54,11 +60,16 @@ WRITTEN_BY_HAND = frozenset(
     }
 )
 
+#: The record ids of the README's worked example, one a line: version 5 UUIDs.
+#: Each is checked to be in the tree still, outside the list, and to need its line.
+NAME_BASED_LIST = "packages/atif-cli/tests/fixtures/synthetic_ids/name_based.txt"
+NAME_BASED = frozenset((ROOT / NAME_BASED_LIST).read_text(encoding="ascii").split())
+
 #: A UUID in its hyphenated form, wherever it sits: in JSON, in a rollout's
-#: file name after the timestamp's own hyphen, in prose.
-_UUID = re.compile(
-    rb"(?<![0-9A-Fa-f])[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}(?![0-9A-Fa-f])"
-)
+#: file name after the timestamp's own hyphen, in prose, and with hex digits
+#: or an escape written against either end of it. The eight digits before the
+#: first hyphen open the id whatever precedes them.
+_UUID = re.compile(rb"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
 
 #: One middle group of a patterned id: a digit four times, or a digit and three zeros.
 _PATTERNED_GROUP = re.compile(r"([0-9a-f])(?:\1{3}|000)")
@@ -81,15 +92,22 @@ class Finding:
     """One id that could be an agent's, and where it is."""
 
     path: str
-    #: 1-based, in the file as stored or in what it decompresses to.
+    #: 1-based, in the file as stored or in what it decompresses to; 0 for an
+    #: id in the path itself.
     line: int
     token: str
     decompressed: bool
 
     def describe(self) -> str:
         """The id and where it is, for a failure message."""
+        if self.line == IN_PATH:
+            return f"{self.path} (in the path): {self.token}"
         where = f"{self.path}:{self.line}"
         return f"{where} ({'decompressed' if self.decompressed else 'as stored'}): {self.token}"
+
+
+#: The ``line`` of a finding whose id is in the file's path.
+IN_PATH = 0
 
 
 def is_patterned(token: str) -> bool:
@@ -103,9 +121,9 @@ def is_name_based(token: str) -> bool:
 
 
 def is_synthetic(token: str) -> bool:
-    """Whether ``token`` could not be a session id Claude Code or Codex minted."""
+    """Whether ``token`` is patterned or listed, so no session id an agent minted."""
     lowered = token.lower()
-    return is_patterned(lowered) or is_name_based(lowered) or lowered in WRITTEN_BY_HAND
+    return is_patterned(lowered) or lowered in WRITTEN_BY_HAND or lowered in NAME_BASED
 
 
 def decoded_zstd(data: bytes) -> bytes | None:
@@ -144,8 +162,13 @@ def _ids(data: bytes) -> list[tuple[int, str]]:
 
 
 def findings_in(path: str, data: bytes) -> list[Finding]:
-    """The ids in one file, stored and decompressed, that are not synthetic."""
+    """The ids in one file's path and content, stored and decompressed, that are not synthetic."""
     found = [
+        Finding(path, IN_PATH, token, decompressed=False)
+        for _line, token in _ids(path.encode("utf-8", "surrogateescape"))
+        if not is_synthetic(token)
+    ]
+    found += [
         Finding(path, line, token, decompressed=False)
         for line, token in _ids(data)
         if not is_synthetic(token)
@@ -225,14 +248,30 @@ def test_the_check_reads_the_whole_tree() -> None:
 
 
 def test_every_listed_id_is_in_the_tree_and_needs_its_line() -> None:
-    """The list is exact: no id that left the tree, none the other rules already pass."""
+    """The lists are exact: no id that left the tree, none another rule already passes."""
     seen = {
-        token for name in committable_files(ROOT) for _, token in _ids((ROOT / name).read_bytes())
+        token
+        for name in committable_files(ROOT)
+        if name != NAME_BASED_LIST
+        for source in (name.encode(), (ROOT / name).read_bytes())
+        for _, token in _ids(source)
     }
     assert seen >= WRITTEN_BY_HAND, sorted(WRITTEN_BY_HAND - seen)
     for token in WRITTEN_BY_HAND:
         assert not is_patterned(token), token
         assert not is_name_based(token), token
+    assert seen >= NAME_BASED, sorted(NAME_BASED - seen)
+    assert not NAME_BASED & WRITTEN_BY_HAND
+    for token in NAME_BASED:
+        assert is_name_based(token), token
+        assert not is_patterned(token), token
+
+
+def test_the_name_based_list_is_sorted_lowercase_and_holds_nothing_else() -> None:
+    lines = (ROOT / NAME_BASED_LIST).read_text(encoding="ascii").splitlines()
+    assert lines
+    assert lines == sorted(set(lines))
+    assert all(_UUID.fullmatch(line.encode()) and line == line.lower() for line in lines)
 
 
 # ---------------------------------------------------------------------------
@@ -249,16 +288,30 @@ def test_ids_as_the_agents_mint_them_are_refused() -> None:
             assert not is_synthetic(token.upper()), token
 
 
-def test_patterned_and_name_based_ids_pass() -> None:
+def test_patterned_and_listed_ids_pass() -> None:
     for token in (
         "00000000-0000-7000-8000-000000000001",
         "01000000-0000-7000-8000-00000000dead",
         "aaaaaaaa-0000-4000-8000-00000000000a",
         "11111111-1111-1111-1111-111111111111",
         "CCCCCCCC-1111-2222-3333-444444444444",
-        str(uuid.uuid5(uuid.NAMESPACE_URL, "https://example.com/session/1")),
+        min(NAME_BASED),
+        max(NAME_BASED).upper(),
+        min(WRITTEN_BY_HAND),
     ):
         assert is_synthetic(token), token
+
+
+def test_a_version_5_id_that_is_not_listed_is_refused() -> None:
+    """The version nibble alone passes nothing: a name-based id must be on the list."""
+    computed = str(uuid.uuid5(uuid.NAMESPACE_URL, "https://example.com/session/1"))
+    assert is_name_based(computed)
+    assert computed not in NAME_BASED
+    assert not is_synthetic(computed)
+    rng = random.Random(20261224)  # noqa: S311 - a fixed sample of id shapes, no secret
+    for _ in range(200):
+        token = _minted(rng, 5)
+        assert not is_synthetic(token), token
 
 
 def test_one_unpatterned_middle_group_is_enough_to_refuse() -> None:
@@ -285,6 +338,45 @@ def test_a_minted_id_in_a_rollout_file_name_fails(tmp_path: Path) -> None:
     planted = _minted(random.Random(2), 7)  # noqa: S311 - as above
     (root / "test_layout.py").write_text(f'NAME = "rollout-2026-01-03T00-00-00-{planted}.jsonl"\n')
     assert [found.token for found in findings(root)] == [planted]
+
+
+def test_a_minted_id_in_a_file_or_directory_name_fails(tmp_path: Path) -> None:
+    """A rollout file or a session directory named by a minted id is found by its path."""
+    root = _repository(tmp_path)
+    rollout_id = _minted(random.Random(7), 7)  # noqa: S311 - as above
+    session_id = _minted(random.Random(8), 4)  # noqa: S311 - as above
+    rollout = f"sessions/rollout-2026-01-03T00-00-00-{rollout_id}.jsonl"
+    transcript = f"{session_id}/subagents/agent-a1.jsonl"
+    for name in (rollout, transcript):
+        (root / name).parent.mkdir(parents=True)
+        (root / name).write_text('{"type": "turn_context"}\n')
+    found = findings(root)
+    assert sorted(found, key=lambda finding: finding.path) == sorted(
+        [
+            Finding(rollout, IN_PATH, rollout_id, decompressed=False),
+            Finding(transcript, IN_PATH, session_id, decompressed=False),
+        ],
+        key=lambda finding: finding.path,
+    )
+    assert all("(in the path)" in finding.describe() for finding in found)
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "GET /sessions%2F{id}%2Fevents",
+        '{{"path": "sessions\\u002f{id}"}}',
+        "cid{id}",
+        "{id}e2e",
+        "0123456789abcdef{id}fedcba9876543210",
+    ],
+)
+def test_a_minted_id_with_text_written_against_it_fails(written: str, tmp_path: Path) -> None:
+    """Hex digits, an escape or a word against either end of an id do not hide it."""
+    root = _repository(tmp_path)
+    planted = _minted(random.Random(9), 7)  # noqa: S311 - as above
+    (root / "notes.txt").write_text(written.format(id=planted) + "\n")
+    assert planted in [found.token for found in findings(root)]
 
 
 def test_an_uppercase_minted_id_fails(tmp_path: Path) -> None:
