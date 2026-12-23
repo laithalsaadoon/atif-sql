@@ -422,14 +422,14 @@
       "agent": "claude-code",
       "class": "ours-decides",
       "decision": {
-        "ours": "A step never starts before the step it follows in its trajectory. A record stamped earlier than the record before it (the machine's clock was set back) is written with the earlier step's time, so the document passes `atif validate --strict`.",
+        "ours": "A step never starts before the step it follows in its trajectory. A record stamped earlier than the record before it (the machine's clock was set back) is written with the earlier step's time, so the document passes `atif validate --strict`, and the record's own time is kept beside it as `recorded_time` under the step's atif-sql extension.",
         "official": "Copies the record's `timestamp` to the step's `start_time` as it is, so the step starts before the previous one and the validator reports `chronology-inversion`, a WARNING: step start times should not decrease. The format has no rule that forbids it.",
         "sdk": [
           "atif/adapters/claude_code/steps.py:289-292",
           "atif/validation.py:1395-1396",
           "atif/validation.py:3130-3140"
         ],
-        "gives_up": "The time the record states: the step carries the restated time only, and the record's own time is on its event in the events document, which the corpus does not store."
+        "gives_up": "`start_time` as the time the record states: a reader of `start_time` alone sees the restated time, and a duration measured from it is not the record's. The record's own time is in the stored document as the step's `recorded_time`."
       },
       "matchers": [
         {
@@ -447,7 +447,7 @@
           "field": "start_time",
           "when": {
             "ours": "later",
-            "recorded": "absent",
+            "recorded": "kept",
             "record": "user"
           }
         }
