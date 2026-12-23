@@ -1147,6 +1147,20 @@ class TestSessionDocuments:
         (document,) = split_sessions(read_records(REFERENCE_TRAJECTORIES)).values()
         assert parse_document_text(document_text(document)) == document
 
+    @given(text=st.text(st.characters(exclude_categories=["Cs"]), max_size=40))
+    @hyp_settings(max_examples=200, deadline=None)
+    def test_any_text_a_record_holds_round_trips(self, text: str) -> None:
+        document = [META_RECORD, step_record("s", "root", 1, "user", text)]
+        assert parse_document_text(document_text(document)) == document
+
+    @pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\u0085", "\x0b", "\x0c", "\x1c"])
+    def test_a_line_separator_inside_a_records_text_does_not_end_the_record(
+        self, separator: str
+    ) -> None:
+        """The stored text holds the character as it is; only a line feed ends a record."""
+        document = [META_RECORD, step_record("s", "root", 1, "user", f"one{separator}two")]
+        assert parse_document_text(document_text(document)) == document
+
     def test_a_document_extension_goes_to_the_first_session(self) -> None:
         records = read_records(REFERENCE_TRAJECTORIES)
         loose = {"type": "extension", "extension": {"namespace": "com.example.loose", "data": {}}}

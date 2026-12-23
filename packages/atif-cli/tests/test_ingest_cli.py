@@ -615,10 +615,10 @@ def _stored_trajectories(corpus_root: Path, session_id: str) -> list[str]:
     import zstandard
 
     document = corpus_root / "sessions" / session_id / "trajectory.atif.jsonl.zst"
-    lines = zstandard.ZstdDecompressor().decompress(document.read_bytes()).decode().splitlines()
+    text = zstandard.ZstdDecompressor().decompress(document.read_bytes()).decode()
     return [
         record["trajectory_id"]
-        for record in map(json.loads, lines)
+        for record in map(json.loads, filter(None, text.split("\n")))
         if record["type"] == "trajectory"
     ]
 
@@ -696,6 +696,21 @@ class TestTwoRunsIntoOneCorpus:
         assert [report.status for report in reports] == ["refused", "ingested"]
         assert "its stored document could not be read" in str(reports[0].reason)
         assert "an incomplete zstd frame" in str(reports[0].reason)
+
+    def test_a_session_whose_text_holds_a_unicode_line_separator_is_merged_into(
+        self, tmp_path: Path
+    ) -> None:
+        """The stored document is read back record by record, and a record ends at a line feed."""
+        corpus = tmp_path / "ingest"
+        older = _session_file(tmp_path, "older.atif.jsonl", "session-y", "root")
+        newer = _session_file(tmp_path, "newer.atif.jsonl", "session-y", "root", "branch")
+        for path in (older, newer):
+            text = path.read_text(encoding="utf-8").replace("ask of root", "ask\u2028of\u0085root")
+            assert "\u2028" in text
+            path.write_text(text, encoding="utf-8")
+        assert _store(corpus, older) == ["session-y"]
+        assert _store(corpus, newer) == ["session-y"]
+        assert sorted(_stored_trajectories(corpus, "session-y")) == ["branch", "root"]
 
     def test_a_write_waits_for_the_run_that_holds_the_corpus(self, tmp_path: Path) -> None:
         import threading
