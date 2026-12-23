@@ -184,13 +184,20 @@ Three rules keep the README and the site together:
 The two transcript converters read files nobody here wrote, so both are fuzzed with
 [Atheris](https://github.com/google/atheris). `fuzz/transcript_targets.py` holds the targets: each
 writes one input to disk as a Claude Code session, a Codex rollout, or a zstd-compressed Codex
-rollout (`codex_compressed`, whose input is the `.jsonl.zst` file's bytes) and runs the use case
-materialize runs (`convert_and_audit`, `convert_codex_and_audit`). The compressed target runs
+rollout (`codex_compressed`, whose input is the `.jsonl.zst` file's bytes) and runs both use cases
+that read it. The first is the ATIF v2 one materialize runs (`emit_claude_code_v2`,
+`emit_codex_v2`), called as the corpus adapter calls it, with the source archive writer. The
+second is the ATIF v1 one (`convert_and_audit`, `convert_codex_and_audit`), which the package
+still exports and the conformance tool still runs. The compressed target runs
 with the reader's decode bounds lowered (8 MiB, 1 MiB a line, 20,000 lines, 100,000 JSON values),
 so that an input of fuzzing size can land on either side of each one; the hostile inputs under
 `fuzz/regressions/codex_compressed/` hold the shipped bounds. A `DomainError` is the
-converter's documented rejection of bad input; any other exception is a finding, and so is a
-successful conversion whose artifacts the corpus writer could not store.
+converter's documented rejection of bad input, and so is an ATIF v2 document the SDK's validator
+has an ERROR for, which the corpus adapter refuses to store. Any other exception is a finding, and
+so is a successful conversion whose artifacts the corpus could not store: a document line that is
+not a strict JSON object, a record that names another session, a stored document the validator
+refuses when it reads it again, a loss report whose counts do not sum to its census, or an
+archived source file that is not the bytes that were converted.
 
 | Task | Command | What fails you |
 | --- | --- | --- |

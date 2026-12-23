@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Atheris harness: arbitrary bytes as a Codex rollout, through ``convert_codex_and_audit``.
+"""Atheris harness: arbitrary bytes as a Codex rollout, through ``emit_codex_v2`` and ``convert_codex_and_audit``.
 
     uv run --group fuzz python fuzz/fuzz_codex.py [libFuzzer flags] [CORPUS_DIR ...]
 

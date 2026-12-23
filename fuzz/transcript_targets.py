@@ -2,23 +2,44 @@
 """Fuzz targets for the two transcript converters, free of any fuzzing engine.
 
 A target takes one fuzzer input, writes it to disk the way the agent writes a
-transcript, and runs the use case materialize runs on that file:
-:func:`~atif_converter.application.convert_and_audit.convert_and_audit` for a
-Claude Code session, and
-:func:`~atif_converter.application.convert_codex.convert_codex_and_audit` for a
-Codex rollout. The whole read path is under test: the UTF-8 decode, the JSONL
-split, attachment extraction, the conversion, the census, the edges and events
-emitters, enrichment and the snapshot re-check.
+transcript, and runs every use case that reads such a file. First the one
+``atif-sql materialize`` runs, called the way the corpus adapter calls it, with
+the source archive writer:
+:func:`~atif_converter.application.emit_claude_code.emit_claude_code_v2` for a
+Claude Code session and
+:func:`~atif_converter.application.emit_codex.emit_codex_v2` for a Codex
+rollout. Each turns the records into ATIF v2 events, has the official SDK
+consolidate and validate them, and returns the document the corpus stores.
+Then the ATIF v1 use case of the same agent,
+:func:`~atif_converter.application.convert_and_audit.convert_and_audit` or
+:func:`~atif_converter.application.convert_codex.convert_codex_and_audit`,
+which the package still exports and the conformance tool still runs. The whole
+read path is under test: the UTF-8 decode, the JSONL split, attachment
+extraction, both conversions, the SDK's consolidation and validation, the
+census, the edges and events emitters, the source archive, enrichment and the
+snapshot re-check.
 
 THE CONTRACT. The converter's application layer surfaces only
 :class:`~atif_converter.domain.errors.DomainError` subtypes (an empty session,
-a non-UTF-8 file, a converter failure classified at the seam), and that is the
-documented rejection of bad input that atif-cli's ``RealConverter`` relies on to
-record a per-session failure and move on. Any other exception escapes the
-target and is a finding. A conversion that succeeds must also hand the corpus
-writer what it can write: the trajectory and the loss report encode as JSON with
-the writer's encoder, every edges and events line decodes to one JSON object,
-and every lifted attachment's bytes hash to the sha256 it is filed under.
+a non-UTF-8 file, a converter failure classified at the seam, an events stream
+the SDK cannot consolidate), and that is the documented rejection of bad input
+that atif-cli's ``RealConverter`` relies on to record a per-session failure and
+move on. Any other exception escapes the target and is a finding. A document
+the SDK's validator has an ERROR for is refused the way that adapter refuses
+it, as a :class:`DocumentRefused`. A conversion that succeeds must also hand
+the corpus writer what it can store:
+
+- ATIF v2: both documents are strict JSON Lines (one object a line, no
+  ``NaN`` or ``Infinity``) that open with a ``meta`` record, every later record
+  names the conversion's session, the
+  stored document is one the SDK's validator reads again without an ERROR, the
+  loss report's three counts are whole numbers that sum to its census, and
+  every archived source file decompresses to the size and the sha256 the
+  archive lists for it, the main transcript's to the input's own bytes.
+- ATIF v1: the trajectory encodes as JSON with the writer's encoder.
+- Both: the loss report encodes, every edges and events line decodes to one
+  JSON object, and every lifted attachment's bytes hash to the sha256 it is
+  filed under.
 
 INPUT LAYOUT. A NUL byte can't occur in a JSONL line (JSON rejects a raw control
 character inside a string and outside one), so it splits one input into files.
@@ -33,7 +54,7 @@ Codex can also store a rollout zstd-compressed, as
 can't express that file, so ``codex_compressed`` is a target of its own: the
 whole input is the compressed file's bytes, written as they are. That puts the
 zstd decode, its truncation check and its output bounds under the fuzzer, ahead
-of the same conversion. The target runs with those bounds lowered
+of the same conversions. The target runs with those bounds lowered
 (:data:`FUZZ_DECODE_BOUNDS`): a fuzz input is a few kilobytes, which decodes to
 half a gigabyte at most, so under the shipped bounds it could never pass the
 byte bound and would spend seconds and gigabytes reaching the others.
@@ -53,16 +74,24 @@ import tempfile
 from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
+
+import zstandard
 
 from atif_converter.application.convert_and_audit import convert_and_audit
 from atif_converter.application.convert_codex import convert_codex_and_audit
-from atif_converter.domain.errors import DomainError
+from atif_converter.application.emit_claude_code import emit_claude_code_v2
+from atif_converter.application.emit_codex import emit_codex_v2
+from atif_converter.domain.errors import ConversionError, DomainError
 from atif_converter.infrastructure import raw_records
+from atif_converter.infrastructure.atif_sdk import SEVERITY_ERROR, validate_document
+from atif_converter.infrastructure.source_archive import ARCHIVE_SUFFIX, SourceArchiveWriter
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Generator, Iterable
 
+    from atif_converter.application.v2_conversion import V2Conversion
+    from atif_converter.domain.blobs import Blob
     from atif_converter.domain.fidelity import LossReport
     from atif_converter.infrastructure.harbor_adapter import ConversionResult
 
@@ -125,21 +154,129 @@ def _fresh(workdir: Path | None, name: str) -> Path:
     return root
 
 
-def _check_artifacts(result: ConversionResult, report: LossReport) -> None:
-    """Fail when a successful conversion hands the corpus something it can't store."""
-    _ENCODER.encode(result.trajectory)
+class DocumentRefused(ConversionError):  # noqa: N818 - names the verdict, as the domain errors do
+    """The SDK's validator has an ERROR for the document, so the corpus adapter refuses to store it."""
+
+
+def _refuse_constant(name: str) -> None:
+    msg = f"a document line holds {name}, which is not JSON"
+    raise InvariantViolation(msg)
+
+
+def _strict_records(document: bytes, what: str) -> list[dict[str, Any]]:
+    """The records of a JSON Lines document; fail unless each line is one strict JSON object."""
+    records: list[dict[str, Any]] = []
+    for line in document.decode("utf-8").split("\n"):
+        if not line:
+            continue
+        record = json.loads(line, parse_constant=_refuse_constant)
+        if not isinstance(record, dict):
+            msg = f"a line of the {what} document is not a JSON object: {line[:200]!r}"
+            raise InvariantViolation(msg)
+        records.append(record)
+    if not records:
+        msg = f"the {what} document holds no record"
+        raise InvariantViolation(msg)
+    return records
+
+
+def _check_sidecars(lines: Iterable[str], blobs: Iterable[Blob], report: LossReport) -> None:
+    """Fail when the loss report, an edges or events line or a blob is one the corpus can't store."""
     _ENCODER.encode(report.to_json())
-    for line in (*result.edges_lines, *result.events_lines):
+    for line in lines:
         if not isinstance(json.loads(line), dict):
             msg = f"an edges or events line is not a JSON object: {line[:200]!r}"
             raise InvariantViolation(msg)
-    for blob in result.blobs:
+    for blob in blobs:
         if hashlib.sha256(blob.data).hexdigest() != blob.ref.sha256:
             msg = f"blob filed under {blob.ref.sha256} hashes to something else"
             raise InvariantViolation(msg)
         if len(blob.data) != blob.ref.byte_count:
             msg = f"blob {blob.ref.sha256} holds {len(blob.data)} bytes, not {blob.ref.byte_count}"
             raise InvariantViolation(msg)
+
+
+def _check_artifacts(result: ConversionResult, report: LossReport) -> None:
+    """Fail when a successful ATIF v1 conversion hands the corpus something it can't store."""
+    _ENCODER.encode(result.trajectory)
+    _check_sidecars((*result.edges_lines, *result.events_lines), result.blobs, report)
+
+
+def _check_loss_partition(report: LossReport) -> None:
+    """Fail unless converted, captured and dropped are whole counts that sum to the census."""
+    counts = (report.records_converted, report.records_captured, report.records_dropped)
+    if min(counts) < 0 or sum(counts) != report.records_total:
+        msg = (
+            f"the loss report counts {counts} (converted, captured, dropped) "
+            f"for {report.records_total} records"
+        )
+        raise InvariantViolation(msg)
+
+
+def _check_archive(archive: SourceArchiveWriter, main: Path) -> None:
+    """Fail unless every archived file holds the bytes the archive lists, the input's for ``main``."""
+    listed = {member.relative_path: member for member in archive.files}
+    if main.name not in listed:
+        msg = f"the source archive does not list the transcript: {sorted(listed)}"
+        raise InvariantViolation(msg)
+    for relative_path, member in listed.items():
+        stored = (archive.archive_dir / f"{relative_path}{ARCHIVE_SUFFIX}").read_bytes()
+        data = zstandard.ZstdDecompressor().decompressobj().decompress(stored)
+        if len(data) != member.size or hashlib.sha256(data).hexdigest() != member.sha256:
+            msg = f"archived {relative_path} is not the {member.size} bytes the archive lists"
+            raise InvariantViolation(msg)
+    if hashlib.sha256(main.read_bytes()).hexdigest() != listed[main.name].sha256:
+        msg = "the archived transcript is not the transcript that was converted"
+        raise InvariantViolation(msg)
+
+
+def _check_v2(
+    conversion: V2Conversion, report: LossReport, archive: SourceArchiveWriter, main: Path
+) -> None:
+    """Fail when a successful ATIF v2 conversion hands the corpus something it can't store."""
+    for what, document in (
+        ("events", conversion.events_document),
+        ("trajectories", conversion.trajectories_document),
+    ):
+        meta, *records = _strict_records(document, what)
+        if meta.get("type") != "meta":
+            msg = f"the {what} document opens with a {meta.get('type')!r} record, not its meta"
+            raise InvariantViolation(msg)
+        for record in records:
+            if record.get("session_id") != conversion.session_id:
+                msg = (
+                    f"a record of the {what} document names session "
+                    f"{record.get('session_id')!r}, not {conversion.session_id!r}"
+                )
+                raise InvariantViolation(msg)
+    refused = [
+        str(finding)
+        for finding in validate_document(conversion.trajectories_document)
+        if finding.severity == SEVERITY_ERROR
+    ]
+    if refused:
+        msg = f"the stored document does not validate: {refused[:3]}"
+        raise InvariantViolation(msg)
+    _check_sidecars((*conversion.edges_lines, *conversion.events_lines), conversion.blobs, report)
+    _check_loss_partition(report)
+    _check_archive(archive, main)
+
+
+def check_stored(
+    conversion: V2Conversion,
+    report: LossReport,
+    archive: SourceArchiveWriter,
+    main: Path,
+) -> None:
+    """What the corpus adapter does with a conversion: refuse a document with an ERROR, else store it."""
+    if conversion.errors:
+        raise DocumentRefused("; ".join(conversion.errors[:3]))
+    _check_v2(conversion, report, archive, main)
+
+
+def _archive_for(session: Path, workdir: Path | None, name: str) -> SourceArchiveWriter:
+    """An empty source archive beside the session's directory, as materialize stages one."""
+    return SourceArchiveWriter(_fresh(workdir, f"{name}.archive"), base=session.parent)
 
 
 def write_claude_code_session(data: bytes, root: Path) -> Path:
@@ -158,8 +295,14 @@ def write_claude_code_session(data: bytes, root: Path) -> Path:
 
 
 def claude_code_one_input(data: bytes, workdir: Path | None = None) -> None:
-    """Convert one input as a Claude Code session; raise on anything but a DomainError."""
+    """Convert one input as a Claude Code session, to ATIF v2 and to v1; raise on anything but a DomainError."""
     session_jsonl = write_claude_code_session(data, _fresh(workdir, "claude_code"))
+    archive = _archive_for(session_jsonl, workdir, "claude_code")
+    try:
+        conversion, report = emit_claude_code_v2(session_jsonl, archive=archive)
+        check_stored(conversion, report, archive, session_jsonl)
+    except EXPECTED_REJECTIONS:
+        pass
     try:
         result, report = convert_and_audit(session_jsonl)
     except EXPECTED_REJECTIONS:
@@ -167,15 +310,26 @@ def claude_code_one_input(data: bytes, workdir: Path | None = None) -> None:
     _check_artifacts(result, report)
 
 
-def codex_one_input(data: bytes, workdir: Path | None = None) -> None:
-    """Convert one input as a Codex rollout; raise on anything but a DomainError."""
-    rollout = _fresh(workdir, "codex") / CODEX_ROLLOUT_NAME
-    rollout.write_bytes(data)
+def _codex_rollout(rollout: Path, workdir: Path | None, name: str) -> None:
+    """One rollout file through the ATIF v2 use case, then the ATIF v1 one."""
+    archive = _archive_for(rollout, workdir, name)
+    try:
+        conversion, report = emit_codex_v2(rollout, archive=archive)
+        check_stored(conversion, report, archive, rollout)
+    except EXPECTED_REJECTIONS:
+        pass
     try:
         result, report = convert_codex_and_audit(rollout)
     except EXPECTED_REJECTIONS:
         return
     _check_artifacts(result, report)
+
+
+def codex_one_input(data: bytes, workdir: Path | None = None) -> None:
+    """Convert one input as a Codex rollout, to ATIF v2 and to v1; raise on anything but a DomainError."""
+    rollout = _fresh(workdir, "codex") / CODEX_ROLLOUT_NAME
+    rollout.write_bytes(data)
+    _codex_rollout(rollout, workdir, "codex")
 
 
 @contextmanager
@@ -196,11 +350,7 @@ def codex_compressed_one_input(data: bytes, workdir: Path | None = None) -> None
     rollout = _fresh(workdir, "codex_compressed") / CODEX_COMPRESSED_ROLLOUT_NAME
     rollout.write_bytes(data)
     with _fuzz_decode_bounds():
-        try:
-            result, report = convert_codex_and_audit(rollout)
-        except EXPECTED_REJECTIONS:
-            return
-        _check_artifacts(result, report)
+        _codex_rollout(rollout, workdir, "codex_compressed")
 
 
 #: Every target by name: the name is its seed directory under ``corpus/`` and its
