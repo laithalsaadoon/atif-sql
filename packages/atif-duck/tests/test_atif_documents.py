@@ -212,6 +212,72 @@ class TestReading:
         with pytest.raises(DocumentRefusedError, match="an incomplete zstd frame"):
             read_document_bytes(torn)
 
+    def test_a_zstd_file_of_several_frames_is_their_contents_in_order(self, tmp_path: Path) -> None:
+        """What a parallel compressor or an appending writer leaves: legal, and one document."""
+        import zstandard
+
+        plain = REFERENCE_TRAJECTORIES.read_bytes()
+        lines = plain.splitlines(keepends=True)
+        compressor = zstandard.ZstdCompressor()
+        packed = tmp_path / "frames.atif.jsonl.zst"
+        packed.write_bytes(
+            compressor.compress(b"".join(lines[:4])) + compressor.compress(b"".join(lines[4:]))
+        )
+        assert read_document_bytes(packed) == plain
+        assert (
+            records_from_file(packed).records == records_from_file(REFERENCE_TRAJECTORIES).records
+        )
+        torn = tmp_path / "torn.zst"
+        torn.write_bytes(packed.read_bytes()[:-8])
+        with pytest.raises(DocumentRefusedError, match="an incomplete zstd frame"):
+            read_document_bytes(torn)
+
+    def test_a_frame_that_records_no_size_is_refused_when_it_is_cut_short(
+        self, tmp_path: Path
+    ) -> None:
+        """A streamed frame has no content size in its header: its end marker is what is checked."""
+        import zstandard
+
+        # Lines of one kibibyte, so every block of the frame ends on a line end
+        # and what a cut frame still decodes to is whole lines.
+        line = b'{"type":"extension","extension":{"namespace":"a.b","data":"%s"}}\n'
+        plain = b"".join(
+            line % f"{number:07d}".encode().rjust(1024 - len(line) + 2, b"x")
+            for number in range(600)
+        )
+        assert len(plain) == 600 * 1024
+        packed = tmp_path / "streamed.zst"
+        with packed.open("wb") as raw, zstandard.ZstdCompressor().stream_writer(raw) as writer:
+            writer.write(plain)
+        assert zstandard.frame_content_size(packed.read_bytes()[:18]) == -1
+        assert read_document_bytes(packed) == plain
+        whole = packed.read_bytes()
+        packed.write_bytes(whole[: len(whole) * 6 // 10])
+        with pytest.raises(DocumentRefusedError, match="an incomplete zstd frame"):
+            read_document_bytes(packed)
+
+    def test_a_zstd_file_is_bounded_like_one_document_not_like_a_whole_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The SDK stops a document at the smaller of its two byte bounds, and so does this reader."""
+        import atif
+        import zstandard
+
+        from atif_duck.infrastructure import atif_documents
+
+        document_bound = 1024 * 1024
+        monkeypatch.setattr(
+            atif_documents,
+            "_limits",
+            lambda *, raised=True: atif.ReadLimits(
+                max_document_bytes=document_bound, max_total_bytes=64 * document_bound
+            ),
+        )
+        path = tmp_path / "two-bounds.zst"
+        path.write_bytes(zstandard.ZstdCompressor().compress(b"\n" * (2 * document_bound)))
+        with pytest.raises(DocumentRefusedError, match=f"bound of {document_bound} bytes"):
+            read_document_bytes(path, raised_limits=False)
+
     @pytest.mark.parametrize("compressed", [False, True])
     def test_a_file_larger_than_the_bound_is_refused_before_it_is_held_whole(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compressed: bool
