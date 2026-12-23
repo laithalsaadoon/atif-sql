@@ -239,7 +239,7 @@ class TestFileContract:
         assert {"text"} <= _CODEX.keys["content_block_keys"]["input_text"]
 
     def test_the_keys_the_pinned_claude_code_release_writes_are_listed(self) -> None:
-        # The pin says 2.1.354 is verified, so what 2.1.354 writes has to be in the list.
+        # The pin says 2.1.357 is verified, so what 2.1.357 writes has to be in the list.
         top = _CLAUDE.keys["top_level_keys"]
         for scope in ("assistant", "attachment", "user"):
             assert "toolLimits" in top[scope], scope
