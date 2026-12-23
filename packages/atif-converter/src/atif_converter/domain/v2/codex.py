@@ -123,9 +123,12 @@ from atif_converter.domain.v2 import (
     AGENT_CODEX,
     EXTENSION_NAMESPACE,
     IMAGES,
+    STEP_PRIMARY_UUID,
+    STEP_SESSION_STEP_ID,
     TRAJECTORY_AGENT_ID,
     TRAJECTORY_LINK_SOURCE,
 )
+from atif_converter.domain.v2.claude_code_step_keys import StepKey
 from atif_converter.domain.v2.codex_calls import (
     CALL_ITEM_TYPES,
     EXEC_TOOL,
@@ -135,6 +138,7 @@ from atif_converter.domain.v2.codex_calls import (
     item_outcome,
     plan_calls,
 )
+from atif_converter.domain.v2.codex_step_keys import codex_step_keys
 from atif_converter.domain.v2.codex_usage import (
     COST_REPORTED,
     CallUsage,
@@ -495,9 +499,16 @@ class _Emitter:
     """The walk over a rollout's own records, in file order (module docstring)."""
 
     def __init__(
-        self, session_id: str, keys: Sequence[str], plan: CallPlan, blobs: BlobIndex, form: str
+        self,
+        session_id: str,
+        keys: Sequence[str],
+        plan: CallPlan,
+        blobs: BlobIndex,
+        form: str,
+        step_keys: dict[int, StepKey],
     ) -> None:
         self.session_id = session_id
+        self._step_keys = step_keys
         self.events: list[dict[str, Any]] = []
         self.converted: set[int] = set()
         self.content_events = 0
@@ -617,6 +628,19 @@ class _Emitter:
         self.converted.add(position)
         if "name" in action:
             self.content_events += 1
+
+    def _session_key(self, position: int, *, opening: bool) -> dict[str, Any]:
+        """The members that state the session number and primary record of the step a record is in.
+
+        :mod:`.codex_step_keys` has the rule. The primary record is left out
+        where it is the id of the event that opens the step, which a reader
+        takes anyway.
+        """
+        key = self._step_keys.get(position)
+        if key is None:
+            return {}
+        primary = None if opening and key.primary == self._keys[position] else key.primary
+        return without_none({STEP_SESSION_STEP_ID: key.number, STEP_PRIMARY_UUID: primary})
 
     def _model_meta(self, name: str | None) -> dict[str, Any]:
         if name is None:
@@ -771,6 +795,8 @@ class _Emitter:
         if self._turn_id is not None:
             self._call_ours[STEP_TURN_ID] = self._turn_id
         self._call_ours.update(ours)
+        if STEP_SESSION_STEP_ID not in self._call_ours:
+            self._call_ours.update(self._session_key(position, opening=first))
         step: dict[str, Any] = {
             "source": SOURCE_AGENT,
             "model": self._model_meta(self._call_model) if first else None,
@@ -798,6 +824,7 @@ class _Emitter:
             STEP_TURN_ID: self._turn_id,
             STEP_CONTENT_KINDS: _content_kinds(payload),
             IMAGES: _image_entries(refs),
+            **self._session_key(position, opening=True),
         }
         if person:
             self._user_anchors.append(self._last_exec_event)
@@ -1175,7 +1202,12 @@ def codex_events(
     session_id = _text(meta.get("id")) or fallback_session_id
     plan = plan_calls(records, own, keys)
     emitter = _Emitter(
-        session_id, keys, plan, blob_index or BlobIndex(), _compaction_form(records, own)
+        session_id,
+        keys,
+        plan,
+        blob_index or BlobIndex(),
+        _compaction_form(records, own),
+        codex_step_keys(records, own, keys),
     )
     first_time = next(
         (

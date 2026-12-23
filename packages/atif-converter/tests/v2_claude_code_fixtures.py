@@ -730,6 +730,47 @@ def queued_meta_dead_end() -> Session:
     return Session(main=log.records)
 
 
+def interrupted_parallel_call() -> Session:
+    """Two parallel calls refused; the record that answers the first also holds the interruption notice."""
+    log = Log()
+    log.user("u1", 1, "do two things")
+    log.assistant("a1", 2, [text("On it.")], message_id="msg_1", stop=None)
+    log.assistant(
+        "a2", 2, [tool_use("toolu_a", command="ls")], message_id="msg_1", stop=None, ms=100
+    )
+    log.assistant(
+        "a3", 2, [tool_use("toolu_b", command="pwd")], message_id="msg_1", stop="tool_use", ms=200
+    )
+    refused = "The user doesn't want to proceed with this tool use."
+    log.user(
+        "r_a",
+        3,
+        [
+            tool_result("toolu_a", refused, is_error=True),
+            text("[Request interrupted by user for tool use]"),
+        ],
+        parent="a2",
+    )
+    log.user("r_b", 3, [tool_result("toolu_b", refused, is_error=True)], parent="a3", ms=100)
+    log.user("u2", 9, "do something else instead", parent="r_b")
+    log.assistant("a4", 10, [text("Sure.")], message_id="msg_2")
+    return Session(main=log.records)
+
+
+def note_beside_parallel_result() -> Session:
+    """Two parallel calls; the record that answers the first also holds a note in a text block."""
+    log = Log()
+    log.user("u1", 1, "do two things")
+    log.assistant("a2", 2, [tool_use("toolu_a", command="ls")], message_id="msg_1", stop=None)
+    log.assistant(
+        "a3", 2, [tool_use("toolu_b", command="pwd")], message_id="msg_1", stop="tool_use", ms=100
+    )
+    log.user("r_a", 3, [tool_result("toolu_a", "file1"), text("lint: no findings")], parent="a2")
+    log.user("r_b", 4, [tool_result("toolu_b", "/work")], parent="a3")
+    log.assistant("a4", 10, [text("Done.")], message_id="msg_2")
+    return Session(main=log.records)
+
+
 @dataclass(slots=True)
 class Document:
     """A trajectories document, read back for assertions."""
@@ -804,4 +845,6 @@ FIXTURES: dict[str, Callable[[], Session]] = {
     "backward_clock": backward_clock,
     "queued_meta_continued": queued_meta_continued,
     "queued_meta_dead_end": queued_meta_dead_end,
+    "interrupted_parallel_call": interrupted_parallel_call,
+    "note_beside_parallel_result": note_beside_parallel_result,
 }

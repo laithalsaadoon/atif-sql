@@ -293,13 +293,14 @@ class TestSteps:
         document, _, _ = convert(FIXTURES["meta_and_origin"](), tmp_path)
         steps = document.steps[SESSION_ID]
         assert [step["source"] for step in steps] == ["user"] * 3 + ["agent", "user", "agent"]
-        assert ours(steps[0]) == {"origin": {"kind": "human"}}
-        assert ours(steps[1]) == {"is_meta": True}
+        assert ours(steps[0]) == {"origin": {"kind": "human"}, "session_step_id": 1}
+        assert ours(steps[1]) == {"is_meta": True, "session_step_id": 2}
         assert ours(steps[2]) == {
             "is_meta": True,
             "origin": {"kind": "coordinator", "name": "lead"},
+            "session_step_id": 3,
         }
-        assert ours(steps[4]) == {"origin": {"kind": "task-notification"}}
+        assert ours(steps[4]) == {"origin": {"kind": "task-notification"}, "session_step_id": 5}
 
     def test_an_api_error_is_a_system_step(self, tmp_path: Path) -> None:
         document, _, _ = convert(FIXTURES["api_error"](), tmp_path)

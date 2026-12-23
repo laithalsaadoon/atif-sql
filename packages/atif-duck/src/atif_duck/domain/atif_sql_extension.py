@@ -28,6 +28,16 @@ STEP_IS_META: Final = "is_meta"
 #: The raw record's ``origin``: the object as written (its ``kind`` names who
 #: wrote the record), or the kind alone as text.
 STEP_ORIGIN: Final = "origin"
+#: The step's number across its session, as the converter states it for the
+#: steps of the session read as one transcript; the row builder numbers a
+#: session by it (``atif_duck.domain.spine_rows.SESSION_STEP_ID_KEY`` is the
+#: same name).
+STEP_SESSION_STEP_ID: Final = "session_step_id"
+#: The id of the raw record the step is keyed by, stated when it is not the
+#: first of the step's ``event_ids``.
+STEP_PRIMARY_UUID: Final = "primary_uuid"
+#: The time of the step's own record, stated when ``start_time`` is a later one.
+STEP_RECORDED_TIME: Final = "recorded_time"
 #: On a step or an action: the inline attachments moved to the blob store,
 #: each ``{"media_type", "sha256", "bytes", "width"?, "height"?}``.
 IMAGES: Final = "images"
@@ -74,6 +84,9 @@ __all__ = [
     "SESSION_REPORTED_COST",
     "STEP_IS_META",
     "STEP_ORIGIN",
+    "STEP_PRIMARY_UUID",
+    "STEP_RECORDED_TIME",
+    "STEP_SESSION_STEP_ID",
     "TRAJECTORY_AGENT_ID",
     "TRAJECTORY_AGENT_TYPE",
     "TRAJECTORY_DESCRIPTION",

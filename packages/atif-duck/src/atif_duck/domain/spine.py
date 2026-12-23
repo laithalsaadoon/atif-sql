@@ -85,8 +85,10 @@ EXTENSION_COLUMNS: tuple[tuple[str, str], ...] = (
 #: compatibility views call ``step_id``. A v2 ``step_id`` restarts in every
 #: trajectory, and a session read back as one transcript needs one sequence.
 #: A session upgraded from ATIF v1 keeps the number each step had in its flat
-#: list; any other session's steps are numbered in the order they started,
-#: across its trajectories (:mod:`atif_duck.domain.spine_rows`).
+#: list, and a session whose steps state their numbers keeps those (NULL on a
+#: step such a session leaves out of its list); any other session's steps are
+#: numbered in the order they started, across its trajectories
+#: (:mod:`atif_duck.domain.spine_rows`).
 LAKE_STEP_ID: Final = "lake_step_id"
 #: The owning step's start as a timezone-naive UTC ``TIMESTAMP``: what the
 #: compatibility views call ``ts``, and what the table is partitioned by.
@@ -149,7 +151,11 @@ LAKE_DOCUMENT_PATH: Final = "lake_document_path"
 #:
 #: A step of a trajectory upgraded from ATIF v1 keeps its first event id as it
 #: is, and NULL when it has none: those are the uuids its session was embedded
-#: and narrated under.
+#: and narrated under. For the same reason a step the converter wrote is keyed
+#: by the record id it states (``primary_uuid`` under atif-sql's extension)
+#: where it states one: the record the ATIF v1 conversion keyed the step by.
+#: A session stored from a document is not read for that member: its keys
+#: are the scoped ones.
 LAKE_STEP_KEY: Final = "lake_step_key"
 #: An action's key across the lake session: what the compatibility views call
 #: ``tool_use_id`` when the action kept no ATIF v1 call id. ATIF v2 makes an

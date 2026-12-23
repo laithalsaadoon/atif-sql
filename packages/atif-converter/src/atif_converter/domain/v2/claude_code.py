@@ -23,7 +23,9 @@ named.
 Raw                                         ATIF v2
 ==========================================  ==========================================================
 record ``uuid``                             ``event_id`` (a record's later events are ``<uuid>#<n>``),
-                                            so ``step.event_ids`` / ``action.event_ids``
+                                            so ``step.event_ids`` / ``action.event_ids``; a user
+                                            record's id names the step of its own content, and
+                                            the results beside it are the later events
 ``sessionId``                               ``session_id``; the root's ``trajectory_id``
 subagent transcript ``agent-<id>.jsonl``    trajectory ``<session id>#sub-<id>``,
                                             ``parent_reason: "subagent"``
@@ -87,7 +89,8 @@ declares nothing. The first ``tool_result`` for an id is the action's result,
 whichever transcript holds it; a later one is dropped. A result written
 before its call in the same transcript waits for the call. A result whose
 call is nowhere in the session is kept as an action named ``tool_output``
-(ours ``orphan_result``). A call with no result is an action with no output.
+(ours ``orphan_result``), in an agent step of its own that counts no model
+call. A call with no result is an action with no output.
 
 *A repeated ``uuid``* is one event id: the first record is written and a
 later one is treated as copied history.
@@ -102,7 +105,9 @@ never starts a sibling path.
 other than the last one written starts a sibling path
 (:mod:`atif_converter.domain.v2.claude_code_paths`): what was written after
 that record becomes a ``retry`` or ``rewind`` trajectory. Three kinds of
-record are exceptions. A tool result updates its call wherever it is. A
+record are exceptions. A tool result updates its call wherever it is, and
+what its record holds beside it (an interruption notice, a hook's note) is
+written after it, where the stream stands. A
 compaction continues the conversation it compacts. And an ``isMeta`` record,
 which the harness queues while a response is still being written and which
 therefore names the record that was last when it was queued: it is written
@@ -111,7 +116,19 @@ continue from it, it is written just before that record, as the first event
 of the path they form; and it is never, by itself, an abandoned path.
 
 *Step times never go backward.* See
-:mod:`atif_converter.domain.v2.claude_code_paths`.
+:mod:`atif_converter.domain.v2.claude_code_paths`. A step whose record is
+stamped earlier than the step before it states that step's time, and keeps
+its record's own under ours ``recorded_time``. A record with no readable
+``timestamp`` takes the last time its transcript stated, and one before the
+first dated record takes that record's time; only a session none of whose
+records is dated reads the epoch.
+
+*Session numbers and keys.* Every step the session has when it is read as one
+transcript states its number there (ours ``session_step_id``) and, where it
+is not the step's first event id, the record the step is keyed by (ours
+``primary_uuid``): :mod:`atif_converter.domain.v2.claude_code_step_keys`. A
+step that reading does not have (an API error, a compaction boundary with no
+summary, a result that names neither a call nor a tool) states neither.
 
 *Status* is stated for each trajectory from its last records: ``completed``
 when the last response ended its turn, ``cancelled`` after an interruption
@@ -119,7 +136,9 @@ notice (or a subagent the user stopped), ``failed`` after an API error, a
 refusal or a response cut at the token limit, else ``running``.
 
 *An assistant record with no ``message.id``* has no ``response_id``; the
-consolidator makes one step of such records that follow each other.
+consolidator makes one step of such records that follow each other, and the
+text of each starts a new paragraph. The step keeps the number and the key
+of the first of them.
 
 Still not carried: a tool result's raw ``is_error`` when it is absent (it
 reads ``false``), and ``toolUseResult`` of a record that answers several
@@ -138,9 +157,13 @@ from atif_converter.domain.v2 import (
     ACTION_EXIT_CODE,
     ACTION_INTERRUPTED,
     AGENT_CLAUDE_CODE,
+    EXTENSION_NAMESPACE,
     IMAGES,
+    MEMBER_RECORDED_TIME,
     STEP_IS_META,
     STEP_ORIGIN,
+    STEP_PRIMARY_UUID,
+    STEP_SESSION_STEP_ID,
     TRAJECTORY_AGENT_ID,
     TRAJECTORY_LINK_SOURCE,
 )
@@ -178,7 +201,13 @@ from atif_converter.domain.v2.claude_code_parts import (
     user_rejection_of,
     user_text,
 )
-from atif_converter.domain.v2.claude_code_paths import Instant, TrajectoryPath
+from atif_converter.domain.v2.claude_code_paths import Instant, Placement, TrajectoryPath
+from atif_converter.domain.v2.claude_code_step_keys import (
+    StepKey,
+    StepKeys,
+    claude_code_step_keys,
+    flat_side_name,
+)
 from atif_converter.domain.v2.events import (
     REASON_SUBAGENT,
     SOURCE_AGENT,
@@ -261,8 +290,10 @@ class _Walk:
     links: dict[str, tuple[str | None, str | None]] = field(
         default_factory=dict[str, tuple[str | None, str | None]]
     )
-    #: The last time a record of this transcript stated.
+    #: The last time a record of this transcript stated, and the time of a
+    #: record before the first that states one: the first stated time.
     clock: Instant | None = None
+    start: Instant | None = None
     #: ``message.id`` -> the last ``usage`` the transcript has for it.
     usage: dict[str, Any] = field(default_factory=dict[str, Any])
     #: The responses whose metrics were written.
@@ -283,14 +314,18 @@ class _Walk:
     #: The ``isMeta`` records a later record continues from, and the ones held
     #: back until that record is read: ``uuid`` -> what its step needs.
     continued: set[str] = field(default_factory=set[str])
-    held: dict[str, tuple[int, Record, Instant, int]] = field(
-        default_factory=dict[str, tuple[int, Record, Instant, int]]
+    held: dict[str, tuple[int, Record, Instant]] = field(
+        default_factory=dict[str, tuple[int, Record, Instant]]
     )
     #: Compaction boundary index -> its summary's index; and the summaries already written.
     summaries: dict[int, int] = field(default_factory=dict[int, int])
     done: set[int] = field(default_factory=set[int])
     #: Whether the last agent step written has no stop reason of its own.
     agent_open: bool = False
+    #: The last event of an assistant record with no ``message.id`` that ended in text,
+    #: while it is still the last event written, and the members its step states.
+    loose_text: str | None = None
+    loose_members: dict[str, Any] = field(default_factory=dict[str, Any])
     status: str | None = None
 
     @property
@@ -450,9 +485,11 @@ def _environment_list(walk: _Walk) -> list[dict[str, Any]]:
 class _Emitter:
     """Writes a session's events, one trajectory after its parent."""
 
-    def __init__(self, plan: SessionPlan, blobs: BlobIndex) -> None:
+    def __init__(self, plan: SessionPlan, blobs: BlobIndex, keys: StepKeys) -> None:
         self._plan = plan
         self._blobs = blobs
+        #: Each step's number and primary record across the session.
+        self._keys = keys
         self._session_id = plan.session_id
         self.events: list[dict[str, Any]] = [meta_record()]
         self.unplaced: dict[str, str] = {}
@@ -479,8 +516,8 @@ class _Emitter:
         self.skipped[reason] = self.skipped.get(reason, 0) + 1
 
     def _when(self, walk: _Walk, record: Record) -> Instant:
-        """The record's time, or the last one its transcript stated when it has none."""
-        when = instant_of(record.get("timestamp")) or walk.clock or self.last or epoch()
+        """The record's time; without one, the last its transcript stated, or the first it will."""
+        when = instant_of(record.get("timestamp")) or walk.clock or walk.start or epoch()
         walk.clock = when
         if self.last is None or when.moment > self.last.moment:
             self.last = when
@@ -544,6 +581,30 @@ class _Emitter:
 
     def _ids(self, walk: _Walk) -> dict[str, Any]:
         return {"session_id": self._session_id, "trajectory_id": walk.trajectory_id}
+
+    @staticmethod
+    def _recorded(placement: Placement, when: Instant) -> dict[str, Any]:
+        """The member that keeps a record's own time where its step states a later one."""
+        return {MEMBER_RECORDED_TIME: when.text} if placement.stated is not None else {}
+
+    @staticmethod
+    def _add_members(step: dict[str, Any], members: Mapping[str, Any]) -> None:
+        """Add ``members`` to what a step payload states under ours."""
+        if members:
+            extensions: dict[str, Any] = step.get("extensions") or {}
+            extensions[EXTENSION_NAMESPACE] = {**extensions.get(EXTENSION_NAMESPACE, {}), **members}
+            step["extensions"] = extensions
+
+    @staticmethod
+    def _key_members(key: StepKey | None, event_id: str) -> dict[str, Any]:
+        """The members that state a step's session number and primary record on its first event.
+
+        The primary record is stated only where it is not the event's own id.
+        """
+        if key is None:
+            return {}
+        primary = key.primary if key.primary != event_id else None
+        return without_none({STEP_SESSION_STEP_ID: key.number, STEP_PRIMARY_UUID: primary})
 
     # ------------------------------------------------------------------ trajectories
 
@@ -628,7 +689,8 @@ class _Emitter:
     def write_unit(self, unit: Unit, fallback: Instant) -> None:
         """Write one trajectory: its header, an event per thing its records say, its status."""
         walk = _prepare(unit)
-        self._open(walk, _first_instant(unit.records) or fallback)
+        walk.start = _first_instant(unit.records) or fallback
+        self._open(walk, walk.start)
         for index, record in enumerate(unit.records):
             self._note(walk, record)
             kind = record.get("type")
@@ -692,14 +754,27 @@ class _Emitter:
         )
 
     @staticmethod
-    def _add_part(walk: _Walk, message_id: str | None, parts: list[Part], part: Part) -> None:
+    def _joins_loose_step(walk: _Walk) -> bool:
+        """Whether an assistant record with no ``message.id`` joins the step of the one before it.
+
+        The consolidator adds an agent event with no response id to the agent
+        step it is building, when that step has no stop reason yet.
+        """
+        return walk.loose_text is not None and walk.loose_text == walk.path.head and walk.agent_open
+
+    def _add_part(self, walk: _Walk, message_id: str | None, parts: list[Part], part: Part) -> None:
         """Add a part of a response; text after text starts a new paragraph."""
         is_text = part.get("type") == "text" and "extensions" not in part
         if is_text:
             if parts and parts[-1].get("type") == "text":
                 parts[-1]["text"] = f"{parts[-1]['text']}\n\n{part['text']}"
                 return
-            if not parts and message_id is not None and walk.text_tail.get(message_id):
+            after_text = (
+                walk.text_tail.get(message_id)
+                if message_id is not None
+                else self._joins_loose_step(walk)
+            )
+            if not parts and after_text:
                 part = {**part, "text": f"\n\n{part['text']}"}
         parts.append(part)
 
@@ -736,6 +811,7 @@ class _Emitter:
         when = self._when(walk, record)
         message_id = text_of(message.get("id"))
         copied = self._copy_reason(walk, uuid, message_id)
+        joins = message_id is None and self._joins_loose_step(walk)
         content = message.get("content")
         blocks: list[Any] = content if isinstance(content, list) else [content]
         parts: list[Part] = []
@@ -761,6 +837,21 @@ class _Emitter:
         )
         walk.path.declare(event_id, [action["action_id"] for action in actions])
         step["start_time"] = step["end_time"] = placement.stated_time
+        if copied is None:
+            # Kept with the response's members, so its later events state them again.
+            if message_id is not None:
+                kept = walk.members.get(message_id, {})
+            else:
+                # A record that joins the step before it states that step's keys again.
+                kept = walk.loose_members if joins else {}
+                walk.loose_members = kept
+            fresh = self._recorded(placement, when) if MEMBER_RECORDED_TIME not in kept else {}
+            if STEP_SESSION_STEP_ID not in kept:
+                fresh.update(
+                    self._key_members(self._keys.of_response(message_id, record), event_id)
+                )
+            kept.update(fresh)
+            self._add_members(step, fresh if message_id is not None else kept)
         self.events.append(
             step_event(
                 **self._ids(walk),
@@ -775,6 +866,8 @@ class _Emitter:
         self._wrote(walk, uuid, event_id)
         if message_id is not None and parts:
             walk.text_tail[message_id] = parts[-1].get("type") == "text"
+        ends_in_text = bool(parts) and parts[-1].get("type") == "text" and copied is None
+        walk.loose_text = event_id if message_id is None and ends_in_text else None
         for action in actions:
             for block, source, at, single in walk.waiting.pop(action["action_id"], ()):
                 self._result(walk, block, source, at, ordinal=0, single=single)
@@ -894,7 +987,7 @@ class _Emitter:
         target = owner or walk
         event_id = self._event_id(target, uuid or f"#result-{call_id}", ordinal)
         if owner is None:
-            self._orphan(walk, event_id, action, when)
+            self._orphan(walk, event_id, action, when, record)
         else:
             owner.path.place_result(event_id, call_id)
             self.events.append(
@@ -910,19 +1003,28 @@ class _Emitter:
         self._wrote(walk, uuid, event_id)
         return True
 
-    def _orphan(self, walk: _Walk, event_id: str, action: dict[str, Any], when: Instant) -> None:
+    def _orphan(
+        self, walk: _Walk, event_id: str, action: dict[str, Any], when: Instant, record: Record
+    ) -> None:
         """Write a result whose call is not in the session as an agent step holding one action."""
         call_id = str(action["action_id"])
         self._calls[call_id] = walk
         self._names[call_id] = str(action["name"])
         placement = walk.path.place_step(event_id, parent=None, when=when)
         walk.path.declare(event_id, [call_id])
+        members = {
+            **self._key_members(self._keys.of_orphan(record, call_id), event_id),
+            **self._recorded(placement, when),
+        }
         step = {
             "source": SOURCE_AGENT,
             "start_time": placement.stated_time,
             "end_time": placement.stated_time,
             "content": [{"type": "action", "action_id": call_id}],
             "actions": [action],
+            # No model call is behind this step: the log holds a result and not the response
+            # that asked for it.
+            "extensions": {**(ours(members) or {}), V1_NAMESPACE: {"llm_call_count": 0}},
         }
         self.events.append(
             step_event(**self._ids(walk), event_id=event_id, timestamp=when.text, step=step)
@@ -962,34 +1064,40 @@ class _Emitter:
             for block in (content if isinstance(content, list) else ())
             if isinstance(block, dict) and block.get("type") == "tool_result"
         ]
+        refs = self._blobs.by_record_key.get(uuid, ()) if uuid is not None else ()
+        own = copied is None and bool(user_parts(content, refs))
+        # The record's id names the step of its own content, when it has any;
+        # its results then take the ids after it.
         written = 0
         for block in results:
             written += self._result(
-                walk, block, record, when, ordinal=written, single=len(results) == 1
+                walk, block, record, when, ordinal=written + int(own), single=len(results) == 1
             )
         if copied is not None:
             if not results:
                 self._skip(uuid, copied)
             return
-        refs = self._blobs.by_record_key.get(uuid, ()) if uuid is not None else ()
-        if not user_parts(content, refs):
+        if not own:
             if not results:
                 self._skip(uuid, EMPTY_RECORD)
             return
-        linear = False
-        if record.get("isMeta") is True and uuid is not None:
+        # What a record holds beside a result it wrote continues from that
+        # result: the record names the record of its own call, which for one
+        # of several parallel calls is not the last one written.
+        linear = written > 0
+        if not linear and record.get("isMeta") is True and uuid is not None:
             parent = self._continues(walk, record)
             if walk.path.branch_target(parent) is not None:
                 if uuid in walk.continued:
-                    walk.held[uuid] = (index, record, when, written)
+                    walk.held[uuid] = (index, record, when)
                     return
                 linear = True
-        self._user_step(walk, index, record, when, ordinal=written, linear=linear)
+        self._user_step(walk, index, record, when, linear=linear)
 
     def _release(self, walk: _Walk, uuid: str, *, linear: bool) -> None:
         """Write a held ``isMeta`` record: before the record that continues from it, or at the end."""
-        index, record, when, ordinal = walk.held.pop(uuid)
-        self._user_step(walk, index, record, when, ordinal=ordinal, linear=linear)
+        index, record, when = walk.held.pop(uuid)
+        self._user_step(walk, index, record, when, linear=linear)
 
     def _user_step(
         self,
@@ -998,7 +1106,6 @@ class _Emitter:
         record: Record,
         when: Instant,
         *,
-        ordinal: int,
         linear: bool,
     ) -> None:
         """Write the step of a user record's own content (its tool results are written already)."""
@@ -1020,7 +1127,7 @@ class _Emitter:
                     step={"source": SOURCE_AGENT, "stop_reason": "cancelled"},
                 )
             )
-        event_id = self._event_id(walk, base, ordinal)
+        event_id = self._event_id(walk, base, 0)
         placement = walk.path.place_step(
             event_id,
             parent=None if linear else self._continues(walk, record),
@@ -1036,6 +1143,8 @@ class _Emitter:
             IMAGES: image_entries(refs),
             "user_type": record.get("userType") if record.get("userType") != "external" else None,
             "environment": walk.environments.get(key) if key is not None else None,
+            **self._key_members(self._keys.of_record(record), event_id),
+            **self._recorded(placement, when),
         }
         step = {
             "source": SOURCE_USER,
@@ -1100,7 +1209,7 @@ class _Emitter:
             "content": [{"type": "text", "text": text}],
             "error": error,
             "stop_reason": "errored",
-            "extensions": ours({"api_error": kept}),
+            "extensions": ours({"api_error": kept, **self._recorded(placement, when)}),
         }
         self.events.append(
             step_event(
@@ -1139,11 +1248,16 @@ class _Emitter:
         stated = placement.stated
         if stated is not None and stated.moment > latest.moment:
             latest = stated
+        # The step is numbered and keyed as its summary record: the boundary is no step of that list.
+        key = self._keys.of_record(summary) if summary is not None else None
         step: dict[str, Any] = {
             "source": SOURCE_SYSTEM,
             "start_time": (stated or earliest).text,
             "end_time": latest.text,
             "compaction": compaction,
+            "extensions": ours(
+                {**self._key_members(key, first_id), **self._recorded(placement, earliest)}
+            ),
         }
         if boundary is None:
             self._summarize(step, first)
@@ -1192,7 +1306,14 @@ def claude_code_events(session: ClaudeCodeSession) -> Emission:
     that spawned it, each as its transcript's records in file order.
     """
     plan = plan_session(session.main, session.side, session.sidecars)
-    emitter = _Emitter(plan, session.blobs)
+    keys = claude_code_step_keys(
+        session.main.records,
+        [
+            (flat_side_name(transcript.source_file), transcript.records)
+            for transcript in session.side
+        ],
+    )
+    emitter = _Emitter(plan, session.blobs, keys)
     every = [session.main, *session.side]
     start = next(
         (

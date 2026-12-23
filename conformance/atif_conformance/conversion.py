@@ -53,6 +53,7 @@ from atif_converter.domain.errors import (
     EmptySessionError,
     SourceMutatedDuringConversion,
 )
+from atif_converter.domain.v2 import EXTENSION_NAMESPACE, STEP_SESSION_STEP_ID
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -341,7 +342,43 @@ def _session_cost(session: dict[str, Any], trajectories: dict[str, dict[str, Any
     return sum(totals) if totals else None
 
 
-def flat_trajectory(records: Iterable[Any]) -> dict[str, Any]:
+def _session_number(step: dict[str, Any]) -> int | None:
+    """The number a step states for itself across its session, or ``None``."""
+    ours = _mapping(_mapping(step.get("extensions")).get(EXTENSION_NAMESPACE))
+    stated = ours.get(STEP_SESSION_STEP_ID)
+    return stated if isinstance(stated, int) and not isinstance(stated, bool) else None
+
+
+def _listed_steps(
+    own: list[tuple[object, dict[str, Any]]],
+) -> list[tuple[object, dict[str, Any]]]:
+    """The steps the step-level views list, of a session's own steps in document order.
+
+    Every one, for a document none of whose steps states a number across the
+    session. Where steps do (the converter numbers the steps a session has
+    when read as one transcript), the list is the numbered steps: a step that
+    states no number is left out with its calls, and a step that states a
+    number an earlier one has is a part of that step, so its calls are that
+    step's.
+    """
+    numbers = [_session_number(step) for _trajectory_id, step in own]
+    if all(number is None for number in numbers):
+        return own
+    listed: list[tuple[object, dict[str, Any]]] = []
+    first: dict[int, dict[str, Any]] = {}
+    for (trajectory_id, step), number in zip(own, numbers, strict=True):
+        if number is None:
+            continue
+        holder = first.get(number)
+        if holder is None:
+            first[number] = holder = dict(step)
+            listed.append((trajectory_id, holder))
+        else:
+            holder["actions"] = [*_parts(holder.get("actions")), *_parts(step.get("actions"))]
+    return listed
+
+
+def flat_trajectory(records: Iterable[Any], *, listed: bool = False) -> dict[str, Any]:
     """An ATIF v2 trajectories document's records as the flat reading the tool's checks take.
 
     One object per step, every trajectory's steps in one list, under the
@@ -352,7 +389,9 @@ def flat_trajectory(records: Iterable[Any]) -> dict[str, Any]:
     first with no parent among the document's own), ``schema_version`` the
     document's, and ``final_metrics.total_cost_usd`` the session's. A step a
     self-contained child copied from its parent is left out: it is the
-    parent's step. A call is named by its action id, qualified by its
+    parent's step. With ``listed``, the steps are the ones the step-level
+    views list (:func:`_listed_steps`), which is what the engine's facts are
+    held against. A call is named by its action id, qualified by its
     trajectory where two of the session's calls share one
     (:class:`_CallIds`). This is the tool's own reading, written without the
     loader the engine leg holds it against.
@@ -378,6 +417,8 @@ def flat_trajectory(records: Iterable[Any]) -> dict[str, Any]:
             step = _mapping(record.get("step"))
             if step.get("original_trajectory_id") is None:
                 own.append((record.get("trajectory_id"), step))
+    if listed:
+        own = _listed_steps(own)
     shared = _shared_action_ids(step for _trajectory_id, step in own)
     steps = [
         _flat_step(step, number, _CallIds(trajectory_id, shared))
@@ -449,12 +490,12 @@ def document_records(data: bytes) -> list[Any]:
     return [json.loads(line) for line in data.splitlines() if line.strip()]
 
 
-def read_document(data: bytes) -> dict[str, Any] | None:
+def read_document(data: bytes, *, listed: bool = False) -> dict[str, Any] | None:
     """A stored document as the object the checks read, or ``None`` when it holds none.
 
     An ATIF v2 trajectories document is its flat reading
-    (:func:`flat_trajectory`). A document that is one JSON object, an ATIF v1
-    trajectory stored as it arrived, is that object.
+    (:func:`flat_trajectory`, with its ``listed``). A document that is one
+    JSON object, an ATIF v1 trajectory stored as it arrived, is that object.
     """
     records = document_records(data)
     if not records or not isinstance(records[0], dict):
@@ -462,7 +503,7 @@ def read_document(data: bytes) -> dict[str, Any] | None:
     first = cast("dict[str, Any]", records[0])
     if first.get("type") != "meta":
         return first if len(records) == 1 else None
-    return flat_trajectory(records)
+    return flat_trajectory(records, listed=listed)
 
 
 def _v1_trajectory(session: Path, agent: AgentSource, out_dir: Path) -> Path | None:

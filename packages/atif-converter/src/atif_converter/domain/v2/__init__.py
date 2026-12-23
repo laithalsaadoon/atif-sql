@@ -46,6 +46,22 @@ AGENT_CODEX: Final = "codex"
 STEP_IS_META: Final = "is_meta"
 #: On a step: the raw record's ``origin`` object, as written.
 STEP_ORIGIN: Final = "origin"
+#: On a step: the step's number across its session, from 1. A step keeps the
+#: number it has in the session read as one transcript
+#: (:mod:`atif_converter.domain.v2.claude_code_step_keys`,
+#: :mod:`atif_converter.domain.v2.codex_step_keys`), whichever trajectory the
+#: step is written to, so a reference to step 7 of a session names the same
+#: step each time the session is converted. A step that list does not have
+#: states none.
+STEP_SESSION_STEP_ID: Final = "session_step_id"
+#: On a step: the id of the raw record the step is keyed by, stated when it is
+#: not the step's first event id. A reader's primary record id for a step is
+#: this member, else the first of ``event_ids``.
+STEP_PRIMARY_UUID: Final = "primary_uuid"
+#: On a step: the time of the step's own record, stated when the step's
+#: ``start_time`` is a later one (a step's time is never earlier than the step
+#: before it in its trajectory).
+MEMBER_RECORDED_TIME = "recorded_time"
 #: On a step or an action: the inline attachments lifted into the blob store,
 #: each ``{"media_type", "sha256", "bytes", "width"?, "height"?}``.
 IMAGES: Final = "images"
@@ -73,9 +89,12 @@ __all__ = [
     "EXTENSION_NAMESPACE",
     "IMAGES",
     "LOSS_REPORT_NAMESPACE",
+    "MEMBER_RECORDED_TIME",
     "SCHEMA_VERSION",
     "STEP_IS_META",
     "STEP_ORIGIN",
+    "STEP_PRIMARY_UUID",
+    "STEP_SESSION_STEP_ID",
     "TRAJECTORY_AGENT_ID",
     "TRAJECTORY_LINK_SOURCE",
 ]

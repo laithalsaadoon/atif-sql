@@ -359,6 +359,36 @@ class TestFlatReading:
         ]
         assert step_origins(document) == StepOrigins(steps=2, message_steps=1)
 
+    def test_the_listed_reading_holds_the_steps_the_session_numbers(self) -> None:
+        def step(step_id: int, source: str, number: int | None, *action_ids: str) -> dict[str, Any]:
+            payload: dict[str, Any] = {"step_id": step_id, "source": source}
+            if number is not None:
+                payload["extensions"] = {
+                    "io.github.laithalsaadoon.atif-sql": {"session_step_id": number}
+                }
+            if action_ids:
+                payload["actions"] = [{"action_id": action_id} for action_id in action_ids]
+            return payload
+
+        document = _document(
+            _record("step", step(1, "user", 1)),
+            # A step the session's numbered list does not hold: an API error.
+            _record("step", step(2, "system", None, "outside")),
+            _record("step", step(3, "agent", 2, "call_a")),
+            # A part of step 2: its call is that step's.
+            _record("step", step(4, "agent", 2, "call_b")),
+        )
+        every = flat_trajectory(document)["steps"]
+        assert [step["source"] for step in every] == ["user", "system", "agent", "agent"]
+        listed = flat_trajectory(document, listed=True)["steps"]
+        assert [step["source"] for step in listed] == ["user", "agent"]
+        assert [call["tool_call_id"] for call in listed[1]["tool_calls"]] == ["call_a", "call_b"]
+        # A document that states no number lists every step.
+        plain = _document(
+            _record("step", step(1, "user", None)), _record("step", step(2, "agent", None))
+        )
+        assert flat_trajectory(plain, listed=True) == flat_trajectory(plain)
+
     def test_the_agent_is_the_root_trajectorys_and_the_cost_the_sessions(self) -> None:
         # The child comes first in the document and names a parent the document holds.
         flat = flat_trajectory(_document())

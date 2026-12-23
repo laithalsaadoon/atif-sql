@@ -74,7 +74,7 @@ print a schedule and read a log. [Processes](../behavior/processes.md) has the s
    edges and the record counts cover the whole file
    (`packages/atif-converter/src/atif_converter/application/emit_codex.py:151-163`). The child stays a session of its
    own, and its root trajectory names its parent in `parent_trajectory_id`
-   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:440-449`). The fingerprint
+   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:444-453`). The fingerprint
    and the source archive are of the file as stored, so of the compressed bytes for a compressed
    rollout.
 9. The artifacts are written under `.staging/`: `trajectory.atif.jsonl.zst` (the document, stored

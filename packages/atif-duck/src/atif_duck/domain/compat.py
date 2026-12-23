@@ -72,7 +72,9 @@ trajectory only, so the loader computes a key for each
 (:data:`~atif_duck.domain.spine.LAKE_ACTION_KEY`,
 :data:`~atif_duck.domain.spine.LAKE_STEP_KEY`): the id itself where the
 session holds it once, the id qualified by its trajectory otherwise. A
-session the converter wrote keeps every id it had. ``tool_use_id`` is unique
+session the converter wrote keeps every id it had, and a step of it that
+states the record it is keyed by (``primary_uuid``) has that record id as
+its key. ``tool_use_id`` is unique
 inside its session, so a join on it carries ``session_id``. The step key is
 unique in its corpus, because the embedding store keys a vector by it alone:
 a session stored from a document has its session in front of every step key.
@@ -96,6 +98,15 @@ own thread. A ``continuation``, ``fork``, ``retry`` or
 a context rollover is still a turn of the session. A discarded ``retry`` or
 ``rewind`` branch is in ``steps`` like any other trajectory: the views do not
 tell an abandoned branch from the one that was kept.
+
+A step outside the numbered list is not a row. A producer that numbers a
+session's steps itself (the converter does:
+``extensions["io.github.laithalsaadoon.atif-sql"].session_step_id``) may
+write a step that states no number, and the loader gives it none. The three
+step-level relations leave it and its actions out, so ``step_id`` values
+stay the ones every earlier reading of the session returned; the ``atif_*``
+views have it. A document none of whose steps states a number is numbered
+whole, by when each step started.
 
 A copied step is not a row. A self-contained child trajectory (a fork, a
 context rollover, a document written self-contained) repeats its parent's
@@ -135,6 +146,7 @@ from atif_duck.domain.atif_sql_extension import (
     SESSION_REPORTED_COST,
     STEP_IS_META,
     STEP_ORIGIN,
+    STEP_PRIMARY_UUID,
     TRAJECTORY_AGENT_ID,
     TRAJECTORY_AGENT_TYPE,
     TRAJECTORY_DESCRIPTION,
@@ -225,6 +237,12 @@ def _ours_flag(column: str, member: str) -> str:
     return f"CAST({_ours(column, member)} AS BOOLEAN)"
 
 
+#: The record id a step is keyed by where its producer states one that is
+#: not the first of its ``event_ids`` (the converter does, so that a step
+#: keeps its key across conversions: a compaction's is its summary record, a
+#: Codex response's the record of one of its calls).
+_STATED_PRIMARY: Final = _ours_string("extensions", STEP_PRIMARY_UUID)
+
 #: ``steps`` columns after the session key, as ``(expression, alias)``.
 STEP_COLUMNS: tuple[tuple[str, str], ...] = (
     (LAKE_STEP_ID, "step_id"),
@@ -268,10 +286,14 @@ STEP_COLUMNS: tuple[tuple[str, str], ...] = (
     ),
     (
         # The first entry is the step's primary uuid (PRIMARY_UUID_SQL): a
-        # native step's key stands where its first event id was.
+        # native step's key stands where its first event id was, and before
+        # every event id where the key is the record its producer states.
         (
             f"coalesce({_v1('extensions', 'extra.source_uuids')}, "
-            f"CASE WHEN {LAKE_STEP_KEY} IS NOT NULL THEN to_json(list_prepend("
+            f"CASE WHEN {LAKE_STEP_KEY} = {_STATED_PRIMARY} THEN to_json(list_prepend("
+            f"{LAKE_STEP_KEY}, list_filter(coalesce(event_ids, []), "
+            f"lambda event_id: event_id <> {_STATED_PRIMARY}))) "
+            f"WHEN {LAKE_STEP_KEY} IS NOT NULL THEN to_json(list_prepend("
             f"{LAKE_STEP_KEY}, coalesce(event_ids[2:], CAST([] AS VARCHAR[])))) "
             "WHEN event_ids IS NOT NULL THEN to_json(event_ids) END)"
         ),
@@ -307,8 +329,9 @@ STEP_COLUMNS: tuple[tuple[str, str], ...] = (
 
 #: A step's primary uuid, the key the embedding store uses, over a ``steps``
 #: row: the first raw record uuid an ATIF v1 step kept, else the step's key
-#: (:data:`~atif_duck.domain.spine.LAKE_STEP_KEY`, unique in its corpus). It
-#: is ``source_uuids[0]`` of the same step in the ``steps`` view.
+#: (:data:`~atif_duck.domain.spine.LAKE_STEP_KEY`, unique in its corpus; the
+#: loader makes it the record id a converter-written step states as its key).
+#: It is ``source_uuids[0]`` of the same step in the ``steps`` view.
 PRIMARY_UUID_SQL: Final = (
     f"coalesce(json_extract_string(extensions, '{_V1}.extra.source_uuids[0]'), {LAKE_STEP_KEY})"
 )
@@ -418,10 +441,21 @@ TOOL_RESULT_COLUMNS: tuple[tuple[str, str], ...] = (
     ),
 )
 
-#: Which steps, and which actions, are the session's own: every one but the
-#: copies a self-contained child trajectory holds of its parent's steps. The
-#: column has the same name on ``steps`` and, denormalized, on ``actions``.
-NATIVE_STEP_FILTER: Final = "original_trajectory_id IS NULL"
+#: Which steps are copies a self-contained child trajectory holds of its
+#: parent's steps. The column has the same name on ``steps`` and,
+#: denormalized, on ``actions``.
+_COPIED_STEP: Final = "original_trajectory_id IS NOT NULL"
+
+#: Which steps, and which actions, are rows of the step-level relations: the
+#: session's own (not a copy) that have a number across the session. A step
+#: with no number is one its producer left out of the session's numbered
+#: list (:func:`atif_duck.domain.spine_rows.build_rows`): the converter
+#: numbers the steps a session has when read as one transcript, and writes an
+#: API error or a compaction record with no summary as a step outside that
+#: list, so no number after it moves. Such a step is a row of ``atif_steps``
+#: only. Its actions are rows of ``atif_actions`` only, unless the step is a
+#: part of a numbered step, whose number they then carry.
+NATIVE_STEP_FILTER: Final = f"original_trajectory_id IS NULL AND {LAKE_STEP_ID} IS NOT NULL"
 
 #: The order of a step's calls, and of its results (a v1 document says when
 #: its results were not in call order).
@@ -589,15 +623,16 @@ def _trajectory_from(source: SpineSource) -> str:
     copies = (
         f"SELECT {', '.join(keys)}, sum(metrics.cost_usd) AS cost, "  # noqa: S608  # nosec B608 - module constants only
         f"count(*) FILTER (WHERE {unpriced}) AS unpriced "
-        f"FROM {steps} WHERE NOT ({NATIVE_STEP_FILTER}) GROUP BY {', '.join(keys)}"
+        f"FROM {steps} WHERE {_COPIED_STEP} GROUP BY {', '.join(keys)}"
     )
     # Read only for a session with an unpriced copy, which is the one case
-    # the subtraction cannot serve.
+    # the subtraction cannot serve. Every step that is no copy counts, one
+    # with no number in the session included: its cost is the session's.
     natives = (
         f"SELECT {', '.join(keys)}, CASE WHEN count(*) FILTER (WHERE {unpriced}) = 0 "  # noqa: S608  # nosec B608 - module constants only
-        f"THEN sum(metrics.cost_usd) END AS cost FROM {steps} WHERE {NATIVE_STEP_FILTER} "
+        f"THEN sum(metrics.cost_usd) END AS cost FROM {steps} WHERE NOT ({_COPIED_STEP}) "
         f"AND ({', '.join(keys)}) IN (SELECT {', '.join(keys)} FROM {steps} "
-        f"WHERE NOT ({NATIVE_STEP_FILTER}) AND {unpriced}) GROUP BY {', '.join(keys)}"
+        f"WHERE {_COPIED_STEP} AND {unpriced}) GROUP BY {', '.join(keys)}"
     )
     return (
         f"{trajectories} t "

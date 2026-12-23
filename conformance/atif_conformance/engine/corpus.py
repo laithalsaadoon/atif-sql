@@ -145,11 +145,13 @@ def stored_trajectory(corpus_root: Path, session_id: str) -> dict[str, Any] | No
     """What a corpus stores for a session, as the object the checks read, or ``None`` when it stores nothing.
 
     The stored document is the session's ATIF v2 trajectories document, read
-    as :func:`atif_conformance.conversion.read_document` reads one; a document
-    that arrived as an ATIF v1 trajectory is that trajectory.
+    as :func:`atif_conformance.conversion.read_document` reads one, holding
+    the steps the step-level views list: the views are what the checks hold
+    it against. A document that arrived as an ATIF v1 trajectory is that
+    trajectory.
     """
     data = stored_document(corpus_root, session_id)
-    return None if data is None else read_document(data)
+    return None if data is None else read_document(data, listed=True)
 
 
 class DocumentConverter:

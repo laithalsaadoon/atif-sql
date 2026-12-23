@@ -58,7 +58,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Final
 
-from atif_duck.domain.atif_sql_extension import TRAJECTORY_AGENT_ID
+from atif_duck.domain.atif_sql_extension import STEP_PRIMARY_UUID, TRAJECTORY_AGENT_ID
 from atif_duck.domain.spine import (
     ACTIONS,
     EXTENSION_NAMESPACE,
@@ -90,9 +90,10 @@ from atif_duck.domain.spine import (
 TRAJECTORIES_DOCUMENT: Final = "trajectories"
 
 #: The key, inside a step's ``extensions[EXTENSION_NAMESPACE]``, of the number
-#: the step had in a session written as one flat list of steps. The v1
-#: ingestion path sets it on every step, so a step keeps the number its
-#: references and stored narrations were written against.
+#: the step has in the session read as one flat list of steps. The v1
+#: ingestion path sets it on every step and the converter states it on every
+#: step that list holds, so a step keeps the number its references and stored
+#: narrations were written against however often its session is converted.
 SESSION_STEP_ID_KEY: Final = "session_step_id"
 
 #: The ``parent_reason`` of a trajectory another one spawned to do delegated work.
@@ -403,7 +404,9 @@ class SpineRowBuilder:
 
         position = {tid: index for index, tid in enumerate(order)}
         keys = sorted(self._steps, key=lambda key: (position[key[0]], key[1]))
-        numbers = _session_step_ids(_in_session_order(keys, self._steps), self._steps)
+        in_order = _in_session_order(keys, self._steps)
+        numbers, filed = _session_step_ids(in_order, self._steps)
+        rank = {key: index for index, key in enumerate(in_order)}
         from_v1 = frozenset(
             tid for tid, row in self._trajectories.items() if _upgraded_from_v1(row)
         )
@@ -411,14 +414,14 @@ class SpineRowBuilder:
         _set_parent_action_keys(self._trajectories, self._steps, self._actions)
         steps: list[dict[str, Any]] = []
         actions: list[dict[str, Any]] = []
-        for key in sorted(keys, key=lambda key: numbers[key]):
+        for key in sorted(keys, key=lambda key: _numbered_first(numbers[key], rank[key])):
             row = self._steps[key]
             row[LAKE_STEP_ID] = numbers[key]
             row[LAKE_DEPTH] = depths[key[0]]
             row[LAKE_SUBAGENT_ID] = subagents[key[0]]
             steps.append(row)
             for action in self._actions[key]:
-                action[LAKE_STEP_ID] = numbers[key]
+                action[LAKE_STEP_ID] = filed[key]
                 actions.append(action)
 
         extensions: list[dict[str, Any]] = []
@@ -576,6 +579,14 @@ def _stated_step_id(row: Mapping[str, Any]) -> int | None:
     return stated if isinstance(stated, int) and not isinstance(stated, bool) else None
 
 
+def _stated_primary(row: Mapping[str, Any]) -> str | None:
+    """The record id a step's producer states as the step's key, if it states one."""
+    extensions = row.get("extensions")
+    ours = extensions.get(EXTENSION_NAMESPACE) if isinstance(extensions, Mapping) else None
+    stated = ours.get(STEP_PRIMARY_UUID) if isinstance(ours, Mapping) else None
+    return stated if isinstance(stated, str) and stated else None
+
+
 def _instant(value: object) -> datetime | None:
     """An RFC 3339 timestamp as an instant; ``None`` for anything else."""
     if not isinstance(value, str):
@@ -633,18 +644,62 @@ def _in_session_order(
 
 def _session_step_ids(
     keys: Sequence[tuple[str, int]], steps: Mapping[tuple[str, int], Mapping[str, Any]]
-) -> dict[tuple[str, int], int]:
-    """Each step's number across the session.
+) -> tuple[dict[tuple[str, int], int | None], dict[tuple[str, int], int | None]]:
+    """Each step's number across the session, and the number its actions are filed under.
 
-    The number every step states for itself, when every step states one and no
-    two agree. Otherwise 1, 2, 3 and on, over ``keys`` in the order given
-    (:func:`_in_session_order`).
+    The two differ only for a step outside the session's numbered list, whose
+    own number is ``None``.
+
+    Where no step of the session's own states a number: 1, 2, 3 and on, over
+    ``keys`` in the order given (:func:`_in_session_order`).
+
+    Where any does, the stated numbers are the session's. The converter
+    numbers the steps a session has when it is read as one transcript, so
+    that a number names the same step each time the session is converted,
+    and it writes steps that list does not hold as they are:
+
+    * a step keeps the number it states, the first in that order when
+      several state one;
+    * a later step that states a number already taken is a part of that
+      step (one step of the list written as two): it has no number of its
+      own and its actions are filed under the number it states;
+    * a step that states none (an API error, a compaction record with no
+      summary) has no number, and neither have its actions.
+
+    A step with no number is a row of the spine and no row of the
+    compatibility relations. A copy a self-contained child holds of its
+    parent's step is numbered after the highest stated number, as it is
+    after the session's own steps in the other case.
     """
-    stated = [_stated_step_id(steps[key]) for key in keys]
-    usable = [number for number in stated if number is not None]
-    if keys and len(usable) == len(keys) and len(set(usable)) == len(keys):
-        return dict(zip(keys, usable, strict=True))
-    return {key: index for index, key in enumerate(keys, start=1)}
+    native = [key for key in keys if steps[key].get("original_trajectory_id") is None]
+    stated = {key: _stated_step_id(steps[key]) for key in native}
+    if all(number is None for number in stated.values()):
+        counted: dict[tuple[str, int], int | None] = {
+            key: index for index, key in enumerate(keys, start=1)
+        }
+        return counted, counted
+    numbers: dict[tuple[str, int], int | None] = {}
+    filed: dict[tuple[str, int], int | None] = {}
+    taken: set[int] = set()
+    for key in native:
+        number = stated[key]
+        filed[key] = number
+        if number is not None and number not in taken:
+            taken.add(number)
+            numbers[key] = number
+        else:
+            numbers[key] = None
+    after = max(taken)
+    for key in keys:
+        if key not in numbers:
+            after += 1
+            numbers[key] = filed[key] = after
+    return numbers, filed
+
+
+def _numbered_first(number: int | None, position: int) -> tuple[bool, int]:
+    """The order of the step rows: by number, then the steps that have none in session order."""
+    return (number is None, position if number is None else number)
 
 
 def _upgraded_from_v1(trajectory: Mapping[str, Any]) -> bool:
@@ -718,7 +773,8 @@ def _set_session_keys(
     :data:`~atif_duck.domain.spine.LAKE_STEP_KEY` and
     :data:`~atif_duck.domain.spine.LAKE_ACTION_KEY`. With a
     ``step_key_scope`` every step key that is not a v1 trajectory's starts
-    with it.
+    with it. With none, a step of the session's own that states the record
+    it is keyed by (:func:`_stated_primary`) has that record id as its key.
     """
     step_entries: list[tuple[str, str | None, str | None, bool]] = []
     action_entries: list[tuple[str, str | None, str | None, bool]] = []
@@ -737,8 +793,10 @@ def _set_session_keys(
             step[LAKE_STEP_KEY] = entry[1]
         elif step_key_scope is not None:
             step[LAKE_STEP_KEY] = f"{step_key_scope}:{key}"
-        else:
+        elif entry[3]:
             step[LAKE_STEP_KEY] = key
+        else:
+            step[LAKE_STEP_KEY] = _stated_primary(step) or key
     for action, key, entry in zip(
         action_rows, _unique_keys(action_entries), action_entries, strict=True
     ):

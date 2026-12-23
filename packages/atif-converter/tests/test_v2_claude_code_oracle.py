@@ -85,6 +85,8 @@ EXPECTED: dict[str, frozenset[str]] = {
     "backward_clock": frozenset({"backward_clock", "cost"}),
     "queued_meta_continued": frozenset({"meta_step", "cost"}),
     "queued_meta_dead_end": frozenset({"meta_step", "cost"}),
+    "interrupted_parallel_call": frozenset({"interruption_step", "cost"}),
+    "note_beside_parallel_result": frozenset({"cost"}),
 }
 
 _SEPARATORS = "\u2028\u2029"

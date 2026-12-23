@@ -129,7 +129,7 @@ behind the converter port. The Claude Code steps come first, then what differs f
    trajectory of its own, tied to the call that spawned it. A session none of whose records
    makes a step or an action raises `EmptySessionError`:
    `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:243-259`,
-   `packages/atif-converter/src/atif_converter/domain/v2/claude_code.py:1188`.
+   `packages/atif-converter/src/atif_converter/domain/v2/claude_code.py:1302`.
 4. Count the same records into the census, and derive the `edges.jsonl` lines and the
    `session_events.jsonl` lines from them:
    `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:260-264`,
@@ -180,7 +180,7 @@ differ:
 3. The map writes the sub-agent's lineage from its `session_meta` record onto the root
    trajectory: `parent_trajectory_id` with `parent_reason: "subagent"`, and the agent's id,
    nickname, path, and spawn depth under the extension namespace
-   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:436-455`). The
+   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:440-459`). The
    `subagents` view lists the session under its parent
    (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1369-1376`).
 4. `--no-subagents` is accepted and has no effect, since a rollout has no side files to leave out:
