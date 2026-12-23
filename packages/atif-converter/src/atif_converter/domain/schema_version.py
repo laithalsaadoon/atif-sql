@@ -245,15 +245,27 @@ History:
   response and a rewound turn are trajectories of their own; a record marked
   ``isMeta`` is a step and keeps the mark; a Codex message the harness wrote
   into the conversation is a ``system`` step; a tool result is the result's
-  own content, without the ``[stdout]``, ``[metadata]`` and ``[error]``
-  blocks the v1 conversion appended; a result with no call is an action; a
+  own content, without the blocks the v1 conversion appended to it
+  (``[stdout]``, ``[stderr]``, ``[exit_code]``, ``[interrupted]``,
+  ``[is_image]``, ``[metadata]`` and ``[error]``), so a search of
+  ``tool_results.content`` for one of those markers matches nothing in a
+  session converted again, and ``tool_results.is_error``, ``exit_code`` and
+  ``interrupted`` and the ``images`` relation carry what the markers said; a
+  result with no call is an action; a
   Codex usage block that counts input tokens without the cached ones is read
   as such, and a repeated ``token_count`` no longer closes a call. The loss
   report no longer names the gaps ATIF v2 closes (the parent chain, inlined
   subagents, record ids, compaction summaries, the cache split), and the
   document carries it as an ``extension`` record. ``edges.jsonl`` and
   ``session_events.jsonl`` are as they were. ``meta.json`` gains
-  ``atif_findings`` for a document the ATIF validator warns about.
+  ``atif_findings`` for a document the ATIF validator warns about, and
+  ``atif_sdk_version``, the release of the ``atif`` SDK that consolidated and
+  validated the document. That release is stamped into every canonical
+  overlay the SDK's own table made, so another patch release of the SDK can
+  store different bytes for the same source; it is provenance and makes no
+  session stale. The SDK's minor release moves only with the converter's
+  dependency range, which ``tests/test_converter_schema_version.py`` pins
+  beside this number.
 """
 
 from __future__ import annotations

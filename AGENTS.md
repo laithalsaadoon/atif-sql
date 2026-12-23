@@ -1041,14 +1041,17 @@ project's own, `extensions`.
   more exactly what the log said. A compaction and an API error are `system` steps, not user or agent
   ones. A Claude Code record marked `isMeta` is a step and keeps `is_meta`.
   A tool result's `content` is the result's own content: the `[stdout]`,
-  `[metadata]` and `[error]` blocks the v1 conversion appended are gone
+  `[stderr]`, `[exit_code]`, `[interrupted]`, `[is_image]`, `[metadata]` and
+  `[error]` blocks the v1 conversion appended are gone, so a search of
+  `content` for one of those markers matches nothing
   (`exit_code`, `interrupted` and `is_error` carry those facts), and so is
   the image placeholder in a message (the image is a typed part, and
   `images` names its blob). A result with no call is a `tool_output` action, and a call the log
   holds no result for has no `tool_results` row. `steps.source_uuids` lists
   the records the step itself was built from: a tool result's record is
   named on its call (`atif_actions.event_ids`), and `read --uuid` looks
-  there too.
+  there too, and then in the record's edge, which names the call a record
+  that repeats a result answered.
   A `<synthetic>` response names no model and counts no model call. A record
   with no timestamp reads `1970-01-01T00:00:00Z`, because ATIF v2 requires
   an event time. A Codex call id used twice in a session is `<id>#2` the
