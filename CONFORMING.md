@@ -180,7 +180,7 @@ The CLI writes something the allowlist, `conformance/known_shapes.json`, does no
   `extra.tool_result_metadata`, so the key is listed and not read.
   `toolResultWriteKind` is another. Claude Code 2.1.352 and later write it on the user
   record that carries a `Write` call's result (recordings of 2.1.351 lack it and those of
-  2.1.352 to 2.1.354 hold it; no release note names it): `create` for a file the call
+  2.1.352 to 2.1.357 hold it; no release note names it): `create` for a file the call
   made and `update` for one it replaced, the same word as `toolUseResult.type` of that
   record, which is where it was and which the trajectory keeps under the result's
   `extra.tool_result_metadata.tool_use_result`. The `write-file` scenario
@@ -196,7 +196,8 @@ The CLI writes something the allowlist, `conformance/known_shapes.json`, does no
   runs as a model the recorder names, which the table holds). From Codex 0.177.3 that
   default is `gpt-6.3-astra`, for everyone who configures no model. From Claude Code
   2.1.354 it is `claude-opus-5-6` for a session that reaches the Claude API with an API
-  key, which is what a recording is; the release's notes make Opus 5.6 and Sonnet 5.6
+  key, which is what a recording is, and recordings of 2.1.355 to 2.1.357 name the same
+  model; the 2.1.354 notes make Opus 5.6 and Sonnet 5.6
   (`claude-sonnet-5-6`) the default Opus and Sonnet "on most plans and providers", and
   name the exceptions (Enterprise plans until an admin allows them, the Claude apps
   gateway, some Amazon Bedrock regions). Both are priced from overrides. When no litellm
@@ -490,13 +491,14 @@ you suspect the stand-in is hiding a shape the real API produces.
   recording of 2.1.346 writes both, so neither is new. No recording writes the other
   three, though the named-agent scenario starts the CLI the same way, so what makes a
   release write them is not established, and neither is the release each starts at: the
-  released binaries were searched for the names (2.1.330, and 2.1.345 to 2.1.354), a name
+  released binaries were searched for the names (2.1.330, and 2.1.345 to 2.1.357), a name
   in a binary says the release knows it and not that it writes it, and the sessions read
-  were written by 2.1.345 to 2.1.348 and 2.1.351 to 2.1.354. A hand-written fixture holds
+  were written by 2.1.345 to 2.1.348 and 2.1.351 to 2.1.357. A hand-written fixture holds
   the three, and they reach a report only through `local` sessions:
   - `call-started` (a record type; the binary holds the name from 2.1.349 and not in
     2.1.348, and the sessions read that hold it are 2.1.351's and later, with none of
-    2.1.349 or 2.1.350 read): a tool call the CLI started, with the call's id
+    2.1.349 or 2.1.350 read, and the sessions of 2.1.355 to 2.1.357 read hold none): a
+    tool call the CLI started, with the call's id
     (`toolUseId`), the tool's `name` and `input`, and the prompt and row it follows
     (`promptUuid`, `lastRowUuid`). It is counted and dropped, and the loss report names
     `call_started_records_unread`. A step's tool calls come from `tool_use` blocks alone,
@@ -527,8 +529,9 @@ you suspect the stand-in is hiding a shape the real API produces.
     content is thinking alone. It is not read, and costs no value a step holds; what the
     CLI does with the mark is not established.
 - The Claude Code default-model scenario names the model a release picks for an API key
-  at a custom base URL, which is what the stand-in is to the CLI: `claude-opus-5-6` at
-  2.1.354. A release picks by plan and provider, and a recording has one of each, so the
+  at a custom base URL, which is what the stand-in is to the CLI: `claude-opus-5-6` from
+  2.1.354 to 2.1.357. A release picks by plan and provider, and a recording has one of
+  each, so the
   default of a subscription plan, of an Enterprise plan, and of Amazon Bedrock, Google
   Cloud or Microsoft Foundry reaches the `price` row only through `local` sessions. The
   bare ids `claude-opus-5-6` and `claude-sonnet-5-6` have a price, and so do their Amazon
@@ -590,6 +593,32 @@ you suspect the stand-in is hiding a shape the real API produces.
 - The `side-files` row reads names, never contents, and over a recording it sees only the
   files the scenarios make a release write. What a side file's records mean for the
   trajectory is a decision a person makes by reading one.
+- A release that says nothing is compared with the last one by recording both. The notes
+  of Claude Code 2.1.355, 2.1.356 and 2.1.357 are one line each ("Bug fixes and reliability
+  improvements"). Recordings of 2.1.354 to 2.1.357 hold the same record types, the same
+  keys with values of the same kind at every depth (a tool's input and structured result
+  included, which the `keys` row does not walk), the same side-file forms and the same
+  models, and the four binaries hold the same Claude model ids. That comparison was made
+  by hand and is no row, and it covers what the eleven scenarios make a release write.
+- Claude Code's documentation of `~/.claude` (as read on 2026-12-23) names three things
+  on disk that no recording writes and no local session read holds, so nothing here was
+  read off a file a release wrote, and no reader was changed for them:
+  - `<session>/mcp-tasks/`, under a session's side directory: what a resumed session
+    needs to follow its running MCP tasks, and the results of finished ones. The released
+    binaries hold the name (2.1.300, 2.1.330, 2.1.346 and 2.1.354 to 2.1.357). The
+    `side_files` section has no form for it, so a session that holds a file there is a
+    `side-files` drift row over `local` sessions: read what the file holds before
+    listing the form.
+  - `<session>.jsonl.superseded-<timestamp>`, beside the session file: an earlier
+    transcript of the session that the CLI set aside. The same binaries hold the name.
+    It does not end in `.jsonl`, so the corpus's discovery does not list one planted
+    beside a session, and the session is what its current file holds.
+  - `<session>.orphaned-<timestamp>-<suffix>.jsonl`, beside the session file: the other
+    name the documentation gives a transcript set aside. It ends in `.jsonl` one level
+    under the root, so the corpus's discovery lists one planted beside a session as a
+    session of its own, named after the whole file stem, and its turns would then be in
+    the lake beside the session's current ones. Which releases write it, when, and
+    whether its records repeat the current file's is not established.
 - The recorded scenarios call `Read`, `Write`, `Bash` and `Agent`. A key that a release
   writes on the result of another tool (`Edit`, a web or MCP tool) reaches a report only
   through `local` sessions, as `toolResultWriteKind` did before a scenario called `Write`.
