@@ -456,7 +456,9 @@ proofs are out of scope for the workspace.
   "subagent"`), not depth; a step a self-contained child copied from its
   parent is in `atif_steps` and not in `steps`, `tool_calls` or
   `tool_results`; `sessions.total_cost_usd` is the session record's total,
-  else the trajectories' totals summed less the copied steps' cost.
+  else the trajectories' totals summed less the copied steps' cost, and
+  where a copied step states no cost to take off, the native steps' cost
+  summed (NULL when a native step states none either).
   The lake is attached READ_ONLY from catalog.reader.duckdb before the sandbox
   locks the connection, and the grants name each live lake file.
 

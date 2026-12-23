@@ -904,7 +904,8 @@ project's own, `extensions`.
   `steps`, `tool_calls` or `tool_results`, so it's counted once;
   `sessions.total_cost_usd` is the session record's total, else the
   trajectories' totals summed (NULL when one has none) less the copied
-  steps' cost; an action with `error` set and no `errored` flag is a failed
+  steps' cost, and where a copied step has metrics and states no cost, the
+  native steps' cost summed (NULL when one of those states none either); an action with `error` set and no `errored` flag is a failed
   result; a `data` output part keeps its payload in `content`. A discarded
   `retry` or `rewind` branch stays in `steps`, as the converter leaves one in
   a v1 session: the views don't tell an abandoned branch from the one that

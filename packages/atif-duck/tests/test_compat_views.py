@@ -740,6 +740,34 @@ class TestSessionCost:
         ((total,),) = _all(con, "SELECT total_cost_usd FROM sessions")
         assert total == pytest.approx(0.02 + 0.015 - 0.01)
 
+    @staticmethod
+    def _without_step_costs(*, copied_only: bool) -> list[dict[str, Any]]:
+        """The fork document with no session record and no ``cost_usd`` on its copies, or on any step."""
+        document = json.loads(json.dumps(FORK_DOCUMENT))
+        for record in document:
+            step = record.get("step") or {}
+            if "metrics" in step and not (copied_only and "original_trajectory_id" not in step):
+                del step["metrics"]["cost_usd"]
+        return [record for record in document if record["type"] != "session"]
+
+    def test_a_copy_that_states_no_cost_is_not_counted_at_all(self, tmp_path: Path) -> None:
+        """Nothing can be taken off the fork's total, so the native steps' costs are summed."""
+        document = self._without_step_costs(copied_only=True)
+        con, _ = _document_lake(tmp_path, records={"fork-session": document})
+        ((total,),) = _all(con, "SELECT total_cost_usd FROM sessions")
+        assert total == pytest.approx(0.01 + 0.01 + 0.005)
+
+    def test_a_cost_stated_per_trajectory_only_is_not_split_by_guessing(
+        self, tmp_path: Path
+    ) -> None:
+        """The fork's 0.015 holds its copy and its own step, and no step says how much is whose."""
+        document = self._without_step_costs(copied_only=False)
+        con, _ = _document_lake(tmp_path, records={"fork-session": document})
+        assert _all(con, "SELECT total_cost_usd FROM sessions") == [(None,)]
+        assert _all(con, "SELECT sum(final_metrics.total_cost_usd) FROM atif_trajectories") == [
+            (pytest.approx(0.02 + 0.015),)
+        ]
+
 
 #: One step whose calls end every way a native action can: an error with no
 #: flag and no output, nothing at all, structured data, text beside an image.

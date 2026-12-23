@@ -41,8 +41,20 @@ Column                 Source, first that is not null
 ``interrupted``        v1 ``interrupted`` (no v2 source)
 ``cwd``, ``git_branch``  v1 ``agent.extra``; ``environments[1]``
 ``total_cost_usd``     v1 root ``final_metrics``; the session record's total; the
-                       trajectories' totals summed, less the copied steps' cost
+                       trajectories' totals summed, less the copied steps' cost;
+                       the native steps' cost summed (see below)
 =====================  ==========================================================
+
+What a native session cost, when its session record states no total. The
+specification counts a copied step in its own trajectory's total and not in
+the session's, so the session's cost is the trajectories' totals summed
+(when every trajectory states one) less what the copied steps cost. That
+holds while every copied step that has ``metrics`` states its ``cost_usd``.
+Where one does not, the subtraction would leave its cost counted twice, so
+the total is instead the sum of the native steps' ``cost_usd``, which is
+what the specification defines a session's total as, and is NULL when a
+native step with ``metrics`` states no cost either: a cost stated per
+trajectory only cannot be split between a copy and the steps after it.
 
 ``tool_use_id`` and the step key the embedding store uses
 (:data:`PRIMARY_UUID_SQL`) name one call and one step across the session.
@@ -370,10 +382,12 @@ def _trajectory_columns(source: SpineSource) -> tuple[tuple[str, str], ...]:
     from_v1 = f"{_v1('t.extensions')} IS NOT NULL"
     # A v1 root's total is the session's already. A native session's is its
     # session record's, else the sum over its trajectories less what the
-    # copied steps cost (a copy counts in its own trajectory's total).
+    # copied steps cost (a copy counts in its own trajectory's total), else,
+    # where a copy states no cost to take off, the native steps' own.
     cost = (
         f"CASE WHEN {from_v1} THEN t.final_metrics.total_cost_usd "
-        "ELSE coalesce(s.final_metrics.total_cost_usd, c.cost - coalesce(p.cost, 0)) END"
+        "ELSE coalesce(s.final_metrics.total_cost_usd, CASE WHEN coalesce(p.unpriced, 0) = 0 "
+        "THEN c.cost - coalesce(p.cost, 0) ELSE n.cost END) END"
     )
     return (
         (
@@ -420,9 +434,11 @@ def _trajectory_columns(source: SpineSource) -> tuple[tuple[str, str], ...]:
 def _trajectory_from(source: SpineSource) -> str:
     """The ``FROM`` of the session rows: the root trajectory, its session record, its children, its cost.
 
-    ``c`` holds the sum of the session's trajectories' total cost and ``p``
-    what its copied steps cost, for a session whose session record states no
-    total of its own.
+    ``c`` holds the sum of the session's trajectories' total cost, ``p`` what
+    its copied steps cost and how many of them have ``metrics`` and no cost,
+    and ``n`` what the native steps cost in a session that has such a copy
+    (NULL when a native step is unpriced too), for a session whose session
+    record states no total of its own.
 
     ``k`` holds, per session, the subagent trajectories as the JSON list a v1
     trajectory declares under ``extra.subagents``, for a session whose root
@@ -446,9 +462,20 @@ def _trajectory_from(source: SpineSource) -> str:
         "THEN sum(final_metrics.total_cost_usd) END AS cost "
         f"FROM {trajectories} GROUP BY {', '.join(keys)}"
     )
+    steps = source.tables[STEPS]
+    unpriced = "metrics IS NOT NULL AND metrics.cost_usd IS NULL"
     copies = (
-        f"SELECT {', '.join(keys)}, sum(metrics.cost_usd) AS cost "  # noqa: S608  # nosec B608 - module constants only
-        f"FROM {source.tables[STEPS]} WHERE NOT ({NATIVE_STEP_FILTER}) GROUP BY {', '.join(keys)}"
+        f"SELECT {', '.join(keys)}, sum(metrics.cost_usd) AS cost, "  # noqa: S608  # nosec B608 - module constants only
+        f"count(*) FILTER (WHERE {unpriced}) AS unpriced "
+        f"FROM {steps} WHERE NOT ({NATIVE_STEP_FILTER}) GROUP BY {', '.join(keys)}"
+    )
+    # Read only for a session with an unpriced copy, which is the one case
+    # the subtraction cannot serve.
+    natives = (
+        f"SELECT {', '.join(keys)}, CASE WHEN count(*) FILTER (WHERE {unpriced}) = 0 "  # noqa: S608  # nosec B608 - module constants only
+        f"THEN sum(metrics.cost_usd) END AS cost FROM {steps} WHERE {NATIVE_STEP_FILTER} "
+        f"AND ({', '.join(keys)}) IN (SELECT {', '.join(keys)} FROM {steps} "
+        f"WHERE NOT ({NATIVE_STEP_FILTER}) AND {unpriced}) GROUP BY {', '.join(keys)}"
     )
     return (
         f"{trajectories} t "
@@ -456,6 +483,7 @@ def _trajectory_from(source: SpineSource) -> str:
         f"LEFT JOIN ({children}) k ON {_on('k', keys)} "
         f"LEFT JOIN ({totals}) c ON {_on('c', keys)} "
         f"LEFT JOIN ({copies}) p ON {_on('p', keys)} "
+        f"LEFT JOIN ({natives}) n ON {_on('n', keys)} "
         f"WHERE t.{LAKE_SESSION_ROOT}"
     )
 
