@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 
 import { agentPage, inSmallBundle, productPages, treeIndex } from "../src/lib/content-tree.js"
+import { TABLE_BUNDLES, unpadTables } from "../src/lib/llms-tables.js"
 import { pageSlug, twinOf } from "../src/lib/markdown-links.js"
 import { SITE_BASE, SITE_ORIGIN } from "../src/lib/repo.js"
 
@@ -33,20 +34,24 @@ const base = SITE_BASE.replace(/\/$/, "")
  * 574,063 after it, once the landing page carried the worked story and finding, the questions
  * page the six worked questions, and the guide its list of when to look: again no page was
  * added. It measured 578,030 bytes on 2026-12-16, once the README's example gained a session a
- * person steered and the guide said what a missing story or finding can mean. It measured
- * 594,850 bytes on 2026-12-22, once the CLI reference described `ingest` and the views reference
- * the five views of the ATIF v2 spine: no page was added. The first build of that change
- * measured 760,857 bytes, because a rendered table is padded to its widest cell and one column
- * type was 3,479 characters long; the views reference now prints a long nested type by its outer
- * shape (`scripts/docs_views_reference.py`), which is what brought it back.
- * The ceiling is one percent above the 594,850 measurement, not a tenth: each earlier ceiling
+ * person steered and the guide said what a missing story or finding can mean.
+ * The ceiling is one percent above the 574,063 measurement, not a tenth: each earlier ceiling
  * restored a tenth of headroom, so the ceiling followed the bundle instead of holding it. What it
- * protects is the one file an agent loads whole, about 145,000 tokens at this size. A page added
+ * protects is the one file an agent loads whole, about 140,000 tokens at this size. A page added
  * to the site lands in the bundle unless `src/lib/llms-patterns.json` leaves it out, and without
  * a ceiling that file grows unseen. When this fails, shorten what tipped it, or decide whether a
  * page belongs in the bundle, before raising the number.
+ *
+ * It measured 463,714 bytes on 2026-12-23, with the CLI reference describing `ingest` and the
+ * views reference the five views of the ATIF v2 spine: no page was added, and the ceiling did not
+ * move. What moved is the padding. The bundle's tables were padded to their widest cells, which
+ * was 131,136 of the bytes that build would otherwise have had, and `src/lib/llms-tables.ts` now
+ * takes the padding out of both bundles. The first build with the spine views measured 760,857
+ * bytes, because one column type is 3,479 characters long and padded every row of its table to
+ * that width; the views reference prints a long nested type by its outer shape as well
+ * (`scripts/docs_views_reference.py`).
  */
-const SMALL_BUNDLE_MAX_BYTES = 601_000
+const SMALL_BUNDLE_MAX_BYTES = 580_000
 
 const readDist = (relative: string): string => {
   const path = join(dist, relative)
@@ -140,6 +145,15 @@ describe("the llms bundles", () => {
     expect(bytes).toBeLessThanOrEqual(SMALL_BUNDLE_MAX_BYTES)
     // Smaller than the complete bundle by more than a rounding error, or the name is wrong.
     expect(bytes).toBeLessThan(Buffer.byteLength(readDist("llms-full.txt")) / 2)
+  })
+
+  it("carry no table padded to its widest cells", () => {
+    // The rewrite changes nothing the second time, so a bundle it would still change was not
+    // rewritten: the integration is missing, or the plugin writes a file it does not know.
+    for (const name of TABLE_BUNDLES) {
+      const bundle = readDist(name)
+      expect(unpadTables(bundle) === bundle, `${name} holds a padded table`).toBe(true)
+    }
   })
 })
 

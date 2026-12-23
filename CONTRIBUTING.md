@@ -114,6 +114,12 @@ reports as moved.
 `live-links` job in `docs.yml` runs it after every deploy and every Monday, and fails on any
 internal link that does not answer 200.
 
+The two bundles an agent loads whole, `llms-full.txt` and `llms-small.txt`, carry every table
+without the padding that aligns its columns: `site/src/lib/llms-tables.ts` takes it out after the
+build, because a table padded to its widest cell costs that width in every row.
+`site/tests/llms-bundles.test.ts` holds `llms-small.txt` under a ceiling in bytes. When it fails,
+shorten what tipped it or decide whether a page belongs in the bundle. Don't raise the number.
+
 ### Where each page's text lives
 
 The site publishes three kinds of text, and each is edited in a different place. Every authored
