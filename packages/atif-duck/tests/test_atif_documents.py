@@ -456,6 +456,23 @@ class TestV1IngestionPath:
         records_from_v1(trajectory)
         assert trajectory == before
 
+    def test_a_steps_body_is_shared_with_the_input_not_copied(self) -> None:
+        """Only the containers the pass writes to are its own: a session's bytes are held once."""
+        trajectory = _converter_trajectory()
+        prepared = embed_inlined_subagents(trajectory)
+        spawn_in = trajectory["steps"][1]
+        spawn_out = prepared["steps"][1]
+        assert spawn_out is not spawn_in
+        assert spawn_out["tool_calls"] is spawn_in["tool_calls"]
+        assert spawn_out["message"] is spawn_in["message"]
+        # The observation gained a reference, so it is a copy; the result it did not touch is not.
+        assert spawn_out["observation"] is not spawn_in["observation"]
+        assert spawn_out["observation"]["results"][1] is spawn_in["observation"]["results"][1]
+        assert "subagent_trajectory_ref" not in spawn_in["observation"]["results"][0]
+        # A document with nothing to embed shares every step.
+        plain = {**trajectory, "extra": {}}
+        assert embed_inlined_subagents(plain)["steps"] is plain["steps"]
+
     def test_an_unknown_stop_reason_stays_in_the_extension(self) -> None:
         trajectory = _converter_trajectory()
         trajectory["steps"][8]["extra"]["stop_reason"] = "something_new"

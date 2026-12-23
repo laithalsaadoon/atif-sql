@@ -245,6 +245,44 @@ class TestProducer:
         ).fetchall()
         assert steps == [("empty", 1, None, False, None)]
 
+    def test_the_events_half_writes_the_events_file_alone(self, tmp_path: Path) -> None:
+        """What the lake loader stages for a v1 session: the one file a trajectory does not make."""
+        root = build_corpus(tmp_path / "corpus")
+        session_dir = root / "sessions" / SESSION_IDS[0]
+        whole, alone = tmp_path / "whole", tmp_path / "alone"
+        whole.mkdir()
+        alone.mkdir()
+        events = session_dir / "session_events.jsonl"
+        ColumnarArtifactProducer(durable=False).produce(
+            whole,
+            session_id=SESSION_IDS[0],
+            trajectory=json.loads((session_dir / "trajectory.json").read_text()),
+            events_path=events,
+        )
+        ColumnarArtifactProducer(durable=False).produce_events(
+            alone, session_id=SESSION_IDS[0], events_path=events
+        )
+        assert [path.name for path in alone.iterdir()] == ["session_events.parquet"]
+        con = duckdb.connect()
+        rows = [
+            con.execute(
+                "SELECT * FROM read_parquet(?) ORDER BY ALL",
+                [str(directory / "session_events.parquet")],
+            ).fetchall()
+            for directory in (whole, alone)
+        ]
+        assert rows[0]
+        assert rows[1] == rows[0]
+        # No events file at all is an empty, typed file.
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        ColumnarArtifactProducer(durable=False).produce_events(
+            empty, session_id=SESSION_IDS[0], events_path=None
+        )
+        assert con.execute(
+            "SELECT count(*) FROM read_parquet(?)", [str(empty / "session_events.parquet")]
+        ).fetchone() == (0,)
+
     def test_trajectory_projection_and_session_columns_agree(self) -> None:
         """The JSON reader's top-level projection IS session.parquet's shape plus steps."""
         without_steps = {k: v for k, v in _TRAJECTORY_COLUMNS.items() if k != "steps"}

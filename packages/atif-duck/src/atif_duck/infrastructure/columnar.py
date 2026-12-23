@@ -5,8 +5,10 @@ r"""Write and detect the typed columnar artifacts (see :mod:`atif_duck.domain.co
 Two jobs, both keyed on the contract in the domain module:
 
 * :class:`ColumnarArtifactProducer` writes the five parquet files for one
-  session from its trajectory dict. The lake loader runs it to stage each
-  session it loads (:mod:`atif_duck.infrastructure.lake`); it still fits
+  session from its trajectory dict. The lake loader runs its events half
+  alone (:meth:`ColumnarArtifactProducer.produce_events`) to stage the
+  ``session_events`` rows of each ATIF v1 session it loads
+  (:mod:`atif_duck.infrastructure.lake`); the whole producer still fits
   atif-corpus's ``ArtifactProducer`` port, though materialize no longer
   injects it. A corpus written before that keeps these files until
   ``atif-sql corpus slim`` removes them.
@@ -521,6 +523,29 @@ class ColumnarArtifactProducer:
         logger.debug("columnar: wrote {} for session {}", COLUMNAR_FILENAMES, session_id)
         return {META_COLUMNAR_KEY: COLUMNAR_SCHEMA_VERSION}
 
+    def produce_events(
+        self, session_dir: Path, *, session_id: str, events_path: Path | None
+    ) -> None:
+        """Write ``session_events.parquet`` alone into ``session_dir``, from the session's events file.
+
+        The one file of the five that is not derived from the trajectory. The
+        lake loader stages it for a session stored as an ATIF v1 trajectory:
+        the session's steps, calls and results reach the lake as spine rows,
+        so typing the trajectory a second time here would only cost memory.
+        ``events_path`` may be ``None`` or name no file: the artifact is then
+        an empty parquet with the right columns.
+
+        Raises
+        ------
+        duckdb.Error, OSError, pyarrow.ArrowException
+            Propagated to the caller.
+        """
+        con = self._connection()
+        try:
+            self._produce_events(con, session_dir, session_id, events_path, durable=self.durable)
+        finally:
+            con.close()
+
     @staticmethod
     def _produce(
         con: duckdb.DuckDBPyConnection,
@@ -584,6 +609,19 @@ class ColumnarArtifactProducer:
             durable=durable,
         )
 
+        ColumnarArtifactProducer._produce_events(
+            con, session_dir, session_id, events_path, durable=durable
+        )
+
+    @staticmethod
+    def _produce_events(
+        con: duckdb.DuckDBPyConnection,
+        session_dir: Path,
+        session_id: str,
+        events_path: Path | None,
+        *,
+        durable: bool,
+    ) -> None:
         events_schema = _string_schema(("session_id", "ev"))
         ColumnarArtifactProducer._write(
             con,

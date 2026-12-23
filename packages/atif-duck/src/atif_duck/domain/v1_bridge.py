@@ -48,7 +48,6 @@ Pure functions over JSON values: no SDK import, no I/O.
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
@@ -85,12 +84,13 @@ def _mapping(value: object) -> Mapping[str, Any]:
 
 
 def _renumber(steps: list[dict[str, Any]]) -> None:
+    """Number ``steps`` from 1, each keeping its flat-list number in a ``extra`` of its own."""
     for number, step in enumerate(steps, start=1):
         extra = step.get("extra")
-        if not isinstance(extra, dict):
-            extra = {}
-            step["extra"] = extra
-        extra[INLINE_STEP_ID_KEY] = step.get("step_id")
+        step["extra"] = {
+            **(extra if isinstance(extra, Mapping) else {}),
+            INLINE_STEP_ID_KEY: step.get("step_id"),
+        }
         step["step_id"] = number
 
 
@@ -105,37 +105,53 @@ def _call_owner(steps: Sequence[Mapping[str, Any]], call_id: object) -> dict[str
 
 
 def _add_reference(owner: dict[str, Any], call_id: object, reference: dict[str, Any]) -> None:
-    """Name a subagent trajectory from the result of the call that spawned it."""
+    """Name a subagent trajectory from the result of the call that spawned it.
+
+    ``owner`` is a step this module copied. Its observation, the result list
+    and the one result that changes are the caller's still, so each is
+    replaced by a copy that holds the reference; nothing the caller handed in
+    is written to.
+    """
     observation = owner.get("observation")
-    if not isinstance(observation, dict):
-        observation = {"results": []}
-        owner["observation"] = observation
-    results = observation.get("results")
-    if not isinstance(results, list):
-        results = []
-        observation["results"] = results
-    result = next(
-        (r for r in results if isinstance(r, dict) and r.get("source_call_id") == call_id), None
+    results = observation.get("results") if isinstance(observation, Mapping) else None
+    listed: list[Any] = list(results) if isinstance(results, list) else []
+    at = next(
+        (
+            index
+            for index, result in enumerate(listed)
+            if isinstance(result, Mapping) and result.get("source_call_id") == call_id
+        ),
+        None,
     )
-    if result is None:
-        result = {"source_call_id": call_id}
-        results.append(result)
+    result: dict[str, Any] = {"source_call_id": call_id} if at is None else dict(listed[at])
     references = result.get("subagent_trajectory_ref")
-    if not isinstance(references, list):
-        references = []
-        result["subagent_trajectory_ref"] = references
-    references.append(reference)
+    result["subagent_trajectory_ref"] = [
+        *(references if isinstance(references, list) else []),
+        reference,
+    ]
+    if at is None:
+        listed.append(result)
+    else:
+        listed[at] = result
+    owner["observation"] = {
+        **(observation if isinstance(observation, Mapping) else {}),
+        "results": listed,
+    }
 
 
 def embed_inlined_subagents(trajectory: Mapping[str, Any]) -> dict[str, Any]:
     """``trajectory`` with each declared subagent's inlined steps as an embedded v1.7 trajectory.
 
-    Returns a copy; ``trajectory`` is left as it was. A document that declares
-    no subagent, or whose declared subagents have no step, comes back
-    unchanged apart from being a copy. A step whose ``agent_id`` no declaration
-    names stays where it is.
+    Returns a new document; ``trajectory`` is left as it was. The copy is
+    shallow where it can be: a step's messages, tool calls and results, which
+    are most of a session's bytes, are shared with ``trajectory``, and only
+    the containers this function writes to are its own (the document, each
+    step it renumbers, a step's ``extra``, the observation a reference is
+    added to). A document that declares no subagent, or whose declared
+    subagents have no step, comes back unchanged apart from being a copy. A
+    step whose ``agent_id`` no declaration names stays where it is.
     """
-    document = copy.deepcopy(dict(trajectory))
+    document = dict(trajectory)
     declared = _mapping(document.get("extra")).get("subagents")
     steps = document.get("steps")
     session_id = document.get("session_id")
@@ -150,18 +166,22 @@ def embed_inlined_subagents(trajectory: Mapping[str, Any]) -> dict[str, Any]:
         for entry in declared
         if isinstance(entry, Mapping) and isinstance(entry.get("agent_id"), str)
     }
+    if not any(
+        isinstance(step, Mapping) and _mapping(step.get("extra")).get("agent_id") in known
+        for step in steps
+    ):
+        return document
     main: list[dict[str, Any]] = []
     by_agent: dict[str, list[dict[str, Any]]] = {}
-    for step in steps:
-        if not isinstance(step, dict):
+    for original in steps:
+        if not isinstance(original, dict):
             continue
+        step: dict[str, Any] = dict(original)
         agent_id = _mapping(step.get("extra")).get("agent_id")
         if isinstance(agent_id, str) and agent_id in known:
             by_agent.setdefault(agent_id, []).append(step)
         else:
             main.append(step)
-    if not by_agent:
-        return document
 
     agent = _mapping(document.get("agent"))
     embedded: dict[str, dict[str, Any]] = {}

@@ -27,6 +27,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import pytest
 from hypothesis import given, settings as hyp_settings, strategies as st
 from spine_fixtures import (
@@ -107,6 +108,70 @@ def test_the_reference_session_fills_the_tables_as_the_projection_describes(tmp_
     assert meta["namespace"] == META_NAMESPACE
     assert meta["extension_index"] is None
     assert meta["data"] == {"create_time": records[0]["meta"]["create_time"]}
+
+
+# ---------------------------------------------------------------------------
+# How the rows reach parquet
+# ---------------------------------------------------------------------------
+
+
+def _many_results(count: int, size: int) -> list[dict[str, Any]]:
+    """One trajectory whose every step holds one tool output of ``size`` characters."""
+    records: list[dict[str, Any]] = [
+        META,
+        {"type": "trajectory", "trajectory_id": "t", "trajectory": {"agent": {"name": "a"}}},
+    ]
+    records.extend(
+        {
+            "type": "step",
+            "trajectory_id": "t",
+            "step": {
+                "step_id": number,
+                "source": "agent",
+                "actions": [
+                    {
+                        "action_id": f"call-{number}",
+                        "name": "Read",
+                        "output": [{"type": "text", "text": f"{number}:" + "x" * size}],
+                    }
+                ],
+            },
+        }
+        for number in range(1, count + 1)
+    )
+    return records
+
+
+def test_a_sessions_rows_are_written_a_few_megabytes_at_a_time(tmp_path: Path) -> None:
+    """A row group is sized from the longest row, so typing never holds a whole session."""
+    records = _many_results(count=64, size=512 * 1024)
+    directory = tmp_path / "staged"
+    directory.mkdir()
+    write_staged_spine(build_rows([(records, None)]), directory, session_key="session")
+    con = duckdb.connect(":memory:")
+    actions = str(directory / SPINE_TABLES[ACTIONS].staged_filename)
+    groups = con.execute(
+        "SELECT count(DISTINCT row_group_id), max(row_group_num_rows) FROM parquet_metadata(?)",
+        [actions],
+    ).fetchone()
+    assert groups is not None
+    assert groups[0] > 1
+    assert groups[1] < 64
+    # Every row is there, in the order it was written.
+    written = con.execute("SELECT step_id, length(output_text) FROM read_parquet(?)", [actions])
+    assert written.fetchall() == [
+        (number, 512 * 1024 + len(f"{number}:")) for number in range(1, 65)
+    ]
+    assert dropped_paths([records], read_staged(directory)) == []
+
+
+def test_a_path_that_holds_a_placeholders_text_is_written_as_it_is(tmp_path: Path) -> None:
+    """The statement's placeholders are filled in one pass: a value is never rewritten."""
+    directory = tmp_path / "<parquet-file>" / "it's <session-key>"
+    directory.mkdir(parents=True)
+    records = read_records(REFERENCE_TRAJECTORIES)
+    write_staged_spine(build_rows([(records, None)]), directory, session_key="session")
+    assert dropped_paths([records], read_staged(directory)) == []
 
 
 # ---------------------------------------------------------------------------

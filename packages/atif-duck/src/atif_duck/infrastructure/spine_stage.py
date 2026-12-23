@@ -34,6 +34,7 @@ session, which every raw reader keys a session on.
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -90,13 +91,13 @@ def _columns_clause(columns: Sequence[tuple[str, str]]) -> SqlFragment:
 
 
 def _select_list(table: SpineTable) -> SqlFragment:
-    """Every table column in order, then the session key (the statement's first parameter)."""
+    """Every table column in order, then the session key (:data:`_KEY_PLACEHOLDER`)."""
     computed = _computed(table)
     parts = [
         f'CAST({computed[name]} AS {sql_type}) AS "{name}"' if name in computed else f'"{name}"'
         for name, sql_type in table.columns
     ]
-    parts.append(f"CAST(? AS VARCHAR) AS {SESSION_ID_PATH}")
+    parts.append(f"CAST({_KEY_PLACEHOLDER} AS VARCHAR) AS {SESSION_ID_PATH}")
     return SqlFragment(", ".join(parts))
 
 
@@ -106,22 +107,39 @@ def _empty_select(table: SpineTable) -> SqlFragment:
     return SqlFragment(f"SELECT {', '.join(parts)} WHERE false")
 
 
-#: The scratch table a session's typed rows pass through on their way to parquet.
+#: The scratch table an empty table's typed columns pass through on their way to parquet.
 _SCRATCH_TABLE: Final = "staged_spine_rows"
 
-#: Stands in a statement for the reader's ``maximum_object_size``, an integer
-#: computed from the staged file (``read_json`` takes it as text, not as a parameter).
+#: Stand in a statement for the values ``COPY`` will not take as parameters.
+#: Each is replaced, in :func:`write_staged_spine`, by a ``sql_literal`` or an
+#: integer: the session key, the staged NDJSON file, the parquet file to
+#: write, the reader's ``maximum_object_size`` and the rows of a row group.
+_KEY_PLACEHOLDER: Final = "<session-key>"
+_SOURCE_PLACEHOLDER: Final = "<staged-rows-file>"
+_TARGET_PLACEHOLDER: Final = "<parquet-file>"
 _OBJECT_SIZE_PLACEHOLDER: Final = "<object-size-bound>"
+_ROW_GROUP_PLACEHOLDER: Final = "<row-group-rows>"
 
-#: Fill the scratch table with one table's typed rows from a staged NDJSON
-#: file. Params: the session key, then the file.
+#: What one parquet row group of a staged file should hold, in bytes of
+#: staged JSON. DuckDB's parquet writer buffers a whole row group, and its
+#: default group is 122,880 rows, which for a session's actions is every tool
+#: output it has. Sized from the longest staged line, a group is a few
+#: megabytes whatever the session holds.
+_ROW_GROUP_BYTES: Final = 8 * 1024 * 1024
+#: The most rows a row group of a staged file holds, however short its lines.
+_ROW_GROUP_MAX_ROWS: Final = 2048
+
+#: Type one table's rows from a staged NDJSON file and write them to parquet,
+#: in one statement: the rows go from the reader to the file a row group at a
+#: time, and are never held as a table.
 _TYPED_ROWS_SQL: dict[str, SqlFragment] = {
     name: SqlFragment(
-        f"CREATE OR REPLACE TEMP TABLE {_SCRATCH_TABLE} AS "  # noqa: S608  # nosec B608 - module constants only; the key and the file are bound
-        f"SELECT {_select_list(SPINE_TABLES[name])} FROM read_json(?, "
-        "format='newline_delimited', "
+        f"COPY (SELECT {_select_list(SPINE_TABLES[name])} "  # noqa: S608  # nosec B608 - module constants only; each placeholder becomes a sql_literal or an integer
+        f"FROM read_json({_SOURCE_PLACEHOLDER}, format='newline_delimited', "
         f"columns={{{_columns_clause(_reader_columns(SPINE_TABLES[name]))}}}, "
-        f"maximum_object_size={_OBJECT_SIZE_PLACEHOLDER})"
+        f"maximum_object_size={_OBJECT_SIZE_PLACEHOLDER})) "
+        f"TO {_TARGET_PLACEHOLDER} (FORMAT parquet, COMPRESSION zstd, "
+        f"ROW_GROUP_SIZE {_ROW_GROUP_PLACEHOLDER})"
     )
     for name in SPINE_TABLE_NAMES
 }
@@ -133,6 +151,29 @@ _EMPTY_ROWS_SQL: dict[str, SqlFragment] = {
     )
     for name in SPINE_TABLE_NAMES
 }
+
+
+_PLACEHOLDERS: Final = re.compile(
+    "|".join(
+        re.escape(placeholder)
+        for placeholder in (
+            _KEY_PLACEHOLDER,
+            _SOURCE_PLACEHOLDER,
+            _TARGET_PLACEHOLDER,
+            _OBJECT_SIZE_PLACEHOLDER,
+            _ROW_GROUP_PLACEHOLDER,
+        )
+    )
+)
+
+
+def _filled(statement: SqlFragment, values: Mapping[str, str]) -> SqlFragment:
+    """``statement`` with each placeholder replaced by its value, in one pass.
+
+    One pass, so a value that happens to hold another placeholder's text (a
+    directory may be named anything) is never itself rewritten.
+    """
+    return SqlFragment(_PLACEHOLDERS.sub(lambda found: values[found.group(0)], statement))
 
 
 def _write_lines(path: Path, rows: Sequence[Mapping[str, Any]]) -> int:
@@ -161,6 +202,9 @@ def write_staged_spine(rows: SpineRows, directory: Path, *, session_key: str) ->
 
     ``directory`` must exist. The NDJSON the rows pass through is written to a
     temporary directory beside the targets and removed before this returns.
+    Each table is typed and written by one ``COPY`` over the reader, in row
+    groups of a few megabytes, so DuckDB holds a row group of the session at
+    a time and never the whole table.
 
     Raises
     ------
@@ -181,13 +225,22 @@ def write_staged_spine(rows: SpineRows, directory: Path, *, session_key: str) ->
                     source = Path(scratch) / f"{name}.jsonl"
                     longest = _write_lines(source, table_rows)
                     bound = max(_OBJECT_SIZE_FLOOR, longest + _OBJECT_SIZE_HEADROOM)
-                    statement = _TYPED_ROWS_SQL[name].replace(
-                        _OBJECT_SIZE_PLACEHOLDER, str(int(bound))
+                    group = max(1, min(_ROW_GROUP_MAX_ROWS, _ROW_GROUP_BYTES // max(longest, 1)))
+                    con.execute(
+                        _filled(
+                            _TYPED_ROWS_SQL[name],
+                            {
+                                _KEY_PLACEHOLDER: sql_literal(session_key),
+                                _SOURCE_PLACEHOLDER: sql_literal(str(source)),
+                                _TARGET_PLACEHOLDER: sql_literal(str(target)),
+                                _OBJECT_SIZE_PLACEHOLDER: str(int(bound)),
+                                _ROW_GROUP_PLACEHOLDER: str(int(group)),
+                            },
+                        )
                     )
-                    con.execute(statement, [session_key, str(source)])
                 else:
                     con.execute(_EMPTY_ROWS_SQL[name], [session_key])
-                _write_parquet(con, target)
+                    _write_parquet(con, target)
     finally:
         con.close()
     return targets
