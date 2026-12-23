@@ -1,0 +1,751 @@
+# SPDX-License-Identifier: Apache-2.0
+
+"""The Codex emitter: one rollout to one ATIF v2 events document, then the SDK's consolidation.
+
+Each test converts a hand-built rollout (``v2_codex_fixtures``) through
+``emit_codex_v2`` and reads the trajectories document the SDK made of the
+events. What is held: the SDK's validator has nothing to say under
+``--strict`` about any of them; a record's event id is its id in
+``edges.jsonl``; a model call is one step with the provider's response id; a
+tool output reaches its call; a code-mode script's nested calls are its child
+actions with their exit codes; a sub-agent rollout names its parent and
+leaves the inherited records out; a reused ``call_id`` keeps every call; a
+compaction is a step; harness-written context is not a ``user`` step; token
+counts are inclusive whichever way the provider wrote them; and a compressed
+rollout converts to the same bytes as the plain one.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from atif import adapters
+from v2_codex_fixtures import (
+    CLI_VERSION,
+    ENVIRONMENT_CONTEXT,
+    MODEL,
+    PARENT_ID,
+    PROVIDER,
+    ROLLOUTS,
+    SCRIPT,
+    SESSION_ID,
+    Document,
+    Rollout,
+    step_text,
+    usage_block,
+    write_rollout,
+)
+
+from atif_converter.application.emit_codex import emit_codex_v2
+from atif_converter.application.v2_conversion import V2Conversion
+from atif_converter.domain.codex_fidelity import CodexFidelityGap
+from atif_converter.domain.errors import EmptySessionError
+from atif_converter.domain.fidelity import LossReport
+from atif_converter.domain.v2 import (
+    ADAPTER_CODEX,
+    EXTENSION_NAMESPACE,
+    LOSS_REPORT_NAMESPACE,
+)
+from atif_converter.domain.v2.codex import typed_by_person
+from atif_converter.domain.v2.codex_usage import normalize_usage
+from atif_converter.infrastructure.atif_sdk import strict_findings
+
+NS = EXTENSION_NAMESPACE
+#: A one-pixel PNG, for the blob store.
+PNG = base64.b64encode(
+    bytes.fromhex(
+        "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+        "0000000d49444154789c6360000002000001e221bc330000000049454e44ae426082"
+    )
+).decode()
+
+
+def convert(
+    tmp_path: Path, records: list[dict[str, Any]], *, compressed: bool = False
+) -> tuple[V2Conversion, LossReport]:
+    return emit_codex_v2(write_rollout(tmp_path, records, compressed=compressed))
+
+
+def document(tmp_path: Path, name: str) -> Document:
+    conversion, _report = convert(tmp_path, ROLLOUTS[name]())
+    return Document(conversion.trajectories_document)
+
+
+def ours(holder: dict[str, Any]) -> dict[str, Any]:
+    """What the emitter wrote under its namespace on a trajectory, step, action or part."""
+    return holder.get("extensions", {}).get(NS, {})
+
+
+@pytest.mark.parametrize("name", sorted(ROLLOUTS))
+class TestEveryRollout:
+    def test_strict_validation_has_nothing_to_say(self, tmp_path: Path, name: str) -> None:
+        conversion, _report = convert(tmp_path, ROLLOUTS[name]())
+        assert conversion.findings == ()
+        assert strict_findings(conversion.trajectories_document) == ()
+        assert conversion.is_clean
+
+    def test_same_rollout_gives_the_same_bytes(self, tmp_path: Path, name: str) -> None:
+        first, _ = convert(tmp_path / "a", ROLLOUTS[name]())
+        second, _ = convert(tmp_path / "b", ROLLOUTS[name]())
+        assert first.events_document == second.events_document
+        assert first.trajectories_document == second.trajectories_document
+
+    def test_every_record_is_converted_captured_or_dropped(self, tmp_path: Path, name: str) -> None:
+        records = ROLLOUTS[name]()
+        conversion, report = convert(tmp_path, records)
+        assert report.records_total == len(records) == len(conversion.edges_lines)
+        assert (
+            report.records_converted + report.records_captured + report.records_dropped
+            == report.records_total
+        )
+        last = json.loads(conversion.events_document.splitlines()[-1])
+        assert last["extension"] == {"namespace": LOSS_REPORT_NAMESPACE, "data": report.to_json()}
+
+    def test_an_event_is_named_by_its_record_or_a_numbered_part_of_it(
+        self, tmp_path: Path, name: str
+    ) -> None:
+        conversion, _report = convert(tmp_path, ROLLOUTS[name]())
+        edge_ids = {json.loads(line)["uuid"] for line in conversion.edges_lines}
+        events = [json.loads(line) for line in conversion.events_document.splitlines()]
+        event_ids = [record["event"]["event_id"] for record in events if record["type"] == "event"]
+        assert len(event_ids) == len(set(event_ids))
+        assert {event_id.split("#")[0] for event_id in event_ids} <= edge_ids
+        assert {record["session_id"] for record in events if record["type"] == "event"} == {
+            SESSION_ID
+        }
+
+
+class TestPlainExchange:
+    def test_one_step_per_model_call_with_the_real_response_id(self, tmp_path: Path) -> None:
+        doc = document(tmp_path, "plain_exchange")
+        assert [step["source"] for step in doc.root_steps] == ["system", "user", "agent", "agent"]
+        first, second = doc.root_steps[2:]
+        assert first["metrics"]["response_id"] == "resp_1"
+        assert second["metrics"]["response_id"] == "resp_2"
+        assert [part["type"] for part in first["content"]] == ["reasoning", "text", "action"]
+        assert first["stop_reason"] == "tools"
+        assert second["stop_reason"] == "completed"
+        assert step_text(second) == "All tests pass."
+
+    def test_the_output_is_an_update_of_its_call(self, tmp_path: Path) -> None:
+        doc = document(tmp_path, "plain_exchange")
+        action = doc.action("call_test")
+        assert action["name"] == "exec_command"
+        assert action["arguments"] == {"cmd": "make test"}
+        assert action["start_time"] == "2026-11-02T10:00:07.000Z"
+        assert action["end_time"] == "2026-11-02T10:00:10.000Z"
+        assert action["errored"] is False
+        assert action["output"][0]["text"].endswith("ok\n")
+        assert action["canonical"]["shell_command"]["exit_code"] == 0
+        assert ours(action) == {"item_type": "function_call", "status": "completed", "exit_code": 0}
+
+    def test_the_trajectory_says_where_and_how_it_ran(self, tmp_path: Path) -> None:
+        root = document(tmp_path, "plain_exchange").root
+        assert root["agent"] == {
+            "name": "codex",
+            "version": CLI_VERSION,
+            "model": {"name": MODEL, "provider": PROVIDER, "reasoning_effort": "high"},
+            "system_instructions": "You are a coding agent.",
+        }
+        assert root["environments"] == [
+            {
+                "cwd": "/work/demo",
+                "sandbox": {
+                    "type": "workspace-write",
+                    "network_restricted": True,
+                    "writable_roots": ["/work/demo"],
+                    "approval_mode": "on-request",
+                },
+                "vcs": {
+                    "system": "git",
+                    "repo_uri": "https://example.com/demo.git",
+                    "branch": "main",
+                    "commit": "0123abc",
+                },
+            }
+        ]
+        assert root["status"] == "completed"
+        assert "parent_reason" not in root
+        assert ours(root) == {
+            "originator": "codex_exec",
+            "thread_source": "user",
+            "history_mode": "paginated",
+        }
+
+    def test_tokens_and_cost_per_call(self, tmp_path: Path) -> None:
+        doc = document(tmp_path, "plain_exchange")
+        metrics = doc.root_steps[2]["metrics"]
+        assert metrics["input_tokens"] == 1200
+        assert metrics["cache_read_tokens"] == 1000
+        assert metrics["cache_write_tokens"] == 150
+        assert metrics["cost_source"] == "estimated"
+        assert metrics["cost_usd"] > 0
+        totals = doc.root["final_metrics"]
+        assert totals["total_input_tokens"] == 2500
+        assert totals["total_cache_write_tokens"] == 210
+        assert totals["cost_source"] == "estimated"
+        assert totals["total_llm_calls"] == 2
+
+    def test_a_developer_message_is_a_system_step_that_keeps_its_role(self, tmp_path: Path) -> None:
+        step = document(tmp_path, "plain_exchange").root_steps[0]
+        assert step["source"] == "system"
+        assert ours(step)["role"] == "developer"
+
+
+class TestCodeMode:
+    def test_the_script_is_a_script_exec_with_its_calls_as_children(self, tmp_path: Path) -> None:
+        doc = document(tmp_path, "code_mode")
+        script = doc.action("call_script")
+        assert script["name"] == "exec"
+        assert script["canonical"] == {
+            "type": "script_exec",
+            "script_exec": {"language": "javascript", "source": SCRIPT, "exit_code": 2},
+        }
+        children = [action for action in doc.actions() if "parent_action_id" in action]
+        assert [(child["action_id"], child["name"]) for child in children] == [
+            ("exec-0001", "exec_command"),
+            ("exec-0002", "exec_command"),
+            ("exec-0003", "mcp__docs__search"),
+        ]
+        assert {child["parent_action_id"] for child in children} == {"call_script"}
+
+    def test_each_nested_command_has_its_exit_code(self, tmp_path: Path) -> None:
+        doc = document(tmp_path, "code_mode")
+        passed, failed = doc.action("exec-0001"), doc.action("exec-0002")
+        assert passed["canonical"]["shell_command"]["exit_code"] == 0
+        assert passed["errored"] is False
+        assert passed["arguments"] == {"cmd": "make test"}
+        assert failed["canonical"]["shell_command"]["exit_code"] == 2
+        assert failed["errored"] is True
+        assert failed["output"][0]["text"] == "E501 line too long\n"
+        assert ours(failed) == {"via": "exec", "duration_ms": 400.0, "exit_code": 2}
+        assert failed["start_time"] < failed["end_time"]
+
+    def test_a_failed_nested_command_fails_the_script(self, tmp_path: Path) -> None:
+        doc = document(tmp_path, "code_mode")
+        assert doc.action("call_script")["errored"] is True
+        assert doc.action("exec-0003")["errored"] is False
+        assert doc.action("exec-0003")["output"][0]["text"] == "Retries are capped at three."
+
+    def test_the_script_and_its_calls_are_one_step(self, tmp_path: Path) -> None:
+        doc = document(tmp_path, "code_mode")
+        step = doc.root_steps[1]
+        assert [action["action_id"] for action in step["actions"]] == [
+            "call_script",
+            "exec-0001",
+            "exec-0002",
+            "exec-0003",
+        ]
+        assert step["metrics"]["response_id"] == "resp_1"
+
+    def test_an_item_two_open_scripts_could_own_belongs_to_neither(self, tmp_path: Path) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Run both.")
+        rollout.script("await tools.exec_command({cmd: 'a'})", "call_one")
+        rollout.script("await tools.exec_command({cmd: 'b'})", "call_two")
+        rollout.respond("resp_1", usage_block(100, 10))
+        rollout.command_item("exec-0001", "a", 0, "a\n")
+        rollout.output("call_one", "Script completed\n", custom=True)
+        rollout.output("call_two", "Script completed\n", custom=True)
+        rollout.token_count()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        assert [action["action_id"] for action in doc.actions()] == ["call_one", "call_two"]
+        assert conversion.findings == ()
+
+
+class TestSubagent:
+    def test_it_names_its_parent_and_is_a_subagent(self, tmp_path: Path) -> None:
+        root = document(tmp_path, "subagent_with_inherited_prefix").root
+        assert root["parent_reason"] == "subagent"
+        assert root["parent_trajectory_id"] == PARENT_ID
+        assert ours(root) == {
+            "originator": "codex_exec",
+            "thread_source": "subagent",
+            "history_mode": "paginated",
+            "multi_agent_version": "v2",
+            "agent_nickname": "Ada",
+            "agent_path": "/root/ada",
+            "agent_role": "worker",
+            "spawn_depth": 1,
+            "agent_id": SESSION_ID,
+            "link_source": "session_meta",
+            "inherited_record_count": 4,
+        }
+
+    def test_one_rollout_is_one_document_and_one_session(self, tmp_path: Path) -> None:
+        doc = document(tmp_path, "subagent_with_inherited_prefix")
+        assert list(doc.trajectories) == [SESSION_ID]
+        assert [record["session_id"] for record in doc.records if record["type"] == "session"] == [
+            SESSION_ID
+        ]
+
+    def test_the_inherited_records_are_dropped_and_counted(self, tmp_path: Path) -> None:
+        conversion, report = convert(tmp_path, ROLLOUTS["subagent_with_inherited_prefix"]())
+        doc = Document(conversion.trajectories_document)
+        assert [step_text(step) for step in doc.root_steps] == [
+            "Count the files.",
+            "",
+            "Seven files.",
+        ]
+        assert [action["action_id"] for action in doc.actions()] == ["call_count"]
+        assert CodexFidelityGap.INHERITED_HISTORY_DROPPED in report.gaps_observed
+        assert report.records_dropped >= 4
+        assert b"copied" not in conversion.events_document
+
+    def test_a_fork_that_is_not_a_subagent_is_a_fork(self, tmp_path: Path) -> None:
+        root = document(tmp_path, "fork").root
+        assert root["parent_reason"] == "fork"
+        assert root["parent_trajectory_id"] == PARENT_ID
+        assert "agent_id" not in ours(root)
+
+
+class TestRepeatedCallId:
+    def test_every_call_is_an_action_with_an_id_of_its_own(self, tmp_path: Path) -> None:
+        doc = document(tmp_path, "repeated_call_id")
+        assert [action["action_id"] for action in doc.actions()] == ["call_a", "call_a#2", "call_b"]
+        assert [action["arguments"]["cmd"] for action in doc.actions()] == ["ls", "ls -a", "pwd"]
+        assert ours(doc.action("call_a#2"))["call_id"] == "call_a"
+        assert "call_id" not in ours(doc.action("call_a"))
+
+    def test_each_output_reaches_the_call_it_answers(self, tmp_path: Path) -> None:
+        doc = document(tmp_path, "repeated_call_id")
+        assert [action["output"][0]["text"].splitlines()[-1] for action in doc.actions()] == [
+            "run 0",
+            "run 1",
+            "run 2",
+        ]
+
+    def test_without_response_ids_a_call_is_still_one_step(self, tmp_path: Path) -> None:
+        doc = document(tmp_path, "repeated_call_id")
+        agent_steps = [step for step in doc.root_steps if step["source"] == "agent"]
+        assert [len(step.get("actions", [])) for step in agent_steps] == [1, 1, 1, 0]
+        assert all("response_id" not in step["metrics"] for step in agent_steps)
+        assert [step["metrics"]["input_tokens"] for step in agent_steps] == [300, 301, 302, 310]
+
+
+class TestCompaction:
+    def test_it_is_a_system_step_with_the_summary(self, tmp_path: Path) -> None:
+        conversion, report = convert(tmp_path, ROLLOUTS["compaction"]())
+        doc = Document(conversion.trajectories_document)
+        steps = [step for step in doc.root_steps if "compaction" in step]
+        assert len(steps) == 1
+        step = steps[0]
+        assert step["source"] == "system"
+        assert step["compaction"]["boundary"] == "replace"
+        assert step["compaction"]["summary"].startswith("The user asked for a summary")
+        assert ours(step["compaction"]) == {
+            "window_number": 2,
+            "window_id": "window-2",
+            "compaction_response_id": "resp_compact",
+            "replacement_history_items": 1,
+        }
+        assert CodexFidelityGap.COMPACTION_UNHANDLED not in report.gaps_observed
+        assert doc.root_steps.index(step) == 2
+
+    @pytest.mark.parametrize("form", ["context_compacted", "ContextCompaction"])
+    def test_a_rollout_with_only_the_event_form_still_gets_the_step(
+        self, tmp_path: Path, form: str
+    ) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Go on.")
+        rollout.assistant("Going.")
+        rollout.close("resp_1", usage_block(100, 5))
+        if form == "context_compacted":
+            rollout.event("context_compacted")
+        else:
+            rollout.event("item_completed", item={"type": "ContextCompaction", "id": "cc_1"})
+        rollout.user("And then?")
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        assert ["compaction" in step for step in doc.root_steps] == [False, False, True, False]
+        assert conversion.findings == ()
+
+
+class TestStepSources:
+    def test_injected_context_is_a_system_step(self, tmp_path: Path) -> None:
+        doc = document(tmp_path, "injected_context_and_empty_message")
+        assert [step["source"] for step in doc.root_steps[:3]] == ["system", "system", "user"]
+        assert step_text(doc.root_steps[0]) == ENVIRONMENT_CONTEXT
+        assert ours(doc.root_steps[0])["role"] == "user"
+        assert ours(doc.root_steps[1])["content_kinds"] == ["goal.internal_context"]
+        assert "role" not in ours(doc.root_steps[2])
+
+    def test_what_a_person_typed_is_exactly_the_user_steps(self, tmp_path: Path) -> None:
+        doc = document(tmp_path, "injected_context_and_empty_message")
+        typed = [step_text(step) for step in doc.root_steps if step["source"] == "user"]
+        assert typed == ["Fix the flaky test."]
+
+    @pytest.mark.parametrize(
+        ("text", "kinds", "person"),
+        [
+            ("Fix it.", None, True),
+            ("<environment_context>x</environment_context>", None, False),
+            ("# AGENTS.md instructions for /work\nBe terse.", None, False),
+            ("<div>is this valid html?", None, True),
+            ("<b>bold</b> or <i>italic</i>?", None, True),
+            ("<environment_context>x</environment_context>", ["user.text"], True),
+            ("Keep going.", ["goal.internal_context"], False),
+            ("", None, True),
+        ],
+    )
+    def test_the_rule(self, text: str, kinds: list[str] | None, person: bool) -> None:
+        payload: dict[str, Any] = {
+            "role": "user",
+            "content": [{"type": "input_text", "text": text}],
+        }
+        if kinds is not None:
+            payload["internal_chat_message_metadata_passthrough"] = {"content_item_kinds": kinds}
+        assert typed_by_person(payload) is person
+
+    def test_an_empty_assistant_message_is_a_step_that_holds_its_call(self, tmp_path: Path) -> None:
+        doc = document(tmp_path, "injected_context_and_empty_message")
+        empty, answer = doc.root_steps[3:]
+        assert empty["source"] == "agent"
+        assert "content" not in empty
+        assert ours(empty)["empty_message"] is True
+        assert empty["metrics"]["input_tokens"] == 400
+        assert empty["metrics"]["response_id"] == "resp_1"
+        assert answer["metrics"]["input_tokens"] == 450
+        assert doc.root["final_metrics"]["total_input_tokens"] == 850
+
+
+class TestApproval:
+    def test_a_decision_the_rollout_states_is_the_actions_approval(self, tmp_path: Path) -> None:
+        doc = document(tmp_path, "approval")
+        denied = doc.action("call_clean")
+        assert denied["approval"] == {
+            "decision": "rejected",
+            "authority": "user",
+            "decision_time": "2026-11-02T10:00:09.000Z",
+        }
+        assert ours(denied)["approval_decision"] == "denied"
+
+    def test_a_request_with_no_answer_is_kept_without_a_decision(self, tmp_path: Path) -> None:
+        asked = document(tmp_path, "approval").action("call_deploy")
+        assert "approval" not in asked
+        assert ours(asked) == {
+            "item_type": "function_call",
+            "status": "completed",
+            "approval_event": "exec_approval_request",
+            "approval_reason": "writes outside the workspace",
+            "exit_code": 0,
+        }
+
+
+class TestReasoning:
+    def test_reasoning_items_are_reasoning_parts(self, tmp_path: Path) -> None:
+        step = document(tmp_path, "reasoning").root_steps[1]
+        summarized, sealed, text = step["content"]
+        assert summarized == {
+            "type": "reasoning",
+            "reasoning": {
+                "text": "The loop is quadratic.",
+                "summarized": True,
+                "signature": "gAAAA-sealed",
+            },
+        }
+        assert sealed == {"type": "reasoning", "reasoning": {"signature": "gAAAA-sealed"}}
+        assert text["text"] == "The loop is quadratic."
+        assert ours(text) == {"phase": "final_answer"}
+
+    def test_reasoning_tokens_are_inside_the_output_tokens(self, tmp_path: Path) -> None:
+        metrics = document(tmp_path, "reasoning").root_steps[1]["metrics"]
+        assert metrics["reasoning_tokens"] == 250
+        assert metrics["output_tokens"] == 300
+
+    def test_the_gap_it_closes_is_no_longer_reported(self, tmp_path: Path) -> None:
+        _conversion, report = convert(tmp_path, ROLLOUTS["reasoning"]())
+        assert report.gaps_observed == frozenset({CodexFidelityGap.NON_ITEM_RECORDS_DROPPED})
+
+
+class TestRollback:
+    def test_the_undone_turn_is_a_sibling_trajectory(self, tmp_path: Path) -> None:
+        doc = document(tmp_path, "rollback")
+        branch = f"{SESSION_ID}#rewind-1"
+        assert list(doc.trajectories) == [SESSION_ID, branch]
+        assert [step_text(step) for step in doc.root_steps] == [
+            "Name the function.",
+            "Call it parse.",
+            "Now rename it.",
+            "Renamed.",
+        ]
+        assert [step_text(step) for step in doc.steps[branch]] == ["Now delete it.", "Deleted."]
+        assert doc.trajectories[branch]["parent_reason"] == "rewind"
+        assert doc.trajectories[branch]["parent_trajectory_id"] == SESSION_ID
+        assert doc.trajectories[branch]["agent"]["name"] == "codex"
+
+    def test_the_undone_calls_tokens_leave_the_trunk(self, tmp_path: Path) -> None:
+        doc = document(tmp_path, "rollback")
+        assert doc.root["final_metrics"]["total_input_tokens"] == 300 + 330
+
+
+class TestStatusAndStopReason:
+    def test_an_aborted_turn_is_cancelled(self, tmp_path: Path) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Start the long job.")
+        rollout.assistant("Starting.", phase="commentary")
+        rollout.call("exec_command", {"cmd": "sleep 600"}, "call_sleep")
+        rollout.respond("resp_1", usage_block(200, 9))
+        rollout.event("turn_aborted", reason="interrupted")
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        assert doc.root["status"] == "cancelled"
+        assert doc.root_steps[-1]["stop_reason"] == "cancelled"
+        assert "end_time" not in doc.action("call_sleep")
+        assert conversion.findings == ()
+
+    def test_an_abort_before_any_output_leaves_the_last_turn_alone(self, tmp_path: Path) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Say hi.")
+        rollout.assistant("Hi.")
+        rollout.close("resp_1", usage_block(100, 2))
+        rollout.complete()
+        rollout.start_turn("turn-2")
+        rollout.user("Now wait.")
+        rollout.event("turn_aborted", reason="interrupted")
+        doc = Document(convert(tmp_path, rollout.records)[0].trajectories_document)
+        assert doc.root_steps[1]["stop_reason"] == "completed"
+        assert doc.root["status"] == "cancelled"
+
+    def test_an_open_turn_is_running(self, tmp_path: Path) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Begin.")
+        rollout.call("exec_command", {"cmd": "make"}, "call_make")
+        doc = Document(convert(tmp_path, rollout.records)[0].trajectories_document)
+        assert doc.root["status"] == "running"
+
+    def test_an_error_event_is_a_system_step_and_a_failed_trajectory(self, tmp_path: Path) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Begin.")
+        rollout.event("error", message="stream disconnected")
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        assert doc.root_steps[-1]["error"] == {"message": "stream disconnected"}
+        assert doc.root_steps[-1]["source"] == "system"
+        assert doc.root["status"] == "failed"
+        assert conversion.findings == ()
+
+
+class TestTokens:
+    """The inclusive rule, and the totals of a session whose provider excludes cache tokens."""
+
+    def test_input_tokens_that_exclude_the_cache_are_made_inclusive(self, tmp_path: Path) -> None:
+        doc = document(tmp_path, "exclusive_input_tokens")
+        first, second = (step["metrics"] for step in doc.root_steps if step["source"] == "agent")
+        assert (first["input_tokens"], first["cache_read_tokens"], first["cache_write_tokens"]) == (
+            10_576,
+            0,
+            10_574,
+        )
+        assert (
+            second["input_tokens"],
+            second["cache_read_tokens"],
+            second["cache_write_tokens"],
+        ) == (
+            10_657,
+            10_574,
+            81,
+        )
+        assert ours(first) == {"total_tokens": 10_603, "reported_input_tokens": 2}
+
+    def test_the_session_total_is_the_sum_of_its_calls(self, tmp_path: Path) -> None:
+        totals = document(tmp_path, "exclusive_input_tokens").root["final_metrics"]
+        assert totals["total_input_tokens"] == 10_576 + 10_657
+        assert totals["total_cache_read_tokens"] == 10_574
+        assert totals["total_cache_write_tokens"] == 10_655
+        assert totals["total_output_tokens"] == 39
+        assert totals["total_input_tokens"] >= (
+            totals["total_cache_read_tokens"] + totals["total_cache_write_tokens"]
+        )
+
+    def test_the_uncached_remainder_is_priced_as_input(self, tmp_path: Path) -> None:
+        exclusive = document(tmp_path / "x", "exclusive_input_tokens").root_steps[1]["metrics"]
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Read the file.")
+        rollout.call("exec_command", {"cmd": "cat notes.txt"}, "call_read")
+        rollout.close("resp_1", usage_block(10_576, 27, cache_write=10_574))
+        inclusive = Document(convert(tmp_path / "i", rollout.records)[0].trajectories_document)
+        assert exclusive["cost_usd"] == inclusive.root_steps[1]["metrics"]["cost_usd"]
+
+    @pytest.mark.parametrize(
+        ("usage", "input_tokens", "reported"),
+        [
+            (usage_block(1200, 40, cached=1000, cache_write=150), 1200, None),
+            (usage_block(2, 27, cache_write=10_574, exclusive=True), 10_576, 2),
+            (usage_block(9000, 5, cached=4000, exclusive=True), 13_000, 9000),
+            ({"input_tokens": 3, "cached_input_tokens": 500, "output_tokens": 1}, 503, 3),
+            ({"input_tokens": 700, "output_tokens": 9, "total_tokens": 99_999}, 700, None),
+            (usage_block(0, 0), 0, None),
+        ],
+    )
+    def test_how_a_usage_block_is_read(
+        self, usage: dict[str, int], input_tokens: int, reported: int | None
+    ) -> None:
+        normalized = normalize_usage(usage)
+        assert normalized is not None
+        assert normalized.input_tokens == input_tokens
+        assert normalized.reported_input_tokens == reported
+        assert normalized.input_tokens >= (normalized.cache_read_tokens or 0) + (
+            normalized.cache_write_tokens or 0
+        )
+
+    def test_reasoning_never_exceeds_output(self) -> None:
+        normalized = normalize_usage(
+            {"input_tokens": 10, "output_tokens": 4, "reasoning_output_tokens": 9}
+        )
+        assert normalized is not None
+        assert (normalized.output_tokens, normalized.reasoning_tokens) == (9, 9)
+        assert normalize_usage("not a usage block") is None
+
+    def test_a_repeated_token_count_closes_nothing(self, tmp_path: Path) -> None:
+        rollout = Rollout(usage_records=False)
+        rollout.start_turn()
+        rollout.user("Two things.")
+        rollout.assistant("First.", phase=None)
+        rollout.close("unused", usage_block(100, 5))
+        rollout.assistant("Second,", phase=None)
+        rollout.token_count()
+        rollout.assistant("continued.", phase=None)
+        rollout.close("unused", usage_block(120, 7))
+        doc = Document(convert(tmp_path, rollout.records)[0].trajectories_document)
+        agent_steps = [step for step in doc.root_steps if step["source"] == "agent"]
+        assert [step_text(step) for step in agent_steps] == ["First.", "Second,\n\ncontinued."]
+        assert [step["metrics"]["input_tokens"] for step in agent_steps] == [100, 120]
+        assert doc.root["final_metrics"]["total_input_tokens"] == 220
+
+    def test_a_usage_record_with_no_items_is_a_step_of_its_own(self, tmp_path: Path) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Hello.")
+        rollout.assistant("Hi.")
+        rollout.close("resp_1", usage_block(100, 5))
+        rollout.close("resp_2", usage_block(40, 0))
+        doc = Document(convert(tmp_path, rollout.records)[0].trajectories_document)
+        first, second = doc.root_steps[1:]
+        assert first["metrics"]["input_tokens"] == 100
+        assert second["metrics"] | {"response_id": "resp_2"} == second["metrics"]
+        assert second["metrics"]["input_tokens"] == 40
+        assert ours(second) == {"response_without_items": True}
+
+    def test_a_cost_the_rollout_reports_is_the_sessions_cost(self, tmp_path: Path) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Hello.")
+        rollout.assistant("Hi.")
+        rollout.respond("resp_1", usage_block(100, 5, cached=60))
+        rollout.token_count(total_cost=0.25)
+        conversion, _report = convert(tmp_path, rollout.records)
+        totals = Document(conversion.trajectories_document).root["final_metrics"]
+        assert totals["total_cost_usd"] == 0.25
+        assert totals["cost_source"] == "reported"
+        assert totals["total_input_tokens"] == 100
+        assert totals["total_cache_read_tokens"] == 60
+        assert conversion.findings == ()
+
+    def test_a_model_the_table_does_not_price_has_no_cost(self, tmp_path: Path) -> None:
+        rollout = Rollout()
+        rollout.start_turn(model="made-up-model-9")
+        rollout.user("Hello.")
+        rollout.assistant("Hi.")
+        rollout.close("resp_1", usage_block(100, 5))
+        metrics = Document(convert(tmp_path, rollout.records)[0].trajectories_document).root_steps[
+            1
+        ]["metrics"]
+        assert "cost_usd" not in metrics
+        assert "cost_source" not in metrics
+
+
+class TestCompressedRollout:
+    @pytest.mark.parametrize("name", sorted(ROLLOUTS))
+    def test_it_converts_to_the_same_bytes_as_the_plain_rollout(
+        self, tmp_path: Path, name: str
+    ) -> None:
+        plain, plain_report = convert(tmp_path / "plain", ROLLOUTS[name]())
+        packed, packed_report = convert(tmp_path / "zst", ROLLOUTS[name](), compressed=True)
+        assert packed.events_document == plain.events_document
+        assert packed.trajectories_document == plain.trajectories_document
+        assert packed.edges_lines == plain.edges_lines
+        assert packed.events_lines == plain.events_lines
+        assert packed_report == plain_report
+
+
+class TestSidecars:
+    def test_images_go_to_the_blob_store(self, tmp_path: Path) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.item(
+            "message",
+            id="msg_image",
+            role="user",
+            content=[
+                {"type": "input_text", "text": "What is this?"},
+                {"type": "input_image", "image_url": f"data:image/png;base64,{PNG}"},
+            ],
+        )
+        rollout.call("view_image", {"path": "shot.png"}, "call_view")
+        rollout.output(
+            "call_view", [{"type": "input_image", "image_url": f"data:image/png;base64,{PNG}"}]
+        )
+        rollout.close("resp_1", usage_block(100, 5))
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        assert len(conversion.blobs) == 1
+        blob = conversion.blobs[0].ref
+        entry = {"media_type": "image/png", "sha256": blob.sha256, "bytes": blob.byte_count}
+        assert ours(doc.root_steps[0])["images"] == [entry | {"width": 1, "height": 1}]
+        assert ours(doc.action("call_view"))["images"] == [entry | {"width": 1, "height": 1}]
+        assert PNG.encode() not in conversion.events_document
+        assert blob.sha256 in step_text(doc.root_steps[0])
+        assert conversion.findings == ()
+
+    def test_session_events_and_edges_are_the_ones_the_v1_use_case_writes(
+        self, tmp_path: Path
+    ) -> None:
+        from atif_converter.application.convert_codex import convert_codex_and_audit
+
+        path = write_rollout(tmp_path, ROLLOUTS["compaction"]())
+        v1, _ = convert_codex_and_audit(path)
+        v2, _ = emit_codex_v2(path)
+        assert v2.edges_lines == v1.edges_lines
+        assert v2.events_lines == v1.events_lines
+        assert len(v2.events_lines) == 2
+
+
+class TestRefusals:
+    def test_a_rollout_with_no_step_is_empty(self, tmp_path: Path) -> None:
+        with pytest.raises(EmptySessionError):
+            convert(tmp_path, Rollout().records)
+
+    def test_an_output_with_no_call_declares_its_action(self, tmp_path: Path) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Go.")
+        rollout.output("call_lost", "Process exited with code 3\nOutput:\nboom\n")
+        conversion, _report = convert(tmp_path, rollout.records)
+        action = Document(conversion.trajectories_document).action("call_lost")
+        assert action["name"] == "unknown"
+        assert action["errored"] is True
+        assert ours(action) == {"item_type": "function_call_output", "exit_code": 3}
+        assert conversion.findings == ()
+
+
+class TestSdkAdapter:
+    def test_the_registered_adapter_writes_the_emitters_events(self, tmp_path: Path) -> None:
+        path = write_rollout(tmp_path, ROLLOUTS["code_mode"]())
+        destination = tmp_path / "out.atif-e.jsonl"
+        adapter: Any = adapters.get_adapter(ADAPTER_CODEX)
+        adapter.import_path(path, destination)
+        conversion, _report = emit_codex_v2(path)
+        assert destination.read_bytes() == conversion.events_document
