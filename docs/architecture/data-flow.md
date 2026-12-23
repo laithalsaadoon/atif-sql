@@ -158,7 +158,7 @@ sequenceDiagram
    the base views, the embeddings surface, the macros, the authorship macro with its views and the
    `session_briefs` macro, the `find_text` macro, the analytics views, and the analytics macros.
    Each later stage binds against the earlier one at `CREATE` time
-   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2617-2639`).
+   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2625-2647`).
 6. On the per-session path, the raw readers materialize `meta.json`, the edges, and
    `loss_report.json` as TEMP TABLEs over `<corpus_root>/sessions/`. An old-layout session whose
    own Parquet files are current is read lazily with `read_parquet`, and every other session is
@@ -260,7 +260,7 @@ a model.
    (`packages/atif-cli/src/atif_cli/find.py:67-78`, `:247`).
 5. `read` resolves the id or prefix against `steps` (`packages/atif-cli/src/atif_cli/read.py:650`),
    plans the window of steps (`:214`), reads it through the `transcript` table macro (`:611`,
-   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2442`), and shares a character
+   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2450`), and shares a character
    budget across the steps (`packages/atif-cli/src/atif_cli/read.py:391`). It prints what it cut
    and the flags that continue.
 6. `describe` checks the name against the static catalog, then reads the view's columns, row

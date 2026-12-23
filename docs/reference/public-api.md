@@ -240,7 +240,7 @@ notice it wrote itself, which is in neither count. Claude Haiku 5.5 is priced by
 its row is the rate for a prompt of up to 100,000 tokens, so a longer prompt is under-charged.
 `sessions.total_cost_usd` doesn't read this table; it comes from the converter's vendored prices.
 
-`packages/atif-duck/src/atif_duck/domain/catalog.py:1010-1031`
+`packages/atif-duck/src/atif_duck/domain/catalog.py:1012-1033`
 
 ### `DomainError`
 
@@ -837,7 +837,7 @@ parquet, so on a corpus it wrote that is every session: the cost is O(sessions)
 per connection and a caller should reuse one connection per process. With `lake`, a `LakeReader`,
 the raw relations are views over the lake's tables and nothing loads eagerly.
 
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2526-2645`
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2534-2653`
 
 ### `register_macros`
 
@@ -854,7 +854,7 @@ Creates the macros the static catalog declares. It runs after `register_views`, 
 binds a macro body when the macro is created. `skip_vss=True` leaves out `semantic_search` for a
 connection with no embeddings surface.
 
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2209-2506`
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2209-2514`
 
 ### `register_raw`
 

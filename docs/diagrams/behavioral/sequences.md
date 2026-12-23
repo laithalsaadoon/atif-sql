@@ -128,8 +128,8 @@ Sources, in dispatch order:
   `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1305`, which loads the extension without
   installing it and attaches the published catalog copy read-only (`:1325-1326`), and returns the
   reason when the lake can't serve the corpus (`:1332-1342`).
-- atif_duck register: `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2526`, whose
-  order is fixed at `:2617-2639`: `register_lake_raw`
+- atif_duck register: `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2534`, whose
+  order is fixed at `:2625-2647`: `register_lake_raw`
   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1351`) when a lake is attached and
   `register_raw` (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:710`) otherwise,
   then `register_views` `:1174`, `register_vss` `:1893`, `register_macros` `:2209`,
@@ -202,7 +202,7 @@ Sources, in dispatch order:
   none and names only a view the static catalog lists.
 - DuckDB in-process: the `find_text` macro at
   `packages/atif-duck/src/atif_duck/infrastructure/find_text.py:136` and the `transcript` macro at
-  `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2442`.
+  `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2450`.
 
 ## `analyze`: one judgment stage
 
