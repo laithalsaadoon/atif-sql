@@ -367,6 +367,40 @@ def fork() -> list[dict[str, Any]]:
     return rollout.records
 
 
+def fork_with_copied_history() -> list[dict[str, Any]]:
+    """A person's fork whose rollout opens with the records copied from its parent thread."""
+    rollout = Rollout(forked_from_id=PARENT_ID, source="cli", originator="codex-tui")
+    rollout.add(
+        "session_meta",
+        {
+            "id": PARENT_ID,
+            "cwd": "/work/demo",
+            "originator": "codex-tui",
+            "cli_version": CLI_VERSION,
+            "source": "cli",
+            "model_provider": PROVIDER,
+        },
+    )
+    rollout.event("thread_settings_applied", thread_id=PARENT_ID, thread_settings={"model": MODEL})
+    rollout.start_turn("turn-parent")
+    rollout.user("The parent's question, copied.")
+    rollout.call("exec_command", {"cmd": "echo parent"}, "call_parent")
+    rollout.respond("resp_parent_1", usage_block(5000, 100, cached=4000))
+    rollout.output("call_parent", "Process exited with code 0\nOutput:\nparent\n")
+    rollout.token_count()
+    rollout.assistant("The parent's answer, copied.", phase=None)
+    rollout.close("resp_parent_2", usage_block(5200, 40, cached=5000))
+    rollout.event(
+        "thread_settings_applied", thread_id=rollout.session_id, thread_settings={"model": MODEL}
+    )
+    rollout.start_turn()
+    rollout.user("Try the other approach.")
+    rollout.assistant("Trying it.", phase=None)
+    rollout.close("resp_1", usage_block(500, 10))
+    rollout.complete()
+    return rollout.records
+
+
 def compaction() -> list[dict[str, Any]]:
     """A turn, a compaction (the record, and the item that reports it), another turn."""
     rollout = Rollout()
@@ -515,6 +549,7 @@ ROLLOUTS: dict[str, Callable[[], list[dict[str, Any]]]] = {
     "code_mode": code_mode,
     "subagent_with_inherited_prefix": subagent_with_inherited_prefix,
     "fork": fork,
+    "fork_with_copied_history": fork_with_copied_history,
     "compaction": compaction,
     "repeated_call_id": repeated_call_id,
     "injected_context_and_empty_message": injected_context_and_empty_message,

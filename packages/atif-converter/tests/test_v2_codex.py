@@ -359,6 +359,59 @@ class TestSubagent:
         assert "agent_id" not in ours(root)
 
 
+class TestForkWithCopiedHistory:
+    """A fork's rollout can open with its parent's records: their steps say where they are from."""
+
+    def test_the_copied_steps_name_the_thread_they_came_from(self, tmp_path: Path) -> None:
+        doc = document(tmp_path, "fork_with_copied_history")
+        assert [
+            (step["source"], step_text(step), step.get("original_trajectory_id"))
+            for step in doc.root_steps
+        ] == [
+            ("user", "The parent's question, copied.", PARENT_ID),
+            ("agent", "", PARENT_ID),
+            ("agent", "The parent's answer, copied.", PARENT_ID),
+            ("user", "Try the other approach.", None),
+            ("agent", "Trying it.", None),
+        ]
+        assert {step.get("original_trajectory_reason") for step in doc.root_steps[:3]} == {"fork"}
+        assert doc.root["parent_reason"] == "fork"
+        assert doc.root["parent_trajectory_id"] == PARENT_ID
+        assert ours(doc.root)["copied_record_count"] == 12
+
+    def test_the_sessions_totals_are_the_forks_own(self, tmp_path: Path) -> None:
+        doc = document(tmp_path, "fork_with_copied_history")
+        assert_totals_are_the_documents(doc)
+        assert doc.session["final_metrics"]["total_input_tokens"] == 500
+        assert doc.session["final_metrics"]["total_llm_calls"] == 1
+        assert doc.root["final_metrics"]["total_input_tokens"] == 5000 + 5200 + 500
+
+    def test_what_the_copy_left_open_ends_with_it(self, tmp_path: Path) -> None:
+        doc = document(tmp_path, "fork_with_copied_history")
+        copied_answer, own_answer = doc.root_steps[2], doc.root_steps[4]
+        assert copied_answer["metrics"]["response_id"] == "resp_parent_2"
+        assert own_answer["metrics"]["response_id"] == "resp_1"
+        assert own_answer["model"]["name"] == MODEL
+        assert ours(own_answer)["turn_id"] == "turn-1"
+
+    def test_a_settings_event_in_a_fork_that_copied_nothing_marks_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        rollout = Rollout(forked_from_id=PARENT_ID, source="cli", originator="codex-tui")
+        rollout.start_turn()
+        rollout.user("Try the other approach.")
+        rollout.assistant("Trying it.")
+        rollout.close("resp_1", usage_block(500, 10))
+        rollout.event(
+            "thread_settings_applied", thread_id=SESSION_ID, thread_settings={"model": MODEL}
+        )
+        rollout.complete()
+        doc = Document(convert(tmp_path, rollout.records)[0].trajectories_document)
+        assert all("original_trajectory_id" not in step for step in doc.root_steps)
+        assert "copied_record_count" not in ours(doc.root)
+        assert doc.session["final_metrics"]["total_input_tokens"] == 500
+
+
 class TestRepeatedCallId:
     def test_every_call_is_an_action_with_an_id_of_its_own(self, tmp_path: Path) -> None:
         doc = document(tmp_path, "repeated_call_id")

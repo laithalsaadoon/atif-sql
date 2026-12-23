@@ -544,16 +544,26 @@ class _Planner:
         return plan
 
 
-def plan_calls(records: Sequence[Any], own: Sequence[bool], keys: Sequence[str]) -> CallPlan:
+def plan_calls(
+    records: Sequence[Any],
+    own: Sequence[bool],
+    keys: Sequence[str],
+    *,
+    copied_end: int | None = None,
+) -> CallPlan:
     """Read ``records`` once and say what the emitter must know ahead of each one.
 
     ``own`` marks the records that are the rollout's own (a sub-agent's
     inherited records are not read), and ``keys`` names each record the way
-    ``edges.jsonl`` does.
+    ``edges.jsonl`` does. ``copied_end`` is the position of the first record
+    after the ones a fork copied from its parent thread: what is open there
+    is the parent's, and ends there as it does where a turn begins.
     """
     planner = _Planner(keys)
     item_ids: dict[int, str] = {}
     for position, record in enumerate(records):
+        if position == copied_end:
+            planner.turn_boundary()
         if not own[position] or not isinstance(record, dict):
             continue
         entry: dict[str, Any] = record

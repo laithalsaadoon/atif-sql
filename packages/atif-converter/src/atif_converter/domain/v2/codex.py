@@ -75,6 +75,28 @@ for a contextual user message reads
 An assistant message with no text still is a step: the model call behind it
 used tokens, and its metrics need a step of their own.
 
+Forks
+-----
+A thread a person forked from another names it in ``forked_from_id``. Codex
+writes a fork's rollout one of two ways (``codex-rs/core/src/session/mod.rs``
+at ``rust-v0.179.0``, where a session starts from forked history). It keeps
+the parent's records behind ``history_base`` and writes none of them. Or it
+copies them into the fork's own rollout, the parent's ``session_meta`` among
+them (``codex-rs/rollout/src/recorder.rs`` reads the first ``session_meta``
+as the rollout's and says the later ones can be copied fork history), and
+ends the copy, in the same write, with a ``thread_settings_applied`` event
+that names the fork.
+
+So the copied records are the ones between the rollout's own ``session_meta``
+and the first ``thread_settings_applied`` event whose ``thread_id`` is the
+rollout's, when a ``session_meta`` of another thread is among them. Their
+steps are written and stamped ``original_trajectory_id`` (the thread forked
+from) with ``original_trajectory_reason: "fork"``, which is how ATIF marks
+the prefix of a fork that stands alone: the trajectory is whole, and the
+session's totals, which count native steps only, are the fork's own. What
+the copy left open ends where it ends. A rollout without both markers holds
+no copied record the emitter can tell from its own.
+
 Raw field to ATIF v2
 --------------------
 ==========================================  ====================================================
@@ -96,6 +118,9 @@ raw                                         ATIF v2
 ``source.subagent`` with                    ``parent_reason: "subagent"``,
 ``thread_spawn.parent_thread_id``           ``parent_trajectory_id``
 ``forked_from_id`` (not a sub-agent)        ``parent_reason: "fork"``, ``parent_trajectory_id``
+the records a fork copied from its parent   steps with ``original_trajectory_id`` and
+                                            ``original_trajectory_reason: "fork"``;
+                                            ``trajectory.extensions[ns].copied_record_count``
 ``originator``, ``thread_source``,          ``trajectory.extensions[ns]`` under the same names
 ``history_mode``, ``agent_nickname``,       (``thread_spawn.depth`` as ``spawn_depth``)
 ``agent_path``, ``agent_role``,
@@ -253,6 +278,8 @@ COMPACTION_HISTORY_ITEMS: Final = "replacement_history_items"
 TRAJECTORY_SPAWN_DEPTH: Final = "spawn_depth"
 TRAJECTORY_FORKED_FROM: Final = "forked_from_id"
 TRAJECTORY_INHERITED_RECORDS: Final = "inherited_record_count"
+#: On the trajectory of a fork: how many records its rollout copied from its parent's.
+TRAJECTORY_COPIED_RECORDS: Final = "copied_record_count"
 TRAJECTORY_AGENT_MESSAGES: Final = "agent_message_count"
 TRAJECTORY_ADDITIONAL_TOOLS: Final = "additional_tools_count"
 #: ``link_source`` of a sub-agent rollout: its own ``session_meta`` names the parent.
@@ -308,8 +335,26 @@ _APPROVED: Final = frozenset(
 _REJECTED: Final = frozenset({"denied", "abort", "reject", "rejected", "deny"})
 _TIMED_OUT: Final = frozenset({"timed_out", "timeout"})
 
+#: The event Codex writes when a thread's settings are applied; one that names
+#: a fork ends the records the fork copied (module docstring).
+_SETTINGS_APPLIED: Final = "thread_settings_applied"
 #: The events that begin a turn: a compaction's records never span one.
 _TURN_STARTS: Final = frozenset({"task_started", "turn_started"})
+
+
+@dataclass(frozen=True, slots=True)
+class CopiedPrefix:
+    """The records a fork's rollout copied from the thread it was forked from (module docstring)."""
+
+    #: The thread they were copied from.
+    source: str
+    #: The position of the rollout's own ``session_meta``, which they follow.
+    start: int
+    #: The position of the ``thread_settings_applied`` event that ends them.
+    end: int
+
+    def holds(self, position: int) -> bool:
+        return self.start < position < self.end
 
 
 @dataclass(frozen=True, slots=True)
@@ -502,12 +547,19 @@ def _decision(raw: Any) -> tuple[str | None, str | None]:
     return None, stated
 
 
+def _is_subagent(meta: dict[str, Any]) -> bool:
+    return (
+        _obj(meta.get("source")).get("subagent") is not None
+        or meta.get("thread_source") == "subagent"
+    )
+
+
 def _lineage(meta: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """``(the lineage members of the trajectory patch, the members kept under the namespace)``."""
     source = meta.get("source")
     subagent = _obj(source).get("subagent")
     spawn = _obj(_obj(subagent).get("thread_spawn"))
-    is_subagent = subagent is not None or meta.get("thread_source") == "subagent"
+    is_subagent = _is_subagent(meta)
     forked_from = _text(meta.get("forked_from_id"))
     parent = _text(spawn.get("parent_thread_id")) or _text(meta.get("parent_thread_id"))
 
@@ -574,6 +626,7 @@ class _Emitter:
         blobs: BlobIndex,
         compactions: frozenset[int],
         step_keys: dict[int, StepKey],
+        copied: CopiedPrefix | None = None,
     ) -> None:
         self.session_id = session_id
         self._step_keys = step_keys
@@ -584,6 +637,7 @@ class _Emitter:
         self._plan = plan
         self._blobs = blobs
         self._compactions = compactions
+        self._copied = copied
         self._uses: dict[str, int] = {}
         self._now = _EPOCH
         self._moment: datetime | None = None
@@ -665,6 +719,14 @@ class _Emitter:
         branch = None
         if not patch and self._pending_branch is not None:
             branch, self._pending_branch = self._pending_branch, None
+        if not patch and self._copied is not None and self._copied.holds(position):
+            # Only an event with content is stamped: one that states metrics or a
+            # stop reason alone joins its step by what it leaves unsaid.
+            step = {
+                **step,
+                "original_trajectory_id": self._copied.source,
+                "original_trajectory_reason": REASON_FORK,
+            }
         event_id = self._event_id(self._keys[position])
         self.events.append(
             step_event(
@@ -772,6 +834,12 @@ class _Emitter:
     # --- records --------------------------------------------------------------
     def feed(self, position: int, record: dict[str, Any]) -> None:
         self._now = self._stamp(record.get("timestamp"))
+        if self._copied is not None and position == self._copied.end:
+            # The copied records end here: the turn and the call they left open are the parent's.
+            self._call_ended(abandoned=True)
+            self._turn_id = None
+            self._turn_has_agent = False
+            self._last_response_id = None
         payload = _obj(record.get("payload"))
         record_type = record.get("type")
         kind = payload.get("type")
@@ -1253,12 +1321,48 @@ def _compaction_steps(records: Sequence[Any], own: Sequence[bool]) -> frozenset[
     return frozenset(chosen)
 
 
-def _counts(records: Sequence[Any], own: Sequence[bool]) -> dict[str, int]:
-    """The trajectory's counts of what no event is built from."""
+def _copied_prefix(
+    records: Sequence[Any], own: Sequence[bool], meta_position: int | None, meta: dict[str, Any]
+) -> CopiedPrefix | None:
+    """The records a person's fork copied from its parent thread, if its rollout holds them."""
+    forked_from, own_id = _text(meta.get("forked_from_id")), _text(meta.get("id"))
+    if meta_position is None or forked_from is None or own_id is None or _is_subagent(meta):
+        return None
+    holds_another_thread = False
+    for position in range(meta_position + 1, len(records)):
+        record = records[position]
+        if not own[position] or not isinstance(record, dict):
+            continue
+        entry: dict[str, Any] = record  # pyright: ignore[reportUnknownVariableType]
+        payload = _obj(entry.get("payload"))
+        if entry.get("type") == "session_meta":
+            holds_another_thread = holds_another_thread or _text(payload.get("id")) not in {
+                None,
+                own_id,
+            }
+        elif (
+            entry.get("type") == "event_msg"
+            and payload.get("type") == _SETTINGS_APPLIED
+            and payload.get("thread_id") == own_id
+        ):
+            if not holds_another_thread:
+                return None
+            return CopiedPrefix(source=forked_from, start=meta_position, end=position)
+    return None
+
+
+def _counts(
+    records: Sequence[Any], own: Sequence[bool], copied: CopiedPrefix | None
+) -> dict[str, int]:
+    """The trajectory's counts of what no event is built from, and of what a fork copied."""
     counts: dict[str, int] = {}
     inherited = sum(1 for flag in own if not flag)
     if inherited:
         counts[TRAJECTORY_INHERITED_RECORDS] = inherited
+    if copied is not None:
+        counts[TRAJECTORY_COPIED_RECORDS] = sum(
+            1 for position in range(copied.start + 1, copied.end) if own[position]
+        )
     for position, record in enumerate(records):
         if not own[position] or not isinstance(record, dict):
             continue
@@ -1304,7 +1408,8 @@ def codex_events(
     )
     meta = _obj(_obj(records[meta_position]).get("payload")) if meta_position is not None else {}
     session_id = _text(meta.get("id")) or fallback_session_id
-    plan = plan_calls(records, own, keys)
+    copied = _copied_prefix(records, own, meta_position, meta)
+    plan = plan_calls(records, own, keys, copied_end=None if copied is None else copied.end)
     emitter = _Emitter(
         session_id,
         keys,
@@ -1312,6 +1417,7 @@ def codex_events(
         blob_index or BlobIndex(),
         _compaction_steps(records, own),
         codex_step_keys(records, own, keys),
+        copied,
     )
     first_time = next(
         (
@@ -1321,7 +1427,7 @@ def codex_events(
         ),
         None,
     )
-    emitter.header(meta_position, meta, first_time, _counts(records, own))
+    emitter.header(meta_position, meta, first_time, _counts(records, own, copied))
     for position, record in enumerate(records):
         if own[position] and isinstance(record, dict):
             emitter.feed(position, record)  # pyright: ignore[reportUnknownArgumentType]

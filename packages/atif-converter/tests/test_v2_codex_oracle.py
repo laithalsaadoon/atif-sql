@@ -107,6 +107,7 @@ DIFFERENCES: Final[dict[str, dict[str, tuple[str, str]]]] = {
         "cost": COST,
     },
     "fork": {"response_ids": RESPONSE_IDS, "cost": COST},
+    "fork_with_copied_history": {"response_ids": RESPONSE_IDS, "cost": COST},
     "compaction": {"response_ids": RESPONSE_IDS, "cost": COST},
     "repeated_call_id": {
         "steps": ONE_ACTION_PER_ID,
