@@ -356,7 +356,7 @@ def _pair_compactions(records: Sequence[Record]) -> dict[int, int]:
             if boundary is not None:
                 pairs[boundary] = index
             boundary = None
-        elif record.get("type") in {"user", "assistant"}:
+        elif text_of(record.get("type")) in {"user", "assistant"}:
             boundary = None
     return pairs
 
@@ -408,7 +408,7 @@ def _continued_meta(records: Sequence[Record]) -> set[str]:
         if uuid is None or uuid in parents:
             continue
         parents[uuid] = record.get("logicalParentUuid") or record.get("parentUuid")
-        kind = record.get("type")
+        kind = text_of(record.get("type"))
         if kind in {"user", "assistant"} or _is_boundary(record) or _makes_step(record):
             writers[uuid] = kind == "user" and record.get("isMeta") is True
     return continued
@@ -1175,7 +1175,7 @@ class _Emitter:
     # ------------------------------------------------------------------ system records
 
     def _system(self, walk: _Walk, index: int, record: Record) -> None:
-        subtype = record.get("subtype")
+        subtype = text_of(record.get("subtype"))
         if subtype not in {"compact_boundary", "api_error"}:
             return
         uuid = text_of(record.get("uuid"))

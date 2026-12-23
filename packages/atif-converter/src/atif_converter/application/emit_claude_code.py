@@ -152,7 +152,9 @@ def _loss_report(
     step_systems = sum(
         1
         for record in records
-        if record.get("type") == "system" and record.get("subtype") in _STEP_SUBTYPES
+        if record.get("type") == "system"
+        and isinstance(record.get("subtype"), str)
+        and record.get("subtype") in _STEP_SUBTYPES
     )
     converted = step_systems + sum(
         count

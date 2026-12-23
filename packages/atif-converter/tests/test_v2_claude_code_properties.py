@@ -19,6 +19,11 @@ For every one of them:
 * no step starts before the step written before it in its trajectory;
 * the document's token totals are the sum over the session's responses.
 
+And for records of any JSON shape under the record types, subtypes and block
+types Claude Code uses, in the main transcript, a subagent's and its sidecar,
+the use case either converts or refuses with one of the converter's own
+errors.
+
 The examples are derandomized, so the gate runs the same sessions every time.
 """
 
@@ -27,7 +32,9 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any, cast
 
 from hypothesis import HealthCheck, given, settings, strategies as st
 from v2_claude_code_fixtures import (
@@ -35,7 +42,10 @@ from v2_claude_code_fixtures import (
     Document,
     Log,
     Record,
+    Session,
     read_document,
+    sidecar_path,
+    subagent_path,
     text,
     thinking,
     tool_result,
@@ -43,7 +53,9 @@ from v2_claude_code_fixtures import (
     usage,
 )
 
+from atif_converter.application.emit_claude_code import emit_claude_code_v2
 from atif_converter.application.v2_conversion import build_documents
+from atif_converter.domain.errors import DomainError
 from atif_converter.domain.v2.claude_code import (
     ClaudeCodeSession,
     Emission,
@@ -476,3 +488,130 @@ def test_token_totals_are_the_sum_over_responses(session: Generated) -> None:
     for total, parts in _TOKEN_FIELDS:
         expected = sum(tokens[part] for _count, tokens in last.values() for part in parts)
         assert totals.get(total, 0) == expected, total
+
+
+# --- records of any shape ---------------------------------------------------------
+
+_LOOSE_KEYS = [
+    "type",
+    "subtype",
+    "uuid",
+    "parentUuid",
+    "logicalParentUuid",
+    "id",
+    "tool_use_id",
+    "name",
+    "role",
+    "content",
+    "text",
+    "thinking",
+    "input",
+    "usage",
+    "input_tokens",
+    "model",
+    "stop_reason",
+    "agentId",
+    "toolUseId",
+    "toolUseResult",
+    "isMeta",
+    "isSidechain",
+    "isCompactSummary",
+    "compactMetadata",
+    "requestId",
+    "cwd",
+    "is_error",
+    "source",
+    "data",
+]
+LOOSE_VALUES = st.recursive(
+    st.one_of(
+        st.none(),
+        st.booleans(),
+        st.integers(-(2**70), 2**70),
+        st.text(max_size=12),
+        st.sampled_from(
+            ["u1", "u2", "a1", "toolu_a", "msg_1", "aaa", "user", "assistant", "Bash", "Agent"]
+        ),
+        st.sampled_from(["2026-11-02T10:00:00Z", "2026-11-02T09:59:00Z"]),
+    ),
+    lambda inner: st.one_of(
+        st.lists(inner, max_size=3),
+        st.dictionaries(st.sampled_from(_LOOSE_KEYS), inner, max_size=5),
+    ),
+    max_leaves=12,
+)
+#: Record types, subtypes and block types as Claude Code writes them, and as a number and a list.
+LOOSE_RECORD_TYPES = st.sampled_from(
+    ["user", "assistant", "system", "summary", "attachment", "progress", 7, ["a list"]]
+)
+LOOSE_SUBTYPES = st.sampled_from(
+    ["compact_boundary", "api_error", "turn_duration", None, 7, ["a list"]]
+)
+LOOSE_BLOCK_TYPES = st.sampled_from(
+    [
+        "text",
+        "thinking",
+        "redacted_thinking",
+        "tool_use",
+        "tool_result",
+        "image",
+        "code",
+        7,
+        ["a list"],
+    ]
+)
+
+
+@st.composite
+def loose_transcripts(draw: st.DrawFn) -> list[Any]:
+    """Records with Claude Code's types and anything at all inside them."""
+    records: list[Any] = []
+    for _ in range(draw(st.integers(1, 8))):
+        message = draw(LOOSE_VALUES)
+        if isinstance(message, dict):
+            blocks: list[Any] = []
+            for _block in range(draw(st.integers(0, 3))):
+                block = draw(LOOSE_VALUES)
+                if isinstance(block, dict):
+                    block = {**block, "type": draw(LOOSE_BLOCK_TYPES)}
+                blocks.append(block)
+            message = {**message, "content": draw(st.one_of(st.just(blocks), LOOSE_VALUES))}
+        record = draw(st.dictionaries(st.sampled_from(_LOOSE_KEYS), LOOSE_VALUES, max_size=4))
+        records.append(
+            {
+                **record,
+                "type": draw(LOOSE_RECORD_TYPES),
+                "subtype": draw(LOOSE_SUBTYPES),
+                "uuid": draw(st.one_of(st.sampled_from(["u1", "u2", "u3", "u4"]), LOOSE_VALUES)),
+                "parentUuid": draw(st.one_of(st.sampled_from(["u1", "u2", "u3"]), LOOSE_VALUES)),
+                "timestamp": draw(LOOSE_VALUES),
+                "message": message,
+            }
+        )
+    return records
+
+
+@st.composite
+def loose_sessions(draw: st.DrawFn) -> Session:
+    """A main transcript, and sometimes a subagent's with its sidecar, of records of any shape."""
+    session = Session(main=draw(loose_transcripts()))
+    if draw(st.booleans()):
+        session.side[subagent_path("aaa")] = draw(loose_transcripts())
+        if draw(st.booleans()):
+            # A sidecar is whatever its file parses to, which need not be an object.
+            session.sidecars[sidecar_path("aaa")] = cast("Record", draw(LOOSE_VALUES))
+    return session
+
+
+@settings(max_examples=400, deadline=None, derandomize=True)
+@given(loose_sessions())
+def test_records_of_any_shape_convert_or_are_refused(session: Session) -> None:
+    with TemporaryDirectory() as directory:
+        try:
+            conversion, report = emit_claude_code_v2(session.write(Path(directory)))
+        except DomainError:
+            return
+    assert conversion.trajectories_document
+    counts = (report.records_converted, report.records_captured, report.records_dropped)
+    assert min(counts) >= 0
+    assert sum(counts) == report.records_total

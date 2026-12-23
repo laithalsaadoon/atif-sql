@@ -151,7 +151,7 @@ def _workflow_run_of(source_file: str) -> str | None:
 
 
 def _has_steps(records: Iterable[Record]) -> bool:
-    return any(record.get("type") in _STEP_TYPES for record in records)
+    return any(_text(record.get("type")) in _STEP_TYPES for record in records)
 
 
 def _inline_agent(record: Record, chains: dict[str, str]) -> str:
@@ -185,7 +185,7 @@ def _split_main(records: Sequence[Any]) -> tuple[list[Record], dict[str, list[Re
         agent_id = _text(record.get("agentId"))
         if sidechain and agent_id is None:
             agent_id = _inline_agent(record, chains)
-        if sidechain and agent_id is not None and record.get("type") in _STEP_TYPES:
+        if sidechain and agent_id is not None and _text(record.get("type")) in _STEP_TYPES:
             inline.setdefault(agent_id, []).append(record)
         else:
             own.append(record)

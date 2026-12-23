@@ -402,5 +402,7 @@ def test_fuzzer_crash_stays_fixed(name: str, crash: Path, tmp_path: Path) -> Non
 
     A non-string ``uuid`` or ``timestamp`` broke the Claude Code edges sort, and an unhashable
     payload ``type`` broke the Codex tool-use ids; both raised ``TypeError`` past the converter.
+    A record ``type``, a ``system`` record's ``subtype`` or a content block's ``type`` that is a
+    list did the same in the Claude Code ATIF v2 emitter, which looked each up in a set.
     """
     TARGETS[name](crash.read_bytes(), tmp_path)

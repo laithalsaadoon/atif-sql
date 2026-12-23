@@ -266,7 +266,7 @@ def assistant_part(block: object) -> Part | None:
     """The content part of one assistant block that is not a tool call, or ``None`` for an empty one."""
     if not isinstance(block, dict):
         return text_part(str(block)) if block is not None and str(block).strip() else None
-    kind = block.get("type")
+    kind = text_of(block.get("type"))
     if kind in {"thinking", "reasoning", "analysis"}:
         return _reasoning(block)
     if kind == "redacted_thinking":
