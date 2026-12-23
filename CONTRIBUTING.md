@@ -553,7 +553,8 @@ bump, because the loss report's counts change. `AGENTS.md` ("Conformance") has t
 
 Neither is installed with atif-sql. Both sit in the root `[dependency-groups] dev`,
 and `packages/atif-converter/tests/test_dev_only_imports_guard.py` fails if any
-member's `src/` imports either one, or `atif`, the ATIF SDK harbor installs with it.
+member's `src/` imports either one. The `atif` SDK that harbor installs with it is another
+matter: atif-sql depends on it at run time (the next section).
 
 **The ATIF models are vendored.** The data classes from `harbor.models.trajectories`
 (RFC 0001) and `harbor.utils.trajectory_validator` live in

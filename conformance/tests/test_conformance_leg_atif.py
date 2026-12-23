@@ -729,8 +729,8 @@ class TestSpecVersion:
         assert row.status is Status.PASS
         assert row.evidence[-1] == (
             f"harbor {_RECORDED} also writes ATIF major version(s) `2` with the `atif` SDK "
-            "2.0.0; from their own logs for `claude-code`, `codex`. Nothing here reads or "
-            "writes it yet: `ATIF_MAJORS_NOT_YET_HELD` in "
+            "2.0.0; from their own logs for `claude-code`, `codex`. The lake reads it and "
+            "the converters do not write it yet: `ATIF_MAJORS_NOT_YET_HELD` in "
             "`conformance/atif_conformance/legs/atif.py` says what was read, and CONFORMING.md "
             "that atif-sql follows it"
         )

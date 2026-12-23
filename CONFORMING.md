@@ -321,13 +321,15 @@ harbor changed a model, the validator, or the spec version.
   (`conformance/atif_conformance/legs/atif.py`) is drift: read what the release writes
   and who gets it, then either read and write it here or list it there with what was
   read. A listed one is named in the passing row on every run. Major version 2 is
-  listed. atif-sql reads and writes ATIF v1 today: the converters stamp `ATIF-v1.7`,
-  the vendored models and validator hold ATIF-v1.0 to ATIF-v1.8 and are still
-  upstream's byte for byte, and no stored trajectory, lake row or query changed with
-  the harbor releases that write v2, because atif-sql converts sessions itself and
-  reads no file harbor writes. The maintainer decided that atif-sql follows ATIF v2.
-  Reading and writing it is a change of its own, and the entry stays in the list, and
-  in every report, until that change deletes it. The row turns to drift again when a release
+  listed. The converters write ATIF v1 today: they stamp `ATIF-v1.7`, and the vendored
+  models and validator hold ATIF-v1.0 to ATIF-v1.8 and are still upstream's byte for
+  byte. The lake reads ATIF v2: its loader takes a v2 document as it is and a v1
+  trajectory through the `atif` SDK's upgrade, and `atif-sql ingest` takes the
+  `trajectory.atif.jsonl` a harbor trial writes. No stored trajectory changed with the
+  harbor releases that write v2, because atif-sql converts sessions itself. The
+  maintainer decided that atif-sql follows ATIF v2. Writing it is a change of its
+  own, and the entry stays in the list, and in every report, until that change
+  deletes it. The row turns to drift again when a release
   stops offering major version 1, or when its Claude Code or Codex agent stops writing
   it, because the parity oracle then has no upstream conversion to compare with.
 - **`validate-output`**: upstream's validator rejects what the converter writes. Re-vendor
@@ -561,11 +563,12 @@ you suspect the stand-in is hiding a shape the real API produces.
   `conformance/scenarios/`.
 - The analytics views and macros are not part of `views-bind` and `examples`: they read the
   output of the analyze pipelines, which no session produces.
-- ATIF v2 is not checked yet. atif-sql follows it by the maintainer's decision, and at
-  this commit it reads and writes ATIF v1 (`ATIF-v1.7`). The `spec-version` row says
-  that a harbor release writes v2, and until atif-sql reads and writes it nothing
-  compares a trajectory here with the `atif` SDK's v2 models, its adapters for Claude
-  Code and Codex, or its upgrade of a v1 document.
+- ATIF v2 is not checked by this tool yet. atif-sql follows it by the maintainer's
+  decision. At this commit the converters write ATIF v1 (`ATIF-v1.7`), and the lake reads
+  v2 and upgrades v1 through the `atif` SDK, which the tests under
+  `packages/atif-duck/tests/` hold. The `spec-version` row says that a harbor release
+  writes v2, and until the converters write it nothing here compares a trajectory with
+  the `atif` SDK's adapters for Claude Code and Codex.
 - An ATIF field with no column in the lake is not compared, because there is nothing to
   compare it with. A step's reasoning is one: the convert leg checks that the trajectory
   carries it, and no view has a column for it.

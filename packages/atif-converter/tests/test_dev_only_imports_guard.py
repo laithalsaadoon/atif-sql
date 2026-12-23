@@ -86,7 +86,8 @@ def test_the_scan_catches_each_import_shape(tmp_path: Path) -> None:
         "importlib.import_module('litellm')\n"
         "importlib.util.find_spec('litellm')\n"
         "from atif_converter.domain.atif import Trajectory as Ours\n"
-        "from atif import v2\n",
+        "from sqlglot import exp\n"
+        "import atif\n",
         encoding="utf-8",
     )
     assert sorted(line for line, _ in _dev_only_imports(probe)) == [1, 2, 4, 5, 7]

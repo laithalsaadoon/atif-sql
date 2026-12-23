@@ -94,7 +94,7 @@ classDiagram
 ### Classes
 
 Each node is one uv workspace member, the unit the import-linter contracts
-at `pyproject.toml:571-632` constrain. Every use case and registration entry point
+at `pyproject.toml:577-638` constrain. Every use case and registration entry point
 is a module-level function, so the `+` entries are functions rather than methods, apart from
 three: `sync_sessions` is the method of `DuckLakeSessionSink`, `spec_for` is a method of
 `LlmSettings`, and `classify_structured` is a Protocol method.
@@ -214,9 +214,9 @@ root. Those edges are the whole of its outbound surface: an unanchored grep for
 
 ### Relationships the import contracts forbid
 
-`pyproject.toml:623-626` declares an `independence` contract over
+`pyproject.toml:629-632` declares an `independence` contract over
 `atif_converter`, `atif_corpus`, `atif_duck`, `atif_models`, and `atif_embed`, so
-no edge may connect any two of them. `pyproject.toml:628-632` declares a
+no edge may connect any two of them. `pyproject.toml:634-638` declares a
 `forbidden` contract admitting exactly one analytics edge, to `atif_models`. Both
 are checked by `lint:imports`, one of the gates `mise run check`
 depends on (`mise.toml:254`, in the list at `mise.toml:249-269`).
@@ -224,7 +224,7 @@ depends on (`mise.toml:254`, in the list at `mise.toml:249-269`).
 A Protocol declared in one member and implemented in another is **not** an edge
 between them: the implementation satisfies it structurally, and the composition
 root supplies the instance. Neither is a permission comment an edge: the comment at
-`pyproject.toml:618-622` leaves atif-cli and atif-analytics free to import
+`pyproject.toml:624-628` leaves atif-cli and atif-analytics free to import
 atif-models, a reach atif-cli doesn't take.
 
 Four ports carry work across a boundary no import may cross. Each of the first four rows names
@@ -233,9 +233,9 @@ The last row is an edge atif-cli is allowed and does not take.
 
 | Absent edge | How the same work reaches across the boundary |
 | --- | --- |
-| `CorpusMaterializer -> AtifConverter` | `materialize` takes a `ConverterPort` parameter (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1505`), the Protocol at `packages/atif-corpus/src/atif_corpus/domain/ports.py:101`. `AtifCliApp` constructs the `RealConverter` adapter (`packages/atif-cli/src/atif_cli/converter_adapter.py:80`), which calls the Claude Code or the Codex use case by agent (`:121-126`), and injects it at `packages/atif-cli/src/atif_cli/app.py:1158`; that adapter's docstring names the independence contract as its reason to live in atif-cli (`packages/atif-cli/src/atif_cli/converter_adapter.py:5-9`). |
-| `CorpusMaterializer -> DuckRegistry` | `materialize` hands every session it publishes to a `SessionSink` (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1519`), the Protocol at `packages/atif-corpus/src/atif_corpus/domain/ports.py:155`. atif-duck's `DuckLakeSessionSink` satisfies it (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:929`), and `AtifCliApp` injects it at `packages/atif-cli/src/atif_cli/app.py:1141-1142` unless `--no-lake` is given. This is how the lake stays current without atif-corpus importing atif-duck. |
-| `EmbedBackfill -> DuckRegistry` | `EmbedBackfill` reads the corpus through its own DuckDB `TextRowsPort` adapter, `DuckDbTextRows` (`packages/atif-embed/src/atif_embed/infrastructure/corpus_text_rows.py:229`) against the Protocol at `packages/atif-embed/src/atif_embed/domain/ports.py:112`, over the `docs/CONTRACT.md` corpus layout (stated at `pyproject.toml:567-569`). With the lake on, the default, `AtifCliApp` wraps that adapter in `LakeTextRows` (`packages/atif-embed/src/atif_embed/infrastructure/lake_text_rows.py:89`), which reads the lake through the `LakeStepsPort` Protocol (`packages/atif-embed/src/atif_embed/domain/ports.py:221`) that atif-cli implements over atif-duck (`packages/atif-cli/src/atif_cli/embed_lake.py:70`). |
+| `CorpusMaterializer -> AtifConverter` | `materialize` takes a `ConverterPort` parameter (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1505`), the Protocol at `packages/atif-corpus/src/atif_corpus/domain/ports.py:101`. `AtifCliApp` constructs the `RealConverter` adapter (`packages/atif-cli/src/atif_cli/converter_adapter.py:80`), which calls the Claude Code or the Codex use case by agent (`:121-126`), and injects it at `packages/atif-cli/src/atif_cli/app.py:1175`; that adapter's docstring names the independence contract as its reason to live in atif-cli (`packages/atif-cli/src/atif_cli/converter_adapter.py:5-9`). |
+| `CorpusMaterializer -> DuckRegistry` | `materialize` hands every session it publishes to a `SessionSink` (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1519`), the Protocol at `packages/atif-corpus/src/atif_corpus/domain/ports.py:155`. atif-duck's `DuckLakeSessionSink` satisfies it (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:972`), and `AtifCliApp` injects it at `packages/atif-cli/src/atif_cli/app.py:1158-1159` unless `--no-lake` is given. This is how the lake stays current without atif-corpus importing atif-duck. |
+| `EmbedBackfill -> DuckRegistry` | `EmbedBackfill` reads the corpus through its own DuckDB `TextRowsPort` adapter, `DuckDbTextRows` (`packages/atif-embed/src/atif_embed/infrastructure/corpus_text_rows.py:229`) against the Protocol at `packages/atif-embed/src/atif_embed/domain/ports.py:112`, over the `docs/CONTRACT.md` corpus layout (stated at `pyproject.toml:573-575`). With the lake on, the default, `AtifCliApp` wraps that adapter in `LakeTextRows` (`packages/atif-embed/src/atif_embed/infrastructure/lake_text_rows.py:89`), which reads the lake through the `LakeStepsPort` Protocol (`packages/atif-embed/src/atif_embed/domain/ports.py:221`) that atif-cli implements over atif-duck (`packages/atif-cli/src/atif_cli/embed_lake.py:70`). |
 | `AnalyticsPipelines -> CorpusMaterializer` and `AnalyticsPipelines -> DuckRegistry` | `AnalyticsPipelines` reads sessions through its `SessionSource` Protocol (`packages/atif-analytics/src/atif_analytics/domain/ports.py:41`), behind one `CorpusReader` (`packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:471`) constructed once per run at `packages/atif-analytics/src/atif_analytics/application/analyze.py:181`. Its own source reads each session's files (`packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:406`). With the lake on, the default, `AtifCliApp` hands that reader a source over the lake, `LakeSessionSource` (`packages/atif-cli/src/atif_cli/lake_sessions.py:95`), which atif-cli adapts from atif-duck's lake reader. |
 | `AtifCliApp -> ModelRegistry` | `AtifCliApp` never reaches atif-models. Model selection happens inside `AnalyticsPipelines`, whose `build_provider` resolves a spec through `spec_for` (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:68`) and hands it to `build_structured_provider` (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:71`), so no language model id is written down outside atif-models. The spec carries the model host (`packages/atif-models/src/atif_models/domain/registry.py:137`). atif-cli takes the two atif-models names it uses, the `ProviderMisconfigured` error and the host readiness report, from atif-analytics (`packages/atif-analytics/src/atif_analytics/application/analyze.py:50`, `:103-128`). |
 

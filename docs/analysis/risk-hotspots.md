@@ -36,9 +36,9 @@ to lines of source. `U/10` puts a file's uncovered units on the same scale as on
 | --- | --- | --- | --- |
 | `T` | Defects a type checker located in the file | 0 in every file | `ty check` printed `All checks passed!` and pyright strict printed `0 errors, 0 warnings, 0 informations` in the `quality gates` job of the `check` workflow on `3181bb2`, 2026-12-11. Read from that job's log; not rerun. |
 | `E`, `W` | `error`- and `warn`-severity findings from the scanner tier (`mise.toml:679`) | `E` is 0; `W` is 2, both in `atif_cli.find` | The open code-scanning alerts on `main` at `3181bb2`, read 2026-12-12 with `gh api 'repos/{owner}/{repo}/code-scanning/alerts?state=open&ref=refs/heads/main'`. bandit 1.9.4 was also rerun over `packages` on 2026-12-12 and reports the same five findings. |
-| `C` | Size and complexity ratchets (`pyproject.toml:347-358`) that a function in the file sits at | 4, in three files | `ruff check packages --select C901,PLR0912,PLR0913,PLR0915` with each limit lowered by one, 2026-12-12. |
+| `C` | Size and complexity ratchets (`pyproject.toml:353-364`) that a function in the file sits at | 4, in three files | `ruff check packages --select C901,PLR0912,PLR0913,PLR0915` with each limit lowered by one, 2026-12-12. |
 | `H` | Unguarded concurrency or IO windows; a window whose own docstring names its recovery does not count | 1 | Read 2026-12-12: every site under `packages/*/src` that writes, renames, or removes a file. |
-| `U` | Missed lines plus missed branches under the branch-coverage config (`pyproject.toml:644`) | 1,438 in the tree, 1,238 in the scored files | The `coverage` job of the same workflow run, 2026-12-11: its `--cov-report=term-missing` table. Not rerun, because it needs the whole suite (4,889 tests, which took 17 minutes in that run's `quality gates` job). |
+| `U` | Missed lines plus missed branches under the branch-coverage config (`pyproject.toml:650`) | 1,438 in the tree, 1,238 in the scored files | The `coverage` job of the same workflow run, 2026-12-11: its `--cov-report=term-missing` table. Not rerun, because it needs the whole suite (4,889 tests, which took 17 minutes in that run's `quality gates` job). |
 
 Notes on the inputs:
 
@@ -47,7 +47,7 @@ Notes on the inputs:
   (`coverage.python.PythonParser`) gives every branch a file holds, so a branch is counted as missed
   when its line never ran, when its destination never ran, or when the table lists it. Summed over
   the tree that is 886 missed lines and 552 missed branches, which is the job's own total: 92.46%
-  of 14,692 statements and 4,380 branches. The floor is `fail_under = 89` (`pyproject.toml:669`).
+  of 14,692 statements and 4,380 branches. The floor is `fail_under = 89` (`pyproject.toml:675`).
 - **Three kinds of file are left out of the ranking.** The twelve files of the vendored harbor
   tree are upstream's code kept byte for byte, and 126 of their 183 uncovered units are in harbor's
   validator module.
@@ -57,7 +57,7 @@ Notes on the inputs:
   module never executes; that is a measurement artifact.
 - **`C` counts four ratchets.** `max-statements = 119` is set by `_friction_async`,
   `max-branches = 39` and `max-complexity = 38` by `enrich_trajectory`, and `max-args = 19` by
-  `materialize` (`pyproject.toml:348-351`, `:358`). `max-returns = 5` is met by fifteen functions
+  `materialize` (`pyproject.toml:354-357`, `:364`). `max-returns = 5` is met by fifteen functions
   in fourteen source files, so it singles out no file and is not counted.
 - **The scanners.** Twelve alerts are open: five from bandit, four from `semgrep`, and three from
   Scorecard, which grades the repository and names no source line. bandit's two warnings are the
@@ -180,7 +180,7 @@ picks up.
 The materialize pass (`packages/atif-corpus/src/atif_corpus/application/materialize.py:3-24`).
 `materialize` (`:1501-1830`) sets the `max-args = 19` ratchet. Eight of its 36 uncovered units are
 the pool worker's setup and task functions (`:816-862`), which run in spawned processes that the
-coverage run does not follow (`pyproject.toml:645`), so they read as missed although the pool tests
+coverage run does not follow (`pyproject.toml:651`), so they read as missed although the pool tests
 execute them. The gaps that are real are the arm at
 `packages/atif-corpus/src/atif_corpus/application/materialize.py:1253-1258`, for a session with no
 source and an unreadable metadata file, and the failure of a re-conversion from the archive

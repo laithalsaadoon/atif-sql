@@ -9,12 +9,12 @@ what reaches the network: the requests to a model host or to a hosted embedding 
 with the command that makes it and where it goes, and three downloads, which carry no session
 text.
 
-The internal direction is enforced rather than conventional. `pyproject.toml:571` declares
-`[tool.importlinter]` over every root package (`:572`), and `mise run lint:imports`
+The internal direction is enforced rather than conventional. `pyproject.toml:577` declares
+`[tool.importlinter]` over every root package (`:578`), and `mise run lint:imports`
 (`mise.toml:172`) is one of the gates `mise run check` depends on (`mise.toml:249-269`). Some of
-those contracts fix the shape drawn here: the `independence` contract at `pyproject.toml:623-626`
+those contracts fix the shape drawn here: the `independence` contract at `pyproject.toml:629-632`
 forbids any import edge among atif_converter, atif_corpus, atif_duck, atif_models, and atif_embed, and
-the `forbidden` contract at `:628-632` allows atif_analytics to import atif_models and nothing else
+the `forbidden` contract at `:634-638` allows atif_analytics to import atif_models and nothing else
 among the members.
 
 ```mermaid The dependency graph: atif-cli depends on atif-analytics, atif-converter, atif-corpus, atif-duck, and atif-embed, and atif-analytics depends on atif-models; each third-party distribution is drawn once, from the member whose files import it most.
@@ -112,12 +112,12 @@ from a file under the source member's `src/`.
 
 | edge | contract that permits it |
 | --- | --- |
-| atif-cli to atif-analytics | atif-cli is the composition root; it is in neither restrictive contract's restricted set (`pyproject.toml:626`, `:631`) |
+| atif-cli to atif-analytics | atif-cli is the composition root; it is in neither restrictive contract's restricted set (`pyproject.toml:632`, `:637`) |
 | atif-cli to atif-converter | the same; declared `packages/atif-cli/pyproject.toml:33` |
 | atif-cli to atif-corpus | the same; declared `packages/atif-cli/pyproject.toml:34` |
 | atif-cli to atif-duck | the same; declared `packages/atif-cli/pyproject.toml:35` |
 | atif-cli to atif-embed | the same; declared `packages/atif-cli/pyproject.toml:36` |
-| atif-analytics to atif-models | the `forbidden` contract's single permitted edge (`pyproject.toml:628-632`); declared `packages/atif-analytics/pyproject.toml:23` |
+| atif-analytics to atif-models | the `forbidden` contract's single permitted edge (`pyproject.toml:634-638`); declared `packages/atif-analytics/pyproject.toml:23` |
 
 Absences carry meaning too. atif-cli imports atif_models in no source file even though it composes
 everything else; it reaches the model registry through atif-analytics, and its
@@ -135,7 +135,7 @@ them fails the `lint:imports` gate of `mise run check`.
 
 The inter-member dependencies are pinned with `==` to the one version the whole workspace
 carries, rather than bare (`packages/atif-cli/pyproject.toml:32-36`), and the release tooling
-rewrites every pin on each version bump (`pyproject.toml:555-560`). The reason is that
+rewrites every pin on each version bump (`pyproject.toml:561-566`). The reason is that
 `[tool.uv.sources]` at `packages/atif-cli/pyproject.toml:60-65` is a local source an
 external installer never sees; a bare name would ship as a `Requires-Dist` resolved from the public
 PyPI namespace.
@@ -191,7 +191,7 @@ What the drawn edge deliberately compresses:
   (`packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:2`), and the Codex one
   from 0.22.0, brought to 0.28.0
   (`packages/atif-converter/src/atif_converter/domain/codex_conversion.py:2-3`). An `ast` guard keeps
-  `harbor` and `litellm` out of every `src/` tree (`packages/atif-converter/tests/test_dev_only_imports_guard.py`), and
+  `harbor`, `litellm` and `sqlglot` out of every `src/` tree (`packages/atif-converter/tests/test_dev_only_imports_guard.py`), and
   harbor's private converters are reachable from the parity oracle in the tests only
   (`packages/atif-converter/tests/harbor_oracle.py:43`).
 
@@ -199,7 +199,7 @@ What the drawn edge deliberately compresses:
 
 The diagram's external nodes are what a member asks for, and that is a strictly smaller set than what
 `uv sync` installs. The gap includes a web stack this system never runs: harbor, a dev-group
-dependency (`pyproject.toml:150`), lists `fastapi`, `supabase`, and `uvicorn` in its own dependency
+dependency (`pyproject.toml:151`), lists `fastapi`, `supabase`, and `uvicorn` in its own dependency
 block, and `uv sync` installs the dev group by default. No member declares any of them, and
 `grep -rnE "^[[:space:]]*(from|import) +(fastapi|uvicorn|starlette|supabase)(\.| |$)" --include='*.py' packages/`
 returns no matches across every source and test file. atif-sql exposes no HTTP surface; it is one

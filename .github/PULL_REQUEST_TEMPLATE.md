@@ -68,7 +68,7 @@ Delete the sections that do not apply; do not delete the first two.
       carries the embedding models' defaults).
 - [ ] A new dependency is not under a GPL, AGPL, or SSPL license (the
       `dependency diff review` job fails on one), and nothing in `src/` imports
-      `harbor` or `litellm`, which are dev dependencies only.
+      `harbor`, `litellm` or `sqlglot`, which are dev dependencies only.
 
 ## Not in scope for a pull request
 

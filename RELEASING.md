@@ -238,7 +238,7 @@ none of it from harbor: only the ATIF data classes, the validator, and one price
 classes and the validator are vendored in `atif_converter.domain.atif` and the prices in
 `atif_converter/domain/model_prices.json` (see CONTRIBUTING), so both distributions are dev
 dependencies only. `uv tree --frozen --no-dev --invert --package harbor` (and `--package
-litellm`) prints nothing, and `test_dev_only_imports_guard.py` fails if `src/` imports either.
+litellm`) prints nothing, and `test_dev_only_imports_guard.py` fails if `src/` imports either, or `sqlglot`.
 
 **lancedb is not in the closure.** atif-embed writes its Lance store through DuckDB's `lance`
 extension, the one atif-duck reads it with, so the closure holds neither `lancedb` nor the six

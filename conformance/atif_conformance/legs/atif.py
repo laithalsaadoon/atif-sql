@@ -114,14 +114,14 @@ CONVERTER_STAMPS: Final[tuple[tuple[str, str], ...]] = (
     (f"{_DOMAIN}/codex_conversion.py", "_SCHEMA_VERSION"),
 )
 
-#: ATIF major versions a harbor release writes that nothing at this commit reads or writes
-#: yet, each with what was read before it was listed. The converters, the vendored models
-#: and the lake hold the major version the converters stamp. A major version a release
-#: offers that is neither that one nor listed here is a ``spec-version`` drift row; a listed
-#: one is named in the row's evidence on every run, so the distance stays in every report
-#: until the entry is deleted with the change that reads and writes that version. Major
-#: version 2 is one atif-sql follows, by the maintainer's decision: CONFORMING.md ("An ATIF
-#: model change").
+#: ATIF major versions a harbor release writes that the converters do not write yet, each
+#: with what was read before it was listed. The converters and the vendored models hold
+#: the major version the converters stamp. A major version a release offers that is
+#: neither that one nor listed here is a ``spec-version`` drift row; a listed one is named
+#: in the row's evidence on every run, so the distance stays in every report until the
+#: entry is deleted with the change that writes that version. Major version 2 is one
+#: atif-sql follows, by the maintainer's decision, and one its lake already reads:
+#: CONFORMING.md ("An ATIF model change").
 ATIF_MAJORS_NOT_YET_HELD: Final[dict[str, str]] = {
     "2": (
         "harbor 0.30.0 and 0.31.0, read in the installed releases: each requires the `atif` "
@@ -130,8 +130,9 @@ ATIF_MAJORS_NOT_YET_HELD: Final[dict[str, str]] = {
         "session logs (Claude Code and Codex among them) writes `trajectory.atif.jsonl` and "
         "`trajectory.atif-e.jsonl` beside the ATIF v1 `trajectory.json`, which it still "
         "writes. `harbor.models.trajectories` and the validator are unchanged and hold "
-        "ATIF-v1.0 to ATIF-v1.8. atif-sql converts sessions itself and reads no file harbor "
-        "writes, so nothing it stores changes until it reads and writes ATIF v2 itself"
+        "ATIF-v1.0 to ATIF-v1.8. atif-sql converts sessions itself, so nothing its converters "
+        "store changes until they write ATIF v2; its lake reads a v2 document, and "
+        "`atif-sql ingest` takes the one a trial writes"
     ),
 }
 
@@ -979,7 +980,8 @@ def _major_note(majors: AtifMajors, release: str) -> list[str]:
     return [
         (
             f"harbor {release} also writes ATIF major version(s) {_listed(listed)}{sdk}{whose}. "
-            "Nothing here reads or writes it yet: `ATIF_MAJORS_NOT_YET_HELD` in "
+            "The lake reads it and the converters do not write it yet: "
+            "`ATIF_MAJORS_NOT_YET_HELD` in "
             f"`{_THIS_FILE}` says what was read, and {_RUNBOOK} that atif-sql follows it"
         )
     ]
