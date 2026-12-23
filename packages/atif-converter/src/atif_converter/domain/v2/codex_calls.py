@@ -17,8 +17,8 @@ gets no response id: nothing is invented.
 **Where a model call ends, and its usage.** A call ends at its
 ``token_usage_record``, or, in a rollout that has none, at the first
 ``token_count`` event after its items whose running total moved. Codex
-repeats a ``token_count`` event whose totals did not change (when rate
-limits refresh, for one), and such a repeat ends nothing. A ``token_count``
+also writes ``token_count`` events whose totals did not change, and such a
+repeat ends nothing. A ``token_count``
 event that follows a ``token_usage_record`` with other counts replaces the
 call's metrics.
 
@@ -496,6 +496,8 @@ def plan_calls(records: Sequence[Any], own: Sequence[bool], keys: Sequence[str])
 def _plan_event(
     planner: _Planner, position: int, kind: Any, payload: dict[str, Any], item_ids: dict[int, str]
 ) -> None:
+    if not isinstance(kind, str):
+        return
     if kind == "token_count":
         planner.token_count(position, payload)
     elif kind == "item_completed":
@@ -505,7 +507,7 @@ def _plan_event(
         planner.item_completed(position, payload)
     elif kind in {"task_started", "turn_started", "turn_aborted", "thread_rolled_back"}:
         planner.turn_boundary()
-    elif isinstance(kind, str) and "approval" in kind:
+    elif "approval" in kind:
         planner.approval(position, payload)
 
 

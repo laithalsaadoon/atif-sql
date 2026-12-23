@@ -20,6 +20,10 @@ For every one of them:
   the document are the sum of the usage blocks the rollout closed, and
   both satisfy ATIF's inclusive rules.
 
+And for records of any JSON shape under the record types and payload types
+Codex uses, the emitter either converts or refuses with one of the
+converter's own errors.
+
 The runs are derandomized: the same examples every time.
 """
 
@@ -35,6 +39,7 @@ from hypothesis import given, settings, strategies as st
 from v2_codex_fixtures import ENVIRONMENT_CONTEXT, Document, Rollout, usage_block, write_rollout
 
 from atif_converter.application.emit_codex import emit_codex_v2
+from atif_converter.domain.errors import DomainError
 
 CALL_IDS = ("call_a", "call_b", "call_c")
 TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
@@ -276,3 +281,114 @@ def test_token_totals_are_the_sum_over_calls_and_inclusive(
     assert _sum(every_step, "output_tokens") == expected.output_tokens
     assert _sum(every_step, "cache_read_tokens") == expected.cache_read_tokens
     assert _sum(every_step, "cache_write_tokens") == expected.cache_write_tokens
+
+
+JSON_VALUES = st.recursive(
+    st.one_of(
+        st.none(),
+        st.booleans(),
+        st.integers(-(2**70), 2**70),
+        st.text(max_size=12),
+        st.sampled_from(
+            ["call_a", "exec", "assistant", "user", "Script failed", "2026-11-02T10:00:00Z"]
+        ),
+    ),
+    lambda inner: st.one_of(
+        st.lists(inner, max_size=3),
+        st.dictionaries(
+            st.sampled_from(
+                [
+                    "type",
+                    "id",
+                    "call_id",
+                    "name",
+                    "role",
+                    "content",
+                    "text",
+                    "output",
+                    "item",
+                    "info",
+                    "usage",
+                    "last_token_usage",
+                    "total_token_usage",
+                    "input_tokens",
+                    "response_id",
+                    "turn_id",
+                    "source",
+                    "subagent",
+                    "thread_spawn",
+                    "decision",
+                    "summary",
+                    "arguments",
+                    "input",
+                    "num_turns",
+                    "status",
+                    "exit_code",
+                    "model",
+                ]
+            ),
+            inner,
+            max_size=5,
+        ),
+    ),
+    max_leaves=12,
+)
+RECORD_TYPES = st.sampled_from(
+    [
+        "session_meta",
+        "turn_context",
+        "response_item",
+        "event_msg",
+        "token_usage_record",
+        "compacted",
+        "world_state",
+        7,
+    ]
+)
+PAYLOAD_TYPES = st.sampled_from(
+    [
+        "message",
+        "reasoning",
+        "function_call",
+        "function_call_output",
+        "custom_tool_call",
+        "custom_tool_call_output",
+        "web_search_call",
+        "token_count",
+        "item_completed",
+        "task_started",
+        "task_complete",
+        "turn_aborted",
+        "thread_rolled_back",
+        "error",
+        "exec_approval_request",
+        "context_compacted",
+        ["a list"],
+    ]
+)
+
+
+@st.composite
+def loose_records(draw: st.DrawFn) -> list[dict[str, Any]]:
+    """Records with Codex's record and payload types and anything at all inside them."""
+    records: list[dict[str, Any]] = []
+    for _ in range(draw(st.integers(1, 8))):
+        payload = draw(JSON_VALUES)
+        if isinstance(payload, dict):
+            payload = {**payload, "type": draw(PAYLOAD_TYPES)}
+        records.append(
+            {"timestamp": draw(JSON_VALUES), "type": draw(RECORD_TYPES), "payload": payload}
+        )
+    return records
+
+
+@settings(max_examples=400, deadline=None, derandomize=True)
+@given(loose_records())
+def test_records_of_any_shape_convert_or_are_refused(records: list[dict[str, Any]]) -> None:
+    with TemporaryDirectory() as directory:
+        try:
+            conversion, report = emit_codex_v2(write_rollout(Path(directory), records))
+        except DomainError:
+            return
+    assert report.records_total == len(records)
+    assert conversion.trajectories_document

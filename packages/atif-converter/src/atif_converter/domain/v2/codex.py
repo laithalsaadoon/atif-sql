@@ -282,7 +282,10 @@ def _moment(stamp: str) -> datetime | None:
 
 def _from_ms(value: Any) -> str | None:
     millis = _int(value)
-    return None if millis is None else utc_timestamp(millis / _MS_PER_SECOND)
+    try:
+        return None if millis is None else utc_timestamp(millis / _MS_PER_SECOND)
+    except OverflowError:
+        return None
 
 
 def _text_blocks(payload: dict[str, Any]) -> list[str]:
@@ -711,6 +714,8 @@ class _Emitter:
             self.converted.add(position)
 
     def _event(self, position: int, kind: Any, payload: dict[str, Any]) -> None:
+        if not isinstance(kind, str):
+            return
         if kind in {"task_started", "turn_started"}:
             self._turn_id = _text(payload.get("turn_id"))
             self._turn_has_agent = False
@@ -733,7 +738,7 @@ class _Emitter:
             self._rollback(position, payload)
         elif kind == "error":
             self._error(position, payload)
-        elif isinstance(kind, str) and "approval" in kind:
+        elif "approval" in kind:
             self._approval(position, kind, payload)
 
     def _item(self, position: int, kind: str, payload: dict[str, Any]) -> None:
