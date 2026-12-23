@@ -809,11 +809,18 @@ project's own, `extensions`.
   restarts in every trajectory), `lake_ts` (the owning step's start in UTC),
   `lake_depth`, `lake_session_root`, `lake_document_path`, and four that make
   a session out of trajectories. `lake_step_key` and `lake_action_key` are a
-  step's and an action's key across the session: ATIF v2 makes an `event_id`
+  step's and an action's key: ATIF v2 makes an `event_id`
   and an `action_id` unique inside one trajectory only, so the key is the id
   where the session's own steps hold it once and `<trajectory_id>:<id>`
   otherwise (and for a copied step; a step with no event id is
-  `<trajectory_id>:step-<n>`). `lake_parent_action_key` is the key of the
+  `<trajectory_id>:step-<n>`). A colon in the trajectory id is written
+  `%3A`, so no two keys of a session are equal. An action key is unique in
+  its session and no further, so a join on `tool_use_id` carries
+  `session_id`. A step key is unique in its corpus, because the embedding
+  store keys a vector by it alone: a session `atif-sql ingest` stored keeps
+  its producer's ids, which another session may repeat, so each of its step
+  keys starts with the session's directory name and a colon.
+  `lake_parent_action_key` is the key of the
   action that spawned a trajectory. `lake_subagent_id` is the nearest
   trajectory, a step's own or an ancestor, whose `parent_reason` is
   `subagent`. A trajectory upgraded from ATIF v1 keeps every id as it is:
@@ -888,7 +895,8 @@ project's own, `extensions`.
   The module's docstring has the table. `images`, `origin`, `is_meta`,
   `interrupted` and `llm_call_count` have no v2 source and are NULL (or
   false) for a native document. What a native document derives:
-  `tool_use_id` is `lake_action_key` and the embedding key `lake_step_key`;
+  `tool_use_id` is `lake_action_key`, and the embedding key, which is also
+  the first entry of `source_uuids`, is `lake_step_key`;
   `is_sidechain` and `agent_id` follow lineage (`lake_subagent_id`), so a
   `continuation`, `fork`, `retry` or `rewind` child carries on its parent's
   thread and isn't a subagent; a step a self-contained child copied from its

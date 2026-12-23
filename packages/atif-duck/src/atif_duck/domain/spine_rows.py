@@ -159,6 +159,12 @@ class _Context:
 class SpineRowBuilder:
     """Collects one lake session's documents and builds its spine rows."""
 
+    #: What every step key of the session starts with, followed by a colon,
+    #: or ``None`` to leave the keys as the session makes them. A loader names
+    #: the session here when the session's ids are its producer's and nothing
+    #: makes them differ from another session's
+    #: (:data:`~atif_duck.domain.spine.LAKE_STEP_KEY`).
+    step_key_scope: str | None = None
     _sessions: dict[str, dict[str, Any]] = field(default_factory=dict[str, dict[str, Any]])
     _trajectories: dict[str, dict[str, Any]] = field(default_factory=dict[str, dict[str, Any]])
     _steps: dict[tuple[str, int], dict[str, Any]] = field(
@@ -393,7 +399,7 @@ class SpineRowBuilder:
         from_v1 = frozenset(
             tid for tid, row in self._trajectories.items() if _upgraded_from_v1(row)
         )
-        _set_session_keys(self._steps, self._actions, from_v1)
+        _set_session_keys(self._steps, self._actions, from_v1, self.step_key_scope)
         _set_parent_action_keys(self._trajectories, self._steps, self._actions)
         steps: list[dict[str, Any]] = []
         actions: list[dict[str, Any]] = []
@@ -430,9 +436,14 @@ class SpineRowBuilder:
 
 def build_rows(
     documents: Sequence[tuple[Iterable[Mapping[str, Any]], str | None]],
+    *,
+    step_key_scope: str | None = None,
 ) -> SpineRows:
-    """The rows of one lake session whose documents are ``(records, document path)`` pairs."""
-    builder = SpineRowBuilder()
+    """The rows of one lake session whose documents are ``(records, document path)`` pairs.
+
+    ``step_key_scope`` is :attr:`SpineRowBuilder.step_key_scope`.
+    """
+    builder = SpineRowBuilder(step_key_scope=step_key_scope)
     for records, document_path in documents:
         builder.add_document(records, document_path=document_path)
     return builder.finish()
@@ -560,10 +571,57 @@ def _first_event_id(step: Mapping[str, Any]) -> str | None:
     return first if isinstance(first, str) and first else None
 
 
+def _qualified(trajectory_id: str, local: str) -> str:
+    """``<trajectory_id>:<local>``, with the trajectory id's own colons escaped.
+
+    The first colon of the result always ends the trajectory id, so two
+    different pairs never give one key.
+    """
+    return f"{trajectory_id.replace('%', '%25').replace(':', '%3A')}:{local}"
+
+
+def _unique_keys(entries: Sequence[tuple[str, str | None, str | None, bool]]) -> list[str | None]:
+    """One key for each ``(trajectory_id, id, fallback, copied)``, no two of them equal.
+
+    An id is the key where no other entry of the session's own (a copy is
+    not one) holds it and no qualified key of the session spells the same
+    text. Otherwise, and for a copy, the key is the id qualified by its
+    trajectory (:func:`_qualified`). An entry with no id is keyed by its
+    ``fallback``, qualified, and has no key when it has neither.
+    """
+    uses: dict[str, int] = {}
+    for _, raw, _, copied in entries:
+        if raw is not None and not copied:
+            uses[raw] = uses.get(raw, 0) + 1
+    keys: list[str | None] = []
+    bare: list[int] = []
+    for index, (trajectory_id, raw, fallback, copied) in enumerate(entries):
+        if raw is None:
+            keys.append(None if fallback is None else _qualified(trajectory_id, fallback))
+        elif copied or uses[raw] > 1:
+            keys.append(_qualified(trajectory_id, raw))
+        else:
+            keys.append(raw)
+            bare.append(index)
+    # An id that reads as another entry's qualified key is qualified too,
+    # which can in turn spell a third entry's id: repeat until none does.
+    qualified = {key for index, key in enumerate(keys) if key is not None and index not in bare}
+    while True:
+        clashing = [index for index in bare if keys[index] in qualified]
+        if not clashing:
+            return keys
+        for index in clashing:
+            trajectory_id, raw, _, _ = entries[index]
+            keys[index] = _qualified(trajectory_id, raw or "")
+            qualified.add(str(keys[index]))
+            bare.remove(index)
+
+
 def _set_session_keys(
     steps: Mapping[tuple[str, int], dict[str, Any]],
     actions: Mapping[tuple[str, int], Sequence[dict[str, Any]]],
     from_v1: frozenset[str],
+    step_key_scope: str | None = None,
 ) -> None:
     """Fill ``lake_step_key`` and ``lake_action_key`` on every step and action row.
 
@@ -571,42 +629,33 @@ def _set_session_keys(
     qualified by its trajectory otherwise; the rule, and why a trajectory
     upgraded from ATIF v1 keeps its ids as they are, is on
     :data:`~atif_duck.domain.spine.LAKE_STEP_KEY` and
-    :data:`~atif_duck.domain.spine.LAKE_ACTION_KEY`.
+    :data:`~atif_duck.domain.spine.LAKE_ACTION_KEY`. With a
+    ``step_key_scope`` every step key that is not a v1 trajectory's starts
+    with it.
     """
-    event_uses: dict[str, int] = {}
-    action_uses: dict[str, int] = {}
-    for key, step in steps.items():
-        if step.get("original_trajectory_id") is not None:
-            continue
-        event_id = _first_event_id(step)
-        if event_id is not None:
-            event_uses[event_id] = event_uses.get(event_id, 0) + 1
-        for action in actions.get(key, ()):
-            action_id = _text(action.get("action_id"))
-            if action_id is not None:
-                action_uses[action_id] = action_uses.get(action_id, 0) + 1
-    for key, step in steps.items():
-        trajectory_id, step_id = key
+    step_entries: list[tuple[str, str | None, str | None, bool]] = []
+    action_entries: list[tuple[str, str | None, str | None, bool]] = []
+    action_rows: list[dict[str, Any]] = []
+    for (trajectory_id, step_id), step in steps.items():
         copied = step.get("original_trajectory_id") is not None
-        event_id = _first_event_id(step)
+        step_entries.append((trajectory_id, _first_event_id(step), f"step-{step_id}", copied))
+        for action in actions.get((trajectory_id, step_id), ()):
+            action_entries.append((trajectory_id, _text(action.get("action_id")), None, copied))
+            action_rows.append(action)
+    step_keys = _unique_keys(step_entries)
+    for (trajectory_id, _), step, key, entry in zip(
+        steps, steps.values(), step_keys, step_entries, strict=True
+    ):
         if trajectory_id in from_v1:
-            step[LAKE_STEP_KEY] = event_id
-        elif event_id is None:
-            step[LAKE_STEP_KEY] = f"{trajectory_id}:step-{step_id}"
-        elif not copied and event_uses[event_id] == 1:
-            step[LAKE_STEP_KEY] = event_id
+            step[LAKE_STEP_KEY] = entry[1]
+        elif step_key_scope is not None:
+            step[LAKE_STEP_KEY] = f"{step_key_scope}:{key}"
         else:
-            step[LAKE_STEP_KEY] = f"{trajectory_id}:{event_id}"
-        for action in actions.get(key, ()):
-            action_id = _text(action.get("action_id"))
-            if (
-                action_id is None
-                or trajectory_id in from_v1
-                or (not copied and action_uses[action_id] == 1)
-            ):
-                action[LAKE_ACTION_KEY] = action_id
-            else:
-                action[LAKE_ACTION_KEY] = f"{trajectory_id}:{action_id}"
+            step[LAKE_STEP_KEY] = key
+    for action, key, entry in zip(
+        action_rows, _unique_keys(action_entries), action_entries, strict=True
+    ):
+        action[LAKE_ACTION_KEY] = entry[1] if entry[0] in from_v1 else key
 
 
 def _set_parent_action_keys(

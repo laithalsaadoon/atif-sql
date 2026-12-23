@@ -555,10 +555,10 @@ class TestRefusedSessions:
 
             real_build = spine_rows.build_rows
 
-            def build(documents: Any) -> Any:
+            def build(documents: Any, **kwargs: Any) -> Any:
                 if target in str(documents[0][1]):
                     raise KeyError(target)
-                return real_build(documents)
+                return real_build(documents, **kwargs)
 
             monkeypatch.setattr(spine_rows, "build_rows", build)
         else:

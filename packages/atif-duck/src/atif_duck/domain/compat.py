@@ -29,7 +29,7 @@ Column                 Source, first that is not null
                        left it unpromoted (a count larger than the input count)
 ``cache_creation``     v1 ``metrics.extra``; ``metrics.cache_write_tokens``
 ``llm_call_count``     v1 ``llm_call_count`` (v2 has no such field)
-``source_uuids``       v1 ``extra.source_uuids``; ``event_ids``
+``source_uuids``       v1 ``extra.source_uuids``; the step's key, then its other ``event_ids``
 ``agent_id``           v1 ``extra.agent_id``; the subagent's trajectory id
 ``images``             v1 ``extra.images`` (no v2 source: NULL for a native document)
 ``origin``, ``is_meta``  v1 ``extra`` (no v2 source)
@@ -51,7 +51,12 @@ trajectory only, so the loader computes a key for each
 (:data:`~atif_duck.domain.spine.LAKE_ACTION_KEY`,
 :data:`~atif_duck.domain.spine.LAKE_STEP_KEY`): the id itself where the
 session holds it once, the id qualified by its trajectory otherwise. A
-session the converter wrote keeps every id it had.
+session the converter wrote keeps every id it had. ``tool_use_id`` is unique
+inside its session, so a join on it carries ``session_id``. The step key is
+unique in its corpus, because the embedding store keys a vector by it alone:
+a session stored from a document has its session in front of every step key.
+``source_uuids[0]`` is that same key for every step, which is how a vector
+is joined back to its step.
 
 A tool result is an action that holds one: an output, an error flag, an
 error, or one of the marks the SDK leaves for a v1 result. A v1 result with
@@ -195,9 +200,13 @@ STEP_COLUMNS: tuple[tuple[str, str], ...] = (
     ),
     (f"CAST({_v1('extensions', 'llm_call_count')} AS BIGINT)", "llm_call_count"),
     (
+        # The first entry is the step's primary uuid (PRIMARY_UUID_SQL): a
+        # native step's key stands where its first event id was.
         (
             f"coalesce({_v1('extensions', 'extra.source_uuids')}, "
-            "CASE WHEN event_ids IS NOT NULL THEN to_json(event_ids) END)"
+            f"CASE WHEN {LAKE_STEP_KEY} IS NOT NULL THEN to_json(list_prepend("
+            f"{LAKE_STEP_KEY}, coalesce(event_ids[2:], CAST([] AS VARCHAR[])))) "
+            "WHEN event_ids IS NOT NULL THEN to_json(event_ids) END)"
         ),
         "source_uuids",
     ),
@@ -218,7 +227,8 @@ STEP_COLUMNS: tuple[tuple[str, str], ...] = (
 
 #: A step's primary uuid, the key the embedding store uses, over a ``steps``
 #: row: the first raw record uuid an ATIF v1 step kept, else the step's key
-#: across the session.
+#: (:data:`~atif_duck.domain.spine.LAKE_STEP_KEY`, unique in its corpus). It
+#: is ``source_uuids[0]`` of the same step in the ``steps`` view.
 PRIMARY_UUID_SQL: Final = (
     f"coalesce(json_extract_string(extensions, '{_V1}.extra.source_uuids[0]'), {LAKE_STEP_KEY})"
 )

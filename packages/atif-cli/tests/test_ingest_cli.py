@@ -590,6 +590,14 @@ def _stored_trajectories(corpus_root: Path, session_id: str) -> list[str]:
     ]
 
 
+def test_the_loader_knows_a_stored_document_by_the_agent_the_writer_gives_it() -> None:
+    """The two packages may not import each other: each names the agent, and the names agree."""
+    from atif_corpus.application.ingest import INGEST_AGENT
+    from atif_duck.infrastructure.lake import DOCUMENT_AGENT
+
+    assert DOCUMENT_AGENT == INGEST_AGENT
+
+
 class TestTwoRunsIntoOneCorpus:
     """Two runs that store documents in one corpus each keep what the other stored and left owed."""
 

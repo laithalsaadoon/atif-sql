@@ -664,6 +664,130 @@ class TestSessionKeys:
             ("fork", 1): "fork:call_1",
         }
 
+    def test_an_id_that_reads_as_a_qualified_key_is_qualified_too(self) -> None:
+        """``b:call_1`` is one trajectory's raw id and the qualified key of another's ``call_1``."""
+        rows = build_rows(
+            [
+                (
+                    [
+                        META_RECORD,
+                        trajectory_record("s", "a"),
+                        step_record(
+                            "s",
+                            "a",
+                            1,
+                            event_ids=["b:ev-1"],
+                            actions=[tool_action("call_1"), tool_action("b:call_1")],
+                        ),
+                        step_record("s", "a", 2, event_ids=["ev-1"]),
+                        trajectory_record(
+                            "s", "b", parent_trajectory_id="a", parent_reason="subagent"
+                        ),
+                        step_record(
+                            "s", "b", 1, event_ids=["ev-1"], actions=[tool_action("call_1")]
+                        ),
+                    ],
+                    None,
+                )
+            ]
+        )
+        assert [row["lake_action_key"] for row in rows.tables["actions"]] == [
+            "a:call_1",
+            "a:b:call_1",
+            "b:call_1",
+        ]
+        assert _keys(rows.tables["steps"], "lake_step_key") == {
+            ("a", 1): "a:b:ev-1",
+            ("a", 2): "a:ev-1",
+            ("b", 1): "b:ev-1",
+        }
+
+    def test_a_colon_in_a_trajectory_id_is_escaped_in_a_qualified_key(self) -> None:
+        """``a`` holding ``b:x`` and ``a:b`` holding ``x`` are two pairs, and two keys."""
+        rows = build_rows(
+            [
+                (
+                    [
+                        META_RECORD,
+                        trajectory_record("s", "a"),
+                        step_record("s", "a", 1, actions=[tool_action("b:x"), tool_action("x")]),
+                        trajectory_record(
+                            "s", "a:b", parent_trajectory_id="a", parent_reason="subagent"
+                        ),
+                        step_record("s", "a:b", 1, actions=[tool_action("x"), tool_action("b:x")]),
+                    ],
+                    None,
+                )
+            ]
+        )
+        assert [row["lake_action_key"] for row in rows.tables["actions"]] == [
+            "a:b:x",
+            "a:x",
+            "a%3Ab:x",
+            "a%3Ab:b:x",
+        ]
+
+    @given(
+        steps=st.lists(
+            st.tuples(
+                st.sampled_from(["a", "b", "a:b", "a%3Ab"]),
+                st.sampled_from(["x", "b:x", "a:b:x", "a%3Ab:x", "step-1", "a:step-1"]),
+                st.booleans(),
+            ),
+            max_size=12,
+            unique_by=lambda step: step[:2],
+        )
+    )
+    @hyp_settings(max_examples=200, deadline=None)
+    def test_no_two_steps_or_actions_of_a_session_share_a_key(
+        self, steps: list[tuple[str, str, bool]]
+    ) -> None:
+        """Whatever ids a producer writes, unique inside each trajectory as ATIF v2 asks."""
+        records: list[dict[str, Any]] = [META_RECORD]
+        numbers: dict[str, int] = {}
+        for trajectory_id, local_id, copied in steps:
+            if trajectory_id not in numbers:
+                records.append(trajectory_record("s", trajectory_id))
+            numbers[trajectory_id] = numbers.get(trajectory_id, 0) + 1
+            copy_of = (
+                {"original_trajectory_id": "elsewhere", "original_trajectory_reason": "fork"}
+                if copied
+                else {}
+            )
+            records.append(
+                step_record(
+                    "s",
+                    trajectory_id,
+                    numbers[trajectory_id],
+                    event_ids=[local_id],
+                    actions=[tool_action(local_id)],
+                    **copy_of,
+                )
+            )
+        rows = build_rows([(records, None)])
+        for table, column in (("steps", "lake_step_key"), ("actions", "lake_action_key")):
+            keys = [row[column] for row in rows.tables[table]]
+            assert len(set(keys)) == len(steps), (table, keys)
+
+    def test_a_step_key_scope_goes_in_front_of_every_step_key(self) -> None:
+        """A session whose ids are its producer's is keyed apart from every other session."""
+        records = [
+            META_RECORD,
+            trajectory_record("s", "root"),
+            step_record("s", "root", 1, "user", event_ids=["ev-1"], actions=[tool_action("c")]),
+            step_record("s", "root", 2),
+            trajectory_record("s", "sub", parent_trajectory_id="root", parent_reason="subagent"),
+            step_record("s", "sub", 1, "user", event_ids=["ev-1"]),
+        ]
+        rows = build_rows([(records, None)], step_key_scope="session-a")
+        assert _keys(rows.tables["steps"], "lake_step_key") == {
+            ("root", 1): "session-a:root:ev-1",
+            ("root", 2): "session-a:root:step-2",
+            ("sub", 1): "session-a:sub:ev-1",
+        }
+        # A call id is joined inside its session, so it stays as it is.
+        assert [row["lake_action_key"] for row in rows.tables["actions"]] == ["c"]
+
     def test_a_trajectory_upgraded_from_v1_keeps_every_id_it_had(self) -> None:
         """A v1 session's uuids and call ids are session-wide already, and its readers return them."""
         document = _converter_trajectory()
@@ -672,7 +796,7 @@ class TestSessionKeys:
         document["steps"][3]["observation"]["results"][0]["source_call_id"] = "toolu_spawn"
         document["extra"]["subagents"][1]["parent_tool_call_id"] = "toolu_spawn"
         del document["steps"][8]["extra"]["source_uuids"]
-        rows = build_rows([(records_from_v1(document).records, None)])
+        rows = build_rows([(records_from_v1(document).records, None)], step_key_scope="scope")
         actions = rows.tables["actions"]
         assert [row["lake_action_key"] for row in actions] == [row["action_id"] for row in actions]
         assert sorted(row["action_id"] for row in actions).count("toolu_spawn") == 2

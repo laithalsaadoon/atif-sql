@@ -446,8 +446,11 @@ proofs are out of scope for the workspace.
   not: a Codex session gains rows in `todo_events`, `todo_state_current` and
   `subagent_spawns`. And a session the loader refuses is in the files and
   not in the lake.
-- For a document that never was ATIF v1: `tool_use_id` and the embedding key
-  are keys across the session (`lake_action_key`, `lake_step_key`), because
+- For a document that never was ATIF v1: `tool_use_id` is a key across the
+  session (`lake_action_key`), so a join on it carries `session_id`, and the
+  embedding key, which is also `source_uuids[0]`, is a key across the corpus
+  (`lake_step_key`, which starts with the session's directory name for a
+  session `atif-sql ingest` stored), because
   ATIF v2 makes an `action_id` and an `event_id` unique inside one trajectory
   only; `is_sidechain` and `agent_id` follow lineage (`parent_reason:
   "subagent"`), not depth; a step a self-contained child copied from its
