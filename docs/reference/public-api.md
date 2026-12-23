@@ -337,7 +337,7 @@ zero. `long_input_tokens` and `long_output_tokens` are the part of the totals fr
 spec's long-context threshold; they bill at the long rates, the rest at the standard rates, and a
 spec without long rates bills them at the standard rates.
 
-`packages/atif-models/src/atif_models/domain/registry.py:529-559`
+`packages/atif-models/src/atif_models/domain/registry.py:571-601`
 
 ### `fence_id`
 
@@ -448,7 +448,7 @@ the default, or `openai`, `anthropic`, or `google`. Each of the six stages has a
 `llm_model_review`, that takes a model's `name` or `host:name`. Narrate and review also have an
 `llm_effort_*` field. Settings load refuses an `llm_family` the host serves no model of and a
 model the registry or the host can't resolve, each with the choices. A family the environment
-left unset follows the host, and an unset review model is `claude-sonnet-5-5` where the host
+left unset follows the host, and an unset review model is `claude-sonnet-5-6` where the host
 serves it and the stage's size elsewhere.
 `spec_for(pipeline)` resolves a stage to its `ModelSpec`: the named model when one is set, else the
 stage's size in the configured family on the configured host, with the stage's effort applied.

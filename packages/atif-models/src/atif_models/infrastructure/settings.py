@@ -39,7 +39,7 @@ from atif_models.domain.registry import (
 
 #: The reviewer when ``ATIF_SQL_LLM_MODEL_REVIEW`` is unset and the host
 #: serves it: another vendor's model than the default narrator's.
-REVIEW_DEFAULT_MODEL = "claude-sonnet-5-5"
+REVIEW_DEFAULT_MODEL = "claude-sonnet-5-6"
 
 
 class LlmSettings(BaseSettings):

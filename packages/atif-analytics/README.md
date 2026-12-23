@@ -47,7 +47,7 @@ The v2 analytics pipelines over the materialized ATIF corpus:
   every step with no narration, `ATIF_SQL_REVIEW_GOAL_FILE` adds the
   operator's goal (`examples/review-goal.example.md`), and the stage names
   its model (`ATIF_SQL_LLM_MODEL_REVIEW`, `ATIF_SQL_LLM_EFFORT_REVIEW`): unset,
-  Claude Sonnet 5.5 on a host that serves it (`bedrock`, `anthropic`), which on
+  Claude Sonnet 5.6 on a host that serves it (`bedrock`, `anthropic`), which on
   the default host is another vendor's model than narrate's, and the host's
   medium model elsewhere.
 * **Authorship** — `atif_analytics.domain.authorship` decides who wrote a

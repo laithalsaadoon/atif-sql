@@ -418,11 +418,11 @@ it.
   `packages/atif-cli/tests/test_price_tables_agree.py:80`), which fails when that
   table holds a bare Claude id this one lacks, other than the one the test names with its reason,
   or the two disagree on a base rate.
-- **The model registry** (`packages/atif-models/src/atif_models/domain/registry.py:352`, `:355`, and
-  `:408`): `MODELS` holds each model's facts by name, `HOST_MODEL_IDS` the id each host takes
+- **The model registry** (`packages/atif-models/src/atif_models/domain/registry.py:385`, `:388`, and
+  `:450`): `MODELS` holds each model's facts by name, `HOST_MODEL_IDS` the id each host takes
   for it, and `SIZE_ALIASES` the `(family, size)` entries, which `resolve()` at
-  `packages/atif-models/src/atif_models/domain/registry.py:493` turns into a `ModelSpec` on a host;
-  `resolve_model()` at `packages/atif-models/src/atif_models/domain/registry.py:463` does the same
+  `packages/atif-models/src/atif_models/domain/registry.py:535` turns into a `ModelSpec` on a host;
+  `resolve_model()` at `packages/atif-models/src/atif_models/domain/registry.py:505` does the same
   for a model asked for by name or as `host:name`. `ModelSpec` reaches every
   atif-analytics pipeline, narrate and review included, through the shared provider builder
   (`packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:47-85`), and more

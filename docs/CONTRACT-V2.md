@@ -38,11 +38,12 @@ the code differs from it:
   load. Each host's credential is the one its SDK reads from the environment.
 - **Sizes and models.** There are four sizes and three families. `small` is
   `gpt-6-luna`, `claude-haiku-5-5`, and `gemini-3.5-flash-lite`. `medium` is
-  `gpt-6.1-terra`, `claude-sonnet-5-5`, and `gemini-4-hydrogen`. `large` is
-  `gpt-6.2-sol`, `claude-opus-5-5`, and `gemini-4-neon`. `xlarge` is
-  `gpt-6.3-astra`, `claude-fable-5-2`, and `gemini-4-carbon`. `gpt-6.1-sol`
-  and `gpt-6-astra`, the medium and large models of the table below, are in
-  the registry behind no size and are selected by name. The registry keeps
+  `gpt-6.1-terra`, `claude-sonnet-5-6`, and `gemini-4-hydrogen`. `large` is
+  `gpt-6.2-sol`, `claude-opus-5-6`, and `gemini-4-neon`. `xlarge` is
+  `gpt-6.3-astra`, `claude-fable-5-2`, and `gemini-4-carbon`. `gpt-6.1-sol`,
+  `gpt-6-astra`, `claude-sonnet-5-5`, and `claude-opus-5-5`, the medium and
+  large models of the table below, are in the registry behind no size and
+  are selected by name. The registry keeps
   models by name and, in a second table, the id each host takes: a GLOBAL
   inference profile id on `bedrock`, the vendor's own name on the other hosts.
   It records which Bedrock ids answered a live call. The ids of the other
@@ -53,7 +54,7 @@ the code differs from it:
   six stages has an `ATIF_SQL_LLM_MODEL_<STAGE>` setting that names a model,
   as `name` or as `host:name` to send that stage to another host, and wins
   over the stage's size. Narrate and review also have `ATIF_SQL_LLM_EFFORT_<STAGE>`.
-  With `ATIF_SQL_LLM_MODEL_REVIEW` unset, review calls `claude-sonnet-5-5` on
+  With `ATIF_SQL_LLM_MODEL_REVIEW` unset, review calls `claude-sonnet-5-6` on
   a host that serves it (`bedrock`, `anthropic`) and its size alias on a host
   that does not.
 - **Client.** One adapter, `PydanticAiStructuredProvider`, implements the port

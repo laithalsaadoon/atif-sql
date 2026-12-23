@@ -45,7 +45,7 @@ class TestDefaults:
         assert settings.llm_size_perceived == "large"
         assert settings.llm_size_narrate == "small"
         assert settings.llm_size_review == "medium"
-        assert settings.llm_model_review == "claude-sonnet-5-5" == REVIEW_DEFAULT_MODEL
+        assert settings.llm_model_review == "claude-sonnet-5-6" == REVIEW_DEFAULT_MODEL
 
     def test_each_pipelines_default_model_on_bedrock_and_on_openais_api(
         self, monkeypatch: pytest.MonkeyPatch
@@ -87,7 +87,7 @@ class TestDefaults:
         specs = {pipeline: settings.spec_for(pipeline) for pipeline in PIPELINES}
         assert {spec.host for spec in specs.values()} == {"bedrock"}
         assert all(spec.model_id.startswith("global.") for spec in specs.values())
-        assert specs["review"].model_id == "global.anthropic.claude-sonnet-5-5"
+        assert specs["review"].model_id == "global.anthropic.claude-sonnet-5-6"
         assert {specs[name].family for name in PIPELINES if name != "review"} == {"openai"}
 
 
@@ -136,8 +136,8 @@ class TestHost:
                 {
                     "classify": "claude-haiku-5-5",
                     "conflicts": "claude-fable-5-2",
-                    "perceived": "claude-opus-5-5",
-                    "review": "claude-sonnet-5-5",
+                    "perceived": "claude-opus-5-6",
+                    "review": "claude-sonnet-5-6",
                 },
             ),
             (
@@ -179,9 +179,9 @@ class TestFamily:
             "classify": "global.anthropic.claude-haiku-5-5",
             "friction": "global.anthropic.claude-haiku-5-5",
             "narrate": "global.anthropic.claude-haiku-5-5",
-            "perceived": "global.anthropic.claude-opus-5-5",
+            "perceived": "global.anthropic.claude-opus-5-6",
             "conflicts": "global.anthropic.claude-fable-5-2",
-            "review": "global.anthropic.claude-sonnet-5-5",
+            "review": "global.anthropic.claude-sonnet-5-6",
         }
 
     @pytest.mark.parametrize(
@@ -404,7 +404,7 @@ class TestReviewModel:
     def test_the_default_reviewer_is_not_from_the_narrators_family(self):
         settings = _settings()
         review, narrate = settings.spec_for("review"), settings.spec_for("narrate")
-        assert review.model_id == "global.anthropic.claude-sonnet-5-5"
+        assert review.model_id == "global.anthropic.claude-sonnet-5-6"
         assert review.family != narrate.family
         # Never the high-volume tier: a review is a judgment.
         assert review.size != "small"
@@ -415,8 +415,8 @@ class TestReviewModel:
     @pytest.mark.parametrize(
         ("host", "setting", "model_id"),
         [
-            ("bedrock", "claude-sonnet-5-5", "global.anthropic.claude-sonnet-5-5"),
-            ("anthropic", "claude-sonnet-5-5", "claude-sonnet-5-5"),
+            ("bedrock", "claude-sonnet-5-6", "global.anthropic.claude-sonnet-5-6"),
+            ("anthropic", "claude-sonnet-5-6", "claude-sonnet-5-6"),
             ("openai", None, SIZE_ALIASES[("openai", "medium")]),
             ("google", None, "gemini-4-hydrogen"),
         ],

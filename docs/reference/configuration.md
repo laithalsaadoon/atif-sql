@@ -181,16 +181,25 @@ model in every family (`packages/atif-models/src/atif_models/domain/registry.py`
 | Size | `openai` | `anthropic` | `google` |
 | --- | --- | --- | --- |
 | `small` | `gpt-6-luna` | `claude-haiku-5-5` | `gemini-3.5-flash-lite` |
-| `medium` | `gpt-6.1-terra` | `claude-sonnet-5-5` | `gemini-4-hydrogen` |
-| `large` | `gpt-6.2-sol` | `claude-opus-5-5` | `gemini-4-neon` |
+| `medium` | `gpt-6.1-terra` | `claude-sonnet-5-6` | `gemini-4-hydrogen` |
+| `large` | `gpt-6.2-sol` | `claude-opus-5-6` | `gemini-4-neon` |
 | `xlarge` | `gpt-6.3-astra` | `claude-fable-5-2` | `gemini-4-carbon` |
 
-Two more models answer to their names and to no size: `gpt-6.1-sol` and `gpt-6-astra`, on the
-`openai` and `bedrock` hosts.
+Four more models answer to their names and to no size: `gpt-6.1-sol` and `gpt-6-astra`, on the
+`openai` and `bedrock` hosts, and `claude-sonnet-5-5` and `claude-opus-5-5`, on the `anthropic`
+and `bedrock` hosts.
+
+**Claude Opus 5.6 on Amazon Bedrock.** Bedrock answers a call to `claude-opus-5-6` only from an
+account whose data retention mode is `aws_review`, or from one approved for zero data retention,
+and it keeps that model's inputs and outputs for up to 30 days for abuse detection (the model's
+Bedrock card, read 2026-12-22). `large` in the `anthropic` family is that model, so with
+`ATIF_SQL_LLM_FAMILY=anthropic` on `bedrock` the perceived stage needs that mode. The card of
+`claude-opus-5-5` names no such mode, and `ATIF_SQL_LLM_MODEL_PERCEIVED=claude-opus-5-5` keeps
+the stage on that model.
 
 **A model by name.** Each stage has a model setting, `ATIF_SQL_LLM_MODEL_<STAGE>`, that wins over
 its size. It takes a model's name from the table, or `host:name` to send that one stage to another
-host: `anthropic:claude-sonnet-5-5` reviews on the Anthropic API while the other stages run on
+host: `anthropic:claude-sonnet-5-6` reviews on the Anthropic API while the other stages run on
 `ATIF_SQL_LLM_HOST`. A bare name is looked up on `ATIF_SQL_LLM_HOST`. A name that host doesn't
 serve exits `64` and names the hosts that do. A stage on a second host needs that host's
 credential as well.
@@ -218,15 +227,15 @@ rest of the AWS credential chain would have to be asked.
 | `ATIF_SQL_LLM_MODEL_PERCEIVED` | Unset | One model for the perceived stage, in the same forms. |
 | `ATIF_SQL_LLM_MODEL_NARRATE` | Unset | One model for the narrate stage, in the same forms, such as `gpt-6.1-terra`. |
 | `ATIF_SQL_LLM_EFFORT_NARRATE` | Unset, so the model's `high` | The reasoning effort of narrate calls: `none`, `low`, `medium`, `high`, `xhigh`, or `max`. |
-| `ATIF_SQL_LLM_MODEL_REVIEW` | `claude-sonnet-5-5` where the host serves it | The model the review stage calls, as `name` or `host:name`, whatever the family. The note under the table has the default on each host. |
+| `ATIF_SQL_LLM_MODEL_REVIEW` | `claude-sonnet-5-6` where the host serves it | The model the review stage calls, as `name` or `host:name`, whatever the family. The note under the table has the default on each host. |
 | `ATIF_SQL_LLM_SIZE_REVIEW` | `medium` | The size the review stage runs on when no model is named. |
 | `ATIF_SQL_LLM_EFFORT_REVIEW` | Unset, so the model's `high` | The reasoning effort of review calls, with the same values as for narrate. |
 
-**The review model's default.** The `bedrock` and `anthropic` hosts serve `claude-sonnet-5-5`, and
+**The review model's default.** The `bedrock` and `anthropic` hosts serve `claude-sonnet-5-6`, and
 review calls it there. On `openai` and `google` the setting is unset, and review runs its size in
 the host's family, as it does on any host when the value is empty: `gpt-6.1-terra` on `openai`,
 `gemini-4-hydrogen` on `google`. To review with another vendor's model than the one that narrated,
-name it with its host, such as `anthropic:claude-sonnet-5-5`, and give that host its key.
+name it with its host, such as `anthropic:claude-sonnet-5-6`, and give that host its key.
 
 ## Analysis stages
 

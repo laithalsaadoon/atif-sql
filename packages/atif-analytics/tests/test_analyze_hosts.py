@@ -96,8 +96,8 @@ class TestAnalyzeModels:
         assert all(set(entry) == {"stage", "host", "model", "model_id"} for entry in models)
         review = models[-1]
         assert (review["model"], review["model_id"]) == (
-            "claude-sonnet-5-5",
-            "global.anthropic.claude-sonnet-5-5",
+            "claude-sonnet-5-6",
+            "global.anthropic.claude-sonnet-5-6",
         )
 
     def test_the_host_setting_moves_every_stage(
