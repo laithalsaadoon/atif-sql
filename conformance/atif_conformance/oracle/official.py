@@ -234,6 +234,21 @@ def _validation(value: object) -> Validation:
     return Validation(tuple(listed), _text(raw.get("error_type")), _text(raw.get("error")))
 
 
+def _unusable(fields: dict[str, Any]) -> str | None:
+    """Why an answer in the right form still says nothing about a release's adapters."""
+    if fields.get("probe") != PROBE_VERSION:
+        return (
+            f"the probe answered in layout {fields.get('probe')!r}; this leg reads {PROBE_VERSION}"
+        )
+    version = _text(fields.get("atif_version"))
+    if version is None:
+        return "the probe found no `atif` SDK in its environment"
+    unimportable = _text(fields.get("adapters_error"))
+    if unimportable is not None:
+        return f"atif {version} has no adapters the probe can import: {_short(unimportable)}"
+    return None
+
+
 def parse_answer(stdout: str, how: str) -> Answer | str:
     """The probe's printed answer, or what is wrong with what it printed."""
     lines = [line for line in stdout.splitlines() if line.strip()]
@@ -244,13 +259,10 @@ def parse_answer(stdout: str, how: str) -> Answer | str:
     except ValueError as exc:
         return f"the probe's last line is not JSON: {exc}"
     fields = _object(printed)
-    if fields.get("probe") != PROBE_VERSION:
-        return (
-            f"the probe answered in layout {fields.get('probe')!r}; this leg reads {PROBE_VERSION}"
-        )
-    version = _text(fields.get("atif_version"))
-    if version is None:
-        return "the probe found no `atif` SDK in its environment"
+    unusable = _unusable(fields)
+    if unusable is not None:
+        return unusable
+    version = str(fields["atif_version"])
     conversions: dict[Path, Converted] = {}
     listed = fields.get("conversions")
     for item in cast("list[Any]", listed) if isinstance(listed, list) else ():
@@ -329,7 +341,12 @@ def ask(
         return _failed(outcome, command)
     answer = parse_answer(outcome.stdout, how)
     if isinstance(answer, str):
-        fix = FixHere(PROBE_SCRIPT, "main", "print the answer as one JSON object, last")
+        fix = FixHere(
+            PROBE_SCRIPT,
+            None,
+            "ask the release the way it answers: its adapters are imported from "
+            "`ADAPTERS_MODULE`, and the answer is one JSON object, printed last",
+        )
         return Unavailable((answer,), (fix,))
     if answer.atif_version != chosen.release:
         return Unavailable(

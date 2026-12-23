@@ -491,6 +491,33 @@ class TestWhichReleaseAnswers:
         no_sdk = official.parse_answer(json.dumps({"probe": 1, "atif_version": None}), "x")
         assert no_sdk == "the probe found no `atif` SDK in its environment"
 
+    def test_a_release_with_no_adapters_is_not_run_and_names_the_probe(
+        self, tmp_path: Path
+    ) -> None:
+        def no_adapters(_script: Path, _arguments: Sequence[str], _timeout: float) -> IsolatedRun:
+            answer = {
+                "probe": official.PROBE_VERSION,
+                "atif_version": _OTHER,
+                "adapters_error": "ModuleNotFoundError: No module named 'atif.adapters'",
+            }
+            return IsolatedRun(("uv",), 0, json.dumps(answer), "")
+
+        context = _context(
+            tmp_path, agents=(AgentSource.CODEX,), expected_versions={"atif": _OTHER}
+        )
+        rows = oracle_rows(context, isolated=_Isolated(no_adapters))
+        statuses = _statuses(rows, AgentSource.CODEX)
+        assert statuses.pop(CHECK_EMIT) is Status.PASS
+        assert set(statuses.values()) == {Status.NOT_RUN}
+        adapter = _rows(rows, AgentSource.CODEX)[CHECK_ADAPTER]
+        said = (
+            f"atif {_OTHER} has no adapters the probe can import: ModuleNotFoundError: No "
+            "module named 'atif.adapters'"
+        )
+        assert adapter.evidence == (said,)
+        assert adapter.fix_here[0].file == official.PROBE_SCRIPT
+        assert (REPO_ROOT / adapter.fix_here[0].file).is_file()
+
 
 def _local_claude(tmp_path: Path) -> Path:
     """A directory of Claude Code sessions handed over as the developer's own."""
@@ -588,6 +615,7 @@ class TestTheProbeAndTheRegistration:
         source = (REPO_ROOT / official.PROBE_SCRIPT).read_text(encoding="utf-8")
         assert f"PROBE_VERSION = {official.PROBE_VERSION}\n" in source
         assert f'SDK_DISTRIBUTION = "{official.SDK_DISTRIBUTION}"\n' in source
+        assert 'ADAPTERS_MODULE = "atif.adapters"\n' in source
 
     def test_the_leg_runs_offline_at_the_two_agents_points(self, tmp_path: Path) -> None:
         assert (LEG.name, LEG.offline) == ("oracle", True)

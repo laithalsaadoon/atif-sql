@@ -22,7 +22,10 @@ The request is one JSON file::
 
 The answer is one JSON object on the last line of stdout. A conversion that
 raised is an answer, with the exception's type and message, and so is a
-document the validator could not read. The exit code is 0 when the SDK is
+document the validator could not read. A release whose adapters cannot be
+imported (``atif.adapters`` arrived with 2.0.0) says so under
+``adapters_error`` and converts nothing, so the leg reports that it could not
+look instead of one failure per file. The exit code is 0 when the SDK is
 installed, whatever the files did, and 2 when it is not.
 """
 
@@ -44,6 +47,8 @@ if TYPE_CHECKING:
 PROBE_VERSION = 1
 
 SDK_DISTRIBUTION = "atif"
+#: Where a release keeps its built-in adapters.
+ADAPTERS_MODULE = "atif.adapters"
 #: The reader's bounds for a document: a line and a document of a long session with
 #: hundreds of subagents stay under them, as under the converter's own.
 MAX_LINE_BYTES = 128 * 1024 * 1024
@@ -83,15 +88,13 @@ def _validate(sdk: Any, path: str) -> dict[str, Any]:
         return {"error_type": type(exc).__name__, "error": str(exc)}
 
 
-def _convert(sdk: Any, job: dict[str, Any]) -> dict[str, Any]:
+def _convert(sdk: Any, adapters: Any, job: dict[str, Any]) -> dict[str, Any]:
     """One file through the release's adapter for its format."""
     source, destination = str(job["source"]), str(job["destination"])
     entry: dict[str, Any] = {"source": source, "destination": destination, "ok": False}
     try:
         Path(destination).parent.mkdir(parents=True, exist_ok=True)
-        importlib.import_module("atif.adapters").convert(
-            Path(source), Path(destination), from_format=str(job["format"])
-        )
+        adapters.convert(Path(source), Path(destination), from_format=str(job["format"]))
     except Exception as exc:  # noqa: BLE001 - an adapter that raises on a file is an answer the leg reports
         entry["error_type"] = type(exc).__name__
         entry["error"] = str(exc)
@@ -114,7 +117,12 @@ def answer(request: dict[str, Any]) -> dict[str, Any]:
     if document["atif_version"] is None:
         return document
     sdk = importlib.import_module("atif")
-    document["conversions"] = [_convert(sdk, job) for job in request.get("convert", [])]
+    try:
+        adapters = importlib.import_module(ADAPTERS_MODULE)
+    except ImportError as exc:
+        document["adapters_error"] = f"{type(exc).__name__}: {exc}"
+        return document
+    document["conversions"] = [_convert(sdk, adapters, job) for job in request.get("convert", [])]
     document["validations"] = {
         str(path): _validate(sdk, str(path)) for path in request.get("validate", [])
     }
