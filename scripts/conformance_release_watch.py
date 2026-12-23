@@ -7,8 +7,9 @@
     scripts/conformance_release_watch.py conform --report FILE --upstream KEY --out DIR
     scripts/conformance_release_watch.py issues --report FILE [--conform DIR] --repository OWNER/NAME
 
-The converter reads files three upstreams define: Claude Code session files, Codex rollouts,
-and harbor's ATIF models. `.github/conformance-pins.json` records, for each, the release the
+The converter reads files three upstreams define (Claude Code session files, Codex rollouts,
+and harbor's ATIF models) and writes ATIF v2 through a fourth, the `atif` SDK, whose own
+adapters are its oracle. `.github/conformance-pins.json` records, for each, the release the
 converter was last verified against. `check` compares those pins with what is published:
 
 - Claude Code: the npm registry document of `@anthropic-ai/claude-code`, following one
@@ -16,6 +17,11 @@ converter was last verified against. `check` compares those pins with what is pu
   version).
 - Codex and harbor: the GitHub releases of their repositories (drafts and prereleases
   skipped), with notes from each release body.
+- atif: the PyPI document of the `atif` package (`https://pypi.org/pypi/atif/json`). A
+  release is a final `X.Y.Z` version with at least one file that is not yanked; a yanked
+  release is named in the run summary and is never pending. Notes come from the GitHub
+  release of `harbor-framework/atif` tagged `python-v<version>`; a version with no such
+  release is listed with "no notes found" and links to its PyPI page.
 
 Every note line of a release newer than its pin is matched against the terms in
 `.github/conformance-terms.json`, and the lines that mention the transcript or rollout format
@@ -33,8 +39,8 @@ run it for, and in the workflow it also makes those runs and reads their reports
 - `plan` turns the JSON report of `check` into job outputs: per upstream the versions newer
   than the pin, and the upstreams that have a release to run the tool on.
 - `conform` takes one upstream, installs each selected release of its CLI under a scratch
-  directory (nothing is installed for harbor: the tool builds a throwaway environment
-  itself), runs the tool's task for that upstream against it, and keeps the tool's JSON and
+  directory (nothing is installed for harbor or atif: the tool builds a throwaway
+  environment itself), runs the tool's task for that upstream against it, and keeps the tool's JSON and
   Markdown reports with a manifest of what ran. Up to `CONFORM_CAP` releases are run per
   upstream, oldest first; when more are pending the newest takes the last place and the
   ones in between are named as not run. The tool's exit codes 0 (the chain holds), 1
@@ -122,7 +128,7 @@ EXIT_UNKNOWN_SHAPES: Final = 4
 
 #: The hosts `http_fetch` may reach. A pin or a term file cannot point the run anywhere else.
 ALLOWED_HOSTS: Final = frozenset(
-    {"registry.npmjs.org", "api.github.com", "raw.githubusercontent.com"}
+    {"registry.npmjs.org", "pypi.org", "api.github.com", "raw.githubusercontent.com"}
 )
 #: The one host that is ever sent the token.
 API_HOST: Final = "api.github.com"
@@ -201,6 +207,7 @@ _VERSION_IN_TEXT: Final = re.compile(r"(?<![0-9.])\d+\.\d+\.\d+(?![0-9.])")
 _UPSTREAM_KEY: Final = re.compile(r"[A-Za-z0-9_.-]+")
 _REPOSITORY: Final = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _NPM_PACKAGE: Final = re.compile(r"(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*")
+_PYPI_PACKAGE: Final = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
 _SAFE_PATH: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*")
 _SAFE_NAME: Final = re.compile(r"[A-Za-z0-9_.-]*")
 _IDENTIFIER: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -328,6 +335,13 @@ def _version_of(text: str, where: str) -> tuple[int, int, int]:
 # ---------------------------------------------------------------------------
 
 
+#: The pin kinds this script reads: where an upstream publishes its releases.
+KIND_NPM: Final = "npm"
+KIND_GITHUB: Final = "github-releases"
+KIND_PYPI: Final = "pypi"
+PIN_KINDS: Final = (KIND_NPM, KIND_GITHUB, KIND_PYPI)
+
+
 @dataclass(frozen=True)
 class WireEnum:
     """One Rust enum whose serde wire names must all be keys of a known_shapes.json section."""
@@ -388,8 +402,8 @@ def _pin(key: str, value: JsonValue) -> Pin:
     where = f"upstreams.{key}"
     entry = _obj(value, where)
     kind = _text(_field(entry, "kind", where), f"{where}.kind")
-    if kind not in {"npm", "github-releases"}:
-        msg = f"{where}.kind is {kind!r}; this script reads 'npm' and 'github-releases'"
+    if kind not in PIN_KINDS:
+        msg = f"{where}.kind is {kind!r}; this script reads {', '.join(map(repr, PIN_KINDS))}"
         raise ConfigError(msg)
     version = _text(_field(entry, "version", where), f"{where}.version")
     if parse_version(version) is None:
@@ -406,7 +420,19 @@ def _pin(key: str, value: JsonValue) -> Pin:
             for item in _items(_field(entry, "checklist", where), f"{where}.checklist")
         ),
     )
-    if kind == "npm":
+    if kind == KIND_PYPI:
+        # Releases come from PyPI; `repository` and `tag_prefix` say where their notes are.
+        return replace(
+            pin,
+            package=_checked(_PYPI_PACKAGE, _field(entry, "package", where), f"{where}.package"),
+            repository=_checked(
+                _REPOSITORY, _field(entry, "repository", where), f"{where}.repository"
+            ),
+            tag_prefix=_checked(
+                _SAFE_NAME, _field(entry, "tag_prefix", where), f"{where}.tag_prefix"
+            ),
+        )
+    if kind == KIND_NPM:
         log = _obj(_field(entry, "changelog", where), f"{where}.changelog")
         return replace(
             pin,
@@ -1148,6 +1174,98 @@ def check_npm(pin: Pin, terms: Terms, fetch: Fetch) -> UpstreamReport:
     return report
 
 
+def _pypi_url(package: str) -> str:
+    return f"https://pypi.org/pypi/{urllib.parse.quote(package, safe='')}/json"
+
+
+def _pypi_page(package: str, version: str) -> str:
+    return f"https://pypi.org/project/{urllib.parse.quote(package, safe='')}/{version}/"
+
+
+def _pypi_files(value: JsonValue, where: str) -> tuple[bool, str, str]:
+    """One PyPI release's files: whether one can be installed, its upload date, why it was yanked.
+
+    A release is installable while at least one of its files is not yanked. The date is the
+    earliest upload among its files, and the reason is the first one a yanked file gives.
+    """
+    files = [_obj(item, f"{where}[]") for item in _items(value, where)]
+    live = [file for file in files if file.get("yanked") is not True]
+    uploaded = sorted(
+        when[:10]
+        for file in files
+        if isinstance(when := file.get("upload_time_iso_8601"), str) and when
+    )
+    reasons = [
+        reason
+        for file in files
+        if file.get("yanked") is True and isinstance(reason := file.get("yanked_reason"), str)
+    ]
+    return bool(live), uploaded[0] if uploaded else "", reasons[0] if reasons else ""
+
+
+def _release_notes(pin: Pin, version: str, fetch: Fetch) -> tuple[str, str | None]:
+    """The page and body of the GitHub release that carries a PyPI version's notes.
+
+    A version with no such release has no notes this script can find, and is linked to its
+    PyPI page instead. Any other failed fetch raises.
+    """
+    tag = pin.tag_prefix + version
+    where = f"the release {tag} of {pin.repository}"
+    try:
+        document = fetch(f"{GITHUB_API}/repos/{pin.repository}/releases/tags/{tag}")
+    except FetchError as error:
+        if error.status != HTTP_NOT_FOUND:
+            raise
+        return _pypi_page(pin.package, version), None
+    body = _obj(_decode(document, where), where).get("body")
+    page = f"https://github.com/{pin.repository}/releases/tag/{tag}"
+    return page, body if isinstance(body, str) else None
+
+
+def _yanked_because(reason: str) -> str:
+    """The reason PyPI gives for a yank, as a code span: it is text an upstream wrote."""
+    return f", with the reason {_span(_clip(reason))}," if reason.strip() else ""
+
+
+def check_pypi(pin: Pin, terms: Terms, fetch: Fetch) -> UpstreamReport:
+    """Final versions of a PyPI package newer than the pin, without the yanked ones."""
+    report = UpstreamReport(pin=pin)
+    where = f"the PyPI document of {pin.package}"
+    document = _obj(_decode(fetch(_pypi_url(pin.package)), where), where)
+    releases = _obj(_field(document, "releases", where), f"{where} releases")
+    published: dict[tuple[int, int, int], tuple[str, bool, str, str]] = {}
+    for text, files in releases.items():
+        version = parse_version(text)
+        if version is None:
+            # A prerelease or a development build: never what the pin moves to.
+            continue
+        installable, uploaded, reason = _pypi_files(files, f"{where} releases.{text}")
+        published[version] = (text, installable, uploaded, reason)
+    pinned = _version_of(pin.version, "the pin")
+    if pinned not in published:
+        msg = f"the pinned version {pin.version} is not a published version of {pin.package}"
+        raise UpstreamFormatError(msg)
+    if not published[pinned][1]:
+        report.notes.append(
+            f"The pinned version {pin.version} is yanked on PyPI"
+            f"{_yanked_because(published[pinned][3])}: move the pin to a release that is not."
+        )
+    newer = sorted(version for version in published if version > pinned)
+    for version in newer:
+        text, installable, uploaded, reason = published[version]
+        if not installable:
+            report.notes.append(
+                f"{text} is yanked on PyPI{_yanked_because(reason)} and is not counted as pending."
+            )
+            continue
+        page, notes = _release_notes(pin, text, fetch)
+        report.pending.append(
+            _release(text, page, notes, terms, tag=pin.tag_prefix + text, published=uploaded)
+        )
+    report.newest = report.pending[-1].version if report.pending else pin.version
+    return report
+
+
 def _stable_releases(
     pin: Pin, fetch: Fetch
 ) -> Iterator[tuple[tuple[int, int, int], dict[str, JsonValue]]]:
@@ -1275,8 +1393,10 @@ def check_upstream(
         if pin.key not in terms:
             msg = f"conformance-terms.json lists no terms for upstream {pin.key!r}"
             raise ConfigError(msg)
-        if pin.kind == "npm":
+        if pin.kind == KIND_NPM:
             return check_npm(pin, terms[pin.key], fetch)
+        if pin.kind == KIND_PYPI:
+            return check_pypi(pin, terms[pin.key], fetch)
         return check_github(pin, terms[pin.key], known_shapes, fetch)
     except WatchError as error:
         return UpstreamReport(pin=pin, errors=[str(error)])
@@ -1342,6 +1462,8 @@ class Recipe:
 #: Per upstream key of the pins file. Claude Code and Codex are recorded live: the tool
 #: drives the installed CLI against a local stand-in for the model endpoint. harbor gets
 #: the ATIF leg, and the engine leg over reference trajectories written by that release.
+#: atif gets the oracle leg: this repository's ATIF v2 output against that release's own
+#: adapters, over the committed fixtures.
 RECIPES: Final[Mapping[str, Recipe]] = {
     "claude-code": Recipe(
         tasks=(
@@ -1366,6 +1488,9 @@ RECIPES: Final[Mapping[str, Recipe]] = {
             ToolTask("atif", "conformance:atif", "--harbor-version"),
             ToolTask("engine", "conformance:engine", "--harbor-version"),
         ),
+    ),
+    "atif": Recipe(
+        tasks=(ToolTask("oracle", "conformance:oracle", "--atif-version"),),
     ),
 }
 

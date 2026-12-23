@@ -1,0 +1,8 @@
+{
+  "tag_name": "python-v2.0.0",
+  "name": "ATIF Python SDK 2.0.0",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-12-18T17:19:29Z",
+  "body": "ATIF Python SDK 2.0.0 is available on PyPI.\n\n### Adapters\n\n- The `claude-code` adapter converts each transcript file on its own.\n- The `codex` adapter reads `forked_from_id`.\n\n### Validation\n\n- `atif validate --strict` fails on any WARNING.\n- Documentation moved to a new site by @someone in #7."
+}

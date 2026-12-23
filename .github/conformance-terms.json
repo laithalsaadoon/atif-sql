@@ -11,6 +11,9 @@
     ],
     "harbor": [
       "harbor"
+    ],
+    "atif": [
+      "atif"
     ]
   },
   "terms": {
@@ -66,6 +69,24 @@
       "validator",
       "cost",
       "pricing"
+    ],
+    "atif": [
+      "adapter",
+      "claude code",
+      "codex",
+      "consolidat",
+      "validat",
+      "strict",
+      "canonical",
+      "subagent",
+      "fork",
+      "compaction",
+      "token",
+      "cache",
+      "approval",
+      "exit code",
+      "schema",
+      "breaking"
     ]
   }
 }

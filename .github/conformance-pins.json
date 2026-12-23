@@ -63,6 +63,21 @@
         "Run the atif-converter suite against the moved dev pin, and read its failures as CONTRIBUTING.md describes under \"harbor and litellm are test oracles, not dependencies\".",
         "Set `version`, `tag` and `verified_on` for `harbor` in `.github/conformance-pins.json`; a test holds `version` equal to `UPSTREAM_VERSION`."
       ]
+    },
+    "atif": {
+      "title": "atif",
+      "kind": "pypi",
+      "package": "atif",
+      "repository": "harbor-framework/atif",
+      "tag_prefix": "python-v",
+      "version": "2.0.0",
+      "verified_on": "2026-12-23",
+      "checklist": [
+        "Read the flagged note lines above: changes to the `claude-code` and `codex` adapters, the consolidator and the validator are the ones the oracle follows.",
+        "Fix what the conformance tool lists above as drift. An `oracle-classification` row names an entry of `conformance/oracle_differences.json` the release no longer shows: delete it. Any other oracle row is a difference to fix in the converter or to classify, as CONFORMING.md describes under \"A difference from the official adapters\". To see a fix take, run `mise run conformance:oracle --atif-version <version>` until its report lists nothing under Drift.",
+        "Read each `theirs-wrong` entry's SDK file and line at the new release, and move the line numbers that moved.",
+        "Move the locked SDK with `uv lock --upgrade-package atif==<version>`, then set `atif_version` in `conformance/oracle_differences.json` and `version` and `verified_on` for `atif` in `.github/conformance-pins.json`; a test holds the three to each other."
+      ]
     }
   }
 }
