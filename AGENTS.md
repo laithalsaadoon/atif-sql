@@ -925,7 +925,10 @@ project's own, `extensions`.
   `lake_parent_subagent_id` is the second of them: the `subagents` view's
   `spawn_depth` and `parent_agent_id` for a trajectory whose producer states
   neither under this project's extension namespace, read from lineage and
-  never from `trajectory_depth`. A trajectory upgraded from ATIF v1 keeps every id as it is:
+  never from `trajectory_depth`. `lake_parts` is set on a step its document
+  writes as several steps that state one session number: the whole step's
+  text, event ids and token counts, on the first of them, and NULL on every
+  other step. A trajectory upgraded from ATIF v1 keeps every id as it is:
   those are the ids its session is embedded and narrated under. Each column
   is derived at load from the same document.
 - `lake_step_id` is stable for a session the converter wrote, which states
@@ -1070,7 +1073,18 @@ project's own, `extensions`.
   no step-level view, and states no number. Each step states the number and
   the record the ATIF v1 conversion of this release keys it by, so a session
   converted again keeps its `step_id`, `source_uuids[0]`, embedding keys and
-  `tool_use_id` wherever both conversions make the step. A step the emitters
+  `tool_use_id` wherever both conversions make the step, and the step reads
+  the same text. Where a model call ends inside what the v1 conversion read
+  as one step (a Codex turn none of whose responses a usage record or a
+  `token_count` event ends, a Claude Code response on two sibling paths),
+  the document holds that step as several steps that state one number. The
+  step-level relations read them as the one step: the first is the row, its
+  `message` is every part's text joined by a blank line in session order,
+  its `source_uuids` lists every part's records, each of its token columns
+  is the sum over the parts that state it, and `ts`, `model_name` and
+  `llm_call_count` are the first part's, so the step is counted once
+  (`lake_parts` holds the whole step on the first part's row; `atif_steps`
+  keeps each part as written). A step the emitters
   do not make leaves its number unused: a stored reference to it finds
   nothing, and the embedding store's row for it is an orphan, which `search`
   never returns (it joins a hit to its step) and which stays until
@@ -1086,8 +1100,13 @@ project's own, `extensions`.
   twice names its first call; `read --uuid` for a record that holds a result
   and text answers with the text's step; and the steps a Codex fork copied
   from its parent thread are rows of `atif_steps` only, while the fork's own
-  steps keep their numbers. `packages/atif-cli/tests/test_key_stability.py`
-  holds this over every fixture session, with one table of what differs.
+  steps keep their numbers. One difference of text stays: the
+  `[image sha256:...]` line the v1 conversion ended a prompt's text with is
+  not text, and the image is the step's `images` entry.
+  `packages/atif-cli/tests/test_key_stability.py`
+  holds this over every fixture session, with one table of what differs, and
+  `packages/atif-cli/tests/test_step_text.py` holds that no text a stored
+  document states for a numbered step is missing from `steps.message`.
   A Claude Code record marked `isMeta` is a step and keeps `is_meta`.
   A tool result's `content` is the result's own content: the `[stdout]`,
   `[stderr]`, `[exit_code]`, `[interrupted]`, `[is_image]`, `[metadata]` and

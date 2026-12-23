@@ -247,9 +247,20 @@ History:
   it is keyed by (``primary_uuid``), by the rule the ATIF v1 conversion of
   this release follows, so a session converted again keeps its
   ``steps.step_id``, ``source_uuids[0]``, embedding keys and ``tool_use_id``
-  wherever both conversions make the step;
-  ``packages/atif-cli/tests/test_key_stability.py`` holds this on every
-  fixture and lists what is not kept. A step the emitters do not make leaves
+  wherever both conversions make the step, and the step reads the same
+  text; ``packages/atif-cli/tests/test_key_stability.py`` holds this on every
+  fixture and lists what is not kept. Where a model call ends inside what
+  the ATIF v1 conversion read as one step (a Codex turn none of whose
+  responses a usage record or a ``token_count`` event ends; a Claude Code
+  response on two sibling paths), the document holds that step as several
+  steps that state one number, and the step-level relations read them as
+  the one step: its ``message`` is every part's text joined by a blank line
+  in session order, its ``source_uuids`` every part's records, each of its
+  token columns the sum over the parts that state it, and its ``ts``,
+  ``model_name`` and ``llm_call_count`` the first part's, so the step is
+  counted once. One difference of text stays: the ``[image sha256:...]``
+  line the v1 conversion ended a prompt's text with is not text (the image
+  is the step's ``images`` entry). A step the emitters do not make leaves
   its number unused: a stored reference to it finds nothing, and the
   embedding store's row for it is an orphan. ``search`` joins a hit to its
   step, so it returns no orphan, and no ``embed`` run removes one until
