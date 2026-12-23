@@ -517,6 +517,39 @@ class TestSessionsOwedToTheLake:
         assert len(_lake_sessions(capsys, ingested)) == 2
         assert _pending(ingested) == []
 
+    def test_a_listed_session_whose_directory_is_gone_is_not_counted_as_written(
+        self, ingested: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from atif_corpus.application.ingest import set_pending_sessions
+        from atif_corpus.domain.layout import CorpusLayout
+
+        set_pending_sessions(CorpusLayout(ingested), ["removed-by-hand"])
+        report = _ingest(capsys, STANDALONE)
+        assert report["sessions_written"] == 1
+        assert (report["lake"]["state"], report["lake"]["sessions"]) == ("synced", 1)
+        assert _pending(ingested) == []
+
+    def test_a_failed_lake_write_is_the_exit_code_even_beside_a_refused_document(
+        self,
+        ingested: Path,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Both happened; the one that leaves stored sessions out of the lake is the one reported."""
+        from atif_duck.infrastructure.lake import DuckLakeSessionSink, LakeLockTimeoutError
+
+        def held(*_args: object, **_kwargs: object) -> None:
+            raise LakeLockTimeoutError
+
+        monkeypatch.setattr(DuckLakeSessionSink, "sync_sessions", held)
+        not_atif = tmp_path / "notes.atif.jsonl"
+        not_atif.write_text("not a document\n", encoding="utf-8")
+        code, report = _run(capsys, ingest, [STANDALONE, not_atif])
+        assert code == EXIT_CODES["lake_unavailable"]
+        assert report["refused"] == 1
+        assert (report["lake"]["state"], report["lake"]["pending"]) == ("failed", 1)
+
     def test_a_session_the_rebuild_refuses_stays_owed(
         self, ingested: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -640,6 +673,29 @@ class TestTwoRunsIntoOneCorpus:
         self._second_run_while_the_first_reads(monkeypatch, last, corpus, branch)
         _store(corpus, root, last)
         assert sorted(_stored_trajectories(corpus, "session-s")) == ["branch", "root"]
+
+    def test_a_stored_document_that_cannot_be_read_back_refuses_its_session(
+        self, tmp_path: Path
+    ) -> None:
+        """A newer copy is not merged into a document cut short, and the run carries on."""
+        corpus = tmp_path / "ingest"
+        older = _session_file(tmp_path, "older.atif.jsonl", "session-y", "root")
+        newer = _session_file(tmp_path, "newer.atif.jsonl", "session-y", "root", "branch")
+        other = _session_file(tmp_path, "other.atif.jsonl", "session-x", "root")
+        _store(corpus, older)
+        stored = corpus / "sessions" / "session-y" / "trajectory.atif.jsonl.zst"
+        stored.write_bytes(stored.read_bytes()[:-8])
+        reports, written = ingest_documents(
+            [newer, other],
+            corpus,
+            strict=False,
+            materialized_at="2026-03-01T12:00:00Z",
+            version="0",
+        )
+        assert written == ["session-x"]
+        assert [report.status for report in reports] == ["refused", "ingested"]
+        assert "its stored document could not be read" in str(reports[0].reason)
+        assert "an incomplete zstd frame" in str(reports[0].reason)
 
     def test_a_write_waits_for_the_run_that_holds_the_corpus(self, tmp_path: Path) -> None:
         import threading

@@ -8,8 +8,9 @@ a trajectories document another tool wrote (``*.atif.jsonl``, such as the
 (``*.atif-e.jsonl``), or an ATIF v1 ``trajectory.json``. The official ``atif``
 SDK reads every one of them (:mod:`atif_duck.infrastructure.atif_documents`),
 so a file is recognized by its first line and never by its name. A file may
-be plain, gzipped, or one zstd frame, which is how this command's own corpus
-stores a document.
+be plain, gzipped, or zstd-compressed (one frame or several), which is how
+this command's own corpus stores a document. A zstd file whose last frame is
+cut off is refused, not read as the part that is there.
 
 A file is someone else's until it is stored, so it is read under the SDK's
 default bounds (16 MiB a line, 512 MiB a document, 1 GiB in all), and a file
@@ -145,12 +146,13 @@ def _stored_document(layout: CorpusLayout, session_id: str) -> list[dict[str, An
     """The session's stored v2 document as records, or ``None`` when it has none."""
     from atif_duck.domain.artifacts import TRAJECTORY_ATIF_JSONL
     from atif_duck.domain.session_documents import parse_document_text
-    from atif_duck.infrastructure.stored_artifacts import read_bytes, stored_artifact
+    from atif_duck.infrastructure.atif_documents import read_document_bytes
+    from atif_duck.infrastructure.stored_artifacts import stored_artifact
 
     stored = stored_artifact(layout.session_dir(session_id), TRAJECTORY_ATIF_JSONL)
     if stored is None:
         return None
-    return parse_document_text(read_bytes(stored).decode("utf-8"))
+    return parse_document_text(read_document_bytes(stored).decode("utf-8"))
 
 
 def reload_refusal(document: list[dict[str, Any]], text: str) -> str | None:
@@ -251,7 +253,16 @@ def ingest_documents(
 
     def store(session_id: str, incoming: list[dict[str, Any]]) -> bool:
         """Merge ``incoming`` into the session's stored document and write it; say whether it was."""
-        document = merge_session_document(_stored_document(layout, session_id), incoming)
+        try:
+            held = _stored_document(layout, session_id)
+        except (DocumentRefusedError, OSError, ValueError) as exc:
+            # A stored document that cannot be read back cannot be merged
+            # into, and is not replaced by guessing: `lake rebuild` reports
+            # the same session, and removing its directory lets it be stored
+            # anew.
+            refused[session_id] = f"its stored document could not be read ({exc})"
+            return False
+        document = merge_session_document(held, incoming)
         text = document_text(document)
         session = IngestedSession(
             session_id=session_id,
@@ -432,10 +443,13 @@ def _sync_lake(corpus_root: Path, lake_root: Path | None, *, write: bool) -> dic
     left_out = {
         session.session_id for session in sink.refused if session.corpus == corpus_root.name
     }
+    # What the lake took: a listed session whose directory is gone had its
+    # rows removed, and is not one the lake holds.
+    took = [sid for sid in session_ids if sid not in left_out and corpus.meta_path(sid).is_file()]
     return {
         **outcome,
         "state": LAKE_SYNCED,
-        "sessions": len([sid for sid in session_ids if sid not in left_out]),
+        "sessions": len(took),
         "pending": len(still_owed),
         "refused": refused_payload(sink.refused),
     }
@@ -476,6 +490,10 @@ def ingest(
 
     - 0: every document was stored, or was already stored unchanged
     - 64 ``invalid_input``: a path names nothing, or no document was found
+    - 78 ``lake_unavailable``: the documents were stored and the lake write
+      failed; ``atif-sql lake rebuild`` loads them. This is the exit code
+      whether or not a document was also refused: the output's ``refused``
+      and each document's ``reason`` say so
     - 65 ``validation_error``: at least one document was refused (the SDK
       could not read it, the session it holds would not load from the corpus
       again, or ``--strict`` and its validator reported an error); the others
@@ -483,8 +501,6 @@ def ingest(
     - 65 ``sessions_refused``: every document was stored and the lake was
       written, and the lake's loader left at least one session out; the
       output's ``lake.refused`` names each one with the reason
-    - 78 ``lake_unavailable``: the documents were stored and the lake write
-      failed; ``atif-sql lake rebuild`` loads them
 
     Parameters
     ----------
@@ -578,10 +594,13 @@ def ingest(
             )
     else:
         emit_json(payload, fmt)
-    if refused:
-        raise SystemExit(EXIT_CODES["validation_error"])
+    # A failed lake write comes first: it leaves every stored session out of
+    # the lake until something is done about it, and the output names each
+    # refused document either way.
     if lake_outcome["state"] == LAKE_FAILED:
         raise SystemExit(EXIT_CODES["lake_unavailable"])
+    if refused:
+        raise SystemExit(EXIT_CODES["validation_error"])
     if lake_outcome.get("refused"):
         raise SystemExit(EXIT_CODES["sessions_refused"])
 

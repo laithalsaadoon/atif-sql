@@ -182,7 +182,7 @@ atif-sql ingest [OPTIONS] PATHS...
 Store ATIF documents from any producer and load their sessions into the lake.
 `packages/atif-cli/src/atif_cli/ingest.py:432`
 
-`materialize` reads an agent's own transcripts. `ingest` reads ATIF itself: an ATIF v2 trajectories document (`*.atif.jsonl`), an ATIF v2 events document (`*.atif-e.jsonl`), or an ATIF v1 `trajectory.json`. Each may be plain, a `.gz` file, or one zstd frame (`.zst`), which is how the `ingest` corpus stores a document, so the command reads the files it writes. The official `atif` SDK reads all three, so a file is recognized by its first line and never by its name. The SDK upgrades a v1 trajectory and consolidates an events document, and what is stored is always an ATIF v2 trajectories document.
+`materialize` reads an agent's own transcripts. `ingest` reads ATIF itself: an ATIF v2 trajectories document (`*.atif.jsonl`), an ATIF v2 events document (`*.atif-e.jsonl`), or an ATIF v1 `trajectory.json`. Each may be plain, a `.gz` file, or zstd-compressed (`.zst`, one frame or several), which is how the `ingest` corpus stores a document, so the command reads the files it writes. A zstd file whose last frame is cut off is refused, not read as the part that is there. The official `atif` SDK reads all three, so a file is recognized by its first line and never by its name. The SDK upgrades a v1 trajectory and consolidates an events document, and what is stored is always an ATIF v2 trajectories document.
 
 A file is read under the default bounds of the SDK: 16 MiB a line, 512 MiB a document, 1 GiB in all. Compressed input expands to whatever the bound allows and all of it is held in memory, so the defaults are the safe choice for a file from somewhere else. A file over the bound is refused before it is held whole. `--raise-limits` reads under the bounds the lake's loader reads the corpus with.
 
@@ -206,7 +206,7 @@ The JSON report holds `corpus_root`, `documents` (for each file its `status`, on
 
 An ingested session is read through the lake: `sessions`, `find`, `search`, `read`, `describe` and `query` return it in the shapes they return any session in. Run them with `--corpus-root` naming the `ingest` corpus, or across every corpus where a command has a flag for that. With no lake the session is stored and not yet readable, because the per-session readers parse ATIF v1 trajectories only. `analyze` does not list an ingested session.
 
-Exit codes: `0` every document stored or already stored unchanged, `64` a path that names nothing or no document found, `65` at least one document refused (the others were stored), or `sessions_refused`: every document was stored, the lake was written, and its loader left at least one session out, `78` the documents were stored and the lake write failed, whatever it raised. `packages/atif-cli/src/atif_cli/ingest.py:463-476`
+Exit codes: `0` every document stored or already stored unchanged, `64` a path that names nothing or no document found, `78` the documents were stored and the lake write failed, whatever it raised, and whether or not a document was also refused, `65` at least one document refused (the others were stored), or `sessions_refused`: every document was stored, the lake was written, and its loader left at least one session out. `packages/atif-cli/src/atif_cli/ingest.py:463-476`
 
 ### `guide`
 
