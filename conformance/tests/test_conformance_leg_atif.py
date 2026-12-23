@@ -233,7 +233,7 @@ class TestAnUpstreamThatIsTheVendoredCopy:
         ]
         assert listed == [str(entry.v1_trajectory_path) for entry in conversions]
         assert not {str(entry.trajectory_path) for entry in conversions} & set(listed)
-        assert len(listed) == 14
+        assert len(listed) == 16
         assert list_file.is_relative_to(tmp_path / "work")
         assert all(Path(path).is_relative_to(tmp_path / "work") for path in listed)
         for path in listed:
@@ -938,8 +938,8 @@ class TestValidateOutput:
         _assert_drift_names_a_real_file(row)
         assert row.source == "fixtures"
         assert row.evidence == (
-            f"claude-code: harbor {_RECORDED}'s validator accepts all 6 trajectory(ies)",
-            f"codex: harbor {_RECORDED}'s validator rejects 1 of 8 trajectory(ies)",
+            f"claude-code: harbor {_RECORDED}'s validator accepts all 7 trajectory(ies)",
+            f"codex: harbor {_RECORDED}'s validator rejects 1 of 9 trajectory(ies)",
             (
                 f"codex: {context.shown(session)}: 1 error(s), first: trajectory.agent: required "
                 "field is missing"
@@ -969,9 +969,9 @@ class TestValidateOutput:
         row = _checks(rows)["validate-output"]
         _assert_drift_names_a_real_file(row)
         assert row.evidence == (
-            f"claude-code: harbor {_RECORDED}'s validator accepts all 6 trajectory(ies)",
+            f"claude-code: harbor {_RECORDED}'s validator accepts all 7 trajectory(ies)",
             (
-                "codex: the ATIF v1 use case raised on 1 of 7 session(s) the ATIF v2 conversion "
+                "codex: the ATIF v1 use case raised on 1 of 9 session(s) the ATIF v2 conversion "
                 "got through, so no trajectory of theirs was validated"
             ),
             (
@@ -1000,7 +1000,7 @@ class TestValidateOutput:
         row = _checks(rows)["validate-output"]
         assert row.status is Status.DRIFT
         assert row.evidence[0] == (
-            "claude-code: the ATIF v1 use case raised on 6 of 6 session(s) the ATIF v2 "
+            "claude-code: the ATIF v1 use case raised on 7 of 7 session(s) the ATIF v2 "
             "conversion got through, so no trajectory of theirs was validated"
         )
         assert not any("the convert leg says why" in line for line in row.evidence)
@@ -1092,7 +1092,7 @@ class TestValidateOutput:
         context = _context(tmp_path, agents=(AgentSource.CLAUDE_CODE,))
         row = _checks(atif_rows(context, isolated=_Upstream()))["validate-output"]
         assert row.evidence == (
-            f"claude-code: harbor {_RECORDED}'s validator accepts all 6 trajectory(ies)",
+            f"claude-code: harbor {_RECORDED}'s validator accepts all 7 trajectory(ies)",
         )
 
 

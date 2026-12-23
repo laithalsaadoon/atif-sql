@@ -156,7 +156,7 @@ class TestOverTheFixtures:
         assert f"atif {_INSTALLED} (the SDK installed in this environment" in adapter.evidence[0]
         # The compressed rollout was refused as stored and compared from a decompressed copy.
         assert "`codex/compressed-rollout` 1" in adapter.evidence[0]
-        assert adapter.evidence[1] == "the adapter converted 8 file(s)"
+        assert adapter.evidence[1] == "the adapter converted 9 file(s)"
 
     def test_every_entry_of_the_committed_file_is_shown_by_a_fixture(self, tmp_path: Path) -> None:
         rows = oracle_rows(_context(tmp_path))
@@ -277,7 +277,7 @@ class TestADefectPlantedInThisRepositorysOutput:
         by_check = _rows(rows, AgentSource.CODEX)
         row = by_check[CHECK_EMIT]
         assert row.status is Status.DRIFT
-        assert row.evidence[0].startswith("0 of 8 session(s) written as ATIF v2")
+        assert row.evidence[0].startswith("0 of 9 session(s) written as ATIF v2")
         assert "KeyError: 'no such record'" in row.evidence[1]
         assert [fix.file for fix in row.fix_here] == [EMITTER_MODULES[AgentSource.CODEX]]
         # Nothing was written, so nothing was asked of the official adapter.
@@ -372,7 +372,7 @@ class TestASessionTheEmitterCallsEmpty:
         rows = oracle_rows(_context(tmp_path, agents=(AgentSource.CODEX,)))
         by_check = _rows(rows, AgentSource.CODEX)
         assert by_check[CHECK_EMIT].status is Status.PASS
-        assert by_check[CHECK_EMIT].evidence[0].startswith("7 of 8 session(s) written as ATIF v2")
+        assert by_check[CHECK_EMIT].evidence[0].startswith("8 of 9 session(s) written as ATIF v2")
         for check in (CHECK_TRAJECTORIES, CHECK_STEPS, CHECK_ACTIONS):
             _assert_drift_names_real_files(by_check[check], AgentSource.CODEX)
             assert "000000000003.jsonl" in by_check[check].evidence[0]
@@ -380,7 +380,7 @@ class TestASessionTheEmitterCallsEmpty:
             "on `trajectory` (side=theirs-only, parent_reason=root, record=-)"
             in by_check[CHECK_TRAJECTORIES].evidence[0]
         )
-        assert by_check[CHECK_STEPS].evidence[-1].startswith("8 session(s) compared")
+        assert by_check[CHECK_STEPS].evidence[-1].startswith("9 session(s) compared")
 
     def test_one_the_official_adapter_writes_no_step_for_is_skipped(self, tmp_path: Path) -> None:
         sessions = tmp_path / "sessions"

@@ -320,7 +320,7 @@ class TestPlantedDrift:
         )
         row = _one(report, "convert", Point.CLAUDE_CODE)
         assert row.status is Status.DRIFT, row.to_json()
-        assert "6 of 7 session(s) converted" in row.evidence[0]
+        assert "7 of 8 session(s) converted" in row.evidence[0]
         assert "000000000009.jsonl" in row.evidence[1]
         assert row.fix_here[0].file == f"{_DOMAIN}/v2/claude_code.py"
 
@@ -345,7 +345,7 @@ class TestPlantedDrift:
         )
         row = _one(report, "validate", Point.CODEX)
         assert row.status is Status.DRIFT, row.to_json()
-        assert len(row.evidence) == 8
+        assert len(row.evidence) == 9
         assert row.evidence[0] == (
             f"conformance/fixtures/codex/sessions/{CODEX_ROLLOUT}: 1 finding(s), first: ERROR "
             "step-count-mismatch: Trajectory '00000000-0000-7000-8000-000000000003' declared "
@@ -541,7 +541,7 @@ class TestSelection:
         assert seen
         assert all(first == second for first, second in seen)
         converted = sorted(path.name for path in (tmp_path / "converted").rglob("*.json"))
-        assert converted.count("trajectory.json") == 14, "under the working directory, not the repo"
+        assert converted.count("trajectory.json") == 16, "under the working directory, not the repo"
 
 
 def test_evidence_names_a_file_in_the_repository_by_its_relative_path(tmp_path: Path) -> None:

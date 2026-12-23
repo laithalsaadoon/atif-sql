@@ -204,6 +204,7 @@ class TestSourceRoot:
             "06",
             "07",
             "08",
+            "09",
         ]
         assert (root / CODEX_COMPRESSED_ROLLOUT).is_symlink()
 
@@ -222,6 +223,7 @@ class TestSourceRoot:
             "00000000-0000-7000-8000-000000000008.jsonl",
             "00000000-0000-7000-8000-000000000013",
             "00000000-0000-7000-8000-000000000013.jsonl",
+            "00000000-0000-7000-8000-000000000015.jsonl",
         ]
 
     def test_two_sessions_that_map_to_one_place_are_refused(self, tmp_path: Path) -> None:
@@ -535,7 +537,7 @@ class TestInvariants:
     ) -> None:
         one = {_SESSION: loaded.trajectories[_SESSION]}
         others = sorted(session_id for session_id in loaded.trajectories if session_id != _SESSION)
-        assert len(others) == 7
+        assert len(others) == 8
         assert [
             (item.session_id, item.kind, item.message)
             for item in invariants.disagreements(connection, one)

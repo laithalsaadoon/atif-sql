@@ -381,6 +381,14 @@ REASONS: Final[dict[str, str]] = {
         "own (`<call_id>#2` for the second) and each record belongs to the one step that "
         "holds it. The shared id and the shared record id still name the first call's step."
     ),
+    "a-forks-copied-step-is-its-parents": (
+        "A Codex fork whose rollout holds a copy of its parent thread's records. The v1 "
+        "conversion made steps of the copy as if the fork had taken them, so the parent's "
+        "steps, calls and record ids were the fork's too. The copies are marked with the "
+        "thread they come from (`original_trajectory_id`) and are rows of `atif_steps` only: "
+        "the step-level relations hold a step once, in the session that took it. The fork's "
+        "own steps keep their numbers, which start after the copy's."
+    ),
 }
 
 _COMPACTION: Final = "compaction-is-a-system-step"
@@ -388,6 +396,7 @@ _INJECTED: Final = "injected-context-is-a-system-step"
 _ONE_ID: Final = "one-call-id-on-two-calls"
 _SECOND_RESULT: Final = "a-second-result-is-dropped"
 _TWO_STEPS: Final = "a-record-of-two-steps"
+_PARENTS: Final = "a-forks-copied-step-is-its-parents"
 
 #: Every difference that stays: ``(agent, session)`` -> ``{difference: reason id}``.
 EXCEPTIONS: Final[dict[tuple[str, str], dict[Difference, str]]] = {
@@ -398,11 +407,26 @@ EXCEPTIONS: Final[dict[tuple[str, str], dict[Difference, str]]] = {
     (CLAUDE, "note_beside_parallel_result"): {("record", "r_a", "2", "3"): _TWO_STEPS},
     (CLAUDE, "conformance-07"): {("record", "r-3b", "5", "-1"): _SECOND_RESULT},
     (CLAUDE, "conformance-13"): {("record", "fr-0", "8", "-1"): _SECOND_RESULT},
+    (CLAUDE, "conformance-15"): {("record", "r-1", "2", "3"): _TWO_STEPS},
     (CLAUDE, "conformance-02"): {("step", "3", "user/u-2", "system/u-2"): _COMPACTION},
     (CLAUDE, "conformance-08"): {("step", "3", "user/u-2", "system/u-2"): _COMPACTION},
     (CODEX, "injected_context_and_empty_message"): {
         ("step", "1", "user/msg_0001", "system/msg_0001"): _INJECTED,
         ("step", "2", "user/msg_0002", "system/msg_0002"): _INJECTED,
+    },
+    (CODEX, "fork_with_copied_history"): {
+        ("step", "1", "user/msg_0001", "-"): _PARENTS,
+        ("step", "2", "agent/fc_0002", "-"): _PARENTS,
+        ("step", "3", "agent/msg_0003", "-"): _PARENTS,
+        ("record", "msg_0001", "1", "-1"): _PARENTS,
+        ("record", "fc_0002", "2", "-1"): _PARENTS,
+        ("record", "response_item:8", "2", "-1"): _PARENTS,
+        ("record", "msg_0003", "3", "-1"): _PARENTS,
+        ("embedding", "msg_0001", "kept", "-"): _PARENTS,
+        ("embedding", "fc_0002", "kept", "-"): _PARENTS,
+        ("embedding", "msg_0003", "kept", "-"): _PARENTS,
+        ("call", "call_parent", "2/exec_command", "-"): _PARENTS,
+        ("result", "call_parent", "2", "-"): _PARENTS,
     },
     (CODEX, "repeated_call_id"): {
         ("call", "call_a", "3/exec_command", "2/exec_command"): _ONE_ID,
@@ -480,6 +504,45 @@ def test_a_step_the_v1_conversion_never_made_is_outside_the_step_level_relations
     assert in_document == [(len(listed) + 1,)]
     assert events == [(1,)]
     assert session_id == claude.SESSION_ID
+
+
+def test_a_forks_own_steps_keep_the_numbers_that_follow_its_copied_ones(tmp_path: Path) -> None:
+    """The copy's numbers are not handed to the fork's own steps."""
+    v1, v2 = _both_reads(CODEX, "fork_with_copied_history", tmp_path)
+    copied = {1, 2, 3}
+    assert copied < set(v1.step)
+    own = set(v1.step) - copied
+    assert set(v2.step) == own
+    assert {number: v2.step[number] for number in own} == {
+        number: v1.step[number] for number in own
+    }
+
+
+def test_the_steps_only_the_v2_document_holds_take_no_number(tmp_path: Path) -> None:
+    """A response with no items, a stream error and a compaction are steps of the document alone."""
+    corpus = tmp_path / "codex"
+    source = _write_source(CODEX, "response_without_items", tmp_path / "source")
+    _materialize(source, corpus, AgentSource.CODEX)
+    numbered = "json_extract(extensions, '$.\"io.github.laithalsaadoon.atif-sql\".session_step_id')"
+    connection = _staged(corpus)
+    try:
+        listed = connection.execute(
+            "SELECT step_id, source, prompt_tokens FROM steps ORDER BY step_id"
+        ).fetchall()
+        outside = connection.execute(
+            "SELECT source, compaction IS NOT NULL, error IS NOT NULL, metrics.input_tokens "
+            f"FROM atif_steps WHERE {numbered} IS NULL ORDER BY start_time, step_id"
+        ).fetchall()
+        tokens = connection.execute("SELECT sum(metrics.input_tokens) FROM atif_steps").fetchall()
+    finally:
+        connection.close()
+    assert listed == [(1, "user", None), (2, "user", None), (3, "agent", 1100)]
+    assert outside == [
+        ("agent", False, False, 1000),
+        ("system", False, True, None),
+        ("system", True, False, None),
+    ]
+    assert tokens == [(2100,)]
 
 
 def test_every_exception_states_a_reason() -> None:

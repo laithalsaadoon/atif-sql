@@ -132,6 +132,7 @@ CODEX_KINDS: Final = (
     "call-output",
     "usage",
     "usage-exclusive",
+    "usage-reasoning-outside",
     "compacted",
     "event",
     "other",
@@ -207,6 +208,9 @@ CALL: Final = "call"
 EMPTY_ASSISTANT: Final = "message-assistant-empty"
 #: A Codex usage block whose ``input_tokens`` leaves the cache tokens out.
 EXCLUSIVE_USAGE: Final = "usage-exclusive"
+#: A Codex usage block whose ``output_tokens`` leaves the reasoning tokens out (and whose
+#: ``input_tokens`` holds its cache tokens: a block that leaves both out is the kind above).
+REASONING_OUTSIDE_USAGE: Final = "usage-reasoning-outside"
 #: A Claude Code assistant record the harness wrote itself, under the ``<synthetic>`` model.
 SYNTHETIC_ASSISTANT: Final = "assistant-synthetic"
 #: What :meth:`RawIndex.condition` gives a step whose records say nothing about its metrics.
@@ -235,7 +239,9 @@ _SYNTHETIC_MODEL: Final = "<synthetic>"
 _PASSTHROUGH: Final = "internal_chat_message_metadata_passthrough"
 _CALL_ITEMS: Final = frozenset({"function_call", "custom_tool_call", "local_shell_call"})
 #: The kinds of Codex record that never start a step: bookkeeping, usage, a call's output.
-_NEVER_OPENS_A_STEP: Final = frozenset({"other", "usage", EXCLUSIVE_USAGE, "call-output"})
+_NEVER_OPENS_A_STEP: Final = frozenset(
+    {"other", "usage", EXCLUSIVE_USAGE, REASONING_OUTSIDE_USAGE, "call-output"}
+)
 _OUTPUT_ITEMS: Final = frozenset({"function_call_output", "custom_tool_call_output"})
 #: The completed items a code-mode script's own calls are recorded as.
 _NESTED_ITEMS: Final = frozenset({"CommandExecution", "McpToolCall"})
@@ -371,12 +377,13 @@ class RawIndex:
         """What about a step's records bears on its metrics, or :data:`NO_CONDITION`.
 
         One of: a line separator, an inherited record, a usage block that
-        leaves the cache tokens out, a message the harness wrote under the
+        leaves the cache tokens out of its input, one that leaves the
+        reasoning tokens out of its output, a message the harness wrote under the
         ``<synthetic>`` model, a call on a ``call_id`` used more than once. A
         difference in a token count or a response id carries this and not the
         record's kind, which says nothing about a count.
         """
-        telling = (EXCLUSIVE_USAGE, SYNTHETIC_ASSISTANT)
+        telling = (EXCLUSIVE_USAGE, REASONING_OUTSIDE_USAGE, SYNTHETIC_ASSISTANT)
         return self._outranking(self._known(event_ids), action_ids, telling) or NO_CONDITION
 
     def copied(self, event_ids: Sequence[str]) -> bool:
@@ -812,6 +819,19 @@ def codex_usage(usage: object) -> tuple[dict[str, int] | None, bool]:
     return counts, adds_cache
 
 
+def codex_reasoning_outside(usage: object) -> bool:
+    """Whether a Codex usage block counts its reasoning tokens outside its ``output_tokens``.
+
+    True when every reading the block allows adds them: the output is
+    smaller than the reasoning it would have to hold, or the block's own
+    total is its input plus the two (:func:`_usage_readings`).
+    """
+    if not isinstance(usage, dict):
+        return False
+    _inputs, _outputs, allowed = _usage_readings(cast("dict[str, Any]", usage))
+    return bool(allowed) and all(reading[1] for reading in allowed)
+
+
 def _marked(text: str, opening: str, closing: str) -> bool:
     """Whether ``text`` starts with ``opening`` and ends with ``closing``, without ASCII case."""
     lowered = text.translate(_ASCII_LOWER)
@@ -898,7 +918,10 @@ def _codex_kind(record: dict[str, Any]) -> str:
     if kind == "token_usage_record" or (
         kind == "event_msg" and payload.get("type") == "token_count"
     ):
-        return EXCLUSIVE_USAGE if codex_usage(_codex_usage_block(record))[1] else "usage"
+        block = _codex_usage_block(record)
+        if codex_usage(block)[1]:
+            return EXCLUSIVE_USAGE
+        return REASONING_OUTSIDE_USAGE if codex_reasoning_outside(block) else "usage"
     if kind == "compacted":
         return "compacted"
     return "event" if kind == "event_msg" else "other"
@@ -1066,6 +1089,7 @@ __all__ = [
     "MAIN",
     "NESTED",
     "NO_CONDITION",
+    "REASONING_OUTSIDE_USAGE",
     "REPEATED_CALL_ID",
     "SYNTHETIC_ASSISTANT",
     "UNKNOWN",
@@ -1075,6 +1099,7 @@ __all__ = [
     "claude_code_index",
     "claude_usage",
     "codex_index",
+    "codex_reasoning_outside",
     "codex_usage",
     "harness_fragment",
     "parse_instant",

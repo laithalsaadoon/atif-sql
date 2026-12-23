@@ -22,10 +22,12 @@ from atif_conformance.oracle.raw import (
     claude_code_index,
     claude_usage,
     codex_index,
+    codex_reasoning_outside,
     codex_usage,
     harness_fragment,
 )
 from atif_converter.domain.v2.codex import HARNESS_MARKERS, typed_by_person
+from atif_converter.domain.v2.codex_usage import normalize_usage
 
 Record = dict[str, Any]
 
@@ -289,6 +291,88 @@ class TestACodexUsageBlock:
         }
         assert codex_usage(block) == (None, False)
         assert codex_usage("not a block") == (None, False)
+
+    def test_an_output_smaller_than_its_reasoning_tokens_never_holds_them(self) -> None:
+        """With a total that says so, and with no total at all."""
+        outside = {"input_tokens": 100, "output_tokens": 20, "reasoning_output_tokens": 300}
+        for block in ({**outside, "total_tokens": 420}, outside):
+            assert codex_usage(block)[0] == {"input_tokens": 100, "output_tokens": 320}
+            assert codex_reasoning_outside(block)
+        inside = {"input_tokens": 100, "output_tokens": 320, "reasoning_output_tokens": 300}
+        assert codex_usage(inside)[0] == {"input_tokens": 100, "output_tokens": 320}
+        assert not codex_reasoning_outside(inside)
+        assert not codex_reasoning_outside({"input_tokens": 100, "output_tokens": 20})
+        assert not codex_reasoning_outside("not a block")
+
+    def test_a_usage_record_is_named_by_what_its_block_leaves_out(self, tmp_path: Path) -> None:
+        outside = {"input_tokens": 100, "output_tokens": 20, "reasoning_output_tokens": 300}
+        both = {**outside, "cached_input_tokens": 900}
+        rollout = _rollout(
+            tmp_path,
+            [
+                ("token_usage_record", {"response_id": "resp_1", "usage": outside}),
+                ("event_msg", {"type": "token_count", "info": {"last_token_usage": outside}}),
+                ("token_usage_record", {"response_id": "resp_2", "usage": both}),
+                ("token_usage_record", {"response_id": "resp_3", "usage": {"input_tokens": 1}}),
+            ],
+        )
+        index = codex_index(rollout)
+        assert [found.kind for found in index.records.values()] == [
+            "usage-reasoning-outside",
+            "usage-reasoning-outside",
+            "usage-exclusive",
+            "usage",
+        ]
+        ids = list(index.records)
+        assert index.condition(ids[:1]) == "usage-reasoning-outside"
+        assert index.condition(ids[2:3]) == "usage-exclusive"
+
+    @pytest.mark.parametrize(
+        "block",
+        [
+            {"input_tokens": 100, "output_tokens": 20, "reasoning_output_tokens": 300},
+            {
+                "input_tokens": 100,
+                "output_tokens": 20,
+                "reasoning_output_tokens": 300,
+                "total_tokens": 420,
+            },
+            {"input_tokens": 10, "output_tokens": 4, "reasoning_output_tokens": 9},
+            {"input_tokens": 500, "output_tokens": 300, "reasoning_output_tokens": 250},
+            {
+                "input_tokens": 2,
+                "cached_input_tokens": 900,
+                "output_tokens": 30,
+                "reasoning_output_tokens": 70,
+                "total_tokens": 1002,
+            },
+            {
+                "input_tokens": 1000,
+                "cached_input_tokens": 600,
+                "output_tokens": 90,
+                "reasoning_output_tokens": 80,
+                "total_tokens": 1770,
+            },
+            {"input_tokens": 100, "cached_input_tokens": 900, "output_tokens": 5},
+            {
+                "input_tokens": 900,
+                "cached_input_tokens": 600,
+                "cache_write_input_tokens": 120,
+                "output_tokens": 80,
+                "total_tokens": 980,
+            },
+        ],
+    )
+    def test_the_converters_emitter_reads_a_block_the_same_way(self, block: Record) -> None:
+        """Two copies of one reading: this reader's, and the emitter's the oracle leg checks with it."""
+        expected, _exclusive = codex_usage(block)
+        written = normalize_usage(block)
+        assert expected is not None
+        assert written is not None
+        assert (written.input_tokens, written.output_tokens) == (
+            expected["input_tokens"],
+            expected["output_tokens"],
+        )
 
     def test_a_steps_usage_and_response_id_are_read_off_its_records(self, tmp_path: Path) -> None:
         exclusive = {

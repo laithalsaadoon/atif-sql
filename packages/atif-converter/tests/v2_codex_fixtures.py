@@ -543,6 +543,56 @@ def exclusive_input_tokens() -> list[dict[str, Any]]:
     return rollout.records
 
 
+def response_without_items() -> list[dict[str, Any]]:
+    """A rollout with ``token_count`` events only, whose first response holds no item a step is made of.
+
+    Then a stream error and a compaction, and a second turn: three steps no
+    reading of the rollout as one transcript has, between steps it has.
+    """
+    rollout = Rollout(usage_records=False)
+    rollout.start_turn()
+    rollout.user("Find the tool.")
+    rollout.item("tool_search_call", call_id="call_search", status="completed")
+    rollout.close("unused", usage_block(1000, 50))
+    rollout.event("error", message="stream disconnected")
+    rollout.add("compacted", {"message": "The tool was looked up.", "replacement_history": []})
+    rollout.complete()
+    rollout.start_turn("turn-2")
+    rollout.user("Which one is it?")
+    rollout.assistant("The search tool.")
+    rollout.close("unused", usage_block(1100, 10))
+    rollout.complete("turn-2")
+    return rollout.records
+
+
+def reasoning_outside_output() -> list[dict[str, Any]]:
+    """Two calls whose usage blocks count the reasoning tokens outside ``output_tokens``.
+
+    The first block's own total says so. The second states no total, and
+    its ``output_tokens`` is smaller than the reasoning it would have to hold.
+    """
+    rollout = Rollout()
+    rollout.start_turn()
+    rollout.user("Think it through.")
+    rollout.reasoning(summary="Thinking.")
+    rollout.assistant("Done.")
+    outside = {
+        "input_tokens": 100,
+        "cached_input_tokens": 0,
+        "output_tokens": 20,
+        "reasoning_output_tokens": 300,
+    }
+    rollout.close("resp_1", {**outside, "total_tokens": 420})
+    rollout.complete()
+    rollout.start_turn("turn-2")
+    rollout.user("Once more.")
+    rollout.reasoning(summary="Thinking again.")
+    rollout.assistant("Done again.")
+    rollout.close("resp_2", dict(outside))
+    rollout.complete("turn-2")
+    return rollout.records
+
+
 #: Every rollout, by name.
 ROLLOUTS: dict[str, Callable[[], list[dict[str, Any]]]] = {
     "plain_exchange": plain_exchange,
@@ -557,6 +607,8 @@ ROLLOUTS: dict[str, Callable[[], list[dict[str, Any]]]] = {
     "reasoning": reasoning,
     "rollback": rollback,
     "exclusive_input_tokens": exclusive_input_tokens,
+    "response_without_items": response_without_items,
+    "reasoning_outside_output": reasoning_outside_output,
 }
 
 

@@ -168,6 +168,12 @@ class TestTextBesideAToolResult:
         ]
         assert notice["event_ids"] == ["r_a"]
         assert root[1]["actions"][0]["event_ids"] == ["a2", "r_a#1"]
+        # The refusal is read from the result whatever else its record holds.
+        assert [action["approval"]["decision"] for action in root[1]["actions"]] == [
+            "rejected",
+            "rejected",
+        ]
+        assert [action["errored"] for action in root[1]["actions"]] == [True, True]
         assert _ours(notice) == {STEP_SESSION_STEP_ID: 3}
 
     def test_a_note_beside_a_result_starts_no_sibling_path(self, tmp_path: Path) -> None:

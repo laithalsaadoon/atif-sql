@@ -841,6 +841,56 @@
       ]
     },
     {
+      "id": "codex/response-without-items",
+      "agent": "codex",
+      "class": "theirs-wrong",
+      "evidence": {
+        "official": "A `token_count` event is written as a step event that holds metrics only, for the consolidator to join to the agent step before it (rule R9). A response none of whose items is a step (a tool search, a local shell call) has no agent step, so its usage is joined to an earlier response's step or, where there is none, dropped, and the session's token totals fall short of the rollout's own `total_token_usage`.",
+        "sdk": [
+          "atif/adapters/codex/events.py:189-199",
+          "atif/consolidation.py:1349-1376"
+        ],
+        "raw": "In a rollout that states usage in `token_count` events only, a `token_count` states a `last_token_usage` and no record between it and the `token_count` before it is an item a step is made of."
+      },
+      "matchers": [
+        {
+          "check": "oracle-steps",
+          "field": "step",
+          "when": {
+            "side": "ours-only",
+            "ours": "1",
+            "source": "agent",
+            "record": "usage"
+          }
+        }
+      ]
+    },
+    {
+      "id": "codex/reasoning-outside-output",
+      "agent": "codex",
+      "class": "theirs-wrong",
+      "evidence": {
+        "official": "`output_tokens` is the larger of the block's `output_tokens` and `reasoning_output_tokens`. On a block that counts its reasoning tokens outside `output_tokens`, a call's output loses the tokens of its visible answer.",
+        "sdk": [
+          "atif/adapters/codex/envelope.py:108-119",
+          "atif/adapters/_common/normalize.py:147-151"
+        ],
+        "raw": "The usage block's `output_tokens` is smaller than its `reasoning_output_tokens`, so it cannot hold them; or the block's `total_tokens` equals its input plus `output_tokens + reasoning_output_tokens`."
+      },
+      "matchers": [
+        {
+          "check": "oracle-tokens",
+          "field": "output_tokens",
+          "when": {
+            "relation": "ours-more",
+            "ours": "logged",
+            "theirs": "set",
+            "condition": "usage-reasoning-outside"
+          }
+        }
+      ]
+    },
+    {
       "id": "codex/line-separator",
       "agent": "codex",
       "class": "theirs-wrong",

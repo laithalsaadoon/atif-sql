@@ -32,9 +32,9 @@ def test_the_fixtures_source_hands_over_both_agents(tmp_path: Path) -> None:
     claude = _set(fixtures.CLAUDE_CODE.collect(options))
     codex = _set(fixtures.CODEX.collect(options))
     assert (claude.agent, claude.source) == (AgentSource.CLAUDE_CODE, "fixtures")
-    assert len(claude.sessions) == 6
-    assert len(claude.files) == 10, "six sessions and four subagent side files"
-    assert (codex.agent, len(codex.sessions), len(codex.files)) == (AgentSource.CODEX, 8, 8)
+    assert len(claude.sessions) == 7
+    assert len(claude.files) == 11, "seven sessions and four subagent side files"
+    assert (codex.agent, len(codex.sessions), len(codex.files)) == (AgentSource.CODEX, 9, 9)
     assert claude.description.endswith("under conformance/fixtures/claude-code/projects")
     assert fixtures.CLAUDE_CODE.offline
     assert fixtures.CODEX.offline
@@ -84,19 +84,20 @@ def test_newest_keeps_the_most_recent_sessions_and_only_their_side_files(tmp_pat
     found = _set(session_set_from_root(AgentSource.CLAUDE_CODE, "local", root, newest=1))
     assert found.sessions == (newer,)
     assert [transcript.path for transcript in found.files] == [newer]
-    assert "the 1 newest of 6" in found.description
+    assert "the 1 newest of 7" in found.description
 
 
 def test_every_codex_rollout_is_a_session(tmp_path: Path) -> None:
     root = copy_codex_fixtures(tmp_path / "sessions")
     write_records(root / "2026" / "01" / "01" / "notes.jsonl", [{"type": "not a rollout"}])
     found = _set(session_set_from_root(AgentSource.CODEX, "local", root))
-    assert len(found.sessions) == 8
+    assert len(found.sessions) == 9
     assert all(path.name.startswith("rollout-") for path in found.sessions)
     assert [path.name.endswith(".jsonl.zst") for path in found.sessions] == [
         False,
         False,
         True,
+        False,
         False,
         False,
         False,

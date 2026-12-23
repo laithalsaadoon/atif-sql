@@ -86,6 +86,8 @@ INHERITED: Final = classified("inherited-records")
 ONE_ACTION_PER_ID: Final = classified("one-action-per-call-id")
 EMPTY_MESSAGE: Final = classified("empty-assistant-message")
 SCRIPT_OUTCOME: Final = classified("script-outcome")
+#: The usage of a response with no item a step is made of is a step here and lost there.
+WITHOUT_ITEMS: Final = classified("response-without-items")
 #: A rollout stored compressed is read here and not there; a test below shows it.
 COMPRESSED: Final = classified("compressed-rollout")
 #: A record whose line holds a Unicode line boundary is dropped there; the last test shows it.
@@ -145,6 +147,18 @@ DIFFERENCES: Final[dict[str, dict[str, tuple[str, str]]]] = {
     "exclusive_input_tokens": {
         "input_tokens": classified("exclusive-input-tokens"),
         "cache_write_tokens": CACHE_WRITE,
+        "response_ids": RESPONSE_IDS,
+        "cost": COST,
+    },
+    "response_without_items": {
+        "steps": WITHOUT_ITEMS,
+        "llm_calls": WITHOUT_ITEMS,
+        "input_tokens": WITHOUT_ITEMS,
+        "output_tokens": WITHOUT_ITEMS,
+        "cost": COST,
+    },
+    "reasoning_outside_output": {
+        "output_tokens": classified("reasoning-outside-output"),
         "response_ids": RESPONSE_IDS,
         "cost": COST,
     },
@@ -260,6 +274,22 @@ class TestWhatEachSideSays:
         assert (ours["input_tokens"], theirs["input_tokens"]) == (850, 450)
         assert ours["steps"] == {"system": 2, "user": 1, "agent": 2}
         assert theirs["steps"] == {"system": 1, "user": 2, "agent": 1}
+
+    def test_the_usage_of_a_response_with_no_items_is_counted_here(self, tmp_path: Path) -> None:
+        """The rollout's own running total is 2100 in and 60 out; the first call's share is 1000 and 50."""
+        ours, theirs = both(tmp_path, "response_without_items")
+        assert (ours["input_tokens"], ours["output_tokens"], ours["llm_calls"]) == (2100, 60, 2)
+        assert (theirs["input_tokens"], theirs["output_tokens"], theirs["llm_calls"]) == (
+            1100,
+            10,
+            1,
+        )
+
+    def test_reasoning_tokens_outside_the_output_are_part_of_it_here(self, tmp_path: Path) -> None:
+        """Each block states 20 output tokens and 300 reasoning tokens beside them."""
+        ours, theirs = both(tmp_path, "reasoning_outside_output")
+        assert (ours["output_tokens"], ours["reasoning_tokens"]) == (640, 600)
+        assert (theirs["output_tokens"], theirs["reasoning_tokens"]) == (600, 600)
 
     def test_a_compressed_rollout_is_refused_there(self, tmp_path: Path) -> None:
         from atif import AtifError

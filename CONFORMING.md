@@ -362,6 +362,7 @@ itself and takes nothing from either output:
 | --- | --- |
 | `ours=logged` on a token count | the count is the one the step's usage block states, read inclusively; `other` when it is not, `unread` when the step's records state no usage the tool can read |
 | `ours=logged` on `response_id`, `parent_action_id`, `approval` | the response id a record of the step states; the call the log says spawned the subagent; an approval on a call whose result states a decision. `other` otherwise |
+| `condition=usage-exclusive`, `usage-reasoning-outside` on a token count | the step's usage block leaves its cache tokens out of `input_tokens`, or its reasoning tokens out of `output_tokens`: a count smaller than the part it would have to hold, or the block's own `total_tokens`, says so. A block that leaves both out is `usage-exclusive` |
 | `log=error`, `no-error`, `unread` on `errored` | what the call's first result says of `is_error`, and for a Codex script whether a call it ran failed or its output says it did |
 | `record=copied` | several transcripts hold the record or the call, and this output keeps it once, in the transcript it belongs to; `copied-elsewhere` when it keeps it in another |
 | `record=nested` | the rollout holds a completed item of that id, completed while that script was open; any other nested call is `unknown` |
