@@ -10,19 +10,21 @@ outputs are compared by id: which trajectory each raw record's step is in,
 how often each tool call is an action, the token totals, and the lineage of
 each subagent.
 
-Every difference found has to be one this module names, and each name is
-classified:
+Every difference found has to be one the classification file names
+(``conformance/oracle_differences.json``, the one list the conformance tool's
+oracle leg holds its own comparison to), and each entry there has a class:
 
-``OURS_CARRIES_MORE``
+``ours-carries-more``
     the emitter keeps something the raw log states and the official adapter
     does not write; the entry names the field.
-``THEIRS_WRONG``
+``theirs-wrong``
     the official output misstates the log; the entry says how, with the SDK
-    file and line (``atif`` 2.0.0).
+    file and line.
 
-A difference no detector names fails the test, and so does a fixture whose
-differences are not exactly the ones listed for it: a difference where the
-emitter is the wrong one is fixed, never listed.
+A name here is an entry's id without its ``claude-code/`` prefix, with
+underscores for dashes. A difference no detector names fails the test, and so
+does a fixture whose differences are not exactly the ones listed for it: a
+difference where the emitter is the wrong one is fixed, never listed.
 """
 
 from __future__ import annotations
@@ -38,36 +40,28 @@ from v2_claude_code_fixtures import FIXTURES, Document, Record, Session, read_do
 from atif_converter.application.emit_claude_code import emit_claude_code_v2
 from atif_converter.infrastructure.atif_sdk import strict_findings
 
-OURS_CARRIES_MORE = {
-    "meta_step": "a step for an isMeta user record, extensions is_meta / origin "
-    "(dropped at atif/adapters/claude_code/translator.py:267)",
-    "interruption_step": "the harness's interruption notice stays a user step beside the "
-    "cancelled stop reason (atif/adapters/claude_code/steps.py:273 writes the stop reason only)",
-    "parent_action_id": "trajectory.parent_action_id, from which the SDK derives parent_step_id "
-    "(atif/adapters/claude_code/events.py:158 writes parent_trajectory_id and parent_reason only)",
-    "subagent_overlay": "action.canonical.subagent.trajectory_id from the sidecar's toolUseId "
-    "(atif/adapters/claude_code/norm.py:91 reads toolUseResult.agentId only)",
-    "approval": "action.approval from the record's permissionDecision (never read by the adapter)",
-    "cost": "metrics.cost_usd with cost_source estimated (the adapter prices nothing)",
-}
+#: The classification file, which the conformance tool's oracle leg reads too.
+CLASSIFICATION = Path(__file__).resolve().parents[3] / "conformance" / "oracle_differences.json"
+_AGENT_PREFIX = "claude-code/"
 
-THEIRS_WRONG = {
-    "compaction_two_steps": "one compaction is two system steps, and the summary's is stamped "
-    "before the boundary's it follows, which --strict reports as chronology-inversion "
-    "(atif/adapters/claude_code/events.py:259 and steps.py:288 each open a step)",
-    "copied_history": "a fork's transcript is converted as if its copy of the parent's history "
-    "were its own: steps, actions and tokens counted once per file "
-    "(atif/adapters/claude_code/translator.py:317 translates one file with no view of the others)",
-    "nested_parent": "a nested subagent's parent_trajectory_id is the session, not the subagent "
-    "whose transcript holds the spawning call (atif/adapters/claude_code/norm.py:232)",
-    "line_separator": "a JSONL line that holds U+2028 or U+2029 inside a string is split in two "
-    "and both halves are dropped: the record's call and tokens are lost "
-    "(atif/adapters/_common/_helpers.py:248 uses str.splitlines)",
-    "repeated_result": "a second result for one call is appended to the first one's output, so "
-    "the action's output is text the tool never returned as one result "
-    "(atif/consolidation.py:986 appends every update's output; the emitter keeps the first)",
-    "fails_strict": "the adapter's own output does not pass atif validate --strict",
-}
+
+def _classified(kind: str) -> dict[str, str]:
+    """The file's Claude Code entries of class ``kind``: this module's name for each, and why."""
+    document = json.loads(CLASSIFICATION.read_text(encoding="utf-8"))
+    found: dict[str, str] = {}
+    for entry in document["entries"]:
+        if entry["agent"] != "claude-code" or entry["class"] != kind:
+            continue
+        name = entry["id"].removeprefix(_AGENT_PREFIX).replace("-", "_")
+        evidence = entry.get("evidence", {})
+        found[name] = entry.get("field") or (
+            f"{evidence['official']} ({', '.join(evidence['sdk'])})"
+        )
+    return found
+
+
+OURS_CARRIES_MORE = _classified("ours-carries-more")
+THEIRS_WRONG = _classified("theirs-wrong")
 
 #: The differences each fixture shows. Anything else, and anything missing, fails.
 EXPECTED: dict[str, frozenset[str]] = {
@@ -78,7 +72,7 @@ EXPECTED: dict[str, frozenset[str]] = {
     "copied_history": frozenset({"parent_action_id", "nested_parent", "copied_history", "cost"}),
     "rewind": frozenset({"cost"}),
     "retry": frozenset({"cost"}),
-    "compaction": frozenset({"compaction_two_steps", "fails_strict", "cost"}),
+    "compaction": frozenset({"compaction_two_steps", "cost"}),
     "meta_and_origin": frozenset({"meta_step", "cost"}),
     "api_error": frozenset({"cost"}),
     "approval_and_rejection": frozenset({"approval", "cost"}),
@@ -88,7 +82,7 @@ EXPECTED: dict[str, frozenset[str]] = {
     "line_separator_in_input": frozenset({"line_separator", "cost"}),
     "repeated_uuid": frozenset({"cost"}),
     "workflow_run": frozenset({"parent_action_id", "cost"}),
-    "backward_clock": frozenset({"fails_strict", "cost"}),
+    "backward_clock": frozenset({"backward_clock", "cost"}),
     "queued_meta_continued": frozenset({"meta_step", "cost"}),
     "queued_meta_dead_end": frozenset({"meta_step", "cost"}),
 }
@@ -328,15 +322,21 @@ def differences(session: Session, main: Path) -> set[str]:
         )
     if ours.priced and not theirs.priced:
         found.add("cost")
-    if theirs.strict:
-        found.add("fails_strict")
+    if theirs.strict and "compaction_two_steps" not in found:
+        # The official output of a compaction fails --strict by that entry's own account;
+        # any other session whose official output fails it has a clock that stepped back.
+        found.add("backward_clock")
     return found
 
 
-def test_every_named_difference_is_classified_once() -> None:
+def test_every_named_difference_is_an_entry_of_the_classification_file() -> None:
+    assert OURS_CARRIES_MORE, CLASSIFICATION
+    assert THEIRS_WRONG, CLASSIFICATION
     assert not set(OURS_CARRIES_MORE) & set(THEIRS_WRONG)
     named = set(OURS_CARRIES_MORE) | set(THEIRS_WRONG)
     assert set().union(*EXPECTED.values()) <= named
+    assert all(OURS_CARRIES_MORE.values())
+    assert all(THEIRS_WRONG.values())
     assert sorted(EXPECTED) == sorted(FIXTURES)
 
 

@@ -5,15 +5,17 @@
 Both converters read each hand-built rollout, and what they made is compared
 facet by facet: lineage, steps by source, actions, canonical kinds, exit
 codes, token totals, model calls, response ids, cost, approvals, compactions.
-Every difference has to be written down here with its class:
+Every difference has to be written down here under an entry of the
+classification file (``conformance/oracle_differences.json``, the one list
+the conformance tool's oracle leg holds its own comparison to), and each
+entry there has a class:
 
-``OURS_CARRIES_MORE``
+``ours-carries-more``
     The official output is right as far as it goes and ours holds a field
     it does not.
-``THEIRS_WRONG``
+``theirs-wrong``
     The official output states something the rollout contradicts; the entry
-    says what, and where in the SDK it comes from (paths under ``atif/``,
-    release 2.0.0).
+    says what, and where in the SDK it comes from.
 
 A difference with no entry fails, and so does an entry with no difference,
 so this list cannot go stale in either direction. A difference where ours is
@@ -22,6 +24,7 @@ the wrong side has no class: it gets fixed.
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from pathlib import Path
 from typing import Any, Final
@@ -36,14 +39,28 @@ OURS_CARRIES_MORE: Final = "OURS-CARRIES-MORE"
 THEIRS_WRONG: Final = "THEIRS-WRONG"
 
 
-def ours_carries_more(what: str) -> tuple[str, str]:
-    """A difference where ours holds a field the official output lacks: ``what`` names it."""
-    return OURS_CARRIES_MORE, what
+#: The classification file, which the conformance tool's oracle leg reads too.
+CLASSIFICATION: Final = (
+    Path(__file__).resolve().parents[3] / "conformance" / "oracle_differences.json"
+)
+_AGENT_PREFIX: Final = "codex/"
+_LABELS: Final = {"ours-carries-more": OURS_CARRIES_MORE, "theirs-wrong": THEIRS_WRONG}
+_ENTRIES: Final[dict[str, dict[str, Any]]] = {
+    entry["id"].removeprefix(_AGENT_PREFIX): entry
+    for entry in json.loads(CLASSIFICATION.read_text(encoding="utf-8"))["entries"]
+    if entry["agent"] == "codex"
+}
+#: The entries this module classified a difference under.
+_USED: Final[set[str]] = set()
 
 
-def theirs_wrong(why: str) -> tuple[str, str]:
-    """A difference where the official output contradicts the rollout: ``why``, with the SDK lines."""
-    return THEIRS_WRONG, why
+def classified(name: str) -> tuple[str, str]:
+    """The class and the reason of the file's entry ``codex/<name>``."""
+    entry = _ENTRIES[name]
+    _USED.add(name)
+    evidence = entry.get("evidence", {})
+    reason = str(entry.get("field") or f"{evidence['official']} ({', '.join(evidence['sdk'])})")
+    return _LABELS[entry["class"]], reason
 
 
 TOKEN_TOTALS: Final = (
@@ -54,32 +71,15 @@ TOKEN_TOTALS: Final = (
     "reasoning_tokens",
 )
 
-RESPONSE_IDS: Final = ours_carries_more(
-    "metrics.response_id, from token_usage_record.response_id; the adapter never sets "
-    "event.response_id (adapters/codex/translator.py:92-107)",
-)
-COST: Final = ours_carries_more(
-    "metrics.cost_usd and cost_source, priced per call; the adapter writes no cost",
-)
-CACHE_WRITE: Final = ours_carries_more(
-    "cache_write_tokens, from cache_write_input_tokens; parse_codex_token_usage reads no "
-    "such key (adapters/codex/envelope.py:108-119)",
-)
-INHERITED: Final = theirs_wrong(
-    "the parent's turns that open a sub-agent rollout are converted as the child's own: "
-    "session_meta.subagent_history_start_ordinal is never read "
-    "(adapters/codex/events.py:51-77)",
-)
-ONE_ACTION_PER_ID: Final = theirs_wrong(
-    "a second call under a call_id already seen is folded into the first action as an "
-    "update, so a call the rollout made is missing (adapters/codex/steps.py:148-186 keeps "
-    "the raw id; consolidation.py:1249-1270 treats a known action_id as an update)",
-)
-EMPTY_MESSAGE: Final = theirs_wrong(
-    "an assistant message with no text makes no step (adapters/codex/steps.py:49-50), so "
-    "the usage of its model call has no step to attach to and is not counted "
-    "(adapters/codex/events.py:244 with consolidation.py:1349-1376)",
-)
+RESPONSE_IDS: Final = classified("response-id")
+COST: Final = classified("cost")
+CACHE_WRITE: Final = classified("cache-write-tokens")
+INHERITED: Final = classified("inherited-records")
+ONE_ACTION_PER_ID: Final = classified("one-action-per-call-id")
+EMPTY_MESSAGE: Final = classified("empty-assistant-message")
+SCRIPT_OUTCOME: Final = classified("script-outcome")
+#: A rollout stored compressed is refused there; the last test of this module shows it.
+COMPRESSED: Final = classified("compressed-rollout")
 
 #: Every facet on which the two outputs differ, per rollout, with its class and reason.
 DIFFERENCES: Final[dict[str, dict[str, tuple[str, str]]]] = {
@@ -89,27 +89,15 @@ DIFFERENCES: Final[dict[str, dict[str, tuple[str, str]]]] = {
         "cost": COST,
     },
     "code_mode": {
-        "actions": ours_carries_more(
-            "the commands and the MCP call the script ran, as child actions; the adapter "
-            "has no handler for item_completed events (adapters/codex/translator.py:240-285)",
-        ),
-        "canonical": theirs_wrong(
-            "the script is typed shell_command with no command: its input is JavaScript "
-            "source, and the rule table maps the tool name exec to a shell "
-            "(adapters/_common/canonical_rules.py:25, adapters/codex/steps.py:160)",
-        ),
-        "exit_codes": ours_carries_more("exit_code of each nested command and of the script"),
-        "errored": ours_carries_more(
-            "errored on the failed nested command, and on the script that ran it",
-        ),
+        "actions": classified("nested-actions"),
+        "canonical": classified("exec-as-shell-command"),
+        "exit_codes": SCRIPT_OUTCOME,
+        "errored": SCRIPT_OUTCOME,
         "response_ids": RESPONSE_IDS,
         "cost": COST,
     },
     "subagent_with_inherited_prefix": {
-        "lineage": theirs_wrong(
-            "the rollout says source.subagent.thread_spawn.parent_thread_id and comes out as "
-            "a fork: only forked_from_id is read (adapters/codex/events.py:62-63, 157-159)",
-        ),
+        "lineage": classified("subagent-lineage"),
         "steps": INHERITED,
         "actions": INHERITED,
         "canonical": INHERITED,
@@ -131,12 +119,9 @@ DIFFERENCES: Final[dict[str, dict[str, tuple[str, str]]]] = {
         "cost": COST,
     },
     "injected_context_and_empty_message": {
-        "steps": theirs_wrong(
-            "a role: user message of kind goal.internal_context is a user step: the adapter "
-            "knows four text prefixes and reads no content_item_kinds "
-            "(adapters/codex/norm.py:47-52, adapters/codex/steps.py:53-56); and the empty "
-            "assistant message makes no step (adapters/codex/steps.py:49-50)",
-        ),
+        # Two entries meet in this facet: the injected message counted as a user's, and the
+        # empty assistant message that makes no step (``EMPTY_MESSAGE``, below).
+        "steps": classified("injected-context-as-user"),
         "input_tokens": EMPTY_MESSAGE,
         "output_tokens": EMPTY_MESSAGE,
         "llm_calls": EMPTY_MESSAGE,
@@ -147,12 +132,7 @@ DIFFERENCES: Final[dict[str, dict[str, tuple[str, str]]]] = {
     "reasoning": {"response_ids": RESPONSE_IDS, "cost": COST},
     "rollback": {"response_ids": RESPONSE_IDS, "cost": COST},
     "exclusive_input_tokens": {
-        "input_tokens": theirs_wrong(
-            "input_tokens is max(input, cache read + cache write) with the cache writes "
-            "never read, so a call whose input excludes the cache tokens loses its cache "
-            "writes and its uncached input (adapters/codex/events.py:231-233, "
-            "adapters/codex/envelope.py:108-119)",
-        ),
+        "input_tokens": classified("exclusive-input-tokens"),
         "cache_write_tokens": CACHE_WRITE,
         "response_ids": RESPONSE_IDS,
         "cost": COST,
@@ -215,6 +195,11 @@ def test_every_rollout_has_its_classification() -> None:
         for kind, reason in differences.values():
             assert kind in {OURS_CARRIES_MORE, THEIRS_WRONG}
             assert reason
+
+
+def test_every_codex_entry_of_the_classification_file_is_shown_here() -> None:
+    assert set(_ENTRIES) == _USED, CLASSIFICATION
+    assert COMPRESSED[0] == THEIRS_WRONG
 
 
 @pytest.mark.parametrize("name", sorted(ROLLOUTS))
