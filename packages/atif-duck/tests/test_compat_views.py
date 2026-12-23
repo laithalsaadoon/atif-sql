@@ -649,3 +649,52 @@ class TestSessionCost:
         con, _ = _document_lake(tmp_path, records={"fork-session": document})
         ((total,),) = _all(con, "SELECT total_cost_usd FROM sessions")
         assert total == pytest.approx(0.02 + 0.015 - 0.01)
+
+
+#: One step whose calls end every way a native action can: an error with no
+#: flag and no output, nothing at all, structured data, text beside an image.
+OUTCOMES_DOCUMENT: list[dict[str, Any]] = [
+    META_RECORD,
+    trajectory_record("outcomes", "root"),
+    step_record(
+        "outcomes",
+        "root",
+        1,
+        actions=[
+            tool_action("timed-out", output=None, error={"code": "E_TIMEOUT", "message": "slow"}),
+            tool_action("no-outcome", output=None),
+            {
+                **tool_action("data", name="fetch", output=None),
+                "output": [{"type": "data", "data": {"rows": 3}}],
+            },
+            {
+                **tool_action("image", name="shot", output=None),
+                "output": [
+                    {"type": "text", "text": "see"},
+                    {"type": "image", "source": {"media_type": "image/png", "uri": "x.png"}},
+                ],
+            },
+        ],
+    ),
+]
+
+
+class TestToolOutcomes:
+    def test_an_action_that_failed_with_an_error_and_no_flag_is_a_failed_result(
+        self, tmp_path: Path
+    ) -> None:
+        con, _ = _document_lake(tmp_path, records={"outcomes": OUTCOMES_DOCUMENT})
+        text_part = '{"type":"text","text":"see"}'
+        image_part = '{"type":"image","source":{"media_type":"image/png","path":"x.png"}}'
+        assert _all(
+            con, "SELECT tool_use_id, content, is_error FROM tool_results ORDER BY tool_use_id"
+        ) == [
+            ("data", '[{"type":"data","data":{"rows":3}}]', None),
+            ("image", f"[{text_part},{image_part}]", None),
+            ("timed-out", None, True),
+        ]
+        # The spec's rule is an implication, not a column: the flag itself is as written.
+        assert _all(con, "SELECT errored FROM atif_actions WHERE action_id = 'timed-out'") == [
+            (None,)
+        ]
+        assert _all(con, "SELECT count(*) FROM tool_calls") == [(4,)]

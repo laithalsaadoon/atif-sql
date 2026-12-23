@@ -34,7 +34,7 @@ Column                 Source, first that is not null
 ``tool_use_id``        the v1 call id when the SDK had to make it unique; ``lake_action_key``
 ``tool_input``         ``arguments``
 ``content``            ``output``, as the JSON string or the list of parts v1 held
-``is_error``           v1 ``is_error``; ``errored``
+``is_error``           v1 ``is_error``; ``errored``; true when ``error`` is set
 ``exit_code``          v1 ``exit_code``; the canonical overlay's ``exit_code``
 ``interrupted``        v1 ``interrupted`` (no v2 source)
 ``cwd``, ``git_branch``  v1 ``agent.extra``; ``environments[1]``
@@ -51,8 +51,8 @@ trajectory only, so the loader computes a key for each
 session holds it once, the id qualified by its trajectory otherwise. A
 session the converter wrote keeps every id it had.
 
-A tool result is an action that holds one: an output, an error flag, or one
-of the marks the SDK leaves for a v1 result. A v1 result with no call (the
+A tool result is an action that holds one: an output, an error flag, an
+error, or one of the marks the SDK leaves for a v1 result. A v1 result with no call (the
 SDK keeps it as an action of its own) is a result row with no call row.
 
 Which steps are a subagent's. ``is_sidechain`` and ``agent_id`` follow
@@ -241,16 +241,20 @@ _RESULT_MARKS: tuple[str, ...] = (
     "synthetic_observation",
 )
 
-#: Which actions hold a tool result.
+#: Which actions hold a tool result: one with an output, an error flag or an
+#: error (a call that failed with no output still has an outcome), or a mark
+#: the SDK leaves for a v1 result.
 TOOL_RESULT_FILTER: Final = (
-    "((output IS NOT NULL AND len(output) > 0) OR errored IS NOT NULL OR "
+    "((output IS NOT NULL AND len(output) > 0) OR errored IS NOT NULL OR error IS NOT NULL OR "
     + " OR ".join(f"{_v1('extensions', mark)} IS NOT NULL" for mark in _RESULT_MARKS)
     + ")"
 )
 
-#: One output part as the JSON object an ATIF v1 content part is.
+#: One output part as the JSON object an ATIF v1 content part is. A part that
+#: carries structured ``data`` keeps it; a v1 part never has one.
 _V1_PART: Final = (
     "CASE WHEN part.\"type\" = 'text' THEN json_object('type', 'text', 'text', part.\"text\") "
+    'WHEN part."data" IS NOT NULL THEN json_object(\'type\', part."type", \'data\', part."data") '
     "ELSE json_object('type', part.\"type\", 'source', json_object("
     "'media_type', part.source.media_type, 'path', part.source.uri)) END"
 )
@@ -274,7 +278,12 @@ TOOL_RESULT_COLUMNS: tuple[tuple[str, str], ...] = (
     (f"CASE WHEN {_SYNTHETIC} THEN NULL ELSE {_CALL_ID} END", "tool_use_id"),
     (_CONTENT, "content"),
     (
-        f"coalesce({_v1_flag('extensions', 'observation_extra.is_error')}, errored)",
+        # ``errored`` is "implied true when ``error`` is set"; an action that
+        # states neither keeps NULL, as a v1 result with no flag does.
+        (
+            f"coalesce({_v1_flag('extensions', 'observation_extra.is_error')}, errored, "
+            "CASE WHEN error IS NOT NULL THEN true END)"
+        ),
         "is_error",
     ),
     (
