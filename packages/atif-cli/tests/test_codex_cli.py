@@ -31,7 +31,7 @@ from atif_corpus.domain.ports import ConverterPort
 
 #: A rollout carrying one user turn and one assistant reply — the smallest
 #: shape harbor's Codex converter turns into a valid trajectory.
-_SESSION_ID = "01a09182-2858-7f42-936b-7f027b341fdf"
+_SESSION_ID = "01000000-0000-7000-8000-000000000000"
 _ROLLOUT_NAME = f"rollout-2026-09-11T17-27-01-{_SESSION_ID}.jsonl"
 
 

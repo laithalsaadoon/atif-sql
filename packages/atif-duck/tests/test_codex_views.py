@@ -272,8 +272,8 @@ def test_a_codex_sub_agent_is_listed_when_its_parent_is_not_in_the_corpus(
     tmp_path: Path, read_path: str, shared_lakes_dir: Path
 ) -> None:
     """Codex expires old rollouts, so the link must not depend on the parent being there."""
-    write_codex_session(tmp_path, codex_subagent_trajectory("01a09182-0000-7000-8000-00000000dead"))
+    write_codex_session(tmp_path, codex_subagent_trajectory("01000000-0000-7000-8000-00000000dead"))
     connection = duckdb.connect(":memory:")
     register_via(connection, tmp_path, read_path, lakes_dir=shared_lakes_dir)
     rows = connection.execute("SELECT session_id, agent_id, step_count FROM subagents").fetchall()
-    assert rows == [("01a09182-0000-7000-8000-00000000dead", CODEX_CHILD_SESSION_ID, 3)]
+    assert rows == [("01000000-0000-7000-8000-00000000dead", CODEX_CHILD_SESSION_ID, 3)]

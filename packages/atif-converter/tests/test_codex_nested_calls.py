@@ -56,7 +56,7 @@ class _Rollout:
                 "status": "completed",
                 "call_id": call_id,
                 "name": "exec",
-                "input": "text(await tools.mcp__chora__db_query({sql:'SELECT 1'}));",
+                "input": "text(await tools.mcp__store__db_query({sql:'SELECT 1'}));",
                 "internal_chat_message_metadata_passthrough": {"turn_id": turn_id},
             },
         )
@@ -178,7 +178,7 @@ def _without_nested(trajectory: dict[str, Any]) -> dict[str, Any]:
 def _one_script() -> _Rollout:
     rollout = _Rollout()
     rollout.script("call_exec")
-    rollout.mcp("exec-m1", "chora", "db_query", {"sql": "SELECT 1"}, text='[{"1":1}]')
+    rollout.mcp("exec-m1", "store", "db_query", {"sql": "SELECT 1"}, text='[{"1":1}]')
     rollout.mcp(
         "exec-m2",
         "gateway",
@@ -209,7 +209,7 @@ class TestNestedCalls:
         assert _nested(trajectory) == [
             {
                 "tool_call_id": "exec-m1",
-                "function_name": "mcp__chora__db_query",
+                "function_name": "mcp__store__db_query",
                 "arguments": {"sql": "SELECT 1"},
                 "extra": {"nested_in": "call_exec", "via": "exec", "duration_ms": 1000.5},
             },
@@ -260,7 +260,7 @@ class TestNestedCalls:
     def test_overlapping_scripts_emit_no_nested_calls(self, tmp_path: Path) -> None:
         rollout = _Rollout()
         rollout.script("call_one")
-        rollout.mcp("exec-m0", "chora", "db_query", {"sql": "SELECT 0"}, text="ok")
+        rollout.mcp("exec-m0", "store", "db_query", {"sql": "SELECT 0"}, text="ok")
         rollout.script("call_two")
         rollout.command("exec-a", "false", 1, "")
         rollout.script_output("call_one")
@@ -303,9 +303,9 @@ class TestNestedCalls:
             {
                 "type": "McpToolCall",
                 "id": "exec-m1",
-                "server": "chora",
+                "server": "store",
                 "tool": "list_mcp_resources",
-                "arguments": '{"server": "chora"}',
+                "arguments": '{"server": "store"}',
                 "status": "failed",
                 "error": {"message": "resources/list failed: Method not found"},
             }
@@ -313,8 +313,8 @@ class TestNestedCalls:
         rollout.script_output("call_exec")
         trajectory = _convert(tmp_path, rollout)
         (call,) = _nested(trajectory)
-        assert call["function_name"] == "mcp__chora__list_mcp_resources"
-        assert call["arguments"] == {"server": "chora"}
+        assert call["function_name"] == "mcp__store__list_mcp_resources"
+        assert call["arguments"] == {"server": "store"}
         assert call["extra"] == {"nested_in": "call_exec", "via": "exec", "duration_ms": 250.0}
         assert _result(trajectory, "exec-m1") == {
             "source_call_id": "exec-m1",

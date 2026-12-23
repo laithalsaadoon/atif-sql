@@ -26,8 +26,8 @@ from atif_corpus.domain.source_layout import CLAUDE_CODE_LAYOUT, CODEX_LAYOUT
 from atif_corpus.infrastructure.fake_converter import FakeConverter
 from atif_corpus.infrastructure.scanner import scan_source_root, scan_sources
 
-SESSION_A = "01a09182-2858-7f42-936b-7f027b341fdf"
-SESSION_B = "01a08db0-09a9-7b02-b690-62b5323644ff"
+SESSION_A = "01000000-0000-7000-8000-000000000000"
+SESSION_B = "01000000-0000-7000-8000-000000000002"
 
 
 def write_rollout(

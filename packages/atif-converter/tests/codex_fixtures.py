@@ -34,7 +34,7 @@ import pytest
 
 #: The session uuid — the rollout filename's trailing five hyphen groups, and
 #: the ``id`` inside ``session_meta``, which real rollouts always agree on.
-CODEX_SESSION_ID = "01a09182-2858-7f42-936b-7f027b341fdf"
+CODEX_SESSION_ID = "01000000-0000-7000-8000-000000000000"
 
 #: The rollout filename, in Codex's own shape.
 CODEX_ROLLOUT_NAME = f"rollout-2026-09-11T17-27-01-{CODEX_SESSION_ID}.jsonl"
