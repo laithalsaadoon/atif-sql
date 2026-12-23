@@ -165,7 +165,7 @@ sequenceDiagram
    the base views, the embeddings surface, the macros, the authorship macro with its views and the
    `session_briefs` macro, the `find_text` macro, the analytics views, and the analytics macros.
    Each later stage binds against the earlier one at `CREATE` time
-   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2307-2336`).
+   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2315-2344`).
 6. With no lake, the raw readers materialize `meta.json`, the edges, and
    `loss_report.json` as TEMP TABLEs over `<corpus_root>/sessions/`. Every session is staged
    through the loader the lake uses. The SDK reads its stored document. Its spine rows and its
@@ -272,7 +272,7 @@ a model.
    (`packages/atif-cli/src/atif_cli/find.py:67-78`, `:247`).
 5. `read` resolves the id or prefix against `steps` (`packages/atif-cli/src/atif_cli/read.py:669`),
    plans the window of steps (`:216`), reads it through the `transcript` table macro (`:630`,
-   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2120`), and shares a character
+   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2128`), and shares a character
    budget across the steps (`packages/atif-cli/src/atif_cli/read.py:393`). It prints what it cut
    and the flags that continue.
 6. `describe` checks the name against the static catalog, then reads the view's columns, row

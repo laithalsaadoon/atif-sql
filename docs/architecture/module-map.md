@@ -141,13 +141,13 @@ is the one member permitted to import a sibling: atif-models and nothing else (`
 
 `register(con, corpus_root)` binds a DuckDB connection to one corpus and exposes the core views and
 macros (`packages/atif-duck/src/atif_duck/domain/catalog.py:32`,
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2204`). The raw relations under the
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2212`). The raw relations under the
 views are views over the lake's tables when the caller attached a lake. Otherwise `register_raw`
 stages the corpus's sessions from their stored documents, through the loader the lake is built
-with, and loads the staged rows into TEMP tables (`:2307-2319`). The rest registers over them in
+with, and loads the staged rows into TEMP tables (`:2315-2327`). The rest registers over them in
 one order: the views,
 the embeddings surface, the macros, the authorship surface, `find_text`, then the analytics views
-and macros (`:2320-2336`). Those names are not introspected
+and macros (`:2328-2344`). Those names are not introspected
 at runtime: a static catalog answers `atif-sql schema` in under 50 ms with no DuckDB bind, and two
 drift tests assert it column-for-column against `DESCRIBE` and signature-for-signature against the
 DDL (`packages/atif-duck/src/atif_duck/domain/catalog.py:3`). The analytics views and
@@ -161,7 +161,7 @@ it carries no layers contract (`pyproject.toml:585`).
   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:499`), most of the core views
   (`:855`) and macros (`:1887`), and the Lance attach path (`:1571`). The `subagents` view lists
   a Codex sub-agent session under the session that spawned it (`:1322-1327`), and the `transcript`
-  table macro returns the rows `read` prints (`:2120`).
+  table macro returns the rows `read` prints (`:2128`).
 - `packages/atif-duck/src/atif_duck/domain/raw_readers.py`: the raw relation names and
   column shapes the registry binds and the lake stores, so neither declares them twice.
 - `packages/atif-duck/src/atif_duck/domain/lake.py`: the lake's tables, partition specs and

@@ -329,7 +329,7 @@ Entry point: `packages/atif-cli/src/atif_cli/app.py:2172`
 
 ### Related
 
-- `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2204`
+- `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2212`
 - `packages/atif-duck/src/atif_duck/domain/catalog.py:77`
 - `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:56`
 - `packages/atif-cli/src/atif_cli/output.py:478`
@@ -361,7 +361,7 @@ Entry point: `packages/atif-cli/src/atif_cli/read.py:699`
 5. Read the window through the `transcript` table macro with the session id
    and the bounds bound as parameters, so each filter reaches the stored rows
    before the join (`:630`,
-   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2120`).
+   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2128`).
 6. For the text format, leave out of each tool result the `[stdout]` block
    that repeats it (`packages/atif-cli/src/atif_cli/read.py:276`, `:355`);
    JSON keeps the stored text and marks the result `stdout_repeat`.
@@ -375,7 +375,7 @@ Entry point: `packages/atif-cli/src/atif_cli/read.py:699`
 
 ### Related
 
-- `packages/atif-duck/src/atif_duck/domain/catalog.py:812`
+- `packages/atif-duck/src/atif_duck/domain/catalog.py:814`
 - `packages/atif-cli/src/atif_cli/errors.py:30`
 
 ## `analyze`: orchestrate the analytics stages
@@ -828,7 +828,7 @@ rule, and the output has the same shape:
    documents after a warning), then register the full catalog on a fresh
    in-memory connection; a registration failure or a provider mismatch leaves
    through the classified-error path (a provider mismatch exits 65):
-   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2204`,
+   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2212`,
    `packages/atif-cli/src/atif_cli/duck_errors.py:81`. `--all-corpora` scopes
    the steps to every corpus the lake holds and binds `message_embeddings`
    over each corpus's store (`register_vss_stores`).
