@@ -319,13 +319,16 @@ class _Planner:
         self.plan = CallPlan()
         self._keys = keys
         self._used: set[str] = set()
+        #: Wanted id -> the ordinal its next action is tried under.
+        self._next_ordinal: dict[str, int] = {}
         self._raw_ids: set[str] = set()
         #: Raw call id -> the newest action declared under it.
         self._newest: dict[str, str] = {}
         #: Raw call id -> its actions that have no output yet, oldest first, each
         #: with whether a ``custom_tool_call`` declared it.
         self._unanswered: dict[str, list[tuple[str, bool]]] = {}
-        self._scripts: list[_Script] = []
+        #: Every script by its action id, in file order, and the ones with no output yet.
+        self._scripts: dict[str, _Script] = {}
         self._open_scripts: dict[str, _Script] = {}
         self._item_outcomes: dict[str, Outcome] = {}
         self._output_outcomes: dict[str, Outcome] = {}
@@ -340,11 +343,17 @@ class _Planner:
         self._usage_records = False
 
     def _unique(self, wanted: str) -> str:
-        action_id = wanted
-        ordinal = 1
+        """``wanted``, or ``wanted#<n>`` for the first *n* from 2 that names no action yet.
+
+        The search for an id's next ordinal starts where its last one ended,
+        so many calls on one ``call_id`` cost one probe each.
+        """
+        ordinal = self._next_ordinal.get(wanted, 1)
+        action_id = wanted if ordinal == 1 else f"{wanted}#{ordinal}"
         while action_id in self._used:
             ordinal += 1
             action_id = f"{wanted}#{ordinal}"
+        self._next_ordinal[wanted] = ordinal + 1
         self._used.add(action_id)
         return action_id
 
@@ -366,7 +375,7 @@ class _Planner:
         if payload.get("type") == "custom_tool_call" and payload.get("name") == EXEC_TOOL:
             turn_id = _text(_obj(payload.get(_PASSTHROUGH_KEY)).get("turn_id"))
             script = _Script(action_id=action_id, turn_id=turn_id)
-            self._scripts.append(script)
+            self._scripts[action_id] = script
             self._open_scripts[action_id] = script
 
     def web_search(self, position: int) -> None:
@@ -390,9 +399,8 @@ class _Planner:
                 self._raw_ids.add(raw_id)
                 self._newest[raw_id] = action_id
         self.plan.action_ids[position] = action_id
-        script = self._open_scripts.pop(action_id, None)
-        if script is None:
-            script = next((s for s in self._scripts if s.action_id == action_id), None)
+        self._open_scripts.pop(action_id, None)
+        script = self._scripts.get(action_id)
         outcome = (
             _script_outcome(payload.get("output"), script)
             if script is not None
@@ -503,7 +511,7 @@ class _Planner:
             if chosen is not None:
                 plan.outcomes[action_id] = chosen
         taken = self._used | self._raw_ids
-        for script in self._scripts:
+        for script in self._scripts.values():
             if script.ambiguous:
                 continue
             response_id = self._action_response.get(script.action_id)

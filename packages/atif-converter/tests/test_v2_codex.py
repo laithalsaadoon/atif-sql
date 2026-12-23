@@ -49,6 +49,7 @@ from atif_converter.domain.v2 import (
     ADAPTER_CODEX,
     EXTENSION_NAMESPACE,
     LOSS_REPORT_NAMESPACE,
+    codex_calls,
 )
 from atif_converter.domain.v2.codex import HARNESS_ELEMENTS, typed_by_person
 from atif_converter.domain.v2.codex_usage import normalize_usage
@@ -373,6 +374,32 @@ class TestRepeatedCallId:
             "run 1",
             "run 2",
         ]
+
+    def test_naming_many_calls_on_one_id_probes_each_name_once(self) -> None:
+        class CountingSet(set[str]):
+            probes = 0
+
+            def __contains__(self, item: object) -> bool:
+                CountingSet.probes += 1
+                return super().__contains__(item)
+
+        calls = 400
+        records = Rollout(usage_records=False)
+        for number in range(calls):
+            records.call("exec_command", {"cmd": f"echo {number}"}, "call_a")
+        own = [True] * len(records.records)
+        keys = [f"record-{position}" for position in range(len(records.records))]
+        planner = codex_calls._Planner(keys)
+        planner._used = CountingSet()
+        for position, record in enumerate(records.records):
+            if record["payload"].get("type") == "function_call":
+                planner.call(position, record["payload"])
+        named = list(planner.plan.action_ids.values())
+        assert named == ["call_a", *(f"call_a#{ordinal}" for ordinal in range(2, calls + 1))]
+        assert CountingSet.probes <= 2 * calls
+        assert (
+            codex_calls.plan_calls(records.records, own, keys).action_ids == planner.plan.action_ids
+        )
 
     def test_without_response_ids_a_call_is_still_one_step(self, tmp_path: Path) -> None:
         doc = document(tmp_path, "repeated_call_id")
