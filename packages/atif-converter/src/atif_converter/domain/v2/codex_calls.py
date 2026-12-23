@@ -20,7 +20,10 @@ gets no response id: nothing is invented.
 also writes ``token_count`` events whose totals did not change, and such a
 repeat ends nothing. A ``token_count``
 event that follows a ``token_usage_record`` with other counts replaces the
-call's metrics.
+call's metrics. A record that is a ``user`` or ``system`` step (a message
+that is not the assistant's, a compaction, an ``error`` event) ends the
+call open before it with no usage: usage written after it belongs to what
+the model produced after it.
 
 **The action a record belongs to.** ATIF asks for an ``action_id`` that is
 unique in its trajectory, and a rollout can use one ``call_id`` for several
@@ -78,6 +81,10 @@ OUTPUT_ITEM_TYPES: Final[frozenset[str]] = frozenset(
     {"function_call_output", "custom_tool_call_output"}
 )
 WEB_SEARCH_ITEM: Final = "web_search_call"
+#: The records, beside a message that is not the assistant's, that are a ``system`` step.
+_COMPACTED_RECORD: Final = "compacted"
+_COMPACTION_ITEM: Final = "ContextCompaction"
+_SYSTEM_STEP_EVENTS: Final[frozenset[str]] = frozenset({"context_compacted", "error"})
 #: Completed items whose only outcome signal is a ``status``.
 _STATUS_ITEM_TYPES: Final[frozenset[str]] = frozenset({"FileChange", "CollabAgentToolCall"})
 
@@ -407,6 +414,11 @@ class _Planner:
         self._pending_actions = []
         self._record_closed = None
 
+    def step_boundary(self) -> None:
+        """A ``user`` or ``system`` step is written here: the items before it are not part of a later response."""
+        self._pending = []
+        self._pending_actions = []
+
     def approval(self, position: int, payload: dict[str, Any]) -> None:
         raw_id = _text(payload.get("call_id"))
         if raw_id is not None and raw_id in self._newest:
@@ -521,6 +533,10 @@ def plan_calls(records: Sequence[Any], own: Sequence[bool], keys: Sequence[str])
                 planner.web_search(position)
         elif record_type == "response_item" and isinstance(kind, str) and kind in OUTPUT_ITEM_TYPES:
             planner.output(position, payload)
+        elif record_type == _COMPACTED_RECORD or (
+            record_type == "response_item" and kind == "message"
+        ):
+            planner.step_boundary()
     return planner.finish(item_ids)
 
 
@@ -535,9 +551,13 @@ def _plan_event(
         item_id = _obj(payload.get("item")).get("id")
         if isinstance(item_id, str):
             item_ids[position] = item_id
+        if _obj(payload.get("item")).get("type") == _COMPACTION_ITEM:
+            planner.step_boundary()
         planner.item_completed(position, payload)
     elif kind in {"task_started", "turn_started", "turn_aborted", "thread_rolled_back"}:
         planner.turn_boundary()
+    elif kind in _SYSTEM_STEP_EVENTS:
+        planner.step_boundary()
     elif "approval" in kind:
         planner.approval(position, payload)
 

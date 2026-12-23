@@ -16,7 +16,9 @@ One step per model call. The items of one response carry the provider's
 response id where the rollout states it (:mod:`.codex_calls`), and the
 consolidator joins events that share one. Where it states none, the step is
 the run of agent events up to the first tool output, which is one response
-in every rollout shape Codex writes.
+in every rollout shape Codex writes. A ``user`` or ``system`` step ends the
+model call before it as well: what the model writes after it is a new step
+that states its model again, and never a continuation of the earlier text.
 
 A ``role: user`` message is a ``user`` step when a person typed it and a
 ``system`` step when the harness wrote it into the conversation (the
@@ -837,6 +839,17 @@ class _Emitter:
             self._output(position, payload)
 
     # --- steps ----------------------------------------------------------------
+    def _call_ended(self, *, abandoned: bool) -> None:
+        """The open model call takes no more records: the next agent record begins a step.
+
+        A tool output ends the call's step and leaves its usage to come. A
+        ``user`` or ``system`` step abandons the call: no later usage is its.
+        """
+        self._call_open = False
+        self._call_ends_in_plain_text = False
+        if abandoned:
+            self._call_model = None
+
     def _agent_step(
         self,
         position: int,
@@ -888,6 +901,7 @@ class _Emitter:
             self._user_anchors.append(self._last_exec_event)
             self._turn_has_agent = False
             self._last_response_id = None
+        self._call_ended(abandoned=True)
         self._step(
             position,
             {
@@ -997,6 +1011,7 @@ class _Emitter:
                 extensions=namespaced(EXTENSION_NAMESPACE, ours),
             )
         self._action(position, action)
+        self._call_ended(abandoned=False)
 
     def _item_completed(self, position: int, payload: dict[str, Any]) -> None:
         parent = self._plan.nested_parents.get(position)
@@ -1083,7 +1098,7 @@ class _Emitter:
         usage = normalize_usage(closing.usage) if closing is not None else None
         if closing is None or usage is None:
             return
-        model = self._call_model if self._call_open else self._closed_model or self._model
+        model = self._call_model or self._closed_model or self._model
         if closing.without_items:
             model = self._model
         step: dict[str, Any] = {
@@ -1156,6 +1171,7 @@ class _Emitter:
                 "extensions": namespaced(EXTENSION_NAMESPACE, ours),
             }
         )
+        self._call_ended(abandoned=True)
         self._step(
             position,
             {
@@ -1183,6 +1199,7 @@ class _Emitter:
 
     def _error(self, position: int, payload: dict[str, Any]) -> None:
         message = _text(payload.get("message")) or "error"
+        self._call_ended(abandoned=True)
         self._step(
             position,
             {

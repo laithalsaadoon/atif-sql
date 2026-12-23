@@ -478,6 +478,114 @@ class TestStepSources:
         assert doc.root["final_metrics"]["total_input_tokens"] == 850
 
 
+def agent_steps(doc: Document) -> list[dict[str, Any]]:
+    return [step for step in doc.root_steps if step["source"] == "agent"]
+
+
+class TestWhereAModelCallEnds:
+    """A ``user`` or ``system`` step and a tool output each end the model call before them."""
+
+    def test_a_rollout_of_response_items_only(self, tmp_path: Path) -> None:
+        rollout = Rollout(usage_records=False, ordinals=False)
+        rollout.add("turn_context", {"cwd": "/work/demo", "model": MODEL})
+        rollout.message("user", "First question.")
+        rollout.assistant("First answer.", phase=None)
+        rollout.message("user", "Second question.")
+        rollout.assistant("Second answer.", phase=None)
+        rollout.message("user", "Third question.")
+        rollout.call("shell", {"command": ["ls"]}, "call_list")
+        rollout.output("call_list", json.dumps({"output": "a\n", "metadata": {"exit_code": 0}}))
+        rollout.assistant("Third answer.", phase=None)
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        assert [(step["source"], step_text(step)) for step in doc.root_steps] == [
+            ("user", "First question."),
+            ("agent", "First answer."),
+            ("user", "Second question."),
+            ("agent", "Second answer."),
+            ("user", "Third question."),
+            ("agent", ""),
+            ("agent", "Third answer."),
+        ]
+        assert [step["model"]["name"] for step in agent_steps(doc)] == [MODEL] * 4
+        assert conversion.findings == ()
+
+    @pytest.mark.parametrize("usage_records", [True, False])
+    def test_a_response_with_no_usage_is_not_joined_to_the_one_after_the_next_prompt(
+        self, tmp_path: Path, usage_records: bool
+    ) -> None:
+        rollout = Rollout(usage_records=usage_records)
+        rollout.start_turn()
+        rollout.user("First question.")
+        rollout.assistant("A partial answer.", phase=None)
+        rollout.user("Second question.")
+        rollout.assistant("The answer to the second.", phase=None)
+        rollout.close("resp_2", usage_block(700, 9))
+        rollout.complete()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        assert [(step["source"], step_text(step)) for step in doc.root_steps] == [
+            ("user", "First question."),
+            ("agent", "A partial answer."),
+            ("user", "Second question."),
+            ("agent", "The answer to the second."),
+        ]
+        partial, answer = agent_steps(doc)
+        assert "metrics" not in partial
+        assert answer["metrics"]["input_tokens"] == 700
+        assert answer["metrics"].get("response_id") == ("resp_2" if usage_records else None)
+        assert [step["model"]["name"] for step in (partial, answer)] == [MODEL, MODEL]
+        assert doc.root["final_metrics"]["total_llm_calls"] == 2
+        assert conversion.findings == ()
+
+    def test_an_error_between_a_partial_answer_and_its_retry(self, tmp_path: Path) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Go.")
+        rollout.assistant("A partial answer.", phase=None)
+        rollout.event("error", message="stream disconnected")
+        rollout.assistant("The whole answer.", phase=None)
+        rollout.close("resp_1", usage_block(100, 5))
+        rollout.complete()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        assert [(step["source"], step_text(step)) for step in doc.root_steps] == [
+            ("user", "Go."),
+            ("agent", "A partial answer."),
+            ("system", "stream disconnected"),
+            ("agent", "The whole answer."),
+        ]
+        partial, answer = agent_steps(doc)
+        assert "metrics" not in partial
+        assert answer["metrics"]["response_id"] == "resp_1"
+        assert conversion.findings == ()
+
+    def test_a_tool_output_ends_the_step_where_the_rollout_states_no_usage(
+        self, tmp_path: Path
+    ) -> None:
+        rollout = Rollout(usage_records=False)
+        rollout.start_turn()
+        rollout.user("Go.")
+        rollout.call("exec_command", {"cmd": "ls"}, "call_list")
+        rollout.event("token_count", info=None)
+        rollout.output("call_list", "Process exited with code 0\nOutput:\na\n")
+        rollout.call("exec_command", {"cmd": "pwd"}, "call_where")
+        rollout.event("token_count", info=None)
+        rollout.output("call_where", "Process exited with code 0\nOutput:\n/work/demo\n")
+        rollout.assistant("Done.", phase=None)
+        rollout.complete()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        steps = agent_steps(doc)
+        assert [[action["action_id"] for action in step.get("actions", [])] for step in steps] == [
+            ["call_list"],
+            ["call_where"],
+            [],
+        ]
+        assert [step["model"]["name"] for step in steps] == [MODEL] * 3
+        assert conversion.findings == ()
+
+
 class TestApproval:
     def test_a_decision_the_rollout_states_is_the_actions_approval(self, tmp_path: Path) -> None:
         doc = document(tmp_path, "approval")
