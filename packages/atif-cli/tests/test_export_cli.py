@@ -21,6 +21,7 @@ from atif_cli.app import convert, materialize
 from atif_cli.errors import EXIT_CODES
 from atif_cli.export import ExportForm, export
 from atif_cli.output import OutputFormat
+from atif_converter.domain.schema_version import CONVERTER_SCHEMA_VERSION
 from atif_converter.infrastructure.atif_sdk import consolidate_events, strict_findings
 from atif_corpus.infrastructure.source_archive import META_SOURCE_ARCHIVE_KEY
 
@@ -110,6 +111,31 @@ class TestExport:
             r["step"]["step_id"] for r in stored if r["type"] == "step"
         ]
         assert not (corpus / "sessions" / SESSION_A / "trajectory.atif-e.jsonl").exists()
+
+    def test_events_for_a_session_the_installed_converter_stored_say_nothing(
+        self, corpus: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        export(SESSION_A, corpus_root=corpus, to=ExportForm.ATIF_EVENTS)
+        assert capsys.readouterr().err == ""
+
+    def test_events_for_a_session_another_converter_schema_stored_say_so(
+        self, corpus: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """They are made by the installed converter, so they are not the stored document's."""
+        meta_path = corpus / "sessions" / SESSION_A / "meta.json"
+        meta = json.loads(meta_path.read_text())
+        earlier = CONVERTER_SCHEMA_VERSION - 1
+        meta["converter_schema"] = earlier
+        meta_path.write_text(json.dumps(meta) + "\n")
+        export(SESSION_A, corpus_root=corpus, to=ExportForm.ATIF_EVENTS)
+        out = capsys.readouterr()
+        assert _records(out.out)[0]["meta"]["document_type"] == "events"
+        assert out.err == (
+            f"note: session {SESSION_A} was stored by converter schema {earlier}, and these "
+            f"events are made by schema {CONVERTER_SCHEMA_VERSION} from its source archive: "
+            "they are the events of what `atif-sql materialize` would store now, not the ones "
+            "the stored document was consolidated from\n"
+        )
 
     def test_a_session_whose_meta_names_no_source_archive_has_no_events_document(
         self, corpus: Path, capsys: pytest.CaptureFixture[str]

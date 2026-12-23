@@ -226,7 +226,7 @@ Flags:
 | `--to` | What is written | Where it comes from |
 | --- | --- | --- |
 | `atif` | The ATIF v2 trajectories document | The stored document, byte for byte. A session an earlier version stored as an ATIF v1 trajectory is upgraded by the SDK on the way out. |
-| `atif-events` | The ATIF v2 events document | The corpus doesn't store it, so the session's source archive is converted again. A session with no archive (one `ingest` stored, for example) exits `65`. |
+| `atif-events` | The ATIF v2 events document | The corpus doesn't store it, so the installed converter makes it again from the session's source archive. For a session the same converter schema stored, it's the document the stored one was consolidated from. For a session an earlier schema stored, it's the events of what `materialize` would store now, and a `note:` line on standard error says so. A session with no archive (one `ingest` stored, for example) exits `65`. |
 | `atif-v1` | One ATIF v1 trajectory: the root, with its subagents embedded | The `downgrade_to_v1` of the SDK over the stored document. Each tool result carries `is_error`, `exit_code` and `interrupted` in its `extra`, and standard error lists each kind of thing ATIF v1 has no place for with its count, as under [`convert`](#convert). A session stored as an ATIF v1 trajectory is written as it is. |
 
 Exit codes: `0` the document was written, `64` `ambiguous_session` (the prefix starts more than one session id) or `invalid_input`, `65` `session_not_found`, or `validation_error` when the session has no source archive for `--to atif-events` or the SDK can't read the stored document, `70` the conversion from the source archive failed.

@@ -11,8 +11,11 @@ each made by the code that owns it:
   the way out, through the loader's v1 ingestion path.
 * ``atif-events``: the ATIF v2 events document. The corpus does not store it:
   it is a function of the session's source, so it is made again from the
-  session's source archive by the converter that made the trajectories
-  document. A session with no archive has no events document to give.
+  session's source archive by the converter that is installed. For a session
+  that converter stored, that is the document the stored one was
+  consolidated from. For a session an earlier converter schema stored, it is
+  the events document of what ``materialize`` would store now, and standard
+  error says so. A session with no archive has no events document to give.
 * ``atif-v1``: one ATIF v1 trajectory, the session's root with its subagents
   embedded, written from the stored document by the official ``atif`` SDK's
   ``downgrade_to_v1``. ATIF v1 has no place for some of what v2 holds; the
@@ -192,14 +195,21 @@ def _upgraded(trajectory: bytes, session_id: str, fmt: OutputFormat) -> bytes:
     return document_text(loaded.records).encode("utf-8")
 
 
-def _events_from_archive(session_dir: Path, fmt: OutputFormat) -> bytes:
-    """The session's events document, converted again from its source archive."""
+def _events_from_archive(session_dir: Path, fmt: OutputFormat) -> tuple[bytes, list[str]]:
+    """The session's events document, converted again from its source archive.
+
+    The second value is what standard error has to say about it: nothing for
+    a session the installed converter stored, and one line when the stored
+    document came from another converter schema, since these events are then
+    not the ones it was consolidated from.
+    """
     import shutil
     import tempfile
 
     from atif_cli.converter_adapter import convert_session
     from atif_converter.domain.agents import DEFAULT_AGENT, AgentSource
     from atif_converter.domain.errors import DomainError
+    from atif_converter.domain.schema_version import CONVERTER_SCHEMA_VERSION
     from atif_corpus.infrastructure.source_archive import (
         SourceArchiveError,
         restore_session_sources,
@@ -242,7 +252,16 @@ def _events_from_archive(session_dir: Path, fmt: OutputFormat) -> bytes:
                 None,
                 fmt,
             )
-        return conversion.events_document
+        stored_by = meta.get("converter_schema") if isinstance(meta, dict) else None
+        notes: list[str] = []
+        if stored_by != CONVERTER_SCHEMA_VERSION:
+            notes.append(
+                f"session {session_dir.name} was stored by converter schema {stored_by}, and "
+                f"these events are made by schema {CONVERTER_SCHEMA_VERSION} from its source "
+                "archive: they are the events of what `atif-sql materialize` would store now, "
+                "not the ones the stored document was consolidated from"
+            )
+        return conversion.events_document, notes
     finally:
         shutil.rmtree(restored, ignore_errors=True)
 
@@ -261,9 +280,12 @@ def export(
 
     The corpus stores each session as one ATIF v2 trajectories document, and
     ``--to atif`` prints it as it is stored. ``--to atif-events`` prints the
-    ATIF v2 events document that document was consolidated from: the corpus
-    does not keep it, so it is converted again from the session's source
-    archive. ``--to atif-v1`` prints one ATIF v1 trajectory, the session's
+    ATIF v2 events document: the corpus does not keep it, so the installed
+    converter makes it again from the session's source archive. That is the
+    document the stored one was consolidated from when the same converter
+    schema stored the session; when an earlier one did, standard error says
+    these are the events of what ``materialize`` would store now.
+    ``--to atif-v1`` prints one ATIF v1 trajectory, the session's
     root with its subagents embedded, written by the official ``atif`` SDK;
     what ATIF v1 has no place for (a retried or rewound branch, the cache
     write and reasoning token counts, a canonical action, the records a step
@@ -314,8 +336,9 @@ def export(
     settings = corpus_settings(agent, corpus_root)
     session_dir = _resolve(settings.corpus_root / "sessions", session, fmt)
     notes: list[str] = []
+    remarks: list[str] = []
     if to is ExportForm.ATIF_EVENTS:
-        data = _events_from_archive(session_dir, fmt)
+        data, remarks = _events_from_archive(session_dir, fmt)
     else:
         stored, is_v1 = _stored_document(session_dir, fmt)
         if to is ExportForm.ATIF:
@@ -329,6 +352,8 @@ def export(
                 _fail("validation_error", str(exc), None, fmt)
     write_document(data, output)
     print_notes(notes)
+    for remark in remarks:
+        sys.stderr.write(f"note: {remark}\n")
 
 
 __all__ = ["ExportForm", "downgraded", "export", "print_notes", "render", "write_document"]
