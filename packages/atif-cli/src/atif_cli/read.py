@@ -805,6 +805,8 @@ def read(
       reference, or a reference to a corpus that isn't available
     - 64 ``ambiguous_session``: the prefix starts more than one session id
     - 65 ``session_not_found``: no session id starts with the text given
+    - 65 ``sessions_refused``: without a lake, the session is stored and its
+      document could not be read
     - 65 ``step_not_found``: ``--around`` or ``--uuid`` names no step of the
       session
     - 70 ``runtime_error``: a DuckDB error

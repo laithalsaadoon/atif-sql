@@ -2294,6 +2294,9 @@ def query(
     - 65 ``catalog_error``: an unknown view, macro or column (``atif-sql
       schema`` lists them)
     - 65 ``embedding_mismatch``: the store was written by another provider
+    - 65 ``sessions_refused``: the rows were printed, and without a lake at
+      least one stored session could not be read and is in none of them
+      (standard error names each)
     - 70 ``sandbox_refused``: a statement kind the sandbox never runs, or a
       statement that reaches Lance data by a name outside the catalog
     - 70 ``runtime_error``: everything else, such as an unmaterialized corpus or
@@ -2476,6 +2479,8 @@ def query(
                 err = _per_session_memory_hint(classify_registration_error(exc), exc, lake_reader)
                 emit_error(err, fmt)
                 raise SystemExit(err.exit_code) from exc
+            # The rows are printed; without a lake they can be short by a session.
+            fail_if_sessions_refused("query", sources.unstaged_session_ids, fmt)
         finally:
             con.close()
 
@@ -2693,6 +2698,40 @@ def _named_corpus_root(
     raise SystemExit(err.exit_code)
 
 
+#: How many session ids a refused-sessions error lists.
+_LISTED_REFUSED = 5
+
+
+def fail_if_sessions_refused(command: str, refused: Sequence[str], fmt: OutputFormat) -> None:
+    """Say which stored sessions a read without the lake left out, and exit as the lake does for them.
+
+    Without a lake a command stages each session from its stored document.
+    One whose document cannot be staged is in no relation of the connection,
+    so a count is short by it and a read of it finds nothing. ``lake rebuild``
+    names such a session and exits ``sessions_refused``; so does a command
+    that read the per-session files, after it has printed what it could
+    read. Returns when ``refused`` is empty.
+    """
+    if not refused:
+        return
+    listed = ", ".join(refused[:_LISTED_REFUSED])
+    more = len(refused) - _LISTED_REFUSED
+    err = ClassifiedError(
+        kind="sessions_refused",
+        exit_code=EXIT_CODES["sessions_refused"],
+        message=(
+            f"{command} read the per-session files, and {len(refused)} stored session(s) "
+            f"could not be read and are in no row of the result: {listed}"
+            + (f", and {more} more" if more > 0 else "")
+        ),
+        hint="each one's reason is in a WARNING line on standard error; `atif-sql lake "
+        "rebuild` lists them too, and `atif-sql materialize --force` converts a session "
+        "again from its source",
+    )
+    emit_error(err, fmt)
+    raise SystemExit(err.exit_code)
+
+
 @dataclass(frozen=True, slots=True)
 class RegisteredConnection:
     """A DuckDB connection with the catalog registered, and the corpus it reads."""
@@ -2703,6 +2742,10 @@ class RegisteredConnection:
     corpus: str | None
     #: Whether the views read the lake (``False``: the per-session artifacts).
     from_lake: bool = False
+    #: The stored sessions the connection could not stage and holds no row of.
+    #: Empty over a lake. The command hands them to
+    #: :func:`fail_if_sessions_refused` once it has printed its output.
+    refused_session_ids: tuple[str, ...] = ()
 
 
 def _stage_workers() -> int:
@@ -2771,6 +2814,12 @@ def registered_connection(
     ``--all-corpora`` with ``--no-lake`` or a malformed resource override, 77
     as root, 78 for ``--all-corpora`` without a usable lake, and the
     registration codes ``query`` uses.
+
+    Without a lake, a stored session whose document cannot be staged is in no
+    relation of the connection. That is never silent. A command that named
+    its session exits 65 ``sessions_refused`` here, before anything is
+    printed. Any other command gets the ids on the connection it is handed
+    and passes them to :func:`fail_if_sessions_refused` after its output.
     """
     _refuse_root(command, fmt)
     if all_corpora and not lake:
@@ -2823,7 +2872,7 @@ def registered_connection(
                 staged = None if lake_reader is not None else _sessions_named(root, session)
                 if vss:
                     binding = _vector_binding(fmt, root, all_corpora=all_corpora)
-                    register(
+                    sources = register(
                         con,
                         root,
                         lance_uri=binding.store,
@@ -2838,7 +2887,7 @@ def registered_connection(
                         stage_dir=spill_dir / "stage",
                     )
                 else:
-                    register(
+                    sources = register(
                         con,
                         root,
                         skip_vss=True,
@@ -2853,10 +2902,16 @@ def registered_connection(
                 err = _per_session_memory_hint(classify_registration_error(exc), exc, lake_reader)
                 emit_error(err, fmt)
                 raise SystemExit(err.exit_code) from exc
+            refused = sources.unstaged_session_ids
+            if session is not None:
+                # The session the command was asked for is one of them: there is
+                # nothing to print, and "no such session" would be untrue.
+                fail_if_sessions_refused(command, refused, fmt)
             yield RegisteredConnection(
                 con=con,
                 corpus=None if all_corpora else root.name,
                 from_lake=lake_reader is not None,
+                refused_session_ids=refused,
             )
         finally:
             con.close()
@@ -3915,7 +3970,7 @@ def search(
                 else None
             )
             stores = _embedding_stores(lake_reader, embed_settings, "search")
-            register(
+            sources = register(
                 con,
                 settings.corpus_root,
                 lance_uri=lance_uri,
@@ -4022,6 +4077,7 @@ def search(
             raise SystemExit(err.exit_code) from exc
         ranking = ranking_text(mode, provider=embed_settings.embed_provider, floor=floor)
         emit_hits(request, columns, rows, fmt, ranking=ranking, pool=pool)
+        fail_if_sessions_refused("search", sources.unstaged_session_ids, fmt)
     finally:
         con.close()
 
@@ -4574,6 +4630,7 @@ __all__ = [
     "convert",
     "embed",
     "examples",
+    "fail_if_sessions_refused",
     "find",
     "main",
     "materialize",
