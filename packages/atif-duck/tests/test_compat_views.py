@@ -606,7 +606,9 @@ class TestSidechainLineage:
 
 def _cost_document(session_id: str, *, sub_total: float | None) -> list[dict[str, Any]]:
     """A root that cost 1.0 and a subagent that cost ``sub_total``, with no session record."""
-    sub_metrics = {} if sub_total is None else {"final_metrics": _totals(400, 40, sub_total, 1)}
+    sub_metrics: dict[str, Any] = (
+        {} if sub_total is None else {"final_metrics": _totals(400, 40, sub_total, 1)}
+    )
     return [
         META_RECORD,
         trajectory_record(session_id, "root", final_metrics=_totals(100, 10, 1.0, 1)),
