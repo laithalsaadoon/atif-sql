@@ -65,6 +65,9 @@ EXIT_CODES: dict[str, int] = {
     # its one session's, queued for retry, and never this exit.
     "lake_mismatch": 65,  # lake verify: a session's lake rows differ from its artifacts
     # (EX_DATAERR). `atif-sql lake rebuild` reloads every corpus from its artifacts.
+    "sessions_refused": 65,  # lake rebuild / ingest: the lake was written, and at least one
+    # session was left out of it because its stored document cannot be loaded (EX_DATAERR).
+    # Every other session is in the lake; the output names each refused one with the reason.
     "lake_unavailable": 78,  # lake verify/compact: no lake, a stale one, or no ducklake
     # extension; an operator runs `atif-sql lake rebuild` (EX_CONFIG, like terminal_state).
     "ambiguous_session": 64,  # read: the given prefix starts more than one session id;

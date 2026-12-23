@@ -21,7 +21,8 @@ from typing import Any
 
 import duckdb
 import pytest
-from duck_fixtures import SESSION_IDS, build_corpus, write_codex_session
+from duck_fixtures import SESSION_IDS, build_corpus, write_codex_session, write_document_records
+from spine_fixtures import META_RECORD, step_record, trajectory_record
 from test_columnar import add_columnar
 
 from atif_duck.domain import atif_v2, lake as lake_domain
@@ -44,6 +45,7 @@ from atif_duck.infrastructure.lake import (
     LakeLockTimeoutError,
     LakeReader,
     LakeUnavailable,
+    SessionStagingError,
     attach_lake_for_query,
     compact_lake,
     lake_status,
@@ -396,6 +398,251 @@ class TestSink:
 # ---------------------------------------------------------------------------
 # Readers never wait on a writer
 # ---------------------------------------------------------------------------
+
+
+#: A session whose stored trajectory the ATIF SDK's v1 model refuses (no step).
+REFUSED_V1 = "5e551000-0000-4000-8000-00000000bad1"
+#: A session stored as an ATIF v2 document whose trajectory has no agent.
+REFUSED_V2 = "5e551000-0000-4000-8000-00000000bad2"
+
+
+def _write_refused_sessions(root: Path) -> None:
+    """Add two sessions no loader can stage to the corpus at ``root``, each with its ``meta.json``."""
+    v1_dir = root / "sessions" / REFUSED_V1
+    v1_dir.mkdir(parents=True)
+    trajectory = {
+        "schema_version": "ATIF-v1.6",
+        "session_id": REFUSED_V1,
+        "agent": {"name": "claude-code", "version": "2.0.0"},
+        "steps": [],
+    }
+    (v1_dir / "trajectory.json").write_text(json.dumps(trajectory), encoding="utf-8")
+    (v1_dir / "session_events.jsonl").write_text("", encoding="utf-8")
+    (v1_dir / "meta.json").write_text(
+        json.dumps({"session_id": REFUSED_V1, "agent": "claude-code"}), encoding="utf-8"
+    )
+    agentless = trajectory_record(REFUSED_V2, "root")
+    del agentless["trajectory"]["agent"]
+    write_document_records(
+        root, REFUSED_V2, [META_RECORD, agentless, step_record(REFUSED_V2, "root", 1, "user")]
+    )
+
+
+def _session_ids(con: duckdb.DuckDBPyConnection) -> dict[str, set[str]]:
+    """Which sessions each lake table holds a row for."""
+    return {
+        table.name: {
+            row[0]
+            for row in _rows(con, f"SELECT DISTINCT session_id FROM {LAKE_ALIAS}.{table.name}")
+        }
+        for table in LAKE_TABLES
+    }
+
+
+class TestRefusedSessions:
+    """A session whose document cannot be staged is left out, named and counted; the rest loads."""
+
+    def test_a_rebuild_loads_every_other_session_and_reports_the_refused_ones(
+        self, tmp_path: Path
+    ) -> None:
+        corpus = _corpus(tmp_path / "corpus")
+        _write_refused_sessions(corpus.root)
+        layout = LakeLayout(tmp_path / "lake")
+        report = rebuild_lake(layout, [corpus])
+        assert report.corpora == (("corpus", "claude-code", len(SESSION_IDS)),)
+        assert [(r.corpus, r.session_id) for r in report.refused] == [
+            ("corpus", REFUSED_V1),
+            ("corpus", REFUSED_V2),
+        ]
+        v1_reason, v2_reason = (r.reason for r in report.refused)
+        assert "not an ATIF v1 trajectory the SDK can upgrade" in v1_reason
+        assert "not an ATIF document the SDK can read" in v2_reason
+        # A refused session has no row in any table: not a step, not a meta row, not an edge.
+        held = _session_ids(_writer(layout))
+        assert set().union(*held.values()) == set(SESSION_IDS)
+        assert held["session_meta"] == set(SESSION_IDS)
+        con = _reader(layout, corpus.root)
+        assert _rows(con, "SELECT count(*) FROM sessions") == [(len(SESSION_IDS),)]
+
+    def test_verify_reports_a_refused_session_as_a_difference(self, tmp_path: Path) -> None:
+        corpus = _corpus(tmp_path / "corpus")
+        _write_refused_sessions(corpus.root)
+        layout = _lake(tmp_path, corpus)
+        report = verify_lake(layout)
+        assert not report.clean
+        assert {r.session_id for r in report.refused} == {REFUSED_V1, REFUSED_V2}
+        # The lake holds no row of either, and neither do the staged artifacts:
+        # without the refusals this comparison would come back clean.
+        assert report.mismatches == ()
+        assert dict(report.corpora) == {"corpus": len(SESSION_IDS) + 2}
+
+    def test_a_sync_removes_a_session_that_stopped_loading_and_takes_the_rest(
+        self, tmp_path: Path
+    ) -> None:
+        corpus = _corpus(tmp_path / "corpus")
+        layout = _lake(tmp_path, corpus)
+        first, second = SESSION_IDS[:2]
+        broken = corpus.root / "sessions" / first / "trajectory.json"
+        document = json.loads(broken.read_text(encoding="utf-8"))
+        document["steps"] = []
+        broken.write_text(json.dumps(document), encoding="utf-8")
+        _drop_last_step(corpus.root / "sessions" / second)
+        sink = DuckLakeSessionSink(layout)
+        sink.sync_sessions(corpus_root=corpus.root, agent="claude-code", session_ids=SESSION_IDS)
+        assert [(r.corpus, r.session_id) for r in sink.refused] == [("corpus", first)]
+        held = _session_ids(_writer(layout))
+        assert set().union(*held.values()) == {second}
+        # The session loads again: the next sync takes it, and it is off the list.
+        document["steps"] = [
+            {
+                "step_id": 1,
+                "source": "user",
+                "message": "again",
+                "timestamp": "2026-08-20T10:00:00Z",
+            }
+        ]
+        broken.write_text(json.dumps(document), encoding="utf-8")
+        sink.sync_sessions(corpus_root=corpus.root, agent="claude-code", session_ids=[first])
+        assert sink.refused == []
+        assert verify_lake(layout).clean
+
+    def test_a_stale_lake_is_rebuilt_once_around_a_refused_session(self, tmp_path: Path) -> None:
+        """The pass that finds a stale lake must end with a current one, or every pass rebuilds."""
+        corpus = _corpus(tmp_path / "corpus")
+        layout = _lake(tmp_path, corpus)
+        _write_refused_sessions(corpus.root)
+        con = _writer(layout)
+        con.execute(
+            f"UPDATE {LAKE_ALIAS}.lake_info SET value = 'old' WHERE key = 'lake_schema_digest'"
+        )
+        _publish(con, layout)
+        sink = DuckLakeSessionSink(layout)
+        sink.sync_sessions(corpus_root=corpus.root, agent="claude-code", session_ids=[REFUSED_V1])
+        assert lake_status(layout).stale == ()
+        assert {r.session_id for r in sink.refused} == {REFUSED_V1, REFUSED_V2}
+        assert _rows(_reader(layout, corpus.root), "SELECT count(*) FROM sessions") == [
+            (len(SESSION_IDS),)
+        ]
+
+    @pytest.mark.parametrize("workers", [1, 2])
+    def test_a_pool_reports_the_same_refusals(self, tmp_path: Path, workers: int) -> None:
+        corpus = _corpus(tmp_path / "corpus")
+        _write_refused_sessions(corpus.root)
+        report = rebuild_lake(LakeLayout(tmp_path / "lake"), [corpus], stage_workers=workers)
+        assert [r.session_id for r in report.refused] == [REFUSED_V1, REFUSED_V2]
+
+    @pytest.mark.parametrize(
+        ("where", "reason"),
+        [
+            ("message", "Lone UTF-16 surrogate"),
+            ("builder", "KeyError"),
+            ("typing", "ConversionException"),
+        ],
+    )
+    def test_every_way_a_document_fails_to_stage_refuses_that_session_and_names_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str, reason: str
+    ) -> None:
+        """The SDK's writer, the row builder and DuckDB's typing each fail inside the same guard."""
+        corpus = _corpus(tmp_path / "corpus")
+        target = SESSION_IDS[0]
+        if where == "message":
+            path = corpus.root / "sessions" / target / "trajectory.json"
+            document = json.loads(path.read_text(encoding="utf-8"))
+            document["steps"][0]["message"] = "broken \ud83d text"
+            path.write_text(json.dumps(document), encoding="utf-8")
+        elif where == "builder":
+            from atif_duck.domain import spine_rows
+
+            real_build = spine_rows.build_rows
+
+            def build(documents: Any) -> Any:
+                if target in str(documents[0][1]):
+                    raise KeyError(target)
+                return real_build(documents)
+
+            monkeypatch.setattr(spine_rows, "build_rows", build)
+        else:
+            from atif_duck.infrastructure import spine_stage
+
+            real_write = spine_stage.write_staged_spine
+
+            def write(rows: Any, directory: Path, *, session_key: str) -> Any:
+                if session_key == target:
+                    raise duckdb.ConversionException(target)
+                return real_write(rows, directory, session_key=session_key)
+
+            monkeypatch.setattr(spine_stage, "write_staged_spine", write)
+        report = rebuild_lake(LakeLayout(tmp_path / "lake"), [corpus])
+        (refused,) = report.refused
+        assert refused.session_id == target
+        assert reason in refused.reason
+        assert report.corpora == (("corpus", "claude-code", len(SESSION_IDS) - 1),)
+
+    @pytest.mark.parametrize("error", [OSError("No space left on device"), MemoryError()])
+    def test_a_failure_that_is_the_machines_stops_the_load_and_names_the_session(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: BaseException
+    ) -> None:
+        """Out of disk or memory is not the document's fault: refusing would empty the lake."""
+        from atif_duck.infrastructure import spine_stage
+
+        def write(*_args: object, **_kwargs: object) -> None:
+            raise error
+
+        corpus = _corpus(tmp_path / "corpus")
+        layout = _lake(tmp_path, corpus)
+        before = _all_rows(_writer(layout))
+        monkeypatch.setattr(spine_stage, "write_staged_spine", write)
+        with pytest.raises(SessionStagingError, match=f"session {SESSION_IDS[0]}"):
+            rebuild_lake(layout, [corpus])
+        # The lake that was there is the lake that is there.
+        assert _all_rows(_writer(layout)) == before
+
+    def test_a_session_the_stager_does_not_return_is_in_no_relation(self, tmp_path: Path) -> None:
+        corpus = _corpus(tmp_path / "corpus")
+        kept, left_out = SESSION_IDS[:2]
+        staged_root = tmp_path / "staged"
+
+        def stage(session_ids: Any) -> dict[str, Path]:
+            assert sorted(session_ids) == sorted(SESSION_IDS)
+            assert lake_mod._stage_session(corpus.root, staged_root, kept) is None
+            return {kept: staged_root / kept}
+
+        con = duckdb.connect()
+        sources = register_raw(con, corpus.root, stage_columnar=stage)
+        assert sources.staged_session_ids == (kept,)
+        assert sources.unstaged_session_ids == (left_out,)
+        assert sources.json_session_ids == ()
+        for relation in (
+            "v_raw_meta",
+            "v_raw_edges",
+            "v_raw_loss_reports",
+            "v_raw_session_events",
+            "v_raw_trajectories",
+            "v_raw_steps",
+            "v_raw_atif_steps",
+        ):
+            key = (
+                "session_id"
+                if relation in {"v_raw_steps", "v_raw_session_events"}
+                else "session_id_path"
+            )
+            ids = {row[0] for row in _rows(con, f"SELECT DISTINCT {key} FROM {relation}")}
+            assert ids <= {kept}, relation
+        assert _rows(con, "SELECT count(*) FROM v_raw_steps") != [(0,)]
+
+    def test_a_v1_session_is_staged_as_its_spine_rows_and_its_events(self, tmp_path: Path) -> None:
+        """The trajectory is typed once: the columnar files that repeated it are not written."""
+        corpus = _corpus(tmp_path / "corpus")
+        staged = tmp_path / "staged"
+        assert lake_mod._stage_session(corpus.root, staged, SESSION_IDS[0]) is None
+        assert sorted(path.name for path in (staged / SESSION_IDS[0]).iterdir()) == [
+            "atif_actions.parquet",
+            "atif_extensions.parquet",
+            "atif_sessions.parquet",
+            "atif_steps.parquet",
+            "atif_trajectories.parquet",
+            "session_events.parquet",
+        ]
 
 
 class TestConcurrentReader:

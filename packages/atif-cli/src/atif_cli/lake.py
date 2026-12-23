@@ -26,9 +26,9 @@ from atif_cli.errors import EXIT_CODES, ClassifiedError
 from atif_cli.output import OutputFormat, emit_error, emit_json, resolve_format
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
-    from atif_duck.infrastructure.lake import LakeCorpus, LakeLayout
+    from atif_duck.infrastructure.lake import LakeCorpus, LakeLayout, RefusedSession
     from atif_duck.infrastructure.lake_settings import LakeSettings
 
 lake_app = cyclopts.App(
@@ -58,6 +58,17 @@ def stage_worker_setup() -> Callable[[], None]:
     from atif_cli.app import worker_log_setup
 
     return worker_log_setup
+
+
+def refused_payload(refused: Sequence[RefusedSession]) -> list[dict[str, str]]:
+    """The sessions a load left out of the lake, as the JSON list every command prints."""
+    return [session.as_dict() for session in refused]
+
+
+def print_refused(refused: Sequence[RefusedSession], *, label: str = "REFUSED") -> None:
+    """One standard-error line per refused session: its corpus, its id and the reason."""
+    for session in refused:
+        print(f"  {label} {session.corpus}/{session.session_id}: {session.reason}", file=sys.stderr)
 
 
 def _fail(kind: str, message: str, hint: str, fmt: OutputFormat) -> None:
@@ -122,11 +133,25 @@ def rebuild(
     build failed (the lake is in place, and the next ``materialize`` builds the
     index), or null with ``--no-text-index``.
 
+    A session whose stored document cannot be loaded (the ATIF SDK refuses it,
+    or a value does not fit its column) never stops the rebuild. It is left out
+    of the lake, every other session is loaded, and the report names it:
+    ``refused`` counts such sessions and ``refused_sessions`` lists each one's
+    corpus, id and reason, which a terminal also gets on standard error. The
+    command then exits 65, so a rebuild that left a session out is told apart
+    from a clean one and from one that built nothing.
+
     ## Exit codes
 
-    - 0: the lake was rebuilt
+    - 0: the lake was rebuilt and holds every session
     - 64 ``invalid_input``: no corpus to load, or two corpora whose directories
       have the same name
+    - 65 ``sessions_refused``: the lake was rebuilt and is in place, without the
+      sessions the report lists; ``atif-sql lake verify`` reports the same
+      sessions as differences until their documents load
+    - 78 ``lake_unavailable``: the rebuild failed and the previous lake, if
+      there was one, is unchanged (another writer held the lock past the
+      timeout, or the machine ran out of memory or disk while staging a session)
 
     Parameters
     ----------
@@ -148,6 +173,7 @@ def rebuild(
     from atif_cli.text_index import outcome_line, outcome_payload, text_index_config
     from atif_duck.infrastructure.lake import (
         LakeCorpusConflictError,
+        LakeError,
         install_ducklake_extension,
         rebuild_lake,
     )
@@ -187,25 +213,48 @@ def rebuild(
     except LakeCorpusConflictError as exc:
         _fail("invalid_input", str(exc), "give each corpus a distinct directory name", fmt)
         return
+    except LakeError as exc:
+        _fail(
+            "lake_unavailable",
+            str(exc),
+            "nothing was replaced; free the lock, the memory or the disk it names and run it again",
+            fmt,
+        )
+        return
+    refused_by_corpus: dict[str, int] = {}
+    for session in report.refused:
+        refused_by_corpus[session.corpus] = refused_by_corpus.get(session.corpus, 0) + 1
     payload = {
         "lake_root": str(report.root),
         "corpora": [
-            {"corpus": name, "agent": agent, "sessions": sessions}
+            {
+                "corpus": name,
+                "agent": agent,
+                "sessions": sessions,
+                "refused": refused_by_corpus.get(name, 0),
+            }
             for name, agent, sessions in report.corpora
         ],
         "data_files": report.data_files,
         "seconds": round(report.seconds, 3),
         "text_index": outcome_payload(report.text_index),
+        "refused": len(report.refused),
+        "refused_sessions": refused_payload(report.refused),
     }
     if resolve_format(fmt) is OutputFormat.TABLE:
         for name, agent, sessions in report.corpora:
-            print(f"loaded {name} ({agent}): {sessions} sessions")
+            left_out = refused_by_corpus.get(name, 0)
+            suffix = f", {left_out} refused" if left_out else ""
+            print(f"loaded {name} ({agent}): {sessions} sessions{suffix}")
         print(f"lake: {report.root}  data files: {report.data_files}  in {report.seconds:.1f}s")
         line = outcome_line(report.text_index)
         if line is not None:
             print(line)
+        print_refused(report.refused)
     else:
         emit_json(payload, fmt)
+    if report.refused:
+        raise SystemExit(EXIT_CODES["sessions_refused"])
 
 
 @lake_app.command
@@ -223,6 +272,12 @@ def verify(
     files hold. It changes neither the lake nor a corpus, and calls no model. A
     write that lands while it runs can show up as a difference; run it again.
 
+    A session whose stored document cannot be loaded is a difference too,
+    whether or not the lake holds rows for it: the report's ``refused`` counts
+    such sessions and ``refused_sessions`` lists each one's corpus, id and
+    reason. ``lake rebuild`` and ``materialize`` leave such a session out of the
+    lake, so without this a lake that lacks a session would verify as clean.
+
     It then holds the text index to the lake the same way: for each session,
     the number of passages the index stores and a hash of them, against the
     passages the lake's rows make. An index that is ``behind`` differs by the
@@ -233,9 +288,10 @@ def verify(
     ## Exit codes
 
     - 0: every session matches, in the lake and in the text index
-    - 65 ``lake_mismatch``: at least one session differs; ``atif-sql lake
-      rebuild`` loads every corpus again, and for a difference in the text
-      index alone ``atif-sql materialize`` is enough when the index is behind
+    - 65 ``lake_mismatch``: at least one session differs or was refused;
+      ``atif-sql lake rebuild`` loads every corpus again, and for a difference
+      in the text index alone ``atif-sql materialize`` is enough when the index
+      is behind. A refused session stays one until its document loads
     - 78 ``lake_unavailable``: there is no lake, or its schema is stale; run
       ``atif-sql lake rebuild``
 
@@ -291,12 +347,17 @@ def verify(
         [corpus.name for corpus in corpora] if corpora else None,
         memory_limit_bytes=writer_memory_limit(),
     )
-    sessions = sorted({(m.corpus, m.session_id) for m in report.mismatches})
+    sessions = sorted(
+        {(m.corpus, m.session_id) for m in report.mismatches}
+        | {(r.corpus, r.session_id) for r in report.refused}
+    )
     payload = {
         "lake_root": str(layout.root),
         "clean": report.clean and text.clean,
         "corpora": [{"corpus": name, "sessions": n} for name, n in report.corpora],
         "mismatched_sessions": len(sessions),
+        "refused": len(report.refused),
+        "refused_sessions": refused_payload(report.refused[: max(0, limit)]),
         "mismatches": [
             {
                 "corpus": m.corpus,
@@ -318,6 +379,7 @@ def verify(
                 f"{m.artifact_rows} artifact row(s), {m.lake_rows} lake row(s)",
                 file=sys.stderr,
             )
+        print_refused(report.refused[: max(0, limit)])
         print("clean" if report.clean else f"{len(sessions)} session(s) differ")
         for m in text.mismatches[: max(0, limit)]:
             print(

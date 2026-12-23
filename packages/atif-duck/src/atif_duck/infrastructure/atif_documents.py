@@ -143,6 +143,19 @@ class DocumentRefusedError(Exception):
         self.findings = findings
 
 
+#: The most of an SDK error's own text a refusal repeats.
+_BRIEF_CHARS: Final = 240
+
+
+def _brief(exc: BaseException) -> str:
+    """``exc`` as one short line: its type, then the first line of what it says."""
+    lines = str(exc).strip().splitlines()
+    text = " ".join(lines[0].split()) if lines else ""
+    if len(text) > _BRIEF_CHARS:
+        text = f"{text[:_BRIEF_CHARS]}..."
+    return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
+
+
 def _finding(raw: Any) -> DocumentFinding:
     severity = getattr(raw.severity, "value", raw.severity)
     return DocumentFinding(
@@ -265,7 +278,7 @@ def _names_itself(trajectory: Mapping[str, Any]) -> bool:
 
 
 def records_from_v1(
-    trajectory: Mapping[str, Any],
+    trajectory: Any,
     *,
     source_schema_version: str | None = None,
     fallback_trajectory_id: str | None = None,
@@ -282,35 +295,52 @@ def records_from_v1(
     a trajectory is given (the lake loader passes the session's directory
     name); the SDK records that the v1 document had none.
 
+    A session is held several times over on the way: as the JSON object, as
+    the SDK's v1 model, as its v2 document, and as the records. Each form is
+    let go as soon as the next one exists, so a caller that hands over its
+    only reference to ``trajectory`` (the lake loader does) has the object
+    freed before the v2 document is built.
+
     Raises
     ------
     DocumentRefusedError
-        The object is not a v1 trajectory the SDK's model accepts, or the
-        SDK could not upgrade it.
+        The value is not a JSON object, is not a v1 trajectory the SDK's
+        model accepts, or the SDK could not upgrade it or write its records.
     """
     import atif
-    import pydantic
     from atif.v1 import Trajectory as V1Trajectory
 
+    if not isinstance(trajectory, Mapping):
+        msg = f"not an ATIF v1 trajectory: a JSON {type(trajectory).__name__}, not an object"
+        raise DocumentRefusedError(msg)
     findings: list[DocumentFinding] = []
-    prepared = embed_inlined_subagents(trajectory)
+    declared = trajectory.get("schema_version")
+    trajectory_id = None if _names_itself(trajectory) else fallback_trajectory_id
+    # One chain for the whole document: an embedded subagent's actions are
+    # typed under the root's agent, which is the agent the converter gives
+    # every subagent it inlines.
+    normalizer = AtifSqlActionNormalizer(_agent_name(trajectory))
     try:
+        prepared = embed_inlined_subagents(trajectory)
+        del trajectory
         model = V1Trajectory.model_validate(prepared)
+        del prepared
         document = atif.upgrade_v1(
             model,
-            trajectory_id=None if _names_itself(trajectory) else fallback_trajectory_id,
-            # One chain for the whole document: an embedded subagent's actions
-            # are typed under the root's agent, which is the agent the
-            # converter gives every subagent it inlines.
-            normalizer=AtifSqlActionNormalizer(_agent_name(trajectory)),
+            trajectory_id=trajectory_id,
+            normalizer=normalizer,
             on_finding=lambda raw: findings.append(_finding(raw)),
         )
-    except (pydantic.ValidationError, atif.AtifError) as exc:
-        msg = f"not an ATIF v1 trajectory the SDK can upgrade: {type(exc).__name__}"
+        del model
+        # The SDK's writer raises a plain ValueError for text it cannot
+        # encode (a lone UTF-16 surrogate); a pydantic error is one too.
+        records = _dump_records(document)
+    except (atif.AtifError, ValueError) as exc:
+        msg = f"not an ATIF v1 trajectory the SDK can upgrade: {_brief(exc)}"
         raise DocumentRefusedError(msg, tuple(findings)) from exc
-    declared = trajectory.get("schema_version")
+    del document
     return LoadedDocument(
-        records=promote_v1_extras(_dump_records(document)),
+        records=promote_v1_extras(records),
         source_format=FORMAT_V1,
         source_schema_version=source_schema_version
         or (declared if isinstance(declared, str) else None),
@@ -334,7 +364,6 @@ def records_from_bytes(data: bytes, *, name: str = "document") -> LoadedDocument
     import io
 
     import atif
-    import pydantic
 
     findings: list[DocumentFinding] = []
 
@@ -356,8 +385,8 @@ def records_from_bytes(data: bytes, *, name: str = "document") -> LoadedDocument
                 source_schema_version=detected.schema_version,
                 findings=tuple(findings),
             )
-    except (pydantic.ValidationError, atif.AtifError, ValueError) as exc:
-        msg = f"{name}: not an ATIF document the SDK can read: {type(exc).__name__}"
+    except (atif.AtifError, ValueError) as exc:
+        msg = f"{name}: not an ATIF document the SDK can read: {_brief(exc)}"
         raise DocumentRefusedError(msg, tuple(findings)) from exc
     upgraded = records_from_v1(
         trajectory,

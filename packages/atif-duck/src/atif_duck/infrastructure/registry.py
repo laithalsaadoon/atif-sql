@@ -35,8 +35,10 @@ Design notes
   artifacts are present (:mod:`atif_duck.domain.columnar`) is read through
   lazy views over ``read_parquet``, so no JSON is parsed for it at query
   time; every other session is read from its trajectory exactly as
-  before, unless the caller passes ``stage_columnar`` (the lake loader),
-  which stages parquet for those sessions first. When a corpus holds both kinds the two branches ``UNION ALL`` into
+  before. A caller that passes ``stage_columnar`` (the lake loader) reads
+  neither: every session is staged from its stored document first, the four
+  relations are ``SELECT``s over the staged spine rows, and a session the
+  stager could not stage is in no relation at all. When a corpus holds both kinds the two branches ``UNION ALL`` into
   one relation per raw reader (``v_raw_trajectories``, ``v_raw_steps``,
   ``v_raw_tool_calls``, ``v_raw_tool_results``), and the business views
   never learn which branch a row came from. The parquet branch is lazy on
@@ -101,7 +103,11 @@ from atif_duck.domain.columnar import (
     TOOL_CALLS_PARQUET,
     TOOL_RESULTS_PARQUET,
 )
-from atif_duck.domain.compat import RAW_COMPAT_COLUMNS, TOOL_CALL_CANONICAL_COLUMNS
+from atif_duck.domain.compat import (
+    LAKE_READER_COMPAT_SQL,
+    RAW_COMPAT_COLUMNS,
+    TOOL_CALL_CANONICAL_COLUMNS,
+)
 from atif_duck.domain.embedding_guard import EmbeddingProviderMismatch, ensure_store_matches
 from atif_duck.domain.raw_readers import (
     CORPUS_COLUMN,
@@ -211,13 +217,16 @@ class RawSources:
     #: The corpus a lake registration is scoped to (``None``: every corpus,
     #: or not a lake registration).
     lake_corpus: str | None = None
-    #: Sessions read from parquet the caller staged from their trajectory
-    #: (``stage_columnar``, the lake loader's path); also in
-    #: :attr:`columnar_session_ids`.
+    #: Sessions read from the files the caller staged from their stored
+    #: document (``stage_columnar``, the lake loader's path).
     staged_session_ids: tuple[str, ...] = ()
     #: Sessions whose spine rows the caller staged: the ones the raw spine
     #: relations (``v_raw_atif_*``) hold.
     spine_session_ids: tuple[str, ...] = ()
+    #: Sessions handed to the caller's stager that it did not stage. They are
+    #: in no relation of this registration, ``v_raw_meta`` included, so a
+    #: load built on it holds nothing of them.
+    unstaged_session_ids: tuple[str, ...] = ()
 
     @property
     def coverage(self) -> ColumnarCoverage:
@@ -770,13 +779,20 @@ def register_raw(
         its trajectory: ``corpus slim`` verifies the lake that way before it
         deletes them.
     stage_columnar
-        Called once with the ids that would be read from their trajectory
-        through DuckDB's JSON reader; returns ``{id: directory}`` for each
-        one it wrote the five columnar files for (from the same trajectory).
-        Those sessions are read from the staged parquet instead. The lake
+        Called once with the id of every session that has a stored
+        trajectory or document; returns ``{id: directory}`` for each one it
+        staged: the five spine parquet files
+        (:mod:`atif_duck.infrastructure.spine_stage`) and, for a session
+        stored as an ATIF v1 trajectory, ``session_events.parquet``. The lake
         loader passes one: parsing a large trajectory in DuckDB needs far
-        more than the writer's memory cap, and the columnar producer types it
-        in bounded memory into the same rows.
+        more than the writer's memory cap. With a stager no session is read
+        through DuckDB's JSON reader or from parquet of its own: the raw
+        spine relations hold the staged rows, ``v_raw_trajectories``,
+        ``v_raw_steps``, ``v_raw_tool_calls`` and ``v_raw_tool_results`` are
+        the compatibility ``SELECT``s over them
+        (:mod:`atif_duck.domain.compat`), and a session the stager did not
+        return is removed from ``v_raw_meta``, which keeps it out of every
+        relation: a load never holds half of a session it could not stage.
 
     Returns
     -------
@@ -847,31 +863,42 @@ def register_raw(
             use_session_parquet=use_session_parquet and stage_columnar is None,
         )
         columnar_dirs = {sid: sessions_dir / sid for sid in columnar_ids}
-        staged: dict[str, Path] = {}
         spine_dirs: dict[str, Path] = {}
-        if stage_columnar is not None and (json_trajectories or documents):
-            staged = dict(stage_columnar([*json_trajectories, *documents]))
+        event_dirs: dict[str, Path] = {}
+        unstaged: list[str] = []
+        if stage_columnar is not None:
+            handed = [*json_trajectories, *documents]
+            staged = dict(stage_columnar(handed)) if handed else {}
             for sid, directory in staged.items():
-                if all(path.is_file() for path in staged_spine_paths(directory)):
-                    spine_dirs[sid] = directory
-                if sid in json_trajectories and (directory / STEPS_PARQUET).is_file():
-                    columnar_dirs[sid] = directory
-                    del json_trajectories[sid]
-            columnar_ids = sorted(columnar_dirs)
-        unread = sorted(set(documents) - set(spine_dirs))
-        if unread:
+                if not all(path.is_file() for path in staged_spine_paths(directory)):
+                    continue
+                spine_dirs[sid] = directory
+                if (directory / SESSION_EVENTS_PARQUET).is_file():
+                    event_dirs[sid] = directory
+            unstaged = sorted(set(handed) - set(spine_dirs))
+            if unstaged:
+                # The meta gate keeps a session out of every other reader, so
+                # this one delete leaves nothing of an unstaged session behind.
+                con.execute(
+                    f"DELETE FROM {_RAW_META_TABLE} "  # noqa: S608  # nosec B608 - module constant; the names are bound
+                    "WHERE session_id_path IN (SELECT unnest(?::VARCHAR[]))",
+                    [unstaged],
+                )
+            json_trajectories = {}
+        elif documents:
             logger.warning(
                 "{} session(s) are stored as ATIF v2 documents and are read through the lake "
                 "only (run `atif-sql lake rebuild`); excluded from this registration",
-                len(unread),
+                len(documents),
             )
         json_ids = list(json_trajectories)
         logger.info(
-            "register_raw: {} session(s) read from columnar artifacts ({} staged), "
-            "{} from their trajectory",
+            "register_raw: {} session(s) read from columnar artifacts, {} from their "
+            "trajectory, {} from staged files ({} not staged)",
             len(columnar_ids),
-            len(staged),
             len(json_ids),
+            len(spine_dirs),
+            len(unstaged),
         )
         con.execute(
             f"CREATE OR REPLACE TEMP TABLE {_RAW_SESSIONS_DIR_TABLE} AS "  # nosec B608 - module constant; the directory is a bound parameter
@@ -921,6 +948,17 @@ def register_raw(
             # its artifacts must not keep the previous generation's readers.
             for reader, _, _ in parquet_readers:
                 con.execute(f"DROP VIEW IF EXISTS {reader};")
+        if event_dirs:
+            # A staged ATIF v1 session's events: the one staged file that is
+            # not a spine table.
+            paths = [event_dirs[sid] / SESSION_EVENTS_PARQUET for sid in sorted(event_dirs)]
+            _bind_parquet_reader(con, _RAW_SESSION_EVENTS_PARQUET_TABLE, paths)
+            lazy_paths.extend(paths)
+            events_branches.append(
+                _typed_parquet_select(
+                    _RAW_SESSION_EVENTS_PARQUET_TABLE, VIEW_SCHEMA["session_events"]
+                )
+            )
 
         if json_ids:
             # One trajectory document per file -> format='auto' (NOT NDJSON).
@@ -992,9 +1030,15 @@ def register_raw(
         ):
             # Table names are module constants; every branch is built above
             # from catalog constants over module-constant readers.
-            body = _union_or_empty(branches, columns)
-            if table == _RAW_TRAJECTORIES_TABLE:
-                body = _with_corpus(body, corpus_root)
+            if stage_columnar is not None and table in LAKE_READER_COMPAT_SQL:
+                # With a stager the four relations are what the lake's reader
+                # binds: SELECTs over the staged spine rows, the trajectories
+                # one ending with the row's own corpus.
+                body = LAKE_READER_COMPAT_SQL[table]
+            else:
+                body = _union_or_empty(branches, columns)
+                if table == _RAW_TRAJECTORIES_TABLE:
+                    body = _with_corpus(body, corpus_root)
             con.execute(f"CREATE OR REPLACE VIEW {table} AS\n{body};")  # nosec B608 - constants only
             logger.debug("Registered {} ({} source branch(es))", table, len(branches))
 
@@ -1088,8 +1132,9 @@ def register_raw(
         json_session_ids=tuple(json_ids),
         lazy_read_paths=tuple(lazy_paths),
         rejected_session_ids=rejected,
-        staged_session_ids=tuple(sorted(sid for sid in staged if sid in columnar_dirs)),
+        staged_session_ids=tuple(sorted(spine_dirs)),
         spine_session_ids=tuple(sorted(spine_dirs)),
+        unstaged_session_ids=tuple(unstaged),
     )
 
 

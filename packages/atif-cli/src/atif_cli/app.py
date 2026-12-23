@@ -109,7 +109,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from atif_corpus.application.materialize import MaterializationReport
-    from atif_duck.infrastructure.lake import LakeCorpus
+    from atif_duck.infrastructure.lake import LakeCorpus, RefusedSession
     from atif_duck.infrastructure.text_index import TextIndexOutcome
     from atif_embed.domain.errors import DomainError as EmbedDomainError
     from atif_embed.infrastructure.settings import EmbedSettings
@@ -920,6 +920,7 @@ def _print_report(
     report: MaterializationReport,
     fmt: OutputFormat,
     text_index: TextIndexOutcome | None = None,
+    lake_refused: Sequence[RefusedSession] = (),
 ) -> None:
     """Emit a MaterializationReport: human lines on TTY, JSON otherwise.
 
@@ -942,7 +943,13 @@ def _print_report(
     was not attempted: ``--no-lake``, or no lake yet). An index left behind
     is a line on stderr, like a pending lake write: the pass itself is fine,
     and the next one catches the index up.
+
+    ``lake_refused`` is the sessions the lake write left out because their
+    stored document cannot be loaded. They are not pending: the lake holds
+    every other session, and handing a refused one over again would refuse it
+    again. Each is a line on stderr and an entry of ``lake_refused_sessions``.
     """
+    from atif_cli.lake import print_refused, refused_payload
     from atif_cli.text_index import outcome_line, outcome_payload
 
     payload = {
@@ -971,6 +978,8 @@ def _print_report(
         "lake_pending_session_ids": list(report.sink_pending_session_ids),
         "lake_error": report.sink_error,
         "lake_seconds": round(report.sink_seconds, 3),
+        "lake_refused": len(lake_refused),
+        "lake_refused_sessions": refused_payload(lake_refused),
         "text_index": outcome_payload(text_index),
     }
     if resolve_format(fmt) is OutputFormat.TABLE:
@@ -997,6 +1006,7 @@ def _print_report(
                 f"{report.sink_error}",
                 file=sys.stderr,
             )
+        print_refused(lake_refused, label="LAKE REFUSED")
         if text_index is not None and text_index.error is not None:
             print(f"  TEXT INDEX {text_index.summary()}", file=sys.stderr)
         elif text_index is not None:
@@ -1235,7 +1245,7 @@ def materialize(
         if sink is not None
         else None
     )
-    _print_report(report, fmt, text_outcome)
+    _print_report(report, fmt, text_outcome, tuple(sink.refused) if sink is not None else ())
 
 
 # ---------------------------------------------------------------------------

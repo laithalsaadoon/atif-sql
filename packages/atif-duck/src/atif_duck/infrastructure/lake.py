@@ -194,6 +194,34 @@ class LakeCorpusConflictError(LakeError):
     """Two corpus roots share a name, or a registered corpus moved; the lake keys corpora by name."""
 
 
+class SessionStagingError(LakeError):
+    """Staging one session failed for a reason that is not the session's document.
+
+    The machine ran out of memory or disk, or a file could not be read. The
+    message names the session; the batch is not loaded, because the next
+    session would fail the same way.
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class RefusedSession:
+    """One session the loader could not stage: it is in its corpus and not in the lake.
+
+    The session's stored document is one the SDK refuses, or one whose rows
+    a column cannot type. The loader leaves it out of every lake table, loads
+    the rest, and reports it here, so a single document never stops a
+    rebuild or a sync, and never goes missing without a word.
+    """
+
+    corpus: str
+    session_id: str
+    reason: str
+
+    def as_dict(self) -> dict[str, str]:
+        """JSON-ready form."""
+        return {"corpus": self.corpus, "session_id": self.session_id, "reason": self.reason}
+
+
 # ---------------------------------------------------------------------------
 # Layout, lock, connections
 # ---------------------------------------------------------------------------
@@ -572,8 +600,69 @@ def _stage_pool(staging: Staging) -> Generator[Staging]:
         yield dataclasses.replace(staging, pool=pool)
 
 
-def _stage_session(corpus_root: Path, stage_root: Path, session_id: str) -> bool:
-    """Stage one session under ``stage_root/<id>/`` from its stored document.
+#: The most of an error's own text a refusal's reason repeats.
+_REASON_CHARS: int = 400
+
+
+def _refusal_reason(exc: BaseException) -> str:
+    """Why a session was refused, as one line: the error's text, and its type when the text lacks it."""
+    from atif_duck.infrastructure.atif_documents import DocumentRefusedError
+
+    text = " ".join(str(exc).split())
+    reason = text if isinstance(exc, DocumentRefusedError) else f"{type(exc).__name__}: {text}"
+    return reason if len(reason) <= _REASON_CHARS else f"{reason[:_REASON_CHARS]}..."
+
+
+def _v1_records(trajectory_file: Path, session_id: str) -> Any:
+    """A stored ATIF v1 trajectory as v2 records, through THE V1 INGESTION PATH.
+
+    The decoded trajectory is handed straight to the reader and held nowhere
+    else, so the reader can let it go as soon as the SDK's model exists.
+    """
+    import json
+
+    from atif_duck.infrastructure.atif_documents import records_from_v1
+
+    return records_from_v1(
+        json.loads(read_bytes(trajectory_file)), fallback_trajectory_id=session_id
+    )
+
+
+def _stage_files(corpus_root: Path, target: Path, session_id: str) -> None:
+    """Write the staged files of one session into ``target``; raise when it cannot be done."""
+    from atif_duck.domain.spine_rows import build_rows
+    from atif_duck.infrastructure.atif_documents import DocumentRefusedError, records_from_bytes
+    from atif_duck.infrastructure.columnar import ColumnarArtifactProducer
+    from atif_duck.infrastructure.spine_stage import write_staged_spine
+
+    session_dir = corpus_root / "sessions" / session_id
+    document_file = stored_artifact(session_dir, TRAJECTORY_ATIF_JSONL)
+    trajectory_file = stored_artifact(session_dir, TRAJECTORY_JSON)
+    if document_file is not None:
+        target.mkdir(parents=True)
+        document_path = session_dir / TRAJECTORY_ATIF_JSONL
+        loaded = records_from_bytes(read_bytes(document_file), name=TRAJECTORY_ATIF_JSONL)
+    elif trajectory_file is not None:
+        target.mkdir(parents=True)
+        ColumnarArtifactProducer(durable=False).produce_events(
+            target,
+            session_id=session_id,
+            events_path=stored_artifact(session_dir, SESSION_EVENTS_JSONL),
+        )
+        document_path = session_dir / TRAJECTORY_JSON
+        loaded = _v1_records(trajectory_file, session_id)
+    else:
+        msg = "the session has no stored trajectory or document"
+        raise DocumentRefusedError(msg)
+    rows = build_rows([(loaded.records, str(document_path))])
+    # The rows hold every value the records do; the records' own containers
+    # can go before DuckDB types the rows.
+    del loaded
+    write_staged_spine(rows, target, session_key=session_id)
+
+
+def _stage_session(corpus_root: Path, stage_root: Path, session_id: str) -> str | None:
+    """Stage one session under ``stage_root/<id>/`` from its stored document; say why if it cannot be.
 
     The session's spine rows, as five parquet files
     (:func:`atif_duck.infrastructure.spine_stage.write_staged_spine`), come
@@ -582,101 +671,112 @@ def _stage_session(corpus_root: Path, stage_root: Path, session_id: str) -> bool
     through THE V1 INGESTION PATH
     (:func:`atif_duck.infrastructure.atif_documents.records_from_v1`): the
     converter still writes v1, and this is where every session it wrote
-    becomes v2. A v1 session also gets the five columnar files, which hold
-    its ``session_events`` rows.
+    becomes v2. A v1 session also gets ``session_events.parquet``, the one
+    columnar file that is not derived from the trajectory.
 
-    Module-level so a spawned pool worker can run it. ``False`` when the
-    session has no readable document. A document that cannot be typed, or
-    that the SDK refuses, raises: the batch is not loaded, and the error names
-    the session, because a lake that silently lacked one would answer every
-    query about it with nothing.
+    Module-level so a spawned pool worker can run it. Returns ``None`` when
+    the session is staged, and otherwise the reason it is REFUSED: the SDK
+    does not read its document, the document has text the SDK cannot write,
+    the row builder cannot place it, or a column cannot type a value. The
+    caller leaves a refused session out of the lake and reports it
+    (:class:`RefusedSession`); it never loads half of one. Every step of the
+    work is inside the same ``try``, so no failure leaves here without the
+    session's id.
+
+    Raises
+    ------
+    SessionStagingError
+        The failure is the machine's, not the document's: no memory, no
+        disk, a file that cannot be read. Refusing the session would refuse
+        every session after it for the same reason, so the batch stops.
     """
-    import json
+    import duckdb
 
-    from atif_duck.domain.spine_rows import build_rows
-    from atif_duck.infrastructure.atif_documents import (
-        DocumentRefusedError,
-        records_from_bytes,
-        records_from_v1,
-    )
-    from atif_duck.infrastructure.columnar import ColumnarArtifactProducer
-    from atif_duck.infrastructure.spine_stage import write_staged_spine
-
-    session_dir = corpus_root / "sessions" / session_id
-    document_file = stored_artifact(session_dir, TRAJECTORY_ATIF_JSONL)
-    trajectory_file = stored_artifact(session_dir, TRAJECTORY_JSON)
     target = stage_root / session_id
-    if document_file is not None:
+    shutil.rmtree(target, ignore_errors=True)
+    try:
+        _stage_files(corpus_root, target, session_id)
+    except (
+        MemoryError,
+        OSError,
+        duckdb.IOException,
+        duckdb.OutOfMemoryException,
+        duckdb.FatalException,
+        duckdb.InternalException,
+    ) as exc:
         shutil.rmtree(target, ignore_errors=True)
-        target.mkdir(parents=True)
-        document_path = session_dir / TRAJECTORY_ATIF_JSONL
-        try:
-            loaded = records_from_bytes(read_bytes(document_file), name=TRAJECTORY_ATIF_JSONL)
-        except DocumentRefusedError as exc:
-            msg = f"session {session_id}: {exc}"
-            raise DocumentRefusedError(msg, exc.findings) from exc
-    elif trajectory_file is not None:
-        trajectory = json.loads(read_bytes(trajectory_file))
-        if not isinstance(trajectory, dict):
-            return False
+        msg = f"session {session_id}: {type(exc).__name__}: {' '.join(str(exc).split())}"
+        raise SessionStagingError(msg) from exc
+    except Exception as exc:  # noqa: BLE001 - whatever a document makes the reader, the builder or DuckDB raise refuses that one session
         shutil.rmtree(target, ignore_errors=True)
-        target.mkdir(parents=True)
-        ColumnarArtifactProducer(durable=False).produce(
-            target,
-            session_id=session_id,
-            trajectory=trajectory,
-            events_path=stored_artifact(session_dir, SESSION_EVENTS_JSONL),
-        )
-        document_path = session_dir / TRAJECTORY_JSON
-        try:
-            loaded = records_from_v1(trajectory, fallback_trajectory_id=session_id)
-        except DocumentRefusedError as exc:
-            msg = f"session {session_id}: {exc}"
-            raise DocumentRefusedError(msg, exc.findings) from exc
-    else:
-        return False
-    rows = build_rows([(loaded.records, str(document_path))])
-    write_staged_spine(rows, target, session_key=session_id)
-    return True
+        return _refusal_reason(exc)
+    return None
+
+
+@dataclass(slots=True)
+class _Stager:
+    """The ``stage_columnar`` callback of one load: stages sessions and remembers the refused ones."""
+
+    corpus_root: Path
+    stage_root: Path
+    pool: Executor | None = None
+    refused: list[RefusedSession] = field(default_factory=list[RefusedSession])
+
+    def __call__(self, session_ids: Sequence[str]) -> dict[str, Path]:
+        """Stage ``session_ids``; return ``{id: directory}`` for each one that was staged."""
+        ids = list(session_ids)
+        if self.pool is not None and len(ids) > 1:
+            outcomes = list(
+                self.pool.map(
+                    _stage_session,
+                    [self.corpus_root] * len(ids),
+                    [self.stage_root] * len(ids),
+                    ids,
+                )
+            )
+        else:
+            outcomes = [_stage_session(self.corpus_root, self.stage_root, sid) for sid in ids]
+        staged: dict[str, Path] = {}
+        for session_id, reason in zip(ids, outcomes, strict=True):
+            if reason is None:
+                staged[session_id] = self.stage_root / session_id
+                continue
+            logger.warning(
+                "lake: session {} of corpus {} is refused and left out: {}",
+                session_id,
+                self.corpus_root.name,
+                reason,
+            )
+            self.refused.append(
+                RefusedSession(corpus=self.corpus_root.name, session_id=session_id, reason=reason)
+            )
+        return staged
 
 
 @contextlib.contextmanager
-def _staged_columnar(
-    staging: Staging, corpus_root: Path
-) -> Generator[Callable[[Sequence[str]], dict[str, Path]]]:
+def _staged_columnar(staging: Staging, corpus_root: Path) -> Generator[_Stager]:
     """A ``stage_columnar`` callback for :func:`register_raw`, and the cleanup of what it staged.
 
-    For each session the registry would read through DuckDB's JSON reader,
-    the callback decodes the stored trajectory in Python and hands it to the
-    columnar producer, which writes the session's five parquet files under
-    ``<staging root>/<id>/``: the same rows the JSON reader yields (the producer
-    is held to that by the columnar parity tests), typed in bounded memory.
-    DuckDB's JSON reader needs several times a document's size to parse it,
-    which on the largest sessions is more than the writer's whole memory cap.
+    For each session the registry hands it, the callback decodes the stored
+    document in Python and writes the session's staged files under
+    ``<staging root>/<id>/`` (:func:`_stage_session`), typed in bounded
+    memory. DuckDB's JSON reader needs several times a document's size to
+    parse it, which on the largest sessions is more than the writer's whole
+    memory cap.
 
     With a pool (:func:`_stage_pool`) and more than one session, the
     sessions are staged in parallel, one per task so a large one doesn't hold
     up a chunk of small ones (each worker holds one document at a time); the
-    files, and so the rows the batch inserts, are the same either way. The
-    files are deleted when the batch is done with them.
+    files, and so the rows the batch inserts, are the same either way. A
+    session that cannot be staged is left out and listed in the callback's
+    ``refused``. The files are deleted when the batch is done with them.
     """
-    stage_root, pool = staging.root, staging.pool
-
-    def stage(session_ids: Sequence[str]) -> dict[str, Path]:
-        ids = list(session_ids)
-        if pool is not None and len(ids) > 1:
-            done = list(
-                pool.map(_stage_session, [corpus_root] * len(ids), [stage_root] * len(ids), ids)
-            )
-        else:
-            done = [_stage_session(corpus_root, stage_root, sid) for sid in ids]
-        return {sid: stage_root / sid for sid, ok in zip(ids, done, strict=True) if ok}
-
-    shutil.rmtree(stage_root, ignore_errors=True)
+    stager = _Stager(corpus_root=corpus_root, stage_root=staging.root, pool=staging.pool)
+    shutil.rmtree(staging.root, ignore_errors=True)
     try:
-        yield stage
+        yield stager
     finally:
-        shutil.rmtree(stage_root, ignore_errors=True)
+        shutil.rmtree(staging.root, ignore_errors=True)
 
 
 def _load_batch(
@@ -688,8 +788,12 @@ def _load_batch(
     replace_corpus: bool = False,
     delete: bool = True,
     register_at: str | None = None,
-) -> None:
+) -> list[RefusedSession]:
     """Replace ``session_ids``' rows (or, with ``replace_corpus``, the corpus's) in one transaction.
+
+    Returns the sessions of the batch that could not be staged. Their old
+    rows are deleted with the rest of the batch's and nothing is inserted for
+    them, so the lake never keeps rows of a document it can no longer load.
 
     ``delete=False`` skips the per-session DELETE for a batch the caller
     knows has no rows yet (a whole-corpus load after its first batch cleared
@@ -698,9 +802,8 @@ def _load_batch(
 
     The registry binds the batch's raw relations first (TEMP tables and
     lazy parquet views in the in-memory catalog): a DuckDB transaction may
-    write to one database only, and the lake is that one. A session with
-    current parquet artifacts of its own is read from them; every other one
-    from parquet staged from its trajectory (:func:`_staged_columnar`).
+    write to one database only, and the lake is that one. Every session is
+    read from files staged from its stored document (:func:`_staged_columnar`).
     """
     with _staged_columnar(staging, corpus.root) as stage:
         _insert_batch(
@@ -712,6 +815,7 @@ def _load_batch(
             delete=delete,
             register_at=register_at,
         )
+        return list(stage.refused)
 
 
 def _insert_batch(
@@ -748,30 +852,36 @@ def _insert_batch(
 
 def _load_corpus(
     con: duckdb.DuckDBPyConnection, corpus: LakeCorpus, *, batch_size: int, staging: Staging
-) -> int:
-    """Load a whole corpus in batches; the corpus is registered by the LAST batch's transaction.
+) -> tuple[int, list[RefusedSession]]:
+    """Load a whole corpus in batches; return how many sessions it loaded and the ones it refused.
 
-    The first batch also deletes every row the corpus had, so a corpus a
-    crashed load left half-written starts clean. Until the last batch
-    commits the corpus is unregistered and a reader falls back to the
-    per-session path for it.
+    The corpus is registered by the LAST batch's transaction. The first batch
+    also deletes every row the corpus had, so a corpus a crashed load left
+    half-written starts clean. Until the last batch commits the corpus is
+    unregistered and a reader falls back to the per-session path for it.
     """
     ids = corpus_session_ids(corpus.root)
     batches = [ids[i : i + batch_size] for i in range(0, len(ids), batch_size)] or [[]]
     registered_at = _now_iso()
+    refused: list[RefusedSession] = []
     with _stage_pool(staging) as pooled:
         for index, batch in enumerate(batches):
-            _load_batch(
-                con,
-                corpus,
-                batch,
-                staging=pooled,
-                replace_corpus=index == 0,
-                delete=False,
-                register_at=registered_at if index == len(batches) - 1 else None,
+            refused.extend(
+                _load_batch(
+                    con,
+                    corpus,
+                    batch,
+                    staging=pooled,
+                    replace_corpus=index == 0,
+                    delete=False,
+                    register_at=registered_at if index == len(batches) - 1 else None,
+                )
             )
-    logger.info("lake: loaded corpus {} ({} session(s))", corpus.name, len(ids))
-    return len(ids)
+    loaded = len(ids) - len(refused)
+    logger.info(
+        "lake: loaded corpus {} ({} session(s), {} refused)", corpus.name, loaded, len(refused)
+    )
+    return loaded, refused
 
 
 # ---------------------------------------------------------------------------
@@ -784,11 +894,15 @@ class RebuildReport:
     """What ``lake rebuild`` did."""
 
     root: Path
+    #: ``(corpus, agent, sessions loaded)`` for each corpus.
     corpora: tuple[tuple[str, str, int], ...]
     seconds: float
     data_files: int
     #: What building the text index came to; ``None`` when it was not asked for.
     text_index: TextIndexOutcome | None = None
+    #: The sessions the rebuild left out because their document could not be
+    #: staged. The lake holds every other session.
+    refused: tuple[RefusedSession, ...] = ()
 
 
 def _pid_alive(pid: int) -> bool:
@@ -846,6 +960,9 @@ def _rebuild_locked(
     With ``text_index``, the text index is built inside the fresh root once
     its catalog is published, so the swap brings the lake and its index in
     together. An index that fails to build leaves the new lake without one.
+
+    A session whose document cannot be staged is left out and listed in the
+    report; the lake is built from every other session and swapped in.
     """
     started = time.perf_counter()
     unique = {corpus.root: corpus for corpus in corpora}
@@ -856,12 +973,13 @@ def _rebuild_locked(
     shutil.rmtree(build.root, ignore_errors=True)
     build.data_dir.mkdir(parents=True)
     loaded: list[tuple[str, str, int]] = []
+    refused: list[RefusedSession] = []
     try:
         with _writer_connection(memory_limit_bytes) as con:
             _attach(con, build.catalog_path, build.data_dir, read_only=False)
             _create_schema(con)
             for corpus in ordered:
-                count = _load_corpus(
+                count, left_out = _load_corpus(
                     con,
                     corpus,
                     batch_size=batch_size,
@@ -870,6 +988,7 @@ def _rebuild_locked(
                     ),
                 )
                 loaded.append((corpus.name, corpus.agent, count))
+                refused.extend(left_out)
             # A load in batches leaves several small files per partition.
             with _file_maintenance(con):
                 con.execute(f"CALL ducklake_merge_adjacent_files({sql_literal(LAKE_ALIAS)});")
@@ -906,6 +1025,7 @@ def _rebuild_locked(
         seconds=seconds,
         data_files=data_files,
         text_index=text_outcome,
+        refused=tuple(refused),
     )
 
 
@@ -992,14 +1112,33 @@ class DuckLakeSessionSink:
     writes: int = field(default=0)
     #: What the last text index sync came to (``None`` until one ran).
     text_outcome: TextIndexOutcome | None = field(default=None)
+    #: The sessions this sink's calls left out of the lake because their
+    #: document could not be staged, in the order they were met. A session a
+    #: later call loads is taken off the list.
+    refused: list[RefusedSession] = field(default_factory=list[RefusedSession])
+
+    def _record_refused(
+        self, corpus: str, session_ids: Sequence[str] | None, found: Sequence[RefusedSession]
+    ) -> None:
+        """Replace what is known about ``session_ids`` (``None``: the whole lake) with ``found``."""
+        handled = None if session_ids is None else set(session_ids)
+        self.refused = [
+            kept
+            for kept in self.refused
+            if handled is not None and not (kept.corpus == corpus and kept.session_id in handled)
+        ]
+        self.refused.extend(found)
 
     def sync_sessions(self, *, corpus_root: Path, agent: str, session_ids: Sequence[str]) -> None:
         """Make the lake's rows for ``session_ids`` equal their published artifacts.
 
         Returns normally when that holds afterwards, including when there is
         no lake at all (``lake rebuild`` loads everything when one is made).
-        Raises on anything else; materialize then records the sessions as
-        pending and retries them next pass.
+        A session whose document cannot be staged has no rows afterwards and
+        is listed in :attr:`refused`: the call still returns normally, since
+        handing the session over again would refuse it again. Raises on
+        anything else; materialize then records the sessions as pending and
+        retries them next pass.
         """
         if not session_ids:
             return
@@ -1023,6 +1162,7 @@ class DuckLakeSessionSink:
                     text_index=self.text_index,
                 )
                 self.text_outcome = rebuilt.text_index
+                self._record_refused(corpus.name, None, rebuilt.refused)
                 self.writes += 1
                 return
             with _writer_connection(self.memory_limit_bytes) as con:
@@ -1033,15 +1173,20 @@ class DuckLakeSessionSink:
                     worker_setup=self.stage_worker_setup,
                 )
                 if action == "load_corpus":
-                    _load_corpus(con, corpus, batch_size=self.load_batch_size, staging=staging)
+                    _, left_out = _load_corpus(
+                        con, corpus, batch_size=self.load_batch_size, staging=staging
+                    )
+                    handled: list[str] | None = corpus_session_ids(corpus.root)
                 else:
                     ids = sorted(set(session_ids))
                     # A pool only pays for its start-up on more sessions than workers.
                     if len(ids) <= self.stage_workers:
                         staging = Staging(staging.root)
                     with _stage_pool(staging) as pooled:
-                        _load_batch(con, corpus, ids, staging=pooled)
+                        left_out = _load_batch(con, corpus, ids, staging=pooled)
+                    handled = ids
                 _detach(con)
+            self._record_refused(corpus.name, handled, left_out)
             _publish_reader_catalog(self.layout)
             self.writes += 1
             self._sync_text_index()
@@ -1235,11 +1380,15 @@ class VerifyReport:
     stale: tuple[str, ...]
     corpora: tuple[tuple[str, int], ...]
     mismatches: tuple[LakeMismatch, ...]
+    #: The sessions whose stored document could not be staged for the
+    #: comparison. Each is a difference: the corpus holds the session and the
+    #: lake cannot hold what its document says.
+    refused: tuple[RefusedSession, ...] = ()
 
     @property
     def clean(self) -> bool:
-        """True when the schema is current and every session matched."""
-        return not self.stale and not self.mismatches
+        """True when the schema is current, every session matched and none was refused."""
+        return not self.stale and not self.mismatches and not self.refused
 
 
 def _hashes(
@@ -1266,7 +1415,9 @@ def verify_lake(
     spine rows are the ones the loader would write now. A session's own
     old-layout parquet is never read here, which is what lets ``corpus slim``
     delete it once this comes back clean. A session present on one side only
-    differs by construction. Reads the published catalog, so it needs no lock
+    differs by construction, and so does a session whose document cannot be
+    staged at all: it is in :attr:`VerifyReport.refused`, whether or not the
+    lake holds rows for it. Reads the published catalog, so it needs no lock
     and can run beside a writer (a write that lands mid-verify can show up as
     a difference; run it again).
     """
@@ -1276,6 +1427,7 @@ def verify_lake(
 
     mismatches: list[LakeMismatch] = []
     checked: list[tuple[str, int]] = []
+    refused: list[RefusedSession] = []
     with _writer_connection(memory_limit_bytes) as con, contextlib.ExitStack() as stack:
         _attach(con, layout.reader_catalog_path, layout.data_dir, read_only=True)
         stale = lake_info_mismatches(_read_info(con))
@@ -1299,7 +1451,10 @@ def verify_lake(
                         artifacts[table.name].update(
                             _hashes(con, ARTIFACT_HASH_SQL[table.name], [])
                         )
-            sessions: set[str] = set()
+                    refused.extend(stage.refused)
+            sessions: set[str] = {
+                left_out.session_id for left_out in refused if left_out.corpus == corpus.name
+            }
             for table in LAKE_TABLES:
                 artifact = artifacts[table.name]
                 lake = _hashes(con, LAKE_HASH_SQL[table.name], [corpus.name])
@@ -1318,7 +1473,9 @@ def verify_lake(
                             )
                         )
             checked.append((corpus.name, len(sessions)))
-    return VerifyReport(stale=(), corpora=tuple(checked), mismatches=tuple(mismatches))
+    return VerifyReport(
+        stale=(), corpora=tuple(checked), mismatches=tuple(mismatches), refused=tuple(refused)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1539,6 +1696,8 @@ __all__ = [
     "LakeStatus",
     "LakeUnavailable",
     "RebuildReport",
+    "RefusedSession",
+    "SessionStagingError",
     "Staging",
     "VerifyReport",
     "attach_lake_for_query",

@@ -529,6 +529,26 @@ class TestMaterializeReportOutput:
         assert "unreadable: 1" in captured.out
         assert "UNREADABLE sess-a" in captured.err
 
+    def test_the_sessions_the_lake_write_refused_are_counted_and_named(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A session left out of the lake is in the JSON and on a terminal's standard error."""
+        from atif_cli.app import _print_report
+        from atif_duck.infrastructure.lake import RefusedSession
+
+        refused = (RefusedSession(corpus="claude", session_id="sess-a", reason="no steps"),)
+        _print_report(self._report(), OutputFormat.JSON, None, refused)
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["lake_refused"] == 1
+        assert payload["lake_refused_sessions"] == [
+            {"corpus": "claude", "session_id": "sess-a", "reason": "no steps"}
+        ]
+        _print_report(self._report(), OutputFormat.TABLE, None, refused)
+        assert "LAKE REFUSED claude/sess-a: no steps" in capsys.readouterr().err
+        _print_report(self._report(), OutputFormat.JSON)
+        clean = json.loads(capsys.readouterr().out)
+        assert (clean["lake_refused"], clean["lake_refused_sessions"]) == (0, [])
+
     def test_a_clean_pass_reports_zero_unreadable(self, capsys: pytest.CaptureFixture[str]) -> None:
         from atif_cli.app import _print_report
 

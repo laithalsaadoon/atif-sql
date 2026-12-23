@@ -17,7 +17,11 @@ What it does with a document, in order:
    stored document in the ingest corpus
    (:mod:`atif_duck.domain.session_documents`): a file ingested twice changes
    nothing, and a newer copy of a trajectory replaces the older one.
-3. Hands the sessions that changed to the lake through the same sink
+3. Reads each session's document back through the reader the lake's loader
+   uses before it is stored. The corpus is what the lake is rebuilt from, so
+   a document the loader would refuse is never written: the file it came
+   from is refused instead, with the reason.
+4. Hands the sessions that changed to the lake through the same sink
    materialize uses, so their rows are replaced in one transaction.
 
 The ingest corpus is one more corpus under ``ATIF_SQL_CORPUS_BASE``
@@ -141,14 +145,47 @@ def _stored_digest(layout: CorpusLayout, session_id: str) -> str | None:
     return digest if isinstance(digest, str) else None
 
 
+def reload_refusal(document: list[dict[str, Any]], text: str) -> str | None:
+    """Why the lake's loader would refuse a session's document, or ``None`` when it loads.
+
+    ``document`` is the session's records and ``text`` the same as the NDJSON
+    that would be stored. The text goes through the reader the lake's staging
+    uses (:func:`atif_duck.infrastructure.atif_documents.records_from_bytes`).
+    One refusal is named before the reader is asked, because its own message
+    says less: a trajectory with no ``agent``. The SDK consolidates an events
+    stream that never carried a ``trajectory.agent`` into such a trajectory,
+    and its trajectories reader requires the member. No agent is invented for
+    it.
+    """
+    from atif_duck.domain.artifacts import TRAJECTORY_ATIF_JSONL
+    from atif_duck.infrastructure.atif_documents import DocumentRefusedError, records_from_bytes
+
+    for record in document:
+        payload = record.get("trajectory") if record.get("type") == "trajectory" else None
+        if isinstance(payload, dict) and not isinstance(payload.get("agent"), dict):
+            return (
+                f"trajectory {record.get('trajectory_id')!r} has no agent: the stream it was "
+                "read from carried no `trajectory.agent`, and a stored trajectory needs one "
+                "to be read again"
+            )
+    try:
+        records_from_bytes(text.encode("utf-8"), name=TRAJECTORY_ATIF_JSONL)
+    except DocumentRefusedError as exc:
+        return f"the stored document would not load again ({exc})"
+    return None
+
+
 def ingest_documents(
     files: list[Path], corpus_root: Path, *, strict: bool, materialized_at: str, version: str
 ) -> tuple[list[DocumentReport], list[str]]:
     """Store ``files`` in the corpus at ``corpus_root``; return each file's report and the sessions written.
 
     A file the SDK cannot read is reported as refused, and so is one its
-    validator has an error for when ``strict`` is set. Every other file is
-    stored, whatever else was refused.
+    validator has an error for when ``strict`` is set. A session whose
+    document the lake's loader would not read back (:func:`reload_refusal`)
+    is not written, and every file that contributed to it is reported as
+    refused with the reason. Every other session is stored, whatever else was
+    refused.
     """
     import hashlib
 
@@ -173,7 +210,6 @@ def ingest_documents(
     pending: dict[str, list[dict[str, Any]]] = {}
     keys: dict[str, str] = {}
     sources: dict[str, list[dict[str, Any]]] = {}
-    touched: dict[str, list[DocumentReport]] = {}
     for path in files:
         report = DocumentReport(path=str(path))
         reports.append(report)
@@ -206,34 +242,53 @@ def ingest_documents(
                 stored = _stored_document(layout, session_id)
             pending[session_id] = merge_session_document(stored, document)
             sources.setdefault(session_id, []).append(source)
-            touched.setdefault(session_id, []).append(report)
             report.sessions.append(session_id)
         if not parts:
             report.reason = "the document holds no session"
 
     written: list[str] = []
+    refused: dict[str, str] = {}
     for session_id, document in pending.items():
+        text = document_text(document)
         session = IngestedSession(
             session_id=session_id,
             session_key=keys[session_id],
-            document=document_text(document),
+            document=text,
             sources=tuple(sources[session_id]),
         )
-        changed = session.document_sha256 != _stored_digest(layout, session_id)
-        if changed:
-            write_ingested_session(
-                layout, session, materialized_at=materialized_at, converter_version=version
-            )
-            written.append(session_id)
-        for report in touched[session_id]:
-            if changed or report.status == STATUS_REFUSED:
-                report.status = STATUS_INGESTED if changed else STATUS_UNCHANGED
+        if session.document_sha256 == _stored_digest(layout, session_id):
+            continue
+        reason = reload_refusal(document, text)
+        if reason is not None:
+            refused[session_id] = reason
+            continue
+        write_ingested_session(
+            layout, session, materialized_at=materialized_at, converter_version=version
+        )
+        written.append(session_id)
+    for report in reports:
+        if not report.sessions:
+            continue
+        not_stored = [sid for sid in report.sessions if sid in refused]
+        if not_stored:
+            report.status = STATUS_REFUSED
+            report.reason = "; ".join(f"session {sid}: {refused[sid]}" for sid in not_stored)
+            report.sessions = [sid for sid in report.sessions if sid not in refused]
+        elif any(sid in written for sid in report.sessions):
+            report.status = STATUS_INGESTED
+        else:
+            report.status = STATUS_UNCHANGED
     return reports, sorted(written)
 
 
 def _sync_lake(corpus_root: Path, session_ids: list[str], lake_root: Path | None) -> dict[str, Any]:
     """Hand ``session_ids`` to the lake; say what came of it."""
-    from atif_cli.lake import lake_layout, stage_worker_setup, writer_memory_limit
+    from atif_cli.lake import (
+        lake_layout,
+        refused_payload,
+        stage_worker_setup,
+        writer_memory_limit,
+    )
     from atif_cli.text_index import text_index_config
     from atif_corpus.application.ingest import INGEST_AGENT
     from atif_duck.infrastructure.lake import DuckLakeSessionSink, LakeError
@@ -255,16 +310,29 @@ def _sync_lake(corpus_root: Path, session_ids: list[str], lake_root: Path | None
     )
     import duckdb
 
+    from atif_duck.infrastructure.atif_documents import DocumentRefusedError
+
     try:
         sink.sync_sessions(corpus_root=corpus_root, agent=INGEST_AGENT, session_ids=session_ids)
-    except (LakeError, duckdb.Error, OSError) as exc:
+    except (LakeError, duckdb.Error, OSError, DocumentRefusedError, ValueError) as exc:
+        # Every way a lake write can fail ends here, a document the loader
+        # could not place included: the sessions are stored, and the command
+        # says so and exits 78 rather than dying with a traceback.
         return {
             **outcome,
             "state": LAKE_FAILED,
             "error": f"{type(exc).__name__}: {exc}",
             "hint": _REBUILD_HINT,
         }
-    return {**outcome, "state": LAKE_SYNCED, "sessions": len(session_ids)}
+    left_out = {
+        session.session_id for session in sink.refused if session.corpus == corpus_root.name
+    }
+    return {
+        **outcome,
+        "state": LAKE_SYNCED,
+        "sessions": len([sid for sid in session_ids if sid not in left_out]),
+        "refused": refused_payload(sink.refused),
+    }
 
 
 def ingest(
@@ -295,8 +363,12 @@ def ingest(
     - 0: every document was stored, or was already stored unchanged
     - 64 ``invalid_input``: a path names nothing, or no document was found
     - 65 ``validation_error``: at least one document was refused (the SDK
-      could not read it, or ``--strict`` and its validator reported an error);
-      the others were stored
+      could not read it, the session it holds would not load from the corpus
+      again, or ``--strict`` and its validator reported an error); the others
+      were stored
+    - 65 ``sessions_refused``: every document was stored and the lake was
+      written, and the lake's loader left at least one session out; the
+      output's ``lake.refused`` names each one with the reason
     - 78 ``lake_unavailable``: the documents were stored and the lake write
       failed; ``atif-sql lake rebuild`` loads them
 
@@ -370,12 +442,18 @@ def ingest(
         sys.stdout.write("".join(f"{line}\n" for line in lines))
         if "hint" in lake_outcome:
             sys.stderr.write(f"  {lake_outcome['hint']}\n")
+        for left_out in lake_outcome.get("refused", ()):
+            sys.stderr.write(
+                f"  REFUSED {left_out['corpus']}/{left_out['session_id']}: {left_out['reason']}\n"
+            )
     else:
         emit_json(payload, fmt)
     if refused:
         raise SystemExit(EXIT_CODES["validation_error"])
     if lake_outcome["state"] == LAKE_FAILED:
         raise SystemExit(EXIT_CODES["lake_unavailable"])
+    if lake_outcome.get("refused"):
+        raise SystemExit(EXIT_CODES["sessions_refused"])
 
 
 __all__ = [
@@ -386,4 +464,5 @@ __all__ = [
     "discover_documents",
     "ingest",
     "ingest_documents",
+    "reload_refusal",
 ]

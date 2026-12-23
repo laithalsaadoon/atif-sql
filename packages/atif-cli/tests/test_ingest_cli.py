@@ -258,6 +258,7 @@ class TestLake:
         report = _ingest(capsys, VALID / "multi-trajectory-manifest" / "input.atif.jsonl")
         assert report["lake"]["state"] == "synced"
         assert report["lake"]["sessions"] == 1
+        assert report["lake"]["refused"] == []
         rows = run_json(
             capsys,
             query,
@@ -294,6 +295,202 @@ class TestLake:
         assert report["lake"] == {"state": "nothing_to_sync"}
         rows = run_json(capsys, query, "SELECT count(*) AS n FROM sessions", corpus_root=ingested)
         assert rows == [{"n": 1}]
+
+
+#: Upstream's reader conformance inputs: documents a reader must accept.
+READER_INPUTS = sorted(READER.glob("*/input.*"))
+#: The four that are events streams with no ``trajectory.agent`` patch. The
+#: SDK consolidates each into a trajectory with no agent, which its own
+#: trajectories reader does not read back.
+AGENTLESS_STREAMS = {
+    "headerless-events",
+    "protojson-ints",
+    "repeated-meta",
+    "truncated-final-line",
+}
+
+
+def _run(capsys: pytest.CaptureFixture[str], command: Any, *args: Any, **kwargs: Any) -> Any:
+    """Run a command with ``--format json``; return ``(exit code, parsed stdout)``."""
+    capsys.readouterr()
+    code = 0
+    try:
+        command(*args, fmt=OutputFormat.JSON, **kwargs)
+    except SystemExit as exc:
+        code = int(exc.code or 0)
+    return code, json.loads(capsys.readouterr().out)
+
+
+class TestWhatTheLoaderCannotLoad:
+    """Nothing is stored that the lake's loader refuses, and nothing refused stops a load."""
+
+    def test_the_reader_cases_are_all_five_of_upstreams(self) -> None:
+        assert {path.parent.name for path in READER_INPUTS} == {
+            *AGENTLESS_STREAMS,
+            "unknown-record-and-meta-field",
+        }
+
+    @pytest.mark.parametrize("source", READER_INPUTS, ids=lambda path: path.parent.name)
+    def test_a_reader_case_is_loaded_or_refused_and_the_lake_still_rebuilds(
+        self, ingested: Path, source: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        code, report = _run(capsys, ingest, [source])
+        (document,) = report["documents"]
+        stored = sorted(path.name for path in (ingested / "sessions").iterdir())
+        if source.parent.name in AGENTLESS_STREAMS:
+            # No agent is invented for the stream: the file is refused, and says why.
+            assert code == EXIT_CODES["validation_error"]
+            assert document["status"] == "refused"
+            assert document["sessions"] == []
+            assert "has no agent" in document["reason"]
+            assert "carried no `trajectory.agent`" in document["reason"]
+            assert report["sessions_written"] == 0
+            assert stored == [REFERENCE_SESSION]
+        else:
+            assert code == 0
+            assert document["status"] == "ingested"
+            assert report["lake"]["state"] == "synced"
+            assert report["lake"]["refused"] == []
+            assert len(stored) == 2
+        # The same command again says the same thing: a refusal is not forgotten.
+        again_code, again = _run(capsys, ingest, [source])
+        assert again_code == code
+        assert again["documents"][0]["status"] == (
+            "refused" if source.parent.name in AGENTLESS_STREAMS else "unchanged"
+        )
+        # And the corpus still rebuilds whole and verifies.
+        rebuilt_code, rebuilt = _run(capsys, rebuild)
+        assert (rebuilt_code, rebuilt["refused"]) == (0, 0)
+        assert rebuilt["corpora"][0]["sessions"] == len(stored)
+        verify_code, verified = _run(capsys, verify)
+        assert (verify_code, verified["clean"]) == (0, True)
+
+    def test_a_trajectory_with_no_agent_is_refused_whatever_else_the_file_holds(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], ingest_root: Path
+    ) -> None:
+        """Two files: one stream with no agent, one good document. The good one is stored."""
+        code, report = _run(
+            capsys, ingest, [READER / "headerless-events" / "input.atif-e.jsonl", REFERENCE]
+        )
+        assert code == EXIT_CODES["validation_error"]
+        assert [d["status"] for d in report["documents"]] == ["refused", "ingested"]
+        assert [p.name for p in (ingest_root / "sessions").iterdir()] == [REFERENCE_SESSION]
+
+    def _store_what_an_earlier_version_stored(self, ingest_root: Path) -> str:
+        """Put a session in the corpus whose document the loader refuses; return its id."""
+        session_id = "stored-before-the-check"
+        directory = ingest_root / "sessions" / session_id
+        directory.mkdir(parents=True)
+        records = [
+            {
+                "type": "meta",
+                "meta": {"schema_version": "ATIF-v2.0", "document_type": "trajectories"},
+            },
+            {
+                "type": "trajectory",
+                "trajectory_id": session_id,
+                "trajectory": {"status": "completed"},
+            },
+        ]
+        (directory / "trajectory.atif.jsonl").write_text(
+            "".join(json.dumps(record) + "\n" for record in records), encoding="utf-8"
+        )
+        (directory / "meta.json").write_text(
+            json.dumps({"session_id": session_id, "agent": "atif"}), encoding="utf-8"
+        )
+        return session_id
+
+    def test_a_rebuild_leaves_a_refused_session_out_and_exits_65(
+        self, ingested: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        refused = self._store_what_an_earlier_version_stored(ingested)
+        code, report = _run(capsys, rebuild)
+        assert code == EXIT_CODES["sessions_refused"]
+        assert report["refused"] == 1
+        (entry,) = report["refused_sessions"]
+        assert (entry["corpus"], entry["session_id"]) == (INGEST_CORPUS_NAME, refused)
+        assert "not an ATIF document the SDK can read" in entry["reason"]
+        assert report["corpora"] == [
+            {"corpus": INGEST_CORPUS_NAME, "agent": "atif", "sessions": 1, "refused": 1}
+        ]
+        # The lake is in place and holds the session that loads.
+        rows = run_json(capsys, query, "SELECT session_id FROM sessions", corpus_root=ingested)
+        assert rows == [{"session_id": REFERENCE_SESSION}]
+        # verify does not call a lake that lacks a session clean.
+        verify_code, verified = _run(capsys, verify)
+        assert verify_code == EXIT_CODES["lake_mismatch"]
+        assert verified["clean"] is False
+        assert verified["mismatched_sessions"] == 1
+        assert [entry["session_id"] for entry in verified["refused_sessions"]] == [refused]
+
+    def test_a_terminal_reads_the_refused_sessions_on_standard_error(
+        self, ingested: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        refused = self._store_what_an_earlier_version_stored(ingested)
+        for command in (rebuild, verify):
+            capsys.readouterr()
+            with pytest.raises(SystemExit):
+                command(fmt=OutputFormat.TABLE)
+            captured = capsys.readouterr()
+            assert f"REFUSED {INGEST_CORPUS_NAME}/{refused}: " in captured.err
+            assert refused not in captured.out
+
+    def test_an_ingest_beside_a_refused_session_syncs_its_own_and_says_so(
+        self, ingested: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A sync that meets a session it cannot load reports it and exits 65, with the rest written."""
+        refused = self._store_what_an_earlier_version_stored(ingested)
+        # A stale lake makes the next write a rebuild, which meets every session.
+        from atif_duck.domain import lake as lake_domain
+
+        original = lake_domain.LAKE_SCHEMA_VERSION
+        lake_domain.LAKE_SCHEMA_VERSION = original + 1
+        try:
+            code, report = _run(
+                capsys, ingest, [VALID / "multi-trajectory-manifest" / "input.atif.jsonl"]
+            )
+        finally:
+            lake_domain.LAKE_SCHEMA_VERSION = original
+        assert code == EXIT_CODES["sessions_refused"]
+        assert report["lake"]["state"] == "synced"
+        assert report["lake"]["sessions"] == 1
+        assert [entry["session_id"] for entry in report["lake"]["refused"]] == [refused]
+
+    @pytest.mark.parametrize(
+        "error",
+        ["DocumentRefusedError", "SpineDocumentError", "ValueError", "LakeError", "OSError"],
+    )
+    def test_a_lake_write_that_raises_is_exit_78_and_never_a_traceback(
+        self,
+        ingested: Path,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+        error: str,
+    ) -> None:
+        from atif_duck.domain.spine_rows import SpineDocumentError
+        from atif_duck.infrastructure.atif_documents import DocumentRefusedError
+        from atif_duck.infrastructure.lake import DuckLakeSessionSink, LakeError
+
+        raised = {
+            "DocumentRefusedError": DocumentRefusedError,
+            "SpineDocumentError": SpineDocumentError,
+            "ValueError": ValueError,
+            "LakeError": LakeError,
+            "OSError": OSError,
+        }[error]
+
+        def fail(*_args: object, **_kwargs: object) -> None:
+            raise raised(error)
+
+        monkeypatch.setattr(DuckLakeSessionSink, "sync_sessions", fail)
+        code, report = _run(
+            capsys, ingest, [VALID / "multi-trajectory-manifest" / "input.atif.jsonl"]
+        )
+        assert code == EXIT_CODES["lake_unavailable"]
+        assert report["sessions_written"] == 1
+        assert report["lake"]["state"] == "failed"
+        assert report["lake"]["error"].startswith(error)
+        assert "lake rebuild" in report["lake"]["hint"]
 
 
 class TestAgentCommands:
