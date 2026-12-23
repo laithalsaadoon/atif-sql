@@ -27,7 +27,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conformance_helpers import CLAUDE_FIXTURES, REPO_ROOT, make_options
+from conformance_helpers import (
+    CLAUDE_FIXTURES,
+    REPO_ROOT,
+    codex_fixture_records,
+    make_options,
+    write_codex_rollout,
+)
 
 from atif_conformance.allowlist import load_known_shapes
 from atif_conformance.cli import build_parser
@@ -62,6 +68,7 @@ from atif_conformance.oracle.classification import (
 from atif_conformance.pins import load_pins
 from atif_conformance.runner import selected_legs, selected_sources
 from atif_converter.domain.agents import AgentSource
+from atif_converter.domain.errors import EmptySessionError
 
 _ALL_CHECKS = (CHECK_EMIT, *COMPARISON_CHECKS, CHECK_CLASSIFICATION)
 _INSTALLED = official.installed_version()
@@ -273,6 +280,44 @@ class TestADefectPlantedInThisRepositorysOutput:
         assert by_check[CHECK_ADAPTER].evidence == (
             "no session was written as ATIF v2, so nothing was asked",
         )
+
+
+class TestASessionTheEmitterCallsEmpty:
+    def test_one_the_official_adapter_converts_is_drift(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real = oracle.emit_codex_v2
+
+        def empty_for_one(path: Path) -> tuple[Any, Any]:
+            if "000000000003" in path.name:
+                raise EmptySessionError(path.name)
+            return real(path)
+
+        monkeypatch.setattr(oracle, "emit_codex_v2", empty_for_one)
+        rows = oracle_rows(_context(tmp_path, agents=(AgentSource.CODEX,)))
+        by_check = _rows(rows, AgentSource.CODEX)
+        assert by_check[CHECK_EMIT].status is Status.PASS
+        assert by_check[CHECK_EMIT].evidence[0].startswith("6 of 7 session(s) written as ATIF v2")
+        for check in (CHECK_TRAJECTORIES, CHECK_STEPS, CHECK_ACTIONS):
+            _assert_drift_names_real_files(by_check[check], AgentSource.CODEX)
+            assert "000000000003.jsonl" in by_check[check].evidence[0]
+        assert (
+            "on `trajectory` (side=theirs-only, parent_reason=root, record=-)"
+            in by_check[CHECK_TRAJECTORIES].evidence[0]
+        )
+        assert by_check[CHECK_STEPS].evidence[-1].startswith("7 session(s) compared")
+
+    def test_one_the_official_adapter_writes_no_step_for_is_skipped(self, tmp_path: Path) -> None:
+        sessions = tmp_path / "sessions"
+        rollout = write_codex_rollout(sessions, codex_fixture_records()[:1])
+        with pytest.raises(EmptySessionError):
+            oracle.emit_codex_v2(rollout)
+        context = _context(
+            tmp_path, agents=(AgentSource.CODEX,), sources=("local",), codex_dir=sessions, newest=0
+        )
+        by_check = _rows(oracle_rows(context), AgentSource.CODEX)
+        assert by_check[CHECK_EMIT].evidence[0].startswith("0 of 1 session(s) written as ATIF v2")
+        assert {row.status for row in by_check.values()} == {Status.NOT_RUN}
 
 
 def _without(classification: Classification, entry_id: str) -> Classification:

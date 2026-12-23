@@ -13,7 +13,11 @@ what the two trajectories documents state
 (:mod:`atif_conformance.oracle.classification`): one an entry accepts is
 counted under that entry, and any other is drift. The rows, per session set:
 
-* ``oracle-emit``: no session made this repository's emitter raise.
+* ``oracle-emit``: no session made this repository's emitter raise. A session
+  it says holds nothing to convert is counted as skipped here, and is still
+  handed to the official adapter: when that writes steps for it, the session
+  is compared as one this repository wrote nothing for, so every step and
+  trajectory of the official output is a difference of the rows below.
 * ``oracle-adapter``: which SDK release answered and how, and that its
   adapter converted every file. A file it refuses is a difference like any
   other. ``not-run`` when the release could not be reached; every row below
@@ -118,13 +122,16 @@ class Emitted:
     Exactly one of three holds: ``document`` is the trajectories document
     written to the scratch directory, ``skipped`` says why the session says
     nothing about the format, or ``error`` is what the emitter raised.
-    ``jobs`` are the files whose official documents make the other side, and
-    ``stored`` is the rollout as Codex stored it when that is another file.
+    ``empty`` marks a session skipped because the emitter found nothing to
+    convert in it. ``jobs`` are the files whose official documents make the
+    other side, and ``stored`` is the rollout as Codex stored it when that is
+    another file.
     """
 
     session: Path
     document: Path | None = None
     skipped: str | None = None
+    empty: bool = False
     error: str | None = None
     error_type: str | None = None
     jobs: list[official.Job] = field(default_factory=list[official.Job])
@@ -139,7 +146,7 @@ def emit_session(session: Path, agent: AgentSource, out_dir: Path) -> Emitted:
         else:
             conversion, _report = emit_claude_code_v2(session)
     except EmptySessionError:
-        return Emitted(session, skipped="nothing to convert")
+        return Emitted(session, skipped="nothing to convert", empty=True)
     except SourceMutatedDuringConversion:
         return Emitted(session, skipped="written to while it was read")
     except DomainError as exc:
@@ -157,6 +164,7 @@ def _official_jobs(entry: Emitted, agent: AgentSource, out_dir: Path) -> None:
     """Name the files the official adapter converts for one session, each with its destination."""
     session = entry.session
     adapter = ADAPTER_FORMATS[agent]
+    out_dir.mkdir(parents=True, exist_ok=True)
     if agent is AgentSource.CLAUDE_CODE:
         files = [session, *subagent_transcripts(session)]
         entry.jobs = [
@@ -183,7 +191,7 @@ def emit_set(context: LegContext, session_set: SessionSet) -> list[Emitted]:
         for index, session in enumerate(session_set.sessions):
             out_dir = base / f"{index:04d}"
             entry = emit_session(session, session_set.agent, out_dir)
-            if entry.document is not None:
+            if entry.document is not None or entry.empty:
                 _official_jobs(entry, session_set.agent, out_dir)
             emitted.append(entry)
     return emitted
@@ -267,14 +275,24 @@ def _session_differences(
             continue
         documents.append(job.destination.read_bytes())
         validations.append(converted.validation)
-    outcome.files += len(documents)
-    if not documents or entry.document is None:
-        return found or None
-    ours = read_side([entry.document.read_bytes()])
     theirs = read_side(documents)
+    if entry.document is None:
+        # The emitter found nothing to convert. The official adapter agrees when it refuses
+        # the session or writes no step for it, and then there is nothing to compare.
+        if not theirs.steps:
+            return None
+        ours = Side()
+    elif not documents:
+        return found or None
+    else:
+        ours = read_side([entry.document.read_bytes()])
+    outcome.files += len(documents)
     found.extend(compare(ours, theirs, raw_index(entry.session, agent)))
-    verdict = answer.validations.get(entry.document) or official.Validation(error_type="no-verdict")
-    found.extend(_finding_differences(_OURS, verdict, ours))
+    if entry.document is not None:
+        verdict = answer.validations.get(entry.document) or official.Validation(
+            error_type="no-verdict"
+        )
+        found.extend(_finding_differences(_OURS, verdict, ours))
     for validation in validations:
         found.extend(_finding_differences(_THEIRS, validation, theirs))
     for name in TOKEN_FIELDS:
@@ -293,7 +311,7 @@ def _compare_set(
 ) -> _Outcome:
     outcome = _Outcome()
     for entry in emitted:
-        if entry.document is None:
+        if entry.document is None and not entry.empty:
             continue
         shown = context.shown(entry.session)
         try:
