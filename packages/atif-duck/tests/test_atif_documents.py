@@ -20,6 +20,7 @@ Held here:
 from __future__ import annotations
 
 import copy
+import io
 import json
 import tracemalloc
 from pathlib import Path
@@ -263,6 +264,155 @@ class TestReading:
         assert set(finding.as_dict()) >= {"rule_id", "severity", "message"}
         (unreadable,) = validate_bytes(b"\x1f\x8b not gzip")
         assert unreadable.severity == SEVERITY_ERROR
+
+
+def _sdk_records(document: Any) -> list[dict[str, Any]]:
+    """The document's records as the SDK's own writer serializes them, parsed."""
+    import atif
+
+    return [json.loads(atif.dump_record(record)) for record in document.to_records()]
+
+
+def _document_with_calls(*, typed: bool, agent: str = "some-harness") -> bytes:
+    """A document of three shell calls, each with its producer's overlay or with none."""
+    overlay: dict[str, Any] = (
+        {"canonical": {"type": "shell_command", "shell_command": {"command": "theirs"}}}
+        if typed
+        else {}
+    )
+    records = [
+        META_RECORD,
+        trajectory_record("s", "root", agent=agent),
+        step_record("s", "root", 1, "user", "go"),
+        *(
+            step_record(
+                "s",
+                "root",
+                number,
+                actions=[tool_action(f"call_{number}", arguments={"command": "ls"}, **overlay)],
+            )
+            for number in (2, 3, 4)
+        ),
+    ]
+    return document_text(records).encode("utf-8")
+
+
+class TestWhatStagingCosts:
+    """Reading a stored document does no whole-document pass that changes nothing."""
+
+    @pytest.mark.parametrize(
+        "path",
+        [*VALID_TRAJECTORIES, *READER_CASES, REFERENCE_TRAJECTORIES, REFERENCE_EVENTS],
+        ids=lambda p: f"{p.parent.name}-{p.name}",
+    )
+    def test_the_records_are_the_ones_the_sdks_writer_serializes(self, path: Path) -> None:
+        """Every upstream document: the objects built directly equal the SDK's bytes, parsed."""
+        import atif
+
+        from atif_duck.infrastructure import atif_documents
+
+        loaded = atif.load_trajectories(
+            io.BytesIO(read_document_bytes(path)), limits=atif_documents._limits()
+        )
+        document = atif_documents._normalized(loaded)
+        direct = atif_documents._dump_records(document)
+        assert direct == _sdk_records(document)
+        assert direct == records_from_file(path).records
+        # Not merely equal: the same JSON text, key for key and number for number.
+        assert document_text(direct) == document_text(_sdk_records(document))
+
+    @pytest.mark.parametrize("path", V1_CASES, ids=lambda p: p.parent.name)
+    def test_an_upgraded_v1_trajectorys_records_are_too(
+        self, path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from atif_duck.infrastructure import atif_documents
+
+        direct = records_from_file(path).records
+        monkeypatch.setattr(atif_documents, "_dump_records", _sdk_records)
+        assert document_text(direct) == document_text(records_from_file(path).records)
+
+    @given(
+        value=st.recursive(
+            st.none()
+            | st.booleans()
+            | st.integers(min_value=-(2**70), max_value=2**70)
+            | st.floats(allow_nan=False, allow_infinity=False)
+            | st.text(st.characters(exclude_categories=["Cs"]), max_size=8),
+            lambda inner: (
+                st.lists(inner, max_size=3)
+                | st.dictionaries(
+                    st.text(st.characters(exclude_categories=["Cs"]), max_size=4), inner, max_size=3
+                )
+            ),
+            max_leaves=12,
+        )
+    )
+    @hyp_settings(max_examples=150, deadline=None)
+    def test_any_json_value_a_call_carries_is_the_same_either_way(self, value: Any) -> None:
+        """Free-form arguments and extensions: integers of any size, floats, nesting, any text."""
+        import atif
+
+        from atif_duck.infrastructure import atif_documents
+
+        records = [
+            META_RECORD,
+            trajectory_record("s", "root", extensions={"some.tool": {"value": value}}),
+            step_record(
+                "s",
+                "root",
+                1,
+                actions=[tool_action("call_1", name="mystery", arguments={"value": value})],
+            ),
+        ]
+        document = atif.load_trajectories(
+            io.BytesIO(document_text(records).encode("utf-8")), limits=atif_documents._limits()
+        )
+        direct = atif_documents._dump_records(document)
+        assert document_text(direct) == document_text(_sdk_records(document))
+
+    def test_a_document_whose_calls_are_typed_is_not_copied(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No whole-document pass, and no copy of an action that needs nothing."""
+        import atif
+
+        def copied(*_args: object, **_kwargs: object) -> None:
+            pytest.fail("a document was copied to type calls that are typed already")
+
+        monkeypatch.setattr(atif, "normalize_document_actions", copied)
+        monkeypatch.setattr(atif, "normalize_action", copied)
+        loaded = records_from_bytes(_document_with_calls(typed=True))
+        overlays = [
+            action["canonical"]
+            for record in loaded.records
+            if record["type"] == "step"
+            for action in record["step"].get("actions") or []
+        ]
+        # The producer's own overlays, as written: nothing replaced them.
+        assert overlays == [{"type": "shell_command", "shell_command": {"command": "theirs"}}] * 3
+
+    def test_a_document_whose_calls_are_untyped_is_typed_without_a_whole_copy(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Another producer's document still gets the overlays the rule tables know."""
+        import atif
+
+        def copied(*_args: object, **_kwargs: object) -> None:
+            pytest.fail("the whole document was copied to type its calls")
+
+        monkeypatch.setattr(atif, "normalize_document_actions", copied)
+        loaded = records_from_bytes(_document_with_calls(typed=False))
+        overlays = [
+            action["canonical"]
+            for record in loaded.records
+            if record["type"] == "step"
+            for action in record["step"].get("actions") or []
+        ]
+        assert [overlay["type"] for overlay in overlays] == ["shell_command"] * 3
+        assert [overlay["shell_command"]["command"] for overlay in overlays] == ["ls"] * 3
+        assert all(
+            overlay["extensions"][EXTENSION_NAMESPACE]["normalizer"]["name"] for overlay in overlays
+        )
 
 
 class TestV1Files:

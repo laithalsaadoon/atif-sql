@@ -260,28 +260,48 @@ def _normalized(document: Any) -> Any:
     """``document`` with every action that has no canonical overlay given one, where a table knows it.
 
     The SDK hands a normalizer one action and never its trajectory, and
-    atif-sql's override rule belongs to one agent. So the override is applied
-    first, trajectory by trajectory, to the document this module has just
-    loaded and owns; the SDK then runs the rest of the chain over every
-    action still untyped.
+    atif-sql's override rule belongs to one agent, so each trajectory's
+    actions are typed by a chain built for that trajectory's agent.
+
+    The document is the one this module has just loaded and owns, so it is
+    changed where it stands and never copied whole. An action that has an
+    overlay is left as it is, which is every action of a document whose
+    producer typed its own calls. An action that has none, and whose call
+    the chain knows, is replaced by the SDK's own copy of it with the
+    overlay set (``atif.normalize_action``); one no table knows is not
+    copied either. What a session costs to load therefore grows with the
+    calls that still need typing, not with the size of the document.
     """
     import atif
 
     for entry in document.trajectories:
-        scoped = AtifSqlActionNormalizer(_agent_name(entry.trajectory))
-        if not scoped.overrides:
-            continue
+        chain = AtifSqlActionNormalizer(_agent_name(entry.trajectory))
         for step in entry.steps:
-            for action in step.actions or ():
-                if action.canonical is None:
-                    action.canonical = scoped.override(action)
-    return atif.normalize_document_actions(document, AtifSqlActionNormalizer())
+            actions = step.actions
+            if not actions:
+                continue
+            for index, action in enumerate(actions):
+                if action.canonical is None and chain.normalize(action) is not None:
+                    actions[index] = atif.normalize_action(action, chain)
+    return document
 
 
 def _dump_records(document: Any) -> list[dict[str, Any]]:
-    import atif
+    """The document's records as JSON objects: what ``atif.dump_record`` writes, parsed.
 
-    return [json.loads(atif.dump_record(record)) for record in document.to_records()]
+    The SDK's writer checks a record (no lone surrogate, no non-finite
+    number) and serializes it; reading those bytes back gives these objects.
+    Here the same check runs and pydantic builds the objects directly, so a
+    session is not also held as its serialized text. ``tests/test_atif_documents.py``
+    holds the two equal over every document the loader's tests read.
+    """
+    from atif.v2.primitives import assert_model_json_serializable
+
+    records: list[dict[str, Any]] = []
+    for record in document.to_records():
+        assert_model_json_serializable(record)
+        records.append(record.model_dump(mode="json", exclude_none=True))
+    return records
 
 
 def _names_itself(trajectory: Mapping[str, Any]) -> bool:
