@@ -1003,6 +1003,25 @@ class TestTimes:
         assert developer < answer < usage < error < compacted < ahead
         assert conversion.findings == ()
 
+    def test_a_step_an_output_with_no_call_opens_keeps_its_records_time(
+        self, tmp_path: Path
+    ) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Go.")
+        ahead = "2026-11-02T12:00:00.000Z"
+        rollout.records[-1]["timestamp"] = ahead
+        rollout.output("call_gone", "late")
+        late = rollout.records[-1]["timestamp"]
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        _user, opened = doc.root_steps
+        assert late < ahead
+        assert opened["start_time"] == ahead
+        assert ours(opened).get("recorded_time") == late
+        assert [action["action_id"] for action in opened["actions"]] == ["call_gone"]
+        assert conversion.findings == ()
+
     def test_a_record_with_no_time_ahead_of_every_dated_one_takes_the_first_time(
         self, tmp_path: Path
     ) -> None:

@@ -1128,6 +1128,19 @@ class _Emitter:
             "extensions": namespaced(EXTENSION_NAMESPACE, ours),
         }
         if position in self._plan.orphan_outputs:
+            if self._recorded is not None and not self._call_open:
+                # No call is open for this output to join, so it opens a step
+                # of its own, which states the record's time like any other.
+                self._step(
+                    position,
+                    {
+                        "source": SOURCE_AGENT,
+                        "extensions": namespaced(
+                            EXTENSION_NAMESPACE, {MEMBER_RECORDED_TIME: self._recorded}
+                        ),
+                    },
+                    patch=True,
+                )
             ours[ACTION_ITEM_TYPE] = payload.get("type")
             if raw_id is not None and raw_id != action_id:
                 ours[ACTION_CALL_ID] = raw_id
