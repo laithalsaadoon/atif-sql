@@ -7,25 +7,31 @@ when the response ends (``usage``) and in the ``token_count`` event that
 follows it (``info.last_token_usage``). Both carry the same six counts.
 
 ATIF v2 counts inclusively: ``input_tokens`` holds the cache reads and the
-cache writes, and ``output_tokens`` holds the reasoning tokens. Codex's
-``output_tokens`` already holds the reasoning tokens. Its ``input_tokens``
-comes in two forms, and which one a call uses is decided by the provider the
-session ran on, so it is read off each usage block:
+cache writes, and ``output_tokens`` holds the reasoning tokens. A Codex
+usage block comes in two forms for each, and which one a call uses is
+decided by the provider the session ran on, so it is read off each block:
 
 * **inclusive**: ``input_tokens`` already holds ``cached_input_tokens`` and
-  ``cache_write_input_tokens``, and ``total_tokens`` is ``input_tokens +
+  ``cache_write_input_tokens``, ``output_tokens`` already holds
+  ``reasoning_output_tokens``, and ``total_tokens`` is ``input_tokens +
   output_tokens``;
 * **exclusive**: ``input_tokens`` is only what was neither read from nor
-  written to the cache (often a handful of tokens), and ``total_tokens`` is
-  ``input_tokens + cached_input_tokens + cache_write_input_tokens +
-  output_tokens``.
+  written to the cache (often a handful of tokens), or ``output_tokens``
+  leaves the reasoning tokens out, and ``total_tokens`` counts what was left
+  out beside the two.
 
-A block is exclusive when it states cache tokens and either its
-``total_tokens`` is the exclusive sum (and not the inclusive one), or its
+A block's input is exclusive when it states cache tokens and either its
 ``input_tokens`` is smaller than its cache tokens, which no inclusive count
-can be. :func:`normalize_usage` then adds the cache tokens to the input, so
-every call satisfies ``input_tokens >= cache_read_tokens +
-cache_write_tokens`` and a session's total is the sum of its calls.
+can be, or its ``total_tokens`` is a sum that adds the cache tokens to the
+two counts (with or without the reasoning tokens). Its output is exclusive
+when it states reasoning tokens and either its ``output_tokens`` is smaller
+than them, or its ``total_tokens`` is the sum that adds them to the input as
+just read and the output. :func:`normalize_usage` then adds what was left
+out, so every call satisfies ``input_tokens >= cache_read_tokens +
+cache_write_tokens`` and ``output_tokens >= reasoning_tokens``, and a
+session's total is the sum of its calls. A ``total_tokens`` that fits both
+readings, because the cache tokens equal the reasoning tokens, is read as
+the cache tokens left out.
 
 The price is :mod:`atif_converter.domain.pricing`'s, for the model the call
 ran on, looked up as the name is written and then with any ``provider/``
@@ -52,6 +58,9 @@ METRICS_TOTAL_TOKENS: Final = "total_tokens"
 #: The usage block's own ``input_tokens``, kept when it excluded the cache
 #: tokens and ``metrics.input_tokens`` is therefore a larger number.
 METRICS_REPORTED_INPUT: Final = "reported_input_tokens"
+#: The usage block's own ``output_tokens``, kept when it left the reasoning
+#: tokens out and ``metrics.output_tokens`` is therefore a larger number.
+METRICS_REPORTED_OUTPUT: Final = "reported_output_tokens"
 #: Which price data an estimate came from, when a local override priced it.
 METRICS_COST_BASIS: Final = "cost_basis"
 
@@ -70,6 +79,8 @@ class CallUsage:
     total_tokens: int | None
     #: The block's own ``input_tokens`` when it excluded the cache tokens.
     reported_input_tokens: int | None
+    #: The block's own ``output_tokens`` when it excluded the reasoning tokens.
+    reported_output_tokens: int | None = None
 
 
 def _count(value: Any) -> int:
@@ -98,19 +109,24 @@ def normalize_usage(usage: Any) -> CallUsage | None:
     total_tokens = total if isinstance(total, int) and not isinstance(total, bool) else None
 
     cached = (cache_read or 0) + (cache_write or 0)
-    exclusive_total = reported_input + cached + output
+    reasoned = reasoning or 0
+    stated = reported_input + output
     excludes_cache = cached > 0 and (
-        reported_input < cached
-        or (total_tokens == exclusive_total and total_tokens != reported_input + output)
+        reported_input < cached or total_tokens in {stated + cached, stated + cached + reasoned}
+    )
+    input_tokens = reported_input + cached if excludes_cache else reported_input
+    excludes_reasoning = reasoned > 0 and (
+        output < reasoned or total_tokens == input_tokens + output + reasoned
     )
     return CallUsage(
-        input_tokens=reported_input + cached if excludes_cache else reported_input,
-        output_tokens=max(output, reasoning or 0),
+        input_tokens=input_tokens,
+        output_tokens=output + reasoned if excludes_reasoning else output,
         cache_read_tokens=cache_read,
         cache_write_tokens=cache_write,
         reasoning_tokens=reasoning,
         total_tokens=total_tokens,
         reported_input_tokens=reported_input if excludes_cache else None,
+        reported_output_tokens=output if excludes_reasoning else None,
     )
 
 
@@ -149,6 +165,7 @@ def step_metrics(usage: CallUsage, model: str | None) -> dict[str, Any]:
         {
             METRICS_TOTAL_TOKENS: usage.total_tokens,
             METRICS_REPORTED_INPUT: usage.reported_input_tokens,
+            METRICS_REPORTED_OUTPUT: usage.reported_output_tokens,
             METRICS_COST_BASIS: (
                 pricing.COST_SOURCE_WITH_OVERRIDES
                 if cost is not None and pricing.is_local_override(pricing_model_name(model))
@@ -184,6 +201,7 @@ __all__ = [
     "COST_REPORTED",
     "METRICS_COST_BASIS",
     "METRICS_REPORTED_INPUT",
+    "METRICS_REPORTED_OUTPUT",
     "METRICS_TOTAL_TOKENS",
     "CallUsage",
     "estimate_cost",

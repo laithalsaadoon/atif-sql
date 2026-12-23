@@ -758,6 +758,28 @@ class TestTokens:
             ({"input_tokens": 3, "cached_input_tokens": 500, "output_tokens": 1}, 503, 3),
             ({"input_tokens": 700, "output_tokens": 9, "total_tokens": 99_999}, 700, None),
             (usage_block(0, 0), 0, None),
+            (
+                {
+                    "input_tokens": 1000,
+                    "cached_input_tokens": 80,
+                    "output_tokens": 90,
+                    "reasoning_output_tokens": 80,
+                    "total_tokens": 1170,
+                },
+                1080,
+                1000,
+            ),
+            (
+                {
+                    "input_tokens": 1000,
+                    "cached_input_tokens": 600,
+                    "output_tokens": 90,
+                    "reasoning_output_tokens": 80,
+                    "total_tokens": 1770,
+                },
+                1600,
+                1000,
+            ),
         ],
     )
     def test_how_a_usage_block_is_read(
@@ -771,12 +793,100 @@ class TestTokens:
             normalized.cache_write_tokens or 0
         )
 
-    def test_reasoning_never_exceeds_output(self) -> None:
-        normalized = normalize_usage(
-            {"input_tokens": 10, "output_tokens": 4, "reasoning_output_tokens": 9}
-        )
+    @pytest.mark.parametrize(
+        ("usage", "output_tokens", "reported"),
+        [
+            (usage_block(500, 300, reasoning=250), 300, None),
+            (
+                {
+                    "input_tokens": 100,
+                    "output_tokens": 20,
+                    "reasoning_output_tokens": 300,
+                    "total_tokens": 420,
+                },
+                320,
+                20,
+            ),
+            (
+                {
+                    "input_tokens": 100,
+                    "output_tokens": 200,
+                    "reasoning_output_tokens": 150,
+                    "total_tokens": 450,
+                },
+                350,
+                200,
+            ),
+            ({"input_tokens": 10, "output_tokens": 4, "reasoning_output_tokens": 9}, 13, 4),
+            (
+                {
+                    "input_tokens": 2,
+                    "cached_input_tokens": 900,
+                    "output_tokens": 30,
+                    "reasoning_output_tokens": 70,
+                    "total_tokens": 1002,
+                },
+                100,
+                30,
+            ),
+            (
+                {
+                    "input_tokens": 1000,
+                    "cached_input_tokens": 80,
+                    "output_tokens": 90,
+                    "reasoning_output_tokens": 80,
+                    "total_tokens": 1170,
+                },
+                90,
+                None,
+            ),
+            (
+                {
+                    "input_tokens": 1000,
+                    "cached_input_tokens": 600,
+                    "output_tokens": 90,
+                    "reasoning_output_tokens": 80,
+                    "total_tokens": 1770,
+                },
+                170,
+                90,
+            ),
+        ],
+    )
+    def test_how_a_usage_blocks_output_is_read(
+        self, usage: dict[str, int], output_tokens: int, reported: int | None
+    ) -> None:
+        normalized = normalize_usage(usage)
         assert normalized is not None
-        assert (normalized.output_tokens, normalized.reasoning_tokens) == (9, 9)
+        assert normalized.output_tokens == output_tokens
+        assert normalized.reported_output_tokens == reported
+        assert normalized.output_tokens >= (normalized.reasoning_tokens or 0)
+
+    def test_reasoning_tokens_outside_the_output_are_added_to_it(self, tmp_path: Path) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Think it through.")
+        rollout.reasoning(summary="Thinking.")
+        rollout.assistant("Done.")
+        rollout.close(
+            "resp_1",
+            {
+                "input_tokens": 100,
+                "cached_input_tokens": 0,
+                "output_tokens": 20,
+                "reasoning_output_tokens": 300,
+                "total_tokens": 420,
+            },
+        )
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        metrics = agent_steps(doc)[0]["metrics"]
+        assert (metrics["output_tokens"], metrics["reasoning_tokens"]) == (320, 300)
+        assert ours(metrics) == {"total_tokens": 420, "reported_output_tokens": 20}
+        assert doc.root["final_metrics"]["total_output_tokens"] == 320
+        assert conversion.findings == ()
+
+    def test_what_is_not_a_usage_block_has_no_counts(self) -> None:
         assert normalize_usage("not a usage block") is None
 
     def test_a_repeated_token_count_closes_nothing(self, tmp_path: Path) -> None:
