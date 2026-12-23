@@ -29,7 +29,9 @@ and reports four rows:
   not the epoch. A Codex sub-agent rollout that states where its own history
   starts is also held to it: the user and system steps its messages made are
   the rollout's own prompts, no more and no fewer
-  (:func:`_inherited_findings`).
+  (:func:`_inherited_findings`). A Codex rollout whose lines list images kept
+  in Codex's image store is held to their number: its trajectory counts as
+  many as the tool's own reader does (:func:`_stored_image_findings`).
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any, Final, cast
 
-from atif_conformance.conversion import StepOrigins
+from atif_conformance.conversion import STORED_IMAGE_COUNT_MEMBER, StepOrigins
 from atif_conformance.evidence import WITHHELD
 from atif_conformance.model import AGENT_POINTS, FixHere, Leg, Point, Result, Status
 from atif_conformance.values import Carried, missing_kinds, scripted_problems
@@ -305,6 +307,24 @@ def _origin_kinds(total: Carried, origins: StepOrigins) -> list[str]:
     return kinds
 
 
+def _stored_image_findings(context: LegContext, converted: list[Conversion]) -> list[str]:
+    """One line per Codex rollout whose trajectory miscounts the images kept outside it.
+
+    A rollout line that lists stored images holds a stand-in picture where
+    each image was, so the trajectory has to say how many: the count the
+    tool's own reader made is compared with the trajectory's
+    ``stored_image_count``, under the converter's extension namespace.
+    """
+    return [
+        f"{context.shown(entry.session)}: the rollout's own lines list {entry.stored_images} "
+        f"image(s) kept in Codex's image store, each leaving a stand-in picture in the "
+        f"record, and the trajectory's `{STORED_IMAGE_COUNT_MEMBER}` says "
+        f"{entry.stored_images_named}"
+        for entry in converted
+        if entry.stored_images != entry.stored_images_named
+    ]
+
+
 def _values_row(
     context: LegContext,
     session_set: SessionSet,
@@ -331,7 +351,17 @@ def _values_row(
                 "conversion, the loss report and the session events all take from here",
             )
         )
-    problems = [*inherited, *problems]
+    stored = _stored_image_findings(context, converted)
+    if stored:
+        script_fixes.append(
+            FixHere(
+                f"{_DOMAIN}/codex_fidelity.py",
+                "stored_image_count",
+                "the count of the images a rollout line lists under `images`, which the "
+                "loss report and the trajectory both take from here",
+            )
+        )
+    problems = [*inherited, *stored, *problems]
     own = sum(1 for entry in converted if entry.own_history is not None)
     counts = (
         f"over {len(converted)} trajectory(ies): {total.agent_steps_with_text} of "
@@ -367,6 +397,12 @@ def _values_row(
         evidence.append(
             f"{own} sub-agent rollout(s) state where their own history starts, and each "
             "trajectory holds the rollout's own prompts and none of its parent's"
+        )
+    listing = [entry for entry in converted if entry.stored_images]
+    if listing:
+        evidence.append(
+            f"{len(listing)} rollout(s) list {sum(entry.stored_images for entry in listing)} "
+            "image(s) kept in Codex's image store, and each trajectory counts them"
         )
     if session_set.scripted:
         evidence.insert(

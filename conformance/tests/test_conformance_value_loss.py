@@ -34,7 +34,7 @@ from atif_conformance.legs import convert as convert_leg
 from atif_conformance.model import Point, Result, Status
 from atif_conformance.report import EXIT_DRIFT, EXIT_NOT_RUN, EXIT_PASS, Report
 from atif_conformance.runner import run
-from atif_conformance.scan import OwnHistory, own_history
+from atif_conformance.scan import OwnHistory, own_history, stored_images
 from atif_conformance.values import Carried
 from atif_converter.domain.agents import AgentSource
 from atif_converter.domain.codex_fidelity import inherited_record_flags
@@ -117,6 +117,10 @@ def test_a_renamed_model_member_of_a_claude_code_message(tmp_path: Path) -> None
 
 def test_a_renamed_text_member_of_a_codex_message_block(tmp_path: Path) -> None:
     root = copy_codex_fixtures(tmp_path / "sessions")
+    # The rename takes the text of every message. One fixture's prompt also holds a picture,
+    # which the rename leaves and the step names in its text, so its user step would still
+    # carry something: it sits this out.
+    (root / _IMAGE_STORE_ROLLOUT).unlink()
 
     def rename(record: dict[str, Any]) -> None:
         payload = record.get("payload") or {}
@@ -366,6 +370,79 @@ class TestLinesThatWereNotRead:
 _SUBAGENT_ROLLOUT = (
     "2026/01/04/rollout-2026-01-04T00-00-01-00000000-0000-7000-8000-000000000006.jsonl"
 )
+
+
+_IMAGE_STORE_ROLLOUT = (
+    "2026/01/10/rollout-2026-01-10T00-00-01-00000000-0000-7000-8000-000000000019.jsonl"
+)
+
+
+class TestARolloutThatKeepsItsImagesElsewhereSaysSo:
+    """Codex can keep a rollout's images in a store beside the sessions.
+
+    The record then holds a stand-in picture and the line lists the stored
+    image. The fixture holds two such lines. The tool counts the listed
+    images with its own reader, so a conversion that stops naming them is a
+    ``values`` row and not a pass.
+    """
+
+    def test_the_tools_reader_counts_the_listed_images(self, tmp_path: Path) -> None:
+        root = copy_codex_fixtures(tmp_path / "sessions")
+        assert stored_images(root / _IMAGE_STORE_ROLLOUT, AgentSource.CODEX) == 2
+        assert stored_images(root / CODEX_ROLLOUT, AgentSource.CODEX) == 0
+        assert stored_images(root / _IMAGE_STORE_ROLLOUT, AgentSource.CLAUDE_CODE) == 0
+        assert stored_images(root / "absent.jsonl", AgentSource.CODEX) == 0
+
+    def test_lists_of_the_wrong_kind_count_as_none_and_never_raise(self, tmp_path: Path) -> None:
+        root = copy_codex_fixtures(tmp_path / "sessions")
+        path = root / _IMAGE_STORE_ROLLOUT
+        records = read_records(path)
+        for images in ("made up", {"pointer": "/a"}, ["made up", 7, None], 3, None):
+            records.append({"type": "response_item", "payload": "made up", "images": images})
+        write_records(path, records)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write('[1, 2]\n"text"\n{"type": "response_item", "images": [{"poin')
+        assert stored_images(path, AgentSource.CODEX) == 2
+
+    def test_an_inherited_line_is_not_the_rollouts_own(self, tmp_path: Path) -> None:
+        root = copy_codex_fixtures(tmp_path / "sessions")
+        path = root / _SUBAGENT_ROLLOUT
+        records = read_records(path)
+        inherited = next(record for record in records if record.get("ordinal") == 2)
+        own = next(record for record in records if record.get("ordinal") == 6)
+        inherited["images"] = [{"pointer": "/payload/a"}]
+        own["images"] = [{"pointer": "/payload/b"}, {"pointer": "/payload/c"}]
+        write_records(path, records)
+        assert stored_images(path, AgentSource.CODEX) == 2
+        report = _run(tmp_path, AgentSource.CODEX, root)
+        assert _by_check(report)["values"].status is Status.PASS, report.to_markdown()
+
+    def test_the_fixture_passes_and_the_row_says_what_it_checked(self, tmp_path: Path) -> None:
+        root = copy_codex_fixtures(tmp_path / "sessions")
+        report = _run(tmp_path, AgentSource.CODEX, root)
+        row = _by_check(report)["values"]
+        assert row.status is Status.PASS, report.to_markdown()
+        assert any(
+            "1 rollout(s) list 2 image(s) kept in Codex's image store" in line
+            for line in row.evidence
+        )
+
+    def test_a_conversion_that_stops_counting_them_is_drift(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def counts_none(record: object) -> int:
+            return 0
+
+        monkeypatch.setattr(codex_emitter, "stored_image_count", counts_none)
+        root = copy_codex_fixtures(tmp_path / "sessions")
+        report = _run(tmp_path, AgentSource.CODEX, root)
+        rows = _by_check(report)
+        assert _drift(report) == {"values"}, report.to_markdown()
+        (line,) = [text for text in rows["values"].evidence if _IMAGE_STORE_ROLLOUT in text]
+        assert "list 2 image(s) kept in Codex's image store" in line
+        assert "the trajectory's `stored_image_count` says 0" in line
+        assert f"{_DOMAIN}/codex_fidelity.py" in {fix.file for fix in rows["values"].fix_here}
+        assert "stored_image_count" in _wheres(rows["values"])
 
 
 class TestASubagentRolloutHoldsItsOwnTurnsOnly:

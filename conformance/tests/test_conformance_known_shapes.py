@@ -33,6 +33,7 @@ import pytest
 from conformance_helpers import codex_fixture_records, write_codex_rollout
 
 from atif_conformance.allowlist import (
+    CODEX_LINE_SCOPE,
     HARNESS_KEYS,
     KNOWN_SHAPES_PATH,
     KNOWN_SHAPES_SCHEMA,
@@ -207,10 +208,16 @@ class TestFileContract:
         # first member is one of those keys: a path nothing can reach checks nothing.
         for shapes, section in ((_CLAUDE, "top_level_keys"), (_CODEX, "payload_keys")):
             for record_scope, paths in shapes.nested_paths().items():
-                assert record_scope in shapes.keys[section], record_scope
+                if shapes is _CODEX and record_scope == CODEX_LINE_SCOPE:
+                    # The line scope starts above the payload, at a member some record
+                    # type's top-level key list holds.
+                    listed = frozenset().union(*shapes.keys["top_level_keys"].values())
+                else:
+                    assert record_scope in shapes.keys[section], record_scope
+                    listed = shapes.keys[section][record_scope]
                 for path in paths:
                     first = path[0].removesuffix("[]")
-                    assert first in shapes.keys[section][record_scope], (record_scope, path)
+                    assert first in listed, (record_scope, path)
                     if len(path) > 1:
                         parent = ".".join((record_scope, *path[:-1]))
                         assert path[-1].removesuffix("[]") in shapes.keys["nested_keys"][parent]
@@ -244,6 +251,11 @@ class TestFileContract:
         assert {"text"} <= nested["response_item/reasoning.summary[]"]
         assert {"text"} <= _CODEX.keys["content_block_keys"]["output_text"]
         assert {"text"} <= _CODEX.keys["content_block_keys"]["input_text"]
+        # The list the conversion counts stored images from, on every record type that
+        # can hold an image, and the entries it counts.
+        for record_type in ("response_item", "event_msg", "compacted"):
+            assert "images" in _CODEX.keys["top_level_keys"][record_type]
+        assert {"pointer", "digest"} <= nested["line.images[]"]
 
     def test_the_keys_the_pinned_claude_code_release_writes_are_listed(self) -> None:
         # The pin says 2.1.357 is verified, so what 2.1.357 writes has to be in the list.

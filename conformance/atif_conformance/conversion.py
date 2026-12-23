@@ -26,7 +26,10 @@ a step (:class:`StepOrigins`: whether a message of the session made it, and
 whether its time is the session's or the conversion's), and, for a Codex
 sub-agent rollout that says where its own history starts, what the tool's own
 reader found on each side of that line
-(:func:`atif_conformance.scan.own_history`).
+(:func:`atif_conformance.scan.own_history`). For a Codex rollout it also
+keeps how many images the tool's own reader found listed as kept outside the
+rollout (:func:`atif_conformance.scan.stored_images`) beside how many the
+document's trajectory says (:func:`stored_images_named`).
 
 A session with nothing to convert, and one that was written to while it was
 read, are not failures of the format: they are ``skipped`` with the reason.
@@ -41,7 +44,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, cast
 
-from atif_conformance.scan import OwnHistory, own_history
+from atif_conformance.scan import OwnHistory, own_history, stored_images
 from atif_conformance.values import Carried, carried
 from atif_converter.application.convert_and_audit import convert_and_audit
 from atif_converter.application.convert_codex import convert_codex_and_audit
@@ -130,6 +133,8 @@ class Conversion:
     carried: Carried = field(default_factory=Carried)
     origins: StepOrigins = field(default_factory=StepOrigins)
     own_history: OwnHistory | None = None
+    stored_images: int = 0
+    stored_images_named: int = 0
     skipped: str | None = None
     error: str | None = None
     error_type: str | None = None
@@ -190,6 +195,10 @@ _PART_SEPARATOR: Final = "\n\n"
 
 #: The extension namespace the converter writes its own members under.
 _OURS: Final = "io.github.laithalsaadoon.atif-sql"
+
+#: The member of a Codex trajectory's extension that says how many of its
+#: rollout's images are kept outside the rollout.
+STORED_IMAGE_COUNT_MEMBER: Final = "stored_image_count"
 
 #: The canonical kinds whose payload states an exit code.
 _EXIT_CODE_KINDS: Final = ("shell_command", "script_exec")
@@ -329,6 +338,26 @@ def _flat_step(step: dict[str, Any], number: int, call_ids: _CallIds) -> dict[st
         if results:
             flat["observation"] = {"results": results}
     return flat
+
+
+def stored_images_named(records: Iterable[Any]) -> int:
+    """How many images a document's trajectories say their rollout keeps outside it.
+
+    The converter writes the count on a Codex trajectory under its extension
+    namespace, as :data:`STORED_IMAGE_COUNT_MEMBER`, and leaves the member out
+    of a trajectory whose rollout lists no such image. 0 for a document that
+    states none.
+    """
+    named = 0
+    for raw in records:
+        record = _mapping(raw)
+        if record.get("type") != "trajectory":
+            continue
+        ours = _mapping(_mapping(_mapping(record.get("trajectory")).get("extensions")).get(_OURS))
+        count = ours.get(STORED_IMAGE_COUNT_MEMBER)
+        if isinstance(count, int) and not isinstance(count, bool):
+            named += count
+    return named
 
 
 def _session_cost(session: dict[str, Any], trajectories: dict[str, dict[str, Any]]) -> float | None:
@@ -574,12 +603,15 @@ def convert_session(session: Path, agent: AgentSource, out_dir: Path) -> Convers
         carried=carried(flat),
         origins=step_origins(records),
         own_history=own_history(session, agent),
+        stored_images=stored_images(session, agent),
+        stored_images_named=stored_images_named(records),
     )
 
 
 __all__ = [
     "DOCUMENT_FILENAME",
     "LOSS_REPORT_FILENAME",
+    "STORED_IMAGE_COUNT_MEMBER",
     "TRAJECTORY_FILENAME",
     "V1_TRAJECTORY_FILENAME",
     "Conversion",
@@ -589,6 +621,7 @@ __all__ = [
     "flat_trajectory",
     "read_document",
     "step_origins",
+    "stored_images_named",
     "unattributed_steps",
     "unpriced_models",
 ]

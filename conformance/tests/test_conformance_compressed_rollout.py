@@ -107,7 +107,7 @@ class TestTheScanReadsTheCompressedForm:
         assert root / CODEX_COMPRESSED_ROLLOUT in found.sessions
         inventory, stats = _scan(root)
         expected = sum(len(read_records(path)) for path in found.sessions)
-        assert (inventory.records, stats.files, stats.unparsed_lines) == (expected, 9, 0)
+        assert (inventory.records, stats.files, stats.unparsed_lines) == (expected, 10, 0)
         assert stats.unreadable_files == 0
 
     def test_the_plain_file_hides_its_compressed_sibling(self, tmp_path: Path) -> None:
@@ -169,7 +169,7 @@ class TestTheScanReadsTheCompressedForm:
         path = root / CODEX_COMPRESSED_ROLLOUT
         path.write_bytes(damage(path.read_bytes()))
         _inventory, stats = _scan(root)
-        assert (stats.files, stats.unreadable_files) == (8, 1)
+        assert (stats.files, stats.unreadable_files) == (9, 1)
         report = _local(tmp_path, root, "shapes")
         assert _rows(report)["read-sessions"].status is Status.NOT_RUN
 
@@ -242,4 +242,4 @@ class TestAReaderThatWasNotTaughtIsDrift:
         without_reference(monkeypatch)
         row = _rows(run_engine(tmp_path))["materialize"]
         assert row.status is Status.PASS
-        assert any(line.startswith("codex: 9 of 9 session(s)") for line in row.evidence)
+        assert any(line.startswith("codex: 10 of 10 session(s)") for line in row.evidence)

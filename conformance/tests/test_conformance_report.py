@@ -151,6 +151,6 @@ def test_a_real_run_lists_its_sessions_with_their_versions(tmp_path: Path) -> No
         for entry in document["sessions"]
     ] == [
         ("fixtures", "claude-code", _VERIFIED[AgentSource.CLAUDE_CODE], 7, 11),
-        ("fixtures", "codex", _VERIFIED[AgentSource.CODEX], 9, 9),
+        ("fixtures", "codex", _VERIFIED[AgentSource.CODEX], 10, 10),
     ]
     assert "## Sessions" in report.to_markdown()

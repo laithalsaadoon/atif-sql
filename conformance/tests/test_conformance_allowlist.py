@@ -456,6 +456,41 @@ class TestBelowTheFirstLevel:
             ("info", "total_token_usage"),
         }
         assert codex["response_item/reasoning"] == (("summary[]",),)
+        assert codex["line"] == (("images[]",),)
+
+    def test_a_codex_line_that_lists_stored_images_is_known_on_three_record_types(self) -> None:
+        image = {"pointer": "/payload/a", "digest": "0" * 64, "prefix": "", "dimensions": [1, 1]}
+        diff = _codex_diff(
+            {"type": "response_item", "payload": {"type": "message"}, "images": [image]},
+            {"type": "event_msg", "payload": {"type": "item_completed"}, "images": [image]},
+            {"type": "compacted", "payload": {"message": "made up"}, "images": [image]},
+        )
+        assert _keys(diff) == []
+
+    def test_the_list_on_another_record_type_is_a_new_key(self) -> None:
+        diff = _codex_diff({"type": "turn_context", "payload": {}, "images": []})
+        assert _keys(diff) == [("top_level_keys", "turn_context", "images")]
+
+    def test_a_renamed_member_of_a_stored_image_names_the_line_scope(self) -> None:
+        diff = _codex_diff(
+            {
+                "type": "response_item",
+                "payload": {"type": "message"},
+                "images": [{"pointer": "/payload/a", "hash": "0" * 64, "prefix": ""}],
+            }
+        )
+        assert _keys(diff) == [("nested_keys", "line.images[]", "hash")]
+
+    @pytest.mark.parametrize("images", ["made up", 3, ["made up"], [7]])
+    def test_a_stored_image_list_of_another_kind_is_reported(self, images: object) -> None:
+        diff = _codex_diff(
+            {"type": "response_item", "payload": {"type": "message"}, "images": images}
+        )
+        found = _keys(diff)
+        assert found, "a value of another kind than the conversion counts is never silent"
+        assert {(section, scope) for section, scope, _key in found} == {
+            ("nested_keys", "line.images[]")
+        }
 
     def test_a_new_key_of_a_claude_code_message_names_the_message(self) -> None:
         diff = _claude_diff(

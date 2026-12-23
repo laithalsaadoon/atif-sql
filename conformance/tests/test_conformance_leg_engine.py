@@ -362,10 +362,14 @@ class TestExamples:
         # Every document the converter writes ends in a top-level extension record, the loss
         # report, so that spine view holds rows for either agent.
         assert "`atif_extensions`" not in "\n".join(row.evidence)
-        for name in ("todo_events", "task_creations", "skill_invocations", "images"):
+        for name in ("todo_events", "task_creations", "skill_invocations"):
             assert f"`{name}`" not in by_agent["claude-code"]
             # A Codex rollout holds none of those tool calls, and the row says so.
             assert f"`{name}`" in by_agent["codex"]
+        # Both agents' fixtures hold a picture: one Codex rollout keeps a stand-in for an
+        # image stored outside it, which is an image to the view.
+        assert "`images`" not in by_agent["claude-code"]
+        assert "`images`" not in by_agent["codex"]
 
     def test_an_example_left_out_for_looking_back_from_today_does_look_back(self) -> None:
         examples = {
@@ -766,7 +770,7 @@ class TestMaterialize:
         assert "the adapter refused this session" in line
         assert row.fix_here[0].file == "packages/atif-cli/src/atif_cli/converter_adapter.py"
         assert _statuses(report)["invariants"] is Status.PASS
-        assert by_check(report)["invariants"].evidence[0].startswith("codex: 8 session(s): ")
+        assert by_check(report)["invariants"].evidence[0].startswith("codex: 9 session(s): ")
 
     def test_a_stored_document_that_is_not_the_converters_is_drift_naming_what_differs(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -788,7 +792,7 @@ class TestMaterialize:
         report = run_engine(tmp_path)
         row = by_check(report)["materialize"]
         assert row.status is Status.DRIFT
-        assert len(row.evidence) == 9
+        assert len(row.evidence) == 10
         # The rollout's document has a meta, a session and a trajectory record, then five steps.
         assert row.evidence[0] == (
             f"codex: {_CODEX_SESSION_FILE}: the stored document is not the converter's "

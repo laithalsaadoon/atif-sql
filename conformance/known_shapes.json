@@ -538,7 +538,7 @@
     }
   },
   "codex": {
-    "verified_through": "0.179.0",
+    "verified_through": "0.180.0",
     "record_types": {
       "compacted": "converted",
       "dynamic_tools_updated": "dropped",
@@ -692,12 +692,14 @@
     },
     "top_level_keys": {
       "compacted": [
+        "images",
         "ordinal",
         "payload",
         "timestamp",
         "type"
       ],
       "event_msg": [
+        "images",
         "ordinal",
         "payload",
         "timestamp",
@@ -710,6 +712,7 @@
         "type"
       ],
       "response_item": [
+        "images",
         "metadata",
         "ordinal",
         "payload",
@@ -950,6 +953,12 @@
         "output_tokens",
         "reasoning_output_tokens",
         "total_tokens"
+      ],
+      "line.images[]": [
+        "digest",
+        "dimensions",
+        "pointer",
+        "prefix"
       ],
       "response_item/reasoning.summary[]": [
         "text",

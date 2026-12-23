@@ -34,7 +34,7 @@ def test_the_fixtures_source_hands_over_both_agents(tmp_path: Path) -> None:
     assert (claude.agent, claude.source) == (AgentSource.CLAUDE_CODE, "fixtures")
     assert len(claude.sessions) == 7
     assert len(claude.files) == 11, "seven sessions and four subagent side files"
-    assert (codex.agent, len(codex.sessions), len(codex.files)) == (AgentSource.CODEX, 9, 9)
+    assert (codex.agent, len(codex.sessions), len(codex.files)) == (AgentSource.CODEX, 10, 10)
     assert claude.description.endswith("under conformance/fixtures/claude-code/projects")
     assert fixtures.CLAUDE_CODE.offline
     assert fixtures.CODEX.offline
@@ -91,12 +91,13 @@ def test_every_codex_rollout_is_a_session(tmp_path: Path) -> None:
     root = copy_codex_fixtures(tmp_path / "sessions")
     write_records(root / "2026" / "01" / "01" / "notes.jsonl", [{"type": "not a rollout"}])
     found = _set(session_set_from_root(AgentSource.CODEX, "local", root))
-    assert len(found.sessions) == 9
+    assert len(found.sessions) == 10
     assert all(path.name.startswith("rollout-") for path in found.sessions)
     assert [path.name.endswith(".jsonl.zst") for path in found.sessions] == [
         False,
         False,
         True,
+        False,
         False,
         False,
         False,

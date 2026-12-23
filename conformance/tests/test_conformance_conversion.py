@@ -19,19 +19,21 @@ from conformance_helpers import (
 
 from atif_conformance import conversion as conversion_module
 from atif_conformance.conversion import (
+    STORED_IMAGE_COUNT_MEMBER,
     StepOrigins,
     convert_session,
     document_records,
     flat_trajectory,
     read_document,
     step_origins,
+    stored_images_named,
     unattributed_steps,
     unpriced_models,
 )
 from atif_converter.domain.agents import AgentSource
 from atif_converter.domain.atif import Trajectory
 from atif_converter.domain.errors import EmptySessionError
-from atif_converter.domain.v2 import EXTENSION_NAMESPACE, SCHEMA_VERSION
+from atif_converter.domain.v2 import EXTENSION_NAMESPACE, SCHEMA_VERSION, TRAJECTORY_STORED_IMAGES
 
 
 def test_a_fixture_session_of_each_agent_converts_valid_and_priced(tmp_path: Path) -> None:
@@ -458,3 +460,53 @@ class TestStepOrigins:
 
     def test_the_counts_of_two_documents_add(self) -> None:
         assert StepOrigins(5, 1, 3, 2) + StepOrigins(2, 2, 1, 0) == StepOrigins(7, 3, 4, 2)
+
+
+class TestStoredImagesNamed:
+    """How many images a document's trajectories say their rollout keeps outside it."""
+
+    def test_the_member_is_the_one_the_converter_writes(self) -> None:
+        assert STORED_IMAGE_COUNT_MEMBER == TRAJECTORY_STORED_IMAGES
+
+    def test_a_document_that_states_no_count_names_none(self) -> None:
+        assert stored_images_named(_document()) == 0
+        assert stored_images_named([]) == 0
+        assert stored_images_named(["not a record", None, 3]) == 0
+
+    def test_the_count_is_read_under_the_converters_namespace(self) -> None:
+        ours = {EXTENSION_NAMESPACE: {STORED_IMAGE_COUNT_MEMBER: 2}}
+        document = [*_document(), _record("trajectory", {"extensions": ours}, "another")]
+        assert stored_images_named(document) == 2
+
+    @pytest.mark.parametrize(
+        "extensions",
+        [
+            None,
+            "made up",
+            {},
+            {EXTENSION_NAMESPACE: "made up"},
+            {EXTENSION_NAMESPACE: {STORED_IMAGE_COUNT_MEMBER: "2"}},
+            {EXTENSION_NAMESPACE: {STORED_IMAGE_COUNT_MEMBER: True}},
+            {EXTENSION_NAMESPACE: {STORED_IMAGE_COUNT_MEMBER: 2.5}},
+            {"another.namespace": {STORED_IMAGE_COUNT_MEMBER: 2}},
+        ],
+    )
+    def test_a_member_of_another_kind_or_place_names_none(self, extensions: object) -> None:
+        document = [_record("trajectory", {"extensions": extensions})]
+        assert stored_images_named(document) == 0
+
+    def test_a_step_that_carries_the_member_is_not_a_trajectory(self) -> None:
+        ours = {EXTENSION_NAMESPACE: {STORED_IMAGE_COUNT_MEMBER: 4}}
+        assert stored_images_named([_record("step", {"step_id": 1, "extensions": ours})]) == 0
+
+    def test_the_fixture_rollout_that_lists_two_images_converts_to_a_count_of_two(
+        self, tmp_path: Path
+    ) -> None:
+        listing = sorted(CODEX_FIXTURES.rglob("rollout-2026-01-10T*.jsonl"))
+        assert len(listing) == 1
+        conversion = convert_session(listing[0], AgentSource.CODEX, tmp_path / "out")
+        assert (conversion.stored_images, conversion.stored_images_named) == (2, 2)
+        plain = convert_session(
+            CODEX_FIXTURES / CODEX_ROLLOUT, AgentSource.CODEX, tmp_path / "plain"
+        )
+        assert (plain.stored_images, plain.stored_images_named) == (0, 0)

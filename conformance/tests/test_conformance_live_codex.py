@@ -63,6 +63,12 @@ if arguments == ["--version"]:
     sys.exit(0)
 
 assert arguments[:2] == ["exec", "--skip-git-repo-check"], arguments
+# `--image` takes every argument after it, as the real CLI's does.
+IMAGES = []
+if "--image" in arguments:
+    IMAGES = arguments[arguments.index("--image") + 1:]
+    arguments = arguments[:arguments.index("--image")]
+    assert IMAGES and all(pathlib.Path(name).is_file() for name in IMAGES), IMAGES
 resume = arguments[2:4] == ["resume", "--last"]
 home = pathlib.Path(os.environ["CODEX_HOME"])
 config = tomllib.loads((home / "config.toml").read_text())
@@ -143,11 +149,11 @@ written = sorted(day.glob("rollout-*.jsonl")) if day.is_dir() else []
 records = []
 
 
-def note(kind, payload):
+def note(kind, payload, **beside):
     """Queue one rollout record, stamped a second after the one before it."""
     second = len(written) * 600 + sum(1 for _ in records) + (300 if resume else 0)
     stamp = f"2026-01-01T{{second // 3600:02d}}:{{second // 60 % 60:02d}}:{{second % 60:02d}}.000Z"
-    records.append({{"timestamp": stamp, "type": kind, "payload": payload}})
+    records.append({{"timestamp": stamp, "type": kind, "payload": payload, **beside}})
 
 
 def note_response(items, usage):
@@ -194,7 +200,27 @@ note("event_msg", {{"type": "task_started", "turn_id": turn}})
 note("turn_context", {{"turn_id": turn, "cwd": os.getcwd(), "model": WRITTEN_MODEL}})
 prompt = {{"type": "message", "role": "user"}}
 prompt["content"] = [{{"type": "input_text", "text": arguments[-1]}}]
-note("response_item", prompt)
+# A made-up picture: what this "release" leaves in the record for an image it stored elsewhere.
+STAND_IN = "data:image/png;base64,bWFkZSB1cA=="
+STORES_IMAGES = config["features"].get("rollout_image_blobs") and MODE != "inline-images"
+beside = {{}}
+if IMAGES and not resume:
+    shown = STAND_IN if STORES_IMAGES else "data:image/png;base64,aW5saW5l"
+    prompt["content"] = [
+        *({{"type": "input_image", "image_url": shown, "detail": "high"}} for _ in IMAGES),
+        *prompt["content"],
+    ]
+    if STORES_IMAGES:
+        beside["images"] = [
+            {{
+                "pointer": f"/payload/content/{{at}}/image_url",
+                "digest": f"{{at:064x}}",
+                "prefix": "data:image/png;base64,",
+                "dimensions": [8, 8],
+            }}
+            for at in range(len(IMAGES))
+        ]
+note("response_item", prompt, **beside)
 
 history = [{{"type": "message", "role": "user", "content": arguments[-1]}}]
 limit = config.get("model_auto_compact_token_limit")
@@ -248,6 +274,13 @@ def _fake_codex(directory: Path, mode: str = "ok", version: str = _VERSION) -> s
 _TEXT_SCENARIO: dict[str, Any] = {
     "summary": "One prompt, one message.",
     "turns": [{"prompt": "Say hello.", "responses": [{"output": [{"message": "Hello."}]}]}],
+}
+_IMAGE_SCENARIO: dict[str, Any] = {
+    **_TEXT_SCENARIO,
+    "summary": "One prompt with an image, kept outside the rollout.",
+    "features": {"rollout_image_blobs": True},
+    "images": {"swatch.png": "bWFkZSB1cA=="},
+    "lines_must_hold": ["images"],
 }
 _SHELL_SCENARIO: dict[str, Any] = {
     "summary": "One command and the answer.",
@@ -464,6 +497,12 @@ def test_a_second_recording_in_the_same_working_directory_starts_from_an_empty_t
             "conformance/scenarios/codex",
         ),
         (
+            "inline-images",
+            _IMAGE_SCENARIO,
+            "which the scenario lists under `lines_must_hold`",
+            "conformance/scenarios/codex",
+        ),
+        (
             "no-shell-tool",
             _SHELL_SCENARIO,
             "the request offers no shell tool the stand-in can call (offered: none;",
@@ -486,6 +525,22 @@ def test_a_cli_that_does_not_follow_the_script_is_not_run_with_the_reason(
     assert reason in outcome.reason
     assert str(tmp_path / "work" / "live" / "codex") in outcome.reason, "where the output is kept"
     assert [fix.file for fix in outcome.fix_here] == [fix_file]
+
+
+def test_a_scenario_that_turns_the_image_store_on_records_a_line_that_lists_the_image(
+    tmp_path: Path,
+) -> None:
+    found = _set(_collect(tmp_path, "ok", _IMAGE_SCENARIO))
+    (rollout,) = found.sessions
+    records = [json.loads(line) for line in rollout.read_text(encoding="utf-8").splitlines()]
+    (listing,) = [record["images"] for record in records if "images" in record]
+    assert [sorted(image) for image in listing] == [["digest", "dimensions", "pointer", "prefix"]]
+    project = tmp_path / "work" / "live" / "codex" / "project"
+    assert (project / "swatch.png").read_bytes() == b"made up"
+    config = tomllib.loads(
+        (tmp_path / "work" / "live" / "codex" / "codex-home" / "config.toml").read_text("utf-8")
+    )
+    assert config["features"] == {"plugins": False, "rollout_image_blobs": True}
 
 
 def test_a_cli_that_outlives_its_time_is_stopped_and_not_run(tmp_path: Path) -> None:

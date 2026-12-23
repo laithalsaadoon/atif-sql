@@ -66,7 +66,9 @@ key sections look further down:
   A member written ``name[]`` is a list, and the keys are those of every
   object in it. The inventory walks exactly the paths the allowlist lists, so
   a free-form object (a tool's input, a tool's structured result) is never
-  walked.
+  walked. One Codex scope starts at the rollout line itself, whatever its
+  record type: :data:`CODEX_LINE_SCOPE` (``line.images[]`` is each entry of a
+  line's top-level ``images`` list).
 * ``content_block_keys`` lists the keys of a content block, by block type. A
   block inside a Claude Code tool result is scoped ``tool_result/<type>``.
 * ``sidecar_keys`` lists the keys of a file that sits beside a transcript:
@@ -132,6 +134,9 @@ FLAT_SCOPE: Final = ""
 
 #: The key section whose scopes are paths into a record, and how a path is written.
 NESTED_SECTION: Final = "nested_keys"
+#: The nested scope that starts at a Codex rollout line, above its payload and for every
+#: record type: the members Codex writes beside ``payload`` are the line's, not the record's.
+CODEX_LINE_SCOPE: Final = "line"
 PATH_SEPARATOR: Final = "."
 LIST_MARK: Final = "[]"
 
@@ -477,6 +482,7 @@ class Inventory:
         record_type = raw_type if isinstance(raw_type, str) else MISSING_TYPE
         self._name("record_types", record_type, source)
         self._keys("top_level_keys", record_type, record, source)
+        self._nested(CODEX_LINE_SCOPE, record, source)
         payload = record.get("payload")
         if not isinstance(payload, dict):
             return
@@ -632,6 +638,7 @@ def diff_inventory(inventory: Inventory, shapes: HarnessShapes) -> ConformanceDi
 __all__ = [
     "AGENT_META_SCOPE",
     "BLOCK_KEYS_SECTION",
+    "CODEX_LINE_SCOPE",
     "FLAT_SCOPE",
     "HARNESS_KEYS",
     "KNOWN_SHAPES_FILENAME",
