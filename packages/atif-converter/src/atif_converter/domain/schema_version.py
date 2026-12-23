@@ -309,12 +309,18 @@ History:
   (``reported_output_tokens`` keeps the block's own number). In a rollout
   with ``token_count`` events only, a response with no item a step is made
   of is a ``response_without_items`` step that carries its usage, and a
-  repeated ``token_count`` closes no call. No cost is read from a
+  repeated ``token_count`` closes no call. Nor does the ``token_count`` of
+  a response a ``token_usage_record`` ended, however far it trails that
+  record: it is the event of the oldest record still waiting for one that
+  states the same counts. No cost is read from a
   ``token_count``: every Codex cost is ``estimated``. A fork's copied
   records are steps marked ``original_trajectory_id``, the session's totals
   count the fork's own steps, and the trajectory states
-  ``copied_record_count``. Text that holds ``NaN``, ``Infinity`` or a number
-  too large for a float is kept as text.
+  ``copied_record_count``. The copy is told from the fork's own records by
+  the ``thread_settings_applied`` event that names the fork: a fork's
+  rollout with no such event has its copied records read as the fork's own
+  steps and counted in its totals, as ATIF v1 read them. Text that holds
+  ``NaN``, ``Infinity`` or a number too large for a float is kept as text.
 
   Codex images kept outside the rollout: a rollout line that carries a
   top-level ``images`` list names images Codex kept in its image store in
@@ -342,11 +348,12 @@ History:
   ``atif_findings`` for a document the ATIF validator warns about, and
   ``atif_sdk_version``, the release of the ``atif`` SDK that consolidated and
   validated the document. That release is stamped into every canonical
-  overlay the SDK's own table made, so another patch release of the SDK can
+  overlay the SDK's own table made, so another release of the SDK can
   store different bytes for the same source; it is provenance and makes no
-  session stale. The SDK's minor release moves only with the converter's
-  dependency range, which ``tests/test_converter_schema_version.py`` pins
-  beside this number.
+  session stale. The converter requires one release of the SDK, the one the
+  conformance oracle was run against, and
+  ``tests/test_converter_schema_version.py`` pins that requirement beside
+  this number.
 
   Readers of a lake: a lake written before this generation has another
   schema digest, so the next ``materialize`` rebuilds it. A

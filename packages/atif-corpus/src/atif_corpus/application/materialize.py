@@ -499,8 +499,8 @@ META_FINDINGS_KEY = "atif_findings"
 #: The ``meta.json`` key under which a session records the release of the
 #: official ``atif`` SDK its stored document was consolidated and validated
 #: with. Provenance, like ``converter_version``: it is never compared, so a
-#: patch release of the SDK re-converts nothing. The SDK's minor release
-#: moves only with the converter's dependency range, which is reviewed with
+#: new release of the SDK re-converts nothing. The SDK's release moves only
+#: with the converter's requirement on it, which is reviewed with
 #: ``converter_schema``.
 META_SDK_VERSION_KEY = "atif_sdk_version"
 
