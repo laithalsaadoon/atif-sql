@@ -236,6 +236,35 @@ class TestExactness:
         register_via(connection, root, path, skip_vss=True)
         assert _rows(connection, relation) == V1_READER_ROWS[relation]["rows"]
 
+    @pytest.mark.parametrize("path", ["per-session", "lake"])
+    def test_a_cached_count_above_the_input_count_reads_back(
+        self, tmp_path: Path, path: str
+    ) -> None:
+        """A v1 producer that counts input without its cached part keeps its cached count.
+
+        ATIF v2 makes ``input_tokens`` include the cached tokens, so the SDK's
+        upgrade does not promote a v1 ``cached_tokens`` larger than
+        ``prompt_tokens``: it sets the number aside under the v1 extension.
+        The compatibility relations read it from there, so a stored v1
+        session answers what its file says.
+        """
+        trajectory = codex_trajectory()
+        metered = [step for step in trajectory["steps"] if step.get("metrics")]
+        metered[0]["metrics"].update(prompt_tokens=2, cached_tokens=10_574)
+        trajectory["final_metrics"].update(total_prompt_tokens=1_102, total_cached_tokens=11_574)
+        root = tmp_path / "corpus"
+        write_codex_session(root, trajectory)
+        connection = duckdb.connect(":memory:")
+        register_via(connection, root, path, skip_vss=True)
+        cached = connection.execute(
+            f"SELECT cached_tokens FROM {RAW_STEPS} WHERE prompt_tokens = 2"
+        ).fetchall()
+        assert cached == [(10_574,)]
+        (totals,) = connection.execute(
+            f"SELECT final_metrics.total_cached_tokens FROM {RAW_TRAJECTORIES}"
+        ).fetchall()
+        assert totals == (11_574,)
+
     def test_the_frozen_rows_cover_every_column_but_the_path(self) -> None:
         for relation, columns in RAW_COMPAT_COLUMNS.items():
             names = [
