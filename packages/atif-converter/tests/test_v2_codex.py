@@ -1273,6 +1273,27 @@ class TestTokens:
         assert totals["total_llm_calls"] == 2
         assert conversion.findings == ()
 
+    def test_a_token_count_ends_a_response_that_no_usage_record_ends(self, tmp_path: Path) -> None:
+        rollout = Rollout(usage_records=False)
+        rollout.start_turn()
+        rollout.user("Count to two.")
+        rollout.assistant("One.")
+        first = usage_block(100, 5)
+        rollout.respond("unused", first)
+        rollout.add("token_usage_record", {"response_id": "resp_1", "usage": dict(first)})
+        rollout.token_count()
+        rollout.assistant("Two.")
+        rollout.close("unused", usage_block(120, 7))
+        rollout.complete()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        one, two = agent_steps(doc)
+        assert (step_text(one), one["metrics"]["response_id"]) == ("One.", "resp_1")
+        assert (step_text(two), two["metrics"]["input_tokens"]) == ("Two.", 120)
+        assert "response_id" not in two["metrics"]
+        assert doc.root["final_metrics"]["total_input_tokens"] == 220
+        assert conversion.findings == ()
+
     def test_a_token_count_with_other_counts_is_the_calls_usage_in_place_of_the_records(
         self, tmp_path: Path
     ) -> None:

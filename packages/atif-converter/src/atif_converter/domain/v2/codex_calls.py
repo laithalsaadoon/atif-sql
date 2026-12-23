@@ -15,22 +15,20 @@ one step however the records interleave. A rollout without those records
 gets no response id: nothing is invented.
 
 **Where a model call ends, and its usage.** A call ends at its
-``token_usage_record``. Until a rollout's first one, it ends at the first
-``token_count`` event after its items whose running total moved, and a
+``token_usage_record``, or, where no record ends it, at the first
+``token_count`` event after its items whose running total moved. Codex
+also writes ``token_count`` events whose totals did not change, and such a
+repeat ends nothing. Nor does one that states the usage the last record
+stated: it is that record's own event, arriving after the next response
+began. A ``token_count`` that directly follows a record with other counts
+states that call's usage in place of the record's, so the step's metrics
+are written once. Until a rollout's first ``token_usage_record``, a
 ``token_count`` whose total moved while no item waits is a response none
 of whose items the emitter models (a ``tool_search_call``, say): it ends a
-call without items, so the tokens it states are counted. Codex also writes
-``token_count`` events whose totals did not change, and such a repeat ends
-nothing. Once a rollout writes ``token_usage_record`` records, a
-``token_count`` ends no call: the one that directly follows a record states
-that call's usage again, and when its counts differ they are the call's
-usage in place of the record's, so the step's metrics are written once. One
-that arrives after the next response began is left out, because the record
-already stated what it says. A record
-that is a ``user`` or ``system`` step (a message
-that is not the assistant's, a compaction, an ``error`` event) ends the
-call open before it with no usage: usage written after it belongs to what
-the model produced after it.
+call without items, so the tokens it states are counted. A record that is
+a ``user`` or ``system`` step (a message that is not the assistant's, a
+compaction, an ``error`` event) ends the call open before it with no
+usage: usage written after it belongs to what the model produced after it.
 
 **The action a record belongs to.** ATIF asks for an ``action_id`` that is
 unique in its trajectory, and a rollout can use one ``call_id`` for several
@@ -355,8 +353,8 @@ class _Planner:
         self._previous_total: Any = None
         #: The last call a ``token_usage_record`` closed and where, while no call is open after it.
         self._record_closed: tuple[int, Closing] | None = None
-        #: Whether a ``token_usage_record`` has stated a usage yet.
-        self._usage_records = False
+        #: The usage the last ``token_usage_record`` stated, or what replaced it.
+        self._record_usage: Any = None
 
     def _unique(self, wanted: str) -> str:
         """``wanted``, or ``wanted#<n>`` for the first *n* from 2 that names no action yet.
@@ -492,8 +490,8 @@ class _Planner:
     def usage_record(self, position: int, payload: dict[str, Any]) -> None:
         if not isinstance(payload.get("usage"), dict):
             return
-        self._usage_records = True
-        closing = self._close(position, _text(payload.get("response_id")), payload.get("usage"))
+        self._record_usage = payload.get("usage")
+        closing = self._close(position, _text(payload.get("response_id")), self._record_usage)
         self._record_closed = (position, closing)
 
     def token_count(self, position: int, payload: dict[str, Any]) -> None:
@@ -509,7 +507,11 @@ class _Planner:
             closed_at, closed = self._record_closed
             if closed.usage != usage and _counts_tokens(usage):
                 self.plan.closings[closed_at] = replace(closed, usage=usage)
-        elif not self._usage_records and (self._pending or _counts_tokens(usage)):
+                self._record_usage = usage
+        elif self._pending:
+            if usage != self._record_usage:
+                self._close(position, None, usage)
+        elif self._record_usage is None and _counts_tokens(usage):
             self._close(position, None, usage)
         self._record_closed = None
 
