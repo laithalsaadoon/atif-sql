@@ -86,13 +86,8 @@ def usages(draw: st.DrawFn, exclusive: bool | None = None) -> tuple[dict[str, in
 UNMODELED_ITEMS = ("tool_search_call", "local_shell_call")
 
 
-def _model_call(
-    draw: st.DrawFn,
-    rollout: Rollout,
-    expected: Expected,
-    serial: list[int],
-    exclusive: bool | None,
-) -> None:
+def _modeled_items(draw: st.DrawFn, rollout: Rollout) -> list[str]:
+    """Write a response's reasoning and messages, and say which tools it then calls."""
     items = 0
     if draw(st.booleans()):
         summary, encrypted = draw(
@@ -112,10 +107,22 @@ def _model_call(
     if draw(st.booleans()):
         tools.append("script")
     if not tools and not items:
-        if draw(st.booleans()):
-            rollout.item(draw(st.sampled_from(UNMODELED_ITEMS)), status="completed")
-        else:
-            rollout.assistant("Nothing to do.")
+        rollout.assistant("Nothing to do.")
+    return tools
+
+
+def _model_call(
+    draw: st.DrawFn,
+    rollout: Rollout,
+    expected: Expected,
+    serial: list[int],
+    exclusive: bool | None,
+) -> None:
+    tools: list[str] = []
+    if draw(st.integers(0, 3)) == 0:
+        rollout.item(draw(st.sampled_from(UNMODELED_ITEMS)), status="completed")
+    else:
+        tools = _modeled_items(draw, rollout)
     pending: list[tuple[str, str]] = []
     for tool in tools:
         expected.calls += 1
