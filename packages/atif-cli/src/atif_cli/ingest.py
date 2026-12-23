@@ -7,7 +7,14 @@ a trajectories document another tool wrote (``*.atif.jsonl``, such as the
 ``agent/trajectory.atif.jsonl`` of a harbor trial), an events document
 (``*.atif-e.jsonl``), or an ATIF v1 ``trajectory.json``. The official ``atif``
 SDK reads every one of them (:mod:`atif_duck.infrastructure.atif_documents`),
-so a file is recognized by its first line and never by its name.
+so a file is recognized by its first line and never by its name. A file may
+be plain, gzipped, or one zstd frame, which is how this command's own corpus
+stores a document.
+
+A file is someone else's until it is stored, so it is read under the SDK's
+default bounds (16 MiB a line, 512 MiB a document, 1 GiB in all), and a file
+larger than that is refused before it is held in memory. ``--raise-limits``
+reads under the bounds the lake's loader reads the corpus with.
 
 What it does with a document, in order:
 
@@ -55,8 +62,9 @@ if TYPE_CHECKING:
 #: The ingest corpus's directory under ``ATIF_SQL_CORPUS_BASE``.
 INGEST_CORPUS_NAME: Final = "ingest"
 
-#: What a directory argument is searched for: trajectories documents, plain or gzipped.
-DOCUMENT_GLOBS: tuple[str, ...] = ("*.atif.jsonl", "*.atif.jsonl.gz")
+#: What a directory argument is searched for: trajectories documents, plain,
+#: gzipped or zstd-compressed.
+DOCUMENT_GLOBS: tuple[str, ...] = ("*.atif.jsonl", "*.atif.jsonl.gz", "*.atif.jsonl.zst")
 
 STATUS_INGESTED: Final = "ingested"
 STATUS_UNCHANGED: Final = "unchanged"
@@ -182,21 +190,31 @@ def reload_refusal(document: list[dict[str, Any]], text: str) -> str | None:
 
 
 def ingest_documents(
-    files: list[Path], corpus_root: Path, *, strict: bool, materialized_at: str, version: str
+    files: list[Path],
+    corpus_root: Path,
+    *,
+    strict: bool,
+    materialized_at: str,
+    version: str,
+    raised_limits: bool = False,
 ) -> tuple[list[DocumentReport], list[str]]:
     """Store ``files`` in the corpus at ``corpus_root``; return each file's report and the sessions written.
 
     A file the SDK cannot read is reported as refused, and so is one its
     validator has an error for when ``strict`` is set. A session whose
     document the lake's loader would not read back (:func:`reload_refusal`)
-    is not written, and every file that contributed to it is reported as
-    refused with the reason. Every other session is stored, whatever else was
-    refused.
+    is not written, and neither is one the corpus could not store; every
+    file that contributed to such a session is reported as refused with the
+    reason. Every other session is stored, whatever else was refused.
+
+    A file is read under the SDK's default bounds, or under the lake loader's
+    raised ones with ``raised_limits``.
     """
     import hashlib
 
     from atif_corpus.application.ingest import (
         IngestedSession,
+        InvalidIngestSessionError,
         pending_sessions,
         set_pending_sessions,
         write_ingested_session,
@@ -212,6 +230,7 @@ def ingest_documents(
     from atif_duck.infrastructure.atif_documents import (
         SEVERITY_ERROR,
         DocumentRefusedError,
+        read_document_bytes,
         records_from_bytes,
         validate_bytes,
     )
@@ -225,13 +244,13 @@ def ingest_documents(
         report = DocumentReport(path=str(path))
         reports.append(report)
         try:
-            data = path.read_bytes()
-            for finding in validate_bytes(data):
+            data = read_document_bytes(path, raised_limits=raised_limits)
+            for finding in validate_bytes(data, raised_limits=raised_limits):
                 report.findings[finding.severity] = report.findings.get(finding.severity, 0) + 1
             if strict and report.findings.get(SEVERITY_ERROR):
                 report.reason = "the ATIF validator reported an error, and --strict refuses one"
                 continue
-            loaded = records_from_bytes(data, name=path.name)
+            loaded = records_from_bytes(data, name=path.name, raised_limits=raised_limits)
             parts = split_sessions(loaded.records)
         except (DocumentRefusedError, SessionDocumentError, OSError) as exc:
             report.reason = str(exc)
@@ -280,9 +299,15 @@ def ingest_documents(
         if reason is not None:
             refused[session_id] = reason
             continue
-        write_ingested_session(
-            layout, session, materialized_at=materialized_at, converter_version=version
-        )
+        try:
+            write_ingested_session(
+                layout, session, materialized_at=materialized_at, converter_version=version
+            )
+        except (OSError, InvalidIngestSessionError) as exc:
+            # One session the corpus cannot hold is that session's refusal,
+            # not the end of the run: the others are stored and synced.
+            refused[session_id] = f"it could not be stored ({type(exc).__name__}: {exc})"
+            continue
         written.append(session_id)
     if pending:
         set_pending_sessions(layout, [*owed, *written])
@@ -391,6 +416,7 @@ def ingest(
     corpus_root: Path | None = None,
     lake_root: Path | None = None,
     strict: bool = False,
+    raise_limits: Annotated[bool, cyclopts.Parameter(negative="")] = False,
     lake: Annotated[bool, cyclopts.Parameter(negative="--no-lake")] = True,
     fmt: Annotated[OutputFormat, cyclopts.Parameter(name="--format")] = OutputFormat.AUTO,
 ) -> None:
@@ -398,8 +424,8 @@ def ingest(
 
     Takes ATIF v2 trajectories documents (``*.atif.jsonl``), ATIF v2 events
     documents (``*.atif-e.jsonl``) and ATIF v1 trajectories
-    (``trajectory.json``), plain or gzipped, read through the official ``atif``
-    SDK. Each session is stored as one ATIF v2 trajectories document in the
+    (``trajectory.json``), plain, gzipped or zstd-compressed, read through the
+    official ``atif`` SDK. Each session is stored as one ATIF v2 trajectories document in the
     ingest corpus and upserted on its ``session_id``: a file ingested twice
     changes nothing, a newer copy of a trajectory replaces the older one, and
     a session whose trajectories arrive in several files ends as one session.
@@ -432,9 +458,9 @@ def ingest(
     ----------
     paths
         Files and directories. A file is read whatever its name. A directory
-        is searched at any depth for ``*.atif.jsonl`` and ``*.atif.jsonl.gz``,
-        so a harbor job directory can be given whole; an events document or a
-        v1 trajectory is ingested only when it is named.
+        is searched at any depth for ``*.atif.jsonl``, ``*.atif.jsonl.gz`` and
+        ``*.atif.jsonl.zst``, so a harbor job directory can be given whole; an
+        events document or a v1 trajectory is ingested only when it is named.
     corpus_root
         The corpus the sessions are stored in. Default: ``ingest`` under
         ``ATIF_SQL_CORPUS_BASE`` (``~/.atif-sql/corpus/ingest``).
@@ -446,6 +472,13 @@ def ingest(
         the errors are counted in the output: the specification asks a reader
         to accept documents its strict schema rejects, such as one with an
         unknown record type.
+    raise_limits
+        Read each file under the bounds the lake's loader reads the corpus
+        with (128 MiB a line, 8 GiB a document) rather than the SDK's defaults
+        (16 MiB a line, 512 MiB a document, 1 GiB in all). A file over the
+        bound in force is refused. The defaults are the safe choice for a file
+        from somewhere else: compressed input expands to whatever the bound
+        allows, and all of it is held in memory.
     lake
         Write the changed sessions to the lake (the default), with every
         session an earlier run left owed. ``--no-lake`` only stores them and
@@ -474,7 +507,12 @@ def ingest(
 
     root = corpus_root if corpus_root is not None else default_ingest_corpus_root()
     reports, written = ingest_documents(
-        files, root, strict=strict, materialized_at=now_iso(), version=version_of("atif-sql")
+        files,
+        root,
+        strict=strict,
+        materialized_at=now_iso(),
+        version=version_of("atif-sql"),
+        raised_limits=raise_limits,
     )
     lake_outcome = _sync_lake(root, lake_root, write=lake)
     refused = [report for report in reports if report.status == STATUS_REFUSED]

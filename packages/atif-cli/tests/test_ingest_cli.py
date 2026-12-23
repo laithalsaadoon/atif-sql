@@ -180,6 +180,102 @@ class TestStoring:
         assert meta["session_key"] == key
 
 
+class TestWhatIsRead:
+    """Which files ``ingest`` reads, and under which bounds."""
+
+    def test_a_zstd_document_is_found_in_a_directory_and_read(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], ingest_root: Path
+    ) -> None:
+        import zstandard
+
+        job = tmp_path / "job" / "trial-1" / "agent"
+        job.mkdir(parents=True)
+        packed = job / "trajectory.atif.jsonl.zst"
+        packed.write_bytes(zstandard.ZstdCompressor().compress(REFERENCE.read_bytes()))
+        files, _ = discover_documents([tmp_path / "job"])
+        assert files == [packed]
+        report = _ingest(capsys, tmp_path / "job")
+        (document,) = report["documents"]
+        assert (document["status"], document["format"]) == ("ingested", "v2_trajectories")
+        assert document["sessions"] == [REFERENCE_SESSION]
+
+    def test_ingest_reads_the_documents_it_stores(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], ingest_root: Path
+    ) -> None:
+        """A corpus's own session file goes into another corpus as the same session."""
+        _ingest(capsys, REFERENCE)
+        stored = ingest_root / "sessions" / REFERENCE_SESSION / "trajectory.atif.jsonl.zst"
+        report = _ingest(capsys, stored, corpus_root=tmp_path / "copy")
+        assert [d["status"] for d in report["documents"]] == ["ingested"]
+        copy = tmp_path / "copy" / "sessions" / REFERENCE_SESSION
+        first = json.loads((copy / "meta.json").read_text())["document_sha256"]
+        second = json.loads((stored.parent / "meta.json").read_text())["document_sha256"]
+        assert first == second
+
+    def test_a_line_over_the_sdks_default_is_refused_unless_the_limits_are_raised(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        lines = REFERENCE.read_text(encoding="utf-8").splitlines()
+        records = [json.loads(line) for line in lines]
+        step = next(record for record in records if record["type"] == "step")
+        step["step"]["content"] = [{"type": "text", "text": "x" * (17 * 1024 * 1024)}]
+        big = tmp_path / "big.atif.jsonl"
+        big.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+        code, report = _run(capsys, ingest, [big], corpus_root=tmp_path / "default")
+        assert code == EXIT_CODES["validation_error"]
+        (document,) = report["documents"]
+        assert document["status"] == "refused"
+        assert "LimitExceededError" in document["reason"]
+        assert not (tmp_path / "default" / "sessions").exists()
+        raised = _ingest(capsys, big, corpus_root=tmp_path / "raised", raise_limits=True)
+        assert [d["status"] for d in raised["documents"]] == ["ingested"]
+
+    def test_a_session_id_as_long_as_a_file_name_is_stored_under_a_digest(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], ingest_root: Path
+    ) -> None:
+        key = "s" * 250
+        source = tmp_path / "long.atif.jsonl"
+        source.write_text(REFERENCE.read_text().replace(REFERENCE_SESSION, key), encoding="utf-8")
+        report = _ingest(capsys, source)
+        (name,) = report["documents"][0]["sessions"]
+        assert name.startswith(DIGEST_PREFIX)
+        meta = json.loads((ingest_root / "sessions" / name / "meta.json").read_text())
+        assert meta["session_key"] == key
+
+    def test_a_session_the_corpus_cannot_store_is_refused_and_the_rest_is_stored(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        ingest_root: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from atif_corpus.application import ingest as corpus_ingest
+
+        real_write = corpus_ingest.write_ingested_session
+
+        def write(layout: Any, session: Any, **kwargs: Any) -> None:
+            if session.session_id == REFERENCE_SESSION:
+                raise OSError(36, "File name too long")
+            real_write(layout, session, **kwargs)
+
+        monkeypatch.setattr(corpus_ingest, "write_ingested_session", write)
+        code, report = _run(
+            capsys, ingest, [REFERENCE, VALID / "standalone-single" / "input.atif.jsonl"]
+        )
+        assert code == EXIT_CODES["validation_error"]
+        first, second = report["documents"]
+        assert (first["status"], first["sessions"]) == ("refused", [])
+        assert "could not be stored" in first["reason"]
+        assert second["status"] == "ingested"
+        assert report["sessions_written"] == 1
+        assert len(list((ingest_root / "sessions").iterdir())) == 1
+        # What was not stored is not owed to the lake.
+        assert (
+            REFERENCE_SESSION
+            not in json.loads((ingest_root / "sink_pending.json").read_text())["session_ids"]
+        )
+
+
 class TestRefusals:
     def test_no_document_is_a_usage_error(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

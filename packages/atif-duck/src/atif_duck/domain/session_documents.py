@@ -53,6 +53,11 @@ _EXTENSION: Final = "extension"
 #: that cannot be a directory name (:mod:`atif_duck.domain.session_id`).
 DIGEST_PREFIX: Final = "x-"
 _DIGEST_CHARS: Final = 40
+#: The longest session key that is its own directory name. The session id
+#: boundary allows 255 characters, which is a whole file name on most file
+#: systems, and a writer needs room beside the name: the corpus stages a
+#: session as ``<name>.tmp-<pid>`` before it swaps it into place.
+KEY_NAME_MAX_CHARS: Final = 200
 
 
 class SessionDocumentError(ValueError):
@@ -62,12 +67,14 @@ class SessionDocumentError(ValueError):
 def directory_name(session_key: str) -> str:
     """The ``sessions/<name>/`` a session key is stored under.
 
-    The key itself when it passes the session id boundary, which every id
-    Claude Code and Codex write does. Otherwise ``x-`` and the first 40 hex
-    digits of the key's sha256: a key from another producer may hold a ``#``
-    or a path separator, and no outside text becomes a path unchecked.
+    The key itself when it passes the session id boundary and is at most
+    :data:`KEY_NAME_MAX_CHARS` long, which every id Claude Code and Codex
+    write is. Otherwise ``x-`` and the first 40 hex digits of the key's
+    sha256: a key from another producer may hold a ``#`` or a path separator,
+    or be as long as a file name may be, and no outside text becomes a path
+    unchecked.
     """
-    if session_id_rejection(session_key) is None:
+    if len(session_key) <= KEY_NAME_MAX_CHARS and session_id_rejection(session_key) is None:
         return session_key
     digest = hashlib.sha256(session_key.encode("utf-8", "surrogatepass")).hexdigest()
     return f"{DIGEST_PREFIX}{digest[:_DIGEST_CHARS]}"
@@ -251,6 +258,7 @@ def parse_document_text(text: str) -> list[dict[str, Any]]:
 
 __all__ = [
     "DIGEST_PREFIX",
+    "KEY_NAME_MAX_CHARS",
     "SessionDocumentError",
     "directory_name",
     "document_text",

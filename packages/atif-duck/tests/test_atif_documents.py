@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import copy
 import json
+import tracemalloc
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +43,7 @@ from spine_fixtures import (
 
 from atif_duck.domain.session_documents import (
     DIGEST_PREFIX,
+    KEY_NAME_MAX_CHARS,
     SessionDocumentError,
     directory_name,
     document_text,
@@ -68,6 +70,7 @@ from atif_duck.infrastructure.atif_documents import (
     SEVERITY_ERROR,
     UNNAMED_PREFIX,
     DocumentRefusedError,
+    read_document_bytes,
     records_from_bytes,
     records_from_file,
     records_from_v1,
@@ -175,6 +178,72 @@ class TestReading:
             if part.get("type") == "text"
         ]
         assert max(len(text) for text in texts) == SPEC_LINE_FLOOR + 1024
+
+    def test_a_file_from_elsewhere_is_read_under_the_sdks_own_bounds(self) -> None:
+        """The raised bounds are for a corpus's own documents; the default is the SDK's."""
+        records = read_records(VALID_TRAJECTORIES[-1])
+        step = next(record for record in records if record["type"] == "step")
+        step["step"]["content"] = [{"type": "text", "text": "x" * (SPEC_LINE_FLOOR + 1024)}]
+        data = document_text(records).encode("utf-8")
+        with pytest.raises(DocumentRefusedError, match="LimitExceededError"):
+            records_from_bytes(data, raised_limits=False)
+        assert any(
+            finding.severity == SEVERITY_ERROR
+            for finding in validate_bytes(data, raised_limits=False)
+        )
+        assert records_from_bytes(data, raised_limits=True).records
+
+    def test_a_zstd_frame_is_decompressed_and_a_plain_file_read_as_it_is(
+        self, tmp_path: Path
+    ) -> None:
+        import zstandard
+
+        plain = REFERENCE_TRAJECTORIES.read_bytes()
+        packed = tmp_path / "session.atif.jsonl.zst"
+        packed.write_bytes(zstandard.ZstdCompressor().compress(plain))
+        assert read_document_bytes(packed) == plain
+        assert read_document_bytes(REFERENCE_TRAJECTORIES) == plain
+        assert (
+            records_from_file(packed).records == records_from_file(REFERENCE_TRAJECTORIES).records
+        )
+        torn = tmp_path / "torn.zst"
+        torn.write_bytes(packed.read_bytes()[:-8])
+        with pytest.raises(DocumentRefusedError, match="an incomplete zstd frame"):
+            read_document_bytes(torn)
+
+    @pytest.mark.parametrize("compressed", [False, True])
+    def test_a_file_larger_than_the_bound_is_refused_before_it_is_held_whole(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compressed: bool
+    ) -> None:
+        """A small file that expands past the bound is stopped one byte after it."""
+        import atif
+        import zstandard
+
+        from atif_duck.infrastructure import atif_documents
+
+        bound = 1024 * 1024
+        monkeypatch.setattr(
+            atif_documents,
+            "_limits",
+            lambda *, raised=True: atif.ReadLimits(max_total_bytes=bound if not raised else 2**40),
+        )
+        whole = b"\n" * (64 * bound)
+        path = tmp_path / "big"
+        path.write_bytes(zstandard.ZstdCompressor().compress(whole) if compressed else whole)
+        del whole
+        tracemalloc.start()
+        try:
+            with pytest.raises(
+                DocumentRefusedError, match="larger than the reader's bound"
+            ) as info:
+                read_document_bytes(path, raised_limits=False)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert "--raise-limits" in str(info.value)
+        # 64 times the bound was on offer; a few chunks of it were ever held.
+        assert peak < 16 * bound
+        assert len(read_document_bytes(path, raised_limits=True)) == 64 * bound
 
     @pytest.mark.parametrize(
         "data", [b"", b"not json\n", b'{"type":"step"}\n', b'{"schema_version":"ATIF-v9.0"}\n']
@@ -681,6 +750,14 @@ class TestSessionDocuments:
             assert name.startswith(DIGEST_PREFIX), key
             assert name == directory_name(key)
         assert directory_name("run/1") != directory_name("run/2")
+
+    def test_a_key_too_long_to_leave_a_writer_room_is_stored_under_a_digest(self) -> None:
+        """A name of 255 characters is a whole file name: nothing can be staged beside it."""
+        assert directory_name("s" * KEY_NAME_MAX_CHARS) == "s" * KEY_NAME_MAX_CHARS
+        for length in (KEY_NAME_MAX_CHARS + 1, 250, 255):
+            name = directory_name("s" * length)
+            assert name.startswith(DIGEST_PREFIX), length
+            assert len(name) < KEY_NAME_MAX_CHARS
 
     def test_a_file_of_several_sessions_is_split_by_session(self) -> None:
         path = next(p for p in V1_CASES if p.parent.name == "subagent-multiple-embedded-v1.7")

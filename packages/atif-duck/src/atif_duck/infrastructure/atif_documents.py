@@ -68,17 +68,31 @@ FORMAT_V2_EVENTS: Final = "v2_events"
 #: The finding severity that refuses a document.
 SEVERITY_ERROR: Final = "ERROR"
 
-#: The reader's bounds, in bytes. The specification's floor for a line is 16
-#: MiB and the SDK's default for a document is 512 MiB; a long session with
-#: hundreds of subagents can be larger than that as one document. The line
-#: bound is the one the converter reads a transcript line under.
+#: The reader's RAISED bounds, in bytes: what the lake's loader reads a
+#: corpus's own stored documents under. The specification's floor for a line
+#: is 16 MiB and the SDK's default for a document is 512 MiB; a long session
+#: with hundreds of subagents can be larger than that as one document. The
+#: line bound is the one the converter reads a transcript line under.
+#:
+#: A file from anywhere else is read under the SDK's own defaults unless the
+#: caller raises them (``raised_limits``): a few megabytes of compressed
+#: input can expand to whatever the bound allows, and every byte read is
+#: then held as records.
 MAX_LINE_BYTES: Final = 128 * 1024 * 1024
 MAX_DOCUMENT_BYTES: Final = 8 * 1024 * 1024 * 1024
 
+#: The first four bytes of a zstd frame, and the most bytes its header takes.
+_ZSTD_MAGIC: Final = b"\x28\xb5\x2f\xfd"
+_ZSTD_HEADER_MAX_BYTES: Final = 18
+#: How much of a file is read, or decompressed, at a time while it is measured against its bound.
+_READ_CHUNK_BYTES: Final = 4 * 1024 * 1024
 
-def _limits() -> Any:
+
+def _limits(*, raised: bool = True) -> Any:
     import atif
 
+    if not raised:
+        return atif.ReadLimits()
     return atif.ReadLimits(
         max_line_bytes=MAX_LINE_BYTES,
         max_document_bytes=MAX_DOCUMENT_BYTES,
@@ -348,13 +362,72 @@ def records_from_v1(
     )
 
 
-def records_from_bytes(data: bytes, *, name: str = "document") -> LoadedDocument:
+def read_document_bytes(path: Path, *, raised_limits: bool = True) -> bytes:
+    """A document file's bytes, a zstd frame decompressed, and never more than the reader's bound.
+
+    The SDK reads plain and gzipped documents and bounds what a gzip stream
+    expands to. It does not read zstd, which is how this project stores a
+    document (``trajectory.atif.jsonl.zst``), so a file that starts with a
+    zstd frame is decompressed here, under the same bound. The file is read a
+    chunk at a time and the read stops one byte past the bound, so a file
+    larger than the reader would accept is refused before it is held whole.
+
+    Raises
+    ------
+    DocumentRefusedError
+        The file could not be read, is a zstd frame that ends before the size
+        its header records, or is larger than the bound.
+    """
+    import zstandard
+
+    bound = int(_limits(raised=raised_limits).max_total_bytes)
+    chunks: list[bytes] = []
+    size = 0
+    frame_bytes = -1
+    try:
+        with path.open("rb") as raw:
+            header = raw.read(_ZSTD_HEADER_MAX_BYTES)
+            compressed = header.startswith(_ZSTD_MAGIC)
+            if compressed:
+                # -1 when the frame does not record how much it holds.
+                frame_bytes = int(zstandard.frame_content_size(header))
+            raw.seek(0)
+            stream: Any = zstandard.ZstdDecompressor().stream_reader(raw) if compressed else raw
+            while size <= bound:
+                chunk = stream.read(min(_READ_CHUNK_BYTES, bound + 1 - size))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                size += len(chunk)
+    except (OSError, zstandard.ZstdError) as exc:
+        msg = f"{path.name}: {_brief(exc)}"
+        raise DocumentRefusedError(msg) from exc
+    if size > bound:
+        raising = (
+            "" if raised_limits else "; --raise-limits reads it under the lake loader's bounds"
+        )
+        msg = f"{path.name}: larger than the reader's bound of {bound} bytes{raising}"
+        raise DocumentRefusedError(msg)
+    if 0 <= frame_bytes != size:
+        # The decompressor returns what a cut-off frame held, without a word.
+        msg = f"{path.name}: an incomplete zstd frame ({size} of {frame_bytes} bytes)"
+        raise DocumentRefusedError(msg)
+    return b"".join(chunks)
+
+
+def records_from_bytes(
+    data: bytes, *, name: str = "document", raised_limits: bool = True
+) -> LoadedDocument:
     """Any ATIF document as v2 trajectory records: either major version, either v2 document type.
 
     A v1 trajectory goes through :func:`records_from_v1`. A v2 events document
     is consolidated by the SDK. A v2 trajectories document is read as it is.
     In every case an action with no canonical overlay is given one where a
     rule table knows the call. ``name`` only labels the error.
+
+    ``raised_limits`` picks the reader's bounds: the raised ones the lake's
+    loader reads a corpus under (the default), or the SDK's own for a file
+    from anywhere else.
 
     Raises
     ------
@@ -371,7 +444,7 @@ def records_from_bytes(data: bytes, *, name: str = "document") -> LoadedDocument
         findings.append(_finding(raw))
 
     try:
-        limits = _limits()
+        limits = _limits(raised=raised_limits)
         detected = atif.detect_format(io.BytesIO(data), limits=limits)
         if detected.kind == FORMAT_V1:
             loaded = atif.load(io.BytesIO(data), on_finding=collect, limits=limits)
@@ -401,23 +474,19 @@ def records_from_bytes(data: bytes, *, name: str = "document") -> LoadedDocument
     )
 
 
-def records_from_file(path: Path) -> LoadedDocument:
-    """:func:`records_from_bytes` over the file at ``path``, read whole.
+def records_from_file(path: Path, *, raised_limits: bool = True) -> LoadedDocument:
+    """:func:`records_from_bytes` over the file at ``path`` (:func:`read_document_bytes`).
 
     Raises
     ------
     DocumentRefusedError
         The file could not be read, or the SDK refused what it holds.
     """
-    try:
-        data = path.read_bytes()
-    except OSError as exc:
-        msg = f"{path.name}: {type(exc).__name__}"
-        raise DocumentRefusedError(msg) from exc
-    return records_from_bytes(data, name=path.name)
+    data = read_document_bytes(path, raised_limits=raised_limits)
+    return records_from_bytes(data, name=path.name, raised_limits=raised_limits)
 
 
-def validate_bytes(data: bytes) -> tuple[DocumentFinding, ...]:
+def validate_bytes(data: bytes, *, raised_limits: bool = True) -> tuple[DocumentFinding, ...]:
     """Every finding the SDK's validator has for a document's bytes, as they are on disk.
 
     A document the validator cannot read at all is one finding of severity
@@ -427,7 +496,8 @@ def validate_bytes(data: bytes) -> tuple[DocumentFinding, ...]:
     import atif
 
     try:
-        return tuple(_finding(raw) for raw in atif.validate_bytes(data, limits=_limits()))
+        limits = _limits(raised=raised_limits)
+        return tuple(_finding(raw) for raw in atif.validate_bytes(data, limits=limits))
     except (atif.AtifError, ValueError) as exc:
         return (
             DocumentFinding(
@@ -459,6 +529,7 @@ __all__ = [
     "DocumentFinding",
     "DocumentRefusedError",
     "LoadedDocument",
+    "read_document_bytes",
     "records_from_bytes",
     "records_from_file",
     "records_from_v1",
