@@ -137,6 +137,7 @@ from atif_converter.domain.v2.codex_calls import (
     CallPlan,
     item_outcome,
     plan_calls,
+    strict_loads,
 )
 from atif_converter.domain.v2.codex_step_keys import codex_step_keys
 from atif_converter.domain.v2.codex_usage import (
@@ -323,9 +324,14 @@ def typed_by_person(payload: dict[str, Any]) -> bool:
 
 
 def _arguments(raw: Any) -> dict[str, Any]:
-    """A call's arguments as an object: its JSON, else the text under ``input``."""
+    """A call's arguments as an object: its JSON, else the text under ``input``.
+
+    Arguments holding a number that is not finite are not JSON
+    (:func:`~atif_converter.domain.v2.codex_calls.strict_loads`), so they are
+    kept as the text the model wrote.
+    """
     try:
-        parsed = json.loads(raw)
+        parsed = strict_loads(raw)
     except (ValueError, TypeError, RecursionError):
         if isinstance(raw, str):
             return {"input": raw}
@@ -346,13 +352,14 @@ def _output_content(raw: Any) -> tuple[str | None, dict[str, Any] | None]:
 
     A JSON object yields its ``output`` (as JSON text when that is not a
     string, or the whole object when it has none); a list of content blocks
-    becomes their text; anything else is the output as written.
+    becomes their text; anything else is the output as written, and so is an
+    output holding a number that is not finite.
     """
     if raw is None:
         return None, None
     if isinstance(raw, str):
         try:
-            parsed = json.loads(raw)
+            parsed = strict_loads(raw)
         except (ValueError, RecursionError):
             return raw, None
     else:
@@ -951,6 +958,11 @@ class _Emitter:
         """A call a code-mode script made: a child action of the script's, whole in one event."""
         item = _obj(payload.get("item"))
         call = nested_tool_call(payload, parent)
+        # An MCP item can state its arguments as JSON text, which the model wrote.
+        stated = item.get("arguments")
+        arguments = call["arguments"]
+        if isinstance(stated, str) and item.get("type") != "CommandExecution":
+            arguments = _arguments(stated)
         outcome = item_outcome(item)
         content = nested_result_content(item)
         action_id = self._plan.action_ids[position]
@@ -971,7 +983,7 @@ class _Emitter:
                 "action_id": action_id,
                 "type": "tool",
                 "name": str(call["function_name"]),
-                "arguments": call["arguments"],
+                "arguments": arguments,
                 "parent_action_id": parent,
                 "start_time": start,
                 "end_time": end,

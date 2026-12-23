@@ -667,6 +667,98 @@ class TestTokens:
         assert "cost_source" not in metrics
 
 
+#: What Python's JSON parser reads and RFC 8259 has no place for.
+NOT_FINITE = ["NaN", "Infinity", "-Infinity", "1e999"]
+
+
+@pytest.mark.parametrize("literal", NOT_FINITE)
+class TestNumbersJsonCannotHold:
+    """Text a model or a tool wrote that holds a number ATIF refuses: it is kept as text."""
+
+    def test_a_function_calls_arguments(self, tmp_path: Path, literal: str) -> None:
+        arguments = f'{{"timeout": {literal}}}'
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Wait for it.")
+        rollout.item(
+            "function_call",
+            id="fc_0001",
+            name="exec_command",
+            arguments=arguments,
+            call_id="call_wait",
+            status="completed",
+        )
+        rollout.close("resp_1", usage_block(100, 5))
+        conversion, _report = convert(tmp_path, rollout.records)
+        action = Document(conversion.trajectories_document).action("call_wait")
+        assert action["arguments"] == {"input": arguments}
+        assert conversion.findings == ()
+
+    def test_a_custom_tool_calls_input(self, tmp_path: Path, literal: str) -> None:
+        source = f'{{"retries": {literal}}}'
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Configure it.")
+        rollout.item(
+            "custom_tool_call",
+            id="ctc_0001",
+            name="configure",
+            input=source,
+            call_id="call_configure",
+            status="completed",
+        )
+        rollout.close("resp_1", usage_block(100, 5))
+        conversion, _report = convert(tmp_path, rollout.records)
+        action = Document(conversion.trajectories_document).action("call_configure")
+        assert action["arguments"] == {"input": source}
+        assert conversion.findings == ()
+
+    def test_a_legacy_outputs_metadata(self, tmp_path: Path, literal: str) -> None:
+        output = (
+            f'{{"output": "ok", "metadata": {{"exit_code": 0, "duration_seconds": {literal}}}}}'
+        )
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("List the files.")
+        rollout.call("shell", {"command": ["ls"]}, "call_list")
+        rollout.respond("resp_1", usage_block(100, 5))
+        rollout.output("call_list", output)
+        rollout.token_count()
+        conversion, _report = convert(tmp_path, rollout.records)
+        action = Document(conversion.trajectories_document).action("call_list")
+        assert action["output"][0]["text"] == output
+        assert ours(action) == {"item_type": "function_call", "status": "completed", "exit_code": 0}
+        assert action["errored"] is False
+        assert conversion.findings == ()
+
+    def test_a_nested_calls_arguments(self, tmp_path: Path, literal: str) -> None:
+        arguments = f'{{"limit": {literal}}}'
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Search the docs.")
+        rollout.script("await tools.mcp__docs__search({limit: 1 / 0})", "call_script")
+        rollout.respond("resp_1", usage_block(100, 5))
+        rollout.event(
+            "item_completed",
+            turn_id="turn-1",
+            item={
+                "type": "McpToolCall",
+                "id": "exec-0001",
+                "server": "docs",
+                "tool": "search",
+                "status": "completed",
+                "arguments": arguments,
+                "result": {"content": [{"type": "text", "text": "found"}]},
+            },
+        )
+        rollout.output("call_script", "Script completed\nfound\n", custom=True)
+        rollout.token_count()
+        conversion, _report = convert(tmp_path, rollout.records)
+        action = Document(conversion.trajectories_document).action("exec-0001")
+        assert action["arguments"] == {"input": arguments}
+        assert conversion.findings == ()
+
+
 class TestCompressedRollout:
     @pytest.mark.parametrize("name", sorted(ROLLOUTS))
     def test_it_converts_to_the_same_bytes_as_the_plain_rollout(

@@ -52,6 +52,7 @@ of failure wins, and the item's exit code outranks the header's.
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -135,6 +136,32 @@ def _int(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def _refuse_constant(literal: str) -> Any:
+    raise ValueError(literal)
+
+
+def _finite_float(literal: str) -> float:
+    number = float(literal)
+    if not math.isfinite(number):
+        raise ValueError(literal)
+    return number
+
+
+def strict_loads(text: Any) -> Any:
+    """``text`` parsed as RFC 8259 JSON, which has no ``NaN``, no ``Infinity`` and no number past a float's range.
+
+    Python's parser reads all three, and ATIF refuses a document that holds
+    one. Text a model or a tool wrote is parsed with this, so such text is
+    not JSON to the emitter and takes the caller's path for text that is not.
+
+    Raises
+    ------
+        ValueError: ``text`` is not JSON, or holds a number that is not finite.
+        TypeError: ``text`` is not a string.
+    """
+    return json.loads(text, parse_constant=_refuse_constant, parse_float=_finite_float)
+
+
 def _parse_int(text: str) -> int | None:
     try:
         return int(text)
@@ -200,7 +227,11 @@ def _output_text(output: Any) -> str | None:
 
 
 def _legacy_metadata_outcome(output: str) -> Outcome | None:
-    """``{"output": ..., "metadata": {"exit_code": N}}``, the older output shape."""
+    """``{"output": ..., "metadata": {"exit_code": N}}``, the older output shape.
+
+    Only the integer is read, so a number elsewhere in the output that is not
+    finite does not cost the call its exit code.
+    """
     try:
         parsed = json.loads(output)
     except (json.JSONDecodeError, RecursionError):
@@ -522,4 +553,5 @@ __all__ = [
     "is_model_output",
     "item_outcome",
     "plan_calls",
+    "strict_loads",
 ]
