@@ -65,7 +65,9 @@ from atif_duck.domain.spine import (
     LAKE_DEPTH,
     LAKE_DOCUMENT_PATH,
     LAKE_PARENT_ACTION_KEY,
+    LAKE_PARENT_SUBAGENT_ID,
     LAKE_SESSION_ROOT,
+    LAKE_SPAWN_DEPTH,
     LAKE_STEP_ID,
     LAKE_STEP_KEY,
     LAKE_SUBAGENT_ID,
@@ -388,10 +390,14 @@ class SpineRowBuilder:
             if trajectory_id not in self._trajectories and trajectory_id not in order:
                 order.append(trajectory_id)
         depths = {tid: _depth(tid, self._trajectories) for tid in order}
-        subagents = {tid: _subagent(tid, self._trajectories) for tid in order}
+        spawns = {tid: _spawn_chain(tid, self._trajectories) for tid in order}
+        subagents = {tid: chain[0] if chain else None for tid, chain in spawns.items()}
         root = _session_root(order, self._trajectories)
         for trajectory_id, row in self._trajectories.items():
             row[LAKE_SESSION_ROOT] = trajectory_id == root
+            chain = spawns[trajectory_id]
+            row[LAKE_SPAWN_DEPTH] = len(chain)
+            row[LAKE_PARENT_SUBAGENT_ID] = chain[1] if len(chain) > 1 else None
 
         position = {tid: index for index, tid in enumerate(order)}
         keys = sorted(self._steps, key=lambda key: (position[key[0]], key[1]))
@@ -513,17 +519,24 @@ def _depth(trajectory_id: str, trajectories: Mapping[str, Mapping[str, Any]]) ->
     return depth
 
 
-def _subagent(trajectory_id: str, trajectories: Mapping[str, Mapping[str, Any]]) -> str | None:
-    """The nearest trajectory, this one or an ancestor, that was spawned as a subagent."""
+def _spawn_chain(trajectory_id: str, trajectories: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    """The trajectories spawned as subagents on the way up from this one, itself first if it is one.
+
+    The first is the subagent the trajectory's steps belong to
+    (:data:`~atif_duck.domain.spine.LAKE_SUBAGENT_ID`), the second the
+    subagent that spawned that one, and the length is how deep the
+    trajectory sits in subagents. Empty for the session's own thread.
+    """
+    chain: list[str] = []
     seen: set[str] = set()
     current: str | None = trajectory_id
     while current is not None and current not in seen:
         seen.add(current)
         row = trajectories.get(current)
         if row is not None and row.get("parent_reason") == SUBAGENT_REASON:
-            return current
+            chain.append(current)
         current = _parent(current, trajectories)
-    return None
+    return chain
 
 
 def _session_root(

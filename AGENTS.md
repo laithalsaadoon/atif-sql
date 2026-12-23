@@ -823,7 +823,11 @@ project's own, `extensions`.
   `lake_parent_action_key` is the key of the
   action that spawned a trajectory. `lake_subagent_id` is the nearest
   trajectory, a step's own or an ancestor, whose `parent_reason` is
-  `subagent`. A trajectory upgraded from ATIF v1 keeps every id as it is:
+  `subagent`. `lake_spawn_depth` counts the trajectories spawned as
+  subagents on the way up from a trajectory, itself included, and
+  `lake_parent_subagent_id` is the second of them: the `subagents` view's
+  `spawn_depth` and `parent_agent_id` for a native document, read from
+  lineage and never from `trajectory_depth`. A trajectory upgraded from ATIF v1 keeps every id as it is:
   those are the ids its session is embedded and narrated under. Each column
   is derived at load from the same document.
 - `lake_step_id` is stable for a session the converter wrote, which states

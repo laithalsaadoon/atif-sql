@@ -854,6 +854,17 @@ class TestSubagentLineage:
             "sub-2": "sub",
             "inner": "inner",
         }
+        # How deep each trajectory sits in subagents, and which subagent spawned its own.
+        rows = build_rows([(records, None)])
+        assert {
+            row["trajectory_id"]: (row["lake_spawn_depth"], row["lake_parent_subagent_id"])
+            for row in rows.tables["trajectories"]
+        } == {
+            "root": (0, None),
+            "sub": (1, None),
+            "sub-2": (1, None),
+            "inner": (2, "sub"),
+        }
 
     def test_a_parent_cycle_ends(self) -> None:
         records = [

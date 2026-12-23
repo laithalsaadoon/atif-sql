@@ -660,8 +660,70 @@ ROLLOVER_DOCUMENT: list[dict[str, Any]] = [
 ]
 
 
+def _lineage_document(*, depths: bool) -> list[dict[str, Any]]:
+    """A rollover, a subagent the thread spawned after it, that subagent's own subagent and rollover.
+
+    ``depths`` states each child's ``trajectory_depth``, which counts the
+    rollover too; without it the member is left out, as ATIF v2 allows.
+    """
+
+    def child(trajectory_id: str, parent: str, reason: str, depth: int, **members: Any) -> Any:
+        stated = {"trajectory_depth": depth} if depths else {}
+        return trajectory_record(
+            "lineage",
+            trajectory_id,
+            parent_trajectory_id=parent,
+            parent_reason=reason,
+            **stated,
+            **members,
+        )
+
+    def spawn(action_id: str, trajectory_id: str) -> dict[str, Any]:
+        return tool_action(
+            action_id,
+            name="invoke_subagent",
+            arguments={"prompt": "review"},
+            canonical={"type": "subagent", "subagent": {"trajectory_id": trajectory_id}},
+        )
+
+    return [
+        META_RECORD,
+        trajectory_record("lineage", "r1"),
+        step_record("lineage", "r1", 1, "user", "first ask"),
+        child("r2", "r1", "continuation", 1),
+        step_record("lineage", "r2", 1, "user", "second ask"),
+        step_record("lineage", "r2", 2, actions=[spawn("spawn-1", "sub")]),
+        child("sub", "r2", "subagent", 2, parent_action_id="spawn-1"),
+        step_record("lineage", "sub", 1, "user", "review"),
+        step_record("lineage", "sub", 2, actions=[spawn("spawn-2", "nested")]),
+        child("nested", "sub", "subagent", 3, parent_action_id="spawn-2"),
+        step_record("lineage", "nested", 1, "user", "review one file"),
+        child("sub-2", "sub", "continuation", 3),
+        step_record("lineage", "sub-2", 1, text="the review, after the subagent's own rollover"),
+    ]
+
+
 class TestSidechainLineage:
     """A step is a subagent's because its trajectory was spawned as one, not because it is deep."""
+
+    @pytest.mark.parametrize("depths", [True, False], ids=["depth-stated", "depth-left-out"])
+    def test_a_subagents_depth_and_parent_are_counted_in_spawns(
+        self, tmp_path: Path, depths: bool
+    ) -> None:
+        """The thread's subagent is a first-level one, though a rollover sits above it."""
+        con, _ = _document_lake(tmp_path, records={"lineage": _lineage_document(depths=depths)})
+        assert _all(
+            con,
+            "SELECT agent_id, spawn_depth, parent_agent_id, parent_tool_call_id, step_count "
+            "FROM subagents ORDER BY agent_id",
+        ) == [
+            ("nested", 2, "sub", "spawn-2", 1),
+            ("sub", 1, None, "spawn-1", 3),
+        ]
+        assert _all(con, "SELECT message FROM human_turns ORDER BY step_id") == [
+            ("first ask",),
+            ("second ask",),
+        ]
 
     def test_the_thread_after_a_context_rollover_is_still_the_sessions_own(
         self, tmp_path: Path

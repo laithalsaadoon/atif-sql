@@ -75,7 +75,8 @@ error, or one of the marks the SDK leaves for a v1 result. A v1 result with
 no call (the SDK keeps it as an action of its own) is a result row with no
 call row.
 
-Which steps are a subagent's. ``is_sidechain`` and ``agent_id`` follow
+Which steps are a subagent's. ``is_sidechain`` and ``agent_id``, and the
+``subagents`` view's ``spawn_depth`` and ``parent_agent_id``, follow
 lineage, not depth (:data:`~atif_duck.domain.spine.LAKE_SUBAGENT_ID`): a step
 belongs to the nearest trajectory, its own or an ancestor, whose
 ``parent_reason`` is ``subagent``. A ``continuation``, ``fork``, ``retry`` or
@@ -130,7 +131,9 @@ from atif_duck.domain.spine import (
     LAKE_ACTION_KEY,
     LAKE_DOCUMENT_PATH,
     LAKE_PARENT_ACTION_KEY,
+    LAKE_PARENT_SUBAGENT_ID,
     LAKE_SESSION_ROOT,
+    LAKE_SPAWN_DEPTH,
     LAKE_STEP_ID,
     LAKE_STEP_KEY,
     LAKE_SUBAGENT_ID,
@@ -443,15 +446,20 @@ def _trajectory_from(source: SpineSource) -> str:
     ``k`` holds, per session, the subagent trajectories as the JSON list a v1
     trajectory declares under ``extra.subagents``, for a session whose root
     carries no v1 ``extra`` of its own: the inverse of how the SDK turns a
-    v1.7 embedded subagent into a child trajectory.
+    v1.7 embedded subagent into a child trajectory. ``spawn_depth`` and
+    ``parent_agent_id`` follow lineage like ``agent_id`` does
+    (:data:`~atif_duck.domain.spine.LAKE_SPAWN_DEPTH`,
+    :data:`~atif_duck.domain.spine.LAKE_PARENT_SUBAGENT_ID`): a subagent the
+    thread spawned after a context rollover is a first-level one with no
+    parent agent, whatever its ``trajectory_depth``.
     """
     keys = source.join_columns
     trajectories = source.tables[TRAJECTORIES]
     children = (
         f"SELECT {', '.join(keys)}, to_json(struct_pack(subagents := list(struct_pack("  # noqa: S608  # nosec B608 - module constants only
         f"agent_id := trajectory_id, parent_tool_call_id := {LAKE_PARENT_ACTION_KEY}, "
-        "link_source := 'lineage', spawn_depth := trajectory_depth, "
-        "parent_agent_id := CASE WHEN trajectory_depth > 1 THEN parent_trajectory_id END) "
+        f"link_source := 'lineage', spawn_depth := {LAKE_SPAWN_DEPTH}, "
+        f"parent_agent_id := {LAKE_PARENT_SUBAGENT_ID}) "
         "ORDER BY start_time, trajectory_id))) AS extra "
         f"FROM {trajectories} WHERE parent_reason = 'subagent' GROUP BY {', '.join(keys)}"
     )

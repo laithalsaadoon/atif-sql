@@ -96,6 +96,19 @@ LAKE_DEPTH: Final = "lake_depth"
 #: it, not depth: a ``continuation``, ``fork``, ``retry`` or ``rewind`` child
 #: carries on its parent's thread and is no subagent, however deep it sits.
 LAKE_SUBAGENT_ID: Final = "lake_subagent_id"
+#: How many subagent spawns lie between the session's own thread and a
+#: trajectory, its own included: 0 on the session's own thread (a root, and a
+#: ``continuation``, ``fork``, ``retry`` or ``rewind`` of it), 1 on a subagent
+#: that thread spawned, 2 on a subagent of that one. Counted along
+#: ``parent_trajectory_id`` from each trajectory's ``parent_reason``, never
+#: read from ``trajectory_depth``, which counts every kind of child and which
+#: a producer may leave out.
+LAKE_SPAWN_DEPTH: Final = "lake_spawn_depth"
+#: The subagent that spawned the subagent a trajectory belongs to: the second
+#: trajectory with ``parent_reason: "subagent"`` on the way up from it, the
+#: trajectory itself counted. NULL for a subagent the session's own thread
+#: spawned, and for that thread.
+LAKE_PARENT_SUBAGENT_ID: Final = "lake_parent_subagent_id"
 #: True on the one trajectory a session's row in the ``sessions`` view is read from.
 LAKE_SESSION_ROOT: Final = "lake_session_root"
 #: The logical path of the stored document the row was loaded from.
@@ -162,6 +175,8 @@ LAKE_LOCAL_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         (LAKE_SESSION_ROOT, "BOOLEAN"),
         (LAKE_DOCUMENT_PATH, "VARCHAR"),
         (LAKE_PARENT_ACTION_KEY, "VARCHAR"),
+        (LAKE_SPAWN_DEPTH, "BIGINT"),
+        (LAKE_PARENT_SUBAGENT_ID, "VARCHAR"),
     ),
     STEPS: (
         (LAKE_STEP_ID, "BIGINT"),
@@ -366,7 +381,9 @@ __all__ = [
     "LAKE_DOCUMENT_PATH",
     "LAKE_LOCAL_COLUMNS",
     "LAKE_PARENT_ACTION_KEY",
+    "LAKE_PARENT_SUBAGENT_ID",
     "LAKE_SESSION_ROOT",
+    "LAKE_SPAWN_DEPTH",
     "LAKE_STEP_ID",
     "LAKE_STEP_KEY",
     "LAKE_SUBAGENT_ID",
