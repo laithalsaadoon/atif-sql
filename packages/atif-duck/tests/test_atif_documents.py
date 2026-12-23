@@ -844,6 +844,49 @@ class TestSessionKeys:
             ("sub", 1): "sub:ev-1",
         }
 
+    #: A converter-written step that states the record it is keyed by, and a
+    #: fork's copy of it.
+    _STATED: tuple[dict[str, Any], ...] = (
+        META_RECORD,
+        trajectory_record("s", "root"),
+        step_record(
+            "s",
+            "root",
+            1,
+            event_ids=["ev-1", "ev-1b"],
+            extensions={EXTENSION_NAMESPACE: {"primary_uuid": "ev-1b"}},
+        ),
+        step_record("s", "root", 2, event_ids=["ev-2"]),
+        trajectory_record("s", "fork", parent_trajectory_id="root", parent_reason="fork"),
+        step_record(
+            "s",
+            "fork",
+            1,
+            event_ids=["ev-1", "ev-1b"],
+            extensions={EXTENSION_NAMESPACE: {"primary_uuid": "ev-1b"}},
+            original_trajectory_id="root",
+            original_trajectory_reason="fork",
+        ),
+    )
+
+    def test_a_step_is_keyed_by_the_record_it_states(self) -> None:
+        """The stated record is the key of the session's own step, never of a copy of it."""
+        rows = build_rows([(self._STATED, None)])
+        assert _keys(rows.tables["steps"], "lake_step_key") == {
+            ("root", 1): "ev-1b",
+            ("root", 2): "ev-2",
+            ("fork", 1): "fork:ev-1",
+        }
+
+    def test_a_session_stored_from_a_document_keeps_its_scope_whatever_a_step_states(self) -> None:
+        """Two stored documents may state one record id; each step key still starts with its session."""
+        rows = build_rows([(self._STATED, None)], step_key_scope="stored-a")
+        assert _keys(rows.tables["steps"], "lake_step_key") == {
+            ("root", 1): "stored-a:ev-1",
+            ("root", 2): "stored-a:ev-2",
+            ("fork", 1): "stored-a:fork:ev-1",
+        }
+
     def test_a_copied_step_never_takes_the_key_of_the_step_it_copies(self) -> None:
         copy_of = {"original_trajectory_id": "root", "original_trajectory_reason": "fork"}
         rows = build_rows(

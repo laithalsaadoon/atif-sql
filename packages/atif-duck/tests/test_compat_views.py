@@ -58,6 +58,7 @@ from atif_duck.domain.raw_readers import (
     RAW_TOOL_RESULTS,
     RAW_TRAJECTORIES,
 )
+from atif_duck.domain.spine import EXTENSION_NAMESPACE
 from atif_duck.infrastructure.lake import (
     LakeCorpus,
     LakeLayout,
@@ -877,6 +878,49 @@ class TestSessionCost:
         con = _document_views(tmp_path, path, {"fork-session": document})
         ((total,),) = _all(con, "SELECT total_cost_usd FROM sessions")
         assert total == pytest.approx(0.01 + 0.01 + 0.005)
+
+    @pytest.mark.parametrize("path", DOCUMENT_READ_PATHS)
+    def test_a_step_outside_the_numbered_list_still_costs_what_it_states(
+        self, tmp_path: Path, path: str
+    ) -> None:
+        """A native step with no number in its session is no copy: its cost is the session's."""
+        document = self._without_step_costs(copied_only=True)
+        for record in document:
+            step = record.get("step")
+            if step is None or "original_trajectory_id" in step:
+                continue
+            if (record["trajectory_id"], step["step_id"]) != ("fork", 3):
+                step["extensions"] = {EXTENSION_NAMESPACE: {"session_step_id": step["step_id"]}}
+        con = _document_views(tmp_path, path, {"fork-session": document})
+        assert _all(con, "SELECT step_id FROM steps ORDER BY step_id") == [(1,), (2,), (3,)]
+        ((total,),) = _all(con, "SELECT total_cost_usd FROM sessions")
+        assert total == pytest.approx(0.01 + 0.01 + 0.005)
+
+    @pytest.mark.parametrize("path", DOCUMENT_READ_PATHS)
+    def test_the_first_source_uuid_of_a_stored_document_is_its_scoped_key(
+        self, tmp_path: Path, path: str
+    ) -> None:
+        """A record id two stored documents state as a step's key names neither step alone."""
+        documents = {}
+        for session_id in ("stated-a", "stated-b"):
+            documents[session_id] = [
+                META_RECORD,
+                trajectory_record(session_id, "root"),
+                step_record(
+                    session_id,
+                    "root",
+                    1,
+                    event_ids=["ev-1", "ev-1b"],
+                    extensions={EXTENSION_NAMESPACE: {"primary_uuid": "ev-1b"}},
+                ),
+            ]
+        con = _document_views(tmp_path, path, documents)
+        assert _all(
+            con, "SELECT session_id, CAST(source_uuids AS VARCHAR[]) FROM steps ORDER BY 1"
+        ) == [
+            ("stated-a", ["stated-a:ev-1", "ev-1b"]),
+            ("stated-b", ["stated-b:ev-1", "ev-1b"]),
+        ]
 
     @pytest.mark.parametrize("path", DOCUMENT_READ_PATHS)
     def test_a_cost_stated_per_trajectory_only_is_not_split_by_guessing(
