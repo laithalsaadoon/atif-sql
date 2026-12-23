@@ -46,13 +46,19 @@ proofs are out of scope for the workspace.
                                    #  harbor_version, converter_version, converter_schema,
                                    #  materialized_at,
                                    #  agent, source_present, source_removed_at?,
-                                   #  source_archive?, atif_findings?,
+                                   #  source_archive?, atif_findings?, atif_sdk_version?,
                                    #  columnar_schema? (old layout)}
                                    #  harbor_version: the harbor release the vendored
                                    #  ATIF v1 models match; it says nothing about the
                                    #  stored document, whose `meta` record names its
                                    #  own version. atif_findings: {rule: count}, the
-                                   #  validator warnings the document was stored with
+                                   #  validator warnings the document was stored with.
+                                   #  atif_sdk_version: the release of the official
+                                   #  `atif` SDK that consolidated and validated the
+                                   #  stored document (the release stamped into its
+                                   #  built-in canonical overlays). Provenance, never
+                                   #  compared: a patch release of the SDK re-converts
+                                   #  nothing
     source/<path>.zst              # raw source archive: one zstd file per source file,
                                    #  <path> relative to the main transcript's parent
     (old layout only, until `atif-sql corpus slim` compresses it:)

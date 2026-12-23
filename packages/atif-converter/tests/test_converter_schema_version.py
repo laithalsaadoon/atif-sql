@@ -26,6 +26,8 @@ from __future__ import annotations
 import ast
 import hashlib
 import re
+import tomllib
+from importlib import metadata
 from pathlib import Path
 
 from atif_converter.domain import schema_version
@@ -34,9 +36,18 @@ from atif_converter.domain.schema_version import CONVERTER_SCHEMA_VERSION
 #: The reviewed pair. Update BOTH in the commit that changes converter code:
 #: the version only when output can change, the digest always.
 PINNED_VERSION = 21
-PINNED_SOURCE_DIGEST = "03328d94c2de881fd3c03b73f1a63e8082bd8acb2f0de469563bd376d9ec6bc7"
+PINNED_SOURCE_DIGEST = "6a7351eaf153125d4cd12378289bdc633cf30bc33042faa9294f567d2a9e0115"
 
-_SRC = Path(__file__).resolve().parents[1] / "src" / "atif_converter"
+#: The range of the official ``atif`` SDK the pair above was reviewed against:
+#: every patch release of ONE minor release. The SDK consolidates the events and
+#: stamps its release into the canonical overlays its own table makes, so its
+#: minor release is part of what decides the stored bytes. A patch release
+#: re-converts nothing (``meta.json`` records which one stored a session); a
+#: move of this range is reviewed like a code change.
+PINNED_SDK_RANGE = "atif[pydantic]>=2.0,<2.1"
+
+_PACKAGE = Path(__file__).resolve().parents[1]
+_SRC = _PACKAGE / "src" / "atif_converter"
 
 
 def _strip_docstrings(tree: ast.AST) -> ast.AST:
@@ -80,6 +91,32 @@ def test_converter_code_matches_the_reviewed_digest() -> None:
         f"    PINNED_VERSION = {CONVERTER_SCHEMA_VERSION}\n"
         f'    PINNED_SOURCE_DIGEST = "{actual}"'
     )
+
+
+def test_the_sdk_range_is_the_reviewed_one() -> None:
+    manifest = tomllib.loads((_PACKAGE / "pyproject.toml").read_text(encoding="utf-8"))
+    declared = [
+        requirement
+        for requirement in manifest["project"]["dependencies"]
+        if requirement.startswith("atif[")
+    ]
+    assert declared == [PINNED_SDK_RANGE], (
+        "The range of the atif SDK the converter depends on changed.\n"
+        "The SDK consolidates every document and stamps its release into the canonical "
+        "overlays, so another minor release can alter stored bytes for the same source. "
+        "If it can, bump CONVERTER_SCHEMA_VERSION in "
+        "src/atif_converter/domain/schema_version.py (every corpus session re-converts on "
+        "the next materialize). Then set, in this file:\n"
+        f'    PINNED_SDK_RANGE = "{declared[0] if declared else ""}"'
+    )
+
+
+def test_the_reviewed_range_is_one_minor_release_and_holds_the_installed_sdk() -> None:
+    matched = re.fullmatch(r"atif\[pydantic\]>=(\d+)\.(\d+),<(\d+)\.(\d+)", PINNED_SDK_RANGE)
+    assert matched is not None
+    major, minor, top_major, top_minor = (int(part) for part in matched.groups())
+    assert (top_major, top_minor) == (major, minor + 1)
+    assert metadata.version("atif").startswith(f"{major}.{minor}.")
 
 
 def history_versions(module_docstring: str) -> list[int]:

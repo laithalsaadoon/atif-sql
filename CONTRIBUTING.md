@@ -656,6 +656,15 @@ Two modules import it, inside function bodies: `atif_converter/infrastructure/at
 when starting the CLI imports it, and `packages/atif-converter/tests/test_atif_adapters.py` fails
 when a second module of the converter does.
 
+The range is one minor release on purpose. The SDK consolidates every document and stamps its
+release into the canonical overlays its own table makes, so its minor release is part of what
+decides the stored bytes. `packages/atif-converter/tests/test_converter_schema_version.py` pins the
+range beside `CONVERTER_SCHEMA_VERSION` and the source digest: moving it is reviewed like a code
+change, with the same question (can a stored byte change?) and the same answer (bump the schema
+version). A patch release inside the range re-converts nothing. `meta.json` records the release
+each session was stored with (`atif_sdk_version`), and the release watch runs the oracle against
+a new release, so a patch release that changes output shows up there as drift.
+
 **One loader, and no other reader of a stored document.** `materialize` stores a session as one
 ATIF v2 trajectories document, and every read path (the lake load, a query with no lake, `read`,
 `analyze`, `embed`) loads it through `atif_duck.infrastructure.lake._stage_session`. Don't add a

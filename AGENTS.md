@@ -566,7 +566,9 @@ copy of the queryable rows:
   document it was consolidated from is not stored: it's a function of the
   source archive, and `atif-sql export <session> --to atif-events` makes it
   again. `meta.json` records `atif_findings`, the validator warnings the
-  document was stored with (rule and count), and `harbor_version`, which
+  document was stored with (rule and count), `atif_sdk_version`, the release
+  of the `atif` SDK that consolidated and validated it (provenance: a patch
+  release re-converts nothing), and `harbor_version`, which
   names the harbor release the vendored ATIF v1 models match and says nothing
   about the stored document. Each `.zst` is one zstd frame whose content size
   is in its header (`atif_corpus.infrastructure.atomic`). The names live in

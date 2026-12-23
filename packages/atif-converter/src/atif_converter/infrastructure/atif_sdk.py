@@ -72,6 +72,13 @@ def _finding(raw: Any) -> SdkFinding:
     )
 
 
+def sdk_version() -> str:
+    """The release of the SDK this process runs: what a built-in canonical overlay is stamped with."""
+    import atif
+
+    return str(atif.__version__)
+
+
 def _limits() -> Any:
     import atif
 
@@ -92,7 +99,7 @@ class _ActionNormalizer:
         import atif
 
         self._builtin = atif.BuiltinActionNormalizer()
-        self._builtin_version = str(atif.__version__)
+        self._builtin_version = sdk_version()
 
     def normalize(self, action: Any) -> Any:
         """The canonical overlay for ``action``, or ``None`` when no table knows the call."""
@@ -418,6 +425,7 @@ __all__ = [
     "adapter_result",
     "consolidate_events",
     "downgrade_to_v1",
+    "sdk_version",
     "strict_findings",
     "validate_document",
 ]

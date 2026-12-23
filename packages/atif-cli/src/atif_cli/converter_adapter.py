@@ -48,6 +48,10 @@ Mapping decisions (V2Conversion -> ConversionOutput):
   :class:`~atif_converter.infrastructure.source_archive.SourceArchiveWriter`
   wrote into ``archive_dir`` while the use case re-verified its input, so the
   archive holds the parsed bytes and costs no extra open of a transcript.
+* ``sdk_version``      <- the release of the ``atif`` SDK this process runs,
+  the one that consolidated and validated the document and whose name is
+  stamped into its built-in canonical overlays. ``meta.json`` records it as
+  ``atif_sdk_version``.
 * ``EmptySessionError`` -> :class:`atif_corpus.domain.ports.EmptySourceError`:
   the port's "nothing to convert" verdict, which materialize records instead
   of retrying every pass.
@@ -61,9 +65,21 @@ documented port contract), so one invalid document degrades to a per-session
 failure line instead of a stored artifact no reader should trust. A finding at
 WARNING severity leaves a valid document: it is stored, the rule is recorded
 in the session's ``meta.json`` and the pass names the session. Storing it is
-what keeps a rule a later SDK release adds from stopping every new session.
-An events stream the SDK cannot consolidate at all raises the converter's
-``ConsolidationError``, a ``DomainError`` like any other conversion failure.
+what keeps a WARNING rule a later SDK release adds from stopping every new
+session. An events stream the SDK cannot consolidate at all raises the
+converter's ``ConsolidationError``, a ``DomainError`` like any other
+conversion failure.
+
+A LATER SDK RELEASE. The converter's dependency range admits every patch
+release of one minor release of the SDK, and the verdict is always the
+installed release's. A patch release that adds an ERROR rule refuses, from
+then on, each session whose document trips it, and that is the posture on
+purpose: the corpus holds only documents the SDK that reads them calls
+valid, and a refusal loses nothing. The session is named under ``failed``
+with the rule, the generation an earlier pass stored stays in place and
+readable, the source is untouched, and every later pass tries again, so the
+session converts as soon as the emitter or the SDK is corrected. Which
+release judged a stored document is in its ``meta.json``.
 
 NOTE: importing this module imports the converter's use cases, so it must
 only be imported inside command bodies — never at ``atif_cli.app`` module top
@@ -78,6 +94,7 @@ from atif_converter.application.emit_claude_code import emit_claude_code_v2
 from atif_converter.application.emit_codex import emit_codex_v2
 from atif_converter.domain.agents import DEFAULT_AGENT, AgentSource
 from atif_converter.domain.errors import ConversionError, EmptySessionError
+from atif_converter.infrastructure.atif_sdk import sdk_version
 from atif_converter.infrastructure.source_archive import SourceArchiveWriter
 from atif_corpus.domain.ports import (
     ArchivedSource,
@@ -203,6 +220,7 @@ class RealConverter:
                 )
             ),
             findings=tuple(finding.rule for finding in conversion.findings),
+            sdk_version=sdk_version(),
         )
 
 

@@ -86,7 +86,9 @@ Three more rules decide what a pass converts:
   it) or ``columnar_schema`` (when the caller expects one) than this pass would
   stamp is stale even though no source byte moved. ``converter_version`` is the
   release version and is provenance only, so a release that changes no output
-  re-converts nothing. A caller that passes no ``converter_schema`` gets
+  re-converts nothing, and so is ``atif_sdk_version``, the release of the
+  ``atif`` SDK the converter says it used: a patch release of the SDK
+  re-converts nothing either. A caller that passes no ``converter_schema`` gets
   ``converter_version`` compared instead. A source-removed session that is
   stale this way, and has an archive, is re-converted from its restored
   archive; the archive itself carries over.
@@ -494,6 +496,14 @@ def read_empty_sessions(path: Path) -> dict[str, dict[str, Any]]:
 #: to say about, which is every document but a rare one.
 META_FINDINGS_KEY = "atif_findings"
 
+#: The ``meta.json`` key under which a session records the release of the
+#: official ``atif`` SDK its stored document was consolidated and validated
+#: with. Provenance, like ``converter_version``: it is never compared, so a
+#: patch release of the SDK re-converts nothing. The SDK's minor release
+#: moves only with the converter's dependency range, which is reviewed with
+#: ``converter_schema``.
+META_SDK_VERSION_KEY = "atif_sdk_version"
+
 #: The keys ``meta.json`` always carries (or may carry, for the last four),
 #: owned by this use case. An artifact producer may add keys but never these:
 #: a producer that could overwrite ``session_id`` or ``agent`` could silently
@@ -512,6 +522,7 @@ _META_CONTRACT_KEYS: frozenset[str] = frozenset(
         "source_removed_at",
         META_SOURCE_ARCHIVE_KEY,
         META_FINDINGS_KEY,
+        META_SDK_VERSION_KEY,
     }
 )
 
@@ -743,6 +754,9 @@ def _write_session(
                 "harbor_version": harbor_version,
                 "converter_version": converter_version,
                 **({} if converter_schema is None else {_CONVERTER_SCHEMA_KEY: converter_schema}),
+                **(
+                    {} if output.sdk_version is None else {META_SDK_VERSION_KEY: output.sdk_version}
+                ),
                 "materialized_at": materialized_at,
                 # WHICH agent wrote the transcript this artifact set came from.
                 # A corpus root holds one agent's sessions by construction (the

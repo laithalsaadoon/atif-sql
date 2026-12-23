@@ -8,10 +8,13 @@ import json
 from pathlib import Path
 
 import pytest
+from cli_fixtures import write_synthetic_session
 
 from atif_cli.converter_adapter import DocumentFindingsError, RealConverter
 from atif_converter.application.v2_conversion import V2Conversion
 from atif_converter.domain.fidelity import FidelityGap, LossReport, RecordType
+from atif_converter.domain.v2 import EXTENSION_NAMESPACE
+from atif_converter.domain.v2.canonical_gap import BUILTIN_NORMALIZER_NAME, NORMALIZER_KEY
 from atif_converter.infrastructure.atif_sdk import (
     SEVERITY_ERROR,
     SEVERITY_WARNING,
@@ -82,6 +85,31 @@ class TestAdapterMapping:
         assert output.loss_report_dict["gaps_observed"] == ["non_message_records_dropped"]
         # Fully JSON-serializable — the corpus writer json.dumps this verbatim.
         json.dumps(output.loss_report_dict)
+
+    def test_the_output_names_the_sdk_release_that_made_the_document(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import atif
+
+        monkeypatch.setattr("atif_cli.converter_adapter.emit_claude_code_v2", _stub())
+        output = RealConverter().convert(Path("s-1.jsonl"))
+        assert output.sdk_version == atif.__version__
+
+    def test_the_release_it_names_is_the_one_stamped_into_the_documents_overlays(
+        self, tmp_path: Path
+    ) -> None:
+        session = write_synthetic_session(tmp_path, "00000000-0000-7000-8000-000000000015")
+        output = RealConverter().convert(session)
+        stamped = {
+            action["canonical"]["extensions"][EXTENSION_NAMESPACE][NORMALIZER_KEY]["version"]
+            for line in output.trajectory_document.splitlines()
+            for record in [json.loads(line)]
+            if record["type"] == "step"
+            for action in record["step"].get("actions", [])
+            if action["canonical"]["extensions"][EXTENSION_NAMESPACE][NORMALIZER_KEY]["name"]
+            == BUILTIN_NORMALIZER_NAME
+        }
+        assert stamped == {output.sdk_version}
 
     def test_a_document_the_validator_calls_invalid_raises_instead_of_materializing(
         self, monkeypatch: pytest.MonkeyPatch

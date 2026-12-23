@@ -123,6 +123,39 @@ class TestFirstPass:
         assert sum(f.endswith(".meta.json") for f in meta["source_files"]) == 1
         assert any("workflows/wf_001" in f for f in meta["source_files"])
 
+    def test_meta_json_records_the_sdk_release_the_converter_names(
+        self, source_root: Path, corpus_root: Path
+    ) -> None:
+        write_session(source_root, SESSION_A, mtime_ns=STALE_NS)
+        run(source_root, corpus_root, FakeConverter(sdk_version="2.0.7"))
+
+        meta = json.loads(CorpusLayout(corpus_root=corpus_root).meta_path(SESSION_A).read_text())
+        assert meta["atif_sdk_version"] == "2.0.7"
+
+    def test_a_converter_that_names_no_sdk_release_records_none(
+        self, source_root: Path, corpus_root: Path
+    ) -> None:
+        write_session(source_root, SESSION_A, mtime_ns=STALE_NS)
+        run(source_root, corpus_root, FakeConverter())
+
+        meta = json.loads(CorpusLayout(corpus_root=corpus_root).meta_path(SESSION_A).read_text())
+        assert "atif_sdk_version" not in meta
+
+    def test_a_session_stored_under_another_sdk_release_is_not_converted_again(
+        self, source_root: Path, corpus_root: Path
+    ) -> None:
+        """The SDK release is provenance: a patch release re-converts no corpus."""
+        write_session(source_root, SESSION_A, mtime_ns=STALE_NS)
+        run(source_root, corpus_root, FakeConverter(sdk_version="2.0.0"))
+        later = FakeConverter(sdk_version="2.0.1")
+
+        report = run(source_root, corpus_root, later)
+
+        assert later.converted == []
+        assert report.materialized_count == 0
+        meta = json.loads(CorpusLayout(corpus_root=corpus_root).meta_path(SESSION_A).read_text())
+        assert meta["atif_sdk_version"] == "2.0.0"
+
     def test_watermark_written_across_all_source_files(
         self, source_root: Path, corpus_root: Path
     ) -> None:

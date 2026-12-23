@@ -94,6 +94,12 @@ class ConversionOutput:
       ``[image sha256:<hash> ...]`` placeholder, one per distinct hash. The
       writer stores each under ``<corpus_root>/blobs/`` BEFORE it publishes
       the session that references it.
+    * ``sdk_version`` — the release of the official ``atif`` SDK that
+      consolidated and validated the document, when the adapter used one.
+      The writer records it in ``meta.json`` as ``atif_sdk_version``. It is
+      provenance: the release is stamped into every canonical overlay the
+      SDK's own table made, so two releases can give different bytes for one
+      source, and this says which a stored document came from.
     """
 
     trajectory_document: bytes
@@ -103,6 +109,7 @@ class ConversionOutput:
     source_archive: tuple[ArchivedSource, ...] = ()
     blobs: tuple[BlobOutput, ...] = ()
     findings: tuple[str, ...] = ()
+    sdk_version: str | None = None
 
 
 class ConverterPort(Protocol):

@@ -99,7 +99,8 @@ class FakeConverter:
     for the named sessions, the port's "nothing to convert" verdict.
     ``output_tag`` stamps ``converter_tag`` into every trajectory (under
     :data:`FAKE_NAMESPACE` of its ``extensions``) so a test can read back
-    which converter build wrote a session. Handed an
+    which converter build wrote a session. ``sdk_version`` is handed back as
+    the output's ``sdk_version``. Handed an
     ``archive_dir``, the fake writes a real zstd archive of the session's files.
     """
 
@@ -112,6 +113,7 @@ class FakeConverter:
         delay_seconds: float = 0.0,
         simulated_seconds: float = 0.0,
         output_tag: str | None = None,
+        sdk_version: str | None = None,
     ) -> None:
         #: Session ids whose conversion should raise.
         self.fail_sessions = fail_sessions
@@ -120,6 +122,8 @@ class FakeConverter:
         #: Stamped into the trajectory's extensions as ``converter_tag``, so a test can see
         #: which converter wrote the artifacts on disk (a version bump's re-run).
         self.output_tag = output_tag
+        #: The SDK release this converter says made its documents, or ``None`` for none.
+        self.sdk_version = sdk_version
         #: Stamp ``os.getpid()`` into the trajectory's extensions as ``worker_pid``.
         self.record_pid = record_pid
         #: Seconds each conversion sleeps before returning.
@@ -190,4 +194,5 @@ class FakeConverter:
             source_archive=(
                 () if archive_dir is None else _archive_sources(session_jsonl, archive_dir)
             ),
+            sdk_version=self.sdk_version,
         )
