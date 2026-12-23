@@ -56,6 +56,9 @@ proofs are out of scope for the workspace.
                                    #  hasn't taken yet; absent when none are pending.
                                    #  `atif-sql ingest` keeps the same list for the
                                    #  corpus it writes
+  .ingest.lock                     # empty; the runs of `atif-sql ingest` into this corpus
+                                   #  take turns on it, so two at once keep each other's
+                                   #  sessions and each other's entries in the list above
 
 <lake_root>/                       # default: ~/.atif-sql/lake/ (ATIF_SQL_LAKE_ROOT)
   catalog.duckdb                   # the writer's DuckLake catalog

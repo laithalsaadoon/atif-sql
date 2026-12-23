@@ -98,20 +98,52 @@ def discover_corpora(
     return sorted(found.values(), key=lambda corpus: corpus.name)
 
 
+def _owed_documents(corpora: Sequence[LakeCorpus]) -> dict[str, dict[str, str | None]]:
+    """``{corpus name: {session id: document digest}}``: what each ingest corpus owes the lake.
+
+    Read before a rebuild lists a corpus, so that a session ``atif-sql
+    ingest`` stores again while the rebuild runs can be told from the
+    document the rebuild loaded.
+    """
+    from atif_corpus.application.ingest import (
+        INGEST_AGENT,
+        pending_sessions,
+        stored_document_sha256,
+    )
+    from atif_corpus.domain.layout import CorpusLayout
+
+    owed: dict[str, dict[str, str | None]] = {}
+    for corpus in corpora:
+        if corpus.agent != INGEST_AGENT:
+            continue
+        layout = CorpusLayout(corpus.root)
+        owed[corpus.name] = {
+            sid: stored_document_sha256(layout, sid) for sid in pending_sessions(layout)
+        }
+    return owed
+
+
 def _settle_ingest_corpora(
-    corpora: Sequence[LakeCorpus], loaded: dict[str, tuple[str, ...]]
+    corpora: Sequence[LakeCorpus],
+    loaded: dict[str, tuple[str, ...]],
+    owed: dict[str, dict[str, str | None]],
 ) -> None:
     """Take the sessions a rebuild loaded off each ingest corpus's list of sessions owed to the lake.
 
     ``atif-sql ingest`` keeps that list for a corpus it writes, and hands the
     listed sessions over on its next lake write. A rebuild has just loaded
     them, so they are owed nothing more. A session the rebuild did not load
-    (refused, or stored after the rebuild listed the corpus) stays on the list.
+    stays on the list: one it refused, one stored after ``owed`` was read
+    (:func:`_owed_documents`), and one whose document was replaced since.
+    The list is read and written under the corpus's ingest lock, so a run
+    of ``atif-sql ingest`` that is adding to it is not undone.
     """
     from atif_corpus.application.ingest import (
         INGEST_AGENT,
+        ingest_lock,
         pending_sessions,
         set_pending_sessions,
+        stored_document_sha256,
     )
     from atif_corpus.domain.layout import CorpusLayout
 
@@ -119,8 +151,16 @@ def _settle_ingest_corpora(
         if corpus.agent != INGEST_AGENT:
             continue
         layout = CorpusLayout(corpus.root)
-        taken = set(loaded.get(corpus.name, ()))
-        set_pending_sessions(layout, [sid for sid in pending_sessions(layout) if sid not in taken])
+        before = owed.get(corpus.name, {})
+        with ingest_lock(layout):
+            taken = {
+                sid
+                for sid in loaded.get(corpus.name, ())
+                if sid in before and stored_document_sha256(layout, sid) == before[sid]
+            }
+            set_pending_sessions(
+                layout, [sid for sid in pending_sessions(layout) if sid not in taken]
+            )
 
 
 @lake_app.command
@@ -224,6 +264,7 @@ def rebuild(
                 "lake is built without a text index",
                 not_installed,
             )
+    owed = _owed_documents(corpora)
     try:
         report = rebuild_lake(
             layout,
@@ -246,7 +287,7 @@ def rebuild(
             fmt,
         )
         return
-    _settle_ingest_corpora(corpora, report.session_ids)
+    _settle_ingest_corpora(corpora, report.session_ids, owed)
     refused_by_corpus: dict[str, int] = {}
     for session in report.refused:
         refused_by_corpus[session.corpus] = refused_by_corpus.get(session.corpus, 0) + 1

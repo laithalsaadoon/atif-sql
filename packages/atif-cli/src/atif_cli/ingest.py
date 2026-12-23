@@ -153,19 +153,6 @@ def _stored_document(layout: CorpusLayout, session_id: str) -> list[dict[str, An
     return parse_document_text(read_bytes(stored).decode("utf-8"))
 
 
-def _stored_digest(layout: CorpusLayout, session_id: str) -> str | None:
-    import json
-
-    from atif_corpus.application.ingest import META_DOCUMENT_SHA256
-
-    try:
-        meta = json.loads(layout.meta_path(session_id).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    digest = meta.get(META_DOCUMENT_SHA256) if isinstance(meta, dict) else None
-    return digest if isinstance(digest, str) else None
-
-
 def reload_refusal(document: list[dict[str, Any]], text: str) -> str | None:
     """Why the lake's loader would refuse a session's document, or ``None`` when it loads.
 
@@ -218,14 +205,21 @@ def ingest_documents(
     raised ones with ``raised_limits``. Sessions are written as the run goes,
     each time it has read :data:`WRITE_EVERY_INPUT_BYTES` of input, so what
     the run holds does not grow with the number of files.
+
+    Each write is made under the corpus's ingest lock, and reads what it
+    changes inside it: the session's stored document, which what this run
+    read is merged into, and the pending list. A second run into the same
+    corpus therefore adds to what this one stored and to what it left owed.
     """
     import hashlib
 
     from atif_corpus.application.ingest import (
         IngestedSession,
         InvalidIngestSessionError,
+        ingest_lock,
         pending_sessions,
         set_pending_sessions,
+        stored_document_sha256,
         write_ingested_session,
     )
     from atif_corpus.domain.layout import CorpusLayout
@@ -246,50 +240,62 @@ def ingest_documents(
 
     layout = CorpusLayout(corpus_root)
     reports: list[DocumentReport] = []
+    # What this run has read of each session since its last write, not yet
+    # merged into what the corpus stores.
     pending: dict[str, list[dict[str, Any]]] = {}
     keys: dict[str, str] = {}
     sources: dict[str, list[dict[str, Any]]] = {}
-    # Every session this run may write is owed to the lake from before it is
-    # written, so a run that dies between the two leaves it recorded. The
-    # exact list (what was owed before, plus what was written) replaces the
-    # wider one once the writes are done.
-    owed = pending_sessions(layout)
     written: list[str] = []
     refused: dict[str, str] = {}
     held_bytes = 0
 
+    def store(session_id: str, incoming: list[dict[str, Any]]) -> bool:
+        """Merge ``incoming`` into the session's stored document and write it; say whether it was."""
+        document = merge_session_document(_stored_document(layout, session_id), incoming)
+        text = document_text(document)
+        session = IngestedSession(
+            session_id=session_id,
+            session_key=keys[session_id],
+            document=text,
+            sources=tuple(sources[session_id]),
+        )
+        if session.document_sha256 == stored_document_sha256(layout, session_id):
+            return False
+        reason = reload_refusal(document, text)
+        if reason is not None:
+            refused[session_id] = reason
+            return False
+        try:
+            write_ingested_session(
+                layout, session, materialized_at=materialized_at, converter_version=version
+            )
+        except (OSError, InvalidIngestSessionError) as exc:
+            # One session the corpus cannot hold is that session's refusal,
+            # not the end of the run: the others are stored and synced.
+            refused[session_id] = f"it could not be stored ({type(exc).__name__}: {exc})"
+            return False
+        refused.pop(session_id, None)
+        return True
+
     def write_pending() -> None:
         if not pending:
             return
-        set_pending_sessions(layout, [*owed, *written, *pending])
-        for session_id, document in pending.items():
-            text = document_text(document)
-            session = IngestedSession(
-                session_id=session_id,
-                session_key=keys[session_id],
-                document=text,
-                sources=tuple(sources[session_id]),
+        with ingest_lock(layout):
+            # Every session this write may store is owed to the lake from
+            # before it is stored, so a run that dies between the two leaves
+            # it recorded. The list is read here, inside the lock: it holds
+            # what every run before this write left owed.
+            owed = pending_sessions(layout)
+            set_pending_sessions(layout, [*owed, *pending])
+            stored = [sid for sid, incoming in pending.items() if store(sid, incoming)]
+            # The exact list replaces the wider one: what it holds now, less
+            # the sessions this write put on it and did not store.
+            not_stored = {sid for sid in pending if sid not in owed and sid not in stored}
+            set_pending_sessions(
+                layout, [sid for sid in pending_sessions(layout) if sid not in not_stored]
             )
-            if session.document_sha256 == _stored_digest(layout, session_id):
-                continue
-            reason = reload_refusal(document, text)
-            if reason is not None:
-                refused[session_id] = reason
-                continue
-            try:
-                write_ingested_session(
-                    layout, session, materialized_at=materialized_at, converter_version=version
-                )
-            except (OSError, InvalidIngestSessionError) as exc:
-                # One session the corpus cannot hold is that session's refusal,
-                # not the end of the run: the others are stored and synced.
-                refused[session_id] = f"it could not be stored ({type(exc).__name__}: {exc})"
-                continue
-            refused.pop(session_id, None)
-            if session_id not in written:
-                written.append(session_id)
+        written.extend(sid for sid in stored if sid not in written)
         pending.clear()
-        set_pending_sessions(layout, [*owed, *written])
 
     for path in files:
         report = DocumentReport(path=str(path))
@@ -318,10 +324,7 @@ def ingest_documents(
         for key, document in parts.items():
             session_id = directory_name(key)
             keys[session_id] = key
-            stored = pending.get(session_id)
-            if stored is None:
-                stored = _stored_document(layout, session_id)
-            pending[session_id] = merge_session_document(stored, document)
+            pending[session_id] = merge_session_document(pending.get(session_id), document)
             sources.setdefault(session_id, []).append(source)
             report.sessions.append(session_id)
         if not parts:
@@ -363,8 +366,10 @@ def _sync_lake(corpus_root: Path, lake_root: Path | None, *, write: bool) -> dic
     from atif_cli.text_index import text_index_config
     from atif_corpus.application.ingest import (
         INGEST_AGENT,
+        ingest_lock,
         pending_sessions,
         set_pending_sessions,
+        stored_document_sha256,
     )
     from atif_corpus.domain.layout import CorpusLayout
     from atif_duck.infrastructure.lake import DuckLakeSessionSink, LakeError
@@ -397,6 +402,9 @@ def _sync_lake(corpus_root: Path, lake_root: Path | None, *, write: bool) -> dic
 
     from atif_duck.infrastructure.atif_documents import DocumentRefusedError
 
+    # What each session's document is as the hand-over starts. A session
+    # another run stores again while the lake is being written is still owed.
+    handed = {sid: stored_document_sha256(corpus, sid) for sid in session_ids}
     try:
         sink.sync_sessions(corpus_root=corpus_root, agent=INGEST_AGENT, session_ids=session_ids)
     except (LakeError, duckdb.Error, OSError, DocumentRefusedError, ValueError) as exc:
@@ -411,12 +419,16 @@ def _sync_lake(corpus_root: Path, lake_root: Path | None, *, write: bool) -> dic
             "error": f"{type(exc).__name__}: {exc}",
             "hint": _REBUILD_HINT,
         }
-    # Taken off the list as they were read, so a session a concurrent run
-    # added while this one held the lake stays owed.
-    handed = set(session_ids)
-    still_owed = set_pending_sessions(
-        corpus, [sid for sid in pending_sessions(corpus) if sid not in handed]
-    )
+    # Taken off the list as they were handed over, so a session a concurrent
+    # run added while this one held the lake stays owed, and so does one whose
+    # document it replaced.
+    with ingest_lock(corpus):
+        taken = {
+            sid for sid, digest in handed.items() if stored_document_sha256(corpus, sid) == digest
+        }
+        still_owed = set_pending_sessions(
+            corpus, [sid for sid in pending_sessions(corpus) if sid not in taken]
+        )
     left_out = {
         session.session_id for session in sink.refused if session.corpus == corpus_root.name
     }

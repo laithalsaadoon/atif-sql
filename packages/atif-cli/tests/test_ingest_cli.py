@@ -30,6 +30,7 @@ from atif_cli.ingest import (
     default_ingest_corpus_root,
     discover_documents,
     ingest,
+    ingest_documents,
 )
 from atif_cli.lake import rebuild, verify
 from atif_cli.output import OutputFormat
@@ -534,6 +535,184 @@ class TestSessionsOwedToTheLake:
         capsys.readouterr()
         ingest([STANDALONE], lake=False, fmt=OutputFormat.TABLE)
         assert "lake: skipped (1 session(s) still owed to the lake)" in capsys.readouterr().out
+
+
+def _session_file(tmp_path: Path, name: str, session_id: str, *trajectories: str) -> Path:
+    """A hand-written ATIF v2 trajectories document: one session, two steps in each trajectory."""
+    records: list[dict[str, Any]] = [
+        {"type": "meta", "meta": {"schema_version": "ATIF-v2.0", "document_type": "trajectories"}}
+    ]
+    for trajectory_id in trajectories:
+        envelope = {"session_id": session_id, "trajectory_id": trajectory_id}
+        records.append(
+            {
+                "type": "trajectory",
+                **envelope,
+                "trajectory": {"agent": {"name": "some-harness", "version": "1.0"}},
+            }
+        )
+        for step_id, (source, text) in enumerate(
+            [("user", f"ask of {trajectory_id}"), ("agent", f"answer of {trajectory_id}")], start=1
+        ):
+            step = {
+                "step_id": step_id,
+                "source": source,
+                "content": [{"type": "text", "text": text}],
+                "start_time": f"2026-03-01T10:00:0{step_id}Z",
+            }
+            records.append({"type": "step", **envelope, "step": step})
+    path = tmp_path / name
+    path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+    return path
+
+
+def _store(corpus_root: Path, *files: Path) -> list[str]:
+    """One run of the ingest use case over ``files``, with no lake write; the sessions it wrote."""
+    _reports, written = ingest_documents(
+        list(files),
+        corpus_root,
+        strict=False,
+        materialized_at="2026-03-01T12:00:00Z",
+        version="0",
+    )
+    return written
+
+
+def _stored_trajectories(corpus_root: Path, session_id: str) -> list[str]:
+    import zstandard
+
+    document = corpus_root / "sessions" / session_id / "trajectory.atif.jsonl.zst"
+    lines = zstandard.ZstdDecompressor().decompress(document.read_bytes()).decode().splitlines()
+    return [
+        record["trajectory_id"]
+        for record in map(json.loads, lines)
+        if record["type"] == "trajectory"
+    ]
+
+
+class TestTwoRunsIntoOneCorpus:
+    """Two runs that store documents in one corpus each keep what the other stored and left owed."""
+
+    @staticmethod
+    def _second_run_while_the_first_reads(
+        monkeypatch: pytest.MonkeyPatch, last_file: Path, corpus_root: Path, *files: Path
+    ) -> None:
+        """Run a second ingest of ``files`` at the moment the first run opens ``last_file``."""
+        from atif_duck.infrastructure import atif_documents
+
+        real_read = atif_documents.read_document_bytes
+        started: list[Path] = []
+
+        def read(path: Path, **kwargs: Any) -> bytes:
+            if path == last_file and not started:
+                started.append(path)
+                assert _store(corpus_root, *files) != []
+            return real_read(path, **kwargs)
+
+        monkeypatch.setattr(atif_documents, "read_document_bytes", read)
+
+    def test_a_session_another_run_stored_meanwhile_stays_owed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        corpus = tmp_path / "ingest"
+        first = _session_file(tmp_path, "first.atif.jsonl", "session-y", "root")
+        last = _session_file(tmp_path, "last.atif.jsonl", "session-z", "root")
+        other = _session_file(tmp_path, "other.atif.jsonl", "session-x", "root")
+        self._second_run_while_the_first_reads(monkeypatch, last, corpus, other)
+        assert _store(corpus, first, last) == ["session-y", "session-z"]
+        assert sorted(_pending(corpus)) == ["session-x", "session-y", "session-z"]
+
+    def test_two_runs_that_each_bring_a_trajectory_of_one_session_keep_both(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        corpus = tmp_path / "ingest"
+        root = _session_file(tmp_path, "root.atif.jsonl", "session-s", "root")
+        last = _session_file(tmp_path, "last.atif.jsonl", "session-z", "root")
+        branch = _session_file(tmp_path, "branch.atif.jsonl", "session-s", "branch")
+        self._second_run_while_the_first_reads(monkeypatch, last, corpus, branch)
+        _store(corpus, root, last)
+        assert sorted(_stored_trajectories(corpus, "session-s")) == ["branch", "root"]
+
+    def test_a_write_waits_for_the_run_that_holds_the_corpus(self, tmp_path: Path) -> None:
+        import threading
+
+        from atif_corpus.application.ingest import ingest_lock
+        from atif_corpus.domain.layout import CorpusLayout
+
+        corpus = tmp_path / "ingest"
+        document = _session_file(tmp_path, "one.atif.jsonl", "session-y", "root")
+        finished = threading.Event()
+
+        def run() -> None:
+            _store(corpus, document)
+            finished.set()
+
+        writer = threading.Thread(target=run)
+        with ingest_lock(CorpusLayout(corpus)):
+            writer.start()
+            assert not finished.wait(0.5)
+            assert not (corpus / "sessions").exists()
+        writer.join(60)
+        assert finished.is_set()
+        assert _pending(corpus) == ["session-y"]
+
+    def test_a_session_stored_again_during_the_lake_write_stays_owed(
+        self,
+        ingested: Path,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The lake write loaded the older document, so the newer one is still owed."""
+        from atif_duck.infrastructure.lake import DuckLakeSessionSink
+
+        older = _session_file(tmp_path, "older.atif.jsonl", "session-y", "root")
+        newer = _session_file(tmp_path, "newer.atif.jsonl", "session-y", "root", "branch")
+        real_sync = DuckLakeSessionSink.sync_sessions
+
+        def sync_then_store(self: Any, **kwargs: Any) -> None:
+            real_sync(self, **kwargs)
+            assert _store(ingested, newer) == ["session-y"]
+
+        monkeypatch.setattr(DuckLakeSessionSink, "sync_sessions", sync_then_store)
+        report = _ingest(capsys, older)
+        assert (report["lake"]["state"], report["lake"]["pending"]) == ("synced", 1)
+        assert _pending(ingested) == ["session-y"]
+        monkeypatch.setattr(DuckLakeSessionSink, "sync_sessions", real_sync)
+        report = _ingest(capsys, newer)
+        assert [d["status"] for d in report["documents"]] == ["unchanged"]
+        assert (report["lake"]["state"], report["lake"]["pending"]) == ("synced", 0)
+        rows = run_json(
+            capsys,
+            query,
+            "SELECT count(*) AS n FROM atif_trajectories WHERE session_id = 'session-y'",
+            corpus_root=ingested,
+        )
+        assert rows == [{"n": 2}]
+
+    def test_a_session_stored_again_during_a_rebuild_stays_owed(
+        self,
+        ingest_root: Path,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from atif_cli import lake as lake_cli
+
+        older = _session_file(tmp_path, "older.atif.jsonl", "session-y", "root")
+        newer = _session_file(tmp_path, "newer.atif.jsonl", "session-y", "root", "branch")
+        _ingest(capsys, older)
+        assert _pending(ingest_root) == ["session-y"]
+        real_settle = lake_cli._settle_ingest_corpora
+
+        def store_then_settle(*args: Any) -> None:
+            assert _store(ingest_root, newer) == ["session-y"]
+            real_settle(*args)
+
+        monkeypatch.setattr(lake_cli, "_settle_ingest_corpora", store_then_settle)
+        rebuild(fmt=OutputFormat.JSON)
+        capsys.readouterr()
+        assert _pending(ingest_root) == ["session-y"]
 
 
 #: Upstream's reader conformance inputs: documents a reader must accept.
