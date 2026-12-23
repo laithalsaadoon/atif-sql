@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from atif_converter.application.v2_conversion import build_documents
+from atif_converter.domain.errors import ConversionError
 from atif_converter.domain.v2 import (
     ACTION_EXIT_CODE,
     ADAPTER_CLAUDE_CODE,
@@ -30,8 +31,10 @@ from atif_converter.domain.v2.events import (
     SOURCE_AGENT,
     SOURCE_USER,
     action_event,
+    action_part,
     events_document,
     extension_record,
+    image_part,
     meta_record,
     namespaced,
     reasoning_part,
@@ -277,9 +280,10 @@ class TestBuildDocuments:
     def test_the_same_stream_gives_the_same_bytes(self) -> None:
         assert build_documents(_stream()) == build_documents(_stream())
 
-    def test_a_stream_the_sdk_cannot_read_raises(self) -> None:
-        with pytest.raises(ConsolidationError):
+    def test_a_stream_the_sdk_cannot_read_raises_a_conversion_error(self) -> None:
+        with pytest.raises(ConsolidationError) as raised:
             consolidate_events(b"not json at all\n")
+        assert isinstance(raised.value, ConversionError)
 
     def test_a_trajectory_with_no_agent_is_a_finding(self) -> None:
         stream = [record for record in _stream() if "trajectory" not in record.get("event", {})]
@@ -326,6 +330,46 @@ class TestBuilders:
         )
         line = events_document([record])
         assert json.loads(line)["event"]["step"]["content"][0]["text"] == "bad � text"
+
+    def test_a_line_separator_inside_a_string_does_not_end_a_line(self) -> None:
+        record = step_event(
+            session_id=SESSION,
+            trajectory_id=SESSION,
+            event_id="u1",
+            timestamp=_at(1),
+            step={"source": SOURCE_USER, "content": [text_part("one\u2028two\u2029three")]},
+        )
+        document = events_document([record]).decode("utf-8")
+        assert document.splitlines() == [document.rstrip("\n")]
+        assert (
+            json.loads(document)["event"]["step"]["content"][0]["text"] == "one\u2028two\u2029three"
+        )
+
+    def test_an_image_part_names_its_blob_by_a_digest_the_validator_accepts(self) -> None:
+        part = image_part(sha256="ab" * 32, media_type="image/png", size_bytes=3)
+        assert part == {
+            "type": "image",
+            "source": {
+                "digest": f"urn:sha256:{'ab' * 32}",
+                "media_type": "image/png",
+                "size_bytes": 3,
+            },
+        }
+        stream = [
+            *_stream()[:2],
+            step_event(
+                session_id=SESSION,
+                trajectory_id=SESSION,
+                event_id="u1",
+                timestamp=_at(1),
+                step={"source": SOURCE_USER, "content": [text_part("see"), part]},
+            ),
+        ]
+        _, _, findings = build_documents(stream)
+        assert findings == ()
+
+    def test_an_action_part_names_its_action(self) -> None:
+        assert action_part("toolu_1") == {"type": "action", "action_id": "toolu_1"}
 
     def test_an_event_carries_one_payload_and_its_ids(self) -> None:
         record = action_event(

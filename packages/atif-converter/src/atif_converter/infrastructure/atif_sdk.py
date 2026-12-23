@@ -19,6 +19,8 @@ import json
 from dataclasses import dataclass
 from typing import Any, Final, override
 
+from atif_converter.domain.errors import ConversionError
+
 #: The reader's bounds, in bytes: the bound the converter reads a transcript
 #: line under, and a document bound a long session with hundreds of subagents
 #: stays under. The SDK's defaults (16 MiB a line, 512 MiB a document) are
@@ -44,7 +46,7 @@ class SdkFinding:
         return f"{self.severity} {self.rule}: {self.message}"
 
 
-class ConsolidationError(ValueError):
+class ConsolidationError(ConversionError):
     """The SDK could not read or consolidate an events document the converter wrote."""
 
 

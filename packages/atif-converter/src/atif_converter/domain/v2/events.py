@@ -22,6 +22,11 @@ order it is written and decides where a step begins:
 So the emitters write events in causal order and never sort by timestamp.
 Everything here is a plain ``dict`` ready for ``json.dumps``; no SDK import.
 
+A later event for the same step, action or trajectory replaces the scalar
+members it states and the whole of any ``extensions`` namespace it states: the
+consolidator does not merge inside a namespace. An emitter that adds a member
+under the namespace in a later event states the earlier members again.
+
 An ``event_id`` is unique within its ``trajectory_id``. Where one raw record
 yields several events, the first keeps the record's own id and the rest get
 :func:`sub_event_id`, so the record's id still names the step.
@@ -257,6 +262,11 @@ def reasoning_part(text: str | None, *, signature: str | None = None) -> dict[st
     return {"type": "reasoning", "reasoning": without_none({"text": text, "signature": signature})}
 
 
+def action_part(action_id: str) -> dict[str, Any]:
+    """The content part that places an action in its step's content, by the action's id."""
+    return {"type": "action", "action_id": action_id}
+
+
 def data_part(data: Mapping[str, Any]) -> dict[str, Any]:
     """A structured content part."""
     return {"type": "data", "data": dict(data)}
@@ -265,10 +275,10 @@ def data_part(data: Mapping[str, Any]) -> dict[str, Any]:
 def image_part(
     *, sha256: str, media_type: str, size_bytes: int | None = None, uri: str | None = None
 ) -> dict[str, Any]:
-    """An image the blob store holds, named by its content hash."""
+    """An image the blob store holds, named by its content hash (``urn:sha256:<hex>``)."""
     source = without_none(
         {
-            "digest": f"sha256:{sha256}",
+            "digest": f"urn:sha256:{sha256}",
             "uri": uri,
             "media_type": media_type,
             "size_bytes": size_bytes,
@@ -283,8 +293,15 @@ def namespaced(namespace: str, members: Mapping[str, Any]) -> dict[str, Any] | N
     return {namespace: kept} if kept else None
 
 
+#: U+2028 and U+2029 are line ends to ``str.splitlines``, and legal raw inside a JSON string.
+#: A reader that splits a document that way would cut a record in two, so both are escaped.
+_LINE_ENDS_IN_STRINGS: Final = {"\u2028": "\\u2028", "\u2029": "\\u2029"}
+
+
 def _line(record: Mapping[str, Any]) -> bytes:
     text = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+    for raw, escaped in _LINE_ENDS_IN_STRINGS.items():
+        text = text.replace(raw, escaped)
     try:
         return text.encode("utf-8")
     except UnicodeEncodeError:
@@ -298,7 +315,9 @@ def events_document(records: Iterable[Mapping[str, Any]]) -> bytes:
     """``records`` as NDJSON bytes: one compact JSON object a line, each ending in a newline.
 
     Keys keep the order the builders gave them, so the same session always
-    yields the same bytes. A lone surrogate in any text is written as U+FFFD.
+    yields the same bytes. A lone surrogate in any text is written as U+FFFD,
+    and U+2028 and U+2029 are written escaped, so every line end in the bytes
+    ends a record.
     """
     return b"".join(_line(record) + b"\n" for record in records)
 
@@ -312,6 +331,7 @@ __all__ = [
     "SOURCE_SYSTEM",
     "SOURCE_USER",
     "action_event",
+    "action_part",
     "data_part",
     "events_document",
     "extension_record",
