@@ -36,7 +36,10 @@ leaf of every input record against them.
 
 The lake's own columns (``lake_*``) are filled here too, from the same
 records: the step's number across the session, the owning trajectory's depth,
-which trajectory is the session's root, and the stored document's path.
+which trajectory is the session's root, the stored document's path, and the
+keys a step and an action have across the session
+(:data:`~atif_duck.domain.spine.LAKE_STEP_KEY`,
+:data:`~atif_duck.domain.spine.LAKE_ACTION_KEY`).
 
 Pure functions over JSON values: no duckdb import, no SDK import, no I/O.
 """
@@ -51,10 +54,13 @@ from atif_duck.domain.spine import (
     ACTIONS,
     EXTENSION_NAMESPACE,
     EXTENSIONS,
+    LAKE_ACTION_KEY,
     LAKE_DEPTH,
     LAKE_DOCUMENT_PATH,
+    LAKE_PARENT_ACTION_KEY,
     LAKE_SESSION_ROOT,
     LAKE_STEP_ID,
+    LAKE_STEP_KEY,
     SESSIONS,
     SPINE_TABLE_NAMES,
     SPINE_TABLES,
@@ -63,6 +69,7 @@ from atif_duck.domain.spine import (
     TEXT_PART_SEPARATOR,
     TRAJECTORIES,
     UNMAPPED_NAMESPACE,
+    V1_NAMESPACE,
     SpineType,
 )
 
@@ -340,6 +347,11 @@ class SpineRowBuilder:
         position = {tid: index for index, tid in enumerate(order)}
         keys = sorted(self._steps, key=lambda key: (position[key[0]], key[1]))
         numbers = _session_step_ids(keys, self._steps)
+        from_v1 = frozenset(
+            tid for tid, row in self._trajectories.items() if _upgraded_from_v1(row)
+        )
+        _set_session_keys(self._steps, self._actions, from_v1)
+        _set_parent_action_keys(self._trajectories, self._steps, self._actions)
         steps: list[dict[str, Any]] = []
         actions: list[dict[str, Any]] = []
         for key in sorted(keys, key=lambda key: numbers[key]):
@@ -477,6 +489,97 @@ def _session_step_ids(
     if keys and len(usable) == len(keys) and len(set(usable)) == len(keys):
         return dict(zip(keys, usable, strict=True))
     return {key: index for index, key in enumerate(keys, start=1)}
+
+
+def _upgraded_from_v1(trajectory: Mapping[str, Any]) -> bool:
+    extensions = trajectory.get("extensions")
+    return isinstance(extensions, Mapping) and V1_NAMESPACE in extensions
+
+
+def _first_event_id(step: Mapping[str, Any]) -> str | None:
+    event_ids = step.get("event_ids")
+    first: object = event_ids[0] if isinstance(event_ids, list) and event_ids else None
+    return first if isinstance(first, str) and first else None
+
+
+def _set_session_keys(
+    steps: Mapping[tuple[str, int], dict[str, Any]],
+    actions: Mapping[tuple[str, int], Sequence[dict[str, Any]]],
+    from_v1: frozenset[str],
+) -> None:
+    """Fill ``lake_step_key`` and ``lake_action_key`` on every step and action row.
+
+    An id is the key where the session's own steps hold it once, and is
+    qualified by its trajectory otherwise; the rule, and why a trajectory
+    upgraded from ATIF v1 keeps its ids as they are, is on
+    :data:`~atif_duck.domain.spine.LAKE_STEP_KEY` and
+    :data:`~atif_duck.domain.spine.LAKE_ACTION_KEY`.
+    """
+    event_uses: dict[str, int] = {}
+    action_uses: dict[str, int] = {}
+    for key, step in steps.items():
+        if step.get("original_trajectory_id") is not None:
+            continue
+        event_id = _first_event_id(step)
+        if event_id is not None:
+            event_uses[event_id] = event_uses.get(event_id, 0) + 1
+        for action in actions.get(key, ()):
+            action_id = _text(action.get("action_id"))
+            if action_id is not None:
+                action_uses[action_id] = action_uses.get(action_id, 0) + 1
+    for key, step in steps.items():
+        trajectory_id, step_id = key
+        copied = step.get("original_trajectory_id") is not None
+        event_id = _first_event_id(step)
+        if trajectory_id in from_v1:
+            step[LAKE_STEP_KEY] = event_id
+        elif event_id is None:
+            step[LAKE_STEP_KEY] = f"{trajectory_id}:step-{step_id}"
+        elif not copied and event_uses[event_id] == 1:
+            step[LAKE_STEP_KEY] = event_id
+        else:
+            step[LAKE_STEP_KEY] = f"{trajectory_id}:{event_id}"
+        for action in actions.get(key, ()):
+            action_id = _text(action.get("action_id"))
+            if (
+                action_id is None
+                or trajectory_id in from_v1
+                or (not copied and action_uses[action_id] == 1)
+            ):
+                action[LAKE_ACTION_KEY] = action_id
+            else:
+                action[LAKE_ACTION_KEY] = f"{trajectory_id}:{action_id}"
+
+
+def _set_parent_action_keys(
+    trajectories: Mapping[str, dict[str, Any]],
+    steps: Mapping[tuple[str, int], Mapping[str, Any]],
+    actions: Mapping[tuple[str, int], Sequence[Mapping[str, Any]]],
+) -> None:
+    """Fill ``lake_parent_action_key`` on every trajectory row that names the action that spawned it.
+
+    The key is the spawning action's :data:`~atif_duck.domain.spine.LAKE_ACTION_KEY`,
+    found among the parent trajectory's own steps; a ``parent_action_id`` no
+    such action carries is kept as it is.
+    """
+    keys: dict[tuple[str, str], object] = {}
+    for (trajectory_id, step_id), rows in actions.items():
+        if steps[trajectory_id, step_id].get("original_trajectory_id") is not None:
+            continue
+        for action in rows:
+            action_id = _text(action.get("action_id"))
+            if action_id is not None:
+                keys.setdefault((trajectory_id, action_id), action.get(LAKE_ACTION_KEY))
+    for row in trajectories.values():
+        parent, action_id = (
+            _text(row.get("parent_trajectory_id")),
+            _text(row.get("parent_action_id")),
+        )
+        row[LAKE_PARENT_ACTION_KEY] = (
+            action_id
+            if parent is None or action_id is None
+            else keys.get((parent, action_id), action_id)
+        )
 
 
 __all__ = [

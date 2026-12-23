@@ -31,7 +31,7 @@ Column                 Source, first that is not null
 ``agent_id``           v1 ``extra.agent_id``; the trajectory id of a child
 ``images``             v1 ``extra.images`` (no v2 source: NULL for a native document)
 ``origin``, ``is_meta``  v1 ``extra`` (no v2 source)
-``tool_use_id``        the v1 call id when the SDK had to make it unique; ``action_id``
+``tool_use_id``        the v1 call id when the SDK had to make it unique; ``lake_action_key``
 ``tool_input``         ``arguments``
 ``content``            ``output``, as the JSON string or the list of parts v1 held
 ``is_error``           v1 ``is_error``; ``errored``
@@ -39,6 +39,15 @@ Column                 Source, first that is not null
 ``interrupted``        v1 ``interrupted`` (no v2 source)
 ``cwd``, ``git_branch``  v1 ``agent.extra``; ``environments[1]``
 =====================  ==========================================================
+
+``tool_use_id`` and the step key the embedding store uses
+(:data:`PRIMARY_UUID_SQL`) name one call and one step across the session.
+ATIF v2 makes an ``action_id`` and an ``event_id`` unique inside one
+trajectory only, so the loader computes a key for each
+(:data:`~atif_duck.domain.spine.LAKE_ACTION_KEY`,
+:data:`~atif_duck.domain.spine.LAKE_STEP_KEY`): the id itself where the
+session holds it once, the id qualified by its trajectory otherwise. A
+session the converter wrote keeps every id it had.
 
 A tool result is an action that holds one: an output, an error flag, or one
 of the marks the SDK leaves for a v1 result. A v1 result with no call (the
@@ -81,20 +90,24 @@ from atif_duck.domain.raw_readers import (
 )
 from atif_duck.domain.spine import (
     ACTIONS,
+    LAKE_ACTION_KEY,
     LAKE_DEPTH,
     LAKE_DOCUMENT_PATH,
+    LAKE_PARENT_ACTION_KEY,
     LAKE_SESSION_ROOT,
     LAKE_STEP_ID,
+    LAKE_STEP_KEY,
     LAKE_TS,
     SESSIONS,
     SPINE_TABLES,
     STEPS,
     TRAJECTORIES,
+    V1_NAMESPACE,
 )
 from atif_duck.domain.sql_literal import SqlFragment
 
 #: The JSONPath of the namespace the SDK keeps a v1 document's members under.
-_V1: Final = '$."com.harborframework.v1"'
+_V1: Final = f'$."{V1_NAMESPACE}"'
 
 #: The extra columns ``v_raw_tool_calls`` carries after the ``tool_calls``
 #: view's own: the canonical kind, and the overlay's payload as JSON for the
@@ -180,13 +193,17 @@ STEP_COLUMNS: tuple[tuple[str, str], ...] = (
     (f"coalesce({_v1_flag('extensions', 'extra.is_meta')}, false)", "is_meta"),
 )
 
-#: A step's primary uuid, the key the embedding store uses, over a ``steps`` row.
+#: A step's primary uuid, the key the embedding store uses, over a ``steps``
+#: row: the first raw record uuid an ATIF v1 step kept, else the step's key
+#: across the session.
 PRIMARY_UUID_SQL: Final = (
-    f"coalesce(json_extract_string(extensions, '{_V1}.extra.source_uuids[0]'), event_ids[1])"
+    f"coalesce(json_extract_string(extensions, '{_V1}.extra.source_uuids[0]'), {LAKE_STEP_KEY})"
 )
 
 _SYNTHETIC: Final = f"coalesce({_v1_flag('extensions', 'synthetic_observation')}, false)"
-_CALL_ID: Final = f"coalesce({_v1_string('extensions', 'original_tool_call_id')}, action_id)"
+_CALL_ID: Final = (
+    f"coalesce({_v1_string('extensions', 'original_tool_call_id')}, {LAKE_ACTION_KEY})"
+)
 
 #: ``tool_calls`` columns after the session key, then the canonical columns.
 TOOL_CALL_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -366,7 +383,7 @@ def _trajectory_from(source: SpineSource) -> str:
     trajectories = source.tables[TRAJECTORIES]
     children = (
         f"SELECT {', '.join(keys)}, to_json(struct_pack(subagents := list(struct_pack("  # noqa: S608  # nosec B608 - module constants only
-        "agent_id := trajectory_id, parent_tool_call_id := parent_action_id, "
+        f"agent_id := trajectory_id, parent_tool_call_id := {LAKE_PARENT_ACTION_KEY}, "
         "link_source := 'lineage', spawn_depth := trajectory_depth, "
         "parent_agent_id := CASE WHEN trajectory_depth > 1 THEN parent_trajectory_id END) "
         "ORDER BY start_time, trajectory_id))) AS extra "

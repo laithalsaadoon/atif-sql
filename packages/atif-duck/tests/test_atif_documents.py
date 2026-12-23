@@ -27,6 +27,7 @@ from typing import Any
 import pytest
 from hypothesis import given, settings as hyp_settings, strategies as st
 from spine_fixtures import (
+    META_RECORD,
     READER_CASES,
     REFERENCE_EVENTS,
     REFERENCE_TRAJECTORIES,
@@ -34,6 +35,9 @@ from spine_fixtures import (
     V1_CASES,
     VALID_TRAJECTORIES,
     read_records,
+    step_record,
+    tool_action,
+    trajectory_record,
 )
 
 from atif_duck.domain.session_documents import (
@@ -459,6 +463,133 @@ class TestV1IngestionPath:
 # ---------------------------------------------------------------------------
 # One stored document per session
 # ---------------------------------------------------------------------------
+
+
+def _keys(rows: list[dict[str, Any]], column: str) -> dict[tuple[str, int], Any]:
+    return {(row["trajectory_id"], row["step_id"]): row[column] for row in rows}
+
+
+class TestSessionKeys:
+    """An id ATIF v2 makes unique inside one trajectory is made a key across the session."""
+
+    def test_an_action_id_two_trajectories_hold_is_qualified_by_its_trajectory(self) -> None:
+        rows = build_rows(
+            [
+                (
+                    [
+                        META_RECORD,
+                        trajectory_record("s", "root"),
+                        step_record("s", "root", 1, actions=[tool_action("call_1")]),
+                        step_record("s", "root", 2, actions=[tool_action("call_2")]),
+                        trajectory_record(
+                            "s",
+                            "sub",
+                            parent_trajectory_id="root",
+                            parent_reason="subagent",
+                            parent_action_id="call_1",
+                        ),
+                        step_record("s", "sub", 1, actions=[tool_action("call_1")]),
+                    ],
+                    None,
+                )
+            ]
+        )
+        assert _keys(rows.tables["actions"], "lake_action_key") == {
+            ("root", 1): "root:call_1",
+            ("root", 2): "call_2",
+            ("sub", 1): "sub:call_1",
+        }
+        # The subagent names the call that spawned it by the same key.
+        assert {
+            row["trajectory_id"]: row["lake_parent_action_key"]
+            for row in rows.tables["trajectories"]
+        } == {"root": None, "sub": "root:call_1"}
+
+    def test_a_step_is_keyed_by_its_first_event_id_where_the_session_holds_it_once(self) -> None:
+        rows = build_rows(
+            [
+                (
+                    [
+                        META_RECORD,
+                        trajectory_record("s", "root"),
+                        step_record("s", "root", 1, "user", event_ids=["ev-1", "ev-1b"]),
+                        step_record("s", "root", 2, event_ids=["ev-2"]),
+                        step_record("s", "root", 3),
+                        trajectory_record(
+                            "s", "sub", parent_trajectory_id="root", parent_reason="subagent"
+                        ),
+                        step_record("s", "sub", 1, "user", event_ids=["ev-1"]),
+                    ],
+                    None,
+                )
+            ]
+        )
+        assert _keys(rows.tables["steps"], "lake_step_key") == {
+            ("root", 1): "root:ev-1",
+            ("root", 2): "ev-2",
+            ("root", 3): "root:step-3",
+            ("sub", 1): "sub:ev-1",
+        }
+
+    def test_a_copied_step_never_takes_the_key_of_the_step_it_copies(self) -> None:
+        copy_of = {"original_trajectory_id": "root", "original_trajectory_reason": "fork"}
+        rows = build_rows(
+            [
+                (
+                    [
+                        META_RECORD,
+                        trajectory_record("s", "root"),
+                        step_record(
+                            "s", "root", 1, event_ids=["ev-1"], actions=[tool_action("call_1")]
+                        ),
+                        trajectory_record(
+                            "s", "fork", parent_trajectory_id="root", parent_reason="fork"
+                        ),
+                        step_record(
+                            "s",
+                            "fork",
+                            1,
+                            event_ids=["ev-1"],
+                            actions=[tool_action("call_1")],
+                            **copy_of,
+                        ),
+                    ],
+                    None,
+                )
+            ]
+        )
+        assert _keys(rows.tables["steps"], "lake_step_key") == {
+            ("root", 1): "ev-1",
+            ("fork", 1): "fork:ev-1",
+        }
+        assert _keys(rows.tables["actions"], "lake_action_key") == {
+            ("root", 1): "call_1",
+            ("fork", 1): "fork:call_1",
+        }
+
+    def test_a_trajectory_upgraded_from_v1_keeps_every_id_it_had(self) -> None:
+        """A v1 session's uuids and call ids are session-wide already, and its readers return them."""
+        document = _converter_trajectory()
+        # The subagent reuses the id of the call that spawned it, and one step kept no uuid.
+        document["steps"][3]["tool_calls"][0]["tool_call_id"] = "toolu_spawn"
+        document["steps"][3]["observation"]["results"][0]["source_call_id"] = "toolu_spawn"
+        document["extra"]["subagents"][1]["parent_tool_call_id"] = "toolu_spawn"
+        del document["steps"][8]["extra"]["source_uuids"]
+        rows = build_rows([(records_from_v1(document).records, None)])
+        actions = rows.tables["actions"]
+        assert [row["lake_action_key"] for row in actions] == [row["action_id"] for row in actions]
+        assert sorted(row["action_id"] for row in actions).count("toolu_spawn") == 2
+        assert [row["lake_step_key"] for row in rows.tables["steps"]] == [
+            "u-1",
+            "u-2",
+            "u-3",
+            "u-4",
+            "u-5",
+            "u-6",
+            "u-7",
+            "u-8",
+            None,
+        ]
 
 
 class TestSessionDocuments:

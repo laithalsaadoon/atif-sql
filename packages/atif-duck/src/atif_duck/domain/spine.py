@@ -88,12 +88,55 @@ LAKE_SESSION_ROOT: Final = "lake_session_root"
 #: The logical path of the stored document the row was loaded from.
 LAKE_DOCUMENT_PATH: Final = "lake_document_path"
 
+#: A step's key across the lake session: what the embedding store keys a
+#: step's text by when the step kept no ATIF v1 record uuid. ATIF v2 makes an
+#: ``event_id`` unique inside one trajectory only, so the bare id is the key
+#: only where no other step of the session starts with the same one:
+#:
+#: * the step's first event id, when no other step of the session's own
+#:   (a copy a child trajectory holds of its parent's step is not one) has it;
+#: * ``<trajectory_id>:<event id>`` otherwise, and for every copied step;
+#: * ``<trajectory_id>:step-<step_id>`` for a step with no event id.
+#:
+#: A step of a trajectory upgraded from ATIF v1 keeps its first event id as it
+#: is, and NULL when it has none: those are the uuids its session was embedded
+#: and narrated under, and the per-session readers still return them.
+LAKE_STEP_KEY: Final = "lake_step_key"
+#: An action's key across the lake session: what the compatibility views call
+#: ``tool_use_id`` when the action kept no ATIF v1 call id. ATIF v2 makes an
+#: ``action_id`` unique inside one trajectory only, so a root and its subagent
+#: may both hold ``call_1``:
+#:
+#: * the ``action_id``, when no other action of the session's own steps has it;
+#: * ``<trajectory_id>:<action_id>`` otherwise, and for an action of a copied step.
+#:
+#: An action of a trajectory upgraded from ATIF v1 keeps its ``action_id``: a
+#: v1 session's call ids are the ones its readers have always returned.
+LAKE_ACTION_KEY: Final = "lake_action_key"
+#: The :data:`LAKE_ACTION_KEY` of the action that spawned a trajectory (its
+#: ``parent_action_id``, looked up among the parent trajectory's own actions),
+#: so a subagent is joined to the call that started it by one key.
+LAKE_PARENT_ACTION_KEY: Final = "lake_parent_action_key"
+
+#: The namespace the SDK keeps an ATIF v1 document's own members under. A
+#: trajectory upgraded from v1 always carries it (its ``schema_version`` is there).
+V1_NAMESPACE: Final = "com.harborframework.v1"
+
 #: The columns the lake adds after a table's upstream ones.
 LAKE_LOCAL_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
     SESSIONS: (),
-    TRAJECTORIES: ((LAKE_SESSION_ROOT, "BOOLEAN"), (LAKE_DOCUMENT_PATH, "VARCHAR")),
-    STEPS: ((LAKE_STEP_ID, "BIGINT"), (LAKE_TS, "TIMESTAMP"), (LAKE_DEPTH, "BIGINT")),
-    ACTIONS: ((LAKE_STEP_ID, "BIGINT"), (LAKE_TS, "TIMESTAMP")),
+    TRAJECTORIES: (
+        (LAKE_SESSION_ROOT, "BOOLEAN"),
+        (LAKE_DOCUMENT_PATH, "VARCHAR"),
+        (LAKE_PARENT_ACTION_KEY, "VARCHAR"),
+    ),
+    STEPS: (
+        (LAKE_STEP_ID, "BIGINT"),
+        (LAKE_TS, "TIMESTAMP"),
+        (LAKE_DEPTH, "BIGINT"),
+        (LAKE_STEP_KEY, "VARCHAR"),
+    ),
+    ACTIONS: ((LAKE_STEP_ID, "BIGINT"), (LAKE_TS, "TIMESTAMP"), (LAKE_ACTION_KEY, "VARCHAR")),
     EXTENSIONS: (),
 }
 
@@ -284,11 +327,14 @@ __all__ = [
     "EXTENSIONS",
     "EXTENSION_COLUMNS",
     "EXTENSION_NAMESPACE",
+    "LAKE_ACTION_KEY",
     "LAKE_DEPTH",
     "LAKE_DOCUMENT_PATH",
     "LAKE_LOCAL_COLUMNS",
+    "LAKE_PARENT_ACTION_KEY",
     "LAKE_SESSION_ROOT",
     "LAKE_STEP_ID",
+    "LAKE_STEP_KEY",
     "LAKE_TS",
     "SESSIONS",
     "SPINE_RELATION_PREFIX",
@@ -302,6 +348,7 @@ __all__ = [
     "TEXT_PART_SEPARATOR",
     "TRAJECTORIES",
     "UNMAPPED_NAMESPACE",
+    "V1_NAMESPACE",
     "SpineTable",
     "SpineType",
     "SpineTypeError",

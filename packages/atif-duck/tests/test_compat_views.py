@@ -20,6 +20,7 @@ Three things are held here:
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -434,3 +435,110 @@ class TestCopiedSteps:
         assert _all(
             con, "SELECT count(*) FROM atif_steps WHERE original_trajectory_id IS NOT NULL"
         ) == [(2,)]
+
+
+#: A root whose first call spawns a subagent, and a subagent whose own first
+#: call carries the same ``action_id``: ATIF v2 asks for no more than an id
+#: that is unique inside its trajectory.
+SHARED_ID_DOCUMENT: list[dict[str, Any]] = [
+    META_RECORD,
+    trajectory_record("shared-ids", "root"),
+    step_record("shared-ids", "root", 1, "user", "go", event_ids=["ev-1"]),
+    step_record(
+        "shared-ids",
+        "root",
+        2,
+        event_ids=["ev-2"],
+        actions=[
+            tool_action(
+                "call_1",
+                name="invoke_subagent",
+                arguments={"prompt": "review"},
+                canonical={
+                    "type": "subagent",
+                    "subagent": {"trajectory_id": "sub", "agent_name": "reviewer"},
+                },
+            )
+        ],
+    ),
+    trajectory_record(
+        "shared-ids",
+        "sub",
+        parent_trajectory_id="root",
+        parent_reason="subagent",
+        parent_action_id="call_1",
+        parent_step_id=2,
+        trajectory_depth=1,
+    ),
+    step_record("shared-ids", "sub", 1, "user", "review", event_ids=["ev-1"]),
+    step_record(
+        "shared-ids",
+        "sub",
+        2,
+        event_ids=["ev-3"],
+        actions=[
+            tool_action("call_1", arguments={"command": "pytest"}, output="1 failed", errored=True)
+        ],
+    ),
+]
+
+
+class TestSessionKeys:
+    """``tool_use_id`` names one call across a session whose trajectories reuse an ``action_id``."""
+
+    def test_a_call_joins_its_own_result_and_no_other(self, tmp_path: Path) -> None:
+        con, _ = _document_lake(tmp_path, records={"shared-ids": SHARED_ID_DOCUMENT})
+        assert _all(con, "SELECT step_id, tool_name, tool_use_id FROM tool_calls ORDER BY 1") == [
+            (2, "invoke_subagent", "root:call_1"),
+            (4, "Bash", "sub:call_1"),
+        ]
+        assert _all(
+            con,
+            "SELECT c.step_id, r.step_id, r.is_error FROM tool_calls c "
+            "JOIN tool_results r USING (session_id, tool_use_id) ORDER BY 1",
+        ) == [(2, 2, None), (4, 4, True)]
+        assert _all(con, "SELECT action_id FROM atif_actions") == [("call_1",), ("call_1",)]
+
+    def test_a_subagent_is_joined_to_the_call_that_spawned_it(self, tmp_path: Path) -> None:
+        con, _ = _document_lake(tmp_path, records={"shared-ids": SHARED_ID_DOCUMENT})
+        assert _all(con, "SELECT agent_id, parent_tool_call_id, parent_step_id FROM subagents") == [
+            ("sub", "root:call_1", 2)
+        ]
+
+    def test_a_converter_session_whose_subagent_reuses_a_call_id_reads_as_before(
+        self, tmp_path: Path
+    ) -> None:
+        """An ATIF v1 session keeps its call ids: the lake returns what the v1 readers return."""
+        root = build_corpus(tmp_path / "corpus")
+        session = json.loads(
+            (root / "sessions" / SESSION_IDS[0] / "trajectory.json").read_text(encoding="utf-8")
+        )
+        reused = "toolu_02"
+        assert any(
+            call["tool_call_id"] == reused
+            for step in session["steps"]
+            if not (step.get("extra") or {}).get("agent_id")
+            for call in step.get("tool_calls") or []
+        ), "the fixture session's own thread makes this call"
+        subagent_step = next(
+            step
+            for step in session["steps"]
+            if (step.get("extra") or {}).get("agent_id") and step["source"] == "agent"
+        )
+        subagent_step["tool_calls"] = [
+            {"tool_call_id": reused, "function_name": "Grep", "arguments": {"pattern": "frob"}}
+        ]
+        subagent_step["observation"] = {
+            "results": [{"source_call_id": reused, "content": "main.py\ncli.py"}]
+        }
+        (root / "sessions" / SESSION_IDS[0] / "trajectory.json").write_text(
+            json.dumps(session, separators=(",", ":")), encoding="utf-8"
+        )
+        per_session = duckdb.connect(":memory:")
+        register_via(per_session, root, "per-session", skip_vss=True)
+        lake = duckdb.connect(":memory:")
+        register_via(lake, root, "lake", skip_vss=True)
+        for relation in (RAW_TOOL_CALLS, RAW_TOOL_RESULTS, RAW_STEPS):
+            assert _rows(lake, relation) == _rows(per_session, relation), relation
+        ids = [row[0] for row in _all(lake, "SELECT tool_use_id FROM tool_calls")]
+        assert ids.count(reused) == 2

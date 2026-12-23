@@ -52,11 +52,8 @@ import copy
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
-from atif_duck.domain.spine import EXTENSION_NAMESPACE
+from atif_duck.domain.spine import EXTENSION_NAMESPACE, V1_NAMESPACE
 from atif_duck.domain.spine_rows import SESSION_STEP_ID_KEY
-
-#: The namespace the SDK keeps a v1 document's own members under.
-V1_NAMESPACE: Final = "com.harborframework.v1"
 
 #: The ``Step.extra`` key the first pass records a step's flat-list number
 #: under, until the second pass moves it out of the v1 extension.
