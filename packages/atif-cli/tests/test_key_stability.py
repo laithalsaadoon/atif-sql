@@ -410,6 +410,8 @@ EXCEPTIONS: Final[dict[tuple[str, str], dict[Difference, str]]] = {
     (CLAUDE, "conformance-15"): {("record", "r-1", "2", "3"): _TWO_STEPS},
     (CLAUDE, "conformance-02"): {("step", "3", "user/u-2", "system/u-2"): _COMPACTION},
     (CLAUDE, "conformance-08"): {("step", "3", "user/u-2", "system/u-2"): _COMPACTION},
+    (CLAUDE, "slash_command"): {("step", "5", "user/s1", "system/s1"): _COMPACTION},
+    (CLAUDE, "conformance-20"): {("step", "5", "user/u-2", "system/u-2"): _COMPACTION},
     (CODEX, "injected_context_and_empty_message"): {
         ("step", "1", "user/msg_0001", "system/msg_0001"): _INJECTED,
         ("step", "2", "user/msg_0002", "system/msg_0002"): _INJECTED,

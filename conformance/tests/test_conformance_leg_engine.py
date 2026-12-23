@@ -155,7 +155,7 @@ class TestCleanTree:
         # document equals the converter's only when the side directory was linked whole.
         materialize = by_check(clean_run.report)["materialize"]
         assert (
-            "claude-code: 7 of 7 session(s) are in a temporary corpus, each stored document "
+            "claude-code: 8 of 8 session(s) are in a temporary corpus, each stored document "
             "equal to the converter's output"
         ) in materialize.evidence
 

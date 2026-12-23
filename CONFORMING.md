@@ -407,6 +407,7 @@ itself and takes nothing from either output:
 | `record=copied` | several transcripts hold the record or the call, and this output keeps it once, in the transcript it belongs to; `copied-elsewhere` when it keeps it in another |
 | `record=nested` | the rollout holds a completed item of that id, completed while that script was open; any other nested call is `unknown` |
 | `record=no-transcript` | a subagent a spawn result names, with no transcript file; `unnamed` when no result names it |
+| `record=user-command` | a Claude Code user record, not marked `isMeta`, whose text is the markup the CLI writes for a command a person ran: it opens with one of `<command-name>`, `<command-message>`, `<command-args>`, `<local-command-stdout>` and `<local-command-stderr>` and closes with one (`command_markup` in `raw.py`; a recording of 2.1.357 that types `/compact` holds the first four); any other prompt is `user` |
 | `record=message-harness-context` | an unlabeled Codex `role: user` message whose every text block is one whole fragment the Codex harness writes (`harness_fragment` in `raw.py`: the marked fragments of `CODEX_HARNESS_MARKERS`, the internal context, an `<external_*>` element, a hook prompt, and three warnings of earlier releases, each told the way the Codex source at `rust-v0.179.0` tells it; the converter's emitter applies the same rule in `domain/v2/codex.py`); anything else unlabeled is `message-user` |
 | `ours=other-than-logged`, `parent=other-than-logged` | a rollout's `parent_reason`, or a parent trajectory, where the log names another |
 | `recorded=kept`, `absent`, `other` on `start_time` | whether a step that starts at another time than the official one states its record's own time as `recorded_time` under the step's extension of this repository |
@@ -436,7 +437,9 @@ Read the raw record first, then decide which of four things the difference is.
 - **Neither is wrong, and the emitter decided** (`ours-decides`): both outputs state the
   log within what the format allows, and they differ because the emitter chose one reading
   of something the format leaves open (which of two results is a call's output, what a step
-  that the clock puts before its predecessor starts at, whether a refused call errored).
+  that the clock puts before its predecessor starts at, whether a refused call errored,
+  whether the records the CLI writes for a command a person ran are `user` or `system`
+  steps).
   The entry's `decision` says what the emitter writes and why (`ours`), what the official
   adapter writes (`official`), where in the SDK (`sdk`), and what the emitter's reading
   does not carry that the official one does (`gives_up`). If you cannot name what is given

@@ -17,6 +17,7 @@ from typing import Any, Final
 import pytest
 
 from atif_conformance.oracle.raw import (
+    CLAUDE_COMMAND_ELEMENTS,
     CODEX_HARNESS_MARKERS,
     MAIN,
     claude_code_index,
@@ -24,6 +25,7 @@ from atif_conformance.oracle.raw import (
     codex_index,
     codex_reasoning_outside,
     codex_usage,
+    command_markup,
     harness_fragment,
 )
 from atif_converter.domain.v2.codex import HARNESS_MARKERS, typed_by_person
@@ -683,3 +685,90 @@ class TestAClaudeCodeSession:
         assert (calls["toolu_1"].errored, calls["toolu_1"].decided) == (True, True)
         assert (calls["toolu_2"].errored, calls["toolu_2"].decided) == (False, True)
         assert (calls["toolu_3"].errored, calls["toolu_3"].decided) == (False, False)
+
+
+_COMMAND = (
+    "<command-name>/compact</command-name>\n"
+    "            <command-message>compact</command-message>\n"
+    "            <command-args></command-args>"
+)
+_COMMAND_OUTPUT = "<local-command-stdout>Compacted</local-command-stdout>"
+
+
+class TestAClaudeCodeCommand:
+    """The user records Claude Code writes for a command a person ran, told by their markup."""
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            _COMMAND,
+            _COMMAND_OUTPUT,
+            f"\n  {_COMMAND_OUTPUT}\n",
+            "<local-command-stderr>made up</local-command-stderr>",
+            "<command-message>made up</command-message>\n<command-name>/made-up</command-name>",
+            *(f"<{name}>made up</{name}>" for name in CLAUDE_COMMAND_ELEMENTS),
+        ],
+    )
+    def test_markup_opens_with_one_of_the_elements_and_closes_with_one(self, text: str) -> None:
+        assert command_markup(text)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "",
+            "Run /compact for me.",
+            "<command-name>/compact",
+            "/compact</command-name>",
+            "<command-name>/compact</command-name> and then carry on",
+            "First: <local-command-stdout>Compacted</local-command-stdout>",
+            "<command-name attr>/compact</command-name>",
+            "<COMMAND-NAME>/compact</COMMAND-NAME>",
+            "<local-command-caveat>made up</local-command-caveat>",
+            "<bash-input>ls</bash-input>",
+            "<task>made up</task>",
+        ],
+    )
+    def test_anything_else_is_not(self, text: str) -> None:
+        assert not command_markup(text)
+
+    def test_a_record_is_named_a_command_by_its_text_unless_the_harness_marked_it_meta(
+        self, tmp_path: Path
+    ) -> None:
+        caveat = _prompt("m-1", "<local-command-caveat>made up</local-command-caveat>")
+        marked = {**_prompt("m-2", _COMMAND_OUTPUT), "isMeta": True}
+        summary = {**_prompt("s-1", _COMMAND_OUTPUT), "isCompactSummary": True}
+        in_a_block = _prompt("c-3", "")
+        in_a_block["message"]["content"] = [{"type": "text", "text": _COMMAND_OUTPUT}]
+        two_blocks = _prompt("u-3", "")
+        two_blocks["message"]["content"] = [
+            {"type": "text", "text": _COMMAND_OUTPUT},
+            {"type": "text", "text": "and a prompt"},
+        ]
+        session = _session(
+            tmp_path,
+            [
+                _prompt("c-1", _COMMAND),
+                _prompt("c-2", _COMMAND_OUTPUT),
+                in_a_block,
+                {**caveat, "isMeta": True},
+                marked,
+                summary,
+                _prompt("u-1", "Run /compact for me."),
+                _prompt("u-2", "<command-name>/compact"),
+                two_blocks,
+                caveat | {"uuid": "u-4"},
+            ],
+        )
+        index = claude_code_index(session)
+        assert {uuid: index.record_name([uuid]) for uuid in index.records} == {
+            "c-1": "user-command",
+            "c-2": "user-command",
+            "c-3": "user-command",
+            "m-1": "user-meta",
+            "m-2": "user-meta",
+            "s-1": "compact-summary",
+            "u-1": "user",
+            "u-2": "user",
+            "u-3": "user",
+            "u-4": "user",
+        }

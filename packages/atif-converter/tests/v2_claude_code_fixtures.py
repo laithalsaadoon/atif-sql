@@ -771,6 +771,55 @@ def note_beside_parallel_result() -> Session:
     return Session(main=log.records)
 
 
+def slash_command() -> Session:
+    """A person types ``/compact``: the compaction, then the records Claude Code writes for the command.
+
+    The caveat is marked ``isMeta``; the record that names the command and the
+    one with what it printed are not. The command's two records are stamped
+    before the boundary that precedes them in the file.
+    """
+    log = Log()
+    log.user("u1", 1, "summarize the notes")
+    log.assistant("a1", 2, [text("two topics")], message_id="msg_1")
+    log.system(
+        "b1",
+        3,
+        "compact_boundary",
+        parent=None,
+        ms=450,
+        logicalParentUuid="a1",
+        content="Conversation compacted",
+        compactMetadata={"trigger": "manual", "preTokens": 400, "postTokens": 90},
+    )
+    log.user(
+        "s1",
+        3,
+        "Summary: notes on two topics.",
+        ms=450,
+        isCompactSummary=True,
+        isVisibleInTranscriptOnly=True,
+    )
+    log.user(
+        "m1",
+        3,
+        "<local-command-caveat>made-up caveat</local-command-caveat>",
+        ms=441,
+        isMeta=True,
+    )
+    log.user(
+        "c1",
+        3,
+        "<command-name>/compact</command-name>\n"
+        "            <command-message>compact</command-message>\n"
+        "            <command-args></command-args>",
+        ms=441,
+    )
+    log.user("c2", 3, "<local-command-stdout>Compacted</local-command-stdout>", ms=553)
+    log.user("u2", 5, "list the topics")
+    log.assistant("a2", 6, [text("parsing and printing")], message_id="msg_2")
+    return Session(main=log.records)
+
+
 @dataclass(slots=True)
 class Document:
     """A trajectories document, read back for assertions."""
@@ -847,4 +896,5 @@ FIXTURES: dict[str, Callable[[], Session]] = {
     "queued_meta_dead_end": queued_meta_dead_end,
     "interrupted_parallel_call": interrupted_parallel_call,
     "note_beside_parallel_result": note_beside_parallel_result,
+    "slash_command": slash_command,
 }

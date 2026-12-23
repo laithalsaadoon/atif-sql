@@ -225,6 +225,7 @@ class TestSourceRoot:
             "00000000-0000-7000-8000-000000000013",
             "00000000-0000-7000-8000-000000000013.jsonl",
             "00000000-0000-7000-8000-000000000015.jsonl",
+            "00000000-0000-7000-8000-000000000020.jsonl",
         ]
 
     def test_two_sessions_that_map_to_one_place_are_refused(self, tmp_path: Path) -> None:

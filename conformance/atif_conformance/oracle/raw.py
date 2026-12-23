@@ -23,7 +23,9 @@ behind an entry written for a right one.
 Structure is read: types, roles, ids, flags, counts, times and the three
 Unicode line boundaries a JSON string may hold unescaped. Of a Codex message's
 text only its first and last tag are read, and compared with the tags the
-Codex harness writes. No text of a session leaves this module.
+Codex harness writes; of a Claude Code user record's text, whether it is an
+interruption notice and whether its two ends are the elements Claude Code
+wraps a command in. No text of a session leaves this module.
 
 CLAUDE CODE. A record is known by its ``uuid``, which is also the event id
 both converters give it. Beside its kind sit: how many of the session's
@@ -32,6 +34,20 @@ parent's records) and which of them it belongs to; whether its line holds
 U+2028, U+2029 or U+0085, which a reader that splits on every Unicode line
 boundary cuts in two; and, for an assistant record, the usage and the
 response id it states.
+
+A CLAUDE CODE COMMAND. When a person runs a slash command, Claude Code writes
+user records of its own into the transcript: one that names the command
+(``<command-name>``, ``<command-message>`` and ``<command-args>``, in that
+order) and one with what the command printed (``<local-command-stdout>``).
+Neither is marked ``isMeta``. Such a record is ``user-command``
+(:func:`command_markup`): its text, without the white space around it, opens
+with one of :data:`CLAUDE_COMMAND_ELEMENTS` and closes with one. A recording
+of Claude Code 2.1.357 that types ``/compact`` holds the first four elements;
+``local-command-stderr`` is the other stream of the same wrapper, listed with
+them by the lake's authorship rules
+(``atif_duck.domain.authorship.AUTHOR_PREFIX_RULES``). The caveat that release
+writes ahead of the command (``<local-command-caveat>``) is marked ``isMeta``
+and is ``user-meta`` like any other such record.
 
 CODEX. A record is known by the id the converter's edges give it
 (:func:`atif_converter.domain.codex_edges.codex_edge_ids`), which is the
@@ -108,6 +124,7 @@ CLAUDE_KINDS: Final = (
     "user",
     "user-meta",
     "user-interruption",
+    "user-command",
     "tool-result",
     "tool-result-repeat",
     "compact-summary",
@@ -226,6 +243,15 @@ LINEAGE_SUBAGENT: Final = "subagent"
 #: What the harness writes into a user record when a person interrupts a turn.
 _INTERRUPTIONS: Final = frozenset(
     {"[Request interrupted by user]", "[Request interrupted by user for tool use]"}
+)
+#: The elements Claude Code wraps a command a person ran in, in the user records it writes
+#: for one (module docstring): the command's name, message and arguments, and its output.
+CLAUDE_COMMAND_ELEMENTS: Final = (
+    "command-name",
+    "command-message",
+    "command-args",
+    "local-command-stdout",
+    "local-command-stderr",
 )
 #: What the harness writes for a call the user refused, in the record and in the result.
 _REJECTION_RESULT: Final = "User rejected tool use"
@@ -543,6 +569,30 @@ def claude_usage(usage: object) -> dict[str, int] | None:
     }
 
 
+def command_markup(text: str) -> bool:
+    """Whether a Claude Code user record's text is the markup of a command a person ran.
+
+    The text, without the white space around it, opens with one of
+    :data:`CLAUDE_COMMAND_ELEMENTS` and closes with one: a command record
+    opens with the command's name and closes with its arguments, and an
+    output record is one element.
+    """
+    block = text.strip()
+    return any(block.startswith(f"<{name}>") for name in CLAUDE_COMMAND_ELEMENTS) and any(
+        block.endswith(f"</{name}>") for name in CLAUDE_COMMAND_ELEMENTS
+    )
+
+
+def _claude_text_kind(texts: Sequence[object]) -> str:
+    """What a user record that answers no call is, by its one text."""
+    only = texts[0] if len(texts) == 1 else None
+    if not isinstance(only, str):
+        return "user"
+    if only in _INTERRUPTIONS:
+        return "user-interruption"
+    return "user-command" if command_markup(only) else "user"
+
+
 def _claude_user_kind(record: dict[str, Any], answered: set[str]) -> str:
     if record.get("isMeta") is True:
         return "user-meta"
@@ -560,9 +610,7 @@ def _claude_user_kind(record: dict[str, Any], answered: set[str]) -> str:
     texts = [block.get("text") for block in blocks if block.get("type") == "text"]
     if isinstance(content, str):
         texts = [content]
-    if len(texts) == 1 and texts[0] in _INTERRUPTIONS:
-        return "user-interruption"
-    return "user"
+    return _claude_text_kind(texts)
 
 
 def _claude_kind(record: dict[str, Any], answered: set[str]) -> str:
@@ -1075,6 +1123,7 @@ def raw_index(session: Path, agent: AgentSource) -> RawIndex:
 
 __all__ = [
     "CALL",
+    "CLAUDE_COMMAND_ELEMENTS",
     "CLAUDE_KINDS",
     "CODEX_HARNESS_MARKERS",
     "CODEX_KINDS",
@@ -1101,6 +1150,7 @@ __all__ = [
     "codex_index",
     "codex_reasoning_outside",
     "codex_usage",
+    "command_markup",
     "harness_fragment",
     "parse_instant",
     "raw_index",

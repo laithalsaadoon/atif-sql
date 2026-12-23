@@ -91,9 +91,14 @@ EXPECTED: dict[str, frozenset[str]] = {
     "queued_meta_dead_end": frozenset({"meta_step", "cost"}),
     "interrupted_parallel_call": frozenset({"interruption_step", "cost"}),
     "note_beside_parallel_result": frozenset({"cost"}),
+    "slash_command": frozenset(
+        {"command_markup_as_user", "meta_step", "compaction_two_steps", "cost"}
+    ),
 }
 
 _SEPARATORS = "\u2028\u2029"
+#: How the text of a record Claude Code writes for a command a person ran opens.
+_COMMAND_OPENINGS = ("<command-name>", "<local-command-stdout>")
 _INTERRUPTIONS = {"[Request interrupted by user]", "[Request interrupted by user for tool use]"}
 _TOTALS = (
     "total_input_tokens",
@@ -182,6 +187,9 @@ def _kind(record: Record) -> str:
         return "interruption"
     if any(mark in json.dumps(message, ensure_ascii=False) for mark in _SEPARATORS):
         return "line_separator"
+    markup = isinstance(content, str) and content.startswith(_COMMAND_OPENINGS)
+    if markup and record.get("type") == "user":
+        return "command"
     return str(record.get("type"))
 
 
@@ -227,6 +235,15 @@ def _official_only(record: Record, ours: Side, placed: list[tuple[str, str]]) ->
     return f"official only: {_kind(record)}"
 
 
+def _sources(mine: list[tuple[str, str]], others: list[tuple[str, str]]) -> tuple[str, str]:
+    """The one source each side gives a record's steps, or ``mixed`` where a side gives several."""
+    ours, theirs = {source for _, source in mine}, {source for _, source in others}
+    return (
+        ours.pop() if len(ours) == 1 else "mixed",
+        theirs.pop() if len(theirs) == 1 else "mixed",
+    )
+
+
 def _record_differences(session: Session, ours: Side, theirs: Side) -> set[str]:
     named = {**OURS_CARRIES_MORE, **THEIRS_WRONG, **OURS_DECIDES}
     found: set[str] = set()
@@ -247,6 +264,8 @@ def _record_differences(session: Session, ours: Side, theirs: Side) -> set[str]:
             }
             if kind == "interruption" and not moved:
                 found.add("interruption_step")
+            elif kind == "command" and not moved and _sources(mine, others) == ("user", "system"):
+                found.add("command_markup_as_user")
             else:
                 found.add(f"another step: {kind} {mine} {others}")
     return found
@@ -346,9 +365,15 @@ def test_every_named_difference_is_an_entry_of_the_classification_file() -> None
     assert all(OURS_CARRIES_MORE.values())
     assert all(THEIRS_WRONG.values())
     assert all(OURS_DECIDES.values())
-    # A repeated result is dropped by a decision, and a clock that stepped back is restated by
-    # one: neither is a defect of the official adapter.
-    assert {"repeated_result", "backward_clock", "rejected_call_errored"} == set(OURS_DECIDES)
+    # A repeated result is dropped by a decision, a clock that stepped back is restated by
+    # one, and the records of a command a person ran are `user` steps by one: none is a
+    # defect of the official adapter.
+    assert {
+        "repeated_result",
+        "backward_clock",
+        "rejected_call_errored",
+        "command_markup_as_user",
+    } == set(OURS_DECIDES)
     assert sorted(EXPECTED) == sorted(FIXTURES)
 
 
@@ -370,3 +395,26 @@ def test_the_official_adapter_loses_the_call_the_emitter_keeps(tmp_path: Path) -
     # The call's line is gone; its result's line survived and is an action of no known tool.
     assert theirs.names == {"toolu_sep": "tool_output"}
     assert ours.tokens["total_output_tokens"] > theirs.tokens["total_output_tokens"]
+
+
+def test_a_commands_records_are_user_steps_here_and_system_steps_there(tmp_path: Path) -> None:
+    """A typed slash command: what each side makes of the two records Claude Code writes for it."""
+    from atif_converter.application.convert_and_audit import convert_and_audit
+
+    session = FIXTURES["slash_command"]()
+    main = session.write(tmp_path)
+    ours, theirs = _ours(main), _official(main)
+    for uuid in ("c1", "c2"):
+        assert [source for _trajectory, source in ours.events[uuid]] == ["user"]
+        assert [source for _trajectory, source in theirs.events[uuid]] == ["system"]
+    # The official step for the command starts before the compaction it follows.
+    assert theirs.strict == 1
+    # The ATIF v1 conversion of this release writes both as user steps: what a session
+    # converted again keeps.
+    v1, _report = convert_and_audit(main)
+    sources = {
+        uuid: step["source"]
+        for step in v1.trajectory["steps"]
+        for uuid in step.get("extra", {}).get("source_uuids", ())
+    }
+    assert (sources["c1"], sources["c2"]) == ("user", "user")

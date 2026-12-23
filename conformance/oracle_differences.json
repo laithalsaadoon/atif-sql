@@ -454,6 +454,43 @@
       ]
     },
     {
+      "id": "claude-code/command-markup-as-user",
+      "agent": "claude-code",
+      "class": "ours-decides",
+      "decision": {
+        "ours": "The user records Claude Code writes for a command a person ran (a slash command's `<command-name>`, `<command-message>` and `<command-args>`, and what it printed in `<local-command-stdout>`) are `user` steps: the record's `type` and its `message.role` say `user`, and the ATIF v1 conversion of this release writes them so, which keeps `steps.source` of a session converted again as it reads. The lake's authorship rules name both as the harness's (`user_steps.author` is `harness`), and `human_turns` holds neither. Such a step keeps its place in the session: one stamped before the step it follows states that step's time, with its record's own as `recorded_time`.",
+        "official": "Writes a user record whose text starts with one of seven command prefixes as a `system` step, and copies the record's `timestamp` to the step's `start_time`. After a typed `/compact`, Claude Code stamps the command's record before the `compact_boundary` record that precedes it in the transcript, so that `system` step starts before the step it follows and the validator reports `chronology-inversion`, a WARNING. The format has no rule for the `source` of a record the harness writes in the user's role, and none that forbids a start time that decreases.",
+        "sdk": [
+          "atif/adapters/claude_code/norm.py:40-48",
+          "atif/adapters/claude_code/steps.py:288-292",
+          "atif/validation.py:1395-1396",
+          "atif/validation.py:3130-3140"
+        ],
+        "gives_up": "`source` as the mark of who wrote a step: a reader of `source` alone counts a command a person ran, and what it printed, as `user` steps beside the prompts a person typed. The authorship views tell them apart: `user_steps.author` is `harness` for both, and `human_turns` leaves both out."
+      },
+      "matchers": [
+        {
+          "check": "oracle-steps",
+          "field": "source",
+          "when": {
+            "ours": "user",
+            "theirs": "system",
+            "record": "user-command"
+          }
+        },
+        {
+          "check": "oracle-strict",
+          "field": "finding",
+          "when": {
+            "side": "theirs",
+            "severity": "WARNING",
+            "rule": "chronology-inversion",
+            "step": "system"
+          }
+        }
+      ]
+    },
+    {
       "id": "codex/cost",
       "agent": "codex",
       "class": "ours-carries-more",
