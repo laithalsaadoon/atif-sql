@@ -6,8 +6,9 @@ Programs and notes outside a corpus hold two things they read from it: a
 step's number in the session (``atif://<corpus>/<session>#3-7``, a narration
 window's first and last step) and a step's primary record id (the embedding
 store, hybrid search and review findings key a step by it). Both were first
-given by the ATIF v1 conversion, and a session that is converted again must
-give the same ones, so this module states the rule that conversion followed
+given by the ATIF v1 conversion, and a session that is converted again gives
+the same ones wherever both conversions make the step: this module states
+the rule that conversion follows in this release
 and :mod:`atif_converter.domain.v2.claude_code` writes its result on each
 step, under :data:`~atif_converter.domain.v2.STEP_SESSION_STEP_ID` and
 :data:`~atif_converter.domain.v2.STEP_PRIMARY_UUID`.

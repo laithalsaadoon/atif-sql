@@ -93,7 +93,7 @@ TRAJECTORIES_DOCUMENT: Final = "trajectories"
 #: the step has in the session read as one flat list of steps. The v1
 #: ingestion path sets it on every step and the converter states it on every
 #: step that list holds, so a step keeps the number its references and stored
-#: narrations were written against however often its session is converted.
+#: narrations were written against wherever a later conversion makes the step.
 SESSION_STEP_ID_KEY: Final = "session_step_id"
 
 #: The ``parent_reason`` of a trajectory another one spawned to do delegated work.
@@ -655,7 +655,7 @@ def _session_step_ids(
 
     Where any does, the stated numbers are the session's. The converter
     numbers the steps a session has when it is read as one transcript, so
-    that a number names the same step each time the session is converted,
+    that a number names the same step each time one release converts it,
     and it writes steps that list does not hold as they are:
 
     * a step keeps the number it states, the first in that order when

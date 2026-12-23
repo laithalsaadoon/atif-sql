@@ -1065,8 +1065,20 @@ project's own, `extensions`.
   API error, a compaction record with no summary, a result that names
   neither a call nor a tool, a Codex `compacted` or `error` record, a Codex
   response with no item a step is made of) is a row of `atif_steps` and of
-  no step-level view, so `step_id`, `source_uuids[0]`, the embedding key and
-  `tool_use_id` of a session converted again are the ones it had. Four
+  no step-level view, and states no number. Each step states the number and
+  the record the ATIF v1 conversion of this release keys it by, so a session
+  converted again keeps its `step_id`, `source_uuids[0]`, embedding keys and
+  `tool_use_id` wherever both conversions make the step. A step the emitters
+  do not make leaves its number unused: a stored reference to it finds
+  nothing, and the embedding store's row for it is an orphan, which `search`
+  never returns (it joins a hit to its step) and which stays until
+  `atif-sql embed --prune-orphans --no-dry-run` deletes it; an ordinary
+  `embed` run removes none. A session last converted by an earlier release
+  whose step rules differed (a Codex session stored by 0.8.0 or earlier is
+  the known case) can read other step numbers, as after any conversion by a
+  newer converter: a step's primary uuid is kept, so `read --uuid` still
+  finds it, and an `atif://<corpus>/<session>#<from>-<to>` reference made
+  before the upgrade should be checked. Four more
   things are not kept: the record id of a second result for an answered
   call, or of a fork's copy of one, is in no step; a Codex `call_id` used
   twice names its first call; `read --uuid` for a record that holds a result

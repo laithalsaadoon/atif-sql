@@ -242,17 +242,29 @@ History:
   map each raw record to, in place of the ATIF v1.7 ``trajectory.json``:
   every byte of it is new.
 
-  The keys a session had, it keeps. Each step states its number in the
-  session (``session_step_id``) and, where it is not its first event id, the
-  record it is keyed by (``primary_uuid``), by the rule the ATIF v1
-  conversion followed, so ``steps.step_id``, ``source_uuids[0]``, the
-  embedding key and ``tool_use_id`` of a session converted again are the
-  ones it had: upgrading needs no ``embed`` run and no prune. A step that
+  The keys of a session. Each step states its number in the session
+  (``session_step_id``) and, where it is not its first event id, the record
+  it is keyed by (``primary_uuid``), by the rule the ATIF v1 conversion of
+  this release follows, so a session converted again keeps its
+  ``steps.step_id``, ``source_uuids[0]``, embedding keys and ``tool_use_id``
+  wherever both conversions make the step;
+  ``packages/atif-cli/tests/test_key_stability.py`` holds this on every
+  fixture and lists what is not kept. A step the emitters do not make leaves
+  its number unused: a stored reference to it finds nothing, and the
+  embedding store's row for it is an orphan. ``search`` joins a hit to its
+  step, so it returns no orphan, and no ``embed`` run removes one until
+  ``atif-sql embed --prune-orphans --no-dry-run`` does. A session last
+  converted by an earlier release whose step rules differed (a Codex session
+  stored by 0.8.0 or earlier is the known case) can read other step numbers,
+  as after any conversion by a newer converter: a step's primary uuid is
+  kept, so ``read --uuid`` still finds it, and an
+  ``atif://<corpus>/<session>#<from>-<to>`` reference made before the
+  upgrade should be checked. A step the ATIF v1
   conversion made none of (an API error, a compaction record with no
   summary, a result that names neither a call nor a tool, a Codex
   ``compacted`` or ``error`` record, a Codex response with no item a step is
   made of) states no number: it is a row of ``atif_steps`` and of no
-  step-level view. Not kept: the record id of a second result for an
+  step-level view. Also not kept: the record id of a second result for an
   answered call, or of a fork's copy of one, is in no step; a Codex
   ``call_id`` used twice names its first call; ``read --uuid`` for a record
   that holds a result and text answers with the text's step; and the steps

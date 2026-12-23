@@ -6,8 +6,8 @@ A step's number across its session is what the compatibility views call
 ``step_id``, and what references held outside the corpus name a step by. The
 converter states it on every step a session has when read as one transcript
 (``extensions["io.github.laithalsaadoon.atif-sql"].session_step_id``) and
-leaves it off the steps that reading does not have, so that no number moves
-when the session is converted again. Held here, over hand-written records:
+leaves it off the steps that reading does not have, so that a step two
+conversions both make has one number. Held here, over hand-written records:
 
 * a stated number is kept, whatever the steps' times and trajectories say;
 * a step that states none in such a session has no number, and neither have

@@ -6,8 +6,9 @@ The Codex counterpart of
 :mod:`atif_converter.domain.v2.claude_code_step_keys`: programs and notes
 outside a corpus hold a step's number in its session and a step's primary
 record id, both first given by the ATIF v1 conversion, and a rollout that is
-converted again must give the same ones. This module states the rule that
-conversion followed; :mod:`atif_converter.domain.v2.codex` writes its result
+converted again gives the same ones wherever both conversions make the step.
+This module states the rule that conversion follows in this release;
+:mod:`atif_converter.domain.v2.codex` writes its result
 on each step (:data:`~atif_converter.domain.v2.STEP_SESSION_STEP_ID`,
 :data:`~atif_converter.domain.v2.STEP_PRIMARY_UUID`).
 

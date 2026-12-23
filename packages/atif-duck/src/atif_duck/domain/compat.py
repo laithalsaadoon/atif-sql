@@ -72,7 +72,7 @@ trajectory only, so the loader computes a key for each
 (:data:`~atif_duck.domain.spine.LAKE_ACTION_KEY`,
 :data:`~atif_duck.domain.spine.LAKE_STEP_KEY`): the id itself where the
 session holds it once, the id qualified by its trajectory otherwise. A
-session the converter wrote keeps every id it had, and a step of it that
+step of a session the converter wrote that
 states the record it is keyed by (``primary_uuid``) has that record id as
 its key. ``tool_use_id`` is unique
 inside its session, so a join on it carries ``session_id``. The step key is
@@ -238,8 +238,8 @@ def _ours_flag(column: str, member: str) -> str:
 
 
 #: The record id a step is keyed by where its producer states one that is
-#: not the first of its ``event_ids`` (the converter does, so that a step
-#: keeps its key across conversions: a compaction's is its summary record, a
+#: not the first of its ``event_ids`` (the converter does, so that a step two
+#: conversions both make has one key: a compaction's is its summary record, a
 #: Codex response's the record of one of its calls).
 _STATED_PRIMARY: Final = _ours_string("extensions", STEP_PRIMARY_UUID)
 

@@ -51,8 +51,8 @@ STEP_ORIGIN: Final = "origin"
 #: (:mod:`atif_converter.domain.v2.claude_code_step_keys`,
 #: :mod:`atif_converter.domain.v2.codex_step_keys`), whichever trajectory the
 #: step is written to, so a reference to step 7 of a session names the same
-#: step each time the session is converted. A step that list does not have
-#: states none.
+#: step each time this release converts the session. A step that list does
+#: not have states none.
 STEP_SESSION_STEP_ID: Final = "session_step_id"
 #: On a step: the id of the raw record the step is keyed by, stated when it is
 #: not the step's first event id. A reader's primary record id for a step is
