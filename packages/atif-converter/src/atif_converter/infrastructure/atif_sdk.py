@@ -16,10 +16,19 @@ from __future__ import annotations
 
 import io
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final, override
 
 from atif_converter.domain.errors import ConversionError
+from atif_converter.domain.v2.canonical_gap import (
+    ALIASES,
+    BUILTIN_NORMALIZER_NAME,
+    NORMALIZER_NAME,
+    NORMALIZER_VERSION,
+    gap_canonical,
+    normalizer_stamp,
+)
 
 #: The reader's bounds, in bytes: the bound the converter reads a transcript
 #: line under, and a document bound a long session with hundreds of subagents
@@ -66,14 +75,59 @@ def _limits() -> Any:
     return atif.ReadLimits(max_line_bytes=MAX_LINE_BYTES, max_document_bytes=MAX_DOCUMENT_BYTES)
 
 
+class _ActionNormalizer:
+    """The rule tables the converter types an untyped action with, as one ``atif.ActionNormalizer``.
+
+    In order, first answer wins: the SDK's built-in table, the built-in table
+    again under an alias, atif-sql's gap rules
+    (:mod:`atif_converter.domain.v2.canonical_gap`). The overlay it returns
+    carries, in ``canonical.extensions``, the name and version of the table
+    that produced it. An action an emitter gave an overlay never reaches it.
+    """
+
+    def __init__(self) -> None:
+        import atif
+
+        self._builtin = atif.BuiltinActionNormalizer()
+        self._builtin_version = str(atif.__version__)
+
+    def normalize(self, action: Any) -> Any:
+        """The canonical overlay for ``action``, or ``None`` when no table knows the call."""
+        from atif.v2.canonical_actions import CanonicalAction
+
+        name = action.name or ""
+        builtin = self._builtin.normalize(action)
+        alias = ALIASES.get(name)
+        if builtin is None and alias is not None:
+            builtin = self._builtin.normalize(action.model_copy(update={"name": alias}))
+        if builtin is not None:
+            return self._stamped(builtin, BUILTIN_NORMALIZER_NAME, self._builtin_version)
+        arguments = dict(action.arguments) if isinstance(action.arguments, Mapping) else None
+        gap = gap_canonical(name, arguments)
+        if gap is None:
+            return None
+        return self._stamped(
+            CanonicalAction.model_validate(gap), NORMALIZER_NAME, NORMALIZER_VERSION
+        )
+
+    @staticmethod
+    def _stamped(canonical: Any, name: str, version: str) -> Any:
+        extensions: dict[str, dict[str, Any]] = dict(canonical.extensions or {})
+        extensions.update(normalizer_stamp(name, version))
+        canonical.extensions = extensions
+        return canonical
+
+
 def consolidate_events(
     events_document: bytes, *, create_time: str | None = None
 ) -> tuple[list[dict[str, Any]], tuple[SdkFinding, ...]]:
     """An events document as the records of the trajectories document the SDK makes of it.
 
-    The SDK consolidates the stream, and its built-in normalizer gives a
-    canonical overlay to every action that has none and that its table knows;
-    an overlay the emitter wrote is never replaced. The records come back as
+    The SDK consolidates the stream. Every action that has no canonical
+    overlay then gets one where a rule table knows the call: the SDK's
+    built-in table first, atif-sql's own for the calls that table leaves
+    untyped, each overlay naming the table that made it. An overlay the
+    emitter wrote is never replaced. The records come back as
     JSON objects in document order (``meta`` first), with what the SDK noted
     on the way.
 
@@ -101,7 +155,7 @@ def consolidate_events(
             msg = f"not an events document: the SDK read a {type(events).__name__}"
             raise ConsolidationError(msg)
         trajectories = atif.consolidate(events, create_time=create_time, on_finding=collect)
-        trajectories = atif.normalize_document_actions(trajectories, atif.BuiltinActionNormalizer())
+        trajectories = atif.normalize_document_actions(trajectories, _ActionNormalizer())
         records = [json.loads(atif.dump_record(record)) for record in trajectories.to_records()]
     except (pydantic.ValidationError, atif.AtifError, ValueError) as exc:
         msg = f"the SDK could not consolidate the events document: {type(exc).__name__}: {exc}"

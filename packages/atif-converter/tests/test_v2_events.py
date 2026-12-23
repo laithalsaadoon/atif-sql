@@ -26,6 +26,14 @@ from atif_converter.domain.v2 import (
     ADAPTER_CODEX,
     EXTENSION_NAMESPACE,
 )
+from atif_converter.domain.v2.canonical_gap import (
+    BUILTIN_NORMALIZER_NAME,
+    KIND_TODO_WRITE,
+    NORMALIZER_KEY,
+    NORMALIZER_NAME,
+    NORMALIZER_VERSION,
+    extension_namespace,
+)
 from atif_converter.domain.v2.events import (
     REASON_SUBAGENT,
     SOURCE_AGENT,
@@ -187,6 +195,53 @@ class TestBuildDocuments:
         assert action["canonical"]["type"] == "shell_command"
         assert action["canonical"]["shell_command"]["exit_code"] == 1
         assert action["extensions"][EXTENSION_NAMESPACE][ACTION_EXIT_CODE] == 1
+
+    def test_a_call_the_sdk_table_leaves_untyped_gets_atif_sqls_kind(self) -> None:
+        """The SDK's table first, then atif-sql's; each overlay names the table that made it."""
+        root = {"session_id": SESSION, "trajectory_id": SESSION}
+
+        def call(
+            action_id: str, name: str, arguments: dict[str, Any], **more: Any
+        ) -> dict[str, Any]:
+            return action_event(
+                **root,
+                event_id=f"e-{action_id}",
+                timestamp=_at(2),
+                response_id="msg_1",
+                action={"action_id": action_id, "name": name, "arguments": arguments, **more},
+            )
+
+        own = {"type": "script_exec", "script_exec": {"language": "javascript", "source": "run()"}}
+        stream = [
+            *_stream()[:3],
+            call("c1", "TodoWrite", {"todos": [{"content": "ship it", "status": "pending"}]}),
+            call("c2", "Bash", {"command": "ls"}),
+            call("c3", "exec", {"input": "run()"}, canonical=own),
+            call("c4", "NoSuchTool", {"x": 1}),
+        ]
+        _, trajectories, findings = build_documents(stream)
+        assert findings == ()
+        actions = {
+            action["action_id"]: action
+            for record in _records(trajectories)
+            if record["type"] == "step"
+            for action in record["step"].get("actions", [])
+        }
+        todo = actions["c1"]["canonical"]
+        assert todo["type"] == "extension"
+        assert todo["extension"]["namespace"] == extension_namespace(KIND_TODO_WRITE)
+        assert todo["extensions"][EXTENSION_NAMESPACE][NORMALIZER_KEY] == {
+            "name": NORMALIZER_NAME,
+            "version": NORMALIZER_VERSION,
+        }
+        shell = actions["c2"]["canonical"]
+        assert shell["type"] == "shell_command"
+        assert (
+            shell["extensions"][EXTENSION_NAMESPACE][NORMALIZER_KEY]["name"]
+            == BUILTIN_NORMALIZER_NAME
+        )
+        assert actions["c3"]["canonical"] == own
+        assert "canonical" not in actions["c4"]
 
     def test_a_child_is_tied_to_the_call_that_spawned_it(self) -> None:
         _, trajectories, _ = build_documents(_stream())
