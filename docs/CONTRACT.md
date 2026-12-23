@@ -94,7 +94,7 @@ proofs are out of scope for the workspace.
   the session; meta.source_files lists them too.
   Claude Code 2.1.339 and later also write
   subagents/model-calls/calls.jsonl.record (every release tried from 2.1.339
-  to 2.1.354 wrote it for a session that compacted; no release note names
+  to 2.1.357 wrote it for a session that compacted; no release note names
   it): the request, the prompt, the stop reason, and the token usage of each
   model call the session made outside its main thread. Its suffix keeps it
   out of the *.jsonl readers on purpose here: read as a transcript, its
