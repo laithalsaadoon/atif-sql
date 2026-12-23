@@ -7,7 +7,7 @@ Three things are held here:
 * THE CONSUMER CONTRACT. :data:`CONSUMER_COLUMNS` pins, by name and type, the
   columns that programs outside this repository select: drill-down queries
   over a session's steps, calls and results, reads of what a person typed, a
-  count of a session by its id, and a join on a tool call's id. A change that
+  count of a session by its id, and a join on a session's tool call id. A change that
   renames, retypes or removes one fails here before it fails there. The same
   statements run over the per-session readers and over a lake.
 * EXACTNESS. A session the converter wrote reads back from the lake's
@@ -145,10 +145,11 @@ CONSUMER_MACROS: dict[str, tuple[str, ...]] = {
     "perceived_examples": ("signal_name", "n"),
 }
 
-#: The join those programs depend on: a call and its result share one id.
+#: The join those programs depend on: a call and its result share one id
+#: inside their session.
 CONSUMER_JOIN = (
     "SELECT c.tool_name, r.content, r.is_error, r.exit_code "
-    "FROM tool_calls c JOIN tool_results r USING (tool_use_id)"
+    "FROM tool_calls c JOIN tool_results r USING (session_id, tool_use_id)"
 )
 
 
@@ -184,7 +185,8 @@ class TestConsumerContract:
     def test_a_call_joins_its_result_on_tool_use_id(self, con: duckdb.DuckDBPyConnection) -> None:
         rows = con.execute(CONSUMER_JOIN).fetchall()
         calls = con.execute(
-            "SELECT count(*) FROM tool_calls WHERE tool_use_id IN (SELECT tool_use_id FROM tool_results)"
+            "SELECT count(*) FROM tool_calls WHERE (session_id, tool_use_id) IN "
+            "(SELECT (session_id, tool_use_id) FROM tool_results)"
         ).fetchone()
         assert calls is not None
         assert rows
@@ -570,6 +572,64 @@ class TestSessionKeys:
             assert _rows(lake, relation) == _rows(per_session, relation), relation
         ids = [row[0] for row in _all(lake, "SELECT tool_use_id FROM tool_calls")]
         assert ids.count(reused) == 2
+
+
+def _task_document(session_id: str, task_number: int) -> list[dict[str, Any]]:
+    """A session whose one call, ``call_1``, creates the task its result numbers ``task_number``."""
+    return [
+        META_RECORD,
+        trajectory_record(session_id, "root"),
+        step_record(session_id, "root", 1, "user", "go"),
+        step_record(
+            session_id,
+            "root",
+            2,
+            actions=[
+                tool_action(
+                    "call_1",
+                    name="TaskCreate",
+                    arguments={"subject": f"task of {session_id}", "description": "d"},
+                    output=f"Task #{task_number} created successfully",
+                )
+            ],
+        ),
+    ]
+
+
+class TestIdsAcrossSessions:
+    """A call id is unique inside its session: two sessions of one corpus may hold the same one."""
+
+    @pytest.fixture
+    def two_sessions(self, tmp_path: Path) -> duckdb.DuckDBPyConnection:
+        con, _ = _document_lake(
+            tmp_path,
+            records={
+                "session-a": _task_document("session-a", 7),
+                "session-b": _task_document("session-b", 9),
+            },
+        )
+        assert _all(con, "SELECT session_id, tool_use_id FROM tool_calls ORDER BY 1") == [
+            ("session-a", "call_1"),
+            ("session-b", "call_1"),
+        ]
+        return con
+
+    def test_a_task_takes_its_number_from_its_own_sessions_result(
+        self, two_sessions: duckdb.DuckDBPyConnection
+    ) -> None:
+        assert _all(
+            two_sessions,
+            "SELECT session_id, task_id, subject FROM tasks_state_current ORDER BY 1, 2",
+        ) == [
+            ("session-a", "7", "task of session-a"),
+            ("session-b", "9", "task of session-b"),
+        ]
+
+    def test_the_consumer_join_pairs_a_call_with_its_own_sessions_result(
+        self, two_sessions: duckdb.DuckDBPyConnection
+    ) -> None:
+        contents = sorted(json.loads(row[1]) for row in _all(two_sessions, CONSUMER_JOIN))
+        assert contents == ["Task #7 created successfully", "Task #9 created successfully"]
 
 
 #: A context rollover: the thread carries on in a child trajectory that copies

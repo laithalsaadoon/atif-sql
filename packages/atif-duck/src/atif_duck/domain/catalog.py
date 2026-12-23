@@ -717,7 +717,8 @@ DESCRIPTIONS: dict[str, str] = {
     "messages": "Raw-record identity from edges.jsonl: uuid, parent_uuid, type, timestamp.",
     "tool_calls": "One row per tool call: tool_name plus JSON tool_input.",
     "tool_results": (
-        "One row per tool result; join tool_calls USING (tool_use_id). is_error is "
+        "One row per tool result; join tool_calls USING (session_id, tool_use_id): a "
+        "call id names one call of its session, not of the corpus. is_error is "
         "the flag the agent recorded, exit_code the process exit code where the "
         "transcript states one (Claude Code states it only for a failed Bash call), "
         "interrupted is Bash's interrupted flag; NULL means not stated. Inline images "
@@ -736,7 +737,7 @@ DESCRIPTIONS: dict[str, str] = {
     "subagents": (
         "One row per subagent a session spawned: its type, description, and the "
         "Task/Agent call that spawned it (parent_tool_call_id joins tool_calls."
-        "tool_use_id; link_source says whether the agent-*.meta.json sidecar or the "
+        "tool_use_id within the session; link_source says whether the agent-*.meta.json sidecar or the "
         "call's own result supplied it), plus the span and count of its steps. A "
         "Codex sub-agent is a session of its own: its row has the session that "
         "spawned it in session_id (the direct parent, which for a nested sub-agent "

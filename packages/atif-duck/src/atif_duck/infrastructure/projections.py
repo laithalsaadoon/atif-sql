@@ -182,7 +182,8 @@ CALL_COLUMNS: tuple[tuple[str, str], ...] = (
 #: Per-result columns over a ``res`` JSON column holding one ATIF
 #: ``ObservationResult``. ``source_call_id`` is ATIF's join key back to the
 #: tool_calls array, surfaced under the SAME name ``tool_use_id`` that
-#: ``tool_calls`` exposes, so the two views join with ``USING (tool_use_id)``.
+#: ``tool_calls`` exposes, so the two views join with
+#: ``USING (session_id, tool_use_id)``: a call id names one call of its session.
 #: The four typed columns after ``content`` come from ``extra``, where the
 #: converter's result-signals pass writes them: NULL means the transcript did
 #: not say, never "false" or "0" (see ``atif_converter.domain.result_signals``).

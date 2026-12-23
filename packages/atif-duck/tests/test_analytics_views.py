@@ -14,7 +14,7 @@ from pathlib import Path
 
 import duckdb
 import pytest
-from duck_fixtures import SESSION_IDS, register_via
+from duck_fixtures import SESSION_IDS, build_corpus, register_via
 
 from atif_duck.domain.catalog import (
     ANALYTICS_MACRO_SIGNATURES,
@@ -375,6 +375,33 @@ def test_perceived_macros_bind_and_run(analytics_con: duckdb.DuckDBPyConnection)
         analytics_con.execute("SELECT * FROM perceived_examples('rejected_action', 5)").fetchall()
         == []
     )
+
+
+def test_a_finding_is_dated_by_its_own_sessions_record(tmp_path: Path, read_path: str) -> None:
+    """A record uuid is unique inside its session: a resumed session repeats the first one's.
+
+    The second session holds a record under ``u-1``, the uuid the first
+    session's findings are anchored on. Each finding still joins one record,
+    its own session's, so it is counted once.
+    """
+    root = build_corpus(tmp_path / "corpus")
+    first_edges = root / "sessions" / SESSION_IDS[0] / "edges.jsonl"
+    second_edges = root / "sessions" / SESSION_IDS[1] / "edges.jsonl"
+    repeated = first_edges.read_text(encoding="utf-8").splitlines()[0]
+    assert '"u-1"' in repeated
+    second_edges.write_text(
+        second_edges.read_text(encoding="utf-8") + repeated + "\n", encoding="utf-8"
+    )
+    _populate_analytics(root)
+    con = duckdb.connect()
+    register_via(con, root, read_path)
+    assert con.execute("SELECT count(*) FROM messages WHERE uuid = 'u-1'").fetchall() == [(2,)]
+    assert con.execute(
+        "SELECT n, sessions FROM perceived_counts(NULL) WHERE signal = 'correction'"
+    ).fetchall() == [(1, 1)]
+    assert con.execute("SELECT session_id, n_errors FROM perceived_rate(NULL)").fetchall() == [
+        (SESSION_IDS[0], 2)
+    ]
 
 
 def test_session_narration_lists_a_sessions_windows_in_order(
