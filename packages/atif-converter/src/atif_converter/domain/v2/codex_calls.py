@@ -47,7 +47,10 @@ each as an ``item_completed`` event (``CommandExecution`` or ``McpToolCall``)
 with an id of its own and no link to the script, between the script's call
 and its output. An item that completes while exactly one script of its turn
 is open is that script's; an item that could be two scripts' makes both
-ambiguous, and an ambiguous script claims none. The script's own outcome is
+ambiguous, and an ambiguous script claims none. A script is open until its
+output, or until its turn ends without one: a script left unanswered when a
+turn begins, is aborted or is undone claims no later item, whether or not
+its call names its turn. The script's own outcome is
 its header (``Script completed``, ``Script failed``, ``Script running``)
 folded with what its items said: it errored when the header says so or an
 item failed, and its exit code is the first non-zero one its commands
@@ -425,10 +428,14 @@ class _Planner:
                 script.ambiguous = True
 
     def turn_boundary(self) -> None:
-        """A turn began, was aborted or was undone: a call still open then is over, and no later usage is its."""
+        """A turn began, was aborted or was undone: a call still open then is over, and no later usage is its.
+
+        Nor is a later item a script's that the turn left unanswered.
+        """
         self._pending = []
         self._pending_actions = []
         self._record_closed = None
+        self._open_scripts.clear()
 
     def step_boundary(self) -> None:
         """A ``user`` or ``system`` step is written here: the items before it are not part of a later response."""

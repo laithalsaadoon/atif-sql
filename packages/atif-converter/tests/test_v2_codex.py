@@ -266,6 +266,51 @@ class TestCodeMode:
         assert [action["action_id"] for action in doc.actions()] == ["call_one", "call_two"]
         assert conversion.findings == ()
 
+    def test_a_script_its_turn_left_unanswered_claims_no_later_item(self, tmp_path: Path) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Wait for the server.")
+        rollout.item(
+            "custom_tool_call",
+            id="ctc_0001",
+            name="exec",
+            input="await tools.exec_command({cmd: 'sleep 100'})",
+            call_id="call_wait",
+            status="completed",
+        )
+        rollout.respond("resp_1", usage_block(100, 5))
+        rollout.command_item("exec-0001", "sleep 100", 0, "")
+        rollout.event("turn_aborted", turn_id="turn-1", reason="interrupted")
+        rollout.start_turn("turn-2")
+        rollout.user("Check the build.")
+        rollout.item(
+            "custom_tool_call",
+            id="ctc_0002",
+            name="exec",
+            input=SCRIPT,
+            call_id="call_script",
+            status="completed",
+        )
+        rollout.respond("resp_2", usage_block(100, 5))
+        rollout.command_item("exec-0002", "make test", 0, "ok\n", turn_id="turn-2")
+        rollout.command_item("exec-0003", "make lint", 2, "E501 line too long\n", turn_id="turn-2")
+        rollout.output(
+            "call_script", [{"type": "input_text", "text": "Script completed\nok\n"}], custom=True
+        )
+        rollout.token_count()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        assert {
+            action["action_id"]: action["parent_action_id"]
+            for action in doc.actions()
+            if "parent_action_id" in action
+        } == {"exec-0001": "call_wait", "exec-0002": "call_script", "exec-0003": "call_script"}
+        script = doc.action("call_script")
+        assert script["errored"] is True
+        assert script["canonical"]["script_exec"]["exit_code"] == 2
+        assert "output" not in doc.action("call_wait")
+        assert conversion.findings == ()
+
 
 class TestSubagent:
     def test_it_names_its_parent_and_is_a_subagent(self, tmp_path: Path) -> None:
