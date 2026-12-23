@@ -401,7 +401,6 @@ dependencies = [
     { name = "pydantic-ai-slim", extra = ["anthropic", "google", "openai"] },
     { name = "pydantic-settings" },
     { name = "tenacity" },
-    { name = "zstandard" },
 ]
 
 [package.optional-dependencies]
@@ -431,7 +430,6 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.13.1" },
     { name = "tenacity", specifier = ">=9.1.4" },
     { name = "tokenizers", marker = "extra == 'local'", specifier = ">=0.23.3" },
-    { name = "zstandard", specifier = ">=0.25.0" },
 ]
 provides-extras = ["cohere", "local"]
 
