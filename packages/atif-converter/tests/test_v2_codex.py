@@ -1337,6 +1337,72 @@ class TestTokens:
         assert totals["total_llm_calls"] == 2
         assert conversion.findings == ()
 
+    def test_a_token_count_that_arrives_after_the_next_responses_record_is_its_own_calls(
+        self, tmp_path: Path
+    ) -> None:
+        """Two responses end before either event is written: each event is its own record's."""
+        first, second = usage_block(1000, 50), usage_block(1100, 10)
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("List the files.")
+        rollout.call("exec_command", {"cmd": "ls"}, "call_list")
+        rollout.respond("resp_1", first)
+        rollout.output("call_list", "Process exited with code 0\nOutput:\na\n")
+        rollout.assistant("One file.")
+        rollout.respond("resp_2", second)
+        rollout.event(
+            "token_count", info={"total_token_usage": dict(first), "last_token_usage": dict(first)}
+        )
+        rollout.token_count()
+        rollout.complete()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        assert [
+            (step["metrics"]["response_id"], step["metrics"]["input_tokens"])
+            for step in agent_steps(doc)
+        ] == [("resp_1", 1000), ("resp_2", 1100)]
+        totals = doc.root["final_metrics"]
+        assert (totals["total_input_tokens"], totals["total_output_tokens"]) == (2100, 60)
+        assert totals["total_llm_calls"] == 2
+        assert conversion.findings == ()
+
+    @pytest.mark.parametrize("left_out", ["cache_write_input_tokens", "total_tokens"])
+    def test_a_late_token_count_that_spells_out_a_member_its_record_leaves_out_ends_nothing(
+        self, tmp_path: Path, left_out: str
+    ) -> None:
+        """The event states the counts of its record, so it is that record's however each is spelled."""
+        first, second = usage_block(1000, 50), usage_block(1100, 10)
+        rollout = Rollout(usage_records=False)
+        rollout.start_turn()
+        rollout.user("List the files.")
+        rollout.call("exec_command", {"cmd": "ls"}, "call_list")
+        rollout.respond("unused", first)
+        rollout.add(
+            "token_usage_record",
+            {
+                "response_id": "resp_1",
+                "usage": {name: count for name, count in first.items() if name != left_out},
+            },
+        )
+        rollout.output("call_list", "Process exited with code 0\nOutput:\na\n")
+        rollout.reasoning(summary="One file.")
+        rollout.token_count()
+        rollout.assistant("One file.")
+        rollout.respond("unused", second)
+        rollout.add("token_usage_record", {"response_id": "resp_2", "usage": dict(second)})
+        rollout.token_count()
+        rollout.complete()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        assert [
+            (step["metrics"]["response_id"], step["metrics"]["input_tokens"])
+            for step in agent_steps(doc)
+        ] == [("resp_1", 1000), ("resp_2", 1100)]
+        totals = doc.root["final_metrics"]
+        assert (totals["total_input_tokens"], totals["total_output_tokens"]) == (2100, 60)
+        assert totals["total_llm_calls"] == 2
+        assert conversion.findings == ()
+
     def test_a_token_count_ends_a_response_that_no_usage_record_ends(self, tmp_path: Path) -> None:
         rollout = Rollout(usage_records=False)
         rollout.start_turn()

@@ -21,7 +21,11 @@ For every one of them:
   the document are the sum of the usage blocks the rollout closed, and
   both satisfy ATIF's inclusive rules;
 * where the rollout states usage only in ``token_count`` events, the
-  session's totals are the running total of its last one.
+  session's totals are the running total of its last one;
+* where every response has a ``token_usage_record`` and a ``token_count``
+  event, the session's totals are the running total of its last event
+  however far each event trails its record: directly after it, after the
+  next response's items, or after later responses' records.
 
 And for records of any JSON shape under the record types and payload types
 Codex uses, the emitter either converts or refuses with one of the
@@ -348,6 +352,73 @@ def test_a_rollout_with_token_counts_only_totals_what_its_last_count_says(
     totals = sessions[0].get("final_metrics", {})
     for raw, total in RUNNING_TOTALS:
         assert totals.get(total, 0) == running.get(raw, 0)
+
+
+@st.composite
+def trailing_events(draw: st.DrawFn) -> list[dict[str, Any]]:
+    """One turn of responses, each with a usage record and an event that trails it by some records.
+
+    An event is written after its own record and after the event of the
+    response before it, as Codex writes them, and no sooner than ``lag`` later
+    records allow: none (directly after its record), the next response's
+    items, or one or two later responses whole. A record may leave out its
+    total or a count of zero, which its event spells out.
+    """
+    rollout = Rollout(usage_records=False)
+    rollout.start_turn()
+    rollout.user("Go.")
+    count = draw(st.integers(1, 5))
+    waiting: list[tuple[int, dict[str, Any]]] = []
+
+    def release(now: int, *, everything: bool = False) -> None:
+        while waiting and (everything or waiting[0][0] <= now):
+            _due, info = waiting.pop(0)
+            rollout.event("token_count", info=info)
+
+    for index in range(count):
+        call_id = f"call_{index}"
+        rollout.call("exec_command", {"cmd": "ls"}, call_id)
+        release(2 * index)
+        usage, _input = draw(usages(exclusive=False))
+        rollout.respond(f"resp_{index}", usage)
+        zeros = [name for name, value in usage.items() if value == 0]
+        left_out = draw(st.sampled_from([None, "total_tokens", *zeros]))
+        rollout.add(
+            "token_usage_record",
+            {
+                "response_id": f"resp_{index}",
+                "usage": {name: value for name, value in usage.items() if name != left_out},
+            },
+        )
+        rollout.token_count()
+        info = rollout.records.pop()["payload"]["info"]
+        lag = draw(st.integers(0, 5))
+        waiting.append((2 * index + 1 + lag, info))
+        release(2 * index + 1)
+        rollout.output(call_id, "Process exited with code 0\nOutput:\na\n")
+    release(0, everything=True)
+    rollout.complete()
+    for position, record in enumerate(rollout.records):
+        record["ordinal"] = position
+    return rollout.records
+
+
+@settings(max_examples=200, deadline=None, derandomize=True)
+@given(trailing_events())
+def test_session_totals_are_the_last_running_total_however_far_an_event_trails_its_record(
+    records: list[dict[str, Any]],
+) -> None:
+    running = _last_running_total(records)
+    converted = _convert(records)
+    assert converted is not None
+    document, findings = converted
+    assert findings == ()
+    (session,) = [record["session"] for record in document.records if record["type"] == "session"]
+    totals = session["final_metrics"]
+    for raw, total in RUNNING_TOTALS:
+        assert totals.get(total, 0) == running.get(raw, 0)
+    responses = sum(1 for record in records if record["type"] == "token_usage_record")
+    assert totals["total_llm_calls"] == responses
 
 
 JSON_VALUES = st.recursive(

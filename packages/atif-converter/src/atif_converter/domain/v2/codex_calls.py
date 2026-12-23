@@ -18,11 +18,14 @@ gets no response id: nothing is invented.
 ``token_usage_record``, or, where no record ends it, at the first
 ``token_count`` event after its items whose running total moved. Codex
 also writes ``token_count`` events whose totals did not change, and such a
-repeat ends nothing. Nor does one that states the usage the last record
-stated: it is that record's own event, arriving after the next response
-began. A ``token_count`` that directly follows a record with other counts
-states that call's usage in place of the record's, so the step's metrics
-are written once. Until a rollout's first ``token_usage_record``, a
+repeat ends nothing. Nor does the event of a call a record ended. Codex
+writes one event for each response, in the order of the responses, and an
+event can arrive after the next response began or after its record. So an
+event is the event of the oldest record still waiting for one that states
+the same counts, whichever members each of the two blocks spells out, and
+it ends nothing. A ``token_count`` that directly follows a record with
+other counts states that call's usage in place of the record's, so the
+step's metrics are written once. Until a rollout's first ``token_usage_record``, a
 ``token_count`` whose total moved while no item waits is a response none
 of whose items the emitter models (a ``tool_search_call``, say): it ends a
 call without items, so the tokens it states are counted. A record that is
@@ -178,6 +181,28 @@ def strict_loads(text: Any) -> Any:
         TypeError: ``text`` is not a string.
     """
     return json.loads(text, parse_constant=_refuse_constant, parse_float=_finite_float)
+
+
+#: The counts of a usage block that say how large a response was. ``total_tokens``
+#: is their sum, and a block may leave it or a zero count out.
+_USAGE_COUNTS: Final = (
+    "input_tokens",
+    "cached_input_tokens",
+    "cache_write_input_tokens",
+    "output_tokens",
+    "reasoning_output_tokens",
+)
+
+
+def _same_counts(left: Any, right: Any) -> bool:
+    """Whether two usage blocks state the same response: equal counts, an absent one read as zero."""
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return False
+    one: dict[str, Any] = left
+    other: dict[str, Any] = right
+    return one == other or all(
+        (one.get(name) or 0) == (other.get(name) or 0) for name in _USAGE_COUNTS
+    )
 
 
 def _counts_tokens(usage: dict[str, Any]) -> bool:
@@ -353,6 +378,9 @@ class _Planner:
         self._previous_total: Any = None
         #: The last call a ``token_usage_record`` closed and where, while no call is open after it.
         self._record_closed: tuple[int, Closing] | None = None
+        #: The calls of this turn that a ``token_usage_record`` closed and whose
+        #: ``token_count`` event has not arrived, oldest first, by where each closed.
+        self._awaiting_event: list[int] = []
         #: The usage the last ``token_usage_record`` stated, or what replaced it.
         self._record_usage: Any = None
 
@@ -458,6 +486,7 @@ class _Planner:
         self._pending = []
         self._pending_actions = []
         self._record_closed = None
+        self._awaiting_event = []
         self._open_scripts.clear()
 
     def step_boundary(self) -> None:
@@ -493,6 +522,30 @@ class _Planner:
         self._record_usage = payload.get("usage")
         closing = self._close(position, _text(payload.get("response_id")), self._record_usage)
         self._record_closed = (position, closing)
+        self._awaiting_event.append(position)
+
+    def _event_of_record(self, usage: dict[str, Any]) -> bool:
+        """Whether ``usage`` is the event of a call a record closed, which it then states.
+
+        The oldest waiting record with the same counts is the event's own, and
+        no event of an older record comes after it. With no such record, an
+        event that directly follows a record states that call with other counts.
+        """
+        for index, closed_at in enumerate(self._awaiting_event):
+            closed = self.plan.closings[closed_at]
+            if _same_counts(closed.usage, usage):
+                del self._awaiting_event[: index + 1]
+                break
+        else:
+            if self._record_closed is None:
+                return False
+            closed_at, closed = self._record_closed
+            self._awaiting_event = []
+        if closed.usage != usage and _counts_tokens(usage):
+            self.plan.closings[closed_at] = replace(closed, usage=usage)
+            if not self._awaiting_event:
+                self._record_usage = usage
+        return True
 
     def token_count(self, position: int, payload: dict[str, Any]) -> None:
         info = _obj(payload.get("info"))
@@ -503,17 +556,15 @@ class _Planner:
             self._previous_total = total
         if repeat or not isinstance(usage, dict) or not usage:
             return
-        if self._record_closed is not None:
-            closed_at, closed = self._record_closed
-            if closed.usage != usage and _counts_tokens(usage):
-                self.plan.closings[closed_at] = replace(closed, usage=usage)
-                self._record_usage = usage
-        elif self._pending:
-            if usage != self._record_usage:
+        if self._event_of_record(usage):
+            if not self._awaiting_event:
+                self._record_closed = None
+            return
+        if self._pending:
+            if not _same_counts(usage, self._record_usage):
                 self._close(position, None, usage)
         elif self._record_usage is None and _counts_tokens(usage):
             self._close(position, None, usage)
-        self._record_closed = None
 
     # --- result -------------------------------------------------------------
     def finish(self, item_ids: dict[int, str]) -> CallPlan:
