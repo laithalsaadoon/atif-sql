@@ -172,7 +172,7 @@ it carries no layers contract (`pyproject.toml:585`).
   the query-side attach and fallback, and `rebuild_lake`, `verify_lake`, `lake_status` and
   `compact_lake`. It also holds the one loader, `_stage_session`: every read of a session's
   steps, calls and results, for the lake and for a registration that reads no lake, stages the
-  session through it (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:705`, `:811`).
+  session through it (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:725`, `:834`).
 - `packages/atif-duck/src/atif_duck/infrastructure/atif_documents.py`: the one place a stored
   document becomes ATIF v2 trajectory records, through the official `atif` SDK: a v2 document as
   it is (`packages/atif-duck/src/atif_duck/infrastructure/atif_documents.py:473`), an ATIF v1
@@ -181,13 +181,13 @@ it carries no layers contract (`pyproject.toml:585`).
   `packages/atif-duck/src/atif_duck/domain/spine_rows.py` and
   `packages/atif-duck/src/atif_duck/infrastructure/spine_stage.py`: the five tables of the ATIF v2
   spine, the pure builder that turns a session's records into their rows
-  (`packages/atif-duck/src/atif_duck/domain/spine_rows.py:445`), and the module that has DuckDB
+  (`packages/atif-duck/src/atif_duck/domain/spine_rows.py:448`), and the module that has DuckDB
   type the rows into one Parquet file per table
   (`packages/atif-duck/src/atif_duck/infrastructure/spine_stage.py:203`).
 - `packages/atif-duck/src/atif_duck/domain/compat.py` and
   `packages/atif-duck/src/atif_duck/domain/atif_sql_extension.py`: the four relations every view
   reads (one row per session, step, tool call and tool result) as `SELECT` statements over the
-  spine (`packages/atif-duck/src/atif_duck/domain/compat.py:652`), and the names of the members
+  spine (`packages/atif-duck/src/atif_duck/domain/compat.py:687`), and the names of the members
   the converter writes under `extensions["io.github.laithalsaadoon.atif-sql"]`, which those
   statements read for what ATIF v2 has no typed field for. The names are a twin of
   `atif_converter.domain.v2`, pinned by `packages/atif-cli/tests/test_extension_names_twin_pin.py`.
@@ -684,7 +684,7 @@ a dev dependency, for the identity test only.
   (`packages/atif-converter/src/atif_converter/infrastructure/source_archive.py:81`).
 - `packages/atif-converter/src/atif_converter/domain/schema_version.py`: `CONVERTER_SCHEMA_VERSION`,
   the value a session's `meta.json` records and a different running value makes stale
-  (`packages/atif-converter/src/atif_converter/domain/schema_version.py:275`).
+  (`packages/atif-converter/src/atif_converter/domain/schema_version.py:326`).
 - `packages/atif-converter/src/atif_converter/application/convert_and_audit.py`: the use
   case (`packages/atif-converter/src/atif_converter/application/convert_and_audit.py:284`) and its
   refusal on any mid-window mutation (`:263`).
