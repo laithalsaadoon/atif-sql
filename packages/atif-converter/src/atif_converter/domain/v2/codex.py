@@ -351,6 +351,15 @@ _LEGACY_WARNINGS: Final = (
     ("Warning: Your account was flagged for potentially high-risk cyber activity", ""),
 )
 _ASCII_LOWER: Final = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+#: What the emitter writes as a ``system`` step of its own, by the kind of
+#: name a record has: its type, the type of its ``event_msg`` payload, the
+#: type of a completed item. A compaction is one step whichever record holds
+#: it: the ``compacted`` record, else the ``context_compacted`` event, else
+#: the completed ``ContextCompaction`` item (a record of a compaction that a
+#: richer record also holds writes nothing). A stream ``error`` is a step too.
+STEP_RECORD_TYPES: Final = frozenset({COMPACTED_RECORD})
+STEP_EVENT_TYPES: Final = frozenset({COMPACTED_EVENT, "error"})
+STEP_ITEM_TYPES: Final = frozenset({COMPACTION_ITEM})
 _MS_PER_SECOND: Final = 1000
 
 STOP_COMPLETED: Final = "completed"
@@ -1503,6 +1512,9 @@ def codex_events(
 
 __all__ = [
     "HARNESS_MARKERS",
+    "STEP_EVENT_TYPES",
+    "STEP_ITEM_TYPES",
+    "STEP_RECORD_TYPES",
     "CodexEvents",
     "codex_events",
     "typed_by_person",

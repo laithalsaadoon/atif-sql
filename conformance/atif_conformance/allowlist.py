@@ -35,7 +35,13 @@ A Codex ``item_completed`` event follows the same rule one level down: it is
 ``compact_boundary`` and ``api_error``, are steps of the ATIF v2 document the
 corpus stores, and the loss report counts each as converted. The
 ``session_events`` row of such a record is still written, and the record is
-counted once.
+counted once. A Codex compaction is a step the same way, whichever record
+holds it: the ``compacted`` record, the ``context_compacted`` event and the
+completed ``ContextCompaction`` item are each ``converted``, and so is the
+``error`` event (``STEP_RECORD_TYPES``, ``STEP_EVENT_TYPES`` and
+``STEP_ITEM_TYPES`` in ``atif_converter.domain.v2.codex``). Where one
+compaction is held by more than one of them, the richest is the step and the
+others are counted captured.
 
 ``origin_kinds`` lists who Claude Code says wrote a user record: the ``kind``
 of the record's ``origin``. Each is ``converted``, because the record becomes

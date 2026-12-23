@@ -64,6 +64,7 @@ from atif_converter.domain.session_events import (
     is_claude_session_event,
     is_codex_session_event,
 )
+from atif_converter.domain.v2.codex import STEP_EVENT_TYPES, STEP_ITEM_TYPES, STEP_RECORD_TYPES
 from atif_duck.domain.authorship import HUMAN_ORIGIN, ORIGIN_AUTHOR_RULES
 
 #: The section names other tools read. Renaming one is a contract change.
@@ -123,6 +124,12 @@ def _codex_item_event(kind: str, item_type: str) -> dict[str, Any]:
     return {"type": "event_msg", "payload": {"type": kind, "item": {"type": item_type}}}
 
 
+def _codex_message(role: str, text: str) -> dict[str, Any]:
+    kind = "output_text" if role == "assistant" else "input_text"
+    payload = {"type": "message", "role": role, "content": [{"type": kind, "text": text}]}
+    return {"type": "response_item", "payload": payload}
+
+
 def _claude_record_disposition(name: str) -> Disposition:
     """What the code does with a Claude Code record of type ``name``."""
     if RecordType(name) in CONVERTIBLE_RECORD_TYPES:
@@ -143,7 +150,7 @@ def _claude_record_disposition(name: str) -> Disposition:
 
 def _codex_record_disposition(name: str) -> Disposition:
     """What the code does with a Codex rollout line of type ``name``."""
-    if CodexRecordType(name) in CODEX_CONVERTIBLE_RECORD_TYPES:
+    if CodexRecordType(name) in CODEX_CONVERTIBLE_RECORD_TYPES or name in STEP_RECORD_TYPES:
         return Disposition.CONVERTED
     probes = [
         {"type": name},
@@ -419,9 +426,12 @@ class TestCodexAgreesWithTheCode:
     def test_record_type_disposition(self, name: str) -> None:
         assert _CODEX.names["record_types"][name] is _codex_record_disposition(name)
 
-    def test_every_record_type_the_code_keeps_whole_is_listed_as_captured(self) -> None:
+    def test_every_record_type_the_code_keeps_whole_is_listed_as_captured_or_as_a_step(
+        self,
+    ) -> None:
         for name in CODEX_WHOLE_RECORD_TYPES:
-            assert _CODEX.disposition("record_types", name) is Disposition.CAPTURED
+            expected = Disposition.CONVERTED if name in STEP_RECORD_TYPES else Disposition.CAPTURED
+            assert _CODEX.disposition("record_types", name) is expected
 
     @pytest.mark.parametrize("name", _exact_names(_CODEX, "response_item_types"))
     def test_response_item_disposition(self, name: str) -> None:
@@ -440,6 +450,8 @@ class TestCodexAgreesWithTheCode:
         ]
         captured = any(is_codex_session_event(probe) for probe in probes)
         expected = Disposition.CAPTURED if captured else Disposition.DROPPED
+        if name in STEP_EVENT_TYPES:
+            expected = Disposition.CONVERTED
         assert _CODEX.names["event_msg_types"][name] is expected
 
     def test_every_captured_event_msg_type_is_listed(self) -> None:
@@ -447,7 +459,7 @@ class TestCodexAgreesWithTheCode:
 
     @pytest.mark.parametrize("name", _exact_names(_CODEX, "item_types"))
     def test_item_type_disposition(self, name: str) -> None:
-        if name in NESTED_CALL_ITEM_TYPES:
+        if name in NESTED_CALL_ITEM_TYPES or name in STEP_ITEM_TYPES:
             expected = Disposition.CONVERTED
         elif is_codex_session_event(_codex_item_event("item_completed", name)):
             expected = Disposition.CAPTURED
@@ -457,6 +469,58 @@ class TestCodexAgreesWithTheCode:
 
     def test_every_item_type_that_becomes_a_tool_call_is_listed(self) -> None:
         assert set(_CODEX.names["item_types"]) >= NESTED_CALL_ITEM_TYPES
+
+    def test_the_names_the_emitter_writes_as_a_step_are_the_ones_listed_converted(self) -> None:
+        assert set(_CODEX.names["record_types"]) >= STEP_RECORD_TYPES
+        assert set(_CODEX.names["event_msg_types"]) >= STEP_EVENT_TYPES
+        assert set(_CODEX.names["item_types"]) >= STEP_ITEM_TYPES
+        assert set(CODEX_WHOLE_RECORD_TYPES) >= STEP_RECORD_TYPES
+
+    @pytest.mark.parametrize(
+        ("holders", "converted", "captured"),
+        [
+            (("compacted",), 4, 0),
+            (("context_compacted",), 4, 0),
+            (("ContextCompaction",), 4, 0),
+            # One compaction held by three records is one step: the richest record's.
+            (("ContextCompaction", "compacted", "context_compacted"), 4, 2),
+            (("error",), 4, 0),
+        ],
+    )
+    def test_a_compaction_is_a_step_whichever_record_holds_it_and_so_is_an_error(
+        self, tmp_path: Path, holders: tuple[str, ...], converted: int, captured: int
+    ) -> None:
+        """The loss report of the ATIF v2 use case counts the record that became the step converted.
+
+        Four records are: the session's own, the two messages, and the step's.
+        """
+        written: dict[str, dict[str, Any]] = {
+            "compacted": {"type": "compacted", "payload": {"message": "A summary."}},
+            "context_compacted": _codex_event("context_compacted"),
+            "ContextCompaction": _codex_item_event("item_completed", "ContextCompaction"),
+            "error": {"type": "event_msg", "payload": {"type": "error", "message": "cut off"}},
+        }
+        records: list[dict[str, Any]] = [
+            {
+                "type": "session_meta",
+                "payload": {"id": "00000000-0000-7000-8000-000000000018", "cwd": "/work"},
+            },
+            _codex_message("user", "go on"),
+            *(written[name] for name in holders),
+            _codex_message("assistant", "done"),
+        ]
+        for second, record in enumerate(records, start=1):
+            record["timestamp"] = f"2026-01-01T00:00:{second:02d}.000Z"
+        rollout = write_codex_rollout(tmp_path / "sessions", records)
+        conversion, report = emit_codex_v2(rollout)
+        steps = [
+            json.loads(line)["step"]
+            for line in conversion.trajectories_document.decode("utf-8").split("\n")
+            if line and json.loads(line)["type"] == "step"
+        ]
+        assert [step["source"] for step in steps] == ["user", "system", "agent"]
+        assert ("compaction" in steps[1]) is (holders != ("error",))
+        assert (report.records_converted, report.records_captured) == (converted, captured)
 
     def test_every_captured_item_type_is_listed(self) -> None:
         assert set(_CODEX.names["item_types"]) >= CODEX_COMPLETED_ITEM_TYPES
