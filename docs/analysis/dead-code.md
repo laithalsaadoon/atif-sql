@@ -153,11 +153,11 @@ atif-converter 11, atif-corpus 1.
 | `CORPORA_COLUMNS` | `packages/atif-duck/src/atif_duck/domain/lake.py:143` | `:284` |
 | `FIND_TEXT_DDL` | `packages/atif-duck/src/atif_duck/infrastructure/find_text.py:136` | `:219` |
 | `DUCKLAKE_EXTENSION` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:130` | `:350` |
-| `CLEANUP_GRACE_HOURS` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:169` | `:1764` |
+| `CLEANUP_GRACE_HOURS` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:169` | `:1775` |
 | `LakeExtensionMissingError` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:196` | `:375` |
-| `RebuildReport` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1003` | `:1070` |
-| `LakeStatus` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1601` | `:1639` |
-| `CompactReport` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1699` | `:1725` |
+| `RebuildReport` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1014` | `:1081` |
+| `LakeStatus` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1612` | `:1650` |
+| `CompactReport` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1710` | `:1736` |
 | `DEFAULT_READER_MEMORY_BYTES` | `packages/atif-duck/src/atif_duck/infrastructure/lake_sessions.py:67` | `:113` |
 | `STEPS_TABLE` | `packages/atif-duck/src/atif_duck/infrastructure/lake_steps.py:54` | `:70` |
 | `STEP_TEXTS_SQL` | `packages/atif-duck/src/atif_duck/infrastructure/lake_steps.py:77` | `:138` |

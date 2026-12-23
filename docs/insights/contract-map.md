@@ -54,7 +54,7 @@ The sections below aren't ranked; "Other contracts" at the end collects the smal
   glob (and, further down, each session's stored-file list) and binds it as the one parameter of
   its `read_json` readers, spelling the names from its own constants at
   `packages/atif-duck/src/atif_duck/domain/artifacts.py:30-44`.
-- `packages/atif-duck/src/atif_duck/infrastructure/lake.py:667-703`: the one loader resolves a
+- `packages/atif-duck/src/atif_duck/infrastructure/lake.py:667-706`: the one loader resolves a
   session's stored document, the ATIF v2 document before an ATIF v1 trajectory, and its events
   sidecar. Every read of a session's steps, tool calls, and tool results goes through it.
 - `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:78-82`: declares
@@ -101,7 +101,7 @@ opens them: the CLI passes no artifact producer
 (`packages/atif-cli/src/atif_cli/app.py:1231-1233`), and the loader
 runs atif-duck's `ColumnarArtifactProducer` to stage the `session_events` rows
 of each session it stages, beside the session's ATIF v2 spine rows
-(`packages/atif-duck/src/atif_duck/infrastructure/lake.py:699-703`). The old layout's file names
+(`packages/atif-duck/src/atif_duck/infrastructure/lake.py:702-706`). The old layout's file names
 and the schema version live in
 `packages/atif-duck/src/atif_duck/domain/columnar.py`; atif-corpus never learns them, and it merges
 whatever keys an `ArtifactProducer` returns into `meta.json`.
@@ -120,7 +120,7 @@ whatever keys an `ArtifactProducer` returns into `meta.json`.
   can't reach it (`packages/atif-corpus/src/atif_corpus/domain/layout.py:100-105`). A `SIGKILL` or power loss inside the swap leaves the session missing rather than torn.
 - **The document is read in Python, and `edges.jsonl` is newline-delimited.** No DuckDB JSON reader
   parses a session's document: the official `atif` SDK reads it
-  (`packages/atif-duck/src/atif_duck/infrastructure/atif_documents.py:473`). atif-duck reads
+  (`packages/atif-duck/src/atif_duck/infrastructure/atif_documents.py:492`). atif-duck reads
   `edges.jsonl` with `read_json`, and the bound for it follows its longest line
   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:228`).
 - **A single document can be enormous.** The loader decodes one session's document at a time and
@@ -1165,7 +1165,7 @@ rather than skipping a file that no longer contains the current version; the gua
   (`packages/atif-corpus/src/atif_corpus/domain/ports.py:137`), which the CLI's `materialize`
   doesn't inject and no class under `src/` implements, and `SessionSink`
   (`packages/atif-corpus/src/atif_corpus/domain/ports.py:173`), which atif-duck's
-  `DuckLakeSessionSink` fits (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1208`) and
+  `DuckLakeSessionSink` fits (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1219`) and
   the CLI wires in at `packages/atif-cli/src/atif_cli/app.py:1201-1209`; atif-embed's `LakeStepsPort` and
   `LakeStepSnapshot` (`packages/atif-embed/src/atif_embed/domain/ports.py:221` and `:173`), which
   atif-cli's `DuckLakeSteps` fits (`packages/atif-cli/src/atif_cli/embed_lake.py:73`); and

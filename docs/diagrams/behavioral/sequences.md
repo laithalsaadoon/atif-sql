@@ -71,9 +71,9 @@ Sources, in dispatch order:
   through `write_bytes_zstd_atomic` for the document
   (`packages/atif-corpus/src/atif_corpus/infrastructure/atomic.py:135`), `write_json_atomic`
   (`:72`), `write_text_zstd_atomic` (`:140`), and `replace_dir_atomic` (`:145`).
-- DuckLakeSessionSink: `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1208`;
-  `sync_sessions` at `:1248`, which loads the batch at `:1149` and publishes the reader catalog at
-  `:1306`. The ledger that calls it and keeps `sink_pending.json` is
+- DuckLakeSessionSink: `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1219`;
+  `sync_sessions` at `:1259`, which loads the batch at `:1160` and publishes the reader catalog at
+  `:1317`. The ledger that calls it and keeps `sink_pending.json` is
   `packages/atif-corpus/src/atif_corpus/application/materialize.py:376`.
 
 ## `query`
@@ -128,23 +128,23 @@ Sources, in dispatch order:
   `_harden_query_connection` at `:666` called from `:2435`, the statement kinds checked at `:2442`
   against the allowlist at `:596`, caller SQL executed at `:2471`, emit at `:2477`.
 - atif_duck lake: `attach_lake_for_query` at
-  `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1398`, which loads the extension without
-  installing it and attaches the published catalog copy read-only (`:1418-1419`), and returns the
-  reason when the lake can't serve the corpus (`:1425-1435`).
+  `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1409`, which loads the extension without
+  installing it and attaches the published catalog copy read-only (`:1429-1430`), and returns the
+  reason when the lake can't serve the corpus (`:1436-1446`).
 - atif_duck register: `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2216`, whose
   order is fixed at `:2319-2348`: `register_lake_raw`
-  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1444`) when a lake is attached and
+  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1455`) when a lake is attached and
   `register_raw` (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:499`) otherwise,
   then `register_views` `:855`, `register_vss` `:1575`, `register_macros` `:1891`,
   the authorship surface, the `find_text` macro, and the analytics pair.
 - DuckDB in-process: the connection opened by the CLI; the sandbox settings and
   `lock_configuration` are issued against it at `packages/atif-cli/src/atif_cli/app.py:726-735`.
 - lake and corpus files: on the lake path, the Parquet files of the attached snapshot, each granted
-  by name (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1385-1395`). With no lake,
+  by name (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1396-1406`). With no lake,
   the meta, edges and loss-report files read through `read_json` at
   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:628-643`, and each session's stored
   document read by the loader at
-  `packages/atif-duck/src/atif_duck/infrastructure/lake.py:655-703`. The analytics parquets bind
+  `packages/atif-duck/src/atif_duck/infrastructure/lake.py:655-706`. The analytics parquets bind
   through `packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191`, with the analytics
   macros at `:316`.
 - Lance store: written by atif-embed and read here, both through DuckDB's lance extension;

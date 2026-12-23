@@ -676,6 +676,9 @@ def _stage_files(corpus_root: Path, target: Path, session_id: str) -> None:
         document_path = session_dir / TRAJECTORY_JSON
         loaded = _v1_records(trajectory_file, session_id)
     else:
+        # What the corpus holds, and the same on every read: a refusal. A
+        # document that is listed and then cannot be read is the machine's
+        # failure, and the reader says so (``DocumentUnreadableError``).
         msg = "the session has no stored trajectory or document"
         raise DocumentRefusedError(msg)
     # A document from another producer keeps that producer's ids, which
@@ -739,22 +742,29 @@ def _stage_session(corpus_root: Path, stage_root: Path, session_id: str) -> str 
     (:func:`_collector_paused`).
 
     Module-level so a spawned pool worker can run it. Returns ``None`` when
-    the session is staged, and otherwise the reason it is REFUSED: the SDK
-    does not read its document, the document has text the SDK cannot write,
-    the row builder cannot place it, or a column cannot type a value. The
-    caller leaves a refused session out of the lake and reports it
-    (:class:`RefusedSession`); it never loads half of one. Every step of the
-    work is inside the same ``try``, so no failure leaves here without the
-    session's id.
+    the session is staged, and otherwise the reason it is REFUSED: the
+    session holds no stored document, the SDK does not read its document,
+    the document has text the SDK cannot write, the row builder cannot place
+    it, or a column cannot type a value. Each is a fact about what the corpus
+    holds, the same on every read. The caller leaves a refused session out of
+    the lake and reports it (:class:`RefusedSession`); it never loads half of
+    one. Every step of the work is inside the same ``try``, so no failure
+    leaves here without the session's id.
 
     Raises
     ------
     SessionStagingError
         The failure is the machine's, not the document's: no memory, no
-        disk, a file that cannot be read. Refusing the session would refuse
-        every session after it for the same reason, so the batch stops.
+        disk, a stored document the operating system would not let the
+        reader read (no permission, no free file descriptor, an I/O error, a
+        file removed after it was listed). Refusing the session would delete
+        the rows of a document nothing is known against, and would refuse
+        every session after it for the same reason, so the batch stops and
+        the lake keeps what it held.
     """
     import duckdb
+
+    from atif_duck.infrastructure.atif_documents import DocumentUnreadableError
 
     target = stage_root / session_id
     shutil.rmtree(target, ignore_errors=True)
@@ -764,6 +774,7 @@ def _stage_session(corpus_root: Path, stage_root: Path, session_id: str) -> str 
     except (
         MemoryError,
         OSError,
+        DocumentUnreadableError,
         duckdb.IOException,
         duckdb.OutOfMemoryException,
         duckdb.FatalException,

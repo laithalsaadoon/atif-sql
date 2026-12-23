@@ -312,7 +312,7 @@ extension auto-install and auto-load off before anything registers
 (`packages/atif-cli/src/atif_cli/app.py:516-517`, called at `:2411` and `:2866`). `search` opens
 its own connection and does not apply those settings (`:3962`). All of them, `search` included,
 load `ducklake` and `lance` only after checking that the extension is already installed
-(`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1415-1416`,
+(`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1426-1427`,
 `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1544-1555`). The anthropic
 distribution adds no edge of its own: it is installed by an extra of the `pydantic-ai-slim`
 requirement, as `openai` and `google-genai` are, and the legend lists the three.

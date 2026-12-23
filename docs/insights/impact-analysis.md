@@ -132,7 +132,7 @@ atif-embed reads no file of the corpus.
 | --- | --- | --- | --- |
 | `atif_corpus.application.materialize`: the writer, routed through `CorpusLayout` | direct import | yes | `packages/atif-corpus/src/atif_corpus/application/materialize.py:137-146` and `packages/atif-corpus/src/atif_corpus/application/materialize.py:1669` |
 | `atif_duck.infrastructure.registry`: builds globs under `corpus_root / "sessions"` and resolves each session's stored document | indirect | yes | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:605-615`, `packages/atif-duck/src/atif_duck/infrastructure/registry.py:385-415` |
-| `atif_duck.infrastructure.lake`: the one loader, which reads each session's stored document and events sidecar by name | indirect | yes | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:667-703` |
+| `atif_duck.infrastructure.lake`: the one loader, which reads each session's stored document and events sidecar by name | indirect | yes | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:667-706` |
 | `atif_analytics.infrastructure.corpus_reader`: re-declares the filename constants | indirect | yes | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:78-82` and `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:170-190` |
 | `atif_cli.app.convert`: writes `edges.jsonl` beside a `--trajectory-out` document on the one-shot path | indirect | likely | `packages/atif-cli/src/atif_cli/app.py:918-919` |
 | `atif_cli.export`: finds a session's stored document, v2 before v1, and its source archive by name | indirect | yes | `packages/atif-cli/src/atif_cli/export.py` (`_stored_document`, `_events_from_archive`) |
@@ -247,7 +247,7 @@ surfaces above exist as duplicated strings and Protocols instead of imports.
 | `TextRowsPort`: exists because atif-embed may not import atif-duck | indirect | yes | `packages/atif-embed/src/atif_embed/domain/ports.py:12-16` |
 | The `embedding_guard` twins: one rule, copied into atif-duck and atif-embed | direct import | yes | `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:56` and `packages/atif-embed/src/atif_embed/domain/embedding_guard.py:43` |
 | `test_guard_twin_pin.py`: reads the atif-duck copy as SOURCE TEXT via `ast`, never importing it | test | yes | `packages/atif-embed/tests/test_guard_twin_pin.py:48` and `packages/atif-embed/tests/test_guard_twin_pin.py:62-79` |
-| The independent corpus readers: atif-duck's registry and loader, and atif-analytics' reader of a session's bounds and sidecars | indirect | yes | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:499`, `packages/atif-duck/src/atif_duck/infrastructure/lake.py:725`, `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:177` |
+| The independent corpus readers: atif-duck's registry and loader, and atif-analytics' reader of a session's bounds and sidecars | indirect | yes | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:499`, `packages/atif-duck/src/atif_duck/infrastructure/lake.py:728`, `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:177` |
 | `[tool.coverage.run] source`: the same import packages, named rather than pathed | config | likely | `pyproject.toml:660-668` |
 
 ### Blast-radius notes
@@ -279,8 +279,8 @@ hold.
 | Downstream | Type | Edit on change | Citation |
 | --- | --- | --- | --- |
 | `lake_schema_digest` and `expected_lake_info`: the identity the lake records; a lake that recorded another one is stale, the next `materialize` rebuilds it, and `query` stages each session from its stored document meanwhile | direct import | yes | `packages/atif-duck/src/atif_duck/domain/lake.py:388-409` |
-| `test_lake.py`: pins `LAKE_SCHEMA_VERSION` and the digest together, so any change to a shape the lake derives from fails until someone decides whether it needs a version bump and re-pins | test | yes | `packages/atif-duck/tests/test_lake.py:178` |
-| `DuckLakeSessionSink`, `rebuild_lake`, `verify_lake`, `compact_lake`: the writer and its maintenance, all built from `LAKE_TABLES` | direct import | yes | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1208`, `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1514` |
+| `test_lake.py`: pins `LAKE_SCHEMA_VERSION` and the digest together, so any change to a shape the lake derives from fails until someone decides whether it needs a version bump and re-pins | test | yes | `packages/atif-duck/tests/test_lake.py:179` |
+| `DuckLakeSessionSink`, `rebuild_lake`, `verify_lake`, `compact_lake`: the writer and its maintenance, all built from `LAKE_TABLES` | direct import | yes | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1219`, `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1525` |
 | `atif_cli.lake` and `atif_cli.corpus`: the `lake` and `corpus slim` commands, importing the lake module inside their command bodies | direct import | likely | `packages/atif-cli/src/atif_cli/lake.py:497`, `packages/atif-cli/src/atif_cli/corpus.py:261` |
 | `atif_cli.app`: attaches the lake for every reading command and wires the sink into `materialize` | direct import | likely | `packages/atif-cli/src/atif_cli/app.py:2629-2630`, `packages/atif-cli/src/atif_cli/app.py:1202` |
 | `atif_cli.lake_sessions` and `atif_cli.embed_lake`: the adapters that let `analyze` and `embed` read sessions and steps from the lake | direct import | likely | `packages/atif-cli/src/atif_cli/lake_sessions.py:65`, `packages/atif-cli/src/atif_cli/embed_lake.py:73` |
@@ -293,7 +293,7 @@ hold.
   corpus, an out-of-memory scan. The remedy is `atif-sql lake rebuild`.
 - **Row order and file layout are part of the digest.** The step-level tables are inserted on one
   thread and written in small row groups, and both choices are in the recorded identity, so changing
-  either rebuilds every lake (`packages/atif-duck/tests/test_lake.py:202`).
+  either rebuilds every lake (`packages/atif-duck/tests/test_lake.py:203`).
 
 ## `EXIT_CODES`: the CLI wire contract
 

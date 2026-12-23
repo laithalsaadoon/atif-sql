@@ -13,6 +13,7 @@ verify and compact.
 from __future__ import annotations
 
 import contextlib
+import errno
 import gc
 import json
 import shutil
@@ -490,6 +491,82 @@ class TestRefusedSessions:
         sink.sync_sessions(corpus_root=corpus.root, agent="claude-code", session_ids=[first])
         assert sink.refused == []
         assert verify_lake(layout).clean
+
+    @staticmethod
+    def _document_corpus(root: Path) -> LakeCorpus:
+        """A corpus of two sessions, each stored as an ATIF v2 document."""
+        for session_id in ("kept", "unread"):
+            write_document_records(
+                root,
+                session_id,
+                [
+                    META_RECORD,
+                    trajectory_record(session_id, "root"),
+                    step_record(session_id, "root", 1),
+                ],
+            )
+        return LakeCorpus(root=root, agent="atif")
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            PermissionError(errno.EACCES, "Permission denied"),
+            OSError(errno.EIO, "Input/output error"),
+            OSError(errno.EMFILE, "Too many open files"),
+            FileNotFoundError(errno.ENOENT, "No such file or directory"),
+        ],
+        ids=["EACCES", "EIO", "EMFILE", "ENOENT"],
+    )
+    def test_a_stored_document_the_machine_cannot_read_stops_the_sync_and_keeps_its_rows(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: OSError
+    ) -> None:
+        """A failed read says nothing against the document: no refusal, and no row is deleted."""
+        corpus = self._document_corpus(tmp_path / "ingest")
+        layout = _lake(tmp_path, corpus)
+        before = _all_rows(_writer(layout))
+        document = corpus.root / "sessions" / "unread" / "trajectory.atif.jsonl"
+        real_open = Path.open
+
+        def failing_open(path: Path, *args: Any, **kwargs: Any) -> Any:
+            if path == document:
+                raise error
+            return real_open(path, *args, **kwargs)
+
+        sink = DuckLakeSessionSink(layout)
+        with monkeypatch.context() as patched:
+            patched.setattr(Path, "open", failing_open)
+            with pytest.raises(SessionStagingError, match="session unread") as info:
+                sink.sync_sessions(
+                    corpus_root=corpus.root, agent="atif", session_ids=["kept", "unread"]
+                )
+        assert type(error).__name__ in str(info.value)
+        assert sink.refused == []
+        assert _all_rows(_writer(layout)) == before
+        # The read works again: the next sync takes the session, and nothing was lost meanwhile.
+        sink.sync_sessions(corpus_root=corpus.root, agent="atif", session_ids=["kept", "unread"])
+        assert sink.refused == []
+        assert verify_lake(layout).clean
+
+    def test_a_stored_document_the_reader_read_and_cannot_load_is_refused_and_its_rows_go(
+        self, tmp_path: Path
+    ) -> None:
+        """What the file holds is not a document: that is a refusal, the same on every read."""
+        corpus = self._document_corpus(tmp_path / "ingest")
+        layout = _lake(tmp_path, corpus)
+        document = corpus.root / "sessions" / "unread" / "trajectory.atif.jsonl"
+        document.write_text("no document at all\n", encoding="utf-8")
+        sink = DuckLakeSessionSink(layout)
+        sink.sync_sessions(corpus_root=corpus.root, agent="atif", session_ids=["kept", "unread"])
+        assert [(r.corpus, r.session_id) for r in sink.refused] == [("ingest", "unread")]
+        held = _session_ids(_writer(layout))
+        assert set().union(*held.values()) == {"kept"}
+
+    def test_a_session_with_no_stored_document_is_refused(self, tmp_path: Path) -> None:
+        """A missing document is what the corpus holds, not a failed read."""
+        corpus = self._document_corpus(tmp_path / "ingest")
+        (corpus.root / "sessions" / "unread" / "trajectory.atif.jsonl").unlink()
+        reason = lake_mod._stage_session(corpus.root, tmp_path / "staged", "unread")
+        assert reason == "the session has no stored trajectory or document"
 
     def test_a_stale_lake_is_rebuilt_once_around_a_refused_session(self, tmp_path: Path) -> None:
         """The pass that finds a stale lake must end with a current one, or every pass rebuilds."""

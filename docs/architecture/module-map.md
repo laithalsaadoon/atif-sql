@@ -172,11 +172,11 @@ it carries no layers contract (`pyproject.toml:585`).
   the query-side attach and fallback, and `rebuild_lake`, `verify_lake`, `lake_status` and
   `compact_lake`. It also holds the one loader, `_stage_session`: every read of a session's
   steps, calls and results, for the lake and for a registration that reads no lake, stages the
-  session through it (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:725`, `:834`).
+  session through it (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:728`, `:845`).
 - `packages/atif-duck/src/atif_duck/infrastructure/atif_documents.py`: the one place a stored
   document becomes ATIF v2 trajectory records, through the official `atif` SDK: a v2 document as
-  it is (`packages/atif-duck/src/atif_duck/infrastructure/atif_documents.py:473`), an ATIF v1
-  trajectory through the v1 ingestion path (`:317`).
+  it is (`packages/atif-duck/src/atif_duck/infrastructure/atif_documents.py:492`), an ATIF v1
+  trajectory through the v1 ingestion path (`:330`).
 - `packages/atif-duck/src/atif_duck/domain/spine.py`,
   `packages/atif-duck/src/atif_duck/domain/spine_rows.py` and
   `packages/atif-duck/src/atif_duck/infrastructure/spine_stage.py`: the five tables of the ATIF v2

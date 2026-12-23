@@ -160,6 +160,19 @@ class DocumentRefusedError(Exception):
         self.findings = findings
 
 
+class DocumentUnreadableError(DocumentRefusedError):
+    """A document file the reader could not read from disk.
+
+    The operating system failed the read (no permission, no free file
+    descriptor, an I/O error, a file removed between its listing and its
+    read), so the reader never saw the document and nothing is known against
+    it. To a caller that reads one file for a person it is a refusal like any
+    other. A loader that holds rows for the session must not take it for one:
+    the rows describe a document that may be as good as it was, and the read
+    can succeed the next time (the lake's loader stops its batch).
+    """
+
+
 #: The most of an SDK error's own text a refusal repeats.
 _BRIEF_CHARS: Final = 240
 
@@ -427,9 +440,12 @@ def read_document_bytes(path: Path, *, raised_limits: bool = True) -> bytes:
 
     Raises
     ------
+    DocumentUnreadableError
+        The operating system failed the read. A :class:`DocumentRefusedError`,
+        so a caller that makes no difference between the two catches both.
     DocumentRefusedError
-        The file could not be read, is zstd whose last frame is cut off, or
-        is larger than the bound.
+        The file was read and is zstd that does not decode, zstd whose last
+        frame is cut off, or larger than the bound.
     """
     import zstandard
 
@@ -464,9 +480,12 @@ def read_document_bytes(path: Path, *, raised_limits: bool = True) -> bytes:
                 f"does, {size} bytes in"
             )
             raise DocumentRefusedError(msg)
-    except (OSError, zstandard.ZstdError) as exc:
+    except zstandard.ZstdError as exc:
         msg = f"{path.name}: {_brief(exc)}"
         raise DocumentRefusedError(msg) from exc
+    except OSError as exc:
+        msg = f"{path.name}: {_brief(exc)}"
+        raise DocumentUnreadableError(msg) from exc
     return b"".join(chunks)
 
 
@@ -583,6 +602,7 @@ __all__ = [
     "AtifSqlActionNormalizer",
     "DocumentFinding",
     "DocumentRefusedError",
+    "DocumentUnreadableError",
     "LoadedDocument",
     "read_document_bytes",
     "records_from_bytes",

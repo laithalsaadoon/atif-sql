@@ -71,6 +71,7 @@ from atif_duck.infrastructure.atif_documents import (
     SEVERITY_ERROR,
     UNNAMED_PREFIX,
     DocumentRefusedError,
+    DocumentUnreadableError,
     read_document_bytes,
     records_from_bytes,
     records_from_file,
@@ -322,6 +323,24 @@ class TestReading:
     def test_a_missing_file_is_refused(self, tmp_path: Path) -> None:
         with pytest.raises(DocumentRefusedError):
             records_from_file(tmp_path / "absent.atif.jsonl")
+
+    def test_a_file_that_cannot_be_read_is_told_from_one_that_was_read_and_refused(
+        self, tmp_path: Path
+    ) -> None:
+        """A failed read is a refusal that says the document was never seen."""
+        import zstandard
+
+        with pytest.raises(DocumentUnreadableError, match="FileNotFoundError"):
+            read_document_bytes(tmp_path / "absent.atif.jsonl")
+        directory = tmp_path / "a-directory.atif.jsonl"
+        directory.mkdir()
+        with pytest.raises(DocumentUnreadableError, match="IsADirectoryError"):
+            read_document_bytes(directory)
+        torn = tmp_path / "torn.atif.jsonl.zst"
+        torn.write_bytes(zstandard.ZstdCompressor().compress(b"x" * 4096)[:-4])
+        with pytest.raises(DocumentRefusedError) as refused:
+            read_document_bytes(torn)
+        assert not isinstance(refused.value, DocumentUnreadableError)
 
     def test_a_finding_reads_as_json(self) -> None:
         path = READER / "unknown-record-and-meta-field" / "input.atif.jsonl"
