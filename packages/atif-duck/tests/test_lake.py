@@ -597,6 +597,27 @@ class TestRefusedSessions:
         # The lake that was there is the lake that is there.
         assert _all_rows(_writer(layout)) == before
 
+    def test_a_staging_worker_that_dies_stops_the_load_and_names_the_batch(
+        self, tmp_path: Path
+    ) -> None:
+        """A killed worker breaks the pool: that is a lake error with the sessions in it, not a traceback."""
+        from concurrent.futures import ProcessPoolExecutor
+        from concurrent.futures.process import BrokenProcessPool
+
+        class DeadPool(ProcessPoolExecutor):
+            def map(self, *_args: Any, **_kwargs: Any) -> Any:
+                raise BrokenProcessPool
+
+        corpus = _corpus(tmp_path / "corpus")
+        with DeadPool(max_workers=1) as pool:
+            stager = lake_mod._Stager(
+                corpus_root=corpus.root, stage_root=tmp_path / "staged", pool=pool
+            )
+            with pytest.raises(SessionStagingError, match="a staging worker died") as info:
+                stager(sorted(SESSION_IDS))
+        assert all(session_id in str(info.value) for session_id in SESSION_IDS)
+        assert isinstance(info.value, lake_mod.LakeError)
+
     def test_a_session_the_stager_does_not_return_is_in_no_relation(self, tmp_path: Path) -> None:
         corpus = _corpus(tmp_path / "corpus")
         kept, left_out = SESSION_IDS[:2]

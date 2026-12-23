@@ -197,8 +197,9 @@ class LakeCorpusConflictError(LakeError):
 class SessionStagingError(LakeError):
     """Staging one session failed for a reason that is not the session's document.
 
-    The machine ran out of memory or disk, or a file could not be read. The
-    message names the session; the batch is not loaded, because the next
+    The machine ran out of memory or disk, a file could not be read, or a
+    staging worker was killed. The message names the session, or the batch a
+    dead worker was staging; the batch is not loaded, because the next
     session would fail the same way.
     """
 
@@ -724,16 +725,28 @@ class _Stager:
 
     def __call__(self, session_ids: Sequence[str]) -> dict[str, Path]:
         """Stage ``session_ids``; return ``{id: directory}`` for each one that was staged."""
+        from concurrent.futures import BrokenExecutor
+
         ids = list(session_ids)
         if self.pool is not None and len(ids) > 1:
-            outcomes = list(
-                self.pool.map(
-                    _stage_session,
-                    [self.corpus_root] * len(ids),
-                    [self.stage_root] * len(ids),
-                    ids,
+            try:
+                outcomes = list(
+                    self.pool.map(
+                        _stage_session,
+                        [self.corpus_root] * len(ids),
+                        [self.stage_root] * len(ids),
+                        ids,
+                    )
                 )
-            )
+            except BrokenExecutor as exc:
+                # A worker that was killed (the kernel does that to a process
+                # that asks for more memory than there is) takes the pool with
+                # it, and no outcome says which session it held.
+                msg = (
+                    f"a staging worker died while staging {len(ids)} session(s) of corpus "
+                    f"{self.corpus_root.name} ({ids[0]} to {ids[-1]}): {type(exc).__name__}"
+                )
+                raise SessionStagingError(msg) from exc
         else:
             outcomes = [_stage_session(self.corpus_root, self.stage_root, sid) for sid in ids]
         staged: dict[str, Path] = {}
