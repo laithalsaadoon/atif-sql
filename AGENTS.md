@@ -1206,8 +1206,9 @@ parameter name, `TABLE_MACRO_NAMES` membership if the DDL is `AS TABLE`, a
 
 ## Conformance
 
-Claude Code's session format, Codex's rollout format and ATIF (the spec, and
-the models and validator vendored from harbor) each change without notice
+Claude Code's session format, Codex's rollout format and ATIF (the spec, the
+models and validator vendored from harbor, and the `atif` SDK whose adapters
+write ATIF v2) each change without notice
 here, and an unknown record type converts without an error: the census counts
 it as `other` and the converter drops it. `conformance/` holds the
 development tool that runs sessions through the whole chain (convert, ATIF
@@ -1330,9 +1331,12 @@ how to read each row, and where each kind of fix goes.
   its scenario scripted. For a Codex sub-agent rollout that states where its
   own history starts, the row also holds the trajectory's user and system
   steps to the rollout's own prompts, counted by the tool's own reader
-  (`scan.own_history`). `atif` holds the vendored models and validator, and
-  the converter's output, to a harbor release installed in a throwaway
-  environment. `engine` loads the trajectories into a temporary corpus and
+  (`scan.own_history`). `oracle` converts each session twice, with the
+  ATIF v2 emitters and with the `atif` SDK's own `claude-code` and `codex`
+  adapters, and holds every difference between the two documents to the
+  classification file (next bullet). `atif` holds the vendored models and
+  validator, and the converter's output, to a harbor release installed in a
+  throwaway environment. `engine` loads the trajectories into a temporary corpus and
   lake, binds every catalog view and macro, runs the derived examples and
   says which returned no row, compares each trajectory with its rows in
   counts and in values (every message, model name, tool name, call id, and
@@ -1340,16 +1344,39 @@ how to read each row, and where each kind of fix goes.
   harbor's own models. The Claude Code fixtures call every tool a view reads
   by name, so over them an example that returns no row is `not-run`: a new
   view over a tool's input needs a fixture session that calls the tool.
+- The oracle's classification, `conformance/oracle_differences.json`. The
+  official adapters are the oracle of the ATIF v2 emitters, and this file is
+  the one list of differences from them that are accepted. An entry has an
+  id (`<agent>/<name>`), a class and matchers. `theirs-wrong` means the
+  official adapter misstates the log, and the entry carries evidence fit for
+  an upstream issue: what the adapter does, the SDK file and line at the
+  release `atif_version` names, and what the raw log says.
+  `ours-carries-more` means the emitter keeps something the official
+  adapter doesn't write, and the entry names the field. A difference where
+  the emitter is wrong is fixed and never listed. A matcher names a check,
+  a field and a value for every fact a difference on that field carries
+  (`SIGNATURES` in `atif_conformance/oracle/classification.py`), and matches
+  only a difference with exactly those: it has no pattern syntax. The file
+  is held in both directions, as the allowlist is: a difference no matcher
+  accepts is drift, and over the fixtures a matcher that matched nothing is
+  drift too, so every entry needs a fixture session that shows it. The
+  converter's oracle tests (`test_v2_claude_code_oracle.py`,
+  `test_v2_codex_oracle.py`) read the same file. Over the `local` source an
+  oracle row prints fields, entry ids and counts, and never the id of a
+  record.
 - The release watch. `.github/workflows/conformance.yml` runs
   `scripts/conformance_release_watch.py` daily. It compares the releases
-  pinned in `.github/conformance-pins.json` with the ones Claude Code, Codex
-  and harbor have published, and fails when a Codex wire enum writes a name
+  pinned in `.github/conformance-pins.json` with the ones Claude Code, Codex,
+  harbor and the `atif` SDK have published (npm, GitHub releases, and PyPI
+  for `atif`), and fails when a Codex wire enum writes a name
   the allowlist doesn't list. For each release newer than its pin it then
   runs the tool against that release (the `live` source for Claude Code and Codex,
-  the `atif` and `engine` legs for harbor) and puts the drift rows, with
+  the `atif` and `engine` legs for harbor, the `oracle` leg for the `atif`
+  SDK) and puts the drift rows, with
   their `fix_here` lines, in that upstream's issue. A test holds each pin
-  equal to the matching `verified_through`, so the two move in one pull
-  request. On a pull request the workflow runs `mise run conformance:test`
+  equal to the matching `verified_through`, and the `atif` pin equal to the
+  installed SDK and to the classification file's `atif_version`, so they move
+  in one pull request. On a pull request the workflow runs `mise run conformance:test`
   and `mise run conformance:offline`, and only exit 0 passes.
 
 `conformance/tests/test_conformance_known_shapes.py` holds the allowlist and

@@ -218,7 +218,8 @@ standards, not a fix to your branch. Raise it in the pull request instead.
 
 atif-sql sits between three things that other projects define and move without telling this
 repository. They are the session files of Claude Code, the rollouts of Codex, and ATIF (the
-spec, and the models and validator vendored from harbor). A record type the converter has never seen is dropped
+spec, the models and validator vendored from harbor, and the `atif` SDK whose adapters write
+ATIF v2). A record type the converter has never seen is dropped
 without an error, so a format change shows up as a converter that reads less, not as a
 failure. The conformance tool runs sessions through the whole chain and reports, for each
 point of it, what no longer holds and the file to fix:
@@ -239,8 +240,9 @@ release: which task to run, how to read each row, and where each kind of fix goe
 | --- | --- |
 | `conformance` | every session source for both agents through every leg |
 | `conformance:offline` | the committed fixtures through the legs that need no network: what a pull request runs |
-| `conformance:claude-code`, `conformance:codex` | one agent's sessions through the `shapes`, `convert` and `engine` legs: the task for a new release of that CLI |
+| `conformance:claude-code`, `conformance:codex` | one agent's sessions through the `shapes`, `convert`, `oracle` and `engine` legs: the task for a new release of that CLI |
 | `conformance:atif` | the `atif` leg: the task for a new harbor release |
+| `conformance:oracle` | the `oracle` leg over the fixtures: the task for a new `atif` SDK release (`--atif-version X`) |
 | `conformance:engine` | the `engine` leg over the fixtures |
 | `conformance:upstream` | the release watch, described below |
 | `conformance:test` | the tool's tests and the release watch's tests |
@@ -277,7 +279,18 @@ file there without changing a record: 2.1.339 and later write `subagents/model-c
 `convert` puts each session through the converter, the vendored ATIF validator, and the price
 table, and then asks whether the trajectory still carries what the session held (the
 `values` row): over any source that no kind of value is missing from the whole set, and
-over a recording that each session carries every value its scenario scripted. `atif` installs a harbor release into a throwaway environment (`uv run --isolated`,
+over a recording that each session carries every value its scenario scripted. `oracle`
+converts each session twice, with this repository's ATIF v2 emitters and with the `atif`
+SDK's own `claude-code` and `codex` adapters, and compares what the two documents state:
+the trajectories and their links, the steps by source, the actions by id and name, the kind
+of each canonical overlay, exit codes, approvals, the four token counts, the compaction
+steps, and the SDK validator's findings about each. Every difference is held to
+`conformance/oracle_differences.json`, where an entry says the official adapter is wrong
+(with the SDK file and line) or that this repository's output carries more (with the
+field). A difference no entry accepts is drift, and over the fixtures so is an entry no
+session shows. The SDK release is the one `uv.lock` pins, run with the dev environment's
+interpreter and no network, or the one `--atif-version` names, built in a throwaway
+environment. `atif` installs a harbor release into a throwaway environment (`uv run --isolated`,
 so the workspace and `uv.lock` stay as they are) and holds the vendored model and validator
 files, the `Trajectory` JSON Schema, the accepted spec versions, the ATIF major versions the
 release writes, and the converter's output
@@ -293,7 +306,7 @@ only to what the converter happens to write. The analytics views are outside it:
 the output of the analyze pipelines, which no session produces.
 
 The isolated environment resolves under this repository's `[tool.uv] exclude-newer = "72 hours"`
-rule and any `exclude-newer-package` entry beside it, so a harbor release less than 72 hours
+rule and any `exclude-newer-package` entry beside it, so a harbor or `atif` release less than 72 hours
 old that no such entry admits cannot be installed, and its rows are `not-run` and say so.
 An entry left in place after the window has reached its instant keeps every later harbor
 release out, and the `upstream-release` row says to delete it.
@@ -317,7 +330,9 @@ writes the same rows as JSON.
 
 Evidence holds names, counts, digests, and paths. The one thing that can quote a session is
 an error message, so over the `local` source the report gives an error's type and withholds
-its message; `--quote-errors` prints it.
+its message; `--quote-errors` prints it. An oracle row names a difference by its field and a
+few words from a closed vocabulary, and over the `local` source it leaves out the id of the
+record the difference sits on.
 
 A full run reads your own sessions, drives an installed Claude Code and Codex, and reaches
 the network, so it stays out of `check`. Its tests run under `check`, and one of them is the offline run over
@@ -341,8 +356,11 @@ that is newer than its pin.
 | Claude Code | the `npm` registry document of `@anthropic-ai/claude-code`, up to its `latest` dist-tag | the `## X.Y.Z` sections of `CHANGELOG.md` in `anthropics/claude-code` | none |
 | Codex | GitHub releases of `openai/codex` tagged `rust-vX.Y.Z` | each release body | the enums `ResponseItem` and `RolloutItemWire` at the newest tag |
 | harbor | GitHub releases of `harbor-framework/harbor` | each release body | none |
+| atif | the PyPI document of `atif`: final versions with a file that is not yanked | the body of the GitHub release of `harbor-framework/atif` tagged `python-vX.Y.Z` | none |
 
-A release GitHub marks `draft` or `prerelease` is skipped. The Claude Code pin follows
+A release GitHub marks `draft` or `prerelease` is skipped, and so is a PyPI version that is
+not a final `X.Y.Z` or that was yanked; the report names a yanked one. A PyPI version with
+no GitHub release tagged for it is listed with no notes found and links to its PyPI page. The Claude Code pin follows
 `latest` because that is the build a plain install delivers, so it is the first one whose
 session files a maintainer can produce and check. The `next` dist-tag runs ahead of it and
 `stable` trails it; the report shows where both stand without counting them.
@@ -375,7 +393,8 @@ upstream that has a pending release. It has read access only, and no step is han
 token. For Claude Code and Codex it installs the release from `npm` into a temporary prefix
 (lifecycle scripts off) and runs `mise run conformance:claude-code --source live` or
 `mise run conformance:codex --source live` against that binary; for harbor it runs
-`mise run conformance:atif` and `mise run conformance:engine` with `--harbor-version`. It
+`mise run conformance:atif` and `mise run conformance:engine` with `--harbor-version`; for
+the `atif` SDK it runs `mise run conformance:oracle` with `--atif-version`. It
 tests up to three releases per upstream in a run: when more are pending it takes the oldest
 two, where a change first shows, and the newest, which is the one the pin moves to, and
 names the ones in between as not run. `issues` is the only job that can write, and it reads
@@ -413,6 +432,11 @@ upstream ([CONFORMING.md](CONFORMING.md) walks through it), then edit
 - **harbor.** Follow the harbor bump described later in this file, then set `version`, `tag`
   and `verified_on`. A test holds the harbor pin equal to `UPSTREAM_VERSION`, and another
   holds each pin equal to the matching `verified_through`.
+- **atif.** Run `mise run conformance:oracle --atif-version X` and fix or classify each
+  drift row as CONFORMING.md describes. Then move the locked SDK
+  (`uv lock --upgrade-package atif==X`), set `atif_version` in
+  `conformance/oracle_differences.json` once each cited SDK line is read at that release,
+  and set `version` and `verified_on`. A test holds the three to each other.
 
 `mise run conformance:upstream` runs the same check from a laptop; it needs the network, so it
 stays out of `check`. Set `GITHUB_TOKEN` or `GH_TOKEN` when the 60 requests an hour that
