@@ -421,9 +421,6 @@ class TestCorpusLayout:
         assert self.layout.trajectory_document_path(sid) == Path(
             f"/corpus/sessions/{sid}/trajectory.atif.jsonl.zst"
         )
-        assert self.layout.trajectory_path(sid) == Path(
-            f"/corpus/sessions/{sid}/trajectory.json.zst"
-        )
         assert self.layout.loss_report_path(sid) == Path(f"/corpus/sessions/{sid}/loss_report.json")
         assert self.layout.edges_path(sid) == Path(f"/corpus/sessions/{sid}/edges.jsonl.zst")
         assert self.layout.session_events_path(sid) == Path(

@@ -24,6 +24,7 @@ import pytest
 from cli_fixtures import to_legacy_layout, write_synthetic_session
 
 from atif_cli.app import materialize, query, status
+from atif_cli.corpus import storage_layout
 from atif_cli.errors import EXIT_CODES
 from atif_cli.output import OutputFormat
 
@@ -137,6 +138,7 @@ class TestMaterializeWritesTheCompressedLayout:
         assert st["layout"] == {
             "sessions": 2,
             "legacy_sessions": 0,
+            "v1_sessions": 0,
             "plain_bytes": 0,
             "parquet_bytes": 0,
         }
@@ -190,6 +192,9 @@ class TestMaterializeWritesTheCompressedLayout:
         st = _status(source_root, corpus, capsys)
         assert st["staleness"]["stale"] == 0
         assert st["layout"]["legacy_sessions"] == 1
+        # The session an earlier version stored holds an ATIF v1 trajectory and no document.
+        assert st["layout"]["v1_sessions"] == 1
+        assert storage_layout(corpus).summary.endswith("; 1 stored as an ATIF v1 trajectory")
         assert st["layout"]["plain_bytes"] > 0
         assert st["layout"]["parquet_bytes"] > 0
         report = _materialize(source_root, corpus, capsys)

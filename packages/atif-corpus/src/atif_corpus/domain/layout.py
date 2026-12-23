@@ -165,10 +165,6 @@ class CorpusLayout:
         """``<corpus_root>/sessions/<session_id>/``."""
         return self.sessions_dir / session_id
 
-    def trajectory_path(self, session_id: str) -> Path:
-        """The ATIF v1 trajectory an earlier version stored for one session (zstd)."""
-        return self.session_dir(session_id) / stored_filename(TRAJECTORY_FILENAME)
-
     def trajectory_document_path(self, session_id: str) -> Path:
         """The session's ATIF v2 trajectories document, as materialize and ingest store it (zstd)."""
         return self.session_dir(session_id) / stored_filename(TRAJECTORY_DOCUMENT_FILENAME)

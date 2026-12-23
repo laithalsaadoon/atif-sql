@@ -100,7 +100,7 @@ class TestFirstPass:
         # The stored file is the converter's document, one zstd frame, and
         # the session holds no ATIF v1 trajectory beside it.
         assert layout.trajectory_document_path(SESSION_A).name == "trajectory.atif.jsonl.zst"
-        assert not layout.trajectory_path(SESSION_A).exists()
+        assert not (layout.session_dir(SESSION_A) / "trajectory.json.zst").exists()
         assert json.loads(layout.loss_report_path(SESSION_A).read_text())
         edges = read_artifact_text(layout.edges_path(SESSION_A)).splitlines()
         assert len(edges) == 1

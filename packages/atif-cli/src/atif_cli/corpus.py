@@ -81,6 +81,9 @@ class SessionLayout:
     plain: tuple[Path, ...]
     #: Per-session parquet files present.
     parquet: tuple[Path, ...]
+    #: The session is stored as the ATIF v1 trajectory an earlier version
+    #: wrote, with no ATIF v2 document beside it.
+    stored_as_v1: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +96,16 @@ class StorageLayout:
     def legacy_sessions(self) -> int:
         """Sessions holding a plain artifact or a parquet file."""
         return sum(1 for s in self.sessions if s.plain or s.parquet)
+
+    @property
+    def v1_sessions(self) -> int:
+        """Sessions still stored as an ATIF v1 trajectory.
+
+        ``materialize`` converts such a session again, to the ATIF v2 document,
+        when its source or its source archive is there. One with neither stays
+        as it is and is read through the loader's v1 path.
+        """
+        return sum(1 for s in self.sessions if s.stored_as_v1)
 
     @property
     def plain_bytes(self) -> int:
@@ -108,12 +121,13 @@ class StorageLayout:
     def summary(self) -> str:
         """One line for ``atif-sql status``."""
         total = len(self.sessions)
+        v1 = f"; {self.v1_sessions} stored as an ATIF v1 trajectory" if self.v1_sessions else ""
         if not self.legacy_sessions:
-            return f"compressed ({total} complete sessions)"
+            return f"compressed ({total} complete sessions){v1}"
         return (
             f"{self.legacy_sessions} of {total} complete sessions in the old layout "
             f"({self.plain_bytes:,} bytes of plain JSON, {self.parquet_bytes:,} bytes of "
-            "per-session parquet); `atif-sql corpus slim` converts them"
+            f"per-session parquet); `atif-sql corpus slim` converts them{v1}"
         )
 
     def as_dict(self) -> dict[str, Any]:
@@ -121,6 +135,7 @@ class StorageLayout:
         return {
             "sessions": len(self.sessions),
             "legacy_sessions": self.legacy_sessions,
+            "v1_sessions": self.v1_sessions,
             "plain_bytes": self.plain_bytes,
             "parquet_bytes": self.parquet_bytes,
         }
@@ -129,8 +144,10 @@ class StorageLayout:
 def storage_layout(corpus_root: Path) -> StorageLayout:
     """Scan ``corpus_root``'s complete sessions for old-layout files (stat calls only)."""
     from atif_corpus.infrastructure.compress_artifacts import plain_artifacts
+    from atif_duck.domain.artifacts import TRAJECTORY_ATIF_JSONL, TRAJECTORY_JSON
     from atif_duck.domain.columnar import columnar_paths
     from atif_duck.infrastructure.lake import corpus_session_ids
+    from atif_duck.infrastructure.stored_artifacts import stored_artifact
 
     sessions_dir = corpus_root / "sessions"
     rows: list[SessionLayout] = []
@@ -142,6 +159,10 @@ def storage_layout(corpus_root: Path) -> StorageLayout:
                 session_dir=session_dir,
                 plain=tuple(plain_artifacts(session_dir)),
                 parquet=tuple(p for p in columnar_paths(session_dir) if p.is_file()),
+                stored_as_v1=(
+                    stored_artifact(session_dir, TRAJECTORY_ATIF_JSONL) is None
+                    and stored_artifact(session_dir, TRAJECTORY_JSON) is not None
+                ),
             )
         )
     return StorageLayout(sessions=tuple(rows))

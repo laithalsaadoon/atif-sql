@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Iterable
     from pathlib import Path
 
 #: Compact separators for trajectory.json, fixed by CONTRACT.md.
@@ -103,13 +103,6 @@ def write_json_atomic(
     fsync_dir(path.parent)
 
 
-def _json_chunks(obj: Any, *, compact: bool) -> Iterator[str]:
-    """``obj`` serialized in pieces, exactly as :func:`write_json_atomic` serializes it."""
-    encoder = json.JSONEncoder(separators=COMPACT_SEPARATORS if compact else None)
-    yield from encoder.iterencode(obj)
-    yield "\n"
-
-
 def _zstd_compressor() -> Any:
     import zstandard
 
@@ -137,23 +130,6 @@ def _write_zstd_chunks(path: Path, chunks: Callable[[], Iterable[bytes]], size: 
         tmp.unlink(missing_ok=True)
         raise
     fsync_dir(path.parent)
-
-
-def write_json_zstd_atomic(path: Path, obj: Any, *, compact: bool = False) -> None:
-    """Write what :func:`write_json_atomic` would write, zstd-compressed, to ``path``.
-
-    Serializes twice: once to count the bytes (the frame header carries the
-    content size, which readers size their JSON parser from) and once into
-    the compressor, so no serialized copy of a large document is ever held in
-    memory. Decompressed, the file is byte for byte the plain artifact.
-    """
-
-    def chunks() -> Iterator[bytes]:
-        for piece in _json_chunks(obj, compact=compact):
-            yield piece.encode("utf-8")
-
-    size = sum(len(chunk) for chunk in chunks())
-    _write_zstd_chunks(path, chunks, size)
 
 
 def write_bytes_zstd_atomic(path: Path, data: bytes) -> None:
