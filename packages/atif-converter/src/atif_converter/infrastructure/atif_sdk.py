@@ -17,11 +17,13 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final, override
 
 from atif_converter.domain.errors import ConversionError
+from atif_converter.domain.v2 import ACTION_EXIT_CODE, ACTION_INTERRUPTED, EXTENSION_NAMESPACE
 from atif_converter.domain.v2.canonical_gap import (
     ALIASES,
     BUILTIN_NORMALIZER_NAME,
@@ -211,16 +213,127 @@ def strict_findings(document: bytes) -> tuple[SdkFinding, ...]:
     return tuple(finding for finding in validate_document(document) if finding.severity in _STRICT)
 
 
+@dataclass(frozen=True, slots=True)
+class DowngradeLoss:
+    """One kind of thing a downgrade to ATIF v1 left out, and how many times."""
+
+    #: The SDK's field path for what was left out (``actions.canonical``), or
+    #: ``document`` when the note names none.
+    where: str
+    #: The SDK's note, without the ids of the trajectory and the action it is about.
+    what: str
+    count: int
+
+    @override
+    def __str__(self) -> str:
+        return f"{self.where}: {self.what} ({self.count})"
+
+
+#: A quoted value in one of the SDK's notes: the id of the object the note is about.
+_QUOTED: Final = re.compile(r"""(['"])(.*?)\1""")
+#: A position in a list, in one of the SDK's field paths.
+_INDEX: Final = re.compile(r"\[\d+\]")
+#: Where and what, for the one loss the SDK has no note for.
+_EVENT_IDS_LOSS: Final = (
+    "event_ids",
+    "Dropped the ids of the source records a step or an action was made from",
+)
+
+#: The members of a v1 observation result's ``extra`` that say how its call
+#: ended, the names the ATIF v1 trajectories of earlier corpora carry them under.
+V1_RESULT_IS_ERROR: Final = "is_error"
+V1_RESULT_EXIT_CODE: Final = "exit_code"
+V1_RESULT_INTERRUPTED: Final = "interrupted"
+
+
+def _call_outcomes(document: Any) -> dict[tuple[str, str], dict[str, Any]]:
+    """How each call of ``document`` ended, by trajectory id and action id.
+
+    ``is_error`` is the action's ``errored``; ``exit_code`` and
+    ``interrupted`` are the members the emitters write under the atif-sql
+    extension namespace. A call the document says nothing of has no entry.
+    """
+    outcomes: dict[tuple[str, str], dict[str, Any]] = {}
+    for entry in document.trajectories:
+        for step in entry.steps:
+            for action in step.actions:
+                members: dict[str, Any] = {}
+                if action.errored is not None:
+                    members[V1_RESULT_IS_ERROR] = bool(action.errored)
+                extensions = action.extensions
+                ours = extensions.get(EXTENSION_NAMESPACE) if extensions else None
+                if isinstance(ours, Mapping):
+                    exit_code = ours.get(ACTION_EXIT_CODE)
+                    if isinstance(exit_code, int) and not isinstance(exit_code, bool):
+                        members[V1_RESULT_EXIT_CODE] = exit_code
+                    interrupted = ours.get(ACTION_INTERRUPTED)
+                    if isinstance(interrupted, bool):
+                        members[V1_RESULT_INTERRUPTED] = interrupted
+                if members:
+                    outcomes[str(entry.trajectory_id), str(action.action_id)] = members
+    return outcomes
+
+
+def _carry_call_outcomes(
+    trajectory: dict[str, Any], outcomes: Mapping[tuple[str, str], Mapping[str, Any]]
+) -> None:
+    """Write each call's outcome into the ``extra`` of its result, in ``trajectory`` and its subagents."""
+    pending = [trajectory]
+    while pending:
+        current = pending.pop()
+        trajectory_id = str(current.get("trajectory_id") or current.get("session_id") or "")
+        for step in current.get("steps") or ():
+            observation = step.get("observation") if isinstance(step, dict) else None
+            results = observation.get("results") if isinstance(observation, dict) else None
+            for result in results or ():
+                members = outcomes.get((trajectory_id, str(result.get("source_call_id"))))
+                if members:
+                    result["extra"] = {**members, **(result.get("extra") or {})}
+        pending.extend(
+            child for child in current.get("subagent_trajectories") or () if isinstance(child, dict)
+        )
+
+
+def _losses(notes: Iterable[Any], ids: frozenset[str]) -> dict[tuple[str, str], int]:
+    """The SDK's downgrade notes counted by kind of loss: ``(where, what)``."""
+    counts: dict[tuple[str, str], int] = {}
+    for note in notes:
+        named = {str(getattr(note, "trajectory_id", None)), str(getattr(note, "action_id", None))}
+
+        def unnamed(quoted: re.Match[str], named: set[str] = named) -> str:
+            return "" if quoted.group(2) in ids or quoted.group(2) in named else quoted.group(0)
+
+        message = _QUOTED.sub(unnamed, str(getattr(note, "message", "")))
+        what = " ".join(message.split()).rstrip(". ")
+        where = str(getattr(note, "field_path", None) or "document")
+        for name in named:
+            where = where.replace(f".{name}.", ".")
+        where = _INDEX.sub("[]", where)
+        counts[where, what] = counts.get((where, what), 0) + 1
+    return counts
+
+
 def downgrade_to_v1(
     trajectories_document: bytes,
-) -> tuple[list[dict[str, Any]], tuple[SdkFinding, ...]]:
+) -> tuple[list[dict[str, Any]], tuple[DowngradeLoss, ...]]:
     """A trajectories document as ATIF v1 trajectories, one per root, with what the downgrade lost.
 
     ATIF v1 has no place for a retried or rewound branch, an environment, a
     cache-write or reasoning token count, a response id, a reasoning
-    signature, a step's error or stop reason, or a canonical overlay: the SDK
-    drops each and says so in a finding. Subagent trajectories are embedded in
-    their parent.
+    signature, a step's error or stop reason, the records a step was made
+    from, an approval, a call's own times, or a canonical overlay: the SDK
+    drops each and says so in a note, and the notes come back as one
+    :class:`DowngradeLoss` per kind of loss. The ids of the source records
+    behind a step or an action are dropped with no note from the SDK, and
+    are counted here as one more loss. Subagent trajectories are embedded
+    in their parent.
+
+    How a call ended is not lost. ATIF v1 has no typed field for it, and
+    the SDK drops ``errored`` with the rest; a v1 observation result has an
+    ``extra`` object, and each result gets its call's ``is_error``,
+    ``exit_code`` and ``interrupted`` there, where the ATIF v1 trajectories
+    of earlier corpora carry them. A reader of the v1 trajectory sees which
+    calls failed.
 
     Raises
     ------
@@ -230,21 +343,35 @@ def downgrade_to_v1(
     import atif
     import pydantic
 
-    findings: list[SdkFinding] = []
-
-    def collect(raw: Any) -> None:
-        findings.append(_finding(raw))
-
+    notes: list[Any] = []
     try:
         document = atif.load_trajectories(
-            io.BytesIO(trajectories_document), on_finding=collect, limits=_limits()
+            io.BytesIO(trajectories_document), on_finding=notes.append, limits=_limits()
         )
-        downgraded = atif.downgrade_to_v1(document, on_finding=collect)
+        downgraded = atif.downgrade_to_v1(document, on_finding=notes.append)
     except (pydantic.ValidationError, atif.AtifError, ValueError) as exc:
         msg = f"the SDK could not write ATIF v1 from the document: {type(exc).__name__}: {exc}"
         raise ConsolidationError(msg) from exc
     trajectories = [json.loads(item.model_dump_json(exclude_none=True)) for item in downgraded]
-    return trajectories, tuple(findings)
+    outcomes = _call_outcomes(document)
+    for trajectory in trajectories:
+        _carry_call_outcomes(trajectory, outcomes)
+    ids = frozenset(
+        {str(entry.trajectory_id) for entry in document.trajectories}
+        | {action_id for _trajectory_id, action_id in outcomes}
+    )
+    counts = _losses(notes, ids)
+    with_event_ids = sum(
+        bool(step.event_ids) + sum(bool(action.event_ids) for action in step.actions)
+        for entry in document.trajectories
+        for step in entry.steps
+    )
+    if with_event_ids:
+        counts[_EVENT_IDS_LOSS] = with_event_ids
+    losses = tuple(
+        DowngradeLoss(where, what, count) for (where, what), count in sorted(counts.items())
+    )
+    return trajectories, losses
 
 
 def adapter_result(
@@ -281,7 +408,11 @@ __all__ = [
     "MAX_LINE_BYTES",
     "SEVERITY_ERROR",
     "SEVERITY_WARNING",
+    "V1_RESULT_EXIT_CODE",
+    "V1_RESULT_INTERRUPTED",
+    "V1_RESULT_IS_ERROR",
     "ConsolidationError",
+    "DowngradeLoss",
     "SdkFinding",
     "adapter_failure",
     "adapter_result",

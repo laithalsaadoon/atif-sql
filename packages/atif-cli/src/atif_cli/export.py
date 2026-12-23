@@ -16,7 +16,10 @@ each made by the code that owns it:
 * ``atif-v1``: one ATIF v1 trajectory, the session's root with its subagents
   embedded, written from the stored document by the official ``atif`` SDK's
   ``downgrade_to_v1``. ATIF v1 has no place for some of what v2 holds; the
-  SDK says what it left out, and this command repeats it on standard error.
+  SDK says what it left out, and this command repeats it on standard error,
+  one line per kind of loss with its count. How each call ended is kept: a
+  v1 observation result has an ``extra`` object, and the call's ``is_error``,
+  ``exit_code`` and ``interrupted`` are written there.
 
 :func:`render` is the part ``convert --to`` shares: one conversion's result in
 the form asked for.
@@ -68,8 +71,10 @@ def downgraded(document: bytes) -> tuple[bytes, list[str]]:
     """``document`` as one ATIF v1 trajectory (JSON, one line), and what ATIF v1 could not hold.
 
     The trajectory is the session's root; the SDK embeds subagent
-    trajectories in it. The second value is one line per kind of thing the
-    SDK left out, with how many times, for standard error.
+    trajectories in it. Each tool result carries how its call ended
+    (``is_error``, ``exit_code``, ``interrupted``) in its ``extra``. The
+    second value is one line per kind of thing the SDK left out, naming
+    where it was, what it was and how many times, for standard error.
 
     Raises
     ------
@@ -78,13 +83,12 @@ def downgraded(document: bytes) -> tuple[bytes, list[str]]:
     """
     from atif_converter.infrastructure.atif_sdk import downgrade_to_v1
 
-    trajectories, findings = downgrade_to_v1(document)
-    counts: dict[str, int] = {}
-    for finding in findings:
-        counts[finding.rule] = counts.get(finding.rule, 0) + 1
-    notes = [f"{rule}: {count}" for rule, count in sorted(counts.items())]
+    trajectories, losses = downgrade_to_v1(document)
+    notes = [str(loss) for loss in losses]
     if len(trajectories) > 1:
-        notes.append(f"root trajectories beyond the first, not written: {len(trajectories) - 1}")
+        notes.append(
+            f"document: root trajectories beyond the first, not written ({len(trajectories) - 1})"
+        )
     root: dict[str, Any] = trajectories[0] if trajectories else {}
     text = json.dumps(root, ensure_ascii=False, separators=(",", ":")) + "\n"
     return text.encode("utf-8"), notes
@@ -100,11 +104,12 @@ def render(conversion: V2Conversion, form: ExportForm) -> tuple[bytes, list[str]
 
 
 def print_notes(notes: Sequence[str]) -> None:
-    """Say on standard error what a downgrade to ATIF v1 left out."""
+    """Say on standard error what a downgrade to ATIF v1 left out, and what it kept."""
     if notes:
         lines = [
-            "atif-v1 has no place for, and the SDK left out:",
+            "atif-v1 has no place for, and the SDK left out (where: what (times)):",
             *(f"  {note}" for note in notes),
+            "kept in each tool result's `extra`: is_error, exit_code, interrupted",
         ]
         sys.stderr.write("\n".join(lines) + "\n")
 
@@ -261,9 +266,12 @@ def export(
     archive. ``--to atif-v1`` prints one ATIF v1 trajectory, the session's
     root with its subagents embedded, written by the official ``atif`` SDK;
     what ATIF v1 has no place for (a retried or rewound branch, the cache
-    write and reasoning token counts, a canonical action) is left out, and
-    standard error says what and how many. The corpus is read and nothing is
-    written to it. No model is called.
+    write and reasoning token counts, a canonical action, the records a step
+    was made from, the working directory and branch) is left out, and
+    standard error names each kind of loss and how many times. Whether a
+    call failed, its exit code and whether it was interrupted are kept, in
+    the ``extra`` of its result. The corpus is read and nothing is written
+    to it. No model is called.
 
     A session an earlier version stored as an ATIF v1 trajectory is printed
     as it is under ``--to atif-v1``, and upgraded by the SDK under

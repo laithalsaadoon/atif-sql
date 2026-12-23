@@ -9,6 +9,7 @@ into a tmp corpus. ``export`` reads that corpus and writes nothing to it.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path
 from typing import Any
@@ -149,9 +150,60 @@ class TestExport:
         stored = _records(_stored(corpus, SESSION_A).decode("utf-8"))
         own = [r for r in stored if r["type"] == "step" and r["trajectory_id"] == SESSION_A]
         assert len(trajectory["steps"]) == len(own)
-        # What ATIF v1 has no place for is named on standard error, by rule and count.
-        if out.err:
-            assert out.err.startswith("atif-v1 has no place for")
+
+    def test_atif_v1_names_each_kind_of_loss_with_its_count(
+        self, corpus: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        export(SESSION_A, corpus_root=corpus, to=ExportForm.ATIF_V1)
+        header, *losses, kept = capsys.readouterr().err.splitlines()
+        assert header.startswith("atif-v1 has no place for")
+        assert kept == "kept in each tool result's `extra`: is_error, exit_code, interrupted"
+        # One line per kind of loss: where it was, what it was, how many times.
+        assert "  actions: Dropped v2-only fields on Action (1)" in losses
+        assert (
+            "  actions.canonical: Dropped v2 canonical action overlay (type='shell_command') "
+            "on Action (1)"
+        ) in losses
+        assert (
+            "  environments: Dropped 1 v2 Trajectory.environments entry(ies) during v1 downgrade (1)"
+            in losses
+        )
+        assert (
+            "  event_ids: Dropped the ids of the source records a step or an action was made "
+            "from (4)"
+        ) in losses
+        assert len(losses) == len(set(losses))
+        assert not [line for line in losses if SESSION_A[:8] in line]
+
+    def test_atif_v1_says_which_call_failed(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A reader of the v1 trajectory must not see a failed call as one that worked."""
+        source = tmp_path / "failing-projects"
+        main = write_synthetic_session(source, SESSION_A)
+        written = main.stat()
+        records = [json.loads(line) for line in main.read_text().splitlines()]
+        result = records[2]
+        result["toolUseResult"]["interrupted"] = True
+        block = result["message"]["content"][0]
+        block["is_error"] = True
+        block["content"] = "Exit code 2\nmake: *** [all] Error 2"
+        main.write_text("\n".join(json.dumps(record) for record in records) + "\n")
+        # Keep the transcript as old as it was written: a fresh one is still live.
+        os.utime(main, ns=(written.st_atime_ns, written.st_mtime_ns))
+        failing = tmp_path / "failing-corpus"
+        materialize(source_root=source, corpus_root=failing, lake=False, fmt=OutputFormat.JSON)
+        capsys.readouterr()
+
+        export(SESSION_A, corpus_root=failing, to=ExportForm.ATIF_V1)
+        (trajectory,) = _records(capsys.readouterr().out)
+        (answered,) = [
+            result
+            for step in trajectory["steps"]
+            for result in (step.get("observation") or {}).get("results", [])
+        ]
+        assert answered["source_call_id"] == f"toolu_{SESSION_A[:8]}"
+        assert answered["extra"] == {"is_error": True, "exit_code": 2, "interrupted": True}
 
     def test_a_session_stored_as_atif_v1_is_upgraded_or_printed_as_it_is(
         self, corpus: Path, capsys: pytest.CaptureFixture[str]

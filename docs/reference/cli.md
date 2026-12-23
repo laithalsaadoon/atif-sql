@@ -174,7 +174,19 @@ Flags:
 
 Without `--trajectory-out`, stdout carries the document and nothing else, so `atif-sql convert <session.jsonl> > session.atif.jsonl` writes a file that `atif validate` reads. Both v2 documents are JSON Lines: a `meta` record first, then one record per line. The loss report, which counts the source records converted, captured and dropped, is an `extension` record in both, under the namespace `io.github.laithalsaadoon.atif-sql.loss_report`. With the flag, stdout carries a `trajectory:` line, an `edges:` line, and then one JSON object holding `loss_report` and `validation_errors` (`packages/atif-cli/src/atif_cli/app.py`, `convert`).
 
-`--to atif-v1` is written from the trajectories document by `downgrade_to_v1` of the official `atif` SDK: the session's root trajectory, with its subagents embedded. ATIF v1 has no place for some of what v2 holds (a retried or rewound branch, the cache-write and reasoning token counts, a canonical action), and standard error lists what the SDK left out and how many times (`packages/atif-cli/src/atif_cli/export.py`, `downgraded`).
+`--to atif-v1` is written from the trajectories document by `downgrade_to_v1` of the official `atif` SDK: the session's root trajectory, with its subagents embedded (`packages/atif-cli/src/atif_cli/export.py`, `downgraded`). ATIF v1 has no place for some of what v2 holds. What the v1 trajectory doesn't carry:
+
+- a retried or rewound branch: only the path the session ended on is written;
+- the canonical action of each call, the call's approval, its own start and end times, and the environment it ran in;
+- the working directory and the version-control branch, which v2 holds as a trajectory's environments;
+- the cache-write and reasoning token counts, the response id, and a step's duration, stop reason and error;
+- a reasoning signature, and the stored digest and size of an image;
+- the ids of the source records a step or a call was made from (the record uuids);
+- everything under the atif-sql extension namespace, which includes `is_meta`, a record's origin and the loss report record.
+
+How each call ended is kept. A v1 tool result has an `extra` object, and the call's `is_error`, `exit_code` and `interrupted` are written there under those names, so a reader of the v1 trajectory sees which calls failed (`packages/atif-converter/src/atif_converter/infrastructure/atif_sdk.py`, `downgrade_to_v1`).
+
+Standard error lists what was left out, one line per kind of loss: where it was (the field path the SDK gives), the note of the SDK without the ids of the objects it names, and how many times. A last line names the three members that were kept.
 
 The validator of the official `atif` SDK checks the document the way `atif validate --strict` does, and standard error lists each finding. A warning leaves the exit code at `0`. An error exits `65` after the document has been written.
 
@@ -209,7 +221,7 @@ Flags:
 | --- | --- | --- |
 | `atif` | The ATIF v2 trajectories document | The stored document, byte for byte. A session an earlier version stored as an ATIF v1 trajectory is upgraded by the SDK on the way out. |
 | `atif-events` | The ATIF v2 events document | The corpus doesn't store it, so the session's source archive is converted again. A session with no archive (one `ingest` stored, for example) exits `65`. |
-| `atif-v1` | One ATIF v1 trajectory: the root, with its subagents embedded | The `downgrade_to_v1` of the SDK over the stored document, with what it left out listed on standard error. A session stored as an ATIF v1 trajectory is written as it is. |
+| `atif-v1` | One ATIF v1 trajectory: the root, with its subagents embedded | The `downgrade_to_v1` of the SDK over the stored document. Each tool result carries `is_error`, `exit_code` and `interrupted` in its `extra`, and standard error lists each kind of thing ATIF v1 has no place for with its count, as under [`convert`](#convert). A session stored as an ATIF v1 trajectory is written as it is. |
 
 Exit codes: `0` the document was written, `64` `ambiguous_session` (the prefix starts more than one session id) or `invalid_input`, `65` `session_not_found`, or `validation_error` when the session has no source archive for `--to atif-events` or the SDK can't read the stored document, `70` the conversion from the source archive failed.
 

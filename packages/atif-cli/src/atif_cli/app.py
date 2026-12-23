@@ -838,8 +838,10 @@ def convert(
     on standard output, so the output is a file ``atif validate`` reads.
     ``--to atif-events`` prints the ATIF v2 events document it was
     consolidated from, and ``--to atif-v1`` one ATIF v1 trajectory written
-    from it by the official ``atif`` SDK (standard error says what ATIF v1
-    has no place for). The loss report, what the conversion could not carry
+    from it by the official ``atif`` SDK (standard error names each kind of
+    thing ATIF v1 has no place for, with its count; whether a call failed,
+    its exit code and whether it was interrupted are kept in the ``extra``
+    of its result). The loss report, what the conversion could not carry
     into ATIF, is an ``extension`` record of both v2 documents. With
     ``--trajectory-out`` the document goes to that file, ``edges.jsonl`` is
     written beside it, and stdout carries the two paths and a JSON document,

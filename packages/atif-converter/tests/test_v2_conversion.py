@@ -32,17 +32,23 @@ from atif_converter.application.v2_conversion import (
     build_documents,
     collector_paused,
 )
+from atif_converter.domain.v2 import ACTION_EXIT_CODE, ACTION_INTERRUPTED, EXTENSION_NAMESPACE
 from atif_converter.domain.v2.events import (
     SOURCE_AGENT,
     SOURCE_USER,
     action_event,
     meta_record,
+    namespaced,
     step_event,
     text_part,
     trajectory_event,
 )
 from atif_converter.infrastructure import atif_sdk
-from atif_converter.infrastructure.atif_sdk import consolidate_events
+from atif_converter.infrastructure.atif_sdk import (
+    DowngradeLoss,
+    consolidate_events,
+    downgrade_to_v1,
+)
 
 SESSION = "5e551000-0000-4000-8000-000000000016"
 
@@ -257,3 +263,119 @@ class TestTheCollectorIsPaused:
             assert not gc.isenabled()
         finally:
             gc.enable()
+
+
+def _two_calls() -> list[dict[str, Any]]:
+    """One response with two shell commands: one fails and is interrupted, one succeeds."""
+    root = {"session_id": SESSION, "trajectory_id": SESSION}
+
+    def call(event_id: str, action: dict[str, Any]) -> dict[str, Any]:
+        return action_event(
+            **root, event_id=event_id, timestamp=_at(2), response_id="msg_0001", action=action
+        )
+
+    return [
+        meta_record(),
+        trajectory_event(
+            **root, event_id="init", timestamp=_at(0), patch={"agent": {"name": "claude-code"}}
+        ),
+        step_event(
+            **root,
+            event_id="u1",
+            timestamp=_at(1),
+            step={"source": SOURCE_USER, "content": [text_part("build, then list")]},
+        ),
+        call(
+            "a1",
+            {
+                "action_id": "call_a",
+                "name": "Bash",
+                "arguments": {"command": "make"},
+                "output": [text_part("make: *** [all] Error 2")],
+                "errored": True,
+                "extensions": namespaced(
+                    EXTENSION_NAMESPACE, {ACTION_EXIT_CODE: 2, ACTION_INTERRUPTED: True}
+                ),
+            },
+        ),
+        call(
+            "a1#1",
+            {
+                "action_id": "call_b",
+                "name": "Bash",
+                "arguments": {"command": "ls"},
+                "output": [text_part("README.md")],
+                "errored": False,
+            },
+        ),
+    ]
+
+
+def _results(trajectory: dict[str, Any]) -> dict[str, Any]:
+    """Each result's ``extra`` by the call it answers, the embedded subagents' included."""
+    found: dict[str, Any] = {}
+    pending = [trajectory]
+    while pending:
+        current = pending.pop()
+        for step in current["steps"]:
+            for result in (step.get("observation") or {}).get("results", []):
+                found[result["source_call_id"]] = result.get("extra")
+        pending.extend(current.get("subagent_trajectories", []))
+    return found
+
+
+class TestDowngradeToV1:
+    def test_each_result_says_how_its_call_ended(self) -> None:
+        _events, trajectories, _findings = build_documents(_two_calls())
+        (trajectory,), _losses = downgrade_to_v1(trajectories)
+        assert trajectory["schema_version"].startswith("ATIF-v1.")
+        assert _results(trajectory) == {
+            "call_a": {"is_error": True, "exit_code": 2, "interrupted": True},
+            "call_b": {"is_error": False},
+        }
+
+    def test_a_subagents_results_say_it_too(self, tmp_path: Path) -> None:
+        conversion, _report = emit_claude_code_v2(
+            FIXTURES["subagent_with_sidecar"]().write(tmp_path)
+        )
+        (trajectory,), _losses = downgrade_to_v1(conversion.trajectories_document)
+        assert trajectory["subagent_trajectories"]
+        assert _results(trajectory) == {
+            "toolu_spawn": {"is_error": False},
+            "toolu_ls": {"is_error": False},
+        }
+
+    def test_a_call_the_document_says_nothing_of_gets_no_extra(self) -> None:
+        _events, trajectories, _findings = build_documents(_stream())
+        (trajectory,), _losses = downgrade_to_v1(trajectories)
+        assert _results(trajectory) == {"call_a": None}
+
+    def test_the_losses_are_one_entry_per_kind_with_its_count(self) -> None:
+        _events, trajectories, _findings = build_documents(_two_calls())
+        _trajectories, losses = downgrade_to_v1(trajectories)
+        assert DowngradeLoss("actions", "Dropped v2-only fields on Action", 2) in losses
+        assert (
+            DowngradeLoss(
+                "actions.canonical",
+                "Dropped v2 canonical action overlay (type='shell_command') on Action",
+                2,
+            )
+            in losses
+        )
+        # Two steps and two actions were each made from source records.
+        assert (
+            DowngradeLoss(
+                "event_ids",
+                "Dropped the ids of the source records a step or an action was made from",
+                4,
+            )
+            in losses
+        )
+        kinds = [(loss.where, loss.what) for loss in losses]
+        assert len(kinds) == len(set(kinds))
+        assert kinds == sorted(kinds)
+        assert not [loss for loss in losses if "call_a" in str(loss) or SESSION in str(loss)]
+
+    def test_a_loss_reads_as_where_what_and_times(self) -> None:
+        loss = DowngradeLoss("metrics", "Dropped v2-only StepMetrics fields", 3)
+        assert str(loss) == "metrics: Dropped v2-only StepMetrics fields (3)"
