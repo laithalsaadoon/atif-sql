@@ -80,9 +80,14 @@ LAKE_STEP_ID: Final = "lake_step_id"
 #: The owning step's start as a timezone-naive UTC ``TIMESTAMP``: what the
 #: compatibility views call ``ts``, and what the table is partitioned by.
 LAKE_TS: Final = "lake_ts"
-#: The owning trajectory's depth (0 on a root), so a step can be told from a
-#: subagent's without a join.
+#: The owning trajectory's depth (0 on a root).
 LAKE_DEPTH: Final = "lake_depth"
+#: The subagent a step belongs to: the ``trajectory_id`` of the nearest
+#: trajectory, the step's own or an ancestor of it, whose ``parent_reason`` is
+#: ``subagent``; NULL for a step of the session's own thread. Lineage decides
+#: it, not depth: a ``continuation``, ``fork``, ``retry`` or ``rewind`` child
+#: carries on its parent's thread and is no subagent, however deep it sits.
+LAKE_SUBAGENT_ID: Final = "lake_subagent_id"
 #: True on the one trajectory a session's row in the ``sessions`` view is read from.
 LAKE_SESSION_ROOT: Final = "lake_session_root"
 #: The logical path of the stored document the row was loaded from.
@@ -135,6 +140,7 @@ LAKE_LOCAL_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         (LAKE_TS, "TIMESTAMP"),
         (LAKE_DEPTH, "BIGINT"),
         (LAKE_STEP_KEY, "VARCHAR"),
+        (LAKE_SUBAGENT_ID, "VARCHAR"),
     ),
     ACTIONS: ((LAKE_STEP_ID, "BIGINT"), (LAKE_TS, "TIMESTAMP"), (LAKE_ACTION_KEY, "VARCHAR")),
     EXTENSIONS: (),
@@ -335,6 +341,7 @@ __all__ = [
     "LAKE_SESSION_ROOT",
     "LAKE_STEP_ID",
     "LAKE_STEP_KEY",
+    "LAKE_SUBAGENT_ID",
     "LAKE_TS",
     "SESSIONS",
     "SPINE_RELATION_PREFIX",

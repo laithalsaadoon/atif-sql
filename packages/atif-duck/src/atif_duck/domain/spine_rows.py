@@ -36,8 +36,8 @@ leaf of every input record against them.
 
 The lake's own columns (``lake_*``) are filled here too, from the same
 records: the step's number across the session, the owning trajectory's depth,
-which trajectory is the session's root, the stored document's path, and the
-keys a step and an action have across the session
+which subagent it belongs to, which trajectory is the session's root, the
+stored document's path, and the keys a step and an action have across the session
 (:data:`~atif_duck.domain.spine.LAKE_STEP_KEY`,
 :data:`~atif_duck.domain.spine.LAKE_ACTION_KEY`).
 
@@ -61,6 +61,7 @@ from atif_duck.domain.spine import (
     LAKE_SESSION_ROOT,
     LAKE_STEP_ID,
     LAKE_STEP_KEY,
+    LAKE_SUBAGENT_ID,
     SESSIONS,
     SPINE_TABLE_NAMES,
     SPINE_TABLES,
@@ -81,6 +82,9 @@ TRAJECTORIES_DOCUMENT: Final = "trajectories"
 #: ingestion path sets it on every step, so a step keeps the number its
 #: references and stored narrations were written against.
 SESSION_STEP_ID_KEY: Final = "session_step_id"
+
+#: The ``parent_reason`` of a trajectory another one spawned to do delegated work.
+SUBAGENT_REASON: Final = "subagent"
 
 _META: Final = "meta"
 _SESSION: Final = "session"
@@ -340,6 +344,7 @@ class SpineRowBuilder:
             if trajectory_id not in self._trajectories and trajectory_id not in order:
                 order.append(trajectory_id)
         depths = {tid: _depth(tid, self._trajectories) for tid in order}
+        subagents = {tid: _subagent(tid, self._trajectories) for tid in order}
         root = _session_root(order, self._trajectories)
         for trajectory_id, row in self._trajectories.items():
             row[LAKE_SESSION_ROOT] = trajectory_id == root
@@ -358,6 +363,7 @@ class SpineRowBuilder:
             row = self._steps[key]
             row[LAKE_STEP_ID] = numbers[key]
             row[LAKE_DEPTH] = depths[key[0]]
+            row[LAKE_SUBAGENT_ID] = subagents[key[0]]
             steps.append(row)
             for action in self._actions[key]:
                 action[LAKE_STEP_ID] = numbers[key]
@@ -455,6 +461,19 @@ def _depth(trajectory_id: str, trajectories: Mapping[str, Mapping[str, Any]]) ->
         depth += 1
         parent = _parent(parent, trajectories)
     return depth
+
+
+def _subagent(trajectory_id: str, trajectories: Mapping[str, Mapping[str, Any]]) -> str | None:
+    """The nearest trajectory, this one or an ancestor, that was spawned as a subagent."""
+    seen: set[str] = set()
+    current: str | None = trajectory_id
+    while current is not None and current not in seen:
+        seen.add(current)
+        row = trajectories.get(current)
+        if row is not None and row.get("parent_reason") == SUBAGENT_REASON:
+            return current
+        current = _parent(current, trajectories)
+    return None
 
 
 def _session_root(

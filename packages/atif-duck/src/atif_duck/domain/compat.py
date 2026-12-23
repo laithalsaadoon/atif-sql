@@ -22,13 +22,13 @@ Column                 Source, first that is not null
 ``step_id``            ``lake_step_id``: the step's number across the session
 ``ts``                 ``lake_ts``: the step's ``start_time`` in UTC
 ``message``            ``content_text``: the step's text parts, joined
-``is_sidechain``       v1 ``extra.is_sidechain``; the trajectory's depth above 0
+``is_sidechain``       v1 ``extra.is_sidechain``; the step belongs to a subagent
 ``is_compact_summary`` v1 ``extra.is_compact_summary``; ``compaction`` is set
 ``prompt_tokens``      ``metrics.input_tokens`` (and so on for the token columns)
 ``cache_creation``     v1 ``metrics.extra``; ``metrics.cache_write_tokens``
 ``llm_call_count``     v1 ``llm_call_count`` (v2 has no such field)
 ``source_uuids``       v1 ``extra.source_uuids``; ``event_ids``
-``agent_id``           v1 ``extra.agent_id``; the trajectory id of a child
+``agent_id``           v1 ``extra.agent_id``; the subagent's trajectory id
 ``images``             v1 ``extra.images`` (no v2 source: NULL for a native document)
 ``origin``, ``is_meta``  v1 ``extra`` (no v2 source)
 ``tool_use_id``        the v1 call id when the SDK had to make it unique; ``lake_action_key``
@@ -52,6 +52,15 @@ session the converter wrote keeps every id it had.
 A tool result is an action that holds one: an output, an error flag, or one
 of the marks the SDK leaves for a v1 result. A v1 result with no call (the
 SDK keeps it as an action of its own) is a result row with no call row.
+
+Which steps are a subagent's. ``is_sidechain`` and ``agent_id`` follow
+lineage, not depth (:data:`~atif_duck.domain.spine.LAKE_SUBAGENT_ID`): a step
+belongs to the nearest trajectory, its own or an ancestor, whose
+``parent_reason`` is ``subagent``. A ``continuation``, ``fork``, ``retry`` or
+``rewind`` child carries on its parent's thread, so what a person typed after
+a context rollover is still a turn of the session. A discarded ``retry`` or
+``rewind`` branch is in ``steps`` like any other trajectory: the views do not
+tell an abandoned branch from the one that was kept.
 
 A copied step is not a row. A self-contained child trajectory (a fork, a
 context rollover, a document written self-contained) repeats its parent's
@@ -91,12 +100,12 @@ from atif_duck.domain.raw_readers import (
 from atif_duck.domain.spine import (
     ACTIONS,
     LAKE_ACTION_KEY,
-    LAKE_DEPTH,
     LAKE_DOCUMENT_PATH,
     LAKE_PARENT_ACTION_KEY,
     LAKE_SESSION_ROOT,
     LAKE_STEP_ID,
     LAKE_STEP_KEY,
+    LAKE_SUBAGENT_ID,
     LAKE_TS,
     SESSIONS,
     SPINE_TABLES,
@@ -149,7 +158,7 @@ STEP_COLUMNS: tuple[tuple[str, str], ...] = (
     ('model."name"', "model_name"),
     ("coalesce(content_text, '')", "message"),
     (
-        f"coalesce({_v1_flag('extensions', 'extra.is_sidechain')}, {LAKE_DEPTH} > 0, false)",
+        f"coalesce({_v1_flag('extensions', 'extra.is_sidechain')}, {LAKE_SUBAGENT_ID} IS NOT NULL)",
         "is_sidechain",
     ),
     (
@@ -176,10 +185,7 @@ STEP_COLUMNS: tuple[tuple[str, str], ...] = (
         "source_uuids",
     ),
     (
-        (
-            f"coalesce({_v1_string('extensions', 'extra.agent_id')}, "
-            f"CASE WHEN {LAKE_DEPTH} > 0 THEN trajectory_id END)"
-        ),
+        (f"coalesce({_v1_string('extensions', 'extra.agent_id')}, {LAKE_SUBAGENT_ID})"),
         "agent_id",
     ),
     (_v1("extensions", "extra.images"), "images"),

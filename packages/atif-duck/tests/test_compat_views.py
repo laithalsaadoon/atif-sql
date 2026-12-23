@@ -542,3 +542,62 @@ class TestSessionKeys:
             assert _rows(lake, relation) == _rows(per_session, relation), relation
         ids = [row[0] for row in _all(lake, "SELECT tool_use_id FROM tool_calls")]
         assert ids.count(reused) == 2
+
+
+#: A context rollover: the thread carries on in a child trajectory that copies
+#: the first request, and the person's second request is typed there.
+ROLLOVER_DOCUMENT: list[dict[str, Any]] = [
+    META_RECORD,
+    trajectory_record("rollover", "r1"),
+    step_record("rollover", "r1", 1, "user", "first ask"),
+    step_record("rollover", "r1", 2, text="working"),
+    trajectory_record(
+        "rollover",
+        "r2",
+        parent_trajectory_id="r1",
+        parent_reason="continuation",
+        trajectory_depth=1,
+    ),
+    step_record(
+        "rollover",
+        "r2",
+        1,
+        "user",
+        "first ask",
+        original_trajectory_id="r1",
+        original_trajectory_reason="continuation",
+    ),
+    step_record("rollover", "r2", 2, "user", "second ask, typed after the rollover"),
+    step_record("rollover", "r2", 3, text="answer"),
+]
+
+
+class TestSidechainLineage:
+    """A step is a subagent's because its trajectory was spawned as one, not because it is deep."""
+
+    def test_the_thread_after_a_context_rollover_is_still_the_sessions_own(
+        self, tmp_path: Path
+    ) -> None:
+        con, _ = _document_lake(tmp_path, records={"rollover": ROLLOVER_DOCUMENT})
+        assert _all(
+            con, "SELECT source, is_sidechain, agent_id, message FROM steps ORDER BY step_id"
+        ) == [
+            ("user", False, None, "first ask"),
+            ("agent", False, None, "working"),
+            ("user", False, None, "second ask, typed after the rollover"),
+            ("agent", False, None, "answer"),
+        ]
+        assert _all(con, "SELECT message FROM human_turns ORDER BY step_id") == [
+            ("first ask",),
+            ("second ask, typed after the rollover",),
+        ]
+        assert _all(con, "SELECT human_turns FROM session_outcomes") == [(2,)]
+        assert _all(con, "SELECT count(*) FROM subagents") == [(0,)]
+
+    def test_a_discarded_retry_is_not_presented_as_a_subagent(self, tmp_path: Path) -> None:
+        """Upstream's reference session holds a retry branch that was abandoned."""
+        con, _ = _document_lake(tmp_path, REFERENCE_TRAJECTORIES)
+        assert _all(con, "SELECT DISTINCT is_sidechain, agent_id FROM steps") == [(False, None)]
+        assert _all(
+            con, "SELECT count(*) FROM atif_trajectories WHERE parent_reason = 'retry'"
+        ) == [(1,)]

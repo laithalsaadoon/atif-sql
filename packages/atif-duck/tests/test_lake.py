@@ -59,7 +59,7 @@ from atif_duck.infrastructure.registry import register, register_raw
 #: LAKE_SCHEMA_VERSION bumped, then re-pin: a lake recording another digest is
 #: rebuilt by the next materialize, so the digest alone already forces the
 #: rebuild; the version is for a change the definitions do not show.
-PINNED_SCHEMA = (2, "3f69ba3de49f736a02da77cf88bb55109020f4a2663aab4a419deab6afa9075d")
+PINNED_SCHEMA = (2, "73b2daf7581a7a787e60934784b0cca0ccdbeaa91df784206b9615569df0920b")
 
 
 def _corpus(root: Path) -> LakeCorpus:

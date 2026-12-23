@@ -592,6 +592,59 @@ class TestSessionKeys:
         ]
 
 
+class TestSubagentLineage:
+    """Which steps are a subagent's is read from ``parent_reason``, never from depth."""
+
+    @staticmethod
+    def _subagents(records: list[dict[str, Any]]) -> dict[str, Any]:
+        rows = build_rows([(records, None)])
+        return {row["trajectory_id"]: row["lake_subagent_id"] for row in rows.tables["steps"]}
+
+    @pytest.mark.parametrize("reason", ["continuation", "fork", "retry", "rewind"])
+    def test_a_child_that_carries_on_its_parents_thread_is_no_subagent(self, reason: str) -> None:
+        records = [
+            META_RECORD,
+            trajectory_record("s", "r1"),
+            step_record("s", "r1", 1, "user"),
+            trajectory_record(
+                "s", "r2", parent_trajectory_id="r1", parent_reason=reason, trajectory_depth=1
+            ),
+            step_record("s", "r2", 1, "user"),
+        ]
+        assert self._subagents(records) == {"r1": None, "r2": None}
+
+    def test_a_step_belongs_to_the_nearest_subagent_above_it(self) -> None:
+        records = [
+            META_RECORD,
+            trajectory_record("s", "root"),
+            step_record("s", "root", 1, "user"),
+            trajectory_record("s", "sub", parent_trajectory_id="root", parent_reason="subagent"),
+            step_record("s", "sub", 1),
+            trajectory_record(
+                "s", "sub-2", parent_trajectory_id="sub", parent_reason="continuation"
+            ),
+            step_record("s", "sub-2", 1),
+            trajectory_record("s", "inner", parent_trajectory_id="sub-2", parent_reason="subagent"),
+            step_record("s", "inner", 1),
+        ]
+        assert self._subagents(records) == {
+            "root": None,
+            "sub": "sub",
+            "sub-2": "sub",
+            "inner": "inner",
+        }
+
+    def test_a_parent_cycle_ends(self) -> None:
+        records = [
+            META_RECORD,
+            trajectory_record("s", "a", parent_trajectory_id="b", parent_reason="fork"),
+            step_record("s", "a", 1),
+            trajectory_record("s", "b", parent_trajectory_id="a", parent_reason="fork"),
+            step_record("s", "b", 1),
+        ]
+        assert self._subagents(records) == {"a": None, "b": None}
+
+
 class TestSessionDocuments:
     def test_a_directory_name_is_the_key_or_a_digest_of_it(self) -> None:
         assert directory_name(SESSION) == SESSION
