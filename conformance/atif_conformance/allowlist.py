@@ -30,7 +30,12 @@ becomes a step or a row of its own. A record type whose fate depends on the
 kind inside it (``system``, ``attachment``, ``event_msg``) carries the best
 disposition one of its kinds gets, and the section for the kind refines it.
 A Codex ``item_completed`` event follows the same rule one level down: it is
-``captured`` because some of the item types it carries are.
+``captured`` because some of the item types it carries are. A Claude Code
+``system`` record is ``converted`` for the same reason: two of its subtypes,
+``compact_boundary`` and ``api_error``, are steps of the ATIF v2 document the
+corpus stores, and the loss report counts each as converted. The
+``session_events`` row of such a record is still written, and the record is
+counted once.
 
 ``origin_kinds`` lists who Claude Code says wrote a user record: the ``kind``
 of the record's ``origin``. Each is ``converted``, because the record becomes

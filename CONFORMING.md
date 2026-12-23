@@ -436,7 +436,11 @@ harbor changed a model, the validator, or the spec version.
   it, because the parity oracle then has no upstream conversion to compare with.
 - **`validate-output`**: upstream's validator rejects what the converter writes. Re-vendor
   first; if the row stays, fix the conversion or the enrichment that emits the field the
-  message names.
+  message names. The row is also drift when the ATIF v1 use case raises on a fixture or a
+  recorded session the ATIF v2 conversion got through: the session is named with what was
+  raised, and the place to fix is the use case (`convert_and_audit`,
+  `convert_codex_and_audit`). Over your own sessions the same thing is `not-run` for those
+  sessions, because nothing the corpus stores comes from that use case.
 
 Then run `mise run conformance:engine --harbor-version X`, which loads trajectories written
 by that release's own models.

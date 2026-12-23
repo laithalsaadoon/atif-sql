@@ -110,7 +110,8 @@ class Conversion:
     its flat reading, and ``validation_errors``, ``loss_report``,
     ``unpriced_models``, ``unattributed_steps``, ``carried`` and ``origins``
     describe the result. ``v1_trajectory_path`` is the ATIF v1 trajectory of the same
-    session, or ``None`` when the v1 use case did not get through it.
+    session, or ``None`` when the v1 use case did not get through it: then ``v1_error``
+    is what it raised and ``v1_error_type`` names the exception.
     ``skipped`` is set: the session says nothing about the format
     (empty, or still being written). ``error`` is set: the converter could
     not get through it, and ``error_type`` names the exception.
@@ -120,6 +121,8 @@ class Conversion:
     trajectory_path: Path | None = None
     document_path: Path | None = None
     v1_trajectory_path: Path | None = None
+    v1_error: str | None = None
+    v1_error_type: str | None = None
     loss_report_path: Path | None = None
     validation_errors: tuple[str, ...] = ()
     unpriced_models: tuple[str, ...] = ()
@@ -506,18 +509,27 @@ def read_document(data: bytes, *, listed: bool = False) -> dict[str, Any] | None
     return flat_trajectory(records, listed=listed)
 
 
-def _v1_trajectory(session: Path, agent: AgentSource, out_dir: Path) -> Path | None:
-    """The ATIF v1 trajectory the v1 use case writes for ``session``, or ``None`` when it raises."""
+def _v1_trajectory(
+    session: Path, agent: AgentSource, out_dir: Path
+) -> tuple[Path | None, str | None, str | None]:
+    """The ATIF v1 trajectory the v1 use case writes for ``session``, or what it raised.
+
+    ``(path, None, None)`` when the use case got through the session, and
+    ``(None, error, error type)`` when it raised. The v2 conversion is the
+    one the corpus stores, so the session still converted; the caller reports
+    the v1 failure where it is looked at.
+    """
     try:
         if agent is AgentSource.CODEX:
             result, _report = convert_codex_and_audit(session)
         else:
             result, _report = convert_and_audit(session)
-    except Exception:  # noqa: BLE001 - the v2 conversion is the one this tool reports on
-        return None
+    except Exception as exc:  # noqa: BLE001 - the v2 conversion is the one this tool reports on
+        name = type(exc).__name__
+        return None, f"{name}: {exc}", name
     path = out_dir / V1_TRAJECTORY_FILENAME
     path.write_text(json.dumps(result.trajectory, default=str) + "\n", encoding="utf-8")
-    return path
+    return path, None, None
 
 
 def convert_session(session: Path, agent: AgentSource, out_dir: Path) -> Conversion:
@@ -547,11 +559,14 @@ def convert_session(session: Path, agent: AgentSource, out_dir: Path) -> Convers
     loss_report_path.write_text(json.dumps(report.to_json()) + "\n", encoding="utf-8")
     raw_steps = flat.get("steps")
     steps = cast("list[Any]", raw_steps) if isinstance(raw_steps, list) else []
+    v1_trajectory_path, v1_error, v1_error_type = _v1_trajectory(session, agent, out_dir)
     return Conversion(
         session,
         trajectory_path=trajectory_path,
         document_path=document_path,
-        v1_trajectory_path=_v1_trajectory(session, agent, out_dir),
+        v1_trajectory_path=v1_trajectory_path,
+        v1_error=v1_error,
+        v1_error_type=v1_error_type,
         loss_report_path=loss_report_path,
         validation_errors=tuple(str(finding) for finding in conversion.findings),
         unpriced_models=unpriced_models(steps),

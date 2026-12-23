@@ -36,6 +36,7 @@ import pydantic
 import pytest
 from conformance_helpers import CODEX_FIXTURES, REPO_ROOT, make_options
 
+from atif_conformance import conversion as conversion_module
 from atif_conformance.allowlist import load_known_shapes
 from atif_conformance.evidence import WITHHELD
 from atif_conformance.isolated import (
@@ -947,6 +948,65 @@ class TestValidateOutput:
         assert _files(row) == [f"{_DOMAIN}/codex_conversion.py", f"{_DOMAIN}/codex_enrichment.py"]
         others = {check: status for check, status in _statuses(rows).items() if check != row.check}
         assert set(others.values()) == {Status.PASS}
+
+    def test_a_fixture_the_v1_use_case_raises_on_is_drift_naming_the_session_and_the_use_case(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A session with no ATIF v1 trajectory is not one the validator passed."""
+        context = _context(tmp_path)
+        codex = next(entry for entry in context.session_sets if entry.agent is AgentSource.CODEX)
+        first = codex.sessions[0]
+        use_case = conversion_module.convert_codex_and_audit
+
+        def raise_on_the_first(session: Path) -> Any:
+            if session == first:
+                message = "a record of a shape the v1 conversion never handled"
+                raise KeyError(message)
+            return use_case(session)
+
+        monkeypatch.setattr(conversion_module, "convert_codex_and_audit", raise_on_the_first)
+        rows = atif_rows(context, isolated=_Upstream())
+        row = _checks(rows)["validate-output"]
+        _assert_drift_names_a_real_file(row)
+        assert row.evidence == (
+            f"claude-code: harbor {_RECORDED}'s validator accepts all 6 trajectory(ies)",
+            (
+                "codex: the ATIF v1 use case raised on 1 of 7 session(s) the ATIF v2 conversion "
+                "got through, so no trajectory of theirs was validated"
+            ),
+            (
+                f"codex: {context.shown(first)}: the ATIF v1 use case raised KeyError: "
+                "'a record of a shape the v1 conversion never handled'"
+            ),
+        )
+        assert [(fix.file, fix.where) for fix in row.fix_here] == [
+            (
+                "packages/atif-converter/src/atif_converter/application/convert_codex.py",
+                "convert_codex_and_audit",
+            )
+        ]
+
+    def test_every_session_of_a_set_raising_is_drift_and_not_a_set_with_nothing_to_validate(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def crash(_session: Path) -> None:
+            message = "a record of a shape the v1 conversion never handled"
+            raise KeyError(message)
+
+        monkeypatch.setattr(conversion_module, "convert_and_audit", crash)
+        rows = atif_rows(
+            _context(tmp_path, agents=(AgentSource.CLAUDE_CODE,)), isolated=_Upstream()
+        )
+        row = _checks(rows)["validate-output"]
+        assert row.status is Status.DRIFT
+        assert row.evidence[0] == (
+            "claude-code: the ATIF v1 use case raised on 6 of 6 session(s) the ATIF v2 "
+            "conversion got through, so no trajectory of theirs was validated"
+        )
+        assert not any("the convert leg says why" in line for line in row.evidence)
+        assert _files(row) == [
+            "packages/atif-converter/src/atif_converter/application/convert_and_audit.py"
+        ]
 
     def test_a_validator_that_raises_is_drift_and_a_missing_verdict_is_not_run(
         self, tmp_path: Path

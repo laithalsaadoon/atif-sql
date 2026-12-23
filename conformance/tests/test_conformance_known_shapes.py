@@ -44,7 +44,7 @@ from atif_conformance.allowlist import (
 )
 from atif_converter.application.convert_and_audit import convert_and_audit
 from atif_converter.application.convert_codex import convert_codex_and_audit
-from atif_converter.application.emit_claude_code import emit_claude_code_v2
+from atif_converter.application.emit_claude_code import _STEP_SUBTYPES, emit_claude_code_v2
 from atif_converter.application.emit_codex import emit_codex_v2
 from atif_converter.domain.agents import AgentSource
 from atif_converter.domain.codex_fidelity import (
@@ -126,6 +126,10 @@ def _codex_item_event(kind: str, item_type: str) -> dict[str, Any]:
 def _claude_record_disposition(name: str) -> Disposition:
     """What the code does with a Claude Code record of type ``name``."""
     if RecordType(name) in CONVERTIBLE_RECORD_TYPES:
+        return Disposition.CONVERTED
+    # A record type carries the best disposition one of its kinds gets, and some
+    # ``system`` subtypes are steps of the ATIF v2 document.
+    if RecordType(name) is RecordType.SYSTEM and _STEP_SUBTYPES:
         return Disposition.CONVERTED
     probes = [
         {"type": name},
@@ -301,12 +305,41 @@ class TestClaudeCodeAgreesWithTheCode:
 
     @pytest.mark.parametrize("name", _exact_names(_CLAUDE, "system_subtypes"))
     def test_system_subtype_disposition(self, name: str) -> None:
-        captured = is_claude_session_event(_claude_system(name))
-        expected = Disposition.CAPTURED if captured else Disposition.DROPPED
+        if name in _STEP_SUBTYPES:
+            expected = Disposition.CONVERTED
+        elif is_claude_session_event(_claude_system(name)):
+            expected = Disposition.CAPTURED
+        else:
+            expected = Disposition.DROPPED
         assert _CLAUDE.names["system_subtypes"][name] is expected
 
     def test_every_captured_system_subtype_is_listed(self) -> None:
         assert set(_CLAUDE.names["system_subtypes"]) >= CLAUDE_SYSTEM_SUBTYPES
+
+    def test_a_system_subtype_that_is_a_step_is_converted_and_its_row_is_still_written(
+        self, tmp_path: Path
+    ) -> None:
+        """The loss report of the ATIF v2 use case, what a corpus stores, counts it converted."""
+        converted = {
+            name
+            for name, disposition in _CLAUDE.names["system_subtypes"].items()
+            if disposition is Disposition.CONVERTED
+        }
+        assert converted == set(_STEP_SUBTYPES)
+        assert converted <= CLAUDE_SYSTEM_SUBTYPES
+        session = tmp_path / "00000000-0000-7000-8000-000000000017.jsonl"
+        records: list[dict[str, Any]] = [
+            {"type": "user", "uuid": "u1", "message": {"role": "user", "content": "go on"}},
+            {"type": "system", "subtype": "api_error", "uuid": "s1", "parentUuid": "u1"},
+            {"type": "system", "subtype": "turn_duration", "uuid": "s2", "parentUuid": "u1"},
+        ]
+        session.write_text("".join(json.dumps(record) + "\n" for record in records))
+        _conversion, report = emit_claude_code_v2(session)
+        assert (report.records_converted, report.records_captured, report.records_dropped) == (
+            2,
+            1,
+            0,
+        )
 
     @pytest.mark.parametrize("name", _exact_names(_CLAUDE, "attachment_types"))
     def test_attachment_type_disposition(self, name: str) -> None:

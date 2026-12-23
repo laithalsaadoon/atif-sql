@@ -273,9 +273,7 @@ def test_a_message_content_that_became_an_object(tmp_path: Path) -> None:
     assert rows["content-blocks"].status is Status.DRIFT, report.to_markdown()
     assert any("(not text or a list of blocks)" in line for line in rows["content-blocks"].evidence)
     # Nobody adds a kind of value to the allowlist: the conversion is where it is read.
-    assert [fix.file for fix in rows["content-blocks"].fix_here] == [
-        f"{_DOMAIN}/claude_code_conversion.py"
-    ]
+    assert [fix.file for fix in rows["content-blocks"].fix_here] == [f"{_DOMAIN}/v2/claude_code.py"]
     assert report.exit_code == EXIT_DRIFT
 
 
@@ -290,7 +288,7 @@ def test_a_message_that_became_text_where_an_object_was(tmp_path: Path) -> None:
     rows = _by_check(_run(tmp_path, AgentSource.CLAUDE_CODE, root))
     assert rows["keys"].status is Status.DRIFT
     assert any("`assistant.message` is not an object" in line for line in rows["keys"].evidence)
-    assert f"{_DOMAIN}/claude_code_conversion.py" in {fix.file for fix in rows["keys"].fix_here}
+    assert f"{_DOMAIN}/v2/claude_code.py" in {fix.file for fix in rows["keys"].fix_here}
     assert _ALLOWLIST not in {fix.file for fix in rows["keys"].fix_here}
 
 

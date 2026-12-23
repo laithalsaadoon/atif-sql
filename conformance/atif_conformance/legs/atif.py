@@ -71,7 +71,7 @@ from atif_conformance.isolated import (
     IsolatedRun,
     run_isolated,
 )
-from atif_conformance.model import FixHere, Leg, Point, Result, Status
+from atif_conformance.model import REAL_SESSIONS_SOURCE, FixHere, Leg, Point, Result, Status
 from atif_conformance.pins import PINS_FILE
 from atif_converter.domain.agents import AgentSource
 
@@ -137,6 +137,19 @@ _RUNBOOK: Final = "CONFORMING.md"
 _CONVERSION_MODULES: Final[dict[AgentSource, tuple[str, str]]] = {
     AgentSource.CLAUDE_CODE: (f"{_DOMAIN}/claude_code_conversion.py", f"{_DOMAIN}/enrichment.py"),
     AgentSource.CODEX: (f"{_DOMAIN}/codex_conversion.py", f"{_DOMAIN}/codex_enrichment.py"),
+}
+
+#: The ATIF v1 use case of each agent: what writes the trajectory a harbor release's
+#: validator is handed. ``materialize`` does not call it; the corpus stores ATIF v2.
+_V1_USE_CASES: Final[dict[AgentSource, tuple[str, str]]] = {
+    AgentSource.CLAUDE_CODE: (
+        "packages/atif-converter/src/atif_converter/application/convert_and_audit.py",
+        "convert_and_audit",
+    ),
+    AgentSource.CODEX: (
+        "packages/atif-converter/src/atif_converter/application/convert_codex.py",
+        "convert_codex_and_audit",
+    ),
 }
 
 #: The checks that read no session, after ``upstream-release``, in report order.
@@ -1109,28 +1122,52 @@ def _said(error: str, *, withheld: bool) -> str:
     return f"{kind.strip()} {WITHHELD}" if colon else WITHHELD
 
 
+@dataclass(frozen=True, slots=True)
+class _SetVerdicts:
+    """What became of one set's sessions on the way to the release's validator."""
+
+    #: Sessions whose ATIF v1 trajectory the validator was handed.
+    converted: int
+    #: The trajectories the validator rejected, or raised on.
+    rejected: tuple[str, ...]
+    #: The trajectories with no verdict.
+    unseen: tuple[str, ...]
+    #: The sessions the ATIF v2 conversion got through and the ATIF v1 use case raised on.
+    raised: tuple[str, ...]
+
+
 def _verdict_lines(
     context: LegContext, session_set: SessionSet, verdicts: dict[str, Verdict]
-) -> tuple[int, list[str], list[str]]:
-    """How many trajectories a set has, the ones rejected, and the ones with no verdict."""
+) -> _SetVerdicts:
+    """How many trajectories a set has, the ones rejected, the ones unseen, the ones never written."""
     agent = session_set.agent.value
     rejected: list[str] = []
     unseen: list[str] = []
+    raised: list[str] = []
     converted = 0
     # A validator's message names the value it refused, and so does the error of a read or
     # of a validator that raised. Over a developer's own sessions only its type is kept.
     withheld = context.withholds_errors(session_set)
     for entry in context.conversions(session_set):
+        where = f"{agent}: {context.shown(entry.session)}"
         if entry.v1_trajectory_path is None:
+            # A session the ATIF v2 conversion did not get through is the convert leg's.
+            # One it did get through has no ATIF v1 trajectory because the v1 use case raised.
+            if entry.trajectory_path is not None:
+                error = (
+                    f"{entry.v1_error_type} {WITHHELD}"
+                    if withheld
+                    else _short(entry.v1_error or "no reason given", _ERROR_LIMIT)
+                )
+                raised.append(f"{where}: the ATIF v1 use case raised {error}")
             continue
         converted += 1
         verdict = verdicts.get(str(entry.v1_trajectory_path))
-        where = f"{agent}: {context.shown(entry.session)}"
         if verdict is None:
             unseen.append(f"{where}: the probe returned no verdict")
         elif verdict.raised is not None:
-            raised = _said(verdict.raised, withheld=withheld)
-            rejected.append(f"{where}: the validator raised {raised}")
+            said = _said(verdict.raised, withheld=withheld)
+            rejected.append(f"{where}: the validator raised {said}")
         elif verdict.valid is None:
             reason = _said(verdict.unread or "no reason given", withheld=withheld)
             unseen.append(f"{where}: the probe could not read the trajectory: {reason}")
@@ -1141,15 +1178,45 @@ def _verdict_lines(
             else:
                 first = _short(verdict.errors[0], _ERROR_LIMIT) if verdict.errors else "no message"
                 rejected.append(f"{count}, first: {first}")
-    return converted, rejected, unseen
+    return _SetVerdicts(converted, tuple(rejected), tuple(unseen), tuple(raised))
 
 
 def _validate_set(
     context: LegContext, session_set: SessionSet, verdicts: dict[str, Verdict], release: str
 ) -> _SetOutcome:
+    """One set under the release's validator.
+
+    A session the ATIF v1 use case raised on was never handed to the
+    validator. In the fixtures and in a recording that is drift, named with
+    the use case to fix: every one of those sessions is one the use case is
+    held to. In a developer's own sessions it is a session that was not
+    looked at, since nothing the corpus stores comes from that use case.
+    """
     agent = session_set.agent.value
-    converted, rejected, unseen = _verdict_lines(context, session_set, verdicts)
-    if not converted:
+    found = _verdict_lines(context, session_set, verdicts)
+    converted, rejected, unseen = found.converted, found.rejected, found.unseen
+    own_sessions = session_set.source == REAL_SESSIONS_SOURCE
+    evidence: list[str] = []
+    fixes: list[FixHere] = []
+    if found.raised:
+        through = converted + len(found.raised)
+        evidence.append(
+            f"{agent}: the ATIF v1 use case raised on {len(found.raised)} of {through} "
+            "session(s) the ATIF v2 conversion got through, so no trajectory of theirs was "
+            "validated"
+        )
+        evidence.extend(_clipped(found.raised))
+        if not own_sessions:
+            use_case, symbol = _V1_USE_CASES[session_set.agent]
+            fixes.append(
+                FixHere(
+                    use_case,
+                    symbol,
+                    "make the ATIF v1 use case get through the session the error names; "
+                    "`materialize` does not call it, and this row holds it until it is removed",
+                )
+            )
+    if not converted and not found.raised:
         nothing = (
             f"{agent}: no trajectory to validate: none of the "
             f"{len(session_set.sessions)} session(s) converted (the convert leg says why)"
@@ -1157,23 +1224,30 @@ def _validate_set(
         return _SetOutcome(Status.NOT_RUN, (nothing,))
     if rejected:
         conversion, enrichment = _CONVERSION_MODULES[session_set.agent]
-        count = (
+        evidence.append(
             f"{agent}: harbor {release}'s validator rejects {len(rejected)} of {converted} "
             "trajectory(ies)"
         )
-        fixes = (
-            FixHere(
-                conversion,
-                None,
-                f"emit what harbor {release}'s validator asks for; when the vendored validator "
-                "accepts the same trajectory, the models moved, so re-vendor first (the "
-                "`vendored-models` row)",
-            ),
-            FixHere(enrichment, None, "or here, when the field the message names is one this adds"),
+        evidence.extend((*_clipped(rejected), *_clipped(unseen)))
+        fixes.extend(
+            (
+                FixHere(
+                    conversion,
+                    None,
+                    f"emit what harbor {release}'s validator asks for; when the vendored "
+                    "validator accepts the same trajectory, the models moved, so re-vendor "
+                    "first (the `vendored-models` row)",
+                ),
+                FixHere(
+                    enrichment, None, "or here, when the field the message names is one this adds"
+                ),
+            )
         )
-        return _SetOutcome(Status.DRIFT, (count, *_clipped(rejected), *_clipped(unseen)), fixes)
-    if unseen:
-        return _SetOutcome(Status.NOT_RUN, _clipped(unseen))
+        return _SetOutcome(Status.DRIFT, tuple(evidence), tuple(fixes))
+    if found.raised and not own_sessions:
+        return _SetOutcome(Status.DRIFT, (*evidence, *_clipped(unseen)), tuple(fixes))
+    if unseen or found.raised:
+        return _SetOutcome(Status.NOT_RUN, (*evidence, *_clipped(unseen)))
     accepts = f"{agent}: harbor {release}'s validator accepts all {converted} trajectory(ies)"
     return _SetOutcome(Status.PASS, (accepts,))
 

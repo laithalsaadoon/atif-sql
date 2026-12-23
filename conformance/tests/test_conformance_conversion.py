@@ -146,6 +146,10 @@ def test_the_v1_use_case_crashing_leaves_the_conversion_standing_without_a_v1_tr
         assert conversion.trajectory_path is not None
         assert conversion.document_path is not None
         assert conversion.v1_trajectory_path is None
+        # What it raised is kept, so the leg that needs the ATIF v1 trajectory can say so.
+        assert conversion.v1_error_type == "KeyError"
+        assert conversion.v1_error is not None
+        assert "a record of a shape the v1 conversion never handled" in conversion.v1_error
 
 
 def test_only_an_empty_session_is_skipped_as_having_nothing_to_convert(
