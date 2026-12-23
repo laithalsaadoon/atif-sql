@@ -97,7 +97,7 @@ that describe bytes the session no longer holds.
 
 Per file that's two opens, one parse and two hash passes. The previous flow
 (fingerprint, converter read, re-check, audit parse, re-check) opened each
-file five times, parsed it twice and hashed it three times; on the 76 MB
-benchmark session with its 59 MB of side files the use case went from 1.55 s
-to 1.01 s in-process. `tests/test_snapshot_and_drift.py::TestSinglePass` pins
+file five times, parsed it twice and hashed it three times, and a long
+session with large side files paid for each extra pass in wall time.
+`tests/test_snapshot_and_drift.py::TestSinglePass` pins
 the counts for both agents.

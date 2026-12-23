@@ -103,8 +103,8 @@ SOURCE_ORDERED_TABLES: tuple[str, ...] = (STEPS, ACTIONS)
 
 #: Parquet row group size for every lake file. DuckDB's default (122,880 rows)
 #: puts a whole month of a corpus's tool results in one row group, so reading
-#: one session's results decompressed every other session's too (measured on
-#: the copied corpora: 0.7 s per session). The step-level tables' rows land
+#: one session's results decompressed every other session's too, which made
+#: each session read slow in a large lake. The step-level tables' rows land
 #: in session order, so a small group holds a few sessions and a session read
 #: touches one or two. Part of :func:`lake_schema_digest`, so a lake written in
 #: another layout is rebuilt rather than left slow.

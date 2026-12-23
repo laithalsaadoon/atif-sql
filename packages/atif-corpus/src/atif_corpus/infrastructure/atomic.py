@@ -35,9 +35,9 @@ if TYPE_CHECKING:
 #: Compact separators for trajectory.json, fixed by CONTRACT.md.
 COMPACT_SEPARATORS: tuple[str, str] = (",", ":")
 
-#: zstd level for the compressed artifacts. The library default: on the
-#: copied corpora it stores the JSON artifacts at about a tenth of their size
-#: at a few hundred MB/s on one core, and the level is part of what makes a
+#: zstd level for the compressed artifacts. The library default: it stores
+#: the JSON artifacts at a small fraction of their size, quickly enough on
+#: one core to sit in a conversion, and the level is part of what makes a
 #: pool worker and ``--workers 1`` write the same bytes, so it is pinned here
 #: rather than left to the library.
 ZSTD_LEVEL: int = 3

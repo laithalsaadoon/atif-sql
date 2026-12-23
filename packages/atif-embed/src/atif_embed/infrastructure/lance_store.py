@@ -98,7 +98,7 @@ SCHEMA_VERSION_FILE = "schema_version.json"
 DATA_STORAGE_VERSION = "2.2"
 
 #: DuckDB memory cap for the store's connection. A bare ``duckdb.connect()``
-#: takes 80% of the host's RAM; on the 124 GB fleet host that's about 99 GB,
+#: takes 80% of the host's RAM, which on a large host is most of its memory,
 #: and its default spill directory is ``.tmp`` under the working directory. The
 #: store's own work is small (one chunk of a few hundred vectors per INSERT, a
 #: two-column scan of every uuid and hash), and Lance's compaction and cleanup
@@ -119,8 +119,8 @@ WRITER_THREADS: int = 2
 #: left is a reader that has read the manifest but not yet opened a fragment it
 #: names when the cleanup runs. That read fails, and running it again reads the
 #: current version. The hour matches the lake's cleanup. lancedb's
-#: ``optimize()`` kept a week of versions, which is how one fleet store reached
-#: 1,568 versions and 2.9 GB of old data.
+#: ``optimize()`` kept a week of versions, which is how a store can come to
+#: hold far more old data than live rows.
 VERSION_RETENTION_SECONDS: int = 3600
 
 #: ``text_hash`` stamped on rows that predate the stamp. Angle brackets make

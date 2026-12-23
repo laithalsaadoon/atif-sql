@@ -105,10 +105,10 @@ class ModelCard:
 
     ``chars_per_token`` is the family's tokenizer density on rendered
     coding-agent transcripts, which the ``--dry-run`` plans use to turn a
-    measured prompt length into tokens. Measured 2026-10-12 over 19 sessions
-    and 63 messages (about 5.3M characters): GPT-6 averaged 3.3 characters
-    per token and Claude 5.5 averaged 2.2, so the same transcript costs a
-    Claude model about 1.5x the input tokens. Gemini's is not measured.
+    measured prompt length into tokens. The constants below hold each
+    family's figure. A Claude family's tokenizer makes more tokens of
+    the same text than GPT-6's, so the same transcript counts as more
+    input tokens for a Claude model. Gemini's is not measured.
     """
 
     family: Family

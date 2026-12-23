@@ -986,8 +986,8 @@ class TestRebuildAndCompact:
 # The writer's memory cap
 # ---------------------------------------------------------------------------
 
-#: A planted ``edges.jsonl`` of short lines, as the converter writes them. The
-#: largest live one is 120 MB, of lines under 1 KB.
+#: A planted ``edges.jsonl`` of short lines, as the converter writes them. A
+#: long session's file runs well past this size, of lines under 1 KB.
 _PLANTED_EDGES_BYTES = 64 * 1024**2
 
 #: The writer cap the planted corpus loads and verifies under. Measured
@@ -1029,8 +1029,8 @@ class TestWriterMemoryCap:
         """One large ``edges.jsonl`` doesn't size the read buffers of its whole batch.
 
         Its bound used to follow the largest file, and DuckDB allocates every
-        read buffer at twice the bound, so a batch holding the 120 MB file of
-        the largest live session needed more than the writer's 2 GiB cap on
+        read buffer at twice the bound, so a batch holding the very large file
+        of one long session needed more than the writer's 2 GiB cap on
         DuckDB 2.0, and ``lake rebuild`` and ``lake verify`` both ran out of
         memory. This is the same failure at a 64 MiB file and a 448 MiB cap.
         """

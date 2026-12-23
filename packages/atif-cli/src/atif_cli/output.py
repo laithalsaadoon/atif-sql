@@ -25,8 +25,8 @@ What streaming buys is measured, and it is narrower than "less memory
 always". It wins when a large result comes off a cheap scan: 3,000,000 rows
 out of ``range()`` peak near 18 MB of RSS above baseline streamed, against
 roughly 540 MB under ``fetchall``. It does NOT win on a JSON-parsing view.
-``SELECT * FROM steps`` over a real corpus (115,265 rows, 149 MB of JSON)
-holds the view's scan resident near 3 GB for the whole write, and paired
+``SELECT * FROM steps`` over a corpus of ordinary size parses every stored
+document, holds the view's scan resident for the whole write, and paired
 runs put streaming and ``fetchall`` in one overlapping band with no
 consistent ordering between them. Streaming is the default because it is
 the mode whose client-side cost stays flat as a result grows, not because

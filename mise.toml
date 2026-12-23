@@ -261,7 +261,7 @@ depends = [
     "security:vex:check",
     # The prose gate is here, unlike `docs:gate`, because it meets check's terms: one static
     # binary from mise.lock, styles committed under .vale/styles so it runs offline, and 3.4 s
-    # over the 25 files in scope on the devbox (2026-10-09). Its planted-defect tests
+    # over the 25 files in scope (measured 2026-10-09). Its planted-defect tests
     # (packages/atif-cli/tests/test_vale_gate.py), floors and warning ratchet alike, run under
     # `test`.
     "docs:prose",

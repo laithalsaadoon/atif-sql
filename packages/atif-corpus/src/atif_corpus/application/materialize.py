@@ -1190,7 +1190,7 @@ def _sessions_under_unlistable_dirs(
 
 #: How many existing session dirs to open looking for the corpus's agent. One
 #: is normally enough; a handful covers a corpus whose first dirs are mid-swap
-#: or unreadable, and the cap keeps the probe O(1) on a 3,700-session corpus.
+#: or unreadable, and the cap keeps the probe O(1) however large the corpus.
 _AGENT_PROBE_LIMIT = 8
 
 

@@ -144,8 +144,8 @@ DEFAULT_AGENT: str = "claude-code"
 DOCUMENT_AGENT: str = "atif"
 
 #: Sessions per transaction when materialize hands the sink its published
-#: sessions. Measured on the copied corpora (see the PR): per-batch cost is
-#: dominated by the fixed attach/commit/publish overhead up to about this size.
+#: sessions. Up to about this size the cost of a batch is mostly the
+#: fixed attach/commit/publish overhead, so smaller batches only repeat it.
 DEFAULT_SYNC_BATCH_SIZE: int = 64
 
 #: Sessions per transaction when a whole corpus is loaded (rebuild, or a
@@ -155,7 +155,7 @@ DEFAULT_LOAD_BATCH_SIZE: int = 512
 
 #: Processes that stage parquet from trajectories while the lake loads a
 #: batch (``ATIF_SQL_LAKE_STAGE_WORKERS``). Each holds one decoded document
-#: at a time; measured on the copied corpora in the PR that added it.
+#: at a time, so the pool's memory grows with its size and stops at four.
 DEFAULT_STAGE_WORKERS: int = min(4, os.cpu_count() or 1)
 
 #: How long a writer waits for another writer's lock before giving up. A
@@ -169,9 +169,9 @@ DEFAULT_LOCK_TIMEOUT_SECONDS: float = 600.0
 CLEANUP_GRACE_HOURS: int = 1
 
 #: The writer's DuckDB memory cap (lowered further by the caller's host- and
-#: cgroup-derived cap). Measured on the copied corpora: loading every corpus
-#: peaks at 3.5 GB RSS under a 2 GiB cap against 6.3 GB under 4 GiB, in about
-#: the same time; spilling covers the rest.
+#: cgroup-derived cap). A whole-corpus load under a higher cap takes about
+#: the same time and holds far more resident memory, so the cap stays low
+#: and spilling covers the rest.
 DEFAULT_WRITER_MEMORY_BYTES: int = 2 * 1024**3
 
 #: DuckDB threads for the writer's connection.
@@ -179,8 +179,8 @@ _WRITER_THREADS: int = 4
 
 #: DuckDB threads while DuckLake merges or rewrites files. Each thread holds
 #: its own share of the files being merged, and ``tool_results`` rows carry
-#: whole tool outputs: under the 2 GiB cap, merging the copied corpora ran out
-#: of memory at two threads and four, and finished at one (1.9 GB RSS).
+#: whole tool outputs: under the writer's cap a merge of a large lake can run
+#: out of memory at two threads and four, and finishes inside it at one.
 _MAINTENANCE_THREADS: int = 1
 
 #: Who the lake's snapshots name as their author.
@@ -415,8 +415,8 @@ def _source_order(con: duckdb.DuckDBPyConnection, table: str) -> Generator[None]
 
     A parallel partitioned insert interleaves its threads' rows, and those
     tables' within-step order exists only as insertion order (``rowid``).
-    Measured on the copied corpora, one thread makes a whole rebuild take
-    about 2.5 times as long, which a rebuild can afford and a reader cannot
+    One thread makes a whole rebuild take longer than a parallel insert
+    would, which a rebuild can afford and a reader cannot
     work around.
     """
     if table not in SOURCE_ORDERED_TABLES:

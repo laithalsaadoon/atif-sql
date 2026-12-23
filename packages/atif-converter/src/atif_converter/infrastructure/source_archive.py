@@ -26,9 +26,9 @@ files, workflow state) are not parsed by any converter today, so
 They are archived anyway because a future converter may want them and the
 originals expire with the transcript.
 
-Level 3 is deliberate: measured on a 76 MB transcript, level 3 compresses at
-about 300 MB/s to 2.8x and level 19 reaches 2.9x at 5 MB/s. The archive sits on
-the conversion hot path, so the extra 3% is not worth sixty times the CPU.
+Level 3 is deliberate: on a long transcript level 19 compresses only slightly
+smaller than level 3 and takes far more CPU to do it. The archive sits
+on the conversion hot path, so that small gain is not worth the time.
 """
 
 from __future__ import annotations

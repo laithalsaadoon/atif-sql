@@ -59,10 +59,10 @@ if TYPE_CHECKING:
 #: Rows are batched into Arrow record batches by JSON text size, not row
 #: count, so a session of a few huge tool results and a session of thousands
 #: of tiny ones both stay inside a few MB of transient memory. One batch is
-#: one DuckDB statement and one parquet row group. Measured on the 204 MB
-#: session (201 MB of tool-result text): 1 MiB batches hold the producer's
-#: peak at +108 MB over the trajectory dict, 4 MiB batches cost +184 MB, and
-#: 512 KiB batches saved nothing further.
+#: one DuckDB statement and one parquet row group. On a session whose size
+#: is nearly all tool-result text, 1 MiB batches hold the producer's peak
+#: well under the session's own size above the trajectory dict, 4 MiB
+#: batches cost noticeably more, and 512 KiB batches saved nothing further.
 _BATCH_BYTES: int = 1024 * 1024
 
 #: The relation every projection reads. One Arrow batch is registered under

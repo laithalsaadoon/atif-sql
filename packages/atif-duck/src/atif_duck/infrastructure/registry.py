@@ -231,17 +231,17 @@ def _line_size_bound(paths: Iterable[Path]) -> int:
     A newline-delimited file's objects are its lines, so the bound follows
     the longest line, not the largest file. Sized from the file, one large
     file set the buffers of every file in the statement: a lake batch of 512
-    sessions holding the 120 MB ``edges.jsonl`` of the largest live session
-    read all 512 files with 302 MB buffers (twice a 151 MB bound). That read
-    alone needed 2,046 MiB at four threads on DuckDB 2.0.0 (1,342 MiB on
-    1.5.6), all but 2 MiB of the lake writer's 2 GiB cap, so ``lake
-    rebuild`` and ``lake verify`` ran out of memory (measured 2026-10-25).
+    sessions holding one session's very large ``edges.jsonl`` read all 512
+    files with buffers of twice that file's size apiece. That read alone
+    took nearly all of the lake writer's 2 GiB cap at four threads on
+    DuckDB 2.0.0 (1.5.6 needed less for the same read), so ``lake
+    rebuild`` and ``lake verify`` ran out of memory (seen 2026-10-25).
     DuckDB 2.0 scans each file of a list as its own parallel scan
     (``read_single_json_file.cpp``) and opens files ahead of the scan, so
     more of those buffers are live at once than on 1.5, which gave a list at
-    least as long as the thread count one buffer a thread. The longest line
-    of the 13,071 ``edges.jsonl`` files in the copied corpora (1.9 GB) is
-    960 bytes, and of their ``session_events.jsonl`` files 8,913 bytes, so in
+    least as long as the thread count one buffer a thread. A line of
+    ``edges.jsonl`` is one edge and stays under a kilobyte, and a line of
+    ``session_events.jsonl`` is one bounded payload of a few kilobytes, so in
     practice the bound is DuckDB's default.
 
     A file that fits under the floor with its headroom can't hold a longer

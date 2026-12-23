@@ -7,7 +7,7 @@ Two findings of the MicroVM review, pinned at the registry layer:
 * The eager ``read_json`` readers reserve about twice their
   ``maximum_object_size`` per thread. At the old 1 GiB constant that was
   2 GiB a thread, so ``SET threads=4; SET memory_limit='6GB'`` (a 4 vCPU,
-  8 GiB guest) failed to register a 131 MB corpus with an out-of-memory
+  8 GiB guest) failed to register a modest corpus with an out-of-memory
   error, and so did 16 threads under 25 GB. The bound is now sized from the
   largest file a one-document reader will open, and from the longest line a
   newline-delimited reader will meet.
