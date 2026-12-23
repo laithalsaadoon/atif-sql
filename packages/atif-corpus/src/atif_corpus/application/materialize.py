@@ -342,6 +342,19 @@ def read_sink_pending(path: Path) -> tuple[str, ...]:
     return tuple(str(sid) for sid in ids if isinstance(sid, str))
 
 
+def write_sink_pending(path: Path, session_ids: Sequence[str]) -> None:
+    """Record ``session_ids`` as owed to the session sink; with none, remove the file.
+
+    The file is ``{"session_ids": [...]}``, written atomically. Its absence
+    and an empty list mean the same thing, so an empty list leaves no file.
+    """
+    if session_ids:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json_atomic(path, {"session_ids": list(session_ids)}, indent=2)
+    else:
+        path.unlink(missing_ok=True)
+
+
 def _ordered_unique(*groups: Sequence[str]) -> list[str]:
     seen: set[str] = set()
     out: list[str] = []
@@ -375,12 +388,7 @@ class _SinkLedger:
         self._write(grown)
 
     def _write(self, session_ids: Sequence[str]) -> None:
-        path = self.layout.sink_pending_path
-        if session_ids:
-            self.layout.corpus_root.mkdir(parents=True, exist_ok=True)
-            write_json_atomic(path, {"session_ids": list(session_ids)}, indent=2)
-        else:
-            path.unlink(missing_ok=True)
+        write_sink_pending(self.layout.sink_pending_path, session_ids)
 
     def sync(
         self, published: Sequence[str], *, agent: str, batch_size: int

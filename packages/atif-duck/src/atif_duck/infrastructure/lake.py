@@ -852,8 +852,8 @@ def _insert_batch(
 
 def _load_corpus(
     con: duckdb.DuckDBPyConnection, corpus: LakeCorpus, *, batch_size: int, staging: Staging
-) -> tuple[int, list[RefusedSession]]:
-    """Load a whole corpus in batches; return how many sessions it loaded and the ones it refused.
+) -> tuple[list[str], list[RefusedSession]]:
+    """Load a whole corpus in batches; return the sessions it loaded and the ones it refused.
 
     The corpus is registered by the LAST batch's transaction. The first batch
     also deletes every row the corpus had, so a corpus a crashed load left
@@ -877,9 +877,13 @@ def _load_corpus(
                     register_at=registered_at if index == len(batches) - 1 else None,
                 )
             )
-    loaded = len(ids) - len(refused)
+    left_out = {session.session_id for session in refused}
+    loaded = [session_id for session_id in ids if session_id not in left_out]
     logger.info(
-        "lake: loaded corpus {} ({} session(s), {} refused)", corpus.name, loaded, len(refused)
+        "lake: loaded corpus {} ({} session(s), {} refused)",
+        corpus.name,
+        len(loaded),
+        len(refused),
     )
     return loaded, refused
 
@@ -903,6 +907,9 @@ class RebuildReport:
     #: The sessions the rebuild left out because their document could not be
     #: staged. The lake holds every other session.
     refused: tuple[RefusedSession, ...] = ()
+    #: ``{corpus: the sessions it loaded}``: what a caller that keeps a list
+    #: of sessions owed to the lake may take off it.
+    session_ids: dict[str, tuple[str, ...]] = field(default_factory=dict[str, tuple[str, ...]])
 
 
 def _pid_alive(pid: int) -> bool:
@@ -974,12 +981,13 @@ def _rebuild_locked(
     build.data_dir.mkdir(parents=True)
     loaded: list[tuple[str, str, int]] = []
     refused: list[RefusedSession] = []
+    session_ids: dict[str, tuple[str, ...]] = {}
     try:
         with _writer_connection(memory_limit_bytes) as con:
             _attach(con, build.catalog_path, build.data_dir, read_only=False)
             _create_schema(con)
             for corpus in ordered:
-                count, left_out = _load_corpus(
+                taken, left_out = _load_corpus(
                     con,
                     corpus,
                     batch_size=batch_size,
@@ -987,7 +995,8 @@ def _rebuild_locked(
                         layout, workers=stage_workers, worker_setup=stage_worker_setup
                     ),
                 )
-                loaded.append((corpus.name, corpus.agent, count))
+                loaded.append((corpus.name, corpus.agent, len(taken)))
+                session_ids[corpus.name] = tuple(taken)
                 refused.extend(left_out)
             # A load in batches leaves several small files per partition.
             with _file_maintenance(con):
@@ -1026,6 +1035,7 @@ def _rebuild_locked(
         data_files=data_files,
         text_index=text_outcome,
         refused=tuple(refused),
+        session_ids=session_ids,
     )
 
 

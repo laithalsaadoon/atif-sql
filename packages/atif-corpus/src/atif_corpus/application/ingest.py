@@ -23,6 +23,13 @@ session in it as removed.
 atif-corpus may not import atif-duck, which reads documents through the ATIF
 SDK. The composition root does the reading, splitting and upserting, and
 hands each session here as text.
+
+Sessions owed to the lake. A session is stored first and written to the lake
+after, and the second step can be skipped (``--no-lake``), impossible (no
+lake yet) or fail. The corpus keeps the same list materialize keeps for that,
+``sink_pending.json`` (:func:`pending_sessions`, :func:`set_pending_sessions`):
+a session is on it from before it is written until a lake write has taken it,
+so a later run hands it over whether or not its document changed again.
 """
 
 from __future__ import annotations
@@ -33,6 +40,7 @@ import shutil
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
 
+from atif_corpus.application.materialize import read_sink_pending, write_sink_pending
 from atif_corpus.domain.layout import (
     META_FILENAME,
     TRAJECTORY_DOCUMENT_FILENAME,
@@ -47,7 +55,7 @@ from atif_corpus.infrastructure.atomic import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
 #: ``meta.agent`` of a session stored from a document, and the agent a corpus
 #: of such sessions is registered under in the lake.
@@ -132,6 +140,23 @@ def write_ingested_session(
         raise
 
 
+def pending_sessions(layout: CorpusLayout) -> tuple[str, ...]:
+    """The sessions of the corpus that are stored and not yet written to the lake, oldest first."""
+    return read_sink_pending(layout.sink_pending_path)
+
+
+def set_pending_sessions(layout: CorpusLayout, session_ids: Sequence[str]) -> tuple[str, ...]:
+    """Make ``session_ids`` the corpus's pending list, each id once, in order; return the list.
+
+    An empty list removes the file. The file is only rewritten when the list
+    changes.
+    """
+    owed = tuple(dict.fromkeys(session_ids))
+    if owed != pending_sessions(layout):
+        write_sink_pending(layout.sink_pending_path, owed)
+    return owed
+
+
 __all__ = [
     "INGEST_AGENT",
     "META_DOCUMENT_SHA256",
@@ -139,5 +164,7 @@ __all__ = [
     "META_SOURCES",
     "IngestedSession",
     "InvalidIngestSessionError",
+    "pending_sessions",
+    "set_pending_sessions",
     "write_ingested_session",
 ]

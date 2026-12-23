@@ -292,9 +292,111 @@ class TestLake:
     ) -> None:
         report = _ingest(capsys, VALID / "standalone-single" / "input.atif.jsonl", lake=False)
         assert report["sessions_written"] == 1
-        assert report["lake"] == {"state": "nothing_to_sync"}
+        assert report["lake"] == {"state": "skipped", "pending": 1}
         rows = run_json(capsys, query, "SELECT count(*) AS n FROM sessions", corpus_root=ingested)
         assert rows == [{"n": 1}]
+
+
+STANDALONE = VALID / "standalone-single" / "input.atif.jsonl"
+MULTI = VALID / "multi-trajectory-manifest" / "input.atif.jsonl"
+
+
+def _lake_sessions(capsys: pytest.CaptureFixture[str], corpus_root: Path) -> list[str]:
+    rows = run_json(
+        capsys, query, "SELECT session_id FROM sessions ORDER BY 1", corpus_root=corpus_root
+    )
+    return [row["session_id"] for row in rows]
+
+
+def _pending(corpus_root: Path) -> list[str]:
+    path = corpus_root / "sink_pending.json"
+    return list(json.loads(path.read_text())["session_ids"]) if path.is_file() else []
+
+
+class TestSessionsOwedToTheLake:
+    """A session stored without a lake write reaches the lake on the next write, changed or not."""
+
+    def test_a_session_stored_under_no_lake_is_written_by_the_next_ingest_of_the_same_file(
+        self, ingested: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _ingest(capsys, STANDALONE, lake=False)
+        (owed,) = _pending(ingested)
+        assert _lake_sessions(capsys, ingested) == [REFERENCE_SESSION]
+        # The same file again: nothing to store, and the session it stored is still owed.
+        report = _ingest(capsys, STANDALONE)
+        assert [d["status"] for d in report["documents"]] == ["unchanged"]
+        assert report["sessions_written"] == 0
+        assert report["lake"]["state"] == "synced"
+        assert (report["lake"]["sessions"], report["lake"]["pending"]) == (1, 0)
+        assert _lake_sessions(capsys, ingested) == sorted([REFERENCE_SESSION, owed])
+        assert _pending(ingested) == []
+        assert run_json(capsys, verify)["clean"] is True
+
+    def test_an_owed_session_is_written_with_another_files_sessions(
+        self, ingested: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _ingest(capsys, STANDALONE, lake=False)
+        report = _ingest(capsys, MULTI)
+        assert report["sessions_written"] == 1
+        assert (report["lake"]["state"], report["lake"]["sessions"]) == ("synced", 2)
+        assert len(_lake_sessions(capsys, ingested)) == 3
+        assert _pending(ingested) == []
+
+    def test_a_session_stored_before_there_was_a_lake_is_owed_until_a_rebuild_loads_it(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], ingest_root: Path
+    ) -> None:
+        report = _ingest(capsys, REFERENCE)
+        assert (report["lake"]["state"], report["lake"]["pending"]) == ("no_lake", 1)
+        assert _pending(ingest_root) == [REFERENCE_SESSION]
+        rebuild(fmt=OutputFormat.JSON)
+        capsys.readouterr()
+        # The rebuild loaded it: nothing is owed, and the next ingest has nothing to do.
+        assert _pending(ingest_root) == []
+        again = _ingest(capsys, REFERENCE)
+        assert again["lake"]["state"] == "nothing_to_sync"
+        assert again["lake"]["pending"] == 0
+
+    def test_a_failed_lake_write_leaves_the_sessions_owed_and_the_retry_writes_them(
+        self, ingested: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from atif_duck.infrastructure.lake import DuckLakeSessionSink, LakeLockTimeoutError
+
+        real_sync = DuckLakeSessionSink.sync_sessions
+
+        def held(*_args: object, **_kwargs: object) -> None:
+            raise LakeLockTimeoutError
+
+        monkeypatch.setattr(DuckLakeSessionSink, "sync_sessions", held)
+        code, report = _run(capsys, ingest, [STANDALONE])
+        assert code == EXIT_CODES["lake_unavailable"]
+        assert (report["lake"]["state"], report["lake"]["pending"]) == ("failed", 1)
+        monkeypatch.setattr(DuckLakeSessionSink, "sync_sessions", real_sync)
+        # The natural retry: the same command. It stores nothing and writes the owed session.
+        code, report = _run(capsys, ingest, [STANDALONE])
+        assert code == 0
+        assert [d["status"] for d in report["documents"]] == ["unchanged"]
+        assert (report["lake"]["state"], report["lake"]["sessions"]) == ("synced", 1)
+        assert len(_lake_sessions(capsys, ingested)) == 2
+        assert _pending(ingested) == []
+
+    def test_a_session_the_rebuild_refuses_stays_owed(
+        self, ingested: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A rebuild takes off the list what it loaded, and nothing else."""
+        from atif_corpus.application.ingest import set_pending_sessions
+        from atif_corpus.domain.layout import CorpusLayout
+
+        set_pending_sessions(CorpusLayout(ingested), [REFERENCE_SESSION, "not-loaded"])
+        rebuild(fmt=OutputFormat.JSON)
+        capsys.readouterr()
+        assert _pending(ingested) == ["not-loaded"]
+
+    def test_a_terminal_is_told_how_many_sessions_are_still_owed(
+        self, ingested: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        capsys.readouterr()
+        ingest([STANDALONE], lake=False, fmt=OutputFormat.TABLE)
+        assert "lake: skipped (1 session(s) still owed to the lake)" in capsys.readouterr().out
 
 
 #: Upstream's reader conformance inputs: documents a reader must accept.

@@ -98,6 +98,31 @@ def discover_corpora(
     return sorted(found.values(), key=lambda corpus: corpus.name)
 
 
+def _settle_ingest_corpora(
+    corpora: Sequence[LakeCorpus], loaded: dict[str, tuple[str, ...]]
+) -> None:
+    """Take the sessions a rebuild loaded off each ingest corpus's list of sessions owed to the lake.
+
+    ``atif-sql ingest`` keeps that list for a corpus it writes, and hands the
+    listed sessions over on its next lake write. A rebuild has just loaded
+    them, so they are owed nothing more. A session the rebuild did not load
+    (refused, or stored after the rebuild listed the corpus) stays on the list.
+    """
+    from atif_corpus.application.ingest import (
+        INGEST_AGENT,
+        pending_sessions,
+        set_pending_sessions,
+    )
+    from atif_corpus.domain.layout import CorpusLayout
+
+    for corpus in corpora:
+        if corpus.agent != INGEST_AGENT:
+            continue
+        layout = CorpusLayout(corpus.root)
+        taken = set(loaded.get(corpus.name, ()))
+        set_pending_sessions(layout, [sid for sid in pending_sessions(layout) if sid not in taken])
+
+
 @lake_app.command
 def rebuild(
     *,
@@ -221,6 +246,7 @@ def rebuild(
             fmt,
         )
         return
+    _settle_ingest_corpora(corpora, report.session_ids)
     refused_by_corpus: dict[str, int] = {}
     for session in report.refused:
         refused_by_corpus[session.corpus] = refused_by_corpus.get(session.corpus, 0) + 1

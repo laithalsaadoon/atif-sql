@@ -22,7 +22,12 @@ What it does with a document, in order:
    a document the loader would refuse is never written: the file it came
    from is refused instead, with the reason.
 4. Hands the sessions that changed to the lake through the same sink
-   materialize uses, so their rows are replaced in one transaction.
+   materialize uses, so their rows are replaced in one transaction, together
+   with every session an earlier run stored and did not write to the lake.
+   The corpus keeps that list in ``sink_pending.json``, as a materialized
+   corpus does: a session is on it from before it is stored until a lake
+   write has taken it, whether the write was skipped (``--no-lake``), had no
+   lake to go to, or failed.
 
 The ingest corpus is one more corpus under ``ATIF_SQL_CORPUS_BASE``
 (``ingest`` by default), so ``lake rebuild`` finds it and
@@ -61,6 +66,7 @@ LAKE_SYNCED: Final = "synced"
 LAKE_ABSENT: Final = "no_lake"
 LAKE_FAILED: Final = "failed"
 LAKE_NOTHING: Final = "nothing_to_sync"
+LAKE_SKIPPED: Final = "skipped"
 
 _REBUILD_HINT: Final = "run `atif-sql lake rebuild`: it loads every corpus, this one included"
 
@@ -189,7 +195,12 @@ def ingest_documents(
     """
     import hashlib
 
-    from atif_corpus.application.ingest import IngestedSession, write_ingested_session
+    from atif_corpus.application.ingest import (
+        IngestedSession,
+        pending_sessions,
+        set_pending_sessions,
+        write_ingested_session,
+    )
     from atif_corpus.domain.layout import CorpusLayout
     from atif_duck.domain.session_documents import (
         SessionDocumentError,
@@ -246,6 +257,13 @@ def ingest_documents(
         if not parts:
             report.reason = "the document holds no session"
 
+    # Every session this run may write is owed to the lake from before it is
+    # written, so a run that dies between the two leaves it recorded. The
+    # exact list (what was owed before, plus what was written) replaces this
+    # wider one once the writes are done.
+    owed = pending_sessions(layout)
+    if pending:
+        set_pending_sessions(layout, [*owed, *pending])
     written: list[str] = []
     refused: dict[str, str] = {}
     for session_id, document in pending.items():
@@ -266,6 +284,8 @@ def ingest_documents(
             layout, session, materialized_at=materialized_at, converter_version=version
         )
         written.append(session_id)
+    if pending:
+        set_pending_sessions(layout, [*owed, *written])
     for report in reports:
         if not report.sessions:
             continue
@@ -281,8 +301,14 @@ def ingest_documents(
     return reports, sorted(written)
 
 
-def _sync_lake(corpus_root: Path, session_ids: list[str], lake_root: Path | None) -> dict[str, Any]:
-    """Hand ``session_ids`` to the lake; say what came of it."""
+def _sync_lake(corpus_root: Path, lake_root: Path | None, *, write: bool) -> dict[str, Any]:
+    """Hand every session the corpus owes the lake to it; say what came of it.
+
+    The sessions are the corpus's pending list: what this run wrote and what
+    earlier runs left. A write that takes them clears the list. With
+    ``write`` off (``--no-lake``), with no lake, or when the write fails,
+    they stay on it and the outcome's ``pending`` counts them.
+    """
     from atif_cli.lake import (
         lake_layout,
         refused_payload,
@@ -290,15 +316,29 @@ def _sync_lake(corpus_root: Path, session_ids: list[str], lake_root: Path | None
         writer_memory_limit,
     )
     from atif_cli.text_index import text_index_config
-    from atif_corpus.application.ingest import INGEST_AGENT
+    from atif_corpus.application.ingest import (
+        INGEST_AGENT,
+        pending_sessions,
+        set_pending_sessions,
+    )
+    from atif_corpus.domain.layout import CorpusLayout
     from atif_duck.infrastructure.lake import DuckLakeSessionSink, LakeError
 
+    corpus = CorpusLayout(corpus_root)
+    session_ids = list(pending_sessions(corpus))
+    if not write:
+        return {"state": LAKE_SKIPPED, "pending": len(session_ids)}
     layout, settings = lake_layout(lake_root)
     outcome: dict[str, Any] = {"root": str(layout.root)}
     if not layout.exists():
-        return {**outcome, "state": LAKE_ABSENT, "hint": _REBUILD_HINT}
+        return {
+            **outcome,
+            "state": LAKE_ABSENT,
+            "pending": len(session_ids),
+            "hint": _REBUILD_HINT,
+        }
     if not session_ids:
-        return {**outcome, "state": LAKE_NOTHING}
+        return {**outcome, "state": LAKE_NOTHING, "pending": 0}
     sink = DuckLakeSessionSink(
         layout,
         lock_timeout_seconds=settings.lake_lock_timeout_seconds,
@@ -316,14 +356,22 @@ def _sync_lake(corpus_root: Path, session_ids: list[str], lake_root: Path | None
         sink.sync_sessions(corpus_root=corpus_root, agent=INGEST_AGENT, session_ids=session_ids)
     except (LakeError, duckdb.Error, OSError, DocumentRefusedError, ValueError) as exc:
         # Every way a lake write can fail ends here, a document the loader
-        # could not place included: the sessions are stored, and the command
-        # says so and exits 78 rather than dying with a traceback.
+        # could not place included: the sessions are stored and still owed,
+        # and the command says so and exits 78 rather than dying with a
+        # traceback.
         return {
             **outcome,
             "state": LAKE_FAILED,
+            "pending": len(session_ids),
             "error": f"{type(exc).__name__}: {exc}",
             "hint": _REBUILD_HINT,
         }
+    # Taken off the list as they were read, so a session a concurrent run
+    # added while this one held the lake stays owed.
+    handed = set(session_ids)
+    still_owed = set_pending_sessions(
+        corpus, [sid for sid in pending_sessions(corpus) if sid not in handed]
+    )
     left_out = {
         session.session_id for session in sink.refused if session.corpus == corpus_root.name
     }
@@ -331,6 +379,7 @@ def _sync_lake(corpus_root: Path, session_ids: list[str], lake_root: Path | None
         **outcome,
         "state": LAKE_SYNCED,
         "sessions": len([sid for sid in session_ids if sid not in left_out]),
+        "pending": len(still_owed),
         "refused": refused_payload(sink.refused),
     }
 
@@ -357,6 +406,13 @@ def ingest(
     The sessions that changed are then written to the lake, where ``sessions``,
     ``find``, ``search``, ``read``, ``describe`` and ``query`` read them like
     any other. No model is called.
+
+    A session that was stored and not written to the lake stays owed to it:
+    the run was given ``--no-lake``, there was no lake yet, or the lake write
+    failed. The next ``ingest`` that writes the lake hands over every owed
+    session with its own, even when its own documents are all unchanged, and
+    ``lake rebuild`` loads them like the rest of the corpus. The output's
+    ``lake.pending`` counts the sessions still owed when the command ends.
 
     ## Exit codes
 
@@ -391,8 +447,10 @@ def ingest(
         to accept documents its strict schema rejects, such as one with an
         unknown record type.
     lake
-        Write the changed sessions to the lake (the default). ``--no-lake``
-        only stores them; ``lake rebuild`` or the next ``ingest`` loads them.
+        Write the changed sessions to the lake (the default), with every
+        session an earlier run left owed. ``--no-lake`` only stores them and
+        leaves them owed: the next ``ingest`` without the flag writes them,
+        and so does ``lake rebuild``.
     fmt
         ``auto`` is human lines on a terminal and JSON on a pipe.
     """
@@ -418,9 +476,7 @@ def ingest(
     reports, written = ingest_documents(
         files, root, strict=strict, materialized_at=now_iso(), version=version_of("atif-sql")
     )
-    lake_outcome: dict[str, Any] = (
-        _sync_lake(root, written, lake_root) if lake else {"state": LAKE_NOTHING}
-    )
+    lake_outcome = _sync_lake(root, lake_root, write=lake)
     refused = [report for report in reports if report.status == STATUS_REFUSED]
     payload = {
         "corpus_root": str(root),
@@ -438,7 +494,11 @@ def ingest(
                 else f"{report.schema_version}, {len(report.sessions)} session(s)"
             )
             lines.append(f"{report.status}: {report.path} ({detail})")
-        lines.append(f"{len(written)} session(s) written to {root}; lake: {lake_outcome['state']}")
+        owed = lake_outcome.get("pending", 0)
+        waiting = f" ({owed} session(s) still owed to the lake)" if owed else ""
+        lines.append(
+            f"{len(written)} session(s) written to {root}; lake: {lake_outcome['state']}{waiting}"
+        )
         sys.stdout.write("".join(f"{line}\n" for line in lines))
         if "hint" in lake_outcome:
             sys.stderr.write(f"  {lake_outcome['hint']}\n")

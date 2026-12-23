@@ -19,6 +19,8 @@ from atif_corpus.application.ingest import (
     META_SOURCES,
     IngestedSession,
     InvalidIngestSessionError,
+    pending_sessions,
+    set_pending_sessions,
     write_ingested_session,
 )
 from atif_corpus.domain.layout import TRAJECTORY_DOCUMENT_FILENAME, CorpusLayout, stored_filename
@@ -106,3 +108,22 @@ def test_a_failed_write_leaves_the_previous_session_and_no_staging(
         _write(layout, _session(document=DOCUMENT * 2))
     assert layout.meta_path("s-1").read_bytes() == before
     assert not any(layout.staging_dir.iterdir())
+
+
+def test_the_pending_list_is_materializes_file_and_holds_each_session_once(tmp_path: Path) -> None:
+    """The sessions a corpus owes the lake: ``sink_pending.json``, as materialize reads and writes it."""
+    from atif_corpus.application.materialize import read_sink_pending
+
+    layout = CorpusLayout(tmp_path / "ingest")
+    assert pending_sessions(layout) == ()
+    assert set_pending_sessions(layout, ["b", "a", "b"]) == ("b", "a")
+    assert json.loads(layout.sink_pending_path.read_text()) == {"session_ids": ["b", "a"]}
+    assert read_sink_pending(layout.sink_pending_path) == ("b", "a")
+    assert pending_sessions(layout) == ("b", "a")
+    # The same list again does not rewrite the file.
+    before = layout.sink_pending_path.stat().st_mtime_ns
+    set_pending_sessions(layout, ["b", "a"])
+    assert layout.sink_pending_path.stat().st_mtime_ns == before
+    # An empty list leaves no file.
+    assert set_pending_sessions(layout, []) == ()
+    assert not layout.sink_pending_path.exists()
