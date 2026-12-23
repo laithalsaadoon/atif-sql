@@ -18,8 +18,11 @@ oracle leg holds its own comparison to), and each entry there has a class:
     the emitter keeps something the raw log states and the official adapter
     does not write; the entry names the field.
 ``theirs-wrong``
-    the official output misstates the log; the entry says how, with the SDK
-    file and line.
+    the official output misstates the log, or breaks a rule of the format;
+    the entry says how, with the SDK file and line.
+``ours-decides``
+    neither output is wrong, and the emitter decided something the format
+    leaves open; the entry says what, and what that gives up.
 
 A name here is an entry's id without its ``claude-code/`` prefix, with
 underscores for dashes. A difference no detector names fails the test, and so
@@ -53,15 +56,16 @@ def _classified(kind: str) -> dict[str, str]:
         if entry["agent"] != "claude-code" or entry["class"] != kind:
             continue
         name = entry["id"].removeprefix(_AGENT_PREFIX).replace("-", "_")
-        evidence = entry.get("evidence", {})
+        stated = entry.get("evidence") or entry.get("decision", {})
         found[name] = entry.get("field") or (
-            f"{evidence['official']} ({', '.join(evidence['sdk'])})"
+            f"{stated.get('ours', '')} {stated['official']} ({', '.join(stated['sdk'])})".strip()
         )
     return found
 
 
 OURS_CARRIES_MORE = _classified("ours-carries-more")
 THEIRS_WRONG = _classified("theirs-wrong")
+OURS_DECIDES = _classified("ours-decides")
 
 #: The differences each fixture shows. Anything else, and anything missing, fails.
 EXPECTED: dict[str, frozenset[str]] = {
@@ -224,7 +228,7 @@ def _official_only(record: Record, ours: Side, placed: list[tuple[str, str]]) ->
 
 
 def _record_differences(session: Session, ours: Side, theirs: Side) -> set[str]:
-    named = {**OURS_CARRIES_MORE, **THEIRS_WRONG}
+    named = {**OURS_CARRIES_MORE, **THEIRS_WRONG, **OURS_DECIDES}
     found: set[str] = set()
     for uuid, (record, _files) in _step_records(session).items():
         mine, others = ours.events.get(uuid, []), theirs.events.get(uuid, [])
@@ -326,7 +330,8 @@ def differences(session: Session, main: Path) -> set[str]:
         found.add("cost")
     if theirs.strict and "compaction_two_steps" not in found:
         # The official output of a compaction fails --strict by that entry's own account;
-        # any other session whose official output fails it has a clock that stepped back.
+        # any other session whose official output fails it has a clock that stepped back,
+        # which the official adapter copies and the emitter restates.
         found.add("backward_clock")
     return found
 
@@ -334,11 +339,16 @@ def differences(session: Session, main: Path) -> set[str]:
 def test_every_named_difference_is_an_entry_of_the_classification_file() -> None:
     assert OURS_CARRIES_MORE, CLASSIFICATION
     assert THEIRS_WRONG, CLASSIFICATION
-    assert not set(OURS_CARRIES_MORE) & set(THEIRS_WRONG)
-    named = set(OURS_CARRIES_MORE) | set(THEIRS_WRONG)
+    assert OURS_DECIDES, CLASSIFICATION
+    named = set(OURS_CARRIES_MORE) | set(THEIRS_WRONG) | set(OURS_DECIDES)
+    assert len(named) == len(OURS_CARRIES_MORE) + len(THEIRS_WRONG) + len(OURS_DECIDES)
     assert set().union(*EXPECTED.values()) <= named
     assert all(OURS_CARRIES_MORE.values())
     assert all(THEIRS_WRONG.values())
+    assert all(OURS_DECIDES.values())
+    # A repeated result is dropped by a decision, and a clock that stepped back is restated by
+    # one: neither is a defect of the official adapter.
+    assert {"repeated_result", "backward_clock", "rejected_call_errored"} == set(OURS_DECIDES)
     assert sorted(EXPECTED) == sorted(FIXTURES)
 
 

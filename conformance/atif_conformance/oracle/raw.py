@@ -1,32 +1,62 @@
 # SPDX-License-Identifier: Apache-2.0
 
-"""What a session's own records say about the record a difference sits on.
+"""What a session's own records say, for the oracle to hold a difference to.
 
 When the two converters disagree about a step or an action, whether the
 disagreement is an accepted one depends on the raw record behind it: a user
 step only this repository's emitter writes is accepted when the record is one
 the harness marked ``isMeta``, and is a finding when it is anything else. So
-each difference carries a short name for the record it sits on, and the
-matcher in :mod:`.classification` compares that name. This module derives the
-names. It reads the session files itself, with the tool's own line reader, and
-takes nothing from either converter's output, so a name is a fact about the
-log.
+each difference carries facts about the record it sits on, and the matcher in
+:mod:`.classification` compares them. This module derives the facts. It reads
+the session files itself, with the tool's own line reader, and takes nothing
+from either converter's output, so a fact is a fact about the log.
 
-Only structure is read: types, roles, ids, flags, counts and the two Unicode
-line separators. No text of a session leaves this module.
+Two kinds of fact come from here. A NAME says what a record or a call is
+(:data:`CLAUDE_KINDS`, :data:`CODEX_KINDS`, :meth:`RawIndex.call_name`). An
+EXPECTATION says what the log states where this repository's output states a
+value the official output does not: the token counts of a model call, its
+response id, the transcript a copied record belongs to, the call that spawned
+a subagent, the calls a script ran. A difference is accepted only when this
+repository's value is the one the log states, so a wrong value cannot pass
+behind an entry written for a right one.
+
+Structure is read: types, roles, ids, flags, counts, times and the two
+Unicode line separators a JSON string may hold unescaped. Of a Codex message's
+text only its first and last tag are read, and compared with the tags the
+Codex harness writes. No text of a session leaves this module.
 
 CLAUDE CODE. A record is known by its ``uuid``, which is also the event id
-both converters give it. :data:`CLAUDE_KINDS` lists the names. Two facts sit
-beside the kind: how many of the session's transcript files hold the record
-(a forked subagent's transcript repeats its parent's records), and whether
-the record's line holds U+2028 or U+2029, which a reader that splits on every
-Unicode line boundary cuts in two.
+both converters give it. Beside its kind sit: how many of the session's
+transcript files hold the record (a forked subagent's transcript repeats its
+parent's records) and which of them it belongs to; whether its line holds
+U+2028 or U+2029, which a reader that splits on every Unicode line
+boundary cuts in two; and, for an assistant record, the usage and the
+response id it states.
 
 CODEX. A record is known by the id the converter's edges give it
 (:func:`atif_converter.domain.codex_edges.codex_edge_ids`), which is the
 event id this repository's emitter writes. The official adapter numbers its
 events, so a step of its output is tied to the records stamped with the
-step's start time instead. :data:`CODEX_KINDS` lists the names.
+step's start time instead.
+
+A CODEX USAGE BLOCK states ``input_tokens``, ``output_tokens``, and often
+``cached_input_tokens``, ``cache_write_input_tokens``,
+``reasoning_output_tokens`` and ``total_tokens``. ATIF counts inclusively:
+the input holds the cache tokens and the output holds the reasoning tokens.
+Whether a block's ``input_tokens`` already holds its cache tokens, and its
+``output_tokens`` its reasoning tokens, is read off the block: of the
+readings, the one whose input and output add up to the block's own
+``total_tokens``. A count smaller than the part it would have to hold is
+never the inclusive one. When the block's total settles nothing, the counts
+are read as written (:func:`codex_usage`).
+
+A CODEX ``role: user`` MESSAGE is the harness's, not a person's, when every
+text block it holds is one whole fragment the harness writes into the
+conversation: an element whose tag is in :data:`CODEX_HARNESS_TAGS`, or the
+``# AGENTS.md instructions`` block. The list is the one Codex itself uses to
+tell such a message from a prompt. A message whose labels
+(``content_item_kinds``) name a ``user.*`` kind is a person's whatever its
+text, and one whose labels name only other kinds is context.
 """
 
 from __future__ import annotations
@@ -41,7 +71,7 @@ from atif_converter.domain.agents import AgentSource
 from atif_converter.domain.codex_edges import codex_edge_ids
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
     from pathlib import Path
 
 #: What a record or a call nobody could place reads as.
@@ -67,7 +97,7 @@ CLAUDE_KINDS: Final = (
 CODEX_KINDS: Final = (
     "message-user",
     "message-context",
-    "message-unlabeled",
+    "message-harness-context",
     "message-developer",
     "message-assistant",
     "message-assistant-empty",
@@ -80,6 +110,32 @@ CODEX_KINDS: Final = (
     "event",
     "other",
 )
+
+#: The tags of the fragments the Codex harness writes into a ``role: user`` message, each
+#: with the place in the Codex source that names it (paths under ``codex-rs/``). They are
+#: the markers of ``CONTEXTUAL_USER_FRAGMENT_MATCHERS``
+#: (``core/src/context/contextual_user_message.rs``), the hook prompt it reads beside
+#: them, and the wrapper earlier releases put around the user's instructions.
+CODEX_HARNESS_TAGS: Final[dict[str, str]] = {
+    "environment_context": "protocol/src/protocol.rs (ENVIRONMENT_CONTEXT_OPEN_TAG)",
+    "user_instructions": "protocol/src/protocol.rs (USER_INSTRUCTIONS_OPEN_TAG)",
+    "user_shell_command": "core/src/context/user_shell_command.rs",
+    "turn_aborted": "core/src/context/turn_aborted.rs",
+    "subagent_notification": "core/src/context/subagent_notification.rs",
+    "skill": "ext/skills/src/fragments.rs (SkillInstructions)",
+    "agent_message_board_notification": "core/src/context/agent_message_board_notification.rs",
+    "recommended_plugins": "core/src/context/recommended_plugins_instructions.rs",
+    "goal_context": "core/src/context/internal_model_context.rs (the legacy goal context)",
+    "codex_internal_context": "core/src/context/internal_model_context.rs",
+    "hook_prompt": "protocol/src/items.rs (HookPromptXml)",
+}
+#: The harness tags that carry an attribute, so the opening tag ends later than its name.
+_TAGS_WITH_ATTRIBUTES: Final = frozenset({"codex_internal_context", "hook_prompt"})
+#: The prefix of the tags of ``core/src/context/world_state/additional_context.rs``: an
+#: ``<external_KEY>`` element, for any key.
+CODEX_EXTERNAL_TAG_PREFIX: Final = "external_"
+#: How the AGENTS.md block starts and ends (``core/src/context/user_instructions.rs``).
+_AGENTS_MARKERS: Final = ("# agents.md instructions", "</instructions>")
 
 #: A record, or a call, of the part of a Codex sub-agent rollout copied from its parent.
 INHERITED: Final = "inherited"
@@ -102,19 +158,36 @@ SYNTHETIC_ASSISTANT: Final = "assistant-synthetic"
 #: What :meth:`RawIndex.condition` gives a step whose records say nothing about its metrics.
 NO_CONDITION: Final = "-"
 
+#: The main transcript of a Claude Code session, where a subagent's transcript is its agent id.
+MAIN: Final = ""
+#: How a Codex rollout came to be, by its ``session_meta``.
+LINEAGE_ROOT: Final = "root"
+LINEAGE_FORK: Final = "fork"
+LINEAGE_SUBAGENT: Final = "subagent"
+
 #: What the harness writes into a user record when a person interrupts a turn.
 _INTERRUPTIONS: Final = frozenset(
     {"[Request interrupted by user]", "[Request interrupted by user for tool use]"}
 )
+#: What the harness writes for a call the user refused, in the record and in the result.
+_REJECTION_RESULT: Final = "User rejected tool use"
+_REJECTION_TEXT: Final = "The user doesn't want to proceed with this tool use."
+#: U+2028 and U+2029 as UTF-8: JSON lets a string hold either unescaped.
 _SEPARATORS: Final = (b"\xe2\x80\xa8", b"\xe2\x80\xa9")
 _SUBAGENT_PREFIX: Final = "agent-"
 _TRANSCRIPT_SUFFIX: Final = ".jsonl"
+_SIDECAR_SUFFIX: Final = ".meta.json"
 _SYNTHETIC_MODEL: Final = "<synthetic>"
 _PASSTHROUGH: Final = "internal_chat_message_metadata_passthrough"
 _CALL_ITEMS: Final = frozenset({"function_call", "custom_tool_call", "local_shell_call"})
 #: The kinds of Codex record that never start a step: bookkeeping, usage, a call's output.
 _NEVER_OPENS_A_STEP: Final = frozenset({"other", "usage", EXCLUSIVE_USAGE, "call-output"})
 _OUTPUT_ITEMS: Final = frozenset({"function_call_output", "custom_tool_call_output"})
+#: The completed items a code-mode script's own calls are recorded as.
+_NESTED_ITEMS: Final = frozenset({"CommandExecution", "McpToolCall"})
+_SCRIPT_TOOL: Final = "exec"
+#: How the output of a script that failed starts.
+_SCRIPT_FAILED: Final = "Script failed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,11 +201,23 @@ class RawRecord:
     separator: bool = False
     #: Whether the record is part of a sub-agent rollout's copied prefix (Codex).
     inherited: bool = False
+    #: The transcript the record belongs to: :data:`MAIN` or a subagent's id (Claude Code).
+    #: ``None`` when the log does not settle it.
+    home: str | None = None
+    #: Where the record stands among the records read, first to last.
+    order: int = 0
+    #: The instant the record is stamped with.
+    instant: datetime | None = None
+    #: The token counts the record's usage states, read inclusively; ``None`` for a record
+    #: that states no usage, or whose usage block does not say how it counts.
+    tokens: Mapping[str, int] | None = None
+    #: The provider's id for the response the record belongs to, when it states one.
+    response_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class RawCall:
-    """One tool call id: where the log makes the call, and how often."""
+    """One tool call id: where the log makes the call, how often, and how it was answered."""
 
     #: How many transcript files hold a call with this id (Claude Code).
     files: int = 1
@@ -140,6 +225,14 @@ class RawCall:
     #: How many calls the rollout makes on this id (Codex).
     calls: int = 1
     inherited: bool = False
+    #: The transcript the call belongs to, as :attr:`RawRecord.home` (Claude Code).
+    home: str | None = None
+    #: What the log says of the call's failure: the ``is_error`` of its first result (Claude
+    #: Code); for a script, whether a call it ran failed or its output says it did (Codex).
+    #: ``None`` when nothing says.
+    errored: bool | None = None
+    #: Whether the record that answers the call states a permission decision.
+    decided: bool = False
 
     def name(self) -> str:
         """What there is to say about the call: the first of these facts that holds."""
@@ -165,6 +258,15 @@ class RawIndex:
     instants: dict[datetime, list[RawRecord]] = field(
         default_factory=dict[datetime, list[RawRecord]]
     )
+    #: Each completed item of a script's own call, with the scripts open when it completed (Codex).
+    nested: dict[str, frozenset[str]] = field(default_factory=dict[str, frozenset[str]])
+    #: Each subagent a spawn result or a sidecar names, with the call that spawned it (Claude Code).
+    spawned_by: dict[str, str] = field(default_factory=dict[str, str])
+    #: Each subagent with the transcript its spawning call belongs to (Claude Code).
+    parents: dict[str, str] = field(default_factory=dict[str, str])
+    #: How the rollout came to be, and the thread it names as its parent (Codex).
+    lineage: str | None = None
+    parent_thread: str | None = None
 
     def record(self, event_id: str) -> RawRecord | None:
         """The record an event id names; a record's later events are ``<id>#<suffix>``."""
@@ -231,6 +333,31 @@ class RawIndex:
             if (found := self.record(event_id)) is not None
         )
 
+    def home(self, event_id: str) -> str | None:
+        """The transcript the record ``event_id`` names belongs to, when the log settles it."""
+        found = self.record(event_id)
+        return found.home if found is not None else None
+
+    def expected_tokens(self, event_ids: Sequence[str]) -> Mapping[str, int] | None:
+        """The token counts the log states for the model call a step is.
+
+        They are those of the last of the step's records that states a usage:
+        a response written as several records states it on each, and a Codex
+        ``token_count`` event restates what the ``token_usage_record`` before
+        it said. ``None`` when none of the records states a usage this index
+        can read.
+        """
+        stating = [found for found in self._known(event_ids) if found.tokens is not None]
+        if not stating:
+            return None
+        return max(stating, key=lambda found: found.order).tokens
+
+    def response_ids(self, event_ids: Sequence[str]) -> frozenset[str]:
+        """The response ids the records of a step state."""
+        return frozenset(
+            found.response_id for found in self._known(event_ids) if found.response_id is not None
+        )
+
     def instant_name(self, start_time: str | None) -> str:
         """The name of the records stamped with ``start_time``, for a step tied to no record id.
 
@@ -249,16 +376,23 @@ class RawIndex:
         opening = [found.kind for found in stamped if found.kind not in _NEVER_OPENS_A_STEP]
         return opening[0] if opening else stamped[0].kind
 
-    def call_name(self, action_id: str, *, nested: bool = False) -> str:
-        """The name of a tool call, for an action only one side holds or holds more often."""
-        if nested:
-            return NESTED
+    def call_name(self, action_id: str, parent_action_id: str | None = None) -> str:
+        """The name of a tool call, for an action only one side holds or holds more often.
+
+        ``parent_action_id`` is the action this repository's output nests the
+        call in, when it nests it. Such a call is :data:`NESTED` only when the
+        log holds a completed item of that id, and that script was open when
+        the item completed; any other nested call is :data:`UNKNOWN`.
+        """
+        if parent_action_id is not None:
+            scripts = self.nested.get(action_id)
+            return NESTED if scripts is not None and parent_action_id in scripts else UNKNOWN
         found = self.calls.get(action_id)
         if found is None:
             # This repository's emitter names the n-th call on one id ``<call_id>#<n>``.
             base, _, ordinal = action_id.rpartition("#")
             found = self.calls.get(base) if ordinal.isdigit() else None
-            if found is None or found.calls == 1:
+            if found is None or not 1 < int(ordinal) <= found.calls:
                 return UNKNOWN
         return found.name()
 
@@ -301,6 +435,23 @@ def _has_separator(line: bytes) -> bool:
     return any(mark in line for mark in _SEPARATORS)
 
 
+def _count(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def _whole(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _stamp(record: dict[str, Any]) -> datetime | None:
+    stamp = record.get("timestamp")
+    return parse_instant(stamp if isinstance(stamp, str) else None)
+
+
 # --------------------------------------------------------------------------- Claude Code
 
 
@@ -310,6 +461,25 @@ def subagent_transcripts(session: Path) -> list[Path]:
     if not side.is_dir():
         return []
     return sorted(side.rglob(f"{_SUBAGENT_PREFIX}*{_TRANSCRIPT_SUFFIX}"))
+
+
+def claude_usage(usage: object) -> dict[str, int] | None:
+    """A Claude Code ``message.usage`` block as the four counts, the input read inclusively.
+
+    Claude Code states the uncached input, the cache reads and the cache
+    writes as three counts, so the inclusive input is their sum.
+    """
+    if not isinstance(usage, dict):
+        return None
+    block = cast("dict[str, Any]", usage)
+    cache_read = _count(block.get("cache_read_input_tokens"))
+    cache_write = _count(block.get("cache_creation_input_tokens"))
+    return {
+        "input_tokens": _count(block.get("input_tokens")) + cache_read + cache_write,
+        "output_tokens": _count(block.get("output_tokens")),
+        "cache_read_tokens": cache_read,
+        "cache_write_tokens": cache_write,
+    }
 
 
 def _claude_user_kind(record: dict[str, Any], answered: set[str]) -> str:
@@ -349,31 +519,131 @@ def _claude_kind(record: dict[str, Any], answered: set[str]) -> str:
     return "other"
 
 
-def _claude_file(
-    path: Path, index: RawIndex, answered: set[str], calls: dict[str, tuple[set[Path], bool]]
-) -> None:
+@dataclass(slots=True)
+class _Sidecar:
+    """What a subagent's ``agent-<id>.meta.json`` says about where it came from."""
+
+    fork: bool = False
+    parent: str | None = None
+    spawning_call: str | None = None
+
+
+def _sidecar(transcript: Path) -> _Sidecar:
+    path = transcript.with_name(transcript.name.removesuffix(_TRANSCRIPT_SUFFIX) + _SIDECAR_SUFFIX)
+    try:
+        stated = _object(json.loads(path.read_bytes()))
+    except (OSError, ValueError, RecursionError):
+        return _Sidecar()
+    return _Sidecar(
+        fork=stated.get("isFork") is True,
+        parent=_text(stated.get("parentAgentId")),
+        spawning_call=_text(stated.get("toolUseId")),
+    )
+
+
+@dataclass(slots=True)
+class _ClaudeScan:
+    """What the transcripts of one Claude Code session hold, before any of it is settled."""
+
+    #: Record ``uuid`` -> the record as first read, and the transcripts that hold it.
+    records: dict[str, RawRecord] = field(default_factory=dict[str, RawRecord])
+    holders: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
+    #: Call id -> the transcripts that hold its ``tool_use``, and whether its line is cut.
+    call_holders: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
+    separated: set[str] = field(default_factory=set[str])
+    #: Call id -> what its first result says of ``is_error``; the calls with a decision.
+    errored: dict[str, bool | None] = field(default_factory=dict[str, "bool | None"])
+    decided: set[str] = field(default_factory=set[str])
+    #: Subagent id -> the call whose result names it.
+    named: dict[str, str] = field(default_factory=dict[str, str])
+    answered: set[str] = field(default_factory=set[str])
+    read: int = 0
+
+
+def _claude_results(record: dict[str, Any], scan: _ClaudeScan) -> None:
+    """What a user record's ``tool_result`` blocks say of the calls they answer."""
+    blocks = _blocks(_object(record.get("message")).get("content"))
+    results = [block for block in blocks if block.get("type") == "tool_result"]
+    result = record.get("toolUseResult")
+    decision = _object(record.get("permissionDecision")).get("decision")
+    for block in results:
+        call_id = block.get("tool_use_id")
+        if not isinstance(call_id, str) or call_id in scan.errored:
+            continue
+        flag = block.get("is_error")
+        scan.errored[call_id] = flag if isinstance(flag, bool) else None
+        if len(results) != 1:
+            continue
+        said = block.get("content")
+        texts = [said] if isinstance(said, str) else [item.get("text") for item in _blocks(said)]
+        refused = flag is True and (
+            result == _REJECTION_RESULT
+            or any(isinstance(text, str) and text.startswith(_REJECTION_TEXT) for text in texts)
+        )
+        if isinstance(decision, str) or refused:
+            scan.decided.add(call_id)
+        agent_id = _text(_object(result).get("agentId"))
+        if agent_id is not None:
+            scan.named.setdefault(agent_id, call_id)
+
+
+def _claude_record(record: dict[str, Any], line: bytes, scan: _ClaudeScan) -> RawRecord:
+    message = _object(record.get("message"))
+    assistant = record.get("type") == "assistant"
+    return RawRecord(
+        _claude_kind(record, scan.answered),
+        separator=_has_separator(line),
+        order=scan.read,
+        instant=_stamp(record),
+        tokens=claude_usage(message.get("usage")) if assistant else None,
+        response_id=_text(message.get("id")) if assistant else None,
+    )
+
+
+def _claude_file(path: Path, agent_id: str, scan: _ClaudeScan) -> None:
     seen: set[str] = set()
     for line in transcript_lines(path, AgentSource.CLAUDE_CODE):
         record = _parsed(line)
         if record is None:
             continue
-        separator = _has_separator(line)
+        scan.read += 1
         uuid = record.get("uuid")
         if isinstance(uuid, str) and uuid not in seen:
             seen.add(uuid)
-            known = index.records.get(uuid)
-            if known is None:
-                index.records[uuid] = RawRecord(_claude_kind(record, answered), separator=separator)
-            else:
-                index.records[uuid] = RawRecord(known.kind, known.files + 1, known.separator)
+            if uuid not in scan.records:
+                scan.records[uuid] = _claude_record(record, line, scan)
+                if record.get("type") == "user":
+                    _claude_results(record, scan)
+            scan.holders.setdefault(uuid, []).append(agent_id)
         if record.get("type") != "assistant":
             continue
         for block in _blocks(_object(record.get("message")).get("content")):
             call_id = block.get("id")
             if block.get("type") == "tool_use" and isinstance(call_id, str):
-                files, separated = calls.setdefault(call_id, (set(), separator))
-                files.add(path)
-                calls[call_id] = (files, separated)
+                holders = scan.call_holders.setdefault(call_id, [])
+                if not holders and _has_separator(line):
+                    scan.separated.add(call_id)
+                if agent_id not in holders:
+                    holders.append(agent_id)
+
+
+def _home(holders: Sequence[str], sidecars: Mapping[str, _Sidecar]) -> str | None:
+    """The transcript a record several transcripts hold belongs to.
+
+    A fork's transcript repeats its parent's records, so a record is the
+    fork's own only when the fork's parent does not hold it. The record
+    belongs to the one holder that is left; ``None`` when that is not one.
+    """
+    own = [
+        agent_id
+        for agent_id in holders
+        if not (
+            (sidecar := sidecars.get(agent_id)) is not None
+            and sidecar.fork
+            and (sidecar.parent or MAIN) in holders
+        )
+    ]
+    return own[0] if len(own) == 1 else None
 
 
 def claude_code_index(session: Path) -> RawIndex:
@@ -386,37 +656,148 @@ def claude_code_index(session: Path) -> RawIndex:
     """
     index = RawIndex(AgentSource.CLAUDE_CODE)
     agents = subagent_transcripts(session)
-    index.transcripts = frozenset(
+    names = [
         path.name.removeprefix(_SUBAGENT_PREFIX).removesuffix(_TRANSCRIPT_SUFFIX) for path in agents
-    )
-    answered: set[str] = set()
-    calls: dict[str, tuple[set[Path], bool]] = {}
-    for path in (session, *agents):
-        _claude_file(path, index, answered, calls)
-    index.calls = {
-        call_id: RawCall(files=len(files), separator=separator)
-        for call_id, (files, separator) in calls.items()
-    }
+    ]
+    index.transcripts = frozenset(names)
+    sidecars = {name: _sidecar(path) for name, path in zip(names, agents, strict=True)}
+    scan = _ClaudeScan()
+    for agent_id, path in ((MAIN, session), *zip(names, agents, strict=True)):
+        _claude_file(path, agent_id, scan)
+    for uuid, found in scan.records.items():
+        holders = scan.holders[uuid]
+        index.records[uuid] = RawRecord(
+            found.kind,
+            len(holders),
+            found.separator,
+            home=_home(holders, sidecars),
+            order=found.order,
+            instant=found.instant,
+            tokens=found.tokens,
+            response_id=found.response_id,
+        )
+    for call_id, holders in scan.call_holders.items():
+        index.calls[call_id] = RawCall(
+            files=len(holders),
+            separator=call_id in scan.separated,
+            home=_home(holders, sidecars),
+            errored=scan.errored.get(call_id),
+            decided=call_id in scan.decided,
+        )
+    index.spawned_by = dict(scan.named)
+    for agent_id, sidecar in sidecars.items():
+        if sidecar.spawning_call is not None:
+            index.spawned_by[agent_id] = sidecar.spawning_call
+    for agent_id, call_id in index.spawned_by.items():
+        sidecar = sidecars.get(agent_id)
+        stated = sidecar.parent if sidecar is not None else None
+        call = index.calls.get(call_id)
+        parent = stated if stated is not None else (call.home if call is not None else None)
+        if parent is not None:
+            index.parents[agent_id] = parent
     return index
 
 
 # --------------------------------------------------------------------------- Codex
 
 
-def _count(value: object) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+def _usage_readings(
+    usage: Mapping[str, Any],
+) -> tuple[dict[bool, int], dict[bool, int], list[tuple[bool, bool]]]:
+    """The readings of a block: its input and output counts by whether a part is added.
 
-
-def _excludes_cache(usage: dict[str, Any]) -> bool:
-    """Whether a usage block's ``input_tokens`` leaves its cache tokens out."""
+    A reading is ``(the cache tokens are added to the input, the reasoning
+    tokens are added to the output)``. The third value lists the readings the
+    block allows. One that leaves a count smaller than the part it would have
+    to hold is never allowed. Of the rest, those whose input and output add
+    up to the block's own ``total_tokens`` are, when any does; else all are.
+    """
+    stated, output = _count(usage.get("input_tokens")), _count(usage.get("output_tokens"))
     cache = _count(usage.get("cached_input_tokens")) + _count(usage.get("cache_write_input_tokens"))
-    if not cache:
-        return False
-    uncached, output = _count(usage.get("input_tokens")), _count(usage.get("output_tokens"))
-    total = usage.get("total_tokens")
-    if total == uncached + cache + output and total != uncached + output:
+    reasoning = _count(usage.get("reasoning_output_tokens"))
+    inputs = {False: stated, **({True: stated + cache} if cache else {})}
+    outputs = {False: output, **({True: output + reasoning} if reasoning else {})}
+    possible = [
+        (adds_cache, adds_reasoning)
+        for adds_cache in inputs
+        for adds_reasoning in outputs
+        if (adds_cache or stated >= cache) and (adds_reasoning or output >= reasoning)
+    ]
+    total = _whole(usage.get("total_tokens"))
+    fitting = [
+        (adds_cache, adds_reasoning)
+        for adds_cache, adds_reasoning in possible
+        if inputs[adds_cache] + outputs[adds_reasoning] == total
+    ]
+    return inputs, outputs, fitting or possible
+
+
+def codex_usage(usage: object) -> tuple[dict[str, int] | None, bool]:
+    """A Codex usage block as ``(the four counts read inclusively, whether its input left the cache out)``.
+
+    Where the block allows a count to be read both ways, it is read as
+    written. The counts are ``None`` when ``usage`` is not an object, or when
+    reading both counts that way gives a reading the block does not allow
+    (module docstring).
+    """
+    if not isinstance(usage, dict):
+        return None, False
+    block = cast("dict[str, Any]", usage)
+    inputs, outputs, allowed = _usage_readings(block)
+    adds_cache = all(reading[0] for reading in allowed)
+    adds_reasoning = all(reading[1] for reading in allowed)
+    if (adds_cache, adds_reasoning) not in allowed:
+        return None, False
+    counts = {"input_tokens": inputs[adds_cache], "output_tokens": outputs[adds_reasoning]}
+    for name, key in (
+        ("cache_read_tokens", "cached_input_tokens"),
+        ("cache_write_tokens", "cache_write_input_tokens"),
+    ):
+        if key in block:
+            counts[name] = _count(block[key])
+    return counts, adds_cache
+
+
+def _is_element(text: str, tag: str) -> bool:
+    """Whether ``text`` is one whole ``<tag>`` element, as the Codex harness tells: by its two ends."""
+    opening = f"<{tag} " if tag in _TAGS_WITH_ATTRIBUTES else f"<{tag}>"
+    return text.startswith(opening) and text.endswith(f"</{tag}>")
+
+
+def harness_fragment(text: str) -> bool:
+    """Whether one text block of a ``role: user`` message is a fragment the Codex harness writes.
+
+    The ends are compared without case and without the white space around
+    the block, as Codex compares them.
+    """
+    stripped = text.strip().lower()
+    if stripped.startswith(_AGENTS_MARKERS[0]) and stripped.endswith(_AGENTS_MARKERS[1]):
         return True
-    return uncached < cache
+    if any(_is_element(stripped, tag) for tag in CODEX_HARNESS_TAGS):
+        return True
+    if not stripped.startswith(f"<{CODEX_EXTERNAL_TAG_PREFIX}"):
+        return False
+    tag, closed, _rest = stripped[1:].partition(">")
+    return bool(closed) and stripped.endswith(f"</{tag}>")
+
+
+def _codex_user_kind(payload: dict[str, Any]) -> str:
+    kinds = _object(payload.get(_PASSTHROUGH)).get("content_item_kinds")
+    labels = [
+        label
+        for label in (cast("list[Any]", kinds) if isinstance(kinds, list) else ())
+        if isinstance(label, str)
+    ]
+    if labels:
+        person = any(label.startswith("user.") for label in labels)
+        return "message-user" if person else "message-context"
+    texts = [
+        text
+        for block in _blocks(payload.get("content"))
+        if isinstance(text := block.get("text"), str)
+    ]
+    harness = bool(texts) and all(harness_fragment(text) for text in texts)
+    return "message-harness-context" if harness else "message-user"
 
 
 def _codex_message_kind(payload: dict[str, Any]) -> str:
@@ -424,15 +805,7 @@ def _codex_message_kind(payload: dict[str, Any]) -> str:
     if role == "assistant":
         has_text = any(block.get("text") for block in _blocks(payload.get("content")))
         return "message-assistant" if has_text else "message-assistant-empty"
-    if role != "user":
-        return "message-developer"
-    kinds = _object(payload.get(_PASSTHROUGH)).get("content_item_kinds")
-    if not isinstance(kinds, list):
-        return "message-unlabeled"
-    labels = [label for label in cast("list[Any]", kinds) if isinstance(label, str)]
-    return (
-        "message-user" if any(label.startswith("user.") for label in labels) else "message-context"
-    )
+    return _codex_user_kind(payload) if role == "user" else "message-developer"
 
 
 def _codex_item_kind(payload: dict[str, Any]) -> str:
@@ -446,8 +819,15 @@ def _codex_item_kind(payload: dict[str, Any]) -> str:
     return "call-output" if item in _OUTPUT_ITEMS else "other"
 
 
-def _usage_kind(usage: object) -> str:
-    return EXCLUSIVE_USAGE if _excludes_cache(_object(usage)) else "usage"
+def _codex_usage_block(record: dict[str, Any]) -> object:
+    """The usage block a record states, or ``None`` for a record that states none."""
+    kind = record.get("type")
+    payload = _object(record.get("payload"))
+    if kind == "token_usage_record":
+        return payload.get("usage")
+    if kind == "event_msg" and payload.get("type") == "token_count":
+        return _object(payload.get("info")).get("last_token_usage")
+    return None
 
 
 def _codex_kind(record: dict[str, Any]) -> str:
@@ -455,24 +835,93 @@ def _codex_kind(record: dict[str, Any]) -> str:
     payload = _object(record.get("payload"))
     if kind == "response_item":
         return _codex_item_kind(payload)
-    if kind == "token_usage_record":
-        return _usage_kind(payload.get("usage"))
-    if kind == "event_msg" and payload.get("type") == "token_count":
-        return _usage_kind(_object(payload.get("info")).get("last_token_usage"))
+    if kind == "token_usage_record" or (
+        kind == "event_msg" and payload.get("type") == "token_count"
+    ):
+        return EXCLUSIVE_USAGE if codex_usage(_codex_usage_block(record))[1] else "usage"
     if kind == "compacted":
         return "compacted"
     return "event" if kind == "event_msg" else "other"
 
 
-def _whole(value: object) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
-
-
-def _own_history_start(records: Iterable[dict[str, Any]]) -> int | None:
+def _session_meta(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
     for record in records:
         if record.get("type") == "session_meta":
-            return _whole(_object(record.get("payload")).get("subagent_history_start_ordinal"))
-    return None
+            return _object(record.get("payload"))
+    return {}
+
+
+def _codex_lineage(meta: dict[str, Any]) -> tuple[str, str | None]:
+    """How a rollout came to be and the thread it names as its parent, by its ``session_meta``."""
+    spawn = _object(_object(_object(meta.get("source")).get("subagent")).get("thread_spawn"))
+    forked_from = _text(meta.get("forked_from_id"))
+    if isinstance(_object(meta.get("source")).get("subagent"), dict):
+        return LINEAGE_SUBAGENT, _text(spawn.get("parent_thread_id")) or forked_from
+    return (LINEAGE_FORK, forked_from) if forked_from is not None else (LINEAGE_ROOT, None)
+
+
+def _script_header(output: object) -> str:
+    """The start of a script's output: the text, or the first text block."""
+    if isinstance(output, str):
+        return output
+    return next(
+        (text for block in _blocks(output) if isinstance(text := block.get("text"), str)), ""
+    )
+
+
+def _item_failed(item: dict[str, Any]) -> bool:
+    """Whether a completed item says its call failed: its status, its exit code or its error."""
+    failed = _text(item.get("status")) == "failed" or item.get("error") is not None
+    return failed or _whole(item.get("exit_code")) not in {None, 0}
+
+
+@dataclass(slots=True)
+class _CodexCalls:
+    """The calls of a rollout as its records make them, and the scripts open at each record."""
+
+    #: Call id -> how many calls the rollout makes on it, and whether the first is inherited.
+    made: dict[str, tuple[int, bool]] = field(default_factory=dict[str, "tuple[int, bool]"])
+    #: The call ids whose first call is on a line that holds a line separator.
+    separated: set[str] = field(default_factory=set[str])
+    #: The open ``exec`` scripts, by raw call id: the action ids this repository's emitter
+    #: gives them (the n-th call on one id is ``<call_id>#<n>``), oldest first.
+    scripts: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
+    nested: dict[str, frozenset[str]] = field(default_factory=dict[str, frozenset[str]])
+    #: The raw call ids of the scripts the log says failed: by an item that completed while
+    #: the script was open, or by the first line of the script's own output.
+    failed: set[str] = field(default_factory=set[str])
+    #: The raw call ids of every script.
+    ran: set[str] = field(default_factory=set[str])
+
+    def read(self, record: dict[str, Any], found: RawRecord) -> None:
+        payload = _object(record.get("payload"))
+        call_id = payload.get("call_id")
+        kind, inherited = found.kind, found.inherited
+        if kind == CALL and isinstance(call_id, str):
+            count, first_inherited = self.made.get(call_id, (0, inherited))
+            self.made[call_id] = (count + 1, first_inherited)
+            if not count and found.separator:
+                self.separated.add(call_id)
+            script = (
+                payload.get("type") == "custom_tool_call" and payload.get("name") == _SCRIPT_TOOL
+            )
+            if script and not inherited:
+                action_id = call_id if not count else f"{call_id}#{count + 1}"
+                self.scripts.setdefault(call_id, []).append(action_id)
+                self.ran.add(call_id)
+        elif payload.get("type") == "custom_tool_call_output" and isinstance(call_id, str):
+            if self.scripts.get(call_id):
+                self.scripts[call_id].pop(0)
+            if _script_header(payload.get("output")).startswith(_SCRIPT_FAILED):
+                self.failed.add(call_id)
+        elif kind == "event" and payload.get("type") == "item_completed" and not inherited:
+            item = _object(payload.get("item"))
+            item_id = item.get("id")
+            if item.get("type") in _NESTED_ITEMS and isinstance(item_id, str):
+                running = frozenset(script for open_ in self.scripts.values() for script in open_)
+                self.nested.setdefault(item_id, running)
+                if _item_failed(item):
+                    self.failed.update(call_id for call_id, open_ in self.scripts.items() if open_)
 
 
 def codex_index(rollout: Path) -> RawIndex:
@@ -484,34 +933,54 @@ def codex_index(rollout: Path) -> RawIndex:
         The rollout could not be read.
     """
     index = RawIndex(AgentSource.CODEX)
-    records = [
-        record
+    read = [
+        (record, _has_separator(line))
         for line in transcript_lines(rollout, AgentSource.CODEX)
         if (record := _parsed(line)) is not None
     ]
-    start = _own_history_start(records)
+    records = [record for record, _separator in read]
+    meta = _session_meta(records)
+    start = _whole(meta.get("subagent_history_start_ordinal"))
+    index.lineage, index.parent_thread = _codex_lineage(meta)
     ids = codex_edge_ids([(record, rollout.name) for record in records])
-    made: dict[str, tuple[int, bool]] = {}
-    for record, record_id in zip(records, ids, strict=True):
+    calls = _CodexCalls()
+    for order, ((record, separator), record_id) in enumerate(zip(read, ids, strict=True)):
         ordinal = _whole(record.get("ordinal"))
         inherited = (
             start is not None
             and record.get("type") != "session_meta"
             and (ordinal is None or ordinal < start)
         )
-        found = RawRecord(_codex_kind(record), inherited=inherited)
+        payload = _object(record.get("payload"))
+        usage = _codex_usage_block(record)
+        found = RawRecord(
+            _codex_kind(record),
+            separator=separator,
+            inherited=inherited,
+            order=order,
+            instant=_stamp(record),
+            tokens=codex_usage(usage)[0] if usage is not None else None,
+            response_id=(
+                _text(payload.get("response_id"))
+                if record.get("type") == "token_usage_record"
+                else None
+            ),
+        )
         index.records[record_id] = found
-        stamp = record.get("timestamp")
-        instant = parse_instant(stamp if isinstance(stamp, str) else None)
-        if instant is not None:
-            index.instants.setdefault(instant, []).append(found)
-        call_id = _object(record.get("payload")).get("call_id")
-        if found.kind == CALL and isinstance(call_id, str):
-            count, first_inherited = made.get(call_id, (0, inherited))
-            made[call_id] = (count + 1, first_inherited)
+        if found.instant is not None:
+            index.instants.setdefault(found.instant, []).append(found)
+        calls.read(record, found)
     index.calls = {
-        call_id: RawCall(calls=count, inherited=inherited)
-        for call_id, (count, inherited) in made.items()
+        call_id: RawCall(
+            separator=call_id in calls.separated,
+            calls=count,
+            inherited=first_inherited,
+            errored=call_id in calls.failed if call_id in calls.ran else None,
+        )
+        for call_id, (count, first_inherited) in calls.made.items()
+    }
+    index.nested = {
+        item_id: scripts for item_id, scripts in calls.nested.items() if item_id not in calls.made
     }
     return index
 
@@ -524,12 +993,18 @@ def raw_index(session: Path, agent: AgentSource) -> RawIndex:
 __all__ = [
     "CALL",
     "CLAUDE_KINDS",
+    "CODEX_EXTERNAL_TAG_PREFIX",
+    "CODEX_HARNESS_TAGS",
     "CODEX_KINDS",
     "COPIED",
     "EMPTY_ASSISTANT",
     "EXCLUSIVE_USAGE",
     "INHERITED",
+    "LINEAGE_FORK",
+    "LINEAGE_ROOT",
+    "LINEAGE_SUBAGENT",
     "LINE_SEPARATOR",
+    "MAIN",
     "NESTED",
     "NO_CONDITION",
     "REPEATED_CALL_ID",
@@ -539,7 +1014,10 @@ __all__ = [
     "RawIndex",
     "RawRecord",
     "claude_code_index",
+    "claude_usage",
     "codex_index",
+    "codex_usage",
+    "harness_fragment",
     "parse_instant",
     "raw_index",
     "subagent_transcripts",

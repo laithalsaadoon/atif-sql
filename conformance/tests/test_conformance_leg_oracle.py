@@ -59,6 +59,7 @@ from atif_conformance.oracle.classification import (
     CLASSIFICATION_FILE,
     COMPARISON_CHECKS,
     OURS_CARRIES_MORE,
+    OURS_DECIDES,
     THEIRS_WRONG,
     Classification,
     ClassificationError,
@@ -171,7 +172,8 @@ class TestOverTheFixtures:
             for line, entry in zip(table, entries, strict=True):
                 assert line.startswith(f"{entry.kind}: `{entry.id}` in ")
                 assert " in 0 session(s)" not in line
-            assert {entry.kind for entry in entries} == {THEIRS_WRONG, OURS_CARRIES_MORE}
+            assert {THEIRS_WRONG, OURS_CARRIES_MORE} <= {entry.kind for entry in entries}
+        assert OURS_DECIDES in {entry.kind for entry in classification.entries}
 
     def test_the_token_row_states_both_totals(self, tmp_path: Path) -> None:
         rows = oracle_rows(_context(tmp_path, agents=(AgentSource.CODEX,)))
@@ -205,7 +207,7 @@ class TestADefectPlantedInThisRepositorysOutput:
         row = _rows(rows, AgentSource.CODEX)[CHECK_ACTIONS]
         _assert_drift_names_real_files(row, AgentSource.CODEX)
         assert (
-            "1 unclassified difference(s) on `action` (side=theirs-only, record=call)"
+            "1 unclassified difference(s) on `action` (side=theirs-only, ours=0, record=call)"
             in (row.evidence[0])
         )
         assert "000000000003.jsonl" in row.evidence[0]
@@ -245,7 +247,10 @@ class TestADefectPlantedInThisRepositorysOutput:
         ]
         row = _rows(rows, AgentSource.CLAUDE_CODE)[CHECK_TOKENS]
         _assert_drift_names_real_files(row, AgentSource.CLAUDE_CODE)
-        assert "on `output_tokens` (relation=ours-more, theirs=set, condition=-)" in row.evidence[0]
+        assert (
+            "on `output_tokens` (relation=ours-more, ours=other, theirs=set, condition=-)"
+            in row.evidence[0]
+        )
 
     def test_a_document_the_validator_warns_about_is_drift_in_the_strict_row(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -280,6 +285,76 @@ class TestADefectPlantedInThisRepositorysOutput:
         assert by_check[CHECK_ADAPTER].evidence == (
             "no session was written as ATIF v2, so nothing was asked",
         )
+
+
+class TestAValueTheLogDoesNotState:
+    """A wrong value of this repository's, behind a difference an entry accepts for a right one."""
+
+    def test_a_child_action_the_log_does_not_hold_is_drift_in_the_actions(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def invent_a_child(records: list[dict[str, Any]]) -> None:
+            step = next(
+                step
+                for step in _steps(records)
+                if any(action["action_id"] == "call_script" for action in step.get("actions", ()))
+            )
+            child = {**step["actions"][1], "action_id": "exec-9999", "event_ids": []}
+            assert child["parent_action_id"] == "call_script"
+            step["actions"].append(child)
+
+        _plant(monkeypatch, AgentSource.CODEX, "000000000010", invent_a_child)
+        rows = oracle_rows(_context(tmp_path, agents=(AgentSource.CODEX,)))
+        row = _rows(rows, AgentSource.CODEX)[CHECK_ACTIONS]
+        _assert_drift_names_real_files(row, AgentSource.CODEX)
+        assert (
+            "1 unclassified difference(s) on `action` (side=ours-only, ours=1, record=unknown), "
+            "at exec-9999"
+        ) in row.evidence[0]
+
+    def test_a_cache_counted_twice_is_drift_in_the_tokens(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def count_the_cache_twice(records: list[dict[str, Any]]) -> None:
+            metrics = next(
+                step["metrics"]
+                for step in _steps(records)
+                if step.get("metrics", {}).get("cache_read_tokens")
+            )
+            metrics["input_tokens"] += metrics["cache_read_tokens"]
+
+        _plant(monkeypatch, AgentSource.CODEX, "000000000012", count_the_cache_twice)
+        rows = oracle_rows(_context(tmp_path, agents=(AgentSource.CODEX,)))
+        statuses = _statuses(rows, AgentSource.CODEX)
+        assert [check for check, status in statuses.items() if status is not Status.PASS] == [
+            CHECK_TOKENS
+        ]
+        row = _rows(rows, AgentSource.CODEX)[CHECK_TOKENS]
+        _assert_drift_names_real_files(row, AgentSource.CODEX)
+        assert (
+            "on `input_tokens` (relation=ours-more, ours=other, theirs=set, "
+            "condition=usage-exclusive)"
+        ) in row.evidence[0]
+
+    def test_a_copied_record_kept_in_the_fork_is_drift_in_the_steps(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def move_to_the_fork(records: list[dict[str, Any]]) -> None:
+            moved = next(
+                record
+                for record in records
+                if record["type"] == "step" and record["step"]["event_ids"] == ["su-1"]
+            )
+            assert moved["trajectory_id"].endswith("#sub-b1")
+            moved["trajectory_id"] = moved["trajectory_id"].replace("#sub-b1", "#sub-f1")
+
+        _plant(monkeypatch, AgentSource.CLAUDE_CODE, "000000000013", move_to_the_fork)
+        rows = oracle_rows(_context(tmp_path, agents=(AgentSource.CLAUDE_CODE,)))
+        row = _rows(rows, AgentSource.CLAUDE_CODE)[CHECK_STEPS]
+        _assert_drift_names_real_files(row, AgentSource.CLAUDE_CODE)
+        assert (
+            "on `step` (side=theirs-more, ours=1, source=user, record=copied-elsewhere), at su-1"
+        ) in "\n".join(row.evidence)
 
 
 class TestASessionTheEmitterCallsEmpty:
@@ -351,7 +426,7 @@ class TestTheClassificationIsHeldBothWays:
         _assert_drift_names_real_files(row, AgentSource.CLAUDE_CODE)
         assert row.evidence[0].endswith(
             "000000000007.jsonl: 1 unclassified difference(s) on `step` "
-            "(side=ours-only, source=user, record=user-meta), at m-1"
+            "(side=ours-only, ours=1, source=user, record=user-meta), at m-1"
         )
 
     def test_a_matcher_no_fixture_shows_is_drift_naming_the_entry(
@@ -588,7 +663,8 @@ class TestOverADevelopersOwnSessions:
         row = _rows(oracle_rows(context), AgentSource.CLAUDE_CODE)[CHECK_STEPS]
         assert (row.status, row.source) == (Status.DRIFT, "local")
         assert row.evidence[0].endswith(
-            "1 unclassified difference(s) on `step` (side=ours-only, source=user, record=user-meta)"
+            "1 unclassified difference(s) on `step` "
+            "(side=ours-only, ours=1, source=user, record=user-meta)"
         )
         assert "m-1" not in "\n".join(row.evidence)
 

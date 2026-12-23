@@ -13,15 +13,25 @@ AN ENTRY of the file accepts differences. It has a stable id, the agent it
 is about, a class, and matchers:
 
 ``theirs-wrong``
-    The official adapter misstates the log. The entry carries the evidence an
-    upstream issue needs: what the adapter does, the SDK file and line at the
-    release the file names, and what the raw log says.
+    The official adapter misstates the log, or writes a document that breaks
+    a rule of the format. The entry carries the evidence an upstream issue
+    needs: what the adapter does, the SDK file and line at the release the
+    file names, and what the raw log says.
 ``ours-carries-more``
     The official output is right as far as it goes and this repository's
     emitter keeps something it does not. The entry names the field.
+``ours-decides``
+    Neither output misstates the log or breaks a rule of the format, and they
+    differ because this repository's emitter decided something the format
+    leaves open. The entry says what the emitter writes and why, what the
+    official adapter writes and where in the SDK, and what the emitter's
+    reading gives up, which is ``nothing`` only when it is nothing.
 
 A difference where this repository's emitter is the wrong side has no class:
-it is fixed in the converter and never listed.
+it is fixed in the converter and never listed. That includes one where the
+official output states something the log states and this repository's does
+not, unless the emitter leaves it out by a decision an ``ours-decides`` entry
+states with what it gives up.
 
 A MATCHER names a check, a field, and a value for every fact of that field's
 signature, and matches a difference whose check, field and facts are exactly
@@ -56,7 +66,8 @@ CLASSIFICATION_SCHEMA: Final = 1
 
 THEIRS_WRONG: Final = "theirs-wrong"
 OURS_CARRIES_MORE: Final = "ours-carries-more"
-CLASSES: Final = (THEIRS_WRONG, OURS_CARRIES_MORE)
+OURS_DECIDES: Final = "ours-decides"
+CLASSES: Final = (THEIRS_WRONG, OURS_CARRIES_MORE, OURS_DECIDES)
 
 CHECK_ADAPTER: Final = "oracle-adapter"
 CHECK_TRAJECTORIES: Final = "oracle-trajectories"
@@ -86,17 +97,18 @@ SIGNATURES: Final[dict[tuple[str, str], tuple[str, ...]]] = {
     (CHECK_TRAJECTORIES, "parent_reason"): ("ours", "theirs"),
     (CHECK_TRAJECTORIES, "parent_trajectory_id"): ("relation", "parent_reason", "parent"),
     (CHECK_TRAJECTORIES, "parent_action_id"): ("ours", "theirs", "parent_reason"),
-    (CHECK_STEPS, "step"): ("side", "source", "record"),
+    (CHECK_STEPS, "step"): ("side", "ours", "source", "record"),
     (CHECK_STEPS, "source"): ("ours", "theirs", "record"),
     (CHECK_STEPS, "trajectory"): ("source", "record"),
-    (CHECK_ACTIONS, "action"): ("side", "record"),
+    (CHECK_STEPS, "start_time"): ("ours", "recorded", "record"),
+    (CHECK_ACTIONS, "action"): ("side", "ours", "record"),
     (CHECK_ACTIONS, "name"): ("theirs", "record"),
     (CHECK_ACTIONS, "trajectory"): ("record",),
     (CHECK_ACTION_FIELDS, "canonical.type"): ("ours", "theirs"),
     (CHECK_ACTION_FIELDS, "exit_code"): ("ours", "theirs", "canonical"),
     (CHECK_ACTION_FIELDS, "approval"): ("ours", "theirs"),
-    (CHECK_ACTION_FIELDS, "errored"): ("ours", "theirs", "decision", "call"),
-    **{(CHECK_TOKENS, name): ("relation", "theirs", "condition") for name in TOKEN_FIELDS},
+    (CHECK_ACTION_FIELDS, "errored"): ("ours", "theirs", "decision", "call", "log"),
+    **{(CHECK_TOKENS, name): ("relation", "ours", "theirs", "condition") for name in TOKEN_FIELDS},
     (CHECK_TOKENS, "cost_usd"): ("ours", "theirs"),
     (CHECK_TOKENS, "response_id"): ("ours", "theirs", "condition"),
     (CHECK_COMPACTION, "steps"): ("ours", "theirs"),
@@ -175,6 +187,20 @@ class Evidence:
 
 
 @dataclass(frozen=True, slots=True)
+class Decision:
+    """What an ``ours-decides`` entry states about a difference neither side is wrong on."""
+
+    #: What this repository's emitter writes, and why.
+    ours: str
+    #: What the official adapter writes.
+    official: str
+    #: Where in the SDK, as ``atif/<path>.py:<line>`` at the release the file names.
+    sdk: tuple[str, ...]
+    #: What this repository's reading does not carry that the official one does.
+    gives_up: str
+
+
+@dataclass(frozen=True, slots=True)
 class Entry:
     """One accepted difference: who it is about, its class, and what it matches."""
 
@@ -185,9 +211,16 @@ class Entry:
     #: The field this repository's emitter carries, for an ``ours-carries-more`` entry.
     carried: str = ""
     evidence: Evidence | None = None
+    decision: Decision | None = None
 
     def reason(self) -> str:
-        """The entry's justification as one line: the field, or the evidence."""
+        """The entry's justification as one line: the field, the evidence, or the decision."""
+        if self.decision is not None:
+            places = ", ".join(self.decision.sdk)
+            return (
+                f"{self.decision.ours} The official adapter: {self.decision.official} "
+                f"({places}). Given up: {self.decision.gives_up}"
+            )
         if self.evidence is None:
             return self.carried
         places = ", ".join(self.evidence.sdk)
@@ -308,19 +341,31 @@ def _matcher(value: object, where: str) -> Matcher:
     )
 
 
-def _evidence(value: object, where: str) -> Evidence:
-    raw = _mapping(value, where)
-    places = tuple(
-        _string(place, f"{where}.sdk[]") for place in _sequence(raw.get("sdk"), f"{where}.sdk")
-    )
+def _places(value: object, where: str) -> tuple[str, ...]:
+    places = tuple(_string(place, f"{where}[]") for place in _sequence(value, where))
     for place in places:
         if _SDK_PLACE.fullmatch(place) is None:
-            msg = f"{where}.sdk names {place!r}, which is not `atif/<path>.py:<line>`"
+            msg = f"{where} names {place!r}, which is not `atif/<path>.py:<line>`"
             raise ClassificationError(msg)
+    return places
+
+
+def _evidence(value: object, where: str) -> Evidence:
+    raw = _mapping(value, where)
     return Evidence(
         official=_string(raw.get("official"), f"{where}.official"),
-        sdk=places,
+        sdk=_places(raw.get("sdk"), f"{where}.sdk"),
         raw=_string(raw.get("raw"), f"{where}.raw"),
+    )
+
+
+def _decision(value: object, where: str) -> Decision:
+    raw = _mapping(value, where)
+    return Decision(
+        ours=_string(raw.get("ours"), f"{where}.ours"),
+        official=_string(raw.get("official"), f"{where}.official"),
+        sdk=_places(raw.get("sdk"), f"{where}.sdk"),
+        gives_up=_string(raw.get("gives_up"), f"{where}.gives_up"),
     )
 
 
@@ -339,7 +384,7 @@ def _entry(value: object, where: str) -> Entry:
         raise ClassificationError(msg)
     kind = _string(raw.get("class"), f"{where}.class")
     if kind not in CLASSES:
-        msg = f"{where}.class is {kind!r}; the classes are {' and '.join(CLASSES)}"
+        msg = f"{where}.class is {kind!r}; the classes are {', '.join(CLASSES)}"
         raise ClassificationError(msg)
     matchers = tuple(
         _matcher(item, f"{where}.matchers[{index}]")
@@ -352,6 +397,14 @@ def _entry(value: object, where: str) -> Entry:
             kind,
             matchers,
             evidence=_evidence(raw.get("evidence"), f"{where}.evidence"),
+        )
+    if kind == OURS_DECIDES:
+        return Entry(
+            entry_id,
+            AgentSource(agent_name),
+            kind,
+            matchers,
+            decision=_decision(raw.get("decision"), f"{where}.decision"),
         )
     return Entry(
         entry_id,
@@ -451,10 +504,12 @@ __all__ = [
     "CLASSIFICATION_SCHEMA",
     "COMPARISON_CHECKS",
     "OURS_CARRIES_MORE",
+    "OURS_DECIDES",
     "SIGNATURES",
     "THEIRS_WRONG",
     "Classification",
     "ClassificationError",
+    "Decision",
     "Difference",
     "Entry",
     "Evidence",

@@ -17,6 +17,13 @@ A trajectory that branched off another (a ``retry`` or ``rewind``) repeats its
 parent's steps up to the branch, each marked ``original_trajectory_id``. Those
 copies are the consolidator's and say nothing about a converter, so only a
 trajectory's own steps are kept.
+
+A step's ``start_time`` is read, and beside it ``recorded_time`` under the
+step's extension of this repository (:data:`EXTENSION_NAMESPACE`): the time
+the step's record states, on a step whose writer states another start time.
+This repository's emitters never let a step start before the step it
+follows, so they state some start times differently from the record, and
+:mod:`.compare` says of each such step whether it carries that member.
 """
 
 from __future__ import annotations
@@ -24,6 +31,8 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, cast
+
+from atif_converter.domain.v2 import EXTENSION_NAMESPACE
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -40,6 +49,9 @@ TOKEN_FIELDS: Final = (
 ROOT: Final = "root"
 #: What a compaction step is called where a step is named by its kind.
 COMPACTION: Final = "compaction"
+#: The member of a step's extension of this repository that holds the time its record states,
+#: on a step whose ``start_time`` is another one.
+RECORDED_TIME: Final = "recorded_time"
 
 
 class DocumentError(ValueError):
@@ -61,9 +73,14 @@ class ActionFact:
     #: ``approval.decision``, or ``None`` for an action whose approval states none.
     decision: str | None
     errored: bool
-    #: Whether the action names a parent action (a call made from inside another).
-    nested: bool
+    #: The action this one names as its parent (a call made from inside another), or ``None``.
+    parent_action_id: str | None
     event_ids: tuple[str, ...]
+
+    @property
+    def nested(self) -> bool:
+        """Whether the action names a parent action."""
+        return self.parent_action_id is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +91,8 @@ class StepFact:
     step_id: int | None
     source: str
     start_time: str | None
+    #: The time the step's record states, where the writer says ``start_time`` is another one.
+    recorded_time: str | None
     #: The step's own event ids, then its actions', without repeats.
     event_ids: tuple[str, ...]
     compaction: bool
@@ -147,7 +166,7 @@ def _action(raw: dict[str, Any], trajectory_id: str) -> ActionFact:
         approval=isinstance(raw.get("approval"), dict),
         decision=_text(_object(raw.get("approval")).get("decision")),
         errored=raw.get("errored") is True,
-        nested=_text(raw.get("parent_action_id")) is not None,
+        parent_action_id=_text(raw.get("parent_action_id")),
         event_ids=tuple(_texts(raw.get("event_ids"))),
     )
 
@@ -170,6 +189,9 @@ def _step(raw: dict[str, Any], trajectory_id: str) -> StepFact:
         step_id=_whole(raw.get("step_id")),
         source=str(raw.get("source") or ""),
         start_time=_text(raw.get("start_time")),
+        recorded_time=_text(
+            _object(_object(raw.get("extensions")).get(EXTENSION_NAMESPACE)).get(RECORDED_TIME)
+        ),
         event_ids=tuple(dict.fromkeys(event_ids)),
         compaction=isinstance(raw.get("compaction"), dict),
         tokens=tokens,
@@ -230,6 +252,7 @@ def read_side(documents: Iterable[bytes]) -> Side:
 
 __all__ = [
     "COMPACTION",
+    "RECORDED_TIME",
     "ROOT",
     "TOKEN_FIELDS",
     "ActionFact",

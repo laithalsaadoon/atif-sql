@@ -1,0 +1,511 @@
+# SPDX-License-Identifier: Apache-2.0
+
+"""What the oracle reads off a session's own records, on sessions small enough to read.
+
+Each test writes a session by hand and asks the raw index for a fact a
+difference is held to: the name of a record, the counts a usage block states,
+the calls a script ran, the transcript a copied record belongs to. The index
+reads the files itself, so nothing here goes through either converter.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from atif_conformance.oracle.raw import (
+    CODEX_EXTERNAL_TAG_PREFIX,
+    CODEX_HARNESS_TAGS,
+    MAIN,
+    claude_code_index,
+    claude_usage,
+    codex_index,
+    codex_usage,
+    harness_fragment,
+)
+
+Record = dict[str, Any]
+
+_SESSION_ID = "00000000-0000-7000-8000-000000000001"
+
+
+def _write(path: Path, records: list[Record]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [json.dumps(record, ensure_ascii=False) for record in records]
+    path.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+    return path
+
+
+# --------------------------------------------------------------------------- Codex
+
+
+def _rollout(tmp_path: Path, payloads: list[tuple[str, Record]]) -> Path:
+    """A rollout whose records are ``payloads``, one stamped second apart."""
+    records = [
+        {"timestamp": f"2026-01-01T00:00:{second:02d}.000Z", "type": kind, "payload": payload}
+        for second, (kind, payload) in enumerate(payloads, start=1)
+    ]
+    return _write(tmp_path / f"rollout-2026-01-01T00-00-01-{_SESSION_ID}.jsonl", records)
+
+
+def _user(message_id: str, *texts: str, kinds: list[str] | None = None) -> tuple[str, Record]:
+    payload: Record = {
+        "type": "message",
+        "id": message_id,
+        "role": "user",
+        "content": [{"type": "input_text", "text": text} for text in texts],
+    }
+    if kinds is not None:
+        payload["internal_chat_message_metadata_passthrough"] = {"content_item_kinds": kinds}
+    return "response_item", payload
+
+
+class TestACodexUserMessage:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "<turn_aborted>\nThe user interrupted the previous turn.\n</turn_aborted>",
+            "<environment_context>\n  <cwd>/work</cwd>\n</environment_context>",
+            "<user_instructions>Use tabs.</user_instructions>",
+            "<user_shell_command>\n<command>\nls\n</command>\n</user_shell_command>",
+            "<subagent_notification>{}</subagent_notification>",
+            "<skill>\n<name>lint</name>\n</skill>",
+            '<codex_internal_context source="goal">\nKeep going.\n</codex_internal_context>',
+            '<hook_prompt hook_run_id="run-1">Retry with tests.</hook_prompt>',
+            "<external_notes>Remember the deadline.</external_notes>",
+            "  <TURN_ABORTED>interrupted</TURN_ABORTED>\n",
+            "# AGENTS.md instructions for /work\n\n<INSTRUCTIONS>\nUse tabs.\n</INSTRUCTIONS>",
+        ],
+    )
+    def test_one_whole_fragment_the_harness_writes_is_the_harnesss(self, text: str) -> None:
+        assert harness_fragment(text)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "fix the login bug",
+            "<task>Fix the login bug in auth.py and add a test</task>",
+            "<div>why does this render twice?</div>",
+            "<p>one</p>\nplease explain\n<p>two</p>",
+            "<turn_aborted>interrupted</turn_aborted> and then what?",
+            "what does <turn_aborted> mean?",
+            "<turn_aborted_twice>interrupted</turn_aborted_twice>",
+            "<codex_internal_context>no source</codex_internal_context>",
+            "<external_notes>never closed",
+            "# AGENTS.md instructions are hard to follow",
+        ],
+    )
+    def test_anything_else_is_a_persons(self, text: str) -> None:
+        assert not harness_fragment(text)
+
+    def test_the_tags_are_the_ones_codex_recognizes(self) -> None:
+        assert sorted(CODEX_HARNESS_TAGS) == [
+            "agent_message_board_notification",
+            "codex_internal_context",
+            "environment_context",
+            "goal_context",
+            "hook_prompt",
+            "recommended_plugins",
+            "skill",
+            "subagent_notification",
+            "turn_aborted",
+            "user_instructions",
+            "user_shell_command",
+        ]
+        assert CODEX_EXTERNAL_TAG_PREFIX == "external_"
+        assert all(place.endswith((".rs", ")")) for place in CODEX_HARNESS_TAGS.values())
+
+    def test_a_message_is_named_by_its_labels_first_and_by_its_text_without_them(
+        self, tmp_path: Path
+    ) -> None:
+        aborted = "<turn_aborted>interrupted</turn_aborted>"
+        rollout = _rollout(
+            tmp_path,
+            [
+                _user("msg_1", "<task>Fix the login bug</task>"),
+                _user("msg_2", aborted),
+                _user("msg_3", aborted, "and a question"),
+                _user("msg_4", aborted, kinds=["user.text"]),
+                _user("msg_5", "Keep going.", kinds=["goal.internal_context"]),
+                # Labels that name no kind say nothing, so the text decides.
+                _user("msg_6", "<task>Fix it</task>", kinds=[]),
+                _user("msg_7", aborted, kinds=[]),
+            ],
+        )
+        index = codex_index(rollout)
+        assert {record_id: found.kind for record_id, found in index.records.items()} == {
+            "msg_1": "message-user",
+            "msg_2": "message-harness-context",
+            "msg_3": "message-user",
+            "msg_4": "message-user",
+            "msg_5": "message-context",
+            "msg_6": "message-user",
+            "msg_7": "message-harness-context",
+        }
+
+
+class TestACodexUsageBlock:
+    def test_an_input_that_holds_its_cache_tokens_is_read_as_written(self) -> None:
+        block = {
+            "input_tokens": 900,
+            "cached_input_tokens": 600,
+            "cache_write_input_tokens": 120,
+            "output_tokens": 80,
+            "reasoning_output_tokens": 0,
+            "total_tokens": 980,
+        }
+        assert codex_usage(block) == (
+            {
+                "input_tokens": 900,
+                "output_tokens": 80,
+                "cache_read_tokens": 600,
+                "cache_write_tokens": 120,
+            },
+            False,
+        )
+
+    def test_an_input_that_leaves_them_out_is_the_sum_the_total_states(self) -> None:
+        block = {
+            "input_tokens": 100,
+            "cached_input_tokens": 900,
+            "output_tokens": 5,
+            "total_tokens": 1005,
+        }
+        assert codex_usage(block) == (
+            {"input_tokens": 1000, "output_tokens": 5, "cache_read_tokens": 900},
+            True,
+        )
+        # The total settles it where the input is not smaller than the cache tokens.
+        larger = {
+            "input_tokens": 950,
+            "cached_input_tokens": 900,
+            "output_tokens": 5,
+            "total_tokens": 1855,
+        }
+        assert codex_usage(larger)[0] == {
+            "input_tokens": 1850,
+            "output_tokens": 5,
+            "cache_read_tokens": 900,
+        }
+
+    def test_an_input_smaller_than_its_cache_tokens_never_holds_them(self) -> None:
+        block = {"input_tokens": 100, "cached_input_tokens": 900, "output_tokens": 5}
+        assert codex_usage(block)[0] == {
+            "input_tokens": 1000,
+            "output_tokens": 5,
+            "cache_read_tokens": 900,
+        }
+        # A total that says otherwise does not make the count hold what is larger than it.
+        assert codex_usage({**block, "total_tokens": 105})[0] == {
+            "input_tokens": 1000,
+            "output_tokens": 5,
+            "cache_read_tokens": 900,
+        }
+
+    def test_reasoning_tokens_the_output_leaves_out_are_added_when_the_total_says_so(self) -> None:
+        block = {
+            "input_tokens": 100,
+            "output_tokens": 20,
+            "reasoning_output_tokens": 300,
+            "total_tokens": 420,
+        }
+        assert codex_usage(block)[0] == {"input_tokens": 100, "output_tokens": 320}
+        inside = {**block, "output_tokens": 320}
+        assert codex_usage(inside)[0] == {"input_tokens": 100, "output_tokens": 320}
+
+    def test_a_block_whose_total_settles_nothing_is_read_as_written(self) -> None:
+        block = {"input_tokens": 950, "cached_input_tokens": 900, "output_tokens": 5}
+        assert codex_usage(block) == (
+            {"input_tokens": 950, "output_tokens": 5, "cache_read_tokens": 900},
+            False,
+        )
+        assert codex_usage({**block, "total_tokens": 7})[1] is False
+
+    def test_a_block_that_allows_two_readings_and_not_the_written_one_is_not_read(self) -> None:
+        # The cache tokens and the reasoning tokens are one number, so the total fits two ways.
+        block = {
+            "input_tokens": 100,
+            "cached_input_tokens": 50,
+            "output_tokens": 60,
+            "reasoning_output_tokens": 50,
+            "total_tokens": 210,
+        }
+        assert codex_usage(block) == (None, False)
+        assert codex_usage("not a block") == (None, False)
+
+    def test_a_steps_usage_and_response_id_are_read_off_its_records(self, tmp_path: Path) -> None:
+        exclusive = {
+            "input_tokens": 100,
+            "cached_input_tokens": 900,
+            "output_tokens": 5,
+            "total_tokens": 1005,
+        }
+        restated = {**exclusive, "output_tokens": 7, "total_tokens": 1007}
+        rollout = _rollout(
+            tmp_path,
+            [
+                ("token_usage_record", {"response_id": "resp_1", "usage": exclusive}),
+                ("event_msg", {"type": "token_count", "info": {"last_token_usage": restated}}),
+            ],
+        )
+        index = codex_index(rollout)
+        ids = list(index.records)
+        assert [index.records[record_id].kind for record_id in ids] == ["usage-exclusive"] * 2
+        assert index.response_ids(ids) == frozenset({"resp_1"})
+        assert index.expected_tokens(ids[:1]) == {
+            "input_tokens": 1000,
+            "output_tokens": 5,
+            "cache_read_tokens": 900,
+        }
+        # The event that follows restates the call's usage, and the later statement holds.
+        assert index.expected_tokens(ids) == {
+            "input_tokens": 1000,
+            "output_tokens": 7,
+            "cache_read_tokens": 900,
+        }
+        assert index.expected_tokens(["no-such-record"]) is None
+
+
+def _script(call_id: str) -> tuple[str, Record]:
+    payload = {"type": "custom_tool_call", "call_id": call_id, "name": "exec", "input": "run()"}
+    return "response_item", payload
+
+
+def _script_output(call_id: str) -> tuple[str, Record]:
+    return "response_item", {"type": "custom_tool_call_output", "call_id": call_id, "output": "ok"}
+
+
+def _item(item_id: str, kind: str = "CommandExecution") -> tuple[str, Record]:
+    return "event_msg", {"type": "item_completed", "item": {"type": kind, "id": item_id}}
+
+
+class TestWhatACodexScriptRan:
+    def test_a_completed_item_is_the_call_of_the_scripts_open_when_it_completed(
+        self, tmp_path: Path
+    ) -> None:
+        rollout = _rollout(
+            tmp_path,
+            [
+                _item("exec-0000"),
+                _script("call_s"),
+                _item("exec-0001"),
+                _item("exec-0002", "McpToolCall"),
+                _item("exec-0003", "FileChange"),
+                _script_output("call_s"),
+                _item("exec-0004"),
+                _script("call_s"),
+                _item("exec-0005"),
+                # The item of a call the rollout makes itself is that call's, not a script's.
+                _item("call_s"),
+            ],
+        )
+        index = codex_index(rollout)
+        assert index.nested == {
+            "exec-0000": frozenset(),
+            "exec-0001": frozenset({"call_s"}),
+            "exec-0002": frozenset({"call_s"}),
+            "exec-0004": frozenset(),
+            "exec-0005": frozenset({"call_s#2"}),
+        }
+        assert index.call_name("exec-0001", "call_s") == "nested"
+        assert index.call_name("exec-0005", "call_s#2") == "nested"
+        # No script was open, another script was, and no such item completed.
+        assert index.call_name("exec-0004", "call_s") == "unknown"
+        assert index.call_name("exec-0005", "call_s") == "unknown"
+        assert index.call_name("invented", "call_s") == "unknown"
+
+    def test_a_script_failed_when_a_call_it_ran_did_or_its_output_says_so(
+        self, tmp_path: Path
+    ) -> None:
+        item: Record = {"type": "CommandExecution", "id": "exec-0002"}
+        item.update(status="failed", exit_code=2)
+        failing: tuple[str, Record] = ("event_msg", {"type": "item_completed", "item": item})
+        header: Record = {"type": "input_text", "text": "Script failed\nboom\n"}
+        output: Record = {"type": "custom_tool_call_output", "call_id": "call_c"}
+        output["output"] = [header]
+        said: tuple[str, Record] = ("response_item", output)
+        plain = {"type": "function_call", "call_id": "call_d", "name": "exec_command"}
+        rollout = _rollout(
+            tmp_path,
+            [
+                _script("call_a"),
+                _item("exec-0001"),
+                _script_output("call_a"),
+                _script("call_b"),
+                failing,
+                _script_output("call_b"),
+                _script("call_c"),
+                said,
+                ("response_item", plain),
+            ],
+        )
+        calls = codex_index(rollout).calls
+        assert {call_id: call.errored for call_id, call in calls.items()} == {
+            "call_a": False,
+            "call_b": True,
+            "call_c": True,
+            "call_d": None,
+        }
+
+
+class TestACodexRollout:
+    def test_how_it_came_to_be_is_read_off_its_session_meta(self, tmp_path: Path) -> None:
+        spawn = {"subagent": {"thread_spawn": {"parent_thread_id": "thread-1", "depth": 1}}}
+        subagent = codex_index(
+            _rollout(
+                tmp_path / "a",
+                [("session_meta", {"id": _SESSION_ID, "source": spawn, "forked_from_id": "x"})],
+            )
+        )
+        assert (subagent.lineage, subagent.parent_thread) == ("subagent", "thread-1")
+        fork = codex_index(
+            _rollout(
+                tmp_path / "b",
+                [("session_meta", {"id": _SESSION_ID, "source": "cli", "forked_from_id": "x"})],
+            )
+        )
+        assert (fork.lineage, fork.parent_thread) == ("fork", "x")
+        root = codex_index(
+            _rollout(tmp_path / "c", [("session_meta", {"id": _SESSION_ID, "source": "cli"})])
+        )
+        assert (root.lineage, root.parent_thread) == ("root", None)
+
+
+# --------------------------------------------------------------------------- Claude Code
+
+
+def _assistant(uuid: str, message_id: str, *blocks: Record, **usage: int) -> Record:
+    message: Record = {
+        "id": message_id,
+        "role": "assistant",
+        "model": "claude-sonnet-5",
+        "content": blocks,
+    }
+    if usage:
+        message["usage"] = usage
+    return {
+        "type": "assistant",
+        "uuid": uuid,
+        "timestamp": "2026-01-01T00:00:02.000Z",
+        "message": message,
+    }
+
+
+def _call(call_id: str, name: str = "Agent") -> Record:
+    return {"type": "tool_use", "id": call_id, "name": name, "input": {}}
+
+
+def _result(uuid: str, call_id: str, **fields: Any) -> Record:
+    block = {"type": "tool_result", "tool_use_id": call_id, "content": "done", "is_error": False}
+    block.update({key: fields.pop(key) for key in ("content", "is_error") if key in fields})
+    return {
+        "type": "user",
+        "uuid": uuid,
+        "timestamp": "2026-01-01T00:00:03.000Z",
+        "message": {"role": "user", "content": [block]},
+        **fields,
+    }
+
+
+def _prompt(uuid: str, text: str) -> Record:
+    return {
+        "type": "user",
+        "uuid": uuid,
+        "timestamp": "2026-01-01T00:00:01.000Z",
+        "message": {"role": "user", "content": text},
+    }
+
+
+def _session(tmp_path: Path, main: list[Record], **agents: list[Record]) -> Path:
+    session = _write(tmp_path / f"{_SESSION_ID}.jsonl", main)
+    for agent_id, records in agents.items():
+        _write(tmp_path / _SESSION_ID / "subagents" / f"agent-{agent_id}.jsonl", records)
+    return session
+
+
+def _sidecar(tmp_path: Path, agent_id: str, **stated: Any) -> None:
+    path = tmp_path / _SESSION_ID / "subagents" / f"agent-{agent_id}.meta.json"
+    path.write_text(json.dumps(stated), encoding="utf-8")
+
+
+class TestAClaudeCodeSession:
+    def test_a_responses_usage_is_read_inclusively_and_the_last_record_states_it(
+        self, tmp_path: Path
+    ) -> None:
+        early = {"input_tokens": 40, "cache_read_input_tokens": 300, "output_tokens": 1}
+        final = {**early, "cache_creation_input_tokens": 60, "output_tokens": 12}
+        session = _session(
+            tmp_path,
+            [
+                _assistant("a-1", "msg_1", {"type": "text", "text": "Reading."}, **early),
+                _assistant("a-2", "msg_1", _call("toolu_1", "Bash"), **final),
+            ],
+        )
+        index = claude_code_index(session)
+        assert index.expected_tokens(["a-1", "a-2"]) == {
+            "input_tokens": 400,
+            "output_tokens": 12,
+            "cache_read_tokens": 300,
+            "cache_write_tokens": 60,
+        }
+        assert index.response_ids(["a-1", "a-2#cancel"]) == frozenset({"msg_1"})
+        assert claude_usage(None) is None
+
+    def test_a_copied_record_belongs_to_the_transcript_the_fork_copied_it_from(
+        self, tmp_path: Path
+    ) -> None:
+        own = [
+            _prompt("su-1", "Survey."),
+            _assistant("sa-1", "msg_s1", _call("toolu_fork")),
+            _result("sr-1", "toolu_fork", toolUseResult={"agentId": "f1"}),
+        ]
+        copied = [*own[:2], _result("fr-1", "toolu_fork"), _prompt("fu-1", "The fork's own.")]
+        main = [
+            _assistant("a-1", "msg_1", _call("toolu_spawn")),
+            _result("r-1", "toolu_spawn", toolUseResult={"agentId": "b1"}),
+        ]
+        session = _session(tmp_path, main, b1=own, f1=copied)
+        _sidecar(tmp_path, "f1", isFork=True, parentAgentId="b1", toolUseId="toolu_fork")
+        index = claude_code_index(session)
+        assert {uuid: (found.files, found.home) for uuid, found in index.records.items()} == {
+            "a-1": (1, MAIN),
+            "r-1": (1, MAIN),
+            "su-1": (2, "b1"),
+            "sa-1": (2, "b1"),
+            "sr-1": (1, "b1"),
+            "fr-1": (1, "f1"),
+            "fu-1": (1, "f1"),
+        }
+        assert (index.calls["toolu_fork"].files, index.calls["toolu_fork"].home) == (2, "b1")
+        # The sidecar names the fork's call; the spawn result names the other subagent's.
+        assert index.spawned_by == {"b1": "toolu_spawn", "f1": "toolu_fork"}
+        assert index.parents == {"b1": MAIN, "f1": "b1"}
+
+    def test_a_record_two_unrelated_transcripts_hold_belongs_to_neither(
+        self, tmp_path: Path
+    ) -> None:
+        shared = [_prompt("su-1", "Survey.")]
+        session = _session(tmp_path, [_prompt("u-1", "Go.")], b1=shared, c1=shared)
+        index = claude_code_index(session)
+        assert (index.records["su-1"].files, index.records["su-1"].home) == (2, None)
+
+    def test_what_a_calls_result_says_is_read_off_the_first_result(self, tmp_path: Path) -> None:
+        refused = "The user doesn't want to proceed with this tool use."
+        session = _session(
+            tmp_path,
+            [
+                _assistant("a-1", "msg_1", _call("toolu_1", "Bash"), _call("toolu_2", "Bash")),
+                _result("r-1", "toolu_1", is_error=True, content=refused),
+                _result("r-1b", "toolu_1"),
+                _result("r-2", "toolu_2", permissionDecision={"decision": "accept"}),
+                _assistant("a-2", "msg_2", _call("toolu_3", "Bash")),
+                _result("r-3", "toolu_3"),
+            ],
+        )
+        calls = claude_code_index(session).calls
+        assert (calls["toolu_1"].errored, calls["toolu_1"].decided) == (True, True)
+        assert (calls["toolu_2"].errored, calls["toolu_2"].decided) == (False, True)
+        assert (calls["toolu_3"].errored, calls["toolu_3"].decided) == (False, False)

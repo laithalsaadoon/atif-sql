@@ -7,7 +7,8 @@ field's signature and nothing else, so an entry cannot accept a difference on
 a neighboring field or under another condition, and a file that tries is
 refused when it is read. And the committed file: every entry has what its
 class requires, the SDK lines its evidence cites exist in the installed SDK,
-and the release it cites is the pinned and the locked one.
+the release it cites is the pinned and the locked one, and no entry accepts
+a value of this repository's that the log does not state.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from atif_conformance.oracle.classification import (
     CHECK_TOKENS,
     CLASSIFICATION_FILE,
     OURS_CARRIES_MORE,
+    OURS_DECIDES,
     SIGNATURES,
     THEIRS_WRONG,
     ClassificationError,
@@ -58,7 +60,12 @@ def _document() -> dict[str, Any]:
                     {
                         "check": CHECK_STEPS,
                         "field": "step",
-                        "when": {"side": "ours-only", "source": "user", "record": "user-meta"},
+                        "when": {
+                            "side": "ours-only",
+                            "ours": "1",
+                            "source": "user",
+                            "record": "user-meta",
+                        },
                     }
                 ],
             },
@@ -95,7 +102,8 @@ def _refused(edit: Any) -> str:
     return str(raised.value)
 
 
-_META = difference(CHECK_STEPS, "step", "m-1", side="ours-only", source="user", record="user-meta")
+_META_FACTS = {"side": "ours-only", "ours": "1", "source": "user", "record": "user-meta"}
+_META = difference(CHECK_STEPS, "step", "m-1", **_META_FACTS)
 
 
 class TestTheMatcher:
@@ -111,11 +119,12 @@ class TestTheMatcher:
             # The same facts on another field of the same check.
             difference(CHECK_STEPS, "source", ours="ours-only", theirs="user", record="user-meta"),
             # The same field, one fact different, each fact in turn.
-            difference(CHECK_STEPS, "step", side="theirs-only", source="user", record="user-meta"),
-            difference(CHECK_STEPS, "step", side="ours-only", source="agent", record="user-meta"),
-            difference(CHECK_STEPS, "step", side="ours-only", source="user", record="user"),
+            difference(CHECK_STEPS, "step", **(_META_FACTS | {"side": "theirs-only"})),
+            difference(CHECK_STEPS, "step", **(_META_FACTS | {"ours": "2"})),
+            difference(CHECK_STEPS, "step", **(_META_FACTS | {"source": "agent"})),
+            difference(CHECK_STEPS, "step", **(_META_FACTS | {"record": "user"})),
             # A field of the same name on another check.
-            difference(CHECK_ACTIONS, "action", side="ours-only", record="user-meta"),
+            difference(CHECK_ACTIONS, "action", side="ours-only", ours="1", record="user-meta"),
         ],
     )
     def test_it_cannot_accept_a_neighbor(self, neighbor: Any) -> None:
@@ -128,14 +137,12 @@ class TestTheMatcher:
 
     def test_the_subject_is_no_part_of_what_is_compared(self) -> None:
         classification = parse_classification(_document())
-        other = difference(
-            CHECK_STEPS, "step", "another-id", side="ours-only", source="user", record="user-meta"
-        )
+        other = difference(CHECK_STEPS, "step", "another-id", **_META_FACTS)
         assert classification.entry_for(AgentSource.CLAUDE_CODE, other) is not None
 
     def test_a_difference_carries_exactly_its_fields_signature(self) -> None:
         with pytest.raises(KeyError):
-            difference(CHECK_STEPS, "step", side="ours-only", source="user")
+            difference(CHECK_STEPS, "step", side="ours-only", ours="1", source="user")
         with pytest.raises(KeyError):
             difference(CHECK_STEPS, "no-such-field", side="ours-only")
         assert [name for name, _value in _META.facts] == list(SIGNATURES[CHECK_STEPS, "step"])
@@ -145,7 +152,12 @@ class TestTheTally:
     def test_an_unlisted_difference_is_unclassified_and_a_listed_one_is_counted(self) -> None:
         classification = parse_classification(_document())
         unlisted = difference(
-            CHECK_TOKENS, "input_tokens", relation="ours-more", theirs="set", condition="-"
+            CHECK_TOKENS,
+            "input_tokens",
+            relation="ours-more",
+            ours="other",
+            theirs="set",
+            condition="-",
         )
         tally = Tally()
         tally.add(classification, AgentSource.CLAUDE_CODE, "one.jsonl", [_META, _META, unlisted])
@@ -161,19 +173,19 @@ class TestTheTally:
                 {
                     "check": CHECK_STEPS,
                     "field": "step",
-                    "when": {"side": "ours-only", "source": "user", "record": "user"},
+                    "when": {"side": "ours-only", "ours": "1", "source": "user", "record": "user"},
                 }
             )
 
         classification = parse_classification(_edited(add_a_second_matcher))
         entries = classification.for_agent(AgentSource.CLAUDE_CODE)
         tally = Tally()
-        assert [(entry.id, matcher.when[2]) for entry, matcher in tally.stale(entries)] == [
+        assert [(entry.id, matcher.when[3]) for entry, matcher in tally.stale(entries)] == [
             ("claude-code/meta-step", ("record", "user-meta")),
             ("claude-code/meta-step", ("record", "user")),
         ]
         tally.add(classification, AgentSource.CLAUDE_CODE, "one.jsonl", [_META])
-        assert [matcher.when[2] for _entry, matcher in tally.stale(entries)] == [("record", "user")]
+        assert [matcher.when[3] for _entry, matcher in tally.stale(entries)] == [("record", "user")]
 
 
 class TestAFileThatIsRefused:
@@ -220,11 +232,50 @@ class TestAFileThatIsRefused:
         assert "used twice" in _refused(repeat_the_id)
         assert "does not start with its agent" in _refused(cross_the_agent)
 
-    def test_a_class_that_is_not_one_of_the_two(self) -> None:
+    def test_a_class_that_is_not_one_of_the_three(self) -> None:
         def call_it_ours_wrong(document: dict[str, Any]) -> None:
             document["entries"][0]["class"] = "ours-wrong"
 
-        assert "the classes are theirs-wrong and ours-carries-more" in _refused(call_it_ours_wrong)
+        assert "the classes are theirs-wrong, ours-carries-more, ours-decides" in _refused(
+            call_it_ours_wrong
+        )
+
+    def test_an_ours_decides_entry_states_both_sides_and_what_is_given_up(self) -> None:
+        stated = {
+            "ours": "A step never starts before the step it follows.",
+            "official": "Copies the record's time.",
+            "sdk": ["atif/adapters/claude_code/steps.py:289-292"],
+            "gives_up": "The time the record states.",
+        }
+
+        def decide(document: dict[str, Any]) -> None:
+            entry = document["entries"][0]
+            del entry["field"]
+            entry["class"] = "ours-decides"
+            entry["decision"] = dict(stated)
+
+        entry = parse_classification(_edited(decide)).entries[0]
+        assert entry.kind == OURS_DECIDES
+        assert entry.decision is not None
+        assert entry.decision.gives_up == "The time the record states."
+        assert entry.reason() == (
+            "A step never starts before the step it follows. The official adapter: Copies the "
+            "record's time. (atif/adapters/claude_code/steps.py:289-292). Given up: The time the "
+            "record states."
+        )
+        for member in stated:
+
+            def drop(document: dict[str, Any], member: str = member) -> None:
+                decide(document)
+                del document["entries"][0]["decision"][member]
+
+            assert f"decision.{member} is not a non-empty" in _refused(drop)
+
+        def without_the_decision(document: dict[str, Any]) -> None:
+            decide(document)
+            del document["entries"][0]["decision"]
+
+        assert "decision is not a JSON object" in _refused(without_the_decision)
 
     def test_a_theirs_wrong_entry_without_its_evidence(self) -> None:
         def drop_the_evidence(document: dict[str, Any]) -> None:
@@ -274,9 +325,34 @@ class TestTheCommittedFile:
                 assert entry.evidence is not None, entry.id
                 assert entry.evidence.official.endswith("."), entry.id
                 assert entry.evidence.raw.endswith("."), entry.id
+            elif entry.kind == OURS_DECIDES:
+                assert entry.decision is not None, entry.id
+                stated = (entry.decision.ours, entry.decision.official, entry.decision.gives_up)
+                assert all(text.endswith(".") for text in stated), entry.id
             else:
                 assert entry.kind == OURS_CARRIES_MORE
                 assert entry.carried, entry.id
+
+    def test_no_entry_accepts_a_value_the_log_does_not_state(self) -> None:
+        """A matcher names this repository's value only by the word for the one the log states."""
+        unlogged = {
+            "other",
+            "unread",
+            "other-than-logged",
+            "copied-elsewhere",
+            "unnamed",
+            "unknown",
+        }
+        for entry in load_classification(REPO_ROOT).entries:
+            for matcher in entry.matchers:
+                stated = dict(matcher.when)
+                # ``theirs`` names the official side's tool name, where ``other`` is no verdict.
+                ours = {value for name, value in stated.items() if name != "theirs"}
+                assert not ours & unlogged, (entry.id, matcher.field)
+                if matcher.check == CHECK_TOKENS and "relation" in stated:
+                    assert stated["ours"] == "logged", (entry.id, matcher.field)
+                if matcher.field in {"step", "action"}:
+                    assert stated["ours"] in {"0", "1", "2"}, (entry.id, matcher.field)
 
     def test_the_release_it_cites_is_the_pinned_and_the_installed_one(self) -> None:
         classification = load_classification(REPO_ROOT)
@@ -289,7 +365,8 @@ class TestTheCommittedFile:
         assert spec.origin is not None
         package = Path(spec.origin).parent
         for entry in load_classification(REPO_ROOT).entries:
-            for place in entry.evidence.sdk if entry.evidence is not None else ():
+            cited = entry.evidence or entry.decision
+            for place in cited.sdk if cited is not None else ():
                 path, _, lines = place.partition(":")
                 source = package.parent / path
                 assert source.is_file(), f"{entry.id}: {path} is not in the installed SDK"

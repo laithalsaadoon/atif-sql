@@ -16,6 +16,9 @@ entry there has a class:
 ``theirs-wrong``
     The official output states something the rollout contradicts; the entry
     says what, and where in the SDK it comes from.
+``ours-decides``
+    Neither output is wrong, and the emitter decided something the format
+    leaves open; the entry says what, and what that gives up.
 
 A difference with no entry fails, and so does an entry with no difference,
 so this list cannot go stale in either direction. A difference where ours is
@@ -37,6 +40,7 @@ from atif_converter.application.emit_codex import emit_codex_v2
 
 OURS_CARRIES_MORE: Final = "OURS-CARRIES-MORE"
 THEIRS_WRONG: Final = "THEIRS-WRONG"
+OURS_DECIDES: Final = "OURS-DECIDES"
 
 
 #: The classification file, which the conformance tool's oracle leg reads too.
@@ -44,7 +48,11 @@ CLASSIFICATION: Final = (
     Path(__file__).resolve().parents[3] / "conformance" / "oracle_differences.json"
 )
 _AGENT_PREFIX: Final = "codex/"
-_LABELS: Final = {"ours-carries-more": OURS_CARRIES_MORE, "theirs-wrong": THEIRS_WRONG}
+_LABELS: Final = {
+    "ours-carries-more": OURS_CARRIES_MORE,
+    "theirs-wrong": THEIRS_WRONG,
+    "ours-decides": OURS_DECIDES,
+}
 _ENTRIES: Final[dict[str, dict[str, Any]]] = {
     entry["id"].removeprefix(_AGENT_PREFIX): entry
     for entry in json.loads(CLASSIFICATION.read_text(encoding="utf-8"))["entries"]
@@ -58,8 +66,8 @@ def classified(name: str) -> tuple[str, str]:
     """The class and the reason of the file's entry ``codex/<name>``."""
     entry = _ENTRIES[name]
     _USED.add(name)
-    evidence = entry.get("evidence", {})
-    reason = str(entry.get("field") or f"{evidence['official']} ({', '.join(evidence['sdk'])})")
+    stated = entry.get("evidence") or entry.get("decision", {})
+    reason = str(entry.get("field") or f"{stated['official']} ({', '.join(stated['sdk'])})")
     return _LABELS[entry["class"]], reason
 
 
@@ -78,7 +86,7 @@ INHERITED: Final = classified("inherited-records")
 ONE_ACTION_PER_ID: Final = classified("one-action-per-call-id")
 EMPTY_MESSAGE: Final = classified("empty-assistant-message")
 SCRIPT_OUTCOME: Final = classified("script-outcome")
-#: A rollout stored compressed is refused there; the last test of this module shows it.
+#: A rollout stored compressed is read here and not there; the last test shows it.
 COMPRESSED: Final = classified("compressed-rollout")
 
 #: Every facet on which the two outputs differ, per rollout, with its class and reason.
@@ -194,13 +202,15 @@ def test_every_rollout_has_its_classification() -> None:
     assert set(DIFFERENCES) == set(ROLLOUTS)
     for differences in DIFFERENCES.values():
         for kind, reason in differences.values():
-            assert kind in {OURS_CARRIES_MORE, THEIRS_WRONG}
+            assert kind in {OURS_CARRIES_MORE, THEIRS_WRONG, OURS_DECIDES}
             assert reason
 
 
 def test_every_codex_entry_of_the_classification_file_is_shown_here() -> None:
     assert set(_ENTRIES) == _USED, CLASSIFICATION
-    assert COMPRESSED[0] == THEIRS_WRONG
+    # Reading a form the official adapter does not claim to read is something kept, not a
+    # defect of that adapter.
+    assert COMPRESSED[0] == OURS_CARRIES_MORE
 
 
 @pytest.mark.parametrize("name", sorted(ROLLOUTS))

@@ -28,7 +28,7 @@
           "check": "oracle-trajectories",
           "field": "parent_action_id",
           "when": {
-            "ours": "set",
+            "ours": "logged",
             "theirs": "unset",
             "parent_reason": "subagent"
           }
@@ -45,7 +45,7 @@
           "check": "oracle-action-fields",
           "field": "approval",
           "when": {
-            "ours": "set",
+            "ours": "logged",
             "theirs": "unset"
           }
         }
@@ -78,6 +78,7 @@
           "field": "step",
           "when": {
             "side": "ours-only",
+            "ours": "1",
             "source": "user",
             "record": "user-meta"
           }
@@ -104,6 +105,7 @@
           "field": "step",
           "when": {
             "side": "ours-more",
+            "ours": "2",
             "source": "user",
             "record": "user-interruption"
           }
@@ -113,8 +115,16 @@
     {
       "id": "claude-code/rejected-call-errored",
       "agent": "claude-code",
-      "class": "ours-carries-more",
-      "field": "`action.errored: true` on a call the user rejected, as the result's `is_error: true` states, beside the `rejected` approval. The official adapter writes `errored: false` on such a call and keeps the approval only.",
+      "class": "ours-decides",
+      "decision": {
+        "ours": "`action.errored: true` on a call the user refused at the permission prompt, beside the `rejected` approval. The result block says `is_error: true`, and the emitter keeps the flag as the log states it, so the compatibility column `is_error` reads what the raw result reads.",
+        "official": "Writes `errored: false` on a result whose text starts with one of the harness's refusal or interruption notices, and keeps the `rejected` approval only: a call that never ran is not written as a tool error.",
+        "sdk": [
+          "atif/adapters/claude_code/steps.py:62-65",
+          "atif/adapters/claude_code/norm.py:76-84"
+        ],
+        "gives_up": "The line the official output draws between a call that ran and failed and a call that was refused: here both read `errored: true`, and only `approval.decision` tells them apart."
+      },
       "matchers": [
         {
           "check": "oracle-action-fields",
@@ -123,7 +133,8 @@
             "ours": "true",
             "theirs": "false",
             "decision": "rejected",
-            "call": "tool"
+            "call": "tool",
+            "log": "error"
           }
         }
       ]
@@ -174,12 +185,14 @@
       "agent": "claude-code",
       "class": "theirs-wrong",
       "evidence": {
-        "official": "One compaction becomes two `system` steps with `compaction`: one for the `compact_boundary` record and one for the `isCompactSummary` user record that follows it. Claude Code stamps the summary record before the boundary record it follows in the file, so the second step starts before the first, and the adapter's own output fails `atif validate --strict` with `chronology-inversion`.",
+        "official": "One compaction becomes two `system` steps with `compaction`: one for the `compact_boundary` record and one for the `isCompactSummary` user record that follows it. The adapter writes the boundary record's `content`, a notice that the conversation was compacted, as that step's `compaction.summary`, and the consolidator joins a boundary with the summary event that follows it only while the boundary has no summary (rule R3/R4 of the format's stream consolidation), so the summary stays a step of its own. Claude Code stamps the summary record before the boundary record it follows in the file, so that second step starts before the first and the validator reports `chronology-inversion` on it. As one step the two records have one start time, the earlier of the two, and neither precedes the other.",
         "sdk": [
-          "atif/adapters/claude_code/events.py:252-262",
-          "atif/adapters/claude_code/steps.py:285-292"
+          "atif/adapters/claude_code/events.py:252-271",
+          "atif/adapters/claude_code/steps.py:285-302",
+          "atif/consolidation.py:1048-1061",
+          "atif/validation.py:3130-3140"
         ],
-        "raw": "A `system` record with `subtype: compact_boundary`, followed in file order by a `user` record with `isCompactSummary: true` whose `parentUuid` is the boundary and whose `timestamp` is earlier than the boundary's."
+        "raw": "A `system` record with `subtype: compact_boundary` whose `content` is the notice, followed in file order by a `user` record with `isCompactSummary: true` whose `parentUuid` is the boundary and whose `timestamp` is earlier than the boundary's."
       },
       "matchers": [
         {
@@ -198,6 +211,15 @@
             "severity": "WARNING",
             "rule": "chronology-inversion",
             "step": "compaction"
+          }
+        },
+        {
+          "check": "oracle-steps",
+          "field": "start_time",
+          "when": {
+            "ours": "earlier",
+            "recorded": "absent",
+            "record": "compact-boundary"
           }
         }
       ]
@@ -219,6 +241,7 @@
           "field": "step",
           "when": {
             "side": "theirs-more",
+            "ours": "1",
             "source": "user",
             "record": "copied"
           }
@@ -228,6 +251,7 @@
           "field": "step",
           "when": {
             "side": "theirs-more",
+            "ours": "1",
             "source": "agent",
             "record": "copied"
           }
@@ -237,6 +261,7 @@
           "field": "action",
           "when": {
             "side": "theirs-more",
+            "ours": "1",
             "record": "copied"
           }
         }
@@ -271,7 +296,7 @@
       "agent": "claude-code",
       "class": "theirs-wrong",
       "evidence": {
-        "official": "The transcript is split with `str.splitlines()`, which also breaks at U+2028 and U+2029. JSON allows both unescaped inside a string, so a record whose line holds one is cut in two, neither half parses, and the record is dropped with its step, its tool calls and its tokens. A later result for a dropped call becomes an action named `tool_output`.",
+        "official": "The transcript is split with `str.splitlines()`, which also breaks at U+2028 and U+2029. JSON allows both unescaped inside a string, so a record whose line holds one is cut in two, neither half parses, and the record is dropped with its step, its tool calls and its tokens. A later result for a dropped call becomes an action named `tool_output`, in a step that starts at the result's time and not at the call's.",
         "sdk": [
           "atif/adapters/_common/_helpers.py:248"
         ],
@@ -283,6 +308,7 @@
           "field": "step",
           "when": {
             "side": "ours-only",
+            "ours": "1",
             "source": "user",
             "record": "line-separator"
           }
@@ -292,6 +318,7 @@
           "field": "step",
           "when": {
             "side": "ours-only",
+            "ours": "1",
             "source": "agent",
             "record": "line-separator"
           }
@@ -309,6 +336,7 @@
           "field": "input_tokens",
           "when": {
             "relation": "ours-more",
+            "ours": "logged",
             "theirs": "unset",
             "condition": "line-separator"
           }
@@ -318,6 +346,7 @@
           "field": "output_tokens",
           "when": {
             "relation": "ours-more",
+            "ours": "logged",
             "theirs": "unset",
             "condition": "line-separator"
           }
@@ -327,6 +356,7 @@
           "field": "cache_read_tokens",
           "when": {
             "relation": "ours-more",
+            "ours": "logged",
             "theirs": "unset",
             "condition": "line-separator"
           }
@@ -336,6 +366,7 @@
           "field": "cache_write_tokens",
           "when": {
             "relation": "ours-more",
+            "ours": "logged",
             "theirs": "unset",
             "condition": "line-separator"
           }
@@ -344,9 +375,18 @@
           "check": "oracle-tokens",
           "field": "response_id",
           "when": {
-            "ours": "set",
+            "ours": "logged",
             "theirs": "unset",
             "condition": "line-separator"
+          }
+        },
+        {
+          "check": "oracle-steps",
+          "field": "start_time",
+          "when": {
+            "ours": "earlier",
+            "recorded": "absent",
+            "record": "line-separator"
           }
         }
       ]
@@ -354,14 +394,15 @@
     {
       "id": "claude-code/repeated-result",
       "agent": "claude-code",
-      "class": "theirs-wrong",
-      "evidence": {
-        "official": "A second `tool_result` for a call that already has one is merged into the action: the consolidator appends every update's output parts, so the action's output is the two results joined, which the tool never returned as one.",
+      "class": "ours-decides",
+      "decision": {
+        "ours": "Every call is one action with one result. The first `tool_result` for a `tool_use_id` is the action's output, whichever transcript holds it, and a later one is dropped and counted in the loss report as `duplicate_tool_result`. The later one is a result written twice, or the placeholder a fork's transcript holds for the call that started the fork, and appended to the action it would read as one output the tool never returned.",
+        "official": "Writes every `tool_result` as an update of its action. The consolidator appends the output of each update (rule R2 of the format's stream consolidation), so the later record is in the action's `event_ids` and its text is in the action's output.",
         "sdk": [
           "atif/adapters/claude_code/steps.py:44-70",
           "atif/consolidation.py:981-983"
         ],
-        "raw": "Two `user` records carry a `tool_result` block with the same `tool_use_id`: a result written twice, or a fork's transcript answering the call that started the fork."
+        "gives_up": "The later result's text, its time and its record id: the trajectories document holds none of the three. The loss report counts the record."
       },
       "matchers": [
         {
@@ -369,6 +410,7 @@
           "field": "step",
           "when": {
             "side": "theirs-only",
+            "ours": "0",
             "source": "agent",
             "record": "tool-result-repeat"
           }
@@ -378,14 +420,16 @@
     {
       "id": "claude-code/backward-clock",
       "agent": "claude-code",
-      "class": "theirs-wrong",
-      "evidence": {
-        "official": "A record's `timestamp` is copied to the step's `start_time` as it is. When a record is stamped earlier than the record before it (the machine's clock was set back), a step starts before the previous step, and the adapter's own output fails `atif validate --strict` with `chronology-inversion`.",
+      "class": "ours-decides",
+      "decision": {
+        "ours": "A step never starts before the step it follows in its trajectory. A record stamped earlier than the record before it (the machine's clock was set back) is written with the earlier step's time, so the document passes `atif validate --strict`.",
+        "official": "Copies the record's `timestamp` to the step's `start_time` as it is, so the step starts before the previous one and the validator reports `chronology-inversion`, a WARNING: step start times should not decrease. The format has no rule that forbids it.",
         "sdk": [
           "atif/adapters/claude_code/steps.py:289-292",
+          "atif/validation.py:1395-1396",
           "atif/validation.py:3130-3140"
         ],
-        "raw": "A user record's `timestamp` is earlier than that of the record it follows in the file and names as `parentUuid`."
+        "gives_up": "The time the record states: the step carries the restated time only, and the record's own time is on its event in the events document, which the corpus does not store."
       },
       "matchers": [
         {
@@ -396,6 +440,15 @@
             "severity": "WARNING",
             "rule": "chronology-inversion",
             "step": "user"
+          }
+        },
+        {
+          "check": "oracle-steps",
+          "field": "start_time",
+          "when": {
+            "ours": "later",
+            "recorded": "absent",
+            "record": "user"
           }
         }
       ]
@@ -426,7 +479,7 @@
           "check": "oracle-tokens",
           "field": "response_id",
           "when": {
-            "ours": "set",
+            "ours": "logged",
             "theirs": "unset",
             "condition": "-"
           }
@@ -435,7 +488,7 @@
           "check": "oracle-tokens",
           "field": "response_id",
           "when": {
-            "ours": "set",
+            "ours": "logged",
             "theirs": "unset",
             "condition": "repeated-call-id"
           }
@@ -453,6 +506,7 @@
           "field": "cache_write_tokens",
           "when": {
             "relation": "ours-more",
+            "ours": "logged",
             "theirs": "unset",
             "condition": "-"
           }
@@ -470,6 +524,7 @@
           "field": "action",
           "when": {
             "side": "ours-only",
+            "ours": "1",
             "record": "nested"
           }
         }
@@ -497,7 +552,8 @@
             "ours": "true",
             "theirs": "false",
             "decision": "none",
-            "call": "script"
+            "call": "script",
+            "log": "error"
           }
         }
       ]
@@ -582,6 +638,7 @@
           "field": "step",
           "when": {
             "side": "theirs-only",
+            "ours": "0",
             "source": "user",
             "record": "inherited"
           }
@@ -591,6 +648,7 @@
           "field": "step",
           "when": {
             "side": "theirs-only",
+            "ours": "0",
             "source": "system",
             "record": "inherited"
           }
@@ -600,6 +658,7 @@
           "field": "step",
           "when": {
             "side": "theirs-only",
+            "ours": "0",
             "source": "agent",
             "record": "inherited"
           }
@@ -609,6 +668,7 @@
           "field": "action",
           "when": {
             "side": "theirs-only",
+            "ours": "0",
             "record": "inherited"
           }
         }
@@ -632,6 +692,7 @@
           "field": "action",
           "when": {
             "side": "ours-only",
+            "ours": "1",
             "record": "repeated-call-id"
           }
         },
@@ -640,6 +701,7 @@
           "field": "step",
           "when": {
             "side": "ours-only",
+            "ours": "1",
             "source": "agent",
             "record": "repeated-call-id"
           }
@@ -649,6 +711,7 @@
           "field": "input_tokens",
           "when": {
             "relation": "theirs-more",
+            "ours": "logged",
             "theirs": "set",
             "condition": "repeated-call-id"
           }
@@ -658,6 +721,7 @@
           "field": "cache_read_tokens",
           "when": {
             "relation": "theirs-more",
+            "ours": "logged",
             "theirs": "set",
             "condition": "repeated-call-id"
           }
@@ -669,12 +733,12 @@
       "agent": "codex",
       "class": "theirs-wrong",
       "evidence": {
-        "official": "A `role: user` message the harness wrote into the conversation is a `user` step unless its text starts with one of four known prefixes: the adapter reads no `content_item_kinds`.",
+        "official": "A `role: user` message the harness wrote into the conversation is a `user` step unless its text starts with one of four known prefixes: the adapter reads no `content_item_kinds`, and its prefixes leave out most of the fragments the harness writes, `<turn_aborted>` among them.",
         "sdk": [
           "atif/adapters/codex/norm.py:47-52",
           "atif/adapters/codex/steps.py:51-56"
         ],
-        "raw": "The message's `internal_chat_message_metadata_passthrough.content_item_kinds` holds no `user.*` kind (for example `goal.internal_context`), or the message has no labels and its whole text is one element such as `<turn_aborted>...</turn_aborted>`."
+        "raw": "The message's `internal_chat_message_metadata_passthrough.content_item_kinds` holds no `user.*` kind (for example `goal.internal_context`); or the message has no labels and every text block of it is one whole fragment the Codex harness writes, such as `<turn_aborted>...</turn_aborted>` (the tags Codex's own `CONTEXTUAL_USER_FRAGMENT_MATCHERS` recognize, and the `# AGENTS.md instructions` block)."
       },
       "matchers": [
         {
@@ -692,7 +756,7 @@
           "when": {
             "ours": "system",
             "theirs": "user",
-            "record": "message-unlabeled"
+            "record": "message-harness-context"
           }
         }
       ]
@@ -716,6 +780,7 @@
           "field": "step",
           "when": {
             "side": "ours-only",
+            "ours": "1",
             "source": "agent",
             "record": "message-assistant-empty"
           }
@@ -740,6 +805,7 @@
           "field": "input_tokens",
           "when": {
             "relation": "ours-more",
+            "ours": "logged",
             "theirs": "set",
             "condition": "usage-exclusive"
           }
@@ -749,6 +815,7 @@
           "field": "cache_write_tokens",
           "when": {
             "relation": "ours-more",
+            "ours": "logged",
             "theirs": "unset",
             "condition": "usage-exclusive"
           }
@@ -757,7 +824,7 @@
           "check": "oracle-tokens",
           "field": "response_id",
           "when": {
-            "ours": "set",
+            "ours": "logged",
             "theirs": "unset",
             "condition": "usage-exclusive"
           }
@@ -767,14 +834,8 @@
     {
       "id": "codex/compressed-rollout",
       "agent": "codex",
-      "class": "theirs-wrong",
-      "evidence": {
-        "official": "A rollout Codex stored compressed (`rollout-*.jsonl.zst`, the plain file's bytes as one zstd frame) is refused with `UnsupportedFormatError: Adapter 'codex' produced no step or action events from non-empty input.` A caller has to decompress it first.",
-        "sdk": [
-          "atif/adapters/engine.py:268"
-        ],
-        "raw": "The file is one zstd frame that decodes to the rollout's JSONL."
-      },
+      "class": "ours-carries-more",
+      "field": "a rollout as Codex stores it compressed (`rollout-*.jsonl.zst`, the plain file's bytes as zstd frames), read as it is stored. The official adapter reads JSONL text and says nothing of another form: handed the stored file it finds no record and raises `UnsupportedFormatError`, so a caller decompresses the file first, as this comparison does.",
       "matchers": [
         {
           "check": "oracle-adapter",
