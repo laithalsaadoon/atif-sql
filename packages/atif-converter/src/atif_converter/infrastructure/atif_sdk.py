@@ -1,0 +1,176 @@
+# SPDX-License-Identifier: Apache-2.0
+
+"""The converter's one door to the official ``atif`` SDK.
+
+The emitters write an ATIF v2 events document. Turning it into the
+trajectories document (consolidation), saying whether a document is valid, and
+writing a v1 trajectory from a v2 one are the SDK's, and this module is the
+only place the converter calls it. The SDK is imported inside the functions:
+importing the converter does not import it.
+
+``atif validate --strict`` fails on any finding at WARNING or above;
+:func:`strict_findings` is that rule over a document's bytes.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+from dataclasses import dataclass
+from typing import Any, Final, override
+
+#: The reader's bounds, in bytes: the bound the converter reads a transcript
+#: line under, and a document bound a long session with hundreds of subagents
+#: stays under. The SDK's defaults (16 MiB a line, 512 MiB a document) are
+#: for files of unknown origin.
+MAX_LINE_BYTES: Final = 128 * 1024 * 1024
+MAX_DOCUMENT_BYTES: Final = 8 * 1024 * 1024 * 1024
+
+SEVERITY_ERROR: Final = "ERROR"
+SEVERITY_WARNING: Final = "WARNING"
+_STRICT: Final = frozenset({SEVERITY_ERROR, SEVERITY_WARNING})
+
+
+@dataclass(frozen=True, slots=True)
+class SdkFinding:
+    """One finding of the SDK: a validator rule, or a note of the consolidator."""
+
+    severity: str
+    rule: str
+    message: str
+
+    @override
+    def __str__(self) -> str:
+        return f"{self.severity} {self.rule}: {self.message}"
+
+
+class ConsolidationError(ValueError):
+    """The SDK could not read or consolidate an events document the converter wrote."""
+
+
+def _finding(raw: Any) -> SdkFinding:
+    severity = getattr(raw, "severity", None)
+    name = getattr(severity, "name", None) or str(severity)
+    return SdkFinding(
+        severity=name.upper(),
+        rule=str(getattr(raw, "rule_id", None) or getattr(raw, "rule", None) or "finding"),
+        message=str(getattr(raw, "message", "")),
+    )
+
+
+def _limits() -> Any:
+    import atif
+
+    return atif.ReadLimits(max_line_bytes=MAX_LINE_BYTES, max_document_bytes=MAX_DOCUMENT_BYTES)
+
+
+def consolidate_events(
+    events_document: bytes, *, create_time: str | None = None
+) -> tuple[list[dict[str, Any]], tuple[SdkFinding, ...]]:
+    """An events document as the records of the trajectories document the SDK makes of it.
+
+    The SDK consolidates the stream, and its built-in normalizer gives a
+    canonical overlay to every action that has none and that its table knows;
+    an overlay the emitter wrote is never replaced. The records come back as
+    JSON objects in document order (``meta`` first), with what the SDK noted
+    on the way.
+
+    ``create_time`` is written to the ``meta`` record; the caller passes a
+    time taken from the session (its last record's), never the clock, so the
+    same session always consolidates to the same bytes.
+
+    Raises
+    ------
+    ConsolidationError
+        The SDK could not decode or consolidate the document.
+    """
+    import atif
+    import pydantic
+    from atif.v2.documents import AtifEventsDocument
+
+    findings: list[SdkFinding] = []
+
+    def collect(raw: Any) -> None:
+        findings.append(_finding(raw))
+
+    try:
+        events = atif.load(io.BytesIO(events_document), on_finding=collect, limits=_limits())
+        if not isinstance(events, AtifEventsDocument):
+            msg = f"not an events document: the SDK read a {type(events).__name__}"
+            raise ConsolidationError(msg)
+        trajectories = atif.consolidate(events, create_time=create_time, on_finding=collect)
+        trajectories = atif.normalize_document_actions(trajectories, atif.BuiltinActionNormalizer())
+        records = [json.loads(atif.dump_record(record)) for record in trajectories.to_records()]
+    except (pydantic.ValidationError, atif.AtifError, ValueError) as exc:
+        msg = f"the SDK could not consolidate the events document: {type(exc).__name__}: {exc}"
+        raise ConsolidationError(msg) from exc
+    return records, tuple(findings)
+
+
+def validate_document(document: bytes) -> tuple[SdkFinding, ...]:
+    """Every finding the SDK's validator has for a document's bytes.
+
+    A document the validator cannot read at all is one finding of severity
+    :data:`SEVERITY_ERROR`, never an exception.
+    """
+    import atif
+
+    try:
+        return tuple(_finding(raw) for raw in atif.validate_bytes(document, limits=_limits()))
+    except (atif.AtifError, ValueError) as exc:
+        return (SdkFinding(SEVERITY_ERROR, "unreadable", f"{type(exc).__name__}: {exc}"),)
+
+
+def strict_findings(document: bytes) -> tuple[SdkFinding, ...]:
+    """The findings ``atif validate --strict`` fails on: every one at WARNING or above."""
+    return tuple(finding for finding in validate_document(document) if finding.severity in _STRICT)
+
+
+def downgrade_to_v1(
+    trajectories_document: bytes,
+) -> tuple[list[dict[str, Any]], tuple[SdkFinding, ...]]:
+    """A trajectories document as ATIF v1 trajectories, one per root, with what the downgrade lost.
+
+    ATIF v1 has no place for a retried or rewound branch, an environment, a
+    cache-write or reasoning token count, a response id, a reasoning
+    signature, a step's error or stop reason, or a canonical overlay: the SDK
+    drops each and says so in a finding. Subagent trajectories are embedded in
+    their parent.
+
+    Raises
+    ------
+    ConsolidationError
+        The SDK could not read the document or write v1 from it.
+    """
+    import atif
+    import pydantic
+
+    findings: list[SdkFinding] = []
+
+    def collect(raw: Any) -> None:
+        findings.append(_finding(raw))
+
+    try:
+        document = atif.load_trajectories(
+            io.BytesIO(trajectories_document), on_finding=collect, limits=_limits()
+        )
+        downgraded = atif.downgrade_to_v1(document, on_finding=collect)
+    except (pydantic.ValidationError, atif.AtifError, ValueError) as exc:
+        msg = f"the SDK could not write ATIF v1 from the document: {type(exc).__name__}: {exc}"
+        raise ConsolidationError(msg) from exc
+    trajectories = [json.loads(item.model_dump_json(exclude_none=True)) for item in downgraded]
+    return trajectories, tuple(findings)
+
+
+__all__ = [
+    "MAX_DOCUMENT_BYTES",
+    "MAX_LINE_BYTES",
+    "SEVERITY_ERROR",
+    "SEVERITY_WARNING",
+    "ConsolidationError",
+    "SdkFinding",
+    "consolidate_events",
+    "downgrade_to_v1",
+    "strict_findings",
+    "validate_document",
+]

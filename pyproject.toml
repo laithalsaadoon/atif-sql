@@ -74,6 +74,14 @@ local = [
 [project.scripts]
 atif-sql = "atif_cli.app:main"
 
+# The two converters as adapters of the official `atif` SDK, so `atif convert --from
+# atif-sql-claude-code` runs this distribution's emitter. Neither name equals a built-in
+# format (`claude-code`, `codex`) or starts with one and a dash, which is how the SDK matches
+# a plugin to a built-in name.
+[project.entry-points."atif.adapters"]
+atif-sql-claude-code = "atif_converter.application.atif_adapters:ClaudeCodeSessionAdapter"
+atif-sql-codex = "atif_converter.application.atif_adapters:CodexRolloutAdapter"
+
 [project.urls]
 Homepage = "https://github.com/laithalsaadoon/atif-sql"
 Documentation = "https://laithalsaadoon.github.io/atif-sql/"

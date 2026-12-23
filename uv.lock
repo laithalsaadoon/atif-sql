@@ -325,6 +325,7 @@ name = "atif-converter"
 version = "0.12.0"
 source = { editable = "packages/atif-converter" }
 dependencies = [
+    { name = "atif", extra = ["pydantic"] },
     { name = "imagesize" },
     { name = "loguru" },
     { name = "pydantic" },
@@ -333,6 +334,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "atif", extras = ["pydantic"], specifier = ">=2.0,<2.1" },
     { name = "imagesize", specifier = ">=2.0" },
     { name = "loguru", specifier = ">=0.7.3" },
     { name = "pydantic", specifier = ">=2.13.2" },
