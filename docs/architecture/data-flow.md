@@ -67,14 +67,14 @@ print a schedule and read a log. [Processes](../behavior/processes.md) has the s
    of a subagent are read with the session, and each subagent is a trajectory of its own in the
    document, tied to the call that spawned it.
 8. For Codex, `emit_codex_v2` reads the one rollout it is given, plain or zstd-compressed
-   (`packages/atif-converter/src/atif_converter/application/emit_codex.py:119`,
+   (`packages/atif-converter/src/atif_converter/application/emit_codex.py:124`,
    `packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:329`). A sub-agent's
    rollout opens with a copy of its parent's turns. The use case flags those records, and the
    attachments and everything else that reads content take the rollout's own records, while the
    edges and the record counts cover the whole file
-   (`packages/atif-converter/src/atif_converter/application/emit_codex.py:151-163`). The child stays a session of its
+   (`packages/atif-converter/src/atif_converter/application/emit_codex.py:156-168`). The child stays a session of its
    own, and its root trajectory names its parent in `parent_trajectory_id`
-   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:620-629`). The fingerprint
+   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:629-638`). The fingerprint
    and the source archive are of the file as stored, so of the compressed bytes for a compressed
    rollout.
 9. The artifacts are written under `.staging/`: `trajectory.atif.jsonl.zst` (the document, stored

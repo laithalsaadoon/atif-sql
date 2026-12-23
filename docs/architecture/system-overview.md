@@ -61,14 +61,14 @@ flowchart TD
    beside each session's document counts what conversion dropped, as members of `FidelityGap` and
    `CodexFidelityGap`
    (`packages/atif-converter/src/atif_converter/domain/fidelity.py:92`,
-   `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:91`).
+   `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:93`).
 3. **Subagents.** A Claude Code subagent is part of its session: its steps sit in the session's
    step list and carry an `agent_id` that names the subagent
    (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1302`). A Codex sub-agent writes
    a rollout of its own, so it is a session of its own. The conversion leaves out the copy of the
    parent's turns that such a rollout opens with, and the child's root trajectory names its parent
    in `parent_trajectory_id`
-   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:620-629`). The
+   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:629-638`). The
    `subagents` view lists each such session under the session that spawned it
    (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1326-1331`).
 4. **The lake.** One DuckLake, a DuckDB catalog over Parquet files, holds every corpus.

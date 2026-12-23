@@ -109,10 +109,10 @@ private converters, held to parity with harbor 0.31.0, and those private methods
 | `test_dev_only_imports_guard.py`: `ast` guard: no `harbor`, `litellm` or `sqlglot` import in any `src/` | test | yes | `packages/atif-converter/tests/test_dev_only_imports_guard.py` |
 | `test_vendored_atif.py`: vendored files equal upstream's; both models and validators agree on the goldens | test | yes | `packages/atif-converter/tests/test_vendored_atif.py` |
 | `harbor_adapter.convert_session()` / `codex_adapter.convert_codex_session()`: the seams (converter in, validated dict out) | direct import | yes | `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:167`, `packages/atif-converter/src/atif_converter/infrastructure/codex_adapter.py:75` |
-| `FidelityGap` / `CodexFidelityGap`: the losses the port inherited on purpose, where fixing one is a decision to diverge from the oracle, and three Claude Code members for what neither converter reads (`model_call_records_unread` for a file, `call_started_records_unread` for a record type, `wire_tool_inputs_unread` for a second copy of a tool call's input) | indirect | yes | `packages/atif-converter/src/atif_converter/domain/fidelity.py:92`, `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:91` |
+| `FidelityGap` / `CodexFidelityGap`: the losses the port inherited on purpose, where fixing one is a decision to diverge from the oracle, and three Claude Code members for what neither converter reads (`model_call_records_unread` for a file, `call_started_records_unread` for a record type, `wire_tool_inputs_unread` for a second copy of a tool call's input) | indirect | yes | `packages/atif-converter/src/atif_converter/domain/fidelity.py:92`, `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:93` |
 | `test_harbor_oracle.py`: live oracle equals frozen goldens; a harbor bump that changes conversion fails here first | test | yes | `packages/atif-converter/tests/test_harbor_oracle.py:67` |
 | `test_parity_live.py`: newest N local sessions of each agent, both converters, every diverging path | test | yes | `packages/atif-converter/tests/test_parity_live.py:102` |
-| `test_conformance_known_shapes.py`: holds `conformance/known_shapes.json` to the converter's record-type sets and predicates in both directions, so a new enum member, a changed convertible set, or a record that starts or stops being a session event fails here; it runs under `mise run check` because pytest's `testpaths` include `conformance/tests` | test | yes | `conformance/tests/test_conformance_known_shapes.py:50-66`, `pyproject.toml:509` |
+| `test_conformance_known_shapes.py`: holds `conformance/known_shapes.json` to the converter's record-type sets and predicates in both directions, so a new enum member, a changed convertible set, or a record that starts or stops being a session event fails here; it runs under `mise run check` because pytest's `testpaths` include `conformance/tests` | test | yes | `conformance/tests/test_conformance_known_shapes.py:51-67`, `pyproject.toml:509` |
 | `atif_converter.domain.enrichment` / `codex_enrichment`: re-derive step identity by replicating the converter's normalization order | indirect | yes | `packages/atif-converter/src/atif_converter/domain/enrichment.py:27-31`, `packages/atif-converter/src/atif_converter/domain/codex_enrichment.py:232` |
 | `EXIT_CODES["harbor_missing"] = 127`: retired, kept so the table never renumbers | config | no | `packages/atif-cli/src/atif_cli/errors.py:80` |
 | `atif_cli.app.materialize`: stamps the vendored models' `UPSTREAM_VERSION` into every `meta.json` as `harbor_version` | direct import | likely | `packages/atif-cli/src/atif_cli/app.py:1169` and `packages/atif-cli/src/atif_cli/app.py:1222` |
@@ -266,7 +266,7 @@ surfaces above exist as duplicated strings and Protocols instead of imports.
 
 ## The lake's table shapes
 
-Defined at: `packages/atif-duck/src/atif_duck/domain/lake.py:235` (`LAKE_TABLES`), specified by `docs/CONTRACT.md:439-449`
+Defined at: `packages/atif-duck/src/atif_duck/domain/lake.py:235` (`LAKE_TABLES`), specified by `docs/CONTRACT.md:456-466`
 
 Every corpus is queried through one DuckLake, and its nine tables are not declared by hand. Five
 are the ATIF v2 spine: `sessions`, `trajectories`, `steps` and `actions` take their columns from
@@ -319,7 +319,7 @@ driving the CLI reads, so the dict is the surface, not the individual numbers, a
 | `ClassifiedError.to_payload()`: the JSON error envelope on non-TTY stderr | indirect | likely | `packages/atif-cli/src/atif_cli/errors.py:120-128` |
 | `test_app.py`: asserts against the dict, never against a literal, except where the number itself is the claim | test | yes | `packages/atif-cli/tests/test_app.py:42` and `packages/atif-cli/tests/test_app.py:1659` |
 | `test_cron.py`, `test_integration.py`, `test_vss_commands.py`: more suites keyed off the dict | test | yes | `packages/atif-cli/tests/test_cron.py:45`, `packages/atif-cli/tests/test_integration.py:147`, `packages/atif-cli/tests/test_vss_commands.py:31` |
-| `docs/CONTRACT.md:557-707` §CLI: the documented command surface these codes are raised from | config | likely | `docs/CONTRACT.md:557-707` |
+| `docs/CONTRACT.md:574-724` §CLI: the documented command surface these codes are raised from | config | likely | `docs/CONTRACT.md:574-724` |
 
 ### Blast-radius notes
 

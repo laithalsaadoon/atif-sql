@@ -161,26 +161,26 @@ Per file that is two opens, one parse and two hash passes; the converter and
 the audit never read the session separately.
 
 Under `--agent codex` the use case is `emit_codex_v2`
-(`packages/atif-converter/src/atif_converter/application/emit_codex.py:119`), and these steps
+(`packages/atif-converter/src/atif_converter/application/emit_codex.py:124`), and these steps
 differ:
 
 1. The path may be a `.jsonl` rollout or the `.jsonl.zst` form Codex stores a cold rollout in
-   (`:144`). The compressed form is decoded in one place, under bounds on decoded bytes, line
+   (`:149`). The compressed form is decoded in one place, under bounds on decoded bytes, line
    length, lines, and parsed values, and a file that is damaged, empty, cut short, or past a bound
    is a `ConversionError` for that one session
    (`packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:329`, `:92-121`). The
    fingerprint is of the file as stored.
 2. A rollout is one file with no side files, so one rollout is one session. A sub-agent's rollout
    opens with a copy of its parent's turns, and `inherited_record_flags` marks them
-   (`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:221`). The attachments
+   (`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:260`). The attachments
    and everything else that reads content take the rollout's own records, while
    the census and the edges cover the whole file, and the loss report names
    `codex_inherited_history_dropped`
-   (`packages/atif-converter/src/atif_converter/application/emit_codex.py:151-163`).
+   (`packages/atif-converter/src/atif_converter/application/emit_codex.py:156-168`).
 3. The map writes the sub-agent's lineage from its `session_meta` record onto the root
    trajectory: `parent_trajectory_id` with `parent_reason: "subagent"`, and the agent's id,
    nickname, path, and spawn depth under the extension namespace
-   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:616-635`). The
+   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:625-644`). The
    `subagents` view lists the session under its parent
    (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1369-1376`).
 4. `--no-subagents` is accepted and has no effect, since a rollout has no side files to leave out:

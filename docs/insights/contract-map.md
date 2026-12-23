@@ -137,7 +137,7 @@ whatever keys an `ArtifactProducer` returns into `meta.json`.
   `VARCHAR` (`packages/atif-duck/src/atif_duck/domain/raw_readers.py:105`); the CLI supplies it (`packages/atif-cli/src/atif_cli/app.py:1219`).
 
 **The hand-written contract and the manifests split the job.** Its CLI heading
-(`docs/CONTRACT.md:557`) names atif-cli the package that composes the others. The atif-cli
+(`docs/CONTRACT.md:574`) names atif-cli the package that composes the others. The atif-cli
 manifest declares five siblings (`packages/atif-cli/pyproject.toml:32-36`) and the CLI imports
 every one of them; atif-models reaches it through atif-analytics, which imports atif-models
 (`packages/atif-analytics/pyproject.toml:23`) as the import-linter contracts permit.
@@ -1091,9 +1091,9 @@ rather than skipping a file that no longer contains the current version; the gua
 - **The conformance allowlist**: `conformance/known_shapes.json` lists, per harness, every record
   type, subtype, and key the converter has looked at, each with a disposition. It is development
   data that nothing under `packages/*/src` reads, and
-  `conformance/tests/test_conformance_known_shapes.py:50-66` imports the converter's own sets and
-  predicates to hold the file and the code to the same names in both directions (`:153`). The
-  `origin_kinds` section is held to atif-duck's author rules the same way (`:68`).
+  `conformance/tests/test_conformance_known_shapes.py:51-67` imports the converter's own sets and
+  predicates to hold the file and the code to the same names in both directions (`:154`). The
+  `origin_kinds` section is held to atif-duck's author rules the same way (`:69`).
 - **Codex sub-agent parentage**: the converter writes `parent_thread_id` and `spawn_depth` into
   `agent.extra` from a rollout's `session_meta`
   (`packages/atif-converter/src/atif_converter/domain/codex_enrichment.py:145-153`), and the `subagents` view reads both keys by name to

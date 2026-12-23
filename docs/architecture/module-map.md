@@ -563,7 +563,7 @@ forbids the import (`packages/atif-corpus/src/atif_corpus/domain/agents.py:25`).
 The converter has two use cases per agent. The ATIF v2 ones write what the corpus stores:
 `emit_claude_code_v2`
 (`packages/atif-converter/src/atif_converter/application/emit_claude_code.py:215`) and
-`emit_codex_v2` (`packages/atif-converter/src/atif_converter/application/emit_codex.py:119`) map
+`emit_codex_v2` (`packages/atif-converter/src/atif_converter/application/emit_codex.py:124`) map
 a session's raw records to the events of one ATIF v2 events document, and `build_documents` has
 the official `atif` SDK consolidate the events into the trajectories document and validate it
 (`packages/atif-converter/src/atif_converter/application/v2_conversion.py:153`). Each returns a
@@ -592,10 +592,10 @@ compressed form is decoded, under bounds on decoded bytes, line length, lines, a
 Codex sub-agent writes a rollout of its own, which opens with a copy of its parent's turns.
 `inherited_record_flags` marks those records. The conversion and every pass that reads content
 take the rollout's own records, while the edges and the record counts still cover the whole file
-(`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:221`,
+(`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:260`,
 `packages/atif-converter/src/atif_converter/application/convert_codex.py:191-201`). The loss report
 names the cut as `codex_inherited_history_dropped`
-(`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:173`), and the child's
+(`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:175`), and the child's
 `agent.extra` names its parent thread, its nickname and path, and its spawn depth
 (`packages/atif-converter/src/atif_converter/domain/codex_enrichment.py:145-153`). Each request is
 named and priced with the model of the turn it belongs to
@@ -612,7 +612,7 @@ The known conversion gaps are types rather than prose: `FidelityGap` enumerates 
 (`packages/atif-converter/src/atif_converter/domain/fidelity.py:92`) and a pure enrichment pass repairs
 some of them by re-running harbor's deterministic normalization order over the raw records
 (`packages/atif-converter/src/atif_converter/domain/enrichment.py:241`). Codex has its own set
-(`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:91`), all values namespaced
+(`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:93`), all values namespaced
 `codex_*` so one `gaps_observed` array can carry gaps from either agent, and its own enrichment
 pass, which attributes agent steps by a re-derived `api_call_id` rather than by message text
 because harbor drops empty text parts and an empty assistant message can never be placed by matching
@@ -657,11 +657,11 @@ a dev dependency, for the identity test only.
   compressed (`packages/atif-converter/src/atif_converter/infrastructure/codex_adapter.py:46`), and
   `convert_loaded_codex_session` converts the records already read and validates the result (`:105`).
 - `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py`: `CodexRecordType`
-  (`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:33`), `CodexFidelityGap`
-  (`:91`), and the one cut of a sub-agent rollout's inherited records (`:221`, `:245`).
+  (`packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:35`), `CodexFidelityGap`
+  (`:93`), and the one cut of a sub-agent rollout's inherited records (`:260`, `:284`).
 - `packages/atif-converter/src/atif_converter/infrastructure/codex_census.py` and
   `packages/atif-converter/src/atif_converter/domain/codex_edges.py`: the raw-side counts behind a
-  Codex loss report (`packages/atif-converter/src/atif_converter/infrastructure/codex_census.py:77`)
+  Codex loss report (`packages/atif-converter/src/atif_converter/infrastructure/codex_census.py:83`)
   and one `edges.jsonl` line per rollout record
   (`packages/atif-converter/src/atif_converter/domain/codex_edges.py:140`).
 - `packages/atif-converter/src/atif_converter/domain/codex_nested_calls.py`: the MCP calls and
@@ -684,7 +684,7 @@ a dev dependency, for the identity test only.
   (`packages/atif-converter/src/atif_converter/infrastructure/source_archive.py:81`).
 - `packages/atif-converter/src/atif_converter/domain/schema_version.py`: `CONVERTER_SCHEMA_VERSION`,
   the value a session's `meta.json` records and a different running value makes stale
-  (`packages/atif-converter/src/atif_converter/domain/schema_version.py:326`).
+  (`packages/atif-converter/src/atif_converter/domain/schema_version.py:338`).
 - `packages/atif-converter/src/atif_converter/application/convert_and_audit.py`: the use
   case (`packages/atif-converter/src/atif_converter/application/convert_and_audit.py:284`) and its
   refusal on any mid-window mutation (`:263`).
@@ -692,7 +692,7 @@ a dev dependency, for the identity test only.
   `packages/atif-converter/src/atif_converter/application/emit_codex.py`: the ATIF v2 use cases,
   each with the same refusal on any mid-window mutation
   (`packages/atif-converter/src/atif_converter/application/emit_claude_code.py:189`,
-  `packages/atif-converter/src/atif_converter/application/emit_codex.py:102`).
+  `packages/atif-converter/src/atif_converter/application/emit_codex.py:107`).
 - `packages/atif-converter/src/atif_converter/application/v2_conversion.py`: `V2Conversion`, what
   one ATIF v2 conversion yields, and `build_documents`, the step both emitters end with
   (`packages/atif-converter/src/atif_converter/application/v2_conversion.py:45`, `:153`).

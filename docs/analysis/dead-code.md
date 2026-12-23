@@ -201,8 +201,8 @@ narrow. They are listed so that a later measurement can tell a new one from an o
 | `AudioMediaType` | `packages/atif-converter/src/atif_converter/domain/atif/content.py:21` | `:79` | none |
 | `main` | `packages/atif-converter/src/atif_converter/domain/atif/trajectory_validator.py:238` | `:301` | none |
 | `INHERITED_RECORD_COUNT_KEY` | `packages/atif-converter/src/atif_converter/domain/codex_enrichment.py:164` | `:494` | none |
-| `HISTORY_START_KEY` | `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:188` | `:216` | none |
-| `ORDINAL_KEY` | `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:190` | `:239` | none |
+| `HISTORY_START_KEY` | `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:207` | `:255` | none |
+| `ORDINAL_KEY` | `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:209` | `:278` | none |
 | `edge_from_record` | `packages/atif-converter/src/atif_converter/domain/edges.py:60` | `:88` | none |
 | `AnyFidelityGap` | `packages/atif-converter/src/atif_converter/domain/fidelity.py:184` | `:211` | none |
 | `staged_side_name` | `packages/atif-converter/src/atif_converter/infrastructure/claude_code_converter.py:46` | `:68` | none |

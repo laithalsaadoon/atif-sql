@@ -434,6 +434,27 @@ Rules of the road:
   a `ConversionError` for that one session. The bounds are for the compressed form only, and a
   plain file is read as it always was. A new form goes through all of those
   readers, not one.
+- A Codex rollout can name images it doesn't hold. Codex 0.180.0 has a
+  `rollout_image_blobs` feature, which that release marks as under development
+  and leaves off by default (`codex-rs/rollout/src/images.rs` and
+  `image_envelope.rs` upstream). With it on, an inline image of a record goes
+  to `rollout-images/images_1.sqlite` under the Codex home, the record keeps a
+  small stand-in picture that reads "Image unavailable", and the rollout line
+  gains a top-level `images` list: one object per stored image, with a JSON
+  pointer to the member, a digest of the bytes, the data URL prefix, and the
+  dimensions. No reader here opens that store. The converter counts the
+  objects of the list on the rollout's own records
+  (`codex_fidelity.stored_image_count`, which the census and the ATIF v2
+  emitter both call), the loss report names
+  `codex_images_stored_outside_rollout`, and the trajectory's
+  `stored_image_count`, under the atif-sql extension namespace, is the number
+  (`atif_trajectories.extensions` in the lake; no view has a column for it).
+  The ATIF v1 use case reports neither. The image a step or a tool result
+  carries for such a member, and the blob behind it, is the stand-in, so the
+  `images` view lists a picture the session never held. The `08-image-store`
+  scenario makes a release write the list, a fixture
+  (`conformance/fixtures/codex/sessions/2026/01/10/`) holds two such lines,
+  and the `values` row holds the trajectory's count to the tool's own.
 - The refresh schedule spends unattended. `atif-sql cron install` prints
   three crontab lines for `scripts/atif-sql-refresh.sh` and writes nothing;
   `cron status` reads the lanes' locks and log. The `materialize` lane (every

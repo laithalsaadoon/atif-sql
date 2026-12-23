@@ -347,7 +347,7 @@ The Codex twin of `emit_claude_code_v2`: converts one Codex rollout, plain or `.
 ATIF v2 and returns the same `V2Conversion` with its loss report. A sub-agent rollout's copy of
 its parent's turns is not read as content; the edges and the record counts still cover it.
 
-`packages/atif-converter/src/atif_converter/application/emit_codex.py:119-211`
+`packages/atif-converter/src/atif_converter/application/emit_codex.py:124-216`
 
 ### `EmptySessionError`
 

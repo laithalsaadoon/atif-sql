@@ -92,7 +92,8 @@ Sessions come from three sources, and each row says which one it ran over:
   scripted scenarios (a text turn, a tool call, a failing tool, thinking or reasoning,
   compaction, for Claude Code a sub-agent, a tool result too large to keep in the
   transcript, a session started as a named agent, a prompt that carries the keyword
-  `ultrathink` and a file written, for Codex a second turn that resumes the session, and
+  `ultrathink` and a file written, for Codex a second turn that resumes the session and
+  a prompt with an image under the feature that keeps images outside the rollout, and
   for both a turn with no model configured) in a throwaway configuration directory. The
   CLI talks to a stand-in for its model endpoint on `127.0.0.1` that replays scripted
   responses, so the real CLI writes a real session file at its real version with no model
@@ -227,6 +228,18 @@ The CLI writes something the allowlist, `conformance/known_shapes.json`, does no
   `extra.tool_result_metadata.tool_use_result`. The `write-file` scenario
   records it. No scenario called `Write` before, so no recording held the key and it was
   first met in a `local` session.
+  `images` is a key of a Codex rollout line, beside `type` and `payload`, and the
+  conversion counts its entries. Codex 0.180.0 writes it under the `rollout_image_blobs`
+  feature (under development and off by default at that release; read in
+  `codex-rs/rollout/src/image_envelope.rs` at `rust-v0.180.0` and in a recording): a list
+  with one object per image the release kept in its image store, each a `pointer` to the
+  member the image was in, a `digest`, a `prefix` and, where known, `dimensions`. The
+  member itself holds a stand-in picture. The key is listed for `response_item`,
+  `event_msg` and `compacted`, the three record types the writer looks for images in; a
+  recording holds it on `response_item`, and the other two were read off the source. The
+  entries' keys are listed under the nested scope `line.images[]`, the one scope that
+  starts at the line and not at a payload. "A new on-disk form" below says what the
+  trajectory loses.
 - **`convert`** and **`validate`**: the converter raised, or wrote a document the validator of
   the official `atif` SDK rejects. The row names the session and the agent's emitter under
   `atif_converter/domain/v2/`.
@@ -266,6 +279,10 @@ The CLI writes something the allowlist, `conformance/known_shapes.json`, does no
   read that boundary itself. More steps than the rollout's own prompts means the parent's
   turns were converted again; fewer means the cut took some of the sub-agent's own. The
   cut is `inherited_record_flags` in `domain/codex_fidelity.py`.
+  A line that counts "image(s) kept in Codex's image store" is a rollout whose lines list
+  images under `images`: the tool counted the entries with its own reader, and the
+  trajectory's `stored_image_count`, under the atif-sql extension namespace, says another
+  number. The count is `stored_image_count` in the same module.
 - **`side-files`**: Claude Code wrote a file under a session's side directory (the
   directory named after the session) that no reader here was taught. Read what a file of
   that form holds, in a recording, then decide. A form the converter should read goes
@@ -329,6 +346,29 @@ and this tool's session grouping never take it, and a test holds each of the fir
 the last to that (`test_infrastructure.py` in atif-corpus, `test_conformance_sources.py`
 here). No recording can make the CLI write one, so where the folder sits (under the root,
 or under a project) was not read off a file a release wrote, and the tests plant both.
+
+Codex 0.180.0 can keep a rollout's images outside the rollout, which is a third kind: the
+session file is where it was, and part of what it held is in another file. With the
+`rollout_image_blobs` feature on (under development and off by default at 0.180.0, and
+only for a thread with paginated history: a recording of `codex exec` states
+`history_mode: paginated`, and which mode an interactive session gets was not read), an inline
+image goes to `rollout-images/images_1.sqlite` under the Codex home, keyed by a digest of
+its bytes, the record keeps a small stand-in picture that reads "Image unavailable", and
+the line lists the stored image under `images`. The `08-image-store` scenario turns the
+feature on and attaches an image, so a recording holds such a line, and its
+`lines_must_hold` fails the recording of a release that stops writing one. The converter
+does not open the store: it is outside the sessions directory, a rollout says nothing of
+where its Codex home is, and Codex itself reads an image there only for the session that
+owns it. So the loss is named and not repaired. The loss report says
+`codex_images_stored_outside_rollout`, the trajectory's `stored_image_count` (under the
+atif-sql extension namespace) is the number of images the rollout's own lines list, and
+the `values` row holds that number to the tool's own count. The ATIF v1 use cases, which
+the `atif` leg still runs, report neither. What a reader of the lake gets is the
+stand-in: the step's image, its blob, and its row in the `images` view are that picture.
+The count has no column of its own in the lake, like the other counts the Codex emitter
+writes on a trajectory: `atif_trajectories.extensions` holds it, and a query finds such a
+session by the gap's name in `loss_reports.gaps_observed`. Whether a release will turn
+the feature on by default is not established.
 
 A form change also goes through the `codex_compressed` fuzz target (or a new one), the
 fixtures, and the text that names the file: `docs/CONTRACT.md`, the README, and the
@@ -556,6 +596,7 @@ Finish with `mise run conformance` and `mise run check`.
 | `sessions` (live) | the CLI exited nonzero, did not finish, or wrote no session file | rerun with `--workdir DIR` and read the CLI's output under `DIR/live/<agent>/` |
 | `sessions` (live) | the CLI made fewer or more model calls than the scenario scripts | the release changed when it calls the model, or renamed a tool: adjust the scenario under `conformance/scenarios/` |
 | `sessions` (live) | the session the CLI wrote holds no record type or attachment type its scenario names under `session_must_hold` | the scenario exists to make a release write that name (`agent-setting` for a session started as a named agent, `ultrathink_effort` for the keyword), and this release no longer does: read what the kept recording holds in its place, then change the scenario and the allowlist together |
+| `sessions` (live) | no line of the rollout the CLI wrote carries a member its scenario lists under `lines_must_hold` | the Codex scenario exists to make a release write that member (`images`, under the `rollout_image_blobs` feature), and this release no longer does, or no longer under that feature key: read the kept rollout and the release's feature list, then change the scenario and the allowlist together |
 | `sessions` (live) | a default-model scenario's model calls asked for no model name, or for more than one | the scenario leaves the model to the release, so nothing says which model its session must name: read the request log, then make the scenario simpler or teach the stand-in the new call |
 | `sessions` (local) | the run asked for the `local` source and the directory is absent | name one with `--claude-dir` or `--codex-dir`, or drop `--source local` |
 | `shapes`, `convert` | the leg had nothing to check | no source delivered sessions to it; the `sessions` row above it says why |
@@ -727,9 +768,21 @@ you suspect the stand-in is hiding a shape the real API produces.
 
   The recording holds one rollout a scenario, and the run before a release goes over real
   sessions, which hold what no scenario scripts.
-- The scenarios cover what the list of sources names. A Codex sub-agent, `apply_patch`, MCP calls, web
-  search and images are not scripted; a new scenario is a new JSON file under
-  `conformance/scenarios/`.
+- The scenarios cover what the list of sources names. A Codex sub-agent, `apply_patch`, MCP calls and
+  web search are not scripted; a new scenario is a new JSON file under
+  `conformance/scenarios/`. The one Codex scenario with an image runs with
+  `rollout_image_blobs` on, so no recording holds a Codex image inline, and none holds an
+  image in a tool's output or a generated one: the hand-written fixture lists a generated
+  image on an `event_msg` line, and the `compacted` form was read off the source only.
+- Codex's image store (`rollout-images/images_1.sqlite`) is never opened, by the converter
+  or by this tool, so nothing here says whether the image a line lists is still in it.
+- Codex 0.180.0 adds members to items the conversion drops, which no key list covers: `kind`
+  (`toolResult`, `delegation` or `automation`) and `is_steer` on a `FunctionCallOutput` item,
+  and `file_environment` on an `AgentMessage` item and on the `agent_message` event (read in
+  `codex-rs/protocol/src/items.rs` and `protocol.rs` at `rust-v0.180.0`). No recording
+  holds one, and no step reads one: a tool result's text comes from the
+  `function_call_output` response item, which did not change. A new event,
+  `mcp_tool_call_progress`, is never written to a rollout (`codex-rs/rollout/src/policy.rs`).
 - The analytics views and macros are not part of `views-bind` and `examples`: they read the
   output of the analyze pipelines, which no session produces.
 - The oracle leg compares what the two ATIF v2 documents state about structure: the

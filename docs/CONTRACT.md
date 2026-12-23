@@ -283,6 +283,23 @@ proofs are out of scope for the workspace.
 - Codex fidelity gaps are their own enum (CodexFidelityGap), all values
   namespaced `codex_*` so one loss_report.gaps_observed array can carry both
   agents' gaps without collision.
+- Codex images kept outside the rollout: Codex 0.180.0 can keep a rollout's
+  images in a store of its own, <codex home>/rollout-images/images_1.sqlite
+  (the rollout_image_blobs feature, which that release marks as under
+  development and leaves off by default). The record then holds a small
+  stand-in picture that reads "Image unavailable" where the image was, and
+  the rollout line lists the stored image in a top-level images member (a
+  pointer to the member, a digest, the data URL prefix, the dimensions).
+  atif-sql reads the rollout and never that store: the image such a step or
+  tool result carries, and its blob, is the stand-in. The loss report of the
+  stored document names codex_images_stored_outside_rollout, and the
+  trajectory states how many images the rollout's own records list, as
+  stored_image_count under extensions["io.github.laithalsaadoon.atif-sql"]
+  (domain.codex_fidelity.stored_image_count). No view has a column for the
+  number: atif_trajectories.extensions holds it, and
+  loss_reports.gaps_observed names the session. The ATIF v1 conversion
+  reports neither. A rollout whose images are all inline lists none and
+  reports no such loss.
 
 ## Converter (atif-converter owns the conversion; harbor's ATIF models are the contract)
 What materialize stores and `convert` prints is the ATIF v2 trajectories
