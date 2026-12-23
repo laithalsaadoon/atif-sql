@@ -148,6 +148,31 @@ class TestBranches:
         assert [step["event_ids"] for step in document.steps[child]] == [["a1"]]
         assert [step["event_ids"] for step in document.steps[SESSION_ID]] == [["u1"], ["a2"]]
 
+    def test_a_queued_record_is_written_before_the_record_that_continues_from_it(
+        self, tmp_path: Path
+    ) -> None:
+        document, _, _ = convert(FIXTURES["queued_meta_continued"](), tmp_path)
+        child = f"{SESSION_ID}#retry-1"
+        assert list(document.trajectories) == [SESSION_ID, child]
+        assert [step["event_ids"] for step in document.steps[SESSION_ID]] == [
+            ["u1"],
+            ["m1"],
+            ["a3"],
+        ]
+        # The response it interrupted is whole, in the path the new turn left behind.
+        assert [step["event_ids"] for step in document.steps[child]] == [["a1", "a2"]]
+
+    def test_a_queued_record_nothing_continues_from_starts_no_path(self, tmp_path: Path) -> None:
+        document, _, _ = convert(FIXTURES["queued_meta_dead_end"](), tmp_path)
+        assert list(document.trajectories) == [SESSION_ID]
+        assert [step["event_ids"] for step in document.steps[SESSION_ID]] == [
+            ["u1"],
+            ["a1", "a2"],
+            ["m1"],
+            ["m2"],
+            ["a3"],
+        ]
+
     def test_tokens_of_an_abandoned_path_are_counted_once(self, tmp_path: Path) -> None:
         document, _, _ = convert(FIXTURES["rewind"](), tmp_path)
         totals = document.session["final_metrics"]

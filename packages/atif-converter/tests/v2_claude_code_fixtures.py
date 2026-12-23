@@ -702,6 +702,34 @@ def backward_clock() -> Session:
     return Session(main=log.records)
 
 
+def queued_meta_continued() -> Session:
+    """A record the harness queued while a response was being written, and the next turn follows it.
+
+    The queued record names the record that was last when it was queued (the
+    prompt), not the response that was still arriving.
+    """
+    log = Log()
+    log.user("u1", 1, "start")
+    log.assistant("a1", 2, [text("first half")], message_id="msg_1", stop=None)
+    log.user("m1", 3, "coordinator: change of plan", parent="u1", isMeta=True)
+    log.assistant("a2", 4, [text("second half")], message_id="msg_1", parent="a1")
+    log.add({"type": "attachment", "uuid": "q1", "parentUuid": "m1", "attachment": {}})
+    log.assistant("a3", 5, [text("new plan")], message_id="msg_2", parent="q1")
+    return Session(main=log.records)
+
+
+def queued_meta_dead_end() -> Session:
+    """Queued records nothing continues from: one with a stale parent, one the next turn skips."""
+    log = Log()
+    log.user("u1", 1, "start")
+    log.assistant("a1", 2, [text("first half")], message_id="msg_1", stop=None)
+    log.user("m1", 3, "reminder with a stale parent", parent="u1", isMeta=True)
+    log.assistant("a2", 4, [text("second half")], message_id="msg_1", parent="a1")
+    log.user("m2", 5, "reminder the next turn skips", isMeta=True)
+    log.assistant("a3", 6, [text("next turn")], message_id="msg_2", parent="a2")
+    return Session(main=log.records)
+
+
 @dataclass(slots=True)
 class Document:
     """A trajectories document, read back for assertions."""
@@ -774,4 +802,6 @@ FIXTURES: dict[str, Callable[[], Session]] = {
     "repeated_uuid": repeated_uuid,
     "workflow_run": workflow_run,
     "backward_clock": backward_clock,
+    "queued_meta_continued": queued_meta_continued,
+    "queued_meta_dead_end": queued_meta_dead_end,
 }

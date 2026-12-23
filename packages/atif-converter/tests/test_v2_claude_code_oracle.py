@@ -89,6 +89,8 @@ EXPECTED: dict[str, frozenset[str]] = {
     "repeated_uuid": frozenset({"cost"}),
     "workflow_run": frozenset({"parent_action_id", "cost"}),
     "backward_clock": frozenset({"fails_strict", "cost"}),
+    "queued_meta_continued": frozenset({"meta_step", "cost"}),
+    "queued_meta_dead_end": frozenset({"meta_step", "cost"}),
 }
 
 _SEPARATORS = "\u2028\u2029"
