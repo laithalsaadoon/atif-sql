@@ -53,7 +53,9 @@ proofs are out of scope for the workspace.
   empty_sessions.json              # {session_id: {converter_schema, ...}} for
                                    #  transcripts with nothing to convert
   sink_pending.json                # {session_ids: [...]}: sessions the SessionSink
-                                   #  hasn't taken yet; absent when none are pending
+                                   #  hasn't taken yet; absent when none are pending.
+                                   #  `atif-sql ingest` keeps the same list for the
+                                   #  corpus it writes
 
 <lake_root>/                       # default: ~/.atif-sql/lake/ (ATIF_SQL_LAKE_ROOT)
   catalog.duckdb                   # the writer's DuckLake catalog
@@ -407,9 +409,18 @@ proofs are out of scope for the workspace.
   session through the official `atif` SDK into ATIF v2 trajectory records: a
   stored ATIF v1 trajectory through `upgrade_v1` (the v1 ingestion path), a
   stored v2 document as it is. `step.actions[]` becomes one `actions` row per
-  action with `step_id` and `action_index`; a top-level `extension` record
-  and any key the tables have no column for become `extensions` rows keyed
-  by namespace, so no key is dropped. Sessions are upserted on `session_id`.
+  action with `step_id` and `action_index`; a top-level `extension` record,
+  the `meta` record's own members, and any key the tables have no column for
+  become `extensions` rows keyed by namespace. Two things are not kept: the
+  `meta` record's `manifest` (a preview that goes stale when a stored document
+  is upserted) and a record of an unknown type (the `atif` reader removes it).
+  Sessions are upserted on `session_id`.
+- A session whose stored document the loader can't stage (the SDK refuses
+  it, or a value doesn't fit its column) is left out of every lake table and
+  reported by corpus, session id and reason; every other session loads.
+  `lake rebuild` and `ingest` exit 65 `sessions_refused`, `materialize`
+  reports `lake_refused`, and `lake verify` counts the session as a
+  difference.
 - DuckLakeSessionSink is the SessionSink implementation: per batch, one lake
   transaction that deletes the batch's sessions from every lake table and
   inserts their spine rows and their sidecar rows (events, edges, loss
@@ -424,6 +435,22 @@ proofs are out of scope for the workspace.
   views had before the spine. The spine itself is queryable as `atif_sessions`,
   `atif_trajectories`, `atif_steps`, `atif_actions` and `atif_extensions`;
   those five bind empty on the per-session path.
+- A session the converter wrote reads the same from the lake as from its
+  files, every column of those four relations, with three differences. A v1
+  result whose `content` is JSON `null` is JSON `null` from the files and SQL
+  NULL from the lake. The views that select a call by `canonical.type` hold
+  rows from the lake that the per-session path, which has no overlay, does
+  not: a Codex session gains rows in `todo_events`, `todo_state_current` and
+  `subagent_spawns`. And a session the loader refuses is in the files and
+  not in the lake.
+- For a document that never was ATIF v1: `tool_use_id` and the embedding key
+  are keys across the session (`lake_action_key`, `lake_step_key`), because
+  ATIF v2 makes an `action_id` and an `event_id` unique inside one trajectory
+  only; `is_sidechain` and `agent_id` follow lineage (`parent_reason:
+  "subagent"`), not depth; a step a self-contained child copied from its
+  parent is in `atif_steps` and not in `steps`, `tool_calls` or
+  `tool_results`; `sessions.total_cost_usd` is the session record's total,
+  else the trajectories' totals summed less the copied steps' cost.
   The lake is attached READ_ONLY from catalog.reader.duckdb before the sandbox
   locks the connection, and the grants name each live lake file.
 
@@ -473,13 +500,18 @@ atif-sql convert <session.jsonl> [--agent claude-code|codex]
                                        # --agent defaults from ATIF_SQL_AGENT
 atif-sql materialize [--force] [--quiesce-seconds N] [--agent ...] [--workers N] [--no-lake]  # sync corpus
                                        # report adds rejected / rejected_session_ids,
-                                       # lake_synced / lake_pending / lake_error
-atif-sql ingest <file-or-dir>... [--corpus-root P] [--lake-root P] [--strict] [--no-lake]
+                                       # lake_synced / lake_pending / lake_error /
+                                       # lake_refused / lake_refused_sessions
+atif-sql ingest <file-or-dir>... [--corpus-root P] [--lake-root P] [--strict] [--raise-limits] [--no-lake]
                                        # ATIF v2 documents and ATIF v1 trajectories from
-                                       # any producer, read through the `atif` SDK; one
+                                       # any producer (plain, .gz or .zst), read through
+                                       # the `atif` SDK under its default bounds; one
                                        # v2 document per session in the `ingest` corpus,
-                                       # upserted on session_id, then the lake; 64 no
-                                       # document, 65 a document refused, 78 lake write
+                                       # upserted on session_id and read back before it
+                                       # is stored, then the lake, with every session an
+                                       # earlier run left owed (sink_pending.json); 64 no
+                                       # document, 65 a document refused or a session the
+                                       # lake's loader left out, 78 lake write
 atif-sql status [--agent ...]          # corpus freshness, counts, watermark age
 atif-sql status --vector-probe         # times search's top-10 scan over the store instead
                                        # of reporting; no model call; 2 no_embeddings,
@@ -500,8 +532,11 @@ atif-sql query 'SQL' [--format auto|table|json|json-envelope|csv] [--max-rows N]
                                        # never installs an extension;
                                        # --all-corpora (lake only, exit 78 without one),
                                        # --no-lake (per-session artifacts)
-atif-sql lake rebuild [--corpus-root P ...]  # fresh lake, directory swap
-atif-sql lake verify                   # exit 65 lake_mismatch, 78 lake_unavailable
+atif-sql lake rebuild [--corpus-root P ...]  # fresh lake, directory swap; exit 65
+                                       # sessions_refused when a session was left out,
+                                       # 78 lake_unavailable when nothing was replaced
+atif-sql lake verify                   # exit 65 lake_mismatch (a refused session is
+                                       # one), 78 lake_unavailable
 atif-sql lake status                   # also folded into `atif-sql status`
 atif-sql corpus slim [--corpus-root P ...] [--no-dry-run]
                                        # old layout -> compressed; dry run by default;

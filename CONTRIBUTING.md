@@ -653,7 +653,11 @@ it, and the next `materialize` rebuilds an existing lake.
 `harbor-framework/atif` (Apache-2.0) at the commit `UPSTREAM.json` names, each with its sha256,
 beside upstream's `LICENSE`. The loader tests read them, and the no-drop test
 (`packages/atif-duck/tests/test_spine_no_drop.py`) holds that every value in them reaches a lake
-table. Refresh them as a set, from one upstream commit, and rewrite the manifest with them.
+table, the `meta` record's members included. Two things a document holds are not kept, and the
+test leaves both out on purpose: the `meta` record's `manifest`, a preview of the file's own
+records that goes stale when a stored document is upserted, and a record of an unknown type,
+which the `atif` reader removes before the loader sees the document. Refresh the documents as a
+set, from one upstream commit, and rewrite the manifest with them.
 
 ## Never spend money in a test
 

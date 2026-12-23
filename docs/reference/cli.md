@@ -26,11 +26,11 @@ An on/off flag also takes a negative form that cyclopts generates, such as `--no
 
 ### Exit codes
 
-Exit codes come from one table, `EXIT_CODES` at `packages/atif-cli/src/atif_cli/errors.py:30`: `0` success, `2` empty-session / no-embeddings / no-text-index, `64` invalid input, SQL parse error, or an ambiguous session prefix, `65` catalog error / validation error / embedding mismatch / lake mismatch / session or step not found, `70` runtime error / sandbox refusal, `77` root refusal, `78` terminal state / host not ready / suspicious scan / extension missing / lake unavailable, `127` harbor missing (kept so the table never renumbers; no code path raises it). A number in that table is a wire contract: keys may be added, never renumbered. A usage error cyclopts refuses (an unknown option or command, a missing or uncoercible value) prints cyclopts' error panel and exits `64`, never cyclopts' own `2`. [Configuration](configuration.md#exit-codes) lists each kind with what clears it.
+Exit codes come from one table, `EXIT_CODES` at `packages/atif-cli/src/atif_cli/errors.py:30`: `0` success, `2` empty-session / no-embeddings / no-text-index, `64` invalid input, SQL parse error, or an ambiguous session prefix, `65` catalog error / validation error / embedding mismatch / lake mismatch / sessions refused / session or step not found, `70` runtime error / sandbox refusal, `77` root refusal, `78` terminal state / host not ready / suspicious scan / extension missing / lake unavailable, `127` harbor missing (kept so the table never renumbers; no code path raises it). A number in that table is a wire contract: keys may be added, never renumbered. A usage error cyclopts refuses (an unknown option or command, a missing or uncoercible value) prints cyclopts' error panel and exits `64`, never cyclopts' own `2`. [Configuration](configuration.md#exit-codes) lists each kind with what clears it.
 
 ### What stderr carries
 
-stderr carries WARNING level and higher only, so a piped read emits data on stdout and warnings on stderr. A reading command warns when the lake doesn't hold the corpus, `query` warns when the corpus has no embeddings store, and `search` warns when the text index is behind the lake, so stderr is quiet only once the lake and the store exist and the index is current. `ATIF_SQL_LOG_LEVEL` widens it (`INFO`, `DEBUG`) and is the only way to reach the INFO surface, because the entry point replaces loguru's default handler and with it the `LOGURU_LEVEL` that would have parameterized it (`packages/atif-cli/src/atif_cli/app.py:4440-4447`). The worker processes that `materialize` and the lake commands start install the same handler at the same level, so they add nothing below it (`packages/atif-cli/src/atif_cli/app.py:1014-1032`, `packages/atif-duck/src/atif_duck/infrastructure/lake.py:567-571`).
+stderr carries WARNING level and higher only, so a piped read emits data on stdout and warnings on stderr. A reading command warns when the lake doesn't hold the corpus, `query` warns when the corpus has no embeddings store, and `search` warns when the text index is behind the lake, so stderr is quiet only once the lake and the store exist and the index is current. `ATIF_SQL_LOG_LEVEL` widens it (`INFO`, `DEBUG`) and is the only way to reach the INFO surface, because the entry point replaces loguru's default handler and with it the `LOGURU_LEVEL` that would have parameterized it (`packages/atif-cli/src/atif_cli/app.py:4450-4457`). The worker processes that `materialize` and the lake commands start install the same handler at the same level, so they add nothing below it (`packages/atif-cli/src/atif_cli/app.py:1024-1042`, `packages/atif-duck/src/atif_duck/infrastructure/lake.py:595-599`).
 
 ### What costs money
 
@@ -51,7 +51,7 @@ Three downloads reach the network without billing anything: DuckDB's `ducklake` 
 
 One corpus holds one agent's sessions. Eight commands take `--agent`, which selects the transcript format and, with it, the default source and corpus roots: `convert`, `materialize`, `status`, `query`, `read`, `find`, `sessions`, and `describe`. The accepted spellings are `claude-code` (the default) and `codex`, and an unknown one exits `64` naming both (`packages/atif-cli/src/atif_cli/app.py:804-807`). `codex` moves the source root to `$CODEX_HOME` (default `~/.codex`) `/sessions` and the corpus root to `~/.atif-sql/corpus/codex` (with the default `CODEX_HOME`; another one gives `sessions-<suffix>`); an explicit flag or `ATIF_SQL_*` env var still wins (`packages/atif-corpus/src/atif_corpus/infrastructure/settings.py`).
 
-`analyze`, `embed`, and `search` take no `--agent`. Each resolves its corpus from the settings with no agent argument (`packages/atif-cli/src/atif_cli/app.py:2945-2951`, `:3326`, `:3802`), so it works on the Claude Code corpus unless the environment or `--corpus-root` says otherwise. To point one at the Codex corpus, set `ATIF_SQL_AGENT=codex` or name the corpus:
+`analyze`, `embed`, and `search` take no `--agent`. Each resolves its corpus from the settings with no agent argument (`packages/atif-cli/src/atif_cli/app.py:2955-2961`, `:3336`, `:3812`), so it works on the Claude Code corpus unless the environment or `--corpus-root` says otherwise. To point one at the Codex corpus, set `ATIF_SQL_AGENT=codex` or name the corpus:
 
 ```
 ATIF_SQL_AGENT=codex atif-sql embed --limit 500
@@ -64,7 +64,7 @@ Passing `--agent` to one of the three exits `64`, because cyclopts doesn't know 
 
 ### Running as root
 
-Seven commands refuse to run as uid 0 (exit `77`, kind `root_refused`) unless `ATIF_SQL_ALLOW_ROOT=1` is set, which logs a warning: `query`, `search`, and `analyze` call the check themselves, and `read`, `find`, `sessions`, and `describe` reach it through the connection they share (`packages/atif-cli/src/atif_cli/app.py:2328`, `:2709`, `:2933`, `:3737`). The corpus files are written `0444`, and that mode doesn't bind root, so SQL run as root could overwrite them. `convert`, `materialize`, `status`, `embed`, and the `lake`, `corpus`, and `cron` commands don't refuse root.
+Seven commands refuse to run as uid 0 (exit `77`, kind `root_refused`) unless `ATIF_SQL_ALLOW_ROOT=1` is set, which logs a warning: `query`, `search`, and `analyze` call the check themselves, and `read`, `find`, `sessions`, and `describe` reach it through the connection they share (`packages/atif-cli/src/atif_cli/app.py:2338`, `:2719`, `:2943`, `:3747`). The corpus files are written `0444`, and that mode doesn't bind root, so SQL run as root could overwrite them. `convert`, `materialize`, `status`, `embed`, and the `lake`, `corpus`, and `cron` commands don't refuse root.
 
 ### Clipped values
 
@@ -81,7 +81,7 @@ atif-sql materialize [OPTIONS]
 ```
 
 Sync the materialized corpus with the raw transcript corpus in one scan-plan-convert-write pass.
-`packages/atif-cli/src/atif_cli/app.py:1040`
+`packages/atif-cli/src/atif_cli/app.py:1050`
 
 A transcript whose session id fails the boundary in `packages/atif-corpus/src/atif_corpus/domain/session_id.py` (`^[A-Za-z0-9][A-Za-z0-9._-]*$`, at most 255 characters) is skipped with a logged reason and counted: the report carries `rejected` and `rejected_session_ids` beside `unreadable` and `unreadable_session_ids`, and the table form prints one `REJECTED` line per name on stderr. Nothing from such a session is written, and a corpus directory an older version wrote under that name is kept and never marked.
 
@@ -93,21 +93,21 @@ Under `--agent codex` each rollout is one session. A Codex sub-agent's rollout i
 
 Flags:
 
-- `--agent`: `claude-code` (default) or `codex`; picks the discovery layout and the default roots. `packages/atif-cli/src/atif_cli/app.py:1042`
-- `--force` / `--no-force`: re-materialize every quiescent session regardless of the watermark; default `False`. `:1043`
-- `--quiesce-seconds`: source-silence threshold; defaults from settings (contract: 300). `:1044`
-- `--source-root`: override the raw transcript root, otherwise `ATIF_SQL_SOURCE_ROOT` or `<CLAUDE_CONFIG_DIR>/projects` (`<CODEX_HOME>/sessions` under `--agent codex`). `:1045`
-- `--corpus-root`: override the materialized corpus root, otherwise env or `~/.atif-sql/corpus/<slug>`. `:1046`
-- `--sessions`: comma-separated session-id filter; only these sessions are planned this pass. `:1047`
-- `--workers`: processes for the convert-write stage; default `ATIF_SQL_MATERIALIZE_WORKERS`, else `min(8, cpu_count)`. `1` is the single-process path. `:1048`
-- `--lake` / `--no-lake`: after the sessions are swapped into place, replace their rows in the lake at `ATIF_SQL_LAKE_ROOT` (default), or skip the lake. It does nothing until `atif-sql lake rebuild` has created the lake, and a failed lake write leaves the sessions in `sink_pending.json` for the next pass to retry. `packages/atif-cli/src/atif_cli/app.py:1049`
-- `--format`: report format. `:1050`
+- `--agent`: `claude-code` (default) or `codex`; picks the discovery layout and the default roots. `packages/atif-cli/src/atif_cli/app.py:1052`
+- `--force` / `--no-force`: re-materialize every quiescent session regardless of the watermark; default `False`. `:1053`
+- `--quiesce-seconds`: source-silence threshold; defaults from settings (contract: 300). `:1054`
+- `--source-root`: override the raw transcript root, otherwise `ATIF_SQL_SOURCE_ROOT` or `<CLAUDE_CONFIG_DIR>/projects` (`<CODEX_HOME>/sessions` under `--agent codex`). `:1055`
+- `--corpus-root`: override the materialized corpus root, otherwise env or `~/.atif-sql/corpus/<slug>`. `:1056`
+- `--sessions`: comma-separated session-id filter; only these sessions are planned this pass. `:1057`
+- `--workers`: processes for the convert-write stage; default `ATIF_SQL_MATERIALIZE_WORKERS`, else `min(8, cpu_count)`. `1` is the single-process path. `:1058`
+- `--lake` / `--no-lake`: after the sessions are swapped into place, replace their rows in the lake at `ATIF_SQL_LAKE_ROOT` (default), or skip the lake. It does nothing until `atif-sql lake rebuild` has created the lake, and a failed lake write leaves the sessions in `sink_pending.json` for the next pass to retry. A session whose stored document the lake's loader can't load is left out of the lake and is not retried: the report's `lake_refused` counts such sessions, `lake_refused_sessions` lists each one's `corpus`, `session_id` and `reason`, and the table form prints a `LAKE REFUSED` line for each on stderr. A pass that finds a stale lake rebuilds it once, around those sessions. `packages/atif-cli/src/atif_cli/app.py:1059`
+- `--format`: report format. `:1060`
 
 The report's `text_index` says what the pass left the text index as, the index [`search`](#search) ranks. After each lake batch the pass replaces the passages of the sessions that batch wrote, and at its end it brings the index up to the lake once more, which is what builds the index the first time and catches up one an earlier pass left behind (`packages/atif-cli/src/atif_cli/text_index.py`, `finish_materialize`). The states are `current` with the passage count; `behind` with the error, when a write to the index failed: the pass and the lake are unaffected, the index stays at the lake snapshot it last consumed, and the next pass catches it up; `extension_missing`, when DuckDB's `lance` extension isn't installed: nothing is written, and `atif-sql lake rebuild` installs it; and null with `--no-lake` or before a lake exists. The table form prints a `text index:` line, and an index left behind is a `TEXT INDEX` line on stderr. `materialize` never installs the extension.
 
 Each session is written as `trajectory.json.zst`, `edges.jsonl.zst` and `session_events.jsonl.zst` (zstd; decompressed, each is the plain file an earlier version wrote), a plain `loss_report.json` and `meta.json`, and the raw source archive. No per-session parquet is written, so the report's `artifact_seconds` is `0.0`. A corpus written by an earlier version keeps its plain files and parquet until [`atif-sql corpus slim`](#corpus-slim) converts it.
 
-Exit codes: `0` success, `64` `--workers` below `1` (`packages/atif-cli/src/atif_cli/app.py:1147-1157`); `78` the corpus at this root holds the other agent's sessions, refused with nothing touched; `78` suspicious scan: the source scan found zero sessions while the corpus holds materialized ones, so the pass refused to mark them source-removed and touched nothing. Check `--source-root`; a retry over the same root cannot succeed. `:1202-1230`
+Exit codes: `0` success, `64` `--workers` below `1` (`packages/atif-cli/src/atif_cli/app.py:1157-1167`); `78` the corpus at this root holds the other agent's sessions, refused with nothing touched; `78` suspicious scan: the source scan found zero sessions while the corpus holds materialized ones, so the pass refused to mark them source-removed and touched nothing. Check `--source-root`; a retry over the same root cannot succeed. `:1212-1240`
 
 ### `status`
 
@@ -116,24 +116,24 @@ atif-sql status [OPTIONS]
 ```
 
 Report corpus freshness: watermark age, counts, bytes, staleness.
-`packages/atif-cli/src/atif_cli/app.py:1702`
+`packages/atif-cli/src/atif_cli/app.py:1712`
 
 It replays the planning a default `materialize` would do, so `staleness.stale` includes sessions a converter change made stale (`staleness.generation_stale` counts those alone) and `staleness.from_archive` counts source-removed sessions the next pass would re-convert from their archive. `retained_sessions` counts sessions kept without a source and `empty_sessions` the transcripts recorded as empty. `converter_schema` is the converter version a current session must carry, and `columnar_schema` is the version a session's per-session parquet must carry for `query` to read it on the columnar path.
 
 Flags:
 
-- `--agent`: `claude-code` (default) or `codex`; the scan and the reported `agent` field follow it. `:1704`
-- `--source-root`: override the raw transcript root. `:1705`
-- `--corpus-root`: override the materialized corpus root. `:1706`
-- `--quiesce-seconds`: source-silence threshold used to replay `materialize`'s planning decision. `:1707`
-- `--vector-probe`: print one timed scan of the embeddings store instead of the report (see below). `:1708`
-- `--format`: report format. `:1709`
+- `--agent`: `claude-code` (default) or `codex`; the scan and the reported `agent` field follow it. `:1714`
+- `--source-root`: override the raw transcript root. `:1715`
+- `--corpus-root`: override the materialized corpus root. `:1716`
+- `--quiesce-seconds`: source-silence threshold used to replay `materialize`'s planning decision. `:1717`
+- `--vector-probe`: print one timed scan of the embeddings store instead of the report (see below). `:1718`
+- `--format`: report format. `:1719`
 
 Both roots resolve through `_corpus_settings` (`:735`), so a `--source-root` given without `--corpus-root` re-derives the corpus root from the overridden source's slug unless `ATIF_SQL_CORPUS_ROOT` is set (`:765`).
 
-The report also says how the corpus is stored and how `query` reads it without the lake. `layout` counts the complete sessions still in the old layout (plain JSON files or per-session parquet) and their bytes; the table form prints one line, and `atif-sql corpus slim` converts them. `query path` is `columnar` when every complete session still carries current parquet, `json` when none does (a corpus that materialize wrote or `corpus slim` converted), `mixed` in between, and `empty` when there's no complete session. `status` applies the same per-session predicate the registry does (`meta.columnar_schema` current and all five files present and longer than a parquet header). `packages/atif-cli/src/atif_cli/app.py:1881-1882`
+The report also says how the corpus is stored and how `query` reads it without the lake. `layout` counts the complete sessions still in the old layout (plain JSON files or per-session parquet) and their bytes; the table form prints one line, and `atif-sql corpus slim` converts them. `query path` is `columnar` when every complete session still carries current parquet, `json` when none does (a corpus that materialize wrote or `corpus slim` converted), `mixed` in between, and `empty` when there's no complete session. `status` applies the same per-session predicate the registry does (`meta.columnar_schema` current and all five files present and longer than a parquet header). `packages/atif-cli/src/atif_cli/app.py:1891-1892`
 
-Three lines say whether the faster paths are usable (`packages/atif-cli/src/atif_cli/app.py:1915-1917`). `vector search` is `ready` (a store exists and DuckDB's `lance` extension is installed), `no_store` (nothing is embedded yet), `extension_missing` (a store exists and the extension isn't installed, which is why `search` exits `78`; run `atif-sql embed --install-extension`), or `provider_undecided` (the corpus holds stores from two or more paid embedding providers, so name one with `ATIF_SQL_EMBED_PROVIDER`) (`packages/atif-cli/src/atif_cli/app.py:1416-1479`). `lake` is `ready` with the corpus's session count and the time of the last write, `absent`, `stale`, `extension_missing`, or `corpus_missing` when the lake exists and doesn't hold this corpus yet (`packages/atif-cli/src/atif_cli/app.py:1606-1642`). In JSON the same facts are the `vector_search` field and the `lake` object.
+Three lines say whether the faster paths are usable (`packages/atif-cli/src/atif_cli/app.py:1925-1927`). `vector search` is `ready` (a store exists and DuckDB's `lance` extension is installed), `no_store` (nothing is embedded yet), `extension_missing` (a store exists and the extension isn't installed, which is why `search` exits `78`; run `atif-sql embed --install-extension`), or `provider_undecided` (the corpus holds stores from two or more paid embedding providers, so name one with `ATIF_SQL_EMBED_PROVIDER`) (`packages/atif-cli/src/atif_cli/app.py:1426-1489`). `lake` is `ready` with the corpus's session count and the time of the last write, `absent`, `stale`, `extension_missing`, or `corpus_missing` when the lake exists and doesn't hold this corpus yet (`packages/atif-cli/src/atif_cli/app.py:1616-1652`). In JSON the same facts are the `vector_search` field and the `lake` object.
 
 The third line is `text search`: `ready` with the passage count, `behind` (the lake holds sessions the text index has not taken, or the index was built with another `ATIF_SQL_TEXT_INDEX_RESULT_CHARS`; the next `materialize` brings it up), `no_index`, or `extension_missing` (DuckDB's `lance` extension isn't installed, and `atif-sql lake rebuild` installs it). It is read from the index's state file and the lake's newest snapshot, and nothing is installed or written (`packages/atif-duck/src/atif_duck/infrastructure/text_index.py`, `text_index_status`). In JSON it is the `text_search` field and the `text_index` object, which adds `passages`, `passages_by_corpus`, `corpus_passages` for this corpus, and the lake snapshot the index reflects beside the lake's own.
 
@@ -149,9 +149,9 @@ The embedding side is in JSON only: `embed_provider`, `embed_provider_installed`
 
 A model or analytics setting that `analyze` refuses with exit `64` (a host, a family or a model that doesn't exist, a model the host doesn't serve, an `ATIF_SQL_REVIEW_ROUTE` that names no route) doesn't stop `status`. It exits `0` with the rest of the report, the `model host` line reads `not known` and names the variable to fix, and in JSON `llm_settings_error` holds the same `message` and `hint` while `llm_host` and `llm_family` are `null` and `llm_hosts` is empty. `llm_settings_error` is `null` when the settings load. The message names the variable and gives the length of its value in place of the value, unless the value is one of the words the setting lists as its choices.
 
-`--vector-probe` prints a timing instead of the report: the exact top-10 cosine scan `search` runs, over this corpus's embeddings store, minus `search`'s join back to `steps` (`packages/atif-cli/src/atif_cli/vector_probe.py:47`). The query vector is the stored embedding of the smallest uuid, so the probe calls no embedding model and reaches no network, and a store gives the same statement every night. Only the scan is timed; attaching the store, counting its rows and reading the probe vector happen first (`packages/atif-cli/src/atif_cli/vector_probe.py:129-131`). The probe vector comes from one statement, `ORDER BY uuid LIMIT 1`, so a row deleted between picking the uuid and reading its vector can't leave the probe with nothing to read. That statement reads every stored vector too, so the timed scan always runs on a warm page cache and one night compares with the next (`packages/atif-cli/src/atif_cli/vector_probe.py:122-124`). It runs on the store's own bounded connection (1 GiB of DuckDB memory, 2 threads, a private spill directory), and it never downloads the lance extension (`packages/atif-cli/src/atif_cli/vector_probe.py:111`). On a store whose fragments haven't been compacted, 2 threads make the scan slower than the one `search` runs on its unbounded connection. It reads every stored vector, so it costs about what a `search` costs, and a plain `status` never runs it (`packages/atif-cli/src/atif_cli/app.py:1831`). The output is `{corpus, store, vector_rows, scan_s}`, with `corpus` the corpus root's directory name and `scan_s` in seconds to the millisecond. The nightly compact lane logs it per corpus as the tripwire for moving `search` onto a vector index (`scripts/atif-sql-refresh.sh:174-195`).
+`--vector-probe` prints a timing instead of the report: the exact top-10 cosine scan `search` runs, over this corpus's embeddings store, minus `search`'s join back to `steps` (`packages/atif-cli/src/atif_cli/vector_probe.py:47`). The query vector is the stored embedding of the smallest uuid, so the probe calls no embedding model and reaches no network, and a store gives the same statement every night. Only the scan is timed; attaching the store, counting its rows and reading the probe vector happen first (`packages/atif-cli/src/atif_cli/vector_probe.py:129-131`). The probe vector comes from one statement, `ORDER BY uuid LIMIT 1`, so a row deleted between picking the uuid and reading its vector can't leave the probe with nothing to read. That statement reads every stored vector too, so the timed scan always runs on a warm page cache and one night compares with the next (`packages/atif-cli/src/atif_cli/vector_probe.py:122-124`). It runs on the store's own bounded connection (1 GiB of DuckDB memory, 2 threads, a private spill directory), and it never downloads the lance extension (`packages/atif-cli/src/atif_cli/vector_probe.py:111`). On a store whose fragments haven't been compacted, 2 threads make the scan slower than the one `search` runs on its unbounded connection. It reads every stored vector, so it costs about what a `search` costs, and a plain `status` never runs it (`packages/atif-cli/src/atif_cli/app.py:1841`). The output is `{corpus, store, vector_rows, scan_s}`, with `corpus` the corpus root's directory name and `scan_s` in seconds to the millisecond. The nightly compact lane logs it per corpus as the tripwire for moving `search` onto a vector index (`scripts/atif-sql-refresh.sh:174-195`).
 
-Exit codes with `--vector-probe`: `0` done, `2` `no_embeddings` (no store, or a store with no rows; the probe checks for the directory before connecting, because opening a store creates it, `packages/atif-cli/src/atif_cli/vector_probe.py:108`), `78` `extension_missing`, or `terminal_state` when the store holds a Lance dataset the extension can't open (`packages/atif-cli/src/atif_cli/app.py:1666-1671`), and a DuckDB error exits the way `query`'s do (`packages/atif-cli/src/atif_cli/app.py:1645`).
+Exit codes with `--vector-probe`: `0` done, `2` `no_embeddings` (no store, or a store with no rows; the probe checks for the directory before connecting, because opening a store creates it, `packages/atif-cli/src/atif_cli/vector_probe.py:108`), `78` `extension_missing`, or `terminal_state` when the store holds a Lance dataset the extension can't open (`packages/atif-cli/src/atif_cli/app.py:1676-1681`), and a DuckDB error exits the way `query`'s do (`packages/atif-cli/src/atif_cli/app.py:1655`).
 
 ### `convert`
 
@@ -180,26 +180,33 @@ atif-sql ingest [OPTIONS] PATHS...
 ```
 
 Store ATIF documents from any producer and load their sessions into the lake.
-`packages/atif-cli/src/atif_cli/ingest.py:270`
+`packages/atif-cli/src/atif_cli/ingest.py:412`
 
-`materialize` reads an agent's own transcripts. `ingest` reads ATIF itself: an ATIF v2 trajectories document (`*.atif.jsonl`), an ATIF v2 events document (`*.atif-e.jsonl`), or an ATIF v1 `trajectory.json`. Each may be plain or a `.gz` file. The official `atif` SDK reads all three, so a file is recognized by its first line and never by its name. The SDK upgrades a v1 trajectory and consolidates an events document, and what is stored is always an ATIF v2 trajectories document.
+`materialize` reads an agent's own transcripts. `ingest` reads ATIF itself: an ATIF v2 trajectories document (`*.atif.jsonl`), an ATIF v2 events document (`*.atif-e.jsonl`), or an ATIF v1 `trajectory.json`. Each may be plain, a `.gz` file, or one zstd frame (`.zst`), which is how the `ingest` corpus stores a document, so the command reads the files it writes. The official `atif` SDK reads all three, so a file is recognized by its first line and never by its name. The SDK upgrades a v1 trajectory and consolidates an events document, and what is stored is always an ATIF v2 trajectories document.
+
+A file is read under the default bounds of the SDK: 16 MiB a line, 512 MiB a document, 1 GiB in all. Compressed input expands to whatever the bound allows and all of it is held in memory, so the defaults are the safe choice for a file from somewhere else. A file over the bound is refused before it is held whole. `--raise-limits` reads under the bounds the lake's loader reads the corpus with.
 
 Flags:
 
-- `PATHS`: required positional-only. One or more files and directories. A file is read whatever it is called. A directory is searched at any depth for `*.atif.jsonl` and `*.atif.jsonl.gz` (`packages/atif-cli/src/atif_cli/ingest.py:50`), so a harness's job directory can be given whole. An events document or a v1 trajectory is ingested only when it is named, because a harness that writes a trajectories document writes those two beside it for the same session. `:271`
-- `--corpus-root`: the corpus the sessions are stored in. Default: `ingest` under `ATIF_SQL_CORPUS_BASE`, which is `~/.atif-sql/corpus/ingest`. `lake rebuild` finds it there with the other corpora. `:274`
-- `--lake-root`: the lake to write. Default: `ATIF_SQL_LAKE_ROOT`. `:275`
-- `--strict`: refuse a document that the SDK validator reports an error for. Without the flag such a document is stored when the SDK reader accepts it, and the errors are counted in the output. The ATIF specification asks a reader to accept documents that its strict schema rejects, such as one that holds a record of an unknown type. `:276`
-- `--lake` / `--no-lake`: write the sessions that changed to the lake, which is the default. `--no-lake` only stores them, and `lake rebuild` or a later `ingest` loads them. `:277`
-- `--format`: `auto` prints one line a document on a terminal and JSON on a pipe. `:278`
+- `PATHS`: required positional-only. One or more files and directories. A file is read whatever it is called. A directory is searched at any depth for `*.atif.jsonl`, `*.atif.jsonl.gz` and `*.atif.jsonl.zst` (`packages/atif-cli/src/atif_cli/ingest.py:67`), so a harness's job directory can be given whole. An events document or a v1 trajectory is ingested only when it is named, because a harness that writes a trajectories document writes those two beside it for the same session. `:413`
+- `--corpus-root`: the corpus the sessions are stored in. Default: `ingest` under `ATIF_SQL_CORPUS_BASE`, which is `~/.atif-sql/corpus/ingest`. `lake rebuild` finds it there with the other corpora. `:416`
+- `--lake-root`: the lake to write. Default: `ATIF_SQL_LAKE_ROOT`. `:417`
+- `--strict`: refuse a document that the SDK validator reports an error for. Without the flag such a document is stored when the SDK reader accepts it, and the errors are counted in the output. The ATIF specification asks a reader to accept documents that its strict schema rejects, such as one that holds a record of an unknown type. `:418`
+- `--raise-limits`: read each file under the bounds the lake's loader reads the corpus with, 128 MiB a line and 8 GiB a document, in place of the default bounds. A file over the bound in force is refused. `:419`
+- `--lake` / `--no-lake`: write the sessions that changed to the lake, which is the default, with every session an earlier run left owed to it. `--no-lake` only stores them and leaves them owed: the next `ingest` without the flag writes them, and so does `lake rebuild`. `:420`
+- `--format`: `auto` prints one line a document on a terminal and JSON on a pipe. `:421`
 
-A session is stored as one document, `sessions/<id>/trajectory.atif.jsonl.zst`, with a `meta.json` beside it, and it is upserted on its `session_id`. A file ingested twice changes nothing. A newer copy of a trajectory replaces the older one and its steps. A session whose trajectories arrive in several files, each repeating the session record, ends as one session. A file that holds several sessions is split, one stored document a session. A trajectory that states no `session_id` is keyed by the `trajectory_id` of its root, and a key that can't be a directory name is stored under a digest of it, with the key itself in `meta.json`.
+A session is stored as one document, `sessions/<id>/trajectory.atif.jsonl.zst`, with a `meta.json` beside it, and it is upserted on its `session_id`. A file ingested twice changes nothing. A newer copy of a trajectory replaces the older one and its steps. A session whose trajectories arrive in several files, each repeating the session record, ends as one session. A file that holds several sessions is split, one stored document a session. A trajectory that states no `session_id` is keyed by the `trajectory_id` of its root, and a key that can't be a directory name, or is longer than 200 characters, is stored under a digest of it, with the key itself in `meta.json`. Sessions are merged on that key alone, with no producer in it: two tools that both write session `sess-1` end as one session. Where two files of one run hold the same trajectory, the file read later replaces the earlier one, and a directory's files are read in the sorted order of their paths, so "newer" there means the later path, not the later file time.
 
-The JSON report holds `corpus_root`, `documents` (for each file its `status`, one of `ingested`, `unchanged` or `refused`, its `format` and `schema_version`, the `sessions` it wrote to, the validator's `findings` counted by severity, and the `reason` for a refusal), `sessions_written`, `refused`, and `lake`. `lake.state` is `synced`, `nothing_to_sync`, `no_lake` or `failed`, and the last two carry a `hint` that names `atif-sql lake rebuild`.
+Before a session is stored, its document is read back through the reader the lake's loader uses. The corpus is what the lake is rebuilt from, so a session that would not load again is never written: each file that contributed to it is refused, with the reason. An events document whose stream never carried a `trajectory.agent` is the usual case: the SDK consolidates it into a trajectory with no agent, which its own trajectories reader refuses, and `ingest` invents no agent for it.
+
+A session that is stored and not yet in the lake is owed to it: the run was given `--no-lake`, there was no lake yet, or the lake write failed. The corpus lists those sessions in `sink_pending.json`, the file `materialize` keeps for a converted corpus. Every `ingest` that writes the lake hands over the whole list, so the same command run again after a failed lake write stores nothing and still writes the sessions, and `lake rebuild` takes off the list what it loaded.
+
+The JSON report holds `corpus_root`, `documents` (for each file its `status`, one of `ingested`, `unchanged` or `refused`, its `format` and `schema_version`, the `sessions` it wrote to, the validator's `findings` counted by severity, and the `reason` for a refusal), `sessions_written`, `refused`, and `lake`. `lake.state` is `synced`, `nothing_to_sync`, `skipped` (under `--no-lake`), `no_lake` or `failed`, and the last two carry a `hint` that names `atif-sql lake rebuild`. `lake.pending` counts the sessions still owed to the lake when the command ends. A `synced` outcome carries `sessions`, how many the lake took, and `refused`, the sessions the lake's loader left out, each with its `corpus`, `session_id` and `reason`; a terminal gets one `REFUSED` line for each on stderr.
 
 An ingested session is read through the lake: `sessions`, `find`, `search`, `read`, `describe` and `query` return it in the shapes they return any session in. Run them with `--corpus-root` naming the `ingest` corpus, or across every corpus where a command has a flag for that. With no lake the session is stored and not yet readable, because the per-session readers parse ATIF v1 trajectories only. `analyze` does not list an ingested session.
 
-Exit codes: `0` every document stored or already stored unchanged, `64` a path that names nothing or no document found, `65` at least one document refused (the others were stored), `78` the documents were stored and the lake write failed. `packages/atif-cli/src/atif_cli/ingest.py:295-301`
+Exit codes: `0` every document stored or already stored unchanged, `64` a path that names nothing or no document found, `65` at least one document refused (the others were stored), or `sessions_refused`: every document was stored, the lake was written, and its loader left at least one session out, `78` the documents were stored and the lake write failed, whatever it raised. `packages/atif-cli/src/atif_cli/ingest.py:443-456`
 
 ### `guide`
 
@@ -331,7 +338,7 @@ atif-sql search [OPTIONS] QUERY_TEXT
 ```
 
 Find the steps that best match a query, ranked, with no model call by default.
-`packages/atif-cli/src/atif_cli/app.py:3447`
+`packages/atif-cli/src/atif_cli/app.py:3457`
 
 `search` returns the `-k` steps whose text scores highest for `QUERY_TEXT`, best first, each with a step reference that [`read`](#read) opens. It is ranked full-text search with English stemming over passages of the corpus, and its `hybrid` mode fuses that ranking with vector similarity by reciprocal rank. No mode has fuzzy or typo-tolerant matching, or phrase or boolean operators. It has three modes, the values of one flag (`SearchMode` in `packages/atif-cli/src/atif_cli/search_text.py`):
 
@@ -472,9 +479,9 @@ Flags:
 
 With no range flag the session is read from its first step. `--from` / `--to`, `--around`, and `--uuid` each pick the steps, so two of them together exit `64`.
 
-A step reference is `atif://<corpus>/<session>#<from>-<to>`: the corpus directory's name (what `sessions.corpus` holds, percent-encoded), the session id, and an inclusive step range. `#<step>` is one step, and a reference with no fragment is the whole session (`:95-98`, `:144`, `:157`). `read` takes one in place of a session id and prints the reference of the window it returned, and `sessions`, `find`, and `search` print one per row, so a note can cite a passage and a later call can reopen it. A reference names its corpus. When that isn't the selected corpus, `read` looks the name up among the corpora the lake holds, and exits `64` when it isn't there or when `--agent` or `--corpus-root` picked a different one (`packages/atif-cli/src/atif_cli/app.py:2623`). A reference with a fragment can't be combined with the range flags.
+A step reference is `atif://<corpus>/<session>#<from>-<to>`: the corpus directory's name (what `sessions.corpus` holds, percent-encoded), the session id, and an inclusive step range. `#<step>` is one step, and a reference with no fragment is the whole session (`:95-98`, `:144`, `:157`). `read` takes one in place of a session id and prints the reference of the window it returned, and `sessions`, `find`, and `search` print one per row, so a note can cite a passage and a later call can reopen it. A reference names its corpus. When that isn't the selected corpus, `read` looks the name up among the corpora the lake holds, and exits `64` when it isn't there or when `--agent` or `--corpus-root` picked a different one (`packages/atif-cli/src/atif_cli/app.py:2633`). A reference with a fragment can't be combined with the range flags.
 
-The rows come from the `transcript(sid, from_step, to_step)` table macro (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2397`). It filters `steps`, `tool_calls`, and `tool_results` on the session and the step range and then joins them, so `atif-sql query "SELECT * FROM transcript('<session id>', 1, 30)"` returns the same window with no caps. `read` binds the session id and the bounds as parameters (`packages/atif-cli/src/atif_cli/read.py:611`), and DuckDB pushes bound values into the scans like literals. Over the lake a step's tool calls and results come back in source order; the per-session reader yields them in no fixed order.
+The rows come from the `transcript(sid, from_step, to_step)` table macro (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2442`). It filters `steps`, `tool_calls`, and `tool_results` on the session and the step range and then joins them, so `atif-sql query "SELECT * FROM transcript('<session id>', 1, 30)"` returns the same window with no caps. `read` binds the session id and the bounds as parameters (`packages/atif-cli/src/atif_cli/read.py:611`), and DuckDB pushes bound values into the scans like literals. Over the lake a step's tool calls and results come back in source order; the per-session reader yields them in no fixed order.
 
 A window is at most `--max-steps` steps. A range over the cap keeps its first steps, a range given by `--to` alone keeps its last, and an anchor keeps as many steps on each side as fit (`:214`). The character budget counts messages, tool arguments, and tool results. The window's steps share it: a step under its share stays whole, the longer steps split what is left, and no step is cut below 256 characters (`:252`, `:391`). A text over its share keeps its opening and its ending around `...[N chars clipped]...`, the marker `query --max-cell-chars` leaves, because both cuts are made by the one clip helper (see [Clipped values](#clipped-values)). That helper cuts no text below 40 characters, so a step made of many long texts can run a little over its share. The output reports what was left out: `truncated`, each step's `truncated` and full `chars`, `more_before` and `more_after` with `prev_to` and `next_from` (the `--to` and `--from` that continue), and the `policy` in force (`:468`).
 
@@ -495,13 +502,13 @@ atif-sql schema [OPTIONS]
 ```
 
 List every core and analytics view with its columns and every macro signature, each with its `requires` value.
-`packages/atif-cli/src/atif_cli/app.py:4186`
+`packages/atif-cli/src/atif_cli/app.py:4196`
 
 Flags:
 
-- `--format`: a TTY listing, or a JSON object carrying `views`, `view_requires` (view name to `requires`), `macros` (each with `name`, `params`, `optional_params`, and `requires`), `examples_hint`, and `describe_hint`. `:4188`
+- `--format`: a TTY listing, or a JSON object carrying `views`, `view_requires` (view name to `requires`), `macros` (each with `name`, `params`, `optional_params`, and `requires`), `examples_hint`, and `describe_hint`. `:4198`
 
-The answer comes from the static `VIEW_SCHEMA`, `MACRO_SIGNATURES`, `ANALYTICS_VIEW_SCHEMA`, and `ANALYTICS_MACRO_SIGNATURES` dicts with no DuckDB import and no view registration. `requires` is `core` for an object that binds on any corpus, `analytics` for one that binds once `analyze --no-dry-run` has written its parquet, `vss` for one that needs the embedding store, `text` for `search_text`, which needs the text index, `text+vss` for `hybrid_search`, which needs both, and `lake` for the five `atif_*` views of the ATIF v2 spine, which bind everywhere and hold rows only when the query reads the lake. A macro's optional parameters (`MACRO_OPTIONAL_PARAMS`) are listed after its required ones as `name := NULL` and are passed by name. `:4193-4203`
+The answer comes from the static `VIEW_SCHEMA`, `MACRO_SIGNATURES`, `ANALYTICS_VIEW_SCHEMA`, and `ANALYTICS_MACRO_SIGNATURES` dicts with no DuckDB import and no view registration. `requires` is `core` for an object that binds on any corpus, `analytics` for one that binds once `analyze --no-dry-run` has written its parquet, `vss` for one that needs the embedding store, `text` for `search_text`, which needs the text index, `text+vss` for `hybrid_search`, which needs both, and `lake` for the five `atif_*` views of the ATIF v2 spine, which bind everywhere and hold rows only when the query reads the lake. A macro's optional parameters (`MACRO_OPTIONAL_PARAMS`) are listed after its required ones as `name := NULL` and are passed by name. `:4203-4213`
 
 ### `examples`
 
@@ -510,19 +517,19 @@ atif-sql examples [OPTIONS]
 ```
 
 List tested example queries for every view and macro, derived from the static atif-duck catalog.
-`packages/atif-cli/src/atif_cli/app.py:4079`
+`packages/atif-cli/src/atif_cli/app.py:4089`
 
 Flags:
 
-- `--category`: filter to one of `view`, `table-macro`, `scalar-macro`, `hop`, validated against `CATEGORY_VALUES`. `:4081`
-- `--requires`: filter to one of `core`, `analytics`, `vss`, `text`, `text+vss`, `lake`, validated against `REQUIRES_VALUES`. `:4065`
-- `--format`: a TTY table grouped by `requires`, or a JSON object carrying `note` and `examples`. `:4083`
+- `--category`: filter to one of `view`, `table-macro`, `scalar-macro`, `hop`, validated against `CATEGORY_VALUES`. `:4091`
+- `--requires`: filter to one of `core`, `analytics`, `vss`, `text`, `text+vss`, `lake`, validated against `REQUIRES_VALUES`. `:4075`
+- `--format`: a TTY table grouped by `requires`, or a JSON object carrying `note` and `examples`. `:4093`
 
 Both value sets are `Literal` aliases in the producer package: `Requires` at `packages/atif-duck/src/atif_duck/domain/examples.py:54` and `Category` at `:64`, exported as tuples at `:66` and `:67`.
 
 A `hop` example joins two catalog objects in one statement: it picks a row of one (the best `find_text` hit, the best `search_text` hit, the newest `session_stories` row) and reads the steps that row points at through `transcript`. It is what [`find`](#find) or [`search`](#search) followed by [`read`](#read) does, written as SQL. The hops are derived like the other examples, from the `HOPS` table at `packages/atif-duck/src/atif_duck/domain/examples.py:171`, and executed by the same test.
 
-Exit codes: `0` success, `64` unknown `--category` or `--requires` value. `packages/atif-cli/src/atif_cli/app.py:4127-4137`
+Exit codes: `0` success, `64` unknown `--category` or `--requires` value. `packages/atif-cli/src/atif_cli/app.py:4137-4147`
 
 ### `describe`
 
@@ -557,21 +564,21 @@ atif-sql query [OPTIONS] [ARGS]
 ```
 
 Run one SQL statement against the atif-duck catalog and emit results.
-`packages/atif-cli/src/atif_cli/app.py:2145`
+`packages/atif-cli/src/atif_cli/app.py:2155`
 
 Flags:
 
-- `SQL`: positional-only statement; omitting it without `--examples` is a parse error. `:2146`
-- `--examples`: short-circuit to the `examples` listing, honoring `--category` and `--requires`, without opening DuckDB. `:2149`
-- `--category`: forwarded to the `examples` listing. `:2150`
-- `--requires`: forwarded to the `examples` listing. `:2151`
-- `--agent`: `claude-code` (default) or `codex`; selects which corpus the statement reads. `:2152`
-- `--corpus-root`: override the materialized corpus root. `:2153`
-- `--all-corpora`: scope every view to every corpus the lake holds; `sessions.corpus` says which one a row came from. It has no per-session fallback, so it exits `78` without a usable lake and `64` together with `--no-lake`. `:2154`
-- `--lake` / `--no-lake`: read the lake when it holds the corpus (default), or read the per-session files. `:2155`
-- `--max-rows`: write at most this many rows and report that more exist. Defaults to `ATIF_SQL_QUERY_MAX_ROWS`, else no cap; `0` lifts a cap the environment set. `:2156`
-- `--max-cell-chars`: clip the middle out of any cell longer than this many characters, leaving `...[N chars clipped]...` in its place. Defaults to `ATIF_SQL_QUERY_MAX_CELL_CHARS`, else no cap; `0` lifts it, and the smallest cap is 40. `:2157`
-- `--format`: `table` on a TTY, a JSON array of row objects on a pipe. `json-envelope` writes the object described under [Output caps](#output-caps) on every call. `:2158`
+- `SQL`: positional-only statement; omitting it without `--examples` is a parse error. `:2156`
+- `--examples`: short-circuit to the `examples` listing, honoring `--category` and `--requires`, without opening DuckDB. `:2159`
+- `--category`: forwarded to the `examples` listing. `:2160`
+- `--requires`: forwarded to the `examples` listing. `:2161`
+- `--agent`: `claude-code` (default) or `codex`; selects which corpus the statement reads. `:2162`
+- `--corpus-root`: override the materialized corpus root. `:2163`
+- `--all-corpora`: scope every view to every corpus the lake holds; `sessions.corpus` says which one a row came from. It has no per-session fallback, so it exits `78` without a usable lake and `64` together with `--no-lake`. `:2164`
+- `--lake` / `--no-lake`: read the lake when it holds the corpus (default), or read the per-session files. `:2165`
+- `--max-rows`: write at most this many rows and report that more exist. Defaults to `ATIF_SQL_QUERY_MAX_ROWS`, else no cap; `0` lifts a cap the environment set. `:2166`
+- `--max-cell-chars`: clip the middle out of any cell longer than this many characters, leaving `...[N chars clipped]...` in its place. Defaults to `ATIF_SQL_QUERY_MAX_CELL_CHARS`, else no cap; `0` lifts it, and the smallest cap is 40. `:2167`
+- `--format`: `table` on a TTY, a JSON array of row objects on a pipe. `json-envelope` writes the object described under [Output caps](#output-caps) on every call. `:2168`
 
 The statement runs against a hardened connection: reads reach the registered views and nothing else, and nothing under the corpus root is writable. Before registration the connection is sized to the host: a memory cap derived from available RAM (half of physical RAM or 8 GiB, whichever is larger, never more than 80% of physical or available RAM, and never below 512 MiB) and a thread count of one per 2 GiB of that cap, capped at the CPUs the process may use. `ATIF_SQL_QUERY_MEMORY_LIMIT` (a DuckDB size such as `6GB`) and `ATIF_SQL_QUERY_THREADS` override both; a malformed value exits 64. The spill directory is a private `mkdtemp` (mode 0700) under the system temp dir, the only directory the sandbox grants, and it's removed when the process exits. Extension auto-install and auto-load are off, and the lance extension is loaded only when it's already installed, so registration never reaches the network (`packages/atif-cli/src/atif_cli/app.py`, `_configure_query_resources`).
 
@@ -603,7 +610,7 @@ The views themselves carry no corpus path as statement text. The registry hands 
 
 Without the lake, an old-layout session that still carries current parquet is served from it, and every other session is parsed from its stored trajectory (`trajectory.json.zst`, decompressed by DuckDB's JSON reader) on each run. That makes the fallback slow on a large corpus, and it holds each document it reads in memory, so a full scan of `tool_calls` or `tool_results` over a large corpus can run out of query memory. That error's hint says to run `atif-sql lake rebuild` (or raise `ATIF_SQL_QUERY_MEMORY_LIMIT`), because the lake answers the same query in bounded memory. The fallback stays for a corpus the lake doesn't hold yet, a lake whose schema is stale, and small corpora. The per-session parquet files the registry bound are granted to the sandbox the same way the analytics parquets are (as individual `allowed_paths` entries, `packages/atif-cli/src/atif_cli/app.py:724-728`), and they're written read-only (`0444`), so a `COPY ... TO` at one of them fails at the filesystem even though DuckDB's grant is read-write. `atif-sql status` says which path a corpus takes.
 
-Exit codes: `2` `no_text_index` (the statement calls `search_text` or `hybrid_search` and there is no text index to read), `64` parse error, a malformed `ATIF_SQL_QUERY_*` override, an output cap that is negative or below 40 characters, or `--all-corpora` with `--no-lake`, `65` catalog error, `65` embedding mismatch, `70` runtime error, `70` `sandbox_refused` (a statement kind the sandbox never runs, or a statement that reaches Lance data by a name outside the catalog), `77` `root_refused`, `78` `lake_unavailable` (`--all-corpora` without a usable lake). A result the caps cut still exits `0`. `:2254-2273`
+Exit codes: `2` `no_text_index` (the statement calls `search_text` or `hybrid_search` and there is no text index to read), `64` parse error, a malformed `ATIF_SQL_QUERY_*` override, an output cap that is negative or below 40 characters, or `--all-corpora` with `--no-lake`, `65` catalog error, `65` embedding mismatch, `70` runtime error, `70` `sandbox_refused` (a statement kind the sandbox never runs, or a statement that reaches Lance data by a name outside the catalog), `77` `root_refused`, `78` `lake_unavailable` (`--all-corpora` without a usable lake). A result the caps cut still exits `0`. `:2264-2283`
 
 #### Output caps
 
@@ -636,7 +643,7 @@ atif-sql analyze [OPTIONS]
 
 Run the LLM analytics pipelines: classify, conflicts, friction, and perceived, plus narrate when
 `--narrate` asks for it and review when `--review` does.
-`packages/atif-cli/src/atif_cli/app.py:2790`
+`packages/atif-cli/src/atif_cli/app.py:2800`
 
 A bare `atif-sql analyze` is a dry run: it prints the plan and a cost estimate for each stage and calls no model. `--no-dry-run` runs the stages and bills the account behind the model host's credential. Two ceilings bound a real run: `--max-sessions` (50 sessions for each stage) and `--max-cost-usd` (25 USD for the run). The schedule that [`cron install`](#cron-install) prints sets both out of reach.
 
@@ -667,27 +674,27 @@ It takes no `--agent`. Set `ATIF_SQL_AGENT=codex` or pass `--corpus-root` to ana
 
 Flags:
 
-- `--since-days`: restrict the stages to sessions whose last step is within N days; default `30`. `packages/atif-cli/src/atif_cli/app.py:2792`
-- `--limit`: cap the number of sessions, newest-first, per stage. `:2793`
-- `--max-sessions`: hard per-run session ceiling per LLM pipeline; overrides `ATIF_SQL_LLM_MAX_SESSIONS_PER_RUN`, default 50. `:2794`
-- `--max-cost-usd`: hard per-run dollar ceiling across all LLM pipelines, checked against running actual usage; overrides `ATIF_SQL_LLM_MAX_COST_USD_PER_RUN`, default 25.0. `:2795`
-- `--no-dry-run`: execute the LLM stages for real, which costs money; the default is a dry run emitting plan dicts and cost estimates. `:2798`
-- `--llm-only`: accepted and ignored. Every stage is an LLM stage, and the flag exists so existing crontab lines keep parsing. `:2799`
-- `--skip-classify`: opt out of the classify stage. `:2800`
-- `--skip-conflicts`: opt out of the conflicts stage. `:2801`
-- `--skip-friction`: opt out of the friction stage. `:2802`
-- `--skip-perceived`: opt out of the perceived stage. `:2803`
-- `--narrate`: also run the narrate stage, which is off by default. `:2804`
-- `--review`: also run the review stage, after narrate; off by default. `:2805`
-- `--corpus-root`: override the materialized corpus root. `:2806`
-- `--lake` / `--no-lake`: read session data from the lake when it holds the corpus (default), or from the per-session files. `:2807`
-- `--format`: summary format. `:2808`
+- `--since-days`: restrict the stages to sessions whose last step is within N days; default `30`. `packages/atif-cli/src/atif_cli/app.py:2802`
+- `--limit`: cap the number of sessions, newest-first, per stage. `:2803`
+- `--max-sessions`: hard per-run session ceiling per LLM pipeline; overrides `ATIF_SQL_LLM_MAX_SESSIONS_PER_RUN`, default 50. `:2804`
+- `--max-cost-usd`: hard per-run dollar ceiling across all LLM pipelines, checked against running actual usage; overrides `ATIF_SQL_LLM_MAX_COST_USD_PER_RUN`, default 25.0. `:2805`
+- `--no-dry-run`: execute the LLM stages for real, which costs money; the default is a dry run emitting plan dicts and cost estimates. `:2808`
+- `--llm-only`: accepted and ignored. Every stage is an LLM stage, and the flag exists so existing crontab lines keep parsing. `:2809`
+- `--skip-classify`: opt out of the classify stage. `:2810`
+- `--skip-conflicts`: opt out of the conflicts stage. `:2811`
+- `--skip-friction`: opt out of the friction stage. `:2812`
+- `--skip-perceived`: opt out of the perceived stage. `:2813`
+- `--narrate`: also run the narrate stage, which is off by default. `:2814`
+- `--review`: also run the review stage, after narrate; off by default. `:2815`
+- `--corpus-root`: override the materialized corpus root. `:2816`
+- `--lake` / `--no-lake`: read session data from the lake when it holds the corpus (default), or from the per-session files. `:2817`
+- `--format`: summary format. `:2818`
 
-Session data comes from the lake when it holds the corpus; a session whose lake rows aren't its current artifacts is read from its files, and with no usable lake the command warns once and reads the files. The summary's `session_source` says which source ran (`lake` or `files`), and on the lake `sessions_read_from_files` counts the sessions the last stage read from files. If a lake read fails partway (a `lake rebuild` swapped the lake out from under the run), the command warns once, reads the files for the rest of the run, and reports `lake_read_failed: true`. The plans, the rendered transcripts and the checkpoint bounds are the same whichever source runs. Outputs land under the corpus's `analytics/` directory either way. `:2974-3007`
+Session data comes from the lake when it holds the corpus; a session whose lake rows aren't its current artifacts is read from its files, and with no usable lake the command warns once and reads the files. The summary's `session_source` says which source ran (`lake` or `files`), and on the lake `sessions_read_from_files` counts the sessions the last stage read from files. If a lake read fails partway (a `lake rebuild` swapped the lake out from under the run), the command warns once, reads the files for the rest of the run, and reports `lake_read_failed: true`. The plans, the rendered transcripts and the checkpoint bounds are the same whichever source runs. Outputs land under the corpus's `analytics/` directory either way. `:2984-3017`
 
 classify and conflicts skip non-interactive sessions (`session_outcomes.kind` of `turn_audit` or `one_shot_job`), and friction and perceived read human turns only. The deterministic authorship views (`user_steps`, `human_turns`, `session_outcomes`) are plain views, so they need no `analyze` run.
 
-Exit codes: `0` the run finished. A run the dollar ceiling stopped also exits `0`, and its summary carries `budget_exhausted: true` (`packages/atif-analytics/src/atif_analytics/application/analyze.py:272`). `64` a usage error. `77` `root_refused` (`packages/atif-cli/src/atif_cli/app.py:2933`). A setting that fails validation, such as an unknown `ATIF_SQL_LLM_HOST`, a family the host doesn't serve, or a model name the host doesn't have, exits `64` with one line that names the variable.
+Exit codes: `0` the run finished. A run the dollar ceiling stopped also exits `0`, and its summary carries `budget_exhausted: true` (`packages/atif-analytics/src/atif_analytics/application/analyze.py:272`). `64` a usage error. `77` `root_refused` (`packages/atif-cli/src/atif_cli/app.py:2943`). A setting that fails validation, such as an unknown `ATIF_SQL_LLM_HOST`, a family the host doesn't serve, or a model name the host doesn't have, exits `64` with one line that names the variable.
 
 `78` `host_not_ready`, with `--no-dry-run` only, in two cases. Before the run: no credential could be confirmed for a host its stages call (its key variable is unset or holds whitespace at an end, or the AWS credential chain gave none or stopped on an error), and nothing is read or called. During the run: a host answers with a configuration fault that has a name (an authentication or permission failure, a model the host doesn't have, a feature it doesn't support, a used-up quota, or AWS credentials that don't resolve), or the client for a host can't be built (a missing SDK, an `ATIF_SQL_LLM_REGION` that isn't a Region code, an endpoint an SDK refuses). The rows finished before it are kept and no later stage runs. Any other rejected request belongs to its one session: that session is queued for retry with the attempt counted, and the run carries on. One such case ends the run: when three or more sessions of a stage are rejected with no named cause, none is answered, and none fails another way, those sessions are queued with the attempt counted and the run exits `78`, saying the host rejected every request the stage has sent.
 
@@ -884,7 +891,7 @@ atif-sql embed [OPTIONS]
 ```
 
 Embed unembedded corpus steps and append them to the Lance store, with EmbeddingGemma 2 on this machine or with a hosted embedding model.
-`packages/atif-cli/src/atif_cli/app.py:3148`
+`packages/atif-cli/src/atif_cli/app.py:3158`
 
 `ATIF_SQL_EMBED_PROVIDER` picks the embedder:
 
@@ -905,24 +912,24 @@ With `ATIF_SQL_EMBED_PROVIDER` unset, a corpus that already holds one paid provi
 
 Each store is stamped with the model and width that wrote it, so a store written by one provider or variant refuses another's vectors rather than mixing two vector spaces. `ATIF_SQL_LANCE_URI` names one store for all of them.
 
-The store is read and written through DuckDB's `lance` extension, a 93 MB download that takes 317 MB on disk on Linux x86_64 (both vary by platform). A real run installs it first when it's missing, and `--install-extension` installs it and does nothing else. `query` and `search` never install it (`packages/atif-cli/src/atif_cli/app.py:3238-3246`).
+The store is read and written through DuckDB's `lance` extension, a 93 MB download that takes 317 MB on disk on Linux x86_64 (both vary by platform). A real run installs it first when it's missing, and `--install-extension` installs it and does nothing else. `query` and `search` never install it (`packages/atif-cli/src/atif_cli/app.py:3248-3256`).
 
 It takes no `--agent`. Set `ATIF_SQL_AGENT=codex` or pass `--corpus-root` to embed the Codex corpus (see [Agent and corpus](#agent-and-corpus)).
 
 Flags:
 
-- `--limit`: cap the number of steps embedded this run. `packages/atif-cli/src/atif_cli/app.py:3150`
-- `--all`: explicitly embed every unembedded step, a full backfill. `:3151`
-- `--dry-run` / `--no-dry-run`: `--dry-run` previews only; it emits the plan JSON with keys `pipeline, discovery, candidates, batches, batch_size, concurrency, provider, model, dim, store, limit, dry_run` and makes no embedding calls. With neither, a run that has `--limit` or `--all` is real. `--no-dry-run` matters with `--prune-orphans`, which is a dry run without it. `:3152`
-- `--install-extension`: install the lance DuckDB extension and exit. It calls no model and leaves the store as it is. `:3153`
-- `--prune-orphans`: count the stored rows whose uuid no lake step carries, and with `--no-dry-run` delete them; it never calls a model. `:3154`
-- `--lake` / `--no-lake`: discover the steps to embed from the lake when it holds the corpus (default), or from the per-session files. `:3155`
-- `--corpus-root`: override the materialized corpus root. `:3156`
-- `--format`: output format. `:3157`
+- `--limit`: cap the number of steps embedded this run. `packages/atif-cli/src/atif_cli/app.py:3160`
+- `--all`: explicitly embed every unembedded step, a full backfill. `:3161`
+- `--dry-run` / `--no-dry-run`: `--dry-run` previews only; it emits the plan JSON with keys `pipeline, discovery, candidates, batches, batch_size, concurrency, provider, model, dim, store, limit, dry_run` and makes no embedding calls. With neither, a run that has `--limit` or `--all` is real. `--no-dry-run` matters with `--prune-orphans`, which is a dry run without it. `:3162`
+- `--install-extension`: install the lance DuckDB extension and exit. It calls no model and leaves the store as it is. `:3163`
+- `--prune-orphans`: count the stored rows whose uuid no lake step carries, and with `--no-dry-run` delete them; it never calls a model. `:3164`
+- `--lake` / `--no-lake`: discover the steps to embed from the lake when it holds the corpus (default), or from the per-session files. `:3165`
+- `--corpus-root`: override the materialized corpus root. `:3166`
+- `--format`: output format. `:3167`
 
-A real run requires an explicit scope: a bare `atif-sql embed` exits `64` with a hint rather than starting an unbounded backfill. `:3313-3324`
+A real run requires an explicit scope: a bare `atif-sql embed` exits `64` with a hint rather than starting an unbounded backfill. `:3323-3334`
 
-Exit codes: `0` success, `64` missing `--limit` or `--all`, or an `ATIF_SQL_OUTPUT_DIMENSION` the provider can't emit, `70` runtime (a failure of the embedding provider, DuckDB, or Lance that a later run may not meet, such as a hosted provider that can't be reached, is out of quota, or answers nine requests in a row with another number of vectors than texts: safe to retry), `78` terminal state, where the store or its config needs operator action and unattended lanes suppress retries. A provider without its extra (`local` for `gemma`, `cohere` for `cohere-api`) and a vendor API whose key isn't set, or begins or ends with whitespace, exit `78` before the run downloads the `lance` extension, reads the corpus, or creates a store; the hint gives the install command or the variable to set, and the other providers as the other way out (`packages/atif-embed/src/atif_embed/infrastructure/providers.py:64-96`). A key or a model the provider refuses exits `78` on the first request. So does a store holding a Lance dataset the extension can't open, such as one whose newest manifest is cut short: embed stops before any text reaches the embedder, and the message names the store and says to restore it or move it aside (`packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:320-329`). `--prune-orphans` exits `78` (`lake_unavailable`) without a usable lake, and refuses to delete while a session of the corpus is pending a lake write. `packages/atif-cli/src/atif_cli/app.py:3218-3229`
+Exit codes: `0` success, `64` missing `--limit` or `--all`, or an `ATIF_SQL_OUTPUT_DIMENSION` the provider can't emit, `70` runtime (a failure of the embedding provider, DuckDB, or Lance that a later run may not meet, such as a hosted provider that can't be reached, is out of quota, or answers nine requests in a row with another number of vectors than texts: safe to retry), `78` terminal state, where the store or its config needs operator action and unattended lanes suppress retries. A provider without its extra (`local` for `gemma`, `cohere` for `cohere-api`) and a vendor API whose key isn't set, or begins or ends with whitespace, exit `78` before the run downloads the `lance` extension, reads the corpus, or creates a store; the hint gives the install command or the variable to set, and the other providers as the other way out (`packages/atif-embed/src/atif_embed/infrastructure/providers.py:64-96`). A key or a model the provider refuses exits `78` on the first request. So does a store holding a Lance dataset the extension can't open, such as one whose newest manifest is cut short: embed stops before any text reaches the embedder, and the message names the store and says to restore it or move it aside (`packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:320-329`). `--prune-orphans` exits `78` (`lake_unavailable`) without a usable lake, and refuses to delete while a session of the corpus is pending a lake write. `packages/atif-cli/src/atif_cli/app.py:3228-3239`
 
 ## Storage and schedule
 
@@ -946,13 +953,13 @@ atif-sql lake rebuild [OPTIONS]
 ```
 
 Load every corpus's per-session artifacts into a fresh lake, then swap it into place.
-`packages/atif-cli/src/atif_cli/lake.py:91`
+`packages/atif-cli/src/atif_cli/lake.py:127`
 
 Flags:
 
-- `--corpus-root`: a corpus to load; repeat for more. Default: every corpus the current lake holds, plus every directory under `ATIF_SQL_CORPUS_BASE` (default `~/.atif-sql/corpus`) that holds `sessions/`. `:93`
-- `--empty-corpus-root`: the spelling cyclopts gives an empty list. It selects the default, the same as leaving `--corpus-root` out. `:93`
-- `--lake-root`: the lake to rebuild. `:94`
+- `--corpus-root`: a corpus to load; repeat for more. Default: every corpus the current lake holds, plus every directory under `ATIF_SQL_CORPUS_BASE` (default `~/.atif-sql/corpus`) that holds `sessions/`. `:129`
+- `--empty-corpus-root`: the spelling cyclopts gives an empty list. It selects the default, the same as leaving `--corpus-root` out. `:129`
+- `--lake-root`: the lake to rebuild. `:130`
 - `--text-index` / `--no-text-index`: build the text index inside the new lake (default), installing DuckDB's `lance` extension first when it is missing. `--no-text-index` skips both, and the lake then has no index until a `materialize` pass builds one, which it does only where the extension is already installed.
 - `--format`: report format.
 
@@ -962,7 +969,9 @@ The text index is built inside the new lake from the rows just loaded, before th
 
 The report's `text_index` is `current` with the passage count, `extension_missing`, `behind` with the error when the build failed (the lake is in place, and the next `materialize` builds the index), or null with `--no-text-index`. The table form prints it as a `text index:` line.
 
-Exit codes: `0` done, `64` no corpus to load, or two corpora with the same directory name.
+A session whose stored document can't be loaded never stops the rebuild. The ATIF SDK refuses the document, or a value in it does not fit its column: the session is left out of every lake table, every other session is loaded, and the report says so. `refused` counts such sessions, `refused_sessions` lists each one's `corpus`, `session_id` and `reason`, each entry of `corpora` carries its own `refused` count beside `sessions`, and the table form prints one `REFUSED` line a session on stderr. A failure that is the machine's and not the document's (no memory, no disk, a file that can't be read) stops the rebuild instead, names the session it happened on, and leaves the previous lake in place. A rebuild also takes the sessions it loaded off the list an `ingest` corpus keeps of sessions owed to the lake.
+
+Exit codes: `0` the lake was rebuilt and holds every session, `64` no corpus to load, or two corpora with the same directory name, `65` `sessions_refused` (the lake was rebuilt and is in place, without the sessions the report lists), `78` `lake_unavailable` (the rebuild failed and the previous lake is unchanged: another writer held the lock past the timeout, or the machine ran out of memory or disk).
 
 ### `lake verify`
 
@@ -971,21 +980,21 @@ atif-sql lake verify [OPTIONS]
 ```
 
 Compare every session's lake rows with its per-session artifacts.
-`packages/atif-cli/src/atif_cli/lake.py:212`
+`packages/atif-cli/src/atif_cli/lake.py:287`
 
 Flags:
 
-- `--corpus-root`: verify only this corpus; repeat for more. Default: every corpus the lake holds. `:214`
-- `--empty-corpus-root`: the spelling cyclopts gives an empty list. It selects the default, the same as leaving `--corpus-root` out. `:214`
-- `--lake-root`: the lake to verify. `:215`
-- `--limit`: how many differences to list; all are counted. Default `20`. `:216`
-- `--format`: report format. `:217`
+- `--corpus-root`: verify only this corpus; repeat for more. Default: every corpus the lake holds. `:289`
+- `--empty-corpus-root`: the spelling cyclopts gives an empty list. It selects the default, the same as leaving `--corpus-root` out. `:289`
+- `--lake-root`: the lake to verify. `:290`
+- `--limit`: how many differences to list; all are counted. Default `20`. `:291`
+- `--format`: report format. `:292`
 
-Per table and session it compares the row count and an order-free content hash of the lake's rows against the same read from the per-session path. The report carries `clean`, `mismatched_sessions` and the first `--limit` mismatches.
+Per table and session it compares the row count and an order-free content hash of the lake's rows against the same read from the per-session path. The report carries `clean`, `mismatched_sessions` and the first `--limit` mismatches. A session whose stored document can't be loaded is a difference too, whether or not the lake holds rows for it: `refused` counts such sessions, `refused_sessions` lists the first `--limit` with their `corpus`, `session_id` and `reason`, and they count in `mismatched_sessions`. `lake rebuild` and `materialize` leave such a session out of the lake, and without this a lake that lacks a session would verify as clean.
 
 It then holds the text index to the lake: per session, the number of passages the index stores and an order-free hash of them, against the passages the lake's rows make under the same statement that fills the index (`packages/atif-duck/src/atif_duck/infrastructure/text_index.py`, `verify_text_index`). The report's `text_index` object carries the index's `state`, `compared`, `clean`, and its own `mismatched_sessions` and `mismatches`, each with `lake_passages` and `stored_passages`. An index that is `behind` differs by the sessions it has not taken, and `atif-sql materialize` catches it up. With no index, or without the `lance` extension, nothing is compared, `compared` is false, and the index does not count against `clean`.
 
-Exit codes: `0` clean, `65` `lake_mismatch` (some session differs, in the lake or in the text index), `78` `lake_unavailable` (no lake, or its schema is stale).
+Exit codes: `0` clean, `65` `lake_mismatch` (some session differs or was refused, in the lake or in the text index), `78` `lake_unavailable` (no lake, or its schema is stale).
 
 ### `lake status`
 
@@ -994,12 +1003,12 @@ atif-sql lake status [OPTIONS]
 ```
 
 Report the lake: present, schema current, corpora, snapshots, files, last write.
-`packages/atif-cli/src/atif_cli/lake.py:342`
+`packages/atif-cli/src/atif_cli/lake.py:430`
 
 Flags:
 
-- `--lake-root`: the lake to report on. `:344`
-- `--format`: report format. `:345`
+- `--lake-root`: the lake to report on. `:432`
+- `--format`: report format. `:433`
 
 It reads the published reader catalog, so it never waits on a writer. A missing lake is a normal answer (`present: false`), not an error.
 
@@ -1012,14 +1021,14 @@ atif-sql lake compact [OPTIONS]
 ```
 
 Merge small files, expire old snapshots, and remove the files nothing references.
-`packages/atif-cli/src/atif_cli/lake.py:400`
+`packages/atif-cli/src/atif_cli/lake.py:488`
 
 Flags:
 
-- `--expire-older-than-days`: expire snapshots older than this; default `ATIF_SQL_LAKE_EXPIRE_DAYS`, else `30`. Files only expired snapshots referenced are removed once they are an hour old, so a reader in flight keeps every file it names. `:402`
-- `--memory-limit`: DuckDB's memory budget for the run, as a size such as `2GiB` or `1500MB`, instead of the one derived from the host and cgroup. The writer's own 2 GiB ceiling still applies. The nightly refresh lane passes one that fits its memory scope. `:403`
-- `--lake-root`: the lake to compact. `:404`
-- `--format`: report format. `:405`
+- `--expire-older-than-days`: expire snapshots older than this; default `ATIF_SQL_LAKE_EXPIRE_DAYS`, else `30`. Files only expired snapshots referenced are removed once they are an hour old, so a reader in flight keeps every file it names. `:490`
+- `--memory-limit`: DuckDB's memory budget for the run, as a size such as `2GiB` or `1500MB`, instead of the one derived from the host and cgroup. The writer's own 2 GiB ceiling still applies. The nightly refresh lane passes one that fits its memory scope. `:491`
+- `--lake-root`: the lake to compact. `:492`
+- `--format`: report format. `:493`
 
 The report carries the data file and snapshot counts before and after. If a merge runs out of memory nothing was published, so readers keep the previous catalog and the next run starts over.
 
@@ -1097,7 +1106,7 @@ To keep the free lanes and drop the paid ones:
 */10 * * * * flock -n "$HOME/.atif-sql-codex.lock" "$HOME/.local/bin/atif-sql" materialize --agent codex >> "$HOME/.atif-sql-materialize.log" 2>&1
 ```
 
-`flock -n` skips a tick while the previous pass is still running. `materialize` takes no lock of its own (`packages/atif-corpus/src/atif_corpus/application/materialize.py:983-987`), and the script treats two passes over one corpus at once as unsafe (`scripts/atif-sql-refresh.sh:63-67`). The full path is there because cron's `PATH` doesn't hold `~/.local/bin`, where `uv tool install` puts the command. These lines give up everything the script adds:
+`flock -n` skips a tick while the previous pass is still running. `materialize` takes no lock of its own (`packages/atif-corpus/src/atif_corpus/application/materialize.py:991-995`), and the script treats two passes over one corpus at once as unsafe (`scripts/atif-sql-refresh.sh:63-67`). The full path is there because cron's `PATH` doesn't hold `~/.local/bin`, where `uv tool install` puts the command. These lines give up everything the script adds:
 
 - the memory ceiling of the lane;
 - the extra corpora of `ATIF_SQL_EXTRA_CONFIG_DIRS`;
@@ -1107,7 +1116,7 @@ To keep the free lanes and drop the paid ones:
 
 To keep the `llm` lane and bound what it spends:
 
-- A ceiling set in the crontab doesn't do it. `ATIF_SQL_LLM_MAX_SESSIONS_PER_RUN` and `ATIF_SQL_LLM_MAX_COST_USD_PER_RUN` change nothing in the lane, because the script passes both flags and a flag wins over its variable (`packages/atif-cli/src/atif_cli/app.py:2956-2959`). The script has no setting for either number.
+- A ceiling set in the crontab doesn't do it. `ATIF_SQL_LLM_MAX_SESSIONS_PER_RUN` and `ATIF_SQL_LLM_MAX_COST_USD_PER_RUN` change nothing in the lane, because the script passes both flags and a flag wins over its variable (`packages/atif-cli/src/atif_cli/app.py:2966-2969`). The script has no setting for either number.
 - Change the two numbers on that line in your copy of the script (`scripts/atif-sql-refresh.sh:949`).
 - Or leave the `llm` line out and schedule `analyze` yourself, with the ceiling on the line:
 

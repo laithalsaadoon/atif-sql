@@ -136,11 +136,11 @@ is the one member permitted to import a sibling: atif-models and nothing else (`
 
 `register(con, corpus_root)` binds a DuckDB connection to one corpus and exposes the core views and
 macros (`packages/atif-duck/src/atif_duck/domain/catalog.py:32`,
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2481`). The raw relations under the
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2526`). The raw relations under the
 views are views over the lake's tables when the caller attached a lake, and readers over the
-per-session files otherwise (`:2572-2577`). The rest registers over them in one order: the views,
+per-session files otherwise (`:2617-2622`). The rest registers over them in one order: the views,
 the embeddings surface, the macros, the authorship surface, `find_text`, then the analytics views
-and macros (`:2578-2594`). Those names are not introspected
+and macros (`:2623-2639`). Those names are not introspected
 at runtime: a static catalog answers `atif-sql schema` in under 50 ms with no DuckDB bind, and two
 drift tests assert it column-for-column against `DESCRIBE` and signature-for-signature against the
 DDL (`packages/atif-duck/src/atif_duck/domain/catalog.py:3`). The analytics views and
@@ -151,10 +151,10 @@ macros register separately, each only when its backing parquet is populated, bec
 it carries no layers contract (`pyproject.toml:577`).
 
 - `packages/atif-duck/src/atif_duck/infrastructure/registry.py`: the raw readers
-  (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:701`), most of the core views
-  (`:1129`) and macros (`:2164`), and the Lance attach path (`:1848`). The `subagents` view lists
-  a Codex sub-agent session under the session that spawned it (`:1599-1604`), and the `transcript`
-  table macro returns the rows `read` prints (`:2397`).
+  (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:710`), most of the core views
+  (`:1174`) and macros (`:2209`), and the Lance attach path (`:1893`). The `subagents` view lists
+  a Codex sub-agent session under the session that spawned it (`:1644-1649`), and the `transcript`
+  table macro returns the rows `read` prints (`:2442`).
 - `packages/atif-duck/src/atif_duck/domain/raw_readers.py`: the raw relation names and
   column shapes the registry binds and the lake stores, so neither declares them twice.
 - `packages/atif-duck/src/atif_duck/domain/lake.py`: the lake's tables, partition specs and
@@ -179,8 +179,8 @@ it carries no layers contract (`pyproject.toml:577`).
   (`packages/atif-duck/src/atif_duck/infrastructure/lake_sessions.py:82`).
 - `packages/atif-duck/src/atif_duck/infrastructure/columnar.py`: `ColumnarArtifactProducer` types
   one session's decoded trajectory into five Parquet files in bounded memory
-  (`packages/atif-duck/src/atif_duck/infrastructure/columnar.py:450`). The lake loader stages every
-  session through it; materialize writes no per-session Parquet.
+  (`packages/atif-duck/src/atif_duck/infrastructure/columnar.py:452`). The lake loader runs its
+  events half for each ATIF v1 session it stages; materialize writes no per-session Parquet.
 - `packages/atif-duck/src/atif_duck/infrastructure/projections.py`: the step-level column
   expressions, written once for the registry's JSON readers and the columnar producer so the two
   agree (`packages/atif-duck/src/atif_duck/infrastructure/projections.py:88`).
@@ -254,9 +254,9 @@ The composition root: it declares five of its six siblings as `==`-pinned depend
 (`packages/atif-cli/pyproject.toml:32-36`) and wires every cross-package seam: the `ConverterPort`
 adapter, the clock, version pins, the DuckDB connection (`packages/atif-cli/src/atif_cli/app.py:7-9`).
 The commands hang off one cyclopts `App`: nine `@app.command` functions from `convert`
-(`packages/atif-cli/src/atif_cli/app.py:819`) to `schema` (`:4186`); `read`, `find`, `sessions`,
+(`packages/atif-cli/src/atif_cli/app.py:819`) to `schema` (`:4196`); `read`, `find`, `sessions`,
 and `describe`, each registered from its own module; and the `cron`, `lake`, and `corpus` sub-apps
-(`:156-168`), with `main` (`:4416`) exposed as the single console script named `atif-sql`
+(`:156-168`), with `main` (`:4426`) exposed as the single console script named `atif-sql`
 (`pyproject.toml:75`). Heavy imports (duckdb, the ATIF models through
 atif-converter, pydantic through atif-corpus) are deferred into the command bodies that use them so
 `schema`, `--help`, and `--version` stay on a lean import graph that a fresh-interpreter test pins
@@ -267,14 +267,14 @@ atif-converter, pydantic through atif-corpus) are deferred into the command bodi
 private spill area, and the individual files the views read, turns external access off, and locks
 the configuration. `_refused_statement_kinds` (`:614`) then holds the statement to an allowlist of
 kinds (`:592`), so a kind outside it, or one the Python binding has no name for, is refused before
-anything runs. `registered_connection` (`:2670`) is the same connection without the sandbox, for
+anything runs. `registered_connection` (`:2680`) is the same connection without the sandbox, for
 the commands that run statements the CLI wrote. Every command that opens the catalog, and
 `analyze`, first refuses to run as uid 0 (`:534`).
 
 Failures resolve to stable exit codes. 64 means the call has to change. 65 means a name or a
 datum isn't there. 70 is a runtime failure or a statement the sandbox refuses, 77 is a run as
 root, and 78 is a state an operator has to fix. 2 marks an empty session or an empty embeddings
-store (`packages/atif-cli/src/atif_cli/errors.py:30-79`). The table lives in a pure
+store (`packages/atif-cli/src/atif_cli/errors.py:30-82`). The table lives in a pure
 taxonomy module, apart from the driver-dependent classifier
 (`packages/atif-cli/src/atif_cli/duck_errors.py:36`), so the lean path never imports duckdb.
 
@@ -337,7 +337,7 @@ taxonomy module, apart from the driver-dependent classifier
   atif-converter's two use cases, one per agent, to atif-corpus's port, the one place allowed to
   import both (`packages/atif-cli/src/atif_cli/converter_adapter.py:80`).
 - `packages/atif-cli/src/atif_cli/errors.py`: `EXIT_CODES` and the `ClassifiedError` shape,
-  pure and free of any `atif_*` import (`packages/atif-cli/src/atif_cli/errors.py:30`, `:107`).
+  pure and free of any `atif_*` import (`packages/atif-cli/src/atif_cli/errors.py:30`, `:110`).
 - `packages/atif-cli/src/atif_cli/__main__.py`: `python -m atif_cli` reaching the same `main`
   (`packages/atif-cli/src/atif_cli/__main__.py:5`).
 - `packages/atif-cli/src/atif_cli/__init__.py`: package docstring only
@@ -457,7 +457,7 @@ per-session reader otherwise.
 ## atif-corpus
 
 One materialization pass is sweep, scan, plan, convert, write, advance watermark, and `materialize` is
-that pass (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1501`). The decision half
+that pass (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1509`). The decision half
 is pure: the domain never stats a file and never reads a clock, so `build_plan` partitions scanned
 sessions into to-materialize, up-to-date, and skipped-live deterministically from mtimes in epoch
 nanoseconds plus an injected now (`packages/atif-corpus/src/atif_corpus/domain/sessions.py:218`). The
@@ -482,8 +482,8 @@ The agent enum itself is an AST-pinned twin of the converter's, since the indepe
 forbids the import (`packages/atif-corpus/src/atif_corpus/domain/agents.py:25`).
 
 - `packages/atif-corpus/src/atif_corpus/application/materialize.py`: the pass itself
-  (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1501`), the report value object
-  (`:221`), and the public `read_watermark` its consumers call (`:425`).
+  (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1509`), the report value object
+  (`:221`), and the public `read_watermark` its consumers call (`:433`).
 - `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py`: the only place this
   member stats the source corpus
   (`packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:5`); `SourceScan` keeps a

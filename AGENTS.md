@@ -607,18 +607,39 @@ copy of the queryable rows:
   A session stored as an ATIF v2 document (`trajectory.atif.jsonl`) is read
   as it is. A session stored as an ATIF v1 trajectory, which is every session
   the converter wrote, goes through the v1 ingestion path
-  (`infrastructure.atif_documents.records_from_v1`) and also gets the five
-  columnar files, which hold its `session_events` rows. Either way the
-  session's spine rows are built in Python and typed by DuckDB into five
-  parquet files (`infrastructure.spine_stage`), which the registry binds as
-  the raw spine relations (`register_raw(stage_columnar=...)`). A session's
-  own old-layout parquet is never read here. A document the SDK refuses, or
-  one a column can't type, fails the batch and names the session. DuckDB's own
+  (`infrastructure.atif_documents.records_from_v1`) and also gets
+  `session_events.parquet`, the one columnar file that isn't derived from the
+  trajectory. Either way the session's spine rows are built in Python and
+  typed by DuckDB into five parquet files (`infrastructure.spine_stage`), a
+  row group of a few megabytes at a time, which the registry binds as the raw
+  spine relations (`register_raw(stage_columnar=...)`). When the loader
+  stages, the registry reads nothing else for a session: no JSON reader, no old-layout
+  parquet, and the four relations the views read are the compatibility
+  `SELECT`s over the staged rows. DuckDB's own
   JSON reader can't be the load path: on the
-  largest sessions it needs more than the writer's whole memory cap. The
-  rows the views return from the lake are the ones the JSON reader yields
-  (`test_compat_views.py::TestExactness`,
-  and `test_compressed_layout.py::TestStagedLoad`). `ATIF_SQL_LAKE_STAGE_WORKERS`
+  largest sessions it needs more than the writer's whole memory cap. For a
+  session the converter wrote, the rows the views return from the lake are
+  the ones the JSON reader yields (`test_compat_views.py::TestExactness`,
+  and `test_compressed_layout.py::TestStagedLoad`), with the three
+  differences "The ATIF v2 spine" lists.
+- A session that can't be loaded: staging one session runs inside one guard,
+  from reading its document to writing its parquet. A failure the document
+  causes (the SDK refuses it, its text can't be written, the row builder
+  can't place it, a column can't type a value) REFUSES that session. It is
+  left out of every lake table, `session_meta` included, its old rows go
+  with its batch, and every other session loads. `rebuild`, the sink and
+  `verify` carry the refused sessions in their reports as `RefusedSession`
+  (corpus, session id, reason). `lake rebuild` and `ingest` print them and
+  exit 65 `sessions_refused`, `materialize` prints `lake_refused` and stays
+  0, and `lake verify` counts a refused session as a difference, so a lake
+  that lacks a session never verifies clean. A stale lake is rebuilt once,
+  around them. A failure that is the machine's (no memory, no disk, a file
+  that can't be read) raises `SessionStagingError` with the session's id and
+  stops the load, because refusing would refuse every session after it and
+  swap in an empty lake. What is read outside staging still fails its batch:
+  a session's `edges.jsonl`, `loss_report.json` and `meta.json` are read by
+  DuckDB for the whole batch, and a value one of them can't type stops the
+  load. `ATIF_SQL_LAKE_STAGE_WORKERS`
   stages a batch on a spawn-context process pool; the files, and so the
   inserted rows, don't depend on it. A dead process's `.load-<pid>` is swept
   like `.rebuild-<pid>`.
@@ -786,10 +807,32 @@ project's own, `extensions`.
   minor adds can't collide with one: `lake_step_id` (the step's number across
   the session, which is `step_id` in the `steps` view, because a v2 `step_id`
   restarts in every trajectory), `lake_ts` (the owning step's start in UTC),
-  `lake_depth`, `lake_session_root` and `lake_document_path`. Each is derived
-  at load from the same document.
-- Nothing is dropped. `domain.spine_rows` walks every record beside its
-  table's column types. A key the table has a column or a struct field for
+  `lake_depth`, `lake_session_root`, `lake_document_path`, and four that make
+  a session out of trajectories. `lake_step_key` and `lake_action_key` are a
+  step's and an action's key across the session: ATIF v2 makes an `event_id`
+  and an `action_id` unique inside one trajectory only, so the key is the id
+  where the session's own steps hold it once and `<trajectory_id>:<id>`
+  otherwise (and for a copied step; a step with no event id is
+  `<trajectory_id>:step-<n>`). `lake_parent_action_key` is the key of the
+  action that spawned a trajectory. `lake_subagent_id` is the nearest
+  trajectory, a step's own or an ancestor, whose `parent_reason` is
+  `subagent`. A trajectory upgraded from ATIF v1 keeps every id as it is:
+  those are the ids its session is embedded and narrated under. Each column
+  is derived at load from the same document.
+- `lake_step_id` is stable for a session the converter wrote, which states
+  each step's number. For an ingested session it is assigned at load, 1, 2, 3
+  and on over the trajectories in the order their records were first read and
+  each one's steps in `step_id` order: it orders a session root first and not
+  by time, and when a trajectory that was read earlier gains a step, every
+  later trajectory's numbers shift. A printed `atif://...#from-to` reference
+  to an ingested session can go stale when the session is ingested again.
+- The lake's spine tables carry upstream's columns, types and order, and not
+  its `NOT NULL` constraints (`trajectory_id`, `step_id`, `source`,
+  `action_id`, `name`, `agent`, `schema_version`): a reader accepts documents
+  the strict schema rejects, and the drift tests compare types and order
+  only.
+- What a document holds is kept, with two stated exceptions. `domain.spine_rows`
+  walks every record beside its table's column types. A key the table has a column or a struct field for
   goes there, `step.actions[]` becomes `actions` rows with `step_id` and
   `action_index`, a top-level `extension` record becomes an `extensions` row
   keyed by its namespace, and a key with no place (a field a later ATIF minor
@@ -797,16 +840,31 @@ project's own, `extensions`.
   `io.github.laithalsaadoon.atif-sql.unmapped` that names the record, the
   path and the value. DuckDB's typed JSON reader skips a key the declared
   struct lacks without an error, which is why the walk comes first.
+  The `meta` record's members other than `schema_version`, `document_type`
+  and `manifest` are one `extensions` row under
+  `io.github.laithalsaadoon.atif-sql.meta`. The two exceptions: the `meta`
+  record's `manifest` isn't kept, because it's a preview of the file's own
+  records and a stored document is upserted record by record, which would
+  leave it stale; and a record of an unknown type isn't kept, because the
+  `atif` reader removes it before the row builder sees the document.
   `packages/atif-duck/tests/test_spine_no_drop.py` reads the staged tables
-  back and compares every non-null leaf, over upstream's documents and over
-  documents Hypothesis builds from the column types, and shows the check
-  failing when the router is taken away.
+  back and compares every non-null leaf, the `meta` record's included, over
+  upstream's documents and over documents Hypothesis builds from the column
+  types, and shows the check failing when the router, or the meta row, is
+  taken away.
 - The SDK carries the reader's duties: a document is recognized by its first
   line and never by its name, a record of an unknown type is skipped, steps
   may be interleaved across trajectories, and an integer may arrive as a
-  decimal string. A line may be 128 MiB here (the specification's floor is
-  16 MiB). Sessions are upserted on `session_id`, trajectories on
-  `trajectory_id`, steps on `(trajectory_id, step_id)`.
+  decimal string. The lake's loader reads a corpus's own documents under
+  raised bounds, 128 MiB a line (the specification's floor is 16 MiB) and
+  8 GiB a document. `atif-sql ingest` reads a file from elsewhere under the
+  default bounds of the SDK unless `--raise-limits` is given, stops reading one byte
+  past the bound, and reads back each session's document through the
+  loader's reader before it stores it, so the corpus never holds a document
+  the loader refuses. Sessions are upserted on `session_id`, trajectories on
+  `trajectory_id`, steps on `(trajectory_id, step_id)`. The session key holds
+  no producer: two tools that both write `sess-1` are one session, and where
+  two files of one run hold the same trajectory the later path wins.
 - The v1 ingestion path (`domain.v1_bridge`,
   `infrastructure.atif_documents.records_from_v1`). `upgrade_v1` is lossless
   and knows nothing of what the converter keeps in `extra`, so two passes sit
@@ -829,11 +887,32 @@ project's own, `extensions`.
   did and a native v2 document fills the same column from its typed field.
   The module's docstring has the table. `images`, `origin`, `is_meta`,
   `interrupted` and `llm_call_count` have no v2 source and are NULL (or
-  false) for a native document. `tool_use_id` is `action_id`.
-  `packages/atif-duck/tests/test_compat_views.py` holds the lake's rows to
-  the v1 readers' row for row, and pins by name and type the columns that
-  programs outside this repository select (`CONSUMER_COLUMNS`): change one
-  and that test fails first.
+  false) for a native document. What a native document derives:
+  `tool_use_id` is `lake_action_key` and the embedding key `lake_step_key`;
+  `is_sidechain` and `agent_id` follow lineage (`lake_subagent_id`), so a
+  `continuation`, `fork`, `retry` or `rewind` child carries on its parent's
+  thread and isn't a subagent; a step a self-contained child copied from its
+  parent (`original_trajectory_id` set) is in `atif_steps` and not in
+  `steps`, `tool_calls` or `tool_results`, so it's counted once;
+  `sessions.total_cost_usd` is the session record's total, else the
+  trajectories' totals summed (NULL when one has none) less the copied
+  steps' cost; an action with `error` set and no `errored` flag is a failed
+  result; a `data` output part keeps its payload in `content`. A discarded
+  `retry` or `rewind` branch stays in `steps`, as the converter leaves one in
+  a v1 session: the views don't tell an abandoned branch from the one that
+  was kept.
+  `packages/atif-duck/tests/test_compat_views.py` holds the lake's rows for a
+  session the converter wrote to the v1 readers', every column of the four
+  relations, and pins by name and type the columns that programs outside
+  this repository select (`CONSUMER_COLUMNS`): change one and that test fails
+  first. Three things differ between the two read paths for such a session,
+  on purpose. A v1 result whose `content` is JSON `null` reads as JSON `null`
+  from the files and as SQL NULL from the lake. The views that select a call
+  by `canonical.type` hold rows from the lake that the per-session path, which
+  has no overlay, doesn't: a Codex session gains rows in `todo_events` and
+  `todo_state_current` (its `update_plan` calls) and in `subagent_spawns`
+  (its `spawn_agent` calls). And a session the lake's loader refuses is in
+  the files and not in the lake.
 - Canonical kinds (`domain.canonical_gap`). `todo_events`, `task_creations`,
   `task_updates`, `skill_invocations` and `subagent_spawns` select a call by
   `canonical.type`, so a Codex plan (`update_plan`) is a to-do and a Codex
@@ -841,11 +920,20 @@ project's own, `extensions`.
   it matched before, because the per-session path has no overlay. The
   overlay comes from the SDK's `BuiltinActionNormalizer`, then from
   atif-sql's rules for the calls it leaves untyped. One rule runs before the
-  SDK's table: a Codex code-mode `exec` is a `script_exec`, not a
-  `shell_command`, and its nested `exec_command` calls are child actions, so
-  a command is counted once. Every overlay the loader adds names the table
+  SDK's table, for a trajectory whose agent is Codex and no other: a Codex
+  code-mode `exec` is a `script_exec`, not a `shell_command`, and its nested
+  `exec_command` calls are child actions, so a command is counted once.
+  Another producer's `exec` gets what the SDK's table says. The catalog's
+  example mappings for `multi` name code-mode action batches, so
+  `script_exec` departs from the catalog's example on purpose: `multi` would
+  hold the nested calls a second time, and they're rows of their own, linked
+  by `parent_action_id`. Every overlay the loader adds names the table
   that made it in `canonical.extensions`, and an overlay a producer wrote is
-  never replaced. Bump `NORMALIZER_VERSION` with any change to a rule.
+  never replaced. The stamp names the table that typed the call: the v1
+  ingestion path's second pass then copies a recorded `exit_code` into a
+  `shell_command` or `script_exec` overlay, so an overlay stamped as the
+  SDK table's can hold an exit code that table didn't write. Bump
+  `NORMALIZER_VERSION` with any change to a rule.
 - The per-session path (no lake, or `--no-lake`) still parses ATIF v1
   trajectories with DuckDB's JSON reader. It has no spine rows and no
   canonical overlay, and it does not read a session stored as an ATIF v2

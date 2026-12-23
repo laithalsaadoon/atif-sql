@@ -111,12 +111,12 @@ missing cost, not as an error.
 
 The composition root, and the only module that imports the other members together
 (`packages/atif-cli/src/atif_cli/app.py:3-9`). It has more commits than any other source file: 34,
-ten of them in the window. Its uncovered units sit in `status` (`:1702-1954`, the table rendering at
-`:1890-1916`), in `registered_connection` (`:2670-2781`), which every reading command opens the
-catalog through, and in `materialize` (`:1040-1238`). Two of those gaps are error paths a user meets:
-the exit 78 refusal when a pass is aimed at the other agent's corpus (`:1206-1215`), and the exit 64
-for a malformed `ATIF_SQL_QUERY_MEMORY_LIMIT` or `ATIF_SQL_QUERY_THREADS` (`:2721-2730`). It builds
-no SQL text of its own: `search_rows` (`:3990`) binds its values as parameters.
+ten of them in the window. Its uncovered units sit in `status` (`:1712-1964`, the table rendering at
+`:1900-1926`), in `registered_connection` (`:2680-2791`), which every reading command opens the
+catalog through, and in `materialize` (`:1050-1248`). Two of those gaps are error paths a user meets:
+the exit 78 refusal when a pass is aimed at the other agent's corpus (`:1216-1225`), and the exit 64
+for a malformed `ATIF_SQL_QUERY_MEMORY_LIMIT` or `ATIF_SQL_QUERY_THREADS` (`:2731-2740`). It builds
+no SQL text of its own: `search_rows` (`:4000`) binds its values as parameters.
 
 ### `atif_analytics.application.use_cases.friction`
 
@@ -182,9 +182,9 @@ The materialize pass (`packages/atif-corpus/src/atif_corpus/application/material
 the pool worker's setup and task functions (`:816-862`), which run in spawned processes that the
 coverage run does not follow (`pyproject.toml:651`), so they read as missed although the pool tests
 execute them. The gaps that are real are the arm at
-`packages/atif-corpus/src/atif_corpus/application/materialize.py:1253-1258`, for a session with no
+`packages/atif-corpus/src/atif_corpus/application/materialize.py:1261-1266`, for a session with no
 source and an unreadable metadata file, and the failure of a re-conversion from the archive
-(`:1756-1762`).
+(`:1764-1770`).
 
 ### `atif_analytics.infrastructure.parquet_cache`
 

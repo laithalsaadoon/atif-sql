@@ -50,44 +50,44 @@ flowchart TD
    the default source and corpus roots with it
    (`packages/atif-corpus/src/atif_corpus/infrastructure/settings.py:98`, `:111`).
    One corpus holds one agent, and the `sessions` view names it in its `agent` column
-   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1198`).
+   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1243`).
 2. **Conversion.** `materialize` finds the session files, leaves alone any written in the last
    300 seconds (`packages/atif-corpus/src/atif_corpus/infrastructure/settings.py:105`),
    converts each changed session once, and swaps the session's whole directory into the corpus,
    so a reader sees a complete session or, for an instant while one is replaced, none
    (`packages/atif-corpus/src/atif_corpus/infrastructure/atomic.py:165`). A
    session that fails to convert is recorded and the pass goes on
-   (`packages/atif-corpus/src/atif_corpus/application/materialize.py:794`). The loss report
+   (`packages/atif-corpus/src/atif_corpus/application/materialize.py:802`). The loss report
    beside each trajectory counts what conversion dropped, as members of `FidelityGap` and
    `CodexFidelityGap`
    (`packages/atif-converter/src/atif_converter/domain/fidelity.py:92`,
    `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:91`).
 3. **Subagents.** A Claude Code subagent is part of its session: its steps sit in the session's
    step list and carry an `agent_id` that names the subagent
-   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1575`). A Codex sub-agent writes
+   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1620`). A Codex sub-agent writes
    a rollout of its own, so it is a session of its own. The conversion drops the copy of the
    parent's turns that such a rollout opens with, and the child names its parent in
    `agent.extra.parent_thread_id`
    (`packages/atif-converter/src/atif_converter/domain/codex_conversion.py:31-37`). The
    `subagents` view lists each such session under the session that spawned it
-   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1599-1604`).
+   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1644-1649`).
 4. **The lake.** One DuckLake, a DuckDB catalog over Parquet files, holds every corpus.
    `lake rebuild` creates it from the corpora, and from then on `materialize` replaces each
    converted session's rows in it through `SessionSink`, an interface atif-corpus declares and
    atif-duck implements (`packages/atif-corpus/src/atif_corpus/domain/ports.py:155`,
-   `packages/atif-duck/src/atif_duck/infrastructure/lake.py:972`). A reader attaches a published
+   `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1102`). A reader attaches a published
    read-only copy of the lake's catalog. When the lake is absent, stale, or doesn't hold the
    corpus, the reader prints one warning and reads the per-session files
-   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1137`).
+   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1292`).
 5. **Views and macros.** Every view and macro name is declared in one static catalog
    (`packages/atif-duck/src/atif_duck/domain/catalog.py:32`), which is what `schema` prints and
    what the tested `examples` are derived from. `register` binds them on a connection in a fixed
    order, because each stage binds against the one before it
-   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2572-2594`).
+   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2617-2639`).
 6. **Asking.** `sessions`, `find`, `read`, and `describe` run statements the CLI wrote, with
    every value bound (`describe` has no values and names only a view the static catalog lists),
    on a connection that `registered_connection` prepares
-   (`packages/atif-cli/src/atif_cli/app.py:2670`). `query` runs the caller's SQL, so it locks the
+   (`packages/atif-cli/src/atif_cli/app.py:2680`). `query` runs the caller's SQL, so it locks the
    connection first: file access is limited to the files the views read, the configuration is
    frozen, and a statement whose kind is outside an allowlist exits 70 before anything runs
    (`packages/atif-cli/src/atif_cli/app.py:592`, `:663`). `search` ranks stored step embeddings
@@ -109,10 +109,10 @@ the model on this machine.
 
 | Command | Calls | Sends | Guard |
 | --- | --- | --- | --- |
-| `analyze` (classify, conflicts, friction, perceived) | A language model on the host `ATIF_SQL_LLM_HOST` selects, which is Amazon Bedrock by default and can be the OpenAI, Anthropic, or Gemini API (`packages/atif-models/src/atif_models/infrastructure/settings.py:56`) | The person's turns and the agent's, each tool call's name and the first 400 characters of its arguments, and each tool result as its length only (`packages/atif-analytics/src/atif_analytics/domain/transcript.py:68`, `:396`) | A dry run unless `--no-dry-run` (`packages/atif-cli/src/atif_cli/app.py:2980`), then at most 50 sessions per stage, and no new call once spend passes 25 USD per run (`packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:88`, `:93`, `packages/atif-analytics/src/atif_analytics/application/analyze.py:201`) |
+| `analyze` (classify, conflicts, friction, perceived) | A language model on the host `ATIF_SQL_LLM_HOST` selects, which is Amazon Bedrock by default and can be the OpenAI, Anthropic, or Gemini API (`packages/atif-models/src/atif_models/infrastructure/settings.py:56`) | The person's turns and the agent's, each tool call's name and the first 400 characters of its arguments, and each tool result as its length only (`packages/atif-analytics/src/atif_analytics/domain/transcript.py:68`, `:396`) | A dry run unless `--no-dry-run` (`packages/atif-cli/src/atif_cli/app.py:2990`), then at most 50 sessions per stage, and no new call once spend passes 25 USD per run (`packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:88`, `:93`, `packages/atif-analytics/src/atif_analytics/application/analyze.py:201`) |
 | `analyze --narrate` | The same | Each window's steps, with tool arguments at 1,200 characters and the first 300 and last 200 characters of each tool result (`packages/atif-analytics/src/atif_analytics/domain/narration.py:205-220`) | Off unless the flag is given (`packages/atif-analytics/src/atif_analytics/application/analyze.py:81`) |
 | `analyze --review` | The same host. With no model or family set on the default host, the review model is `claude-sonnet-5-5` and the narrate model is `gpt-6-luna`, so the reviewer comes from another vendor than the narrator. On a host that does not serve that review model, review runs its size in the configured family (`packages/atif-models/src/atif_models/infrastructure/settings.py:130`, `:159-174`) | A session's narrations, then the steps of the windows it opens, with tool arguments at 2,000 characters and the first 1,500 and last 1,500 characters of each tool result (`packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:161-165`) | Off unless the flag is given (`packages/atif-analytics/src/atif_analytics/application/analyze.py:82`) |
-| `embed` | The selected one of five embedding providers, which are EmbeddingGemma 2 on this machine (`gemma`), Cohere Embed v4 on Amazon Bedrock (`cohere`), and the OpenAI, Gemini, and Cohere API (`openai`, `google`, `cohere-api`) (`packages/atif-embed/src/atif_embed/domain/provider_table.py:115-228`) | Step messages. Under `gemma` they stay on this machine, and under each of the other four they go to that provider's host | Refuses a real run without `--limit` or `--all` (`packages/atif-cli/src/atif_cli/app.py:3313`) |
+| `embed` | The selected one of five embedding providers, which are EmbeddingGemma 2 on this machine (`gemma`), Cohere Embed v4 on Amazon Bedrock (`cohere`), and the OpenAI, Gemini, and Cohere API (`openai`, `google`, `cohere-api`) (`packages/atif-embed/src/atif_embed/domain/provider_table.py:115-228`) | Step messages. Under `gemma` they stay on this machine, and under each of the other four they go to that provider's host | Refuses a real run without `--limit` or `--all` (`packages/atif-cli/src/atif_cli/app.py:3323`) |
 | `search --mode dense`, `search --mode hybrid` | The same provider | The query text, which stays on this machine under `gemma` | One embedding per call (`packages/atif-embed/src/atif_embed/application/embed.py:312`). The default `lexical` mode embeds nothing |
 
 `ATIF_SQL_SESSION_TEXT_TOOL_RESULT_BODIES=true` makes the first row send tool result text too,
@@ -141,18 +141,18 @@ documentation, none measured against a live endpoint
 
 Three downloads also reach the network, each once, and send no session data. `lake rebuild`
 installs DuckDB's `ducklake` extension when it is missing
-(`packages/atif-cli/src/atif_cli/lake.py:165`). A real `embed` run, a real
+(`packages/atif-cli/src/atif_cli/lake.py:216`). A real `embed` run, a real
 `embed --prune-orphans`, or `embed --install-extension` installs DuckDB's `lance` extension
-(`packages/atif-cli/src/atif_cli/app.py:3337`, `:3403`, `:3298-3300`). The first Gemma run
+(`packages/atif-cli/src/atif_cli/app.py:3347`, `:3413`, `:3308-3310`). The first Gemma run
 downloads the model, 207 MB or 1,117 MB by variant, from Hugging Face
 (`packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:29-35`). No command that reads
 asks for an install: each one loads `ducklake` and `lance` only after checking that the
 extension is already installed
-(`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1154-1155`,
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1817-1828`). `query`, `sessions`,
+(`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1309-1310`,
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1862-1873`). `query`, `sessions`,
 `find`, `read`, and `describe` also switch DuckDB's extension auto-install off
 (`packages/atif-cli/src/atif_cli/app.py:512-513`). `search` opens a connection of its own and
-does not apply that setting (`:3808`).
+does not apply that setting (`:3818`).
 
 The schedule that `cron install` prints has three lanes
 (`packages/atif-cli/src/atif_cli/cron.py:53-57`), and two of them can call a paid model. `cron install`
@@ -180,7 +180,7 @@ Everything is a file under the home directory. `<corpus>` is one agent's corpus 
 
 The corpus is the source of truth, and the lake is rebuilt from it. The corpus never deletes a
 session: when a source file disappears, the session stays and its `meta.json` records that the
-source is gone (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1217`).
+source is gone (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1225`).
 `ATIF_SQL_SOURCE_ROOT`, `ATIF_SQL_CORPUS_ROOT`, and `ATIF_SQL_LAKE_ROOT` move the three roots.
 
 ## How the packages fit
@@ -203,14 +203,14 @@ an independence contract that forbids `atif-converter`, `atif-corpus`, `atif-duc
 `atif-models`, and `atif-embed` from importing each other (`:630`), and a forbidden contract
 that limits `atif-analytics` to `atif-models` alone among the members (`:635`). `atif-cli` is
 the one composition root. It registers the commands (`packages/atif-cli/src/atif_cli/app.py:156-168`)
-and imports its siblings inside command bodies (`:866`, `:2937-2942`, `:3307`), so `atif-sql schema`
+and imports its siblings inside command bodies (`:866`, `:2947-2952`, `:3317`), so `atif-sql schema`
 loads none of the analytics or vector stack.
 
 Members that may not import each other still hand work across, in two ways. Some of it goes
 through files: `atif-duck` reads the corpus `atif-corpus` wrote, the analytics Parquet files
 `atif-analytics` wrote, and the Lance store `atif-embed` wrote, the last through the same DuckDB
 extension and never by importing `atif-embed`
-(`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1868-1871`). The rest goes through
+(`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1913-1916`). The rest goes through
 a port that one member declares and `atif-cli` fills with an adapter over another: the converter
 behind `ConverterPort`, the lake writer behind `SessionSink`, the lake's steps behind
 `LakeStepsPort` for `embed`, and the lake's sessions behind `SessionSource` for `analyze`. The
