@@ -1038,8 +1038,22 @@ project's own, `extensions`.
   `NORMALIZER_VERSION` with any change to a rule.
 - A session stored as a v2 document and one an earlier version stored as an
   ATIF v1 trajectory differ in these rows, each because the v2 document says
-  more exactly what the log said. A compaction and an API error are `system` steps, not user or agent
-  ones. A Claude Code record marked `isMeta` is a step and keeps `is_meta`.
+  more exactly what the log said. A compaction is a `system` step with
+  `compaction` set, not a user or agent one, and a Codex compaction is one
+  step whichever record holds it. A step the v1 conversion made none of (an
+  API error, a compaction record with no summary, a result that names
+  neither a call nor a tool, a Codex `compacted` or `error` record, a Codex
+  response with no item a step is made of) is a row of `atif_steps` and of
+  no step-level view, so `step_id`, `source_uuids[0]`, the embedding key and
+  `tool_use_id` of a session converted again are the ones it had. Four
+  things are not kept: the record id of a second result for an answered
+  call, or of a fork's copy of one, is in no step; a Codex `call_id` used
+  twice names its first call; `read --uuid` for a record that holds a result
+  and text answers with the text's step; and the steps a Codex fork copied
+  from its parent thread are rows of `atif_steps` only, while the fork's own
+  steps keep their numbers. `packages/atif-cli/tests/test_key_stability.py`
+  holds this over every fixture session, with one table of what differs.
+  A Claude Code record marked `isMeta` is a step and keeps `is_meta`.
   A tool result's `content` is the result's own content: the `[stdout]`,
   `[stderr]`, `[exit_code]`, `[interrupted]`, `[is_image]`, `[metadata]` and
   `[error]` blocks the v1 conversion appended are gone, so a search of
@@ -1052,10 +1066,22 @@ project's own, `extensions`.
   named on its call (`atif_actions.event_ids`), and `read --uuid` looks
   there too, and then in the record's edge, which names the call a record
   that repeats a result answered.
-  A `<synthetic>` response names no model and counts no model call. A record
-  with no timestamp reads `1970-01-01T00:00:00Z`, because ATIF v2 requires
-  an event time. A Codex call id used twice in a session is `<id>#2` the
-  second time. `sessions.trajectory_path` ends in `trajectory.atif.jsonl`.
+  A `<synthetic>` response names no model and counts no model call. A step
+  stamped earlier than the step before it states that step's time and keeps
+  its record's own as `recorded_time` under the step's atif-sql extension; a
+  record before the first dated one takes that record's time, and only a
+  session with no dated record reads `1970-01-01T00:00:00Z`, because ATIF v2
+  requires an event time. An unlabeled Codex `role: user` message is a
+  `system` step only when every text block of it is one whole fragment the
+  harness writes, told the way Codex's own source tells it; a prompt that is
+  an element of the person's own is a `user` step. A Codex usage block that
+  counts its reasoning tokens outside `output_tokens` has them added, and in
+  a rollout with `token_count` events only a response with no item a step is
+  made of is a step that carries its usage. A Codex call id used twice in a
+  session is `<id>#2` the second time. `sessions.trajectory_path` ends in
+  `trajectory.atif.jsonl`. A lake written before this converter schema has
+  another schema digest, so the next `materialize` rebuilds it, and a join
+  of `tool_calls` to `tool_results` is on `(session_id, tool_use_id)`.
 
 ## Agent query workflow
 
@@ -1484,7 +1510,12 @@ how to read each row, and where each kind of fix goes.
   only a difference with exactly those: it has no pattern syntax. The file
   is held in both directions, as the allowlist is: a difference no matcher
   accepts is drift, and over the fixtures a matcher that matched nothing is
-  drift too, so every entry needs a fixture session that shows it. The
+  drift too, so every entry needs a fixture session that shows it. Where
+  this side states a value the official output does not, the matcher holds
+  it to the log: the oracle reads the raw records itself (`oracle/raw.py`)
+  and takes nothing from either converter, and its rule for a Codex harness
+  fragment and its reading of a Codex usage block are copies of the
+  emitter's that tests hold to the emitter's. The
   converter's oracle tests (`test_v2_claude_code_oracle.py`,
   `test_v2_codex_oracle.py`) read the same file. Over the `local` source an
   oracle row prints fields, entry ids, and counts, and never the id of a

@@ -491,14 +491,19 @@ events) hold for both.
   tool names `mcp__tasks__task_create` and `mcp__tasks__task_update`.
 - For a document that is not an upgraded ATIF v1 trajectory: `step_id`
   numbers the session's steps in the order they started when the document
-  states no session-wide number; a subagent is named by the `agent_id` its
+  states no session-wide number; where its steps state one
+  (`session_step_id`, which the converter writes by the rule the ATIF v1
+  conversion numbered steps by), a step keeps the number it states, and a
+  step that states none is a row of `atif_steps` and of no step-level view;
+  a subagent is named by the `agent_id` its
   trajectory states, else its trajectory id, and the session's root is never
   one; `llm_call_count` is 1 for an agent step that states none;
   `tool_use_id` is a key across the
   session (`lake_action_key`), so a join on it carries `session_id`, and the
   embedding key, which is also `source_uuids[0]`, is a key across the corpus
-  (`lake_step_key`, which starts with the session's directory name for a
-  session `atif-sql ingest` stored), because
+  (`lake_step_key`: the record a converter-written step states as its key,
+  `primary_uuid`, where it states one, and for a session `atif-sql ingest`
+  stored a key that starts with the session's directory name), because
   ATIF v2 makes an `action_id` and an `event_id` unique inside one trajectory
   only; `is_sidechain` and `agent_id` follow lineage (`parent_reason:
   "subagent"`), not depth; a step a self-contained child copied from its

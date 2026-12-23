@@ -122,11 +122,11 @@ themselves.
 ### What conversion keeps
 
 The trajectory holds less than the source file does. Records of what you and the agent said and
-did are converted to steps. Some others, such as API errors and the output of hooks, are
-captured as session events. The rest are dropped from the trajectory, though never from the
-byte-for-byte copy. Besides its three counts, each session's `loss_report.json` names each known
-gap, such as the branches of a conversation you rewound being flattened into one timeline. The
-`loss_reports` view holds the counts for `query`.
+did are converted to steps. Some others, such as the output of hooks, are captured as session
+events; an API error is both, a step of the stored document and a session event. The rest are
+dropped from the trajectory, though never from the byte-for-byte copy. Besides its three counts,
+each session's `loss_report.json` names each known gap, such as records of other kinds that
+became neither a step nor a session event. The `loss_reports` view holds the counts for `query`.
 
 ### Moving the directories
 
