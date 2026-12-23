@@ -447,6 +447,48 @@ class TestCompaction:
         assert ["compaction" in step for step in doc.root_steps] == [False, False, True, False]
         assert conversion.findings == ()
 
+    def test_each_compaction_is_a_step_whichever_record_holds_it(self, tmp_path: Path) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("First.")
+        rollout.assistant("One.")
+        rollout.close("resp_1", usage_block(300, 5))
+        rollout.complete()
+        rollout.add("compacted", {"message": "The first summary.", "replacement_history": []})
+        rollout.event("item_completed", item={"type": "ContextCompaction", "id": "cc_1"})
+        rollout.event("context_compacted")
+        rollout.start_turn("turn-2")
+        rollout.user("Second.")
+        rollout.assistant("Two.")
+        rollout.close("resp_2", usage_block(300, 5))
+        rollout.complete("turn-2")
+        rollout.event("context_compacted")
+        rollout.start_turn("turn-3")
+        rollout.user("Third.")
+        rollout.assistant("Three.")
+        rollout.close("resp_3", usage_block(300, 5))
+        rollout.complete("turn-3")
+        rollout.add("compacted", {"message": "The third summary.", "replacement_history": []})
+        rollout.add("compacted", {"message": "The fourth summary.", "replacement_history": []})
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        assert [
+            step["compaction"].get("summary") if "compaction" in step else step_text(step)
+            for step in doc.root_steps
+        ] == [
+            "First.",
+            "One.",
+            "The first summary.",
+            "Second.",
+            "Two.",
+            None,
+            "Third.",
+            "Three.",
+            "The third summary.",
+            "The fourth summary.",
+        ]
+        assert conversion.findings == ()
+
 
 class TestStepSources:
     def test_injected_context_is_a_system_step(self, tmp_path: Path) -> None:

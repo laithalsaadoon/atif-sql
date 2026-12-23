@@ -114,7 +114,8 @@ inline images                               the blob store; ``extensions[ns].ima
 ``web_search_call``                         an action named ``web_search_call``
 ``token_usage_record.response_id``          ``event.response_id`` (``metrics.response_id``)
 ``usage`` / ``last_token_usage``            ``step.metrics`` (:mod:`.codex_usage`)
-``compacted``                               a ``system`` step with ``compaction``
+``compacted``, else ``context_compacted``,  a ``system`` step with ``compaction``, one for each
+else a completed ``ContextCompaction``      compaction, made from the richest record of it
 ``thread_rolled_back``                      ``event.branch`` on the next step
 ``*approval*`` events                       ``action.approval`` when the event states a decision
                                             ATIF has; the event type, the raw decision and an
@@ -166,6 +167,9 @@ from atif_converter.domain.v2 import (
 from atif_converter.domain.v2.claude_code_step_keys import StepKey
 from atif_converter.domain.v2.codex_calls import (
     CALL_ITEM_TYPES,
+    COMPACTED_EVENT,
+    COMPACTED_RECORD,
+    COMPACTION_ITEM,
     EXEC_TOOL,
     OUTPUT_ITEM_TYPES,
     WEB_SEARCH_ITEM,
@@ -292,10 +296,8 @@ _APPROVED: Final = frozenset(
 _REJECTED: Final = frozenset({"denied", "abort", "reject", "rejected", "deny"})
 _TIMED_OUT: Final = frozenset({"timed_out", "timeout"})
 
-#: Which record form of a compaction becomes the step, richest first.
-_FORM_RECORD: Final = "compacted"
-_FORM_EVENT: Final = "context_compacted"
-_FORM_ITEM: Final = "ContextCompaction"
+#: The events that begin a turn: a compaction's records never span one.
+_TURN_STARTS: Final = frozenset({"task_started", "turn_started"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -558,7 +560,7 @@ class _Emitter:
         keys: Sequence[str],
         plan: CallPlan,
         blobs: BlobIndex,
-        form: str,
+        compactions: frozenset[int],
         step_keys: dict[int, StepKey],
     ) -> None:
         self.session_id = session_id
@@ -569,7 +571,7 @@ class _Emitter:
         self._keys = keys
         self._plan = plan
         self._blobs = blobs
-        self._form = form
+        self._compactions = compactions
         self._uses: dict[str, int] = {}
         self._now = _EPOCH
         self._moment: datetime | None = None
@@ -755,8 +757,8 @@ class _Emitter:
         kind = payload.get("type")
         if record_type == "turn_context":
             self._turn_context(position, payload)
-        elif record_type == _FORM_RECORD:
-            if self._form == _FORM_RECORD:
+        elif record_type == COMPACTED_RECORD:
+            if position in self._compactions:
                 self._compaction(position, payload)
         elif record_type == "token_usage_record":
             self._closing(position)
@@ -804,8 +806,8 @@ class _Emitter:
             self._closing(position)
         elif kind == "item_completed":
             self._item_completed(position, payload)
-        elif kind == _FORM_EVENT:
-            if self._form == _FORM_EVENT:
+        elif kind == COMPACTED_EVENT:
+            if position in self._compactions:
                 self._compaction(position, payload)
         elif kind == "thread_rolled_back":
             self._rollback(position, payload)
@@ -1006,7 +1008,7 @@ class _Emitter:
         parent = self._plan.nested_parents.get(position)
         if parent is not None:
             self._nested(position, payload, parent)
-        elif self._form == _FORM_ITEM and _obj(payload.get("item")).get("type") == _FORM_ITEM:
+        elif position in self._compactions:
             self._compaction(position, {})
 
     def _nested(self, position: int, payload: dict[str, Any], parent: str) -> None:
@@ -1172,21 +1174,54 @@ class _Emitter:
         self._set_status(position, STATUS_FAILED)
 
 
-def _compaction_form(records: Sequence[Any], own: Sequence[bool]) -> str:
-    """Which record form of a compaction this rollout's steps are made from: the richest it has."""
-    form = _FORM_ITEM
+def _compaction_rank(entry: dict[str, Any]) -> int | None:
+    """How rich a record of a compaction is, richest first, or ``None`` for any other record."""
+    record_type = entry.get("type")
+    if record_type == COMPACTED_RECORD:
+        return 0
+    if record_type != "event_msg":
+        return None
+    payload = _obj(entry.get("payload"))
+    if payload.get("type") == COMPACTED_EVENT:
+        return 1
+    is_item = payload.get("type") == "item_completed"
+    return 2 if is_item and _obj(payload.get("item")).get("type") == COMPACTION_ITEM else None
+
+
+def _ends_compaction(entry: dict[str, Any]) -> bool:
+    """Whether a record is past a compaction's own: a response item, or the start of a turn."""
+    if entry.get("type") == "response_item":
+        return True
+    kind = _obj(entry.get("payload")).get("type")
+    return entry.get("type") == "event_msg" and isinstance(kind, str) and kind in _TURN_STARTS
+
+
+def _compaction_steps(records: Sequence[Any], own: Sequence[bool]) -> frozenset[int]:
+    """The records that each become a compaction's step.
+
+    Codex writes up to three records for one compaction, next to each other:
+    the ``compacted`` record with the summary, a ``context_compacted`` event
+    and a completed ``ContextCompaction`` item. Which of them a rollout holds
+    depends on the release that wrote that part of it. The records of one
+    compaction are the run of them that no response item and no turn start
+    interrupts, and the step is made from the richest form in the run: once
+    for each record of that form, so two compactions in a row stay two.
+    """
+    chosen: set[int] = set()
+    run: dict[int, list[int]] = {}
     for position, record in enumerate(records):
         if not own[position] or not isinstance(record, dict):
             continue
         entry: dict[str, Any] = record  # pyright: ignore[reportUnknownVariableType]
-        if entry.get("type") == _FORM_RECORD:
-            return _FORM_RECORD
-        if (
-            entry.get("type") == "event_msg"
-            and _obj(entry.get("payload")).get("type") == _FORM_EVENT
-        ):
-            form = _FORM_EVENT
-    return form
+        rank = _compaction_rank(entry)
+        if rank is not None:
+            run.setdefault(rank, []).append(position)
+        elif run and _ends_compaction(entry):
+            chosen.update(run[min(run)])
+            run = {}
+    if run:
+        chosen.update(run[min(run)])
+    return frozenset(chosen)
 
 
 def _counts(records: Sequence[Any], own: Sequence[bool]) -> dict[str, int]:
@@ -1246,7 +1281,7 @@ def codex_events(
         keys,
         plan,
         blob_index or BlobIndex(),
-        _compaction_form(records, own),
+        _compaction_steps(records, own),
         codex_step_keys(records, own, keys),
     )
     first_time = next(

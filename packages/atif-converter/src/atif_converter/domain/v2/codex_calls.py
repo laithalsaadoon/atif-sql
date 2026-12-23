@@ -93,10 +93,13 @@ OUTPUT_ITEM_TYPES: Final[frozenset[str]] = frozenset(
     {"function_call_output", "custom_tool_call_output"}
 )
 WEB_SEARCH_ITEM: Final = "web_search_call"
-#: The records, beside a message that is not the assistant's, that are a ``system`` step.
-_COMPACTED_RECORD: Final = "compacted"
-_COMPACTION_ITEM: Final = "ContextCompaction"
-_SYSTEM_STEP_EVENTS: Final[frozenset[str]] = frozenset({"context_compacted", "error"})
+#: The three records Codex can write for one compaction: the record type that
+#: holds the summary, the bare event, and the completed item.
+COMPACTED_RECORD: Final = "compacted"
+COMPACTED_EVENT: Final = "context_compacted"
+COMPACTION_ITEM: Final = "ContextCompaction"
+#: The events, beside a message that is not the assistant's, that are a ``system`` step.
+_SYSTEM_STEP_EVENTS: Final[frozenset[str]] = frozenset({COMPACTED_EVENT, "error"})
 #: Completed items whose only outcome signal is a ``status``.
 _STATUS_ITEM_TYPES: Final[frozenset[str]] = frozenset({"FileChange", "CollabAgentToolCall"})
 
@@ -569,7 +572,7 @@ def plan_calls(records: Sequence[Any], own: Sequence[bool], keys: Sequence[str])
                 planner.web_search(position)
         elif record_type == "response_item" and isinstance(kind, str) and kind in OUTPUT_ITEM_TYPES:
             planner.output(position, payload)
-        elif record_type == _COMPACTED_RECORD or (
+        elif record_type == COMPACTED_RECORD or (
             record_type == "response_item" and kind == "message"
         ):
             planner.step_boundary()
@@ -587,7 +590,7 @@ def _plan_event(
         item_id = _obj(payload.get("item")).get("id")
         if isinstance(item_id, str):
             item_ids[position] = item_id
-        if _obj(payload.get("item")).get("type") == _COMPACTION_ITEM:
+        if _obj(payload.get("item")).get("type") == COMPACTION_ITEM:
             planner.step_boundary()
         planner.item_completed(position, payload)
     elif kind in {"task_started", "turn_started", "turn_aborted", "thread_rolled_back"}:
@@ -600,6 +603,9 @@ def _plan_event(
 
 __all__ = [
     "CALL_ITEM_TYPES",
+    "COMPACTED_EVENT",
+    "COMPACTED_RECORD",
+    "COMPACTION_ITEM",
     "EXEC_TOOL",
     "OUTPUT_ITEM_TYPES",
     "WEB_SEARCH_ITEM",
