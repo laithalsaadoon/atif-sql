@@ -626,6 +626,25 @@ STEP_BY_RESULT_UUID_SQL = """
      LIMIT 1
 """
 
+#: The step that holds a call the raw record with the given uuid names (params:
+#: session id, uuid). A record that repeats a tool result made neither a step
+#: nor an action of its own, so no ``event_ids`` list holds its uuid; the edge
+#: of the record still names the call it answered.
+STEP_BY_RECORD_CALL_SQL = """
+    SELECT c.step_id
+      FROM v_raw_edges e
+      JOIN atif_actions a
+        ON a.lake_session_id = e.session_id_path
+       AND list_contains(CAST(e.tool_use_ids AS VARCHAR[]), a.action_id)
+      JOIN tool_calls c
+        ON c.session_id = a.lake_session_id
+       AND c.tool_use_id IN (a.action_id, a.trajectory_id || ':' || a.action_id)
+     WHERE e.session_id_path = ?
+       AND e.uuid = ?
+     ORDER BY c.step_id
+     LIMIT 1
+"""
+
 #: The window itself (params: session id, first step, last step).
 WINDOW_SQL = """
     SELECT step_id, ts, source, uuid, is_sidechain, agent_id, message, tool_calls, tool_results
@@ -918,6 +937,8 @@ def read(
                     row = con.execute(
                         STEP_BY_RESULT_UUID_SQL, [session_id, session_id, uuid]
                     ).fetchone()
+                if row is None:
+                    row = con.execute(STEP_BY_RECORD_CALL_SQL, [session_id, uuid]).fetchone()
                 if row is None:
                     _fail(
                         "step_not_found",

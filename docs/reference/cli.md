@@ -525,7 +525,7 @@ Flags:
 - `SESSION`: required positional-only. A session id, a prefix of one that no other session in the corpus shares, or a step reference (below). `:700`
 - `--from` / `--to`: an inclusive step range. `--from N` alone reads on from N, and `--to M` alone reads the steps that end at M. `:703-704`
 - `--around`: one step with `--context` steps on each side. `:705`
-- `--uuid`: the step built from the raw record with this uuid, which is what `search` and the analytics views call `uuid`, with `--context` steps on each side. A step built from several records answers to each of them. `:706`, `:603`
+- `--uuid`: the step built from the raw record with this uuid, which is what `search` and the analytics views call `uuid`, with `--context` steps on each side. A step built from several records answers to each of them. So does the step that holds a call for the record of its result, and for a record that repeats that result. `:706`, `:603`
 - `--context`: steps on each side of `--around` or `--uuid`; default `5`. `:707`
 - `--max-steps`: the most steps one call returns; default `60`. `:708`
 - `--max-chars`: the most characters of transcript text one call returns; default `32000`. `:709`

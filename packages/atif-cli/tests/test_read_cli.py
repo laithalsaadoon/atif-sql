@@ -85,6 +85,8 @@ CLOSING = "all done, the summary is under [step 99] above"
 #: each, and ``RESULTS`` the result's own content, which is what the document
 #: stored now holds.
 REPEATS = "cccc3333-0000-4000-8000-000000000004"
+#: The session in which one tool result is written twice, by two records.
+TWICE = "dddd4444-0000-4000-8000-000000000005"
 SAME_STEP = 2
 STDERR_STEP = 3
 PREVIEW_STEP = 4
@@ -245,6 +247,19 @@ def _repeats_session(sid: str) -> list[dict[str, Any]]:
     return events
 
 
+def _twice_session(sid: str) -> list[dict[str, Any]]:
+    """A question, one call (step 2), its result in record ``t-r1`` and again in ``t-r1b``, an answer."""
+    result = {"type": "tool_result", "tool_use_id": "toolu_t1", "content": "one line"}
+    call = {"type": "tool_use", "id": "toolu_t1", "name": "Bash", "input": {"command": "ls"}}
+    return [
+        _user("t-u0", None, sid, 0, "list the files"),
+        _assistant("t-a1", "t-u0", sid, 1, [call]),
+        _user("t-r1", "t-a1", sid, 2, [result]),
+        _user("t-r1b", "t-r1", sid, 3, [result]),
+        _assistant("t-a2", "t-r1b", sid, 4, [{"type": "text", "text": "one file"}]),
+    ]
+
+
 def _short_session(sid: str, tag: str) -> list[dict[str, Any]]:
     return [
         _user(f"{tag}-u1", None, sid, 0, f"a short question in session {tag}"),
@@ -283,6 +298,7 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> Built:
     _write_session(source_one, LONG, _long_session(LONG))
     _write_session(source_one, TWIN, _short_session(TWIN, "twin"))
     _write_session(source_one, REPEATS, _repeats_session(REPEATS))
+    _write_session(source_one, TWICE, _twice_session(TWICE))
     source_two = base / "src-two" / "projects"
     _write_session(source_two, OTHER, _short_session(OTHER, "other"))
     # The function-scoped fixture that quiets loguru hasn't run yet.
@@ -1112,6 +1128,15 @@ class TestResultsOfAStoredDocument:
 
     def test_a_no_lake_read_finds_it_too(self, capsys: pytest.CaptureFixture[str]) -> None:
         assert _ids(_read(capsys, REPEATS, uuid="r-r1", context=0, lake=False)) == [SAME_STEP]
+
+    @pytest.mark.parametrize("lake", [True, False])
+    def test_the_uuid_of_a_record_that_repeats_a_result_finds_the_step_of_its_call(
+        self, capsys: pytest.CaptureFixture[str], lake: bool
+    ) -> None:
+        """The second record made no step and no action; its edge still names the call."""
+        assert _ids(_read(capsys, TWICE, uuid="t-r1", context=0, lake=lake)) == [2]
+        assert _ids(_read(capsys, TWICE, uuid="t-r1b", context=0, lake=lake)) == [2]
+        assert _fails(capsys, TWICE, uuid="t-r9", lake=lake)[:2] == (65, "step_not_found")
 
 
 class TestReferences:
