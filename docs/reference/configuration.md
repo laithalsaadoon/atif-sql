@@ -190,12 +190,18 @@ Four more models answer to their names and to no size: `gpt-6.1-sol` and `gpt-6-
 and `bedrock` hosts.
 
 **Claude Opus 5.6 on Amazon Bedrock.** Bedrock answers a call to `claude-opus-5-6` only from an
-account whose data retention mode is `aws_review`, or from one approved for zero data retention,
-and it keeps that model's inputs and outputs for up to 30 days for abuse detection (the model's
-Bedrock card, read 2026-12-22). `large` in the `anthropic` family is that model, so with
-`ATIF_SQL_LLM_FAMILY=anthropic` on `bedrock` the perceived stage needs that mode. The card of
-`claude-opus-5-5` names no such mode, and `ATIF_SQL_LLM_MODEL_PERCEIVED=claude-opus-5-5` keeps
-the stage on that model.
+account whose data retention mode is `aws_review`, or from one approved for zero data retention.
+Except for an account with that approval, it keeps that model's inputs and outputs for abuse
+detection, for up to 30 days in Amazon-managed storage, where flagged traffic may receive human
+review (the model's Bedrock card, read 2026-12-22). `large` in the
+`anthropic` family is that model, so with `ATIF_SQL_LLM_FAMILY=anthropic` on `bedrock` the
+perceived stage needs that mode. The card of `claude-opus-5-5` names no such mode, and
+`ATIF_SQL_LLM_MODEL_PERCEIVED=claude-opus-5-5` keeps the stage on that model. The card of
+`claude-fable-5-2`, the `xlarge` model that the conflicts stage calls in that family, asks for the
+same mode with the same retention and names no zero data retention approval. On the `anthropic`
+host both models need 30-day retention as well, unless the organization qualifies for zero data
+retention, and a request that does not meet that is answered 400 (the page on API and data
+retention in the Claude API docs, read 2026-12-23).
 
 **A model by name.** Each stage has a model setting, `ATIF_SQL_LLM_MODEL_<STAGE>`, that wins over
 its size. It takes a model's name from the table, or `host:name` to send that one stage to another
@@ -392,7 +398,8 @@ The Region of a Bedrock call doesn't come from `AWS_REGION`: it is `ATIF_SQL_REG
 embeddings and `ATIF_SQL_LLM_REGION` for analysis.
 
 Each client is built with its vendor's own endpoint. So `ANTHROPIC_BASE_URL`,
-`ANTHROPIC_BEDROCK_BASE_URL`, `AWS_BEDROCK_BASE_URL`, `OPENAI_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`,
+`ANTHROPIC_BEDROCK_BASE_URL`, `ANTHROPIC_BEDROCK_MANTLE_BASE_URL`, `AWS_BEDROCK_BASE_URL`,
+`OPENAI_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`,
 and `CO_API_URL`, set for another tool, don't move the calls `atif-sql` makes, and there is no
 setting that sends them through a gateway. No call sends the headers that
 `ANTHROPIC_CUSTOM_HEADERS` and `OPENAI_CUSTOM_HEADERS` name, and a client that would still send

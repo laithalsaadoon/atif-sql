@@ -383,10 +383,48 @@ class TestRoute:
         assert "x-api-key" not in headers
 
     def test_the_signature_covers_the_version_header_and_not_the_connection_header(self):
+        # What the route is sent, whoever leaves `connection` out: the adapter drops it before
+        # signing, and the locked botocore would not sign it either.
         headers = _sent("bedrock:claude-haiku-5-5").headers[-1]
         signed = headers["authorization"].partition("SignedHeaders=")[2].partition(",")[0]
         assert {"host", "anthropic-version", "x-amz-date"} <= set(signed.split(";"))
         assert "connection" not in signed.split(";")
+
+    def test_the_signer_signs_with_one_frozen_set_of_credentials(self):
+        """A refresh between two reads would sign with parts of two credentials."""
+        from botocore.credentials import Credentials
+
+        from atif_models.infrastructure.pydantic_ai_provider import _sigv4_headers
+
+        frozen_sets: list[Any] = []
+
+        class Refreshable:
+            def get_frozen_credentials(self) -> Any:
+                frozen = Credentials("test-key-id", "test-not-a-secret", "test-token")
+                frozen_sets.append(frozen.get_frozen_credentials())
+                return frozen_sets[-1]
+
+            def __getattr__(self, name: str) -> Any:
+                msg = f"{name} was read off the refreshable credentials"
+                raise AssertionError(msg)
+
+        class Session:
+            def get_credentials(self) -> Any:
+                return Refreshable()
+
+            def get_config_variable(self, name: str) -> str:
+                assert name == "region"
+                return "us-east-1"
+
+        request = httpx2.Request(
+            "POST",
+            "https://bedrock-runtime.us-east-1.amazonaws.com/anthropic/v1/messages",
+            content=b"{}",
+        )
+        headers = _sigv4_headers(Session(), None, request)
+        assert len(frozen_sets) == 1
+        assert headers["Authorization"].startswith("AWS4-HMAC-SHA256 Credential=test-key-id/")
+        assert headers["X-Amz-Security-Token"] == "test-token"
 
     def test_a_copy_of_the_bedrock_claude_client_signs_as_the_client_does(self):
         """The SDK copies a client to change an option; the copy must not go out unsigned."""
@@ -409,7 +447,7 @@ class TestRoute:
         assert wire.url.endswith("/anthropic/v1/messages")
 
     def test_the_bedrock_claude_route_retries_the_server_error_the_route_sends(self):
-        """As the /anthropic route answered one request in four on 2026-12-22."""
+        """As the /anthropic route answered a plain request on 2026-12-22 that passed when resent."""
         target = "bedrock:claude-sonnet-5-6"
         failed: Reply = (
             500,
@@ -1102,7 +1140,8 @@ TRUNCATED: dict[str, dict[str, Any]] = {
 #: The efforts a length stop can step down through, highest first.
 LADDER: tuple[ReasoningEffort, ...] = ("max", "xhigh", "high", "medium", "low")
 
-#: An input over the model's context window, in each route's own wording: (route, status, body).
+#: An input over the model's context window: (route, status, body). The Bedrock Claude rows are
+#: bodies of the shape ``{"message": ...}``; no over-window answer was read off that route itself.
 OVERFLOWS: list[tuple[str, int, dict[str, Any]]] = [
     ("bedrock:claude-haiku-5-5", 400, {"message": "Input is too long for requested model."}),
     (

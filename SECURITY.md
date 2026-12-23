@@ -134,10 +134,13 @@ atif-sql has no setting for a gateway or another base URL. What a variable set f
 tool does:
 
 - **Ignored: the base-URL variables.** `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`,
-  `ANTHROPIC_BEDROCK_BASE_URL`, `AWS_BEDROCK_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`,
+  `ANTHROPIC_BEDROCK_BASE_URL`, `ANTHROPIC_BEDROCK_MANTLE_BASE_URL`, `AWS_BEDROCK_BASE_URL`,
+  `GOOGLE_GEMINI_BASE_URL`,
   `GOOGLE_VERTEX_BASE_URL`, `CO_API_URL` and `CO_BASE_URL` do not move a call.
 - **Ignored: another tool's credential.** On the `anthropic` host the client is given the key
-  from `ANTHROPIC_API_KEY`, so `ANTHROPIC_AUTH_TOKEN` is not sent. The headers that
+  from `ANTHROPIC_API_KEY`, so `ANTHROPIC_AUTH_TOKEN` is not sent. On the `bedrock` host a Claude
+  call carries the Bedrock API key or an AWS signature and nothing else, so `ANTHROPIC_API_KEY`
+  and `ANTHROPIC_AWS_API_KEY` are not sent to AWS. The headers that
   `ANTHROPIC_CUSTOM_HEADERS` and `OPENAI_CUSTOM_HEADERS` name are not sent, by `analyze` or
   by the `openai` embedding provider. Each client's headers are read back after those are
   dropped, and a client that would still send one is not used: the run exits 78 before any
@@ -161,8 +164,8 @@ is the one the AWS SDK resolves for `bedrock-runtime`: `AWS_ENDPOINT_URL_BEDROCK
 `AWS_ENDPOINT_URL`, a profile's `endpoint_url`, `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS`, and
 the FIPS and dual-stack settings all apply, so a VPC interface endpoint keeps working, and
 `AWS_CA_BUNDLE` or a profile's `ca_bundle` replaces the certificate bundle. A trailing slash on
-a configured endpoint is dropped, and the GPT route adds `/openai/v1` where the endpoint does
-not end in it. An `ATIF_SQL_LLM_REGION` that is not a Region code, and an endpoint setting
+a configured endpoint is dropped, and the GPT route adds `/openai/v1` and the Claude route
+`/anthropic` where the endpoint does not end in it. An `ATIF_SQL_LLM_REGION` that is not a Region code, and an endpoint setting
 that names another Region's public `bedrock-runtime` host, end the run with exit 78 before
 anything is sent. The `cohere` embedding provider calls through boto3, which reads the same
 configuration.

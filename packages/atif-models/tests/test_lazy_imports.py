@@ -115,7 +115,7 @@ def test_building_a_provider_loads_pydantic_ai_and_no_host_sdk(target: str) -> N
         ("anthropic:claude-haiku-5-5", {"anthropic"}),
         ("google:gemini-4-hydrogen", {"google.genai"}),
         ("bedrock:gpt-6-luna", {"openai", "botocore"}),
-        ("bedrock:claude-haiku-5-5", {"anthropic", "botocore", "boto3"}),
+        ("bedrock:claude-haiku-5-5", {"anthropic", "botocore"}),
     ],
 )
 def test_building_one_hosts_model_loads_that_hosts_sdk_and_no_other(

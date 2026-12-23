@@ -337,7 +337,7 @@ zero. `long_input_tokens` and `long_output_tokens` are the part of the totals fr
 spec's long-context threshold; they bill at the long rates, the rest at the standard rates, and a
 spec without long rates bills them at the standard rates.
 
-`packages/atif-models/src/atif_models/domain/registry.py:571-601`
+`packages/atif-models/src/atif_models/domain/registry.py:576-606`
 
 ### `fence_id`
 
@@ -711,7 +711,7 @@ string enum value that differs from the schema only in letter case onto the decl
 pydantic validation. A transient error is retried under tenacity, ten attempts at most, and then
 raised as `ProviderUnavailable`. Constructing it builds no client and reads no credential.
 
-`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1127-1514`
+`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1131-1518`
 
 ### `QuiescencePolicy`
 

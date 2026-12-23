@@ -133,8 +133,8 @@ paid provider's store
 
 Not every hosted route has answered a call from this project. The registry's notes record
 answered calls for the Bedrock model ids
-(`packages/atif-models/src/atif_models/domain/registry.py:389-398`) and none for the OpenAI,
-Anthropic, or Gemini API, whose ids were read from each vendor's documentation (`:413-441`).
+(`packages/atif-models/src/atif_models/domain/registry.py:392-403`) and none for the OpenAI,
+Anthropic, or Gemini API, whose ids were read from each vendor's documentation (`:418-446`).
 The `openai`, `google`, and `cohere-api` embedding rows hold values read from each vendor's
 documentation, none measured against a live endpoint
 (`packages/atif-embed/src/atif_embed/domain/provider_table.py:15-18`).
@@ -250,7 +250,7 @@ flowchart LR
 | Lake | DuckLake, through DuckDB's `ducklake` extension, with a DuckDB file as its catalog | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:124` |
 | Trajectory models | Vendored from harbor 0.31.0 (`pydantic>=2.13.2`) | `packages/atif-converter/src/atif_converter/domain/atif/__init__.py` |
 | Vector store | Lance files written and read through DuckDB's `lance` extension | `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:30` |
-| Model access | `pydantic-ai-slim[anthropic,google,openai]>=2.80.0,<3` for the model hosts and the vendor API embedding providers, and `boto3>=1.42.91` for the calls to Bedrock | `packages/atif-models/pyproject.toml:31`, `:24` |
+| Model access | `pydantic-ai-slim[anthropic,google,openai]>=2.80.0,<3` for the model hosts and the vendor API embedding providers, and `boto3>=1.42.91` for the calls to Bedrock | `packages/atif-models/pyproject.toml:32`, `:24` |
 | Local embeddings | The optional `local` extra: `onnxruntime`, `tokenizers`, `numpy`, `huggingface-hub` | `pyproject.toml:66-71` |
 | Cohere API embeddings | The optional `cohere` extra: `pydantic-ai-slim[cohere]>=2.80.0,<3` | `pyproject.toml:63-65` |
 | Analysis state | Parquet shards plus one SQLite `state.db` | `packages/atif-analytics/src/atif_analytics/domain/layout.py:52` |

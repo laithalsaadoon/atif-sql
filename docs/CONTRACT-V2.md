@@ -61,7 +61,8 @@ the code differs from it:
   for every host through pydantic-ai, where the text below has one adapter per
   family. On `bedrock` it calls a GPT model through the OpenAI Responses API
   under `/openai/v1` of bedrock-runtime, not a chat-completions body through
-  invoke_model, and a Claude model through Anthropic Messages on InvokeModel.
+  invoke_model, and a Claude model through the Anthropic Messages API under
+  `/anthropic` of bedrock-runtime, not through InvokeModel.
   The pydantic-ai model classes transform the schema for each host, and
   atif-models holds no schema transform of its own. The retry policy is
   tenacity over pydantic-ai's transient error classes, with the retries of

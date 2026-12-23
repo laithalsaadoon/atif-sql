@@ -26,8 +26,9 @@ dependencies = [
     "pydantic>=2.13.2",
     # The one client behind the structured-output port. The three extras install the
     # OpenAI, Anthropic and Google SDKs, so every chat host runs on the default install;
-    # the Bedrock host reuses the OpenAI and Anthropic SDKs' Bedrock clients, which sign
-    # with botocore (boto3 above).
+    # the Bedrock host reuses the OpenAI SDK's Bedrock client, which signs with botocore,
+    # and the Anthropic SDK's Bedrock Messages client, whose requests this package signs
+    # with botocore itself (boto3 above).
     "pydantic-ai-slim[anthropic,google,openai]>=2.80.0,<3",
     "pydantic-settings>=2.13.1",
     "tenacity>=9.1.4",
