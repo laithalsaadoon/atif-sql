@@ -55,6 +55,66 @@ READER_CASES = sorted((UPSTREAM / "conformance" / "v2" / "reader").glob("*/input
 V1_CASES = sorted((UPSTREAM / "conformance" / "v1" / "valid").glob("*/input.json"))
 
 
+#: The first record of a trajectories document.
+META_RECORD: dict[str, Any] = {
+    "type": "meta",
+    "meta": {"schema_version": "ATIF-v2.0", "document_type": "trajectories"},
+}
+
+
+def trajectory_record(
+    session_id: str | None, trajectory_id: str, *, agent: str = "some-harness", **members: Any
+) -> dict[str, Any]:
+    """A ``trajectory`` record; ``members`` are the trajectory's own (lineage, metrics)."""
+    record: dict[str, Any] = {"type": "trajectory", "trajectory_id": trajectory_id}
+    if session_id is not None:
+        record["session_id"] = session_id
+    record["trajectory"] = {"agent": {"name": agent, "version": "1.0"}, **members}
+    return record
+
+
+def step_record(
+    session_id: str | None,
+    trajectory_id: str,
+    step_id: int,
+    source: str = "agent",
+    text: str = "text",
+    **members: Any,
+) -> dict[str, Any]:
+    """A ``step`` record with one text part, started ``step_id`` seconds into a fixed minute."""
+    step = {
+        "step_id": step_id,
+        "source": source,
+        "content": [{"type": "text", "text": text}],
+        "start_time": f"2026-03-01T10:00:{step_id:02d}Z",
+        **members,
+    }
+    record: dict[str, Any] = {"type": "step", "trajectory_id": trajectory_id, "step": step}
+    if session_id is not None:
+        record["session_id"] = session_id
+    return record
+
+
+def tool_action(
+    action_id: str,
+    name: str = "Bash",
+    arguments: dict[str, Any] | None = None,
+    output: str | None = "ok",
+    **members: Any,
+) -> dict[str, Any]:
+    """A tool action with a text output (``output=None``: no output at all)."""
+    action: dict[str, Any] = {
+        "action_id": action_id,
+        "type": "tool",
+        "name": name,
+        "arguments": {"command": "ls"} if arguments is None else arguments,
+        **members,
+    }
+    if output is not None:
+        action["output"] = [{"type": "text", "text": output}]
+    return action
+
+
 def read_records(path: Path) -> list[dict[str, Any]]:
     """The JSON records of an NDJSON file, as written."""
     return [
@@ -249,6 +309,7 @@ def dropped_paths(
 
 __all__ = [
     "INVALID_TRAJECTORIES",
+    "META_RECORD",
     "READER_CASES",
     "REFERENCE_EVENTS",
     "REFERENCE_TRAJECTORIES",
@@ -258,4 +319,7 @@ __all__ = [
     "dropped_paths",
     "read_records",
     "read_staged",
+    "step_record",
+    "tool_action",
+    "trajectory_record",
 ]

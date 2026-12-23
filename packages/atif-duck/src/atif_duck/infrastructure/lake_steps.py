@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Self
 
-from atif_duck.domain.compat import PRIMARY_UUID_SQL
+from atif_duck.domain.compat import NATIVE_STEP_FILTER, PRIMARY_UUID_SQL
 from atif_duck.domain.lake import CORPORA_TABLE, LAKE_ALIAS, SESSION_KEY
 from atif_duck.domain.raw_readers import CORPUS_COLUMN
 from atif_duck.domain.spine import LAKE_STEP_ID
@@ -60,11 +60,13 @@ STEPS_TABLE: str = "steps"
 _PRIMARY_UUID: str = PRIMARY_UUID_SQL
 
 #: One corpus's steps with the key computed once (param: corpus). ``message``
-#: is the ``steps`` view's: the step's text parts joined, never NULL.
+#: is the ``steps`` view's: the step's text parts joined, never NULL. The rows
+#: are the ``steps`` view's too: a step a child trajectory copied from its
+#: parent is the parent's step, and is read once.
 _KEYED_STEPS: str = (
     f"SELECT {SESSION_KEY} AS session_id, {LAKE_STEP_ID} AS step_id, {_PRIMARY_UUID} AS uuid, "  # noqa: S608  # nosec B608 - module constants only
     "coalesce(content_text, '') AS message "
-    f"FROM {LAKE_ALIAS}.{STEPS_TABLE} WHERE {CORPUS_COLUMN} = ?"
+    f"FROM {LAKE_ALIAS}.{STEPS_TABLE} WHERE {CORPUS_COLUMN} = ? AND {NATIVE_STEP_FILTER}"
 )
 
 #: What makes a row embeddable (param: the minimum text length).
@@ -82,7 +84,7 @@ STEP_TEXTS_SQL: SqlFragment = SqlFragment(
 CHANGED_STEP_TEXTS_SQL: SqlFragment = SqlFragment(
     f"WITH changed AS (SELECT DISTINCT {_PRIMARY_UUID} AS uuid "  # noqa: S608  # nosec B608 - module constants only
     f"FROM ducklake_table_changes({sql_literal(LAKE_ALIAS)}, 'main', {sql_literal(STEPS_TABLE)}, ?, ?) "
-    f"WHERE {CORPUS_COLUMN} = ?) "
+    f"WHERE {CORPUS_COLUMN} = ? AND {NATIVE_STEP_FILTER}) "
     f"SELECT uuid, message FROM ({_KEYED_STEPS}) WHERE {_QUALIFIES} "
     "AND uuid IN (SELECT uuid FROM changed) ORDER BY session_id, step_id"
 )

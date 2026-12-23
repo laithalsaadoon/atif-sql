@@ -30,9 +30,17 @@ from duck_fixtures import (
     build_corpus,
     register_via,
     write_codex_session,
+    write_document_records,
     write_document_sessions,
 )
-from spine_fixtures import REFERENCE_TRAJECTORIES, UPSTREAM
+from spine_fixtures import (
+    META_RECORD,
+    REFERENCE_TRAJECTORIES,
+    UPSTREAM,
+    step_record,
+    tool_action,
+    trajectory_record,
+)
 
 from atif_duck.domain.catalog import (
     ANALYTICS_MACRO_SIGNATURES,
@@ -235,11 +243,17 @@ class TestExactness:
         assert lake_typed > 0
 
 
-def _document_lake(tmp_path: Path, *sources: Path) -> tuple[duckdb.DuckDBPyConnection, list[str]]:
+def _document_lake(
+    tmp_path: Path, *sources: Path, records: dict[str, list[dict[str, Any]]] | None = None
+) -> tuple[duckdb.DuckDBPyConnection, list[str]]:
+    """A lake over the sessions of ``sources`` and of ``records`` (``{session id: document}``)."""
     root = tmp_path / "ingest"
     sessions: list[str] = []
     for source in sources:
         sessions.extend(write_document_sessions(root, source))
+    for session_id, document in (records or {}).items():
+        write_document_records(root, session_id, document)
+        sessions.append(session_id)
     layout = LakeLayout(tmp_path / "lake")
     corpus = LakeCorpus(root=root, agent="atif")
     rebuild_lake(layout, [corpus])
@@ -332,3 +346,91 @@ class TestNativeDocuments:
         register(connection, root, skip_vss=True)
         assert _all(connection, "SELECT count(*) FROM sessions") == [(len(SESSION_IDS),)]
         assert _all(connection, "SELECT count(*) FROM atif_steps") == [(0,)]
+
+
+def _tokens(prompt: int, completion: int, cost: float) -> dict[str, Any]:
+    return {"input_tokens": prompt, "output_tokens": completion, "cost_usd": cost}
+
+
+def _totals(prompt: int, completion: int, cost: float, steps: int) -> dict[str, Any]:
+    return {
+        "total_input_tokens": prompt,
+        "total_output_tokens": completion,
+        "total_cost_usd": cost,
+        "total_steps": steps,
+    }
+
+
+#: A root of three steps and a self-contained fork that copies the first two
+#: and adds one of its own: four native steps, one native tool call.
+FORK_DOCUMENT: list[dict[str, Any]] = [
+    META_RECORD,
+    {
+        "type": "session",
+        "session_id": "fork-session",
+        "session": {"final_metrics": _totals(250, 25, 0.025, 4)},
+    },
+    trajectory_record("fork-session", "root", final_metrics=_totals(200, 20, 0.02, 3)),
+    step_record("fork-session", "root", 1, "user", "do it"),
+    step_record(
+        "fork-session", "root", 2, actions=[tool_action("call_1")], metrics=_tokens(100, 10, 0.01)
+    ),
+    step_record("fork-session", "root", 3, text="done", metrics=_tokens(100, 10, 0.01)),
+    trajectory_record(
+        "fork-session",
+        "fork",
+        parent_trajectory_id="root",
+        parent_reason="fork",
+        parent_step_id=2,
+        trajectory_depth=1,
+        final_metrics=_totals(150, 15, 0.015, 3),
+    ),
+    step_record(
+        "fork-session",
+        "fork",
+        1,
+        "user",
+        "do it",
+        original_trajectory_id="root",
+        original_trajectory_reason="fork",
+    ),
+    step_record(
+        "fork-session",
+        "fork",
+        2,
+        actions=[tool_action("call_1")],
+        metrics=_tokens(100, 10, 0.01),
+        original_trajectory_id="root",
+        original_trajectory_reason="fork",
+    ),
+    step_record("fork-session", "fork", 3, text="other way", metrics=_tokens(50, 5, 0.005)),
+]
+
+
+class TestCopiedSteps:
+    """A step a self-contained child copied from its parent is counted once in the session."""
+
+    def test_a_copied_step_is_not_a_row_of_the_step_level_views(self, tmp_path: Path) -> None:
+        con, _ = _document_lake(tmp_path, records={"fork-session": FORK_DOCUMENT})
+        assert _all(con, "SELECT message FROM steps ORDER BY step_id") == [
+            ("do it",),
+            ("text",),
+            ("done",),
+            ("other way",),
+        ]
+        # The session record's own totals: 250 prompt tokens, 25 completion tokens.
+        assert _all(con, "SELECT sum(prompt_tokens), sum(completion_tokens) FROM steps") == [
+            (250, 25)
+        ]
+        assert _all(con, "SELECT step_count FROM sessions") == [(4,)]
+        assert _all(con, "SELECT count(*) FROM tool_calls") == [(1,)]
+        assert _all(con, "SELECT count(*) FROM tool_results") == [(1,)]
+        assert len(_all(con, CONSUMER_JOIN)) == 1
+
+    def test_the_spine_views_keep_every_copy(self, tmp_path: Path) -> None:
+        con, _ = _document_lake(tmp_path, records={"fork-session": FORK_DOCUMENT})
+        assert _all(con, "SELECT count(*) FROM atif_steps") == [(6,)]
+        assert _all(con, "SELECT count(*) FROM atif_actions") == [(2,)]
+        assert _all(
+            con, "SELECT count(*) FROM atif_steps WHERE original_trajectory_id IS NOT NULL"
+        ) == [(2,)]

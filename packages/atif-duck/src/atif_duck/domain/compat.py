@@ -44,6 +44,15 @@ A tool result is an action that holds one: an output, an error flag, or one
 of the marks the SDK leaves for a v1 result. A v1 result with no call (the
 SDK keeps it as an action of its own) is a result row with no call row.
 
+A copied step is not a row. A self-contained child trajectory (a fork, a
+context rollover, a document written self-contained) repeats its parent's
+steps and marks each copy with ``original_trajectory_id``. The specification
+counts a copy in its own trajectory's ``final_metrics`` and tells a consumer
+of the session to filter on ``original_trajectory_id == null``, so the three
+step-level relations do (:data:`NATIVE_STEP_FILTER`): a step, its tokens and
+its tool calls are counted once in a session. The ``atif_*`` views keep every
+row.
+
 Two renderings of each relation, from the same expressions:
 
 * :data:`RAW_COMPAT_SQL` reads the raw spine relations (``v_raw_atif_*``) and
@@ -254,12 +263,21 @@ TOOL_RESULT_COLUMNS: tuple[tuple[str, str], ...] = (
     (_v1("extensions", "observation_extra.images"), "images"),
 )
 
+#: Which steps, and which actions, are the session's own: every one but the
+#: copies a self-contained child trajectory holds of its parent's steps. The
+#: column has the same name on ``steps`` and, denormalized, on ``actions``.
+NATIVE_STEP_FILTER: Final = "original_trajectory_id IS NULL"
+
 #: The order of a step's calls, and of its results (a v1 document says when
 #: its results were not in call order).
 _CALL_ORDER: Final = "action_index"
 _RESULT_ORDER: Final = (
     f"coalesce(CAST({_v1('extensions', 'observation_result_index')} AS BIGINT), action_index)"
 )
+
+
+_CALL_WHERE: Final = f"{NATIVE_STEP_FILTER} AND {TOOL_CALL_FILTER}"
+_RESULT_WHERE: Final = f"{NATIVE_STEP_FILTER} AND {TOOL_RESULT_FILTER}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -379,12 +397,12 @@ def _raw_relation(source: SpineSource, relation: str) -> SqlFragment:
             f"FROM {_trajectory_from(source)}"
         )
     columns, table, where = {
-        RAW_STEPS: (STEP_COLUMNS, STEPS, ""),
-        RAW_TOOL_CALLS: (TOOL_CALL_COLUMNS, ACTIONS, f" WHERE {TOOL_CALL_FILTER}"),
-        RAW_TOOL_RESULTS: (TOOL_RESULT_COLUMNS, ACTIONS, f" WHERE {TOOL_RESULT_FILTER}"),
+        RAW_STEPS: (STEP_COLUMNS, STEPS, NATIVE_STEP_FILTER),
+        RAW_TOOL_CALLS: (TOOL_CALL_COLUMNS, ACTIONS, _CALL_WHERE),
+        RAW_TOOL_RESULTS: (TOOL_RESULT_COLUMNS, ACTIONS, _RESULT_WHERE),
     }[relation]
     return SqlFragment(
-        f"SELECT {key} AS session_id, {_select(columns)} FROM {source.tables[table]}{where}"  # noqa: S608  # nosec B608 - module constants only
+        f"SELECT {key} AS session_id, {_select(columns)} FROM {source.tables[table]} WHERE {where}"  # noqa: S608  # nosec B608 - module constants only
     )
 
 
@@ -457,21 +475,23 @@ def lake_compat_sources(
             f"FROM {trajectory_from})"
         ),
         "steps": SqlFragment(
-            f"(SELECT {identity}, {_select(STEP_COLUMNS)} FROM {source.tables[STEPS]})"  # noqa: S608  # nosec B608 - module constants only
+            f"(SELECT {identity}, {_select(STEP_COLUMNS)} FROM {source.tables[STEPS]} "  # noqa: S608  # nosec B608 - module constants only
+            f"WHERE {NATIVE_STEP_FILTER})"
         ),
         "tool_calls": SqlFragment(
             f"(SELECT {identity}, {_select(TOOL_CALL_COLUMNS)}, {_CALL_ORDER} AS {ORDER_COLUMN} "  # noqa: S608  # nosec B608 - module constants only
-            f"FROM {actions} WHERE {TOOL_CALL_FILTER})"
+            f"FROM {actions} WHERE {_CALL_WHERE})"
         ),
         "tool_results": SqlFragment(
             f"(SELECT {identity}, {_select(TOOL_RESULT_COLUMNS)}, {_RESULT_ORDER} AS {ORDER_COLUMN} "  # noqa: S608  # nosec B608 - module constants only
-            f"FROM {actions} WHERE {TOOL_RESULT_FILTER})"
+            f"FROM {actions} WHERE {_RESULT_WHERE})"
         ),
     }
 
 
 __all__ = [
     "LAKE_READER_COMPAT_SQL",
+    "NATIVE_STEP_FILTER",
     "ORDER_COLUMN",
     "PAYLOAD_KINDS",
     "PRIMARY_UUID_SQL",

@@ -673,6 +673,23 @@ def write_document_sessions(root: Path, source: Path) -> list[str]:
     return written
 
 
+def write_document_records(root: Path, session_id: str, records: list[dict[str, Any]]) -> Path:
+    """Store ``records`` as the ATIF v2 document of session ``session_id`` under ``root``.
+
+    The records are written as they are given, the ``meta`` record first: what
+    ``atif-sql ingest`` leaves for a session whose document it accepted.
+    """
+    from atif_duck.domain.artifacts import TRAJECTORY_ATIF_JSONL
+    from atif_duck.domain.session_documents import document_text
+
+    sdir = root / "sessions" / session_id
+    sdir.mkdir(parents=True, exist_ok=True)
+    (sdir / TRAJECTORY_ATIF_JSONL).write_text(document_text(records), encoding="utf-8")
+    meta = {**_meta(session_id), "agent": "atif", "source_files": [], "source_mtime_ns": None}
+    (sdir / "meta.json").write_text(json.dumps(meta, separators=(",", ":")))
+    return sdir
+
+
 # ---------------------------------------------------------------------------
 # A Codex session, in harbor's Codex shape (no dependency on atif-converter).
 # Shared by test_codex_views (which pins the SQL's reading of that shape) and
