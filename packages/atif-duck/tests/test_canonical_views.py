@@ -148,6 +148,15 @@ class TestRuleTable:
             "data": {"timeout_sec": 30.0},
         }
 
+    def test_a_task_id_written_as_a_number_is_kept(self) -> None:
+        update = gap_canonical("TaskUpdate", {"taskId": 7, "status": "completed"})
+        assert update is not None
+        assert update["extension"]["data"] == {"task_id": "7", "status": "completed"}
+        # A flag is not an id.
+        flagged = gap_canonical("TaskUpdate", {"taskId": True, "status": "completed"})
+        assert flagged is not None
+        assert flagged["extension"]["data"] == {"status": "completed"}
+
     @pytest.mark.parametrize(
         ("name", "arguments"),
         [
@@ -155,6 +164,10 @@ class TestRuleTable:
             ("Monitor", {}),
             ("followup_task", {"target": "x"}),
             ("Workflow", None),
+            # A plan or a to-do list that is not a list is not a to-do write with no item.
+            ("update_plan", {"plan": "free text plan"}),
+            ("update_plan", {}),
+            ("TodoWrite", {"todos": {"content": "a"}}),
         ],
     )
     def test_a_call_no_rule_fits_gets_nothing(

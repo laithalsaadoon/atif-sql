@@ -135,9 +135,10 @@ def _strings(
 
 def _todo_items(
     entries: object, mapping: tuple[tuple[str, tuple[str, ...]], ...]
-) -> list[dict[str, Any]]:
+) -> list[dict[str, Any]] | None:
+    """The list's entries as items, or ``None`` when ``entries`` is not a list at all."""
     if not isinstance(entries, list):
-        return []
+        return None
     return [_strings(entry, mapping) for entry in entries if isinstance(entry, Mapping)]
 
 
@@ -148,14 +149,16 @@ def _seconds(arguments: Mapping[str, Any], key: str) -> float | None:
     return float(value) / _MS_PER_SECOND
 
 
-def _todo_write(arguments: Mapping[str, Any]) -> dict[str, Any]:
+def _todo_write(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
     mapping = (("subject", ("content",)), ("status", ("status",)), ("active_form", ("activeForm",)))
-    return _extension(KIND_TODO_WRITE, {"items": _todo_items(arguments.get("todos"), mapping)})
+    items = _todo_items(arguments.get("todos"), mapping)
+    return None if items is None else _extension(KIND_TODO_WRITE, {"items": items})
 
 
-def _update_plan(arguments: Mapping[str, Any]) -> dict[str, Any]:
+def _update_plan(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
     mapping = (("subject", ("step",)), ("status", ("status",)))
-    return _extension(KIND_TODO_WRITE, {"items": _todo_items(arguments.get("plan"), mapping)})
+    items = _todo_items(arguments.get("plan"), mapping)
+    return None if items is None else _extension(KIND_TODO_WRITE, {"items": items})
 
 
 def _task_create(arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -167,13 +170,25 @@ def _task_create(arguments: Mapping[str, Any]) -> dict[str, Any]:
     return _extension(KIND_TASK_CREATE, _strings(arguments, mapping))
 
 
+#: The arguments a task update may name its task under, in the order they are tried.
+_TASK_ID_KEYS: tuple[str, ...] = ("taskId", "task_id", "id")
+
+
+def _task_id(arguments: Mapping[str, Any]) -> str | None:
+    """The task a call names, as text: a runtime may write the id as a string or as a number."""
+    for key in _TASK_ID_KEYS:
+        value = arguments.get(key)
+        if isinstance(value, str):
+            return value
+        if isinstance(value, int) and not isinstance(value, bool):
+            return str(value)
+    return None
+
+
 def _task_update(arguments: Mapping[str, Any]) -> dict[str, Any]:
-    mapping = (
-        ("task_id", ("taskId", "task_id", "id")),
-        ("status", ("status",)),
-        ("owner", ("owner",)),
-    )
-    return _extension(KIND_TASK_UPDATE, _strings(arguments, mapping))
+    data = _strings(arguments, (("status", ("status",)), ("owner", ("owner",))))
+    task_id = _task_id(arguments)
+    return _extension(KIND_TASK_UPDATE, data if task_id is None else {"task_id": task_id, **data})
 
 
 def _task_list(arguments: Mapping[str, Any]) -> dict[str, Any]:
