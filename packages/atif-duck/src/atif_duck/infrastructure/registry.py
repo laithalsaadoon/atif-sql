@@ -86,6 +86,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from atif_duck.domain.artifacts import EDGES_JSONL, TRAJECTORY_ATIF_JSONL, TRAJECTORY_JSON
+from atif_duck.domain.atif_sql_extension import BLOB_EXTENSION_FALLBACK, BLOB_EXTENSIONS
 from atif_duck.domain.canonical_gap import (
     KIND_TASK_CREATE,
     KIND_TASK_UPDATE,
@@ -1162,6 +1163,20 @@ def _spine_view_columns(table_name: str) -> SqlFragment:
     return SqlFragment(", ".join(names))
 
 
+#: The file extension of a stored blob, over one ``images`` entry ``img``: the
+#: one the entry states (an ATIF v1 session's does), else the one the
+#: converter's blob store gives the entry's media type.
+_BLOB_EXTENSION_SQL: SqlFragment = SqlFragment(
+    "coalesce(json_extract_string(img, '$.extension'), "
+    "CASE json_extract_string(img, '$.media_type') "
+    + " ".join(
+        f"WHEN {sql_literal(media_type)} THEN {sql_literal(extension)}"
+        for media_type, extension in BLOB_EXTENSIONS.items()
+    )
+    + f" ELSE {sql_literal(BLOB_EXTENSION_FALLBACK)} END)"
+)
+
+
 def _is_extension(kind: str) -> SqlFragment:
     """A predicate over ``v_raw_tool_calls``: the call's overlay is atif-sql's ``kind``."""
     return SqlFragment(
@@ -1746,7 +1761,7 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
         # from ``steps.images``. ``blob_path`` is relative to the corpus root
         # (``blobs/sha256/<ab>/<sha256>.<ext>``), the layout atif-corpus writes.
         con.execute(
-            """
+            f"""
             CREATE OR REPLACE VIEW images AS
             WITH listed AS (
                 SELECT session_id, step_id, ts, 'tool_result' AS origin, tool_use_id,
@@ -1772,9 +1787,9 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
                 json_extract(img, '$.height')::BIGINT       AS height,
                 'blobs/sha256/' || substr(json_extract_string(img, '$.sha256'), 1, 2) || '/'
                     || json_extract_string(img, '$.sha256') || '.'
-                    || json_extract_string(img, '$.extension') AS blob_path
+                    || {_BLOB_EXTENSION_SQL} AS blob_path
             FROM listed;
-            """
+            """  # noqa: S608  # nosec B608 - a module constant built from the blob extension table
         )
         logger.debug("Registered view: images")
 

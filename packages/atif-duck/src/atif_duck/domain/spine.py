@@ -84,17 +84,24 @@ EXTENSION_COLUMNS: tuple[tuple[str, str], ...] = (
 #: The step a row belongs to, numbered across the whole session: what the
 #: compatibility views call ``step_id``. A v2 ``step_id`` restarts in every
 #: trajectory, and a session read back as one transcript needs one sequence.
+#: A session upgraded from ATIF v1 keeps the number each step had in its flat
+#: list; any other session's steps are numbered in the order they started,
+#: across its trajectories (:mod:`atif_duck.domain.spine_rows`).
 LAKE_STEP_ID: Final = "lake_step_id"
 #: The owning step's start as a timezone-naive UTC ``TIMESTAMP``: what the
 #: compatibility views call ``ts``, and what the table is partitioned by.
 LAKE_TS: Final = "lake_ts"
 #: The owning trajectory's depth (0 on a root).
 LAKE_DEPTH: Final = "lake_depth"
-#: The subagent a step belongs to: the ``trajectory_id`` of the nearest
-#: trajectory, the step's own or an ancestor of it, whose ``parent_reason`` is
-#: ``subagent``; NULL for a step of the session's own thread. Lineage decides
-#: it, not depth: a ``continuation``, ``fork``, ``retry`` or ``rewind`` child
-#: carries on its parent's thread and is no subagent, however deep it sits.
+#: The subagent a step belongs to: the nearest trajectory, the step's own or
+#: an ancestor of it, whose ``parent_reason`` is ``subagent``, named by the
+#: agent id its producer recorded (the converter writes one under this
+#: project's extension namespace) and by its ``trajectory_id`` otherwise; NULL
+#: for a step of the session's own thread. Lineage decides it, not depth: a
+#: ``continuation``, ``fork``, ``retry`` or ``rewind`` child carries on its
+#: parent's thread and is no subagent, however deep it sits. The session's
+#: root is the session's own thread whatever its ``parent_reason``: a session
+#: another session spawned is listed under that session, not under itself.
 LAKE_SUBAGENT_ID: Final = "lake_subagent_id"
 #: True on the one trajectory a session's row in the ``sessions`` view is read from.
 LAKE_SESSION_ROOT: Final = "lake_session_root"

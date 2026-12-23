@@ -55,8 +55,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Final
 
+from atif_duck.domain.atif_sql_extension import TRAJECTORY_AGENT_ID
 from atif_duck.domain.spine import (
     ACTIONS,
     EXTENSION_NAMESPACE,
@@ -382,14 +384,14 @@ class SpineRowBuilder:
             if trajectory_id not in self._trajectories and trajectory_id not in order:
                 order.append(trajectory_id)
         depths = {tid: _depth(tid, self._trajectories) for tid in order}
-        subagents = {tid: _subagent(tid, self._trajectories) for tid in order}
         root = _session_root(order, self._trajectories)
+        subagents = {tid: _subagent(tid, self._trajectories, root) for tid in order}
         for trajectory_id, row in self._trajectories.items():
             row[LAKE_SESSION_ROOT] = trajectory_id == root
 
         position = {tid: index for index, tid in enumerate(order)}
         keys = sorted(self._steps, key=lambda key: (position[key[0]], key[1]))
-        numbers = _session_step_ids(keys, self._steps)
+        numbers = _session_step_ids(_in_session_order(keys, self._steps), self._steps)
         from_v1 = frozenset(
             tid for tid, row in self._trajectories.items() if _upgraded_from_v1(row)
         )
@@ -502,17 +504,35 @@ def _depth(trajectory_id: str, trajectories: Mapping[str, Mapping[str, Any]]) ->
     return depth
 
 
-def _subagent(trajectory_id: str, trajectories: Mapping[str, Mapping[str, Any]]) -> str | None:
-    """The nearest trajectory, this one or an ancestor, that was spawned as a subagent."""
+def _subagent(
+    trajectory_id: str, trajectories: Mapping[str, Mapping[str, Any]], root: str | None
+) -> str | None:
+    """The subagent a trajectory's steps belong to, or ``None`` for the session's own thread.
+
+    The nearest trajectory, this one or an ancestor, that was spawned as a
+    subagent, named by the id its producer gave the agent
+    (``extensions[EXTENSION_NAMESPACE].agent_id``, which the converter writes)
+    and by its ``trajectory_id`` otherwise. The session's root is never one:
+    a session whose root another session spawned (a Codex sub-agent's rollout
+    is a session of its own) is that session's own thread.
+    """
     seen: set[str] = set()
     current: str | None = trajectory_id
-    while current is not None and current not in seen:
+    while current is not None and current not in seen and current != root:
         seen.add(current)
         row = trajectories.get(current)
         if row is not None and row.get("parent_reason") == SUBAGENT_REASON:
-            return current
+            return _agent_id(row) or current
         current = _parent(current, trajectories)
     return None
+
+
+def _agent_id(trajectory: Mapping[str, Any]) -> str | None:
+    """The agent's own id for a subagent trajectory, where its producer recorded one."""
+    extensions = trajectory.get("extensions")
+    ours = extensions.get(EXTENSION_NAMESPACE) if isinstance(extensions, Mapping) else None
+    stated = ours.get(TRAJECTORY_AGENT_ID) if isinstance(ours, Mapping) else None
+    return stated if isinstance(stated, str) and stated else None
 
 
 def _session_root(
@@ -533,14 +553,68 @@ def _stated_step_id(row: Mapping[str, Any]) -> int | None:
     return stated if isinstance(stated, int) and not isinstance(stated, bool) else None
 
 
+def _instant(value: object) -> datetime | None:
+    """An RFC 3339 timestamp as an instant; ``None`` for anything else."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def _in_session_order(
+    keys: Sequence[tuple[str, int]], steps: Mapping[tuple[str, int], Mapping[str, Any]]
+) -> list[tuple[str, int]]:
+    """``keys`` in the order a session's steps are numbered in when they state no number.
+
+    By the time each step started, so a session reads as one transcript with
+    its subagents' steps among the root's, and a step a session gains later
+    takes a later number and moves no earlier one. ``keys`` arrive trajectory
+    by trajectory, each one's steps in ``step_id`` order, and that order
+    breaks a tie. A step that states no time takes the time of the step
+    before it in its trajectory (the first stated time, for a trajectory's
+    opening steps), and the steps of a trajectory that states none come last.
+    A copy a self-contained child holds of its parent's step is numbered
+    after the session's own steps: it is no row of the step-level views, and
+    numbered among them it would leave a gap.
+    """
+    times: dict[tuple[str, int], datetime | None] = {}
+    current_trajectory: str | None = None
+    last: datetime | None = None
+    pending: list[tuple[str, int]] = []
+    for key in keys:
+        if key[0] != current_trajectory:
+            current_trajectory, last, pending = key[0], None, []
+        stated = _instant(steps[key].get("start_time"))
+        if stated is not None:
+            last = stated
+            for earlier in pending:
+                times[earlier] = stated
+            pending = []
+        elif last is None:
+            pending.append(key)
+        times[key] = last
+    position = {key: index for index, key in enumerate(keys)}
+    epoch = datetime.fromtimestamp(0, tz=UTC)
+
+    def order(key: tuple[str, int]) -> tuple[bool, bool, datetime, int]:
+        when = times[key]
+        copied = steps[key].get("original_trajectory_id") is not None
+        return (copied, when is None, when or epoch, position[key])
+
+    return sorted(keys, key=order)
+
+
 def _session_step_ids(
     keys: Sequence[tuple[str, int]], steps: Mapping[tuple[str, int], Mapping[str, Any]]
 ) -> dict[tuple[str, int], int]:
     """Each step's number across the session.
 
     The number every step states for itself, when every step states one and no
-    two agree. Otherwise 1, 2, 3 and on, over the trajectories in the order
-    their records were first read and each one's steps in ``step_id`` order.
+    two agree. Otherwise 1, 2, 3 and on, over ``keys`` in the order given
+    (:func:`_in_session_order`).
     """
     stated = [_stated_step_id(steps[key]) for key in keys]
     usable = [number for number in stated if number is not None]

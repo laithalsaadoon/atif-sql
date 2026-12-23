@@ -517,20 +517,20 @@ class TestSessionKeys:
     def test_a_call_joins_its_own_result_and_no_other(self, tmp_path: Path) -> None:
         con, _ = _document_lake(tmp_path, records={"shared-ids": SHARED_ID_DOCUMENT})
         assert _all(con, "SELECT step_id, tool_name, tool_use_id FROM tool_calls ORDER BY 1") == [
-            (2, "invoke_subagent", "root:call_1"),
+            (3, "invoke_subagent", "root:call_1"),
             (4, "Bash", "sub:call_1"),
         ]
         assert _all(
             con,
             "SELECT c.step_id, r.step_id, r.is_error FROM tool_calls c "
             "JOIN tool_results r USING (session_id, tool_use_id) ORDER BY 1",
-        ) == [(2, 2, None), (4, 4, True)]
+        ) == [(3, 3, None), (4, 4, True)]
         assert _all(con, "SELECT action_id FROM atif_actions") == [("call_1",), ("call_1",)]
 
     def test_a_subagent_is_joined_to_the_call_that_spawned_it(self, tmp_path: Path) -> None:
         con, _ = _document_lake(tmp_path, records={"shared-ids": SHARED_ID_DOCUMENT})
         assert _all(con, "SELECT agent_id, parent_tool_call_id, parent_step_id FROM subagents") == [
-            ("sub", "root:call_1", 2)
+            ("sub", "root:call_1", 3)
         ]
 
     def test_a_converter_session_whose_subagent_reuses_a_call_id_reads_as_before(
@@ -728,3 +728,238 @@ class TestToolOutcomes:
             (None,)
         ]
         assert _all(con, "SELECT count(*) FROM tool_calls") == [(4,)]
+
+
+_OURS = "io.github.laithalsaadoon.atif-sql"
+_PNG = {"media_type": "image/png", "sha256": "ab" * 32, "bytes": 68, "width": 3, "height": 2}
+
+#: A session as atif-sql's converter writes one: what ATIF v2 has no typed
+#: field for sits under the project's extension namespace, on the object it
+#: describes.
+CONVERTER_DOCUMENT: list[dict[str, Any]] = [
+    META_RECORD,
+    {
+        "type": "session",
+        "session_id": "converted",
+        "session": {"extensions": {_OURS: {"reported_cost_usd": 0.25}}},
+    },
+    trajectory_record("converted", "converted", agent="claude-code"),
+    step_record(
+        "converted",
+        "converted",
+        1,
+        "user",
+        "look at this",
+        event_ids=["u1"],
+        extensions={_OURS: {"origin": {"kind": "human"}, "images": [_PNG]}},
+    ),
+    step_record(
+        "converted",
+        "converted",
+        2,
+        "user",
+        "a reminder the harness wrote",
+        event_ids=["m1"],
+        extensions={_OURS: {"is_meta": True, "origin": {"kind": "coordinator"}}},
+    ),
+    step_record(
+        "converted",
+        "converted",
+        3,
+        event_ids=["a1"],
+        actions=[
+            tool_action(
+                "toolu_spawn",
+                name="Agent",
+                arguments={"prompt": "survey"},
+                extensions={_OURS: {"interrupted": False}},
+            ),
+            tool_action(
+                "toolu_stdin",
+                name="write_stdin",
+                extensions={_OURS: {"exit_code": 3, "interrupted": True, "images": [_PNG]}},
+            ),
+        ],
+    ),
+    trajectory_record(
+        "converted",
+        "converted#sub-aaa",
+        agent="claude-code",
+        parent_trajectory_id="converted",
+        parent_reason="subagent",
+        parent_action_id="toolu_spawn",
+        trajectory_depth=1,
+        extensions={
+            _OURS: {
+                "agent_id": "aaa",
+                "link_source": "meta",
+                "agent_type": "Explore",
+                "description": "survey the repo",
+                "spawn_depth": 1,
+            }
+        },
+    ),
+    step_record("converted", "converted#sub-aaa", 1, "user", "survey", event_ids=["s1"]),
+    step_record("converted", "converted#sub-aaa", 2, text="one file", event_ids=["s2"]),
+    trajectory_record(
+        "converted",
+        "converted#sub-bbb",
+        agent="claude-code",
+        parent_trajectory_id="converted#sub-aaa",
+        parent_reason="subagent",
+        trajectory_depth=2,
+        extensions={_OURS: {"agent_id": "bbb", "link_source": "tool_result"}},
+    ),
+    step_record("converted", "converted#sub-bbb", 1, text="counted", event_ids=["t1"]),
+]
+
+
+class TestConverterExtension:
+    """The columns ATIF v2 has no typed field for are read from atif-sql's extension members."""
+
+    def test_a_step_keeps_who_wrote_it_and_what_it_carried(self, tmp_path: Path) -> None:
+        con, _ = _document_lake(tmp_path, records={"converted": CONVERTER_DOCUMENT})
+        assert _all(
+            con,
+            "SELECT message, origin, is_meta, images IS NOT NULL FROM steps "
+            "WHERE source = 'user' AND NOT is_sidechain ORDER BY step_id",
+        ) == [
+            ("look at this", "human", False, True),
+            ("a reminder the harness wrote", "coordinator", True, False),
+        ]
+        assert _all(con, "SELECT message FROM human_turns") == [("look at this",)]
+
+    def test_a_result_keeps_its_exit_code_and_whether_it_was_interrupted(
+        self, tmp_path: Path
+    ) -> None:
+        con, _ = _document_lake(tmp_path, records={"converted": CONVERTER_DOCUMENT})
+        assert _all(
+            con,
+            "SELECT tool_use_id, exit_code, interrupted, images IS NOT NULL "
+            "FROM tool_results ORDER BY tool_use_id",
+        ) == [("toolu_spawn", None, False, False), ("toolu_stdin", 3, True, True)]
+
+    def test_an_image_names_its_blob(self, tmp_path: Path) -> None:
+        con, _ = _document_lake(tmp_path, records={"converted": CONVERTER_DOCUMENT})
+        digest = "ab" * 32
+        assert _all(con, "SELECT origin, blob_path FROM images ORDER BY origin") == [
+            ("tool_result", f"blobs/sha256/ab/{digest}.png"),
+            ("user_message", f"blobs/sha256/ab/{digest}.png"),
+        ]
+
+    def test_a_subagent_is_named_by_the_agents_own_id(self, tmp_path: Path) -> None:
+        con, _ = _document_lake(tmp_path, records={"converted": CONVERTER_DOCUMENT})
+        assert _all(
+            con,
+            "SELECT DISTINCT agent_id FROM steps WHERE is_sidechain ORDER BY agent_id",
+        ) == [("aaa",), ("bbb",)]
+        assert _all(
+            con,
+            "SELECT agent_id, agent_type, description, parent_tool_call_id, link_source, "
+            "spawn_depth, parent_agent_id, step_count FROM subagents ORDER BY agent_id",
+        ) == [
+            ("aaa", "Explore", "survey the repo", "toolu_spawn", "meta", 1, None, 2),
+            ("bbb", None, None, None, "tool_result", 2, "aaa", 1),
+        ]
+
+    def test_the_session_keeps_the_cost_its_agent_reported(self, tmp_path: Path) -> None:
+        con, _ = _document_lake(tmp_path, records={"converted": CONVERTER_DOCUMENT})
+        assert _all(con, "SELECT reported_cost_usd FROM sessions") == [(0.25,)]
+
+    def test_an_agent_step_counts_as_one_model_call_unless_it_says(self, tmp_path: Path) -> None:
+        document = [
+            META_RECORD,
+            trajectory_record("calls", "calls"),
+            step_record("calls", "calls", 1, "user", "go"),
+            step_record("calls", "calls", 2),
+            step_record(
+                "calls",
+                "calls",
+                3,
+                text="a notice no model wrote",
+                extensions={"com.harborframework.v1": {"llm_call_count": 0}},
+            ),
+        ]
+        con, _ = _document_lake(tmp_path, records={"calls": document})
+        assert _all(con, "SELECT llm_call_count FROM steps ORDER BY step_id") == [
+            (None,),
+            (1,),
+            (0,),
+        ]
+
+
+#: A root and a subagent whose steps interleave in time.
+INTERLEAVED_DOCUMENT: list[dict[str, Any]] = [
+    META_RECORD,
+    trajectory_record("interleaved", "root"),
+    step_record("interleaved", "root", 1, "user", "root asks", start_time="2026-03-01T10:00:01Z"),
+    step_record("interleaved", "root", 2, text="root spawns", start_time="2026-03-01T10:00:02Z"),
+    step_record("interleaved", "root", 3, text="root ends", start_time="2026-03-01T12:00:09+02:00"),
+    trajectory_record("interleaved", "sub", parent_trajectory_id="root", parent_reason="subagent"),
+    step_record("interleaved", "sub", 1, "user", "sub asked", start_time="2026-03-01T10:00:03Z"),
+    {
+        "type": "step",
+        "session_id": "interleaved",
+        "trajectory_id": "sub",
+        "step": {"step_id": 2, "source": "agent", "content": [{"type": "text", "text": "untimed"}]},
+    },
+    step_record("interleaved", "sub", 3, text="sub ends", start_time="2026-03-01T10:00:05Z"),
+]
+
+
+class TestSessionOrder:
+    """A session's steps are numbered in the order they started, across its trajectories."""
+
+    def test_a_subagents_steps_sit_among_the_roots(self, tmp_path: Path) -> None:
+        con, _ = _document_lake(tmp_path, records={"interleaved": INTERLEAVED_DOCUMENT})
+        assert _all(con, "SELECT step_id, message FROM steps ORDER BY step_id") == [
+            (1, "root asks"),
+            (2, "root spawns"),
+            (3, "sub asked"),
+            (4, "untimed"),
+            (5, "sub ends"),
+            (6, "root ends"),
+        ]
+
+    def test_a_step_the_session_gains_later_moves_no_earlier_number(self, tmp_path: Path) -> None:
+        grown = [
+            *INTERLEAVED_DOCUMENT,
+            step_record(
+                "interleaved", "root", 4, "user", "root again", start_time="2026-03-01T10:00:20Z"
+            ),
+            step_record(
+                "interleaved", "sub", 4, text="sub again", start_time="2026-03-01T10:00:21Z"
+            ),
+        ]
+        before, _ = _document_lake(tmp_path / "a", records={"interleaved": INTERLEAVED_DOCUMENT})
+        after, _ = _document_lake(tmp_path / "b", records={"interleaved": grown})
+        numbered = "SELECT step_id, message FROM steps ORDER BY step_id"
+        assert _all(after, numbered)[:6] == _all(before, numbered)
+        assert _all(after, numbered)[6:] == [(7, "root again"), (8, "sub again")]
+
+
+class TestSpawnedSession:
+    """A session whose root another session spawned is that session's own thread."""
+
+    def test_its_steps_are_not_a_subagents_and_it_is_listed_under_its_parent(
+        self, tmp_path: Path
+    ) -> None:
+        document = [
+            META_RECORD,
+            trajectory_record(
+                "child-thread",
+                "child-thread",
+                agent="codex",
+                parent_trajectory_id="parent-thread",
+                parent_reason="subagent",
+                extensions={_OURS: {"spawn_depth": 2}},
+            ),
+            step_record("child-thread", "child-thread", 1, "user", "count the files"),
+            step_record("child-thread", "child-thread", 2, text="three"),
+        ]
+        con, _ = _document_lake(tmp_path, records={"child-thread": document})
+        assert _all(con, "SELECT DISTINCT is_sidechain, agent_id FROM steps") == [(False, None)]
+        assert _all(con, "SELECT message FROM human_turns") == [("count the files",)]
+        assert _all(
+            con, "SELECT session_id, agent_id, link_source, spawn_depth, step_count FROM subagents"
+        ) == [("parent-thread", "child-thread", "session_meta", 2, 2)]

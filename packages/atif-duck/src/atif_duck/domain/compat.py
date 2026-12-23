@@ -10,11 +10,14 @@ defines those four as ``SELECT`` statements over the spine, column for column
 what the v1 readers return (:mod:`atif_duck.infrastructure.projections`), so
 nothing above them changes.
 
-How a column is derived. Each one is read from the typed v2 field that
-carries the fact, and where the spine row came from a v1 trajectory, from the
-member the SDK kept under ``extensions["com.harborframework.v1"]`` first.
-That order is what makes a session the converter wrote read back exactly as
-it did, including the columns ATIF v2 has no typed field for:
+How a column is derived. Three sources, in this order. Where the spine row
+came from an ATIF v1 trajectory, the member the SDK kept under
+``extensions["com.harborframework.v1"]``: a stored v1 session reads back
+exactly as it did. Then the typed v2 field that carries the fact. Then, for
+what ATIF v2 has no typed field for, the member atif-sql's converter writes
+under ``extensions["io.github.laithalsaadoon.atif-sql"]`` on the step, the
+action, the trajectory or the session ("ours" below;
+:mod:`atif_duck.domain.atif_sql_extension` has the names):
 
 =====================  ==========================================================
 Column                 Source, first that is not null
@@ -28,18 +31,25 @@ Column                 Source, first that is not null
 ``cached_tokens``      ``metrics.cache_read_tokens``; v1 ``cached_tokens`` where the SDK
                        left it unpromoted (a count larger than the input count)
 ``cache_creation``     v1 ``metrics.extra``; ``metrics.cache_write_tokens``
-``llm_call_count``     v1 ``llm_call_count`` (v2 has no such field)
+``llm_call_count``     v1 ``llm_call_count``; 1 for an agent step that states none
 ``source_uuids``       v1 ``extra.source_uuids``; ``event_ids``
-``agent_id``           v1 ``extra.agent_id``; the subagent's trajectory id
-``images``             v1 ``extra.images`` (no v2 source: NULL for a native document)
-``origin``, ``is_meta``  v1 ``extra`` (no v2 source)
+``agent_id``           v1 ``extra.agent_id``; the subagent the step belongs to, by
+                       the agent id its trajectory states (ours), else its trajectory id
+``images``             v1 ``extra.images``; ours ``images``
+``origin``, ``is_meta``  v1 ``extra``; ours ``origin`` (its ``kind``) and ``is_meta``
 ``tool_use_id``        the v1 call id when the SDK had to make it unique; ``lake_action_key``
 ``tool_input``         ``arguments``
 ``content``            ``output``, as the JSON string or the list of parts v1 held
 ``is_error``           v1 ``is_error``; ``errored``; true when ``error`` is set
-``exit_code``          v1 ``exit_code``; the canonical overlay's ``exit_code``
-``interrupted``        v1 ``interrupted`` (no v2 source)
+``exit_code``          v1 ``exit_code``; the canonical overlay's ``exit_code``; ours
+``interrupted``        v1 ``interrupted``; ours ``interrupted``
+``images`` (result)    v1 ``images``; ours ``images`` on the action
 ``cwd``, ``git_branch``  v1 ``agent.extra``; ``environments[1]``
+``reported_cost_usd``  v1 ``final_metrics.extra``; ours, on the session record
+``subagents`` rows     v1 ``extra.subagents``; the session's subagent trajectories,
+                       each with what ours says of it (``agent_id``, ``agent_type``,
+                       ``description``, ``link_source``, ``spawn_depth``,
+                       ``parent_agent_id``)
 ``total_cost_usd``     v1 root ``final_metrics``; the session record's total; the
                        trajectories' totals summed, less the copied steps' cost
 =====================  ==========================================================
@@ -61,7 +71,10 @@ call row.
 Which steps are a subagent's. ``is_sidechain`` and ``agent_id`` follow
 lineage, not depth (:data:`~atif_duck.domain.spine.LAKE_SUBAGENT_ID`): a step
 belongs to the nearest trajectory, its own or an ancestor, whose
-``parent_reason`` is ``subagent``. A ``continuation``, ``fork``, ``retry`` or
+``parent_reason`` is ``subagent``. The session's root is never one: a session
+another session spawned (a Codex sub-agent's rollout) is listed in
+``subagents`` under the session that spawned it, and its own steps are its
+own thread. A ``continuation``, ``fork``, ``retry`` or
 ``rewind`` child carries on its parent's thread, so what a person typed after
 a context rollover is still a turn of the session. A discarded ``retry`` or
 ``rewind`` branch is in ``steps`` like any other trajectory: the views do not
@@ -98,6 +111,20 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final
 
+from atif_duck.domain.atif_sql_extension import (
+    ACTION_EXIT_CODE,
+    ACTION_INTERRUPTED,
+    IMAGES,
+    SESSION_REPORTED_COST,
+    STEP_IS_META,
+    STEP_ORIGIN,
+    TRAJECTORY_AGENT_ID,
+    TRAJECTORY_AGENT_TYPE,
+    TRAJECTORY_DESCRIPTION,
+    TRAJECTORY_LINK_SOURCE,
+    TRAJECTORY_PARENT_AGENT_ID,
+    TRAJECTORY_SPAWN_DEPTH,
+)
 from atif_duck.domain.catalog import VIEW_SCHEMA
 from atif_duck.domain.raw_readers import (
     CORPUS_COLUMN,
@@ -110,6 +137,7 @@ from atif_duck.domain.raw_readers import (
 )
 from atif_duck.domain.spine import (
     ACTIONS,
+    EXTENSION_NAMESPACE,
     LAKE_ACTION_KEY,
     LAKE_DOCUMENT_PATH,
     LAKE_PARENT_ACTION_KEY,
@@ -128,6 +156,10 @@ from atif_duck.domain.sql_literal import SqlFragment
 
 #: The JSONPath of the namespace the SDK keeps a v1 document's members under.
 _V1: Final = f'$."{V1_NAMESPACE}"'
+
+#: The JSONPath of the namespace atif-sql's converter writes its own members
+#: under (:mod:`atif_duck.domain.atif_sql_extension`).
+_OURS: Final = f'$."{EXTENSION_NAMESPACE}"'
 
 #: The extra columns ``v_raw_tool_calls`` carries after the ``tool_calls``
 #: view's own: the canonical kind, and the overlay's payload as JSON for the
@@ -159,6 +191,19 @@ def _v1_string(column: str, path: str) -> str:
 
 def _v1_flag(column: str, path: str) -> str:
     return f"CAST({_v1(column, path)} AS BOOLEAN)"
+
+
+def _ours(column: str, member: str) -> str:
+    """``json_extract`` of a member of atif-sql's extension held in ``column``."""
+    return f"json_extract({column}, '{_OURS}.{member}')"
+
+
+def _ours_string(column: str, member: str) -> str:
+    return f"json_extract_string({column}, '{_OURS}.{member}')"
+
+
+def _ours_flag(column: str, member: str) -> str:
+    return f"CAST({_ours(column, member)} AS BOOLEAN)"
 
 
 #: ``steps`` columns after the session key, as ``(expression, alias)``.
@@ -193,7 +238,15 @@ STEP_COLUMNS: tuple[tuple[str, str], ...] = (
         ),
         "cache_creation",
     ),
-    (f"CAST({_v1('extensions', 'llm_call_count')} AS BIGINT)", "llm_call_count"),
+    (
+        # The specification counts an agent step as one model call unless the
+        # step states a count; a step upgraded from ATIF v1 keeps what it said.
+        (
+            f"coalesce(CAST({_v1('extensions', 'llm_call_count')} AS BIGINT), "
+            f"CASE WHEN source = 'agent' AND {_v1('extensions')} IS NULL THEN 1 END)"
+        ),
+        "llm_call_count",
+    ),
     (
         (
             f"coalesce({_v1('extensions', 'extra.source_uuids')}, "
@@ -205,15 +258,28 @@ STEP_COLUMNS: tuple[tuple[str, str], ...] = (
         (f"coalesce({_v1_string('extensions', 'extra.agent_id')}, {LAKE_SUBAGENT_ID})"),
         "agent_id",
     ),
-    (_v1("extensions", "extra.images"), "images"),
+    (f"coalesce({_v1('extensions', 'extra.images')}, {_ours('extensions', IMAGES)})", "images"),
     (
+        # The kind of the record's origin: the text an ATIF v1 step kept, or
+        # the ``kind`` of the object the converter writes (the kind alone,
+        # where it wrote text).
         (
             f"CASE WHEN json_type(extensions, '{_V1}.extra.origin') = 'VARCHAR' "
-            f"THEN {_v1_string('extensions', 'extra.origin')} END"
+            f"THEN {_v1_string('extensions', 'extra.origin')} "
+            f"WHEN json_type(extensions, '{_OURS}.{STEP_ORIGIN}') = 'VARCHAR' "
+            f"THEN {_ours_string('extensions', STEP_ORIGIN)} "
+            f"WHEN json_type(extensions, '{_OURS}.{STEP_ORIGIN}.kind') = 'VARCHAR' "
+            f"THEN {_ours_string('extensions', f'{STEP_ORIGIN}.kind')} END"
         ),
         "origin",
     ),
-    (f"coalesce({_v1_flag('extensions', 'extra.is_meta')}, false)", "is_meta"),
+    (
+        (
+            f"coalesce({_v1_flag('extensions', 'extra.is_meta')}, "
+            f"{_ours_flag('extensions', STEP_IS_META)}, false)"
+        ),
+        "is_meta",
+    ),
 )
 
 #: A step's primary uuid, the key the embedding store uses, over a ``steps``
@@ -271,7 +337,8 @@ _V1_PART: Final = (
     "CASE WHEN part.\"type\" = 'text' THEN json_object('type', 'text', 'text', part.\"text\") "
     'WHEN part."data" IS NOT NULL THEN json_object(\'type\', part."type", \'data\', part."data") '
     "ELSE json_object('type', part.\"type\", 'source', json_object("
-    "'media_type', part.source.media_type, 'path', part.source.uri)) END"
+    "'media_type', part.source.media_type, "
+    "'path', coalesce(part.source.uri, part.source.digest))) END"
 )
 
 _CONTENT: Final = (
@@ -304,12 +371,25 @@ TOOL_RESULT_COLUMNS: tuple[tuple[str, str], ...] = (
     (
         (
             f"coalesce(CAST({_v1('extensions', 'observation_extra.exit_code')} AS BIGINT), "
-            "canonical.shell_command.exit_code, canonical.script_exec.exit_code)"
+            "canonical.shell_command.exit_code, canonical.script_exec.exit_code, "
+            f"TRY_CAST({_ours('extensions', ACTION_EXIT_CODE)} AS BIGINT))"
         ),
         "exit_code",
     ),
-    (_v1_flag("extensions", "observation_extra.interrupted"), "interrupted"),
-    (_v1("extensions", "observation_extra.images"), "images"),
+    (
+        (
+            f"coalesce({_v1_flag('extensions', 'observation_extra.interrupted')}, "
+            f"{_ours_flag('extensions', ACTION_INTERRUPTED)})"
+        ),
+        "interrupted",
+    ),
+    (
+        (
+            f"coalesce({_v1('extensions', 'observation_extra.images')}, "
+            f"{_ours('extensions', IMAGES)})"
+        ),
+        "images",
+    ),
 )
 
 #: Which steps, and which actions, are the session's own: every one but the
@@ -353,9 +433,23 @@ class SpineSource:
 def _trajectory_columns(source: SpineSource) -> tuple[tuple[str, str], ...]:
     """``v_raw_trajectories`` columns before the session key, over ``t`` joined to ``s`` and ``k``."""
     agent = f"t.{source.agent}"
+    # What a document that never was ATIF v1 says where a v1 trajectory's
+    # ``agent.extra`` said it: where the session started, and, for a session
+    # another session spawned as a subagent, which one and how deep.
+    spawned = "t.parent_reason = 'subagent'"
     environment = (
-        "CASE WHEN t.environments IS NOT NULL AND len(t.environments) > 0 THEN json_object("
-        "'cwd', t.environments[1].cwd, 'git', json_object('branch', t.environments[1].vcs.branch)) END"
+        "CASE WHEN (t.environments IS NOT NULL AND len(t.environments) > 0) "
+        f"OR coalesce({spawned}, false) THEN json_object("
+        "'cwd', t.environments[1].cwd, 'git', json_object('branch', t.environments[1].vcs.branch), "
+        f"'parent_thread_id', CASE WHEN {spawned} THEN t.parent_trajectory_id END, "
+        f"'spawn_depth', CASE WHEN {spawned} THEN "
+        f"{_ours('t.extensions', TRAJECTORY_SPAWN_DEPTH)} END) END"
+    )
+    reported = _ours("s.extensions", SESSION_REPORTED_COST)
+    metrics_extra = (
+        f"coalesce({_v1('t.final_metrics.extensions', 'extra')}, "
+        f"CASE WHEN {reported} IS NOT NULL "
+        f"THEN json_object('{SESSION_REPORTED_COST}', {reported}) END)"
     )
     from_v1 = f"{_v1('t.extensions')} IS NOT NULL"
     # A v1 root's total is the session's already. A native session's is its
@@ -390,14 +484,15 @@ def _trajectory_columns(source: SpineSource) -> tuple[tuple[str, str], ...]:
         (
             (
                 f"CASE WHEN coalesce({_v1_flag('t.extensions', 'omitted_final_metrics')}, false) "
-                f"OR (t.final_metrics IS NULL AND {cost} IS NULL) THEN NULL ELSE CAST(struct_pack("
+                f"OR (t.final_metrics IS NULL AND {cost} IS NULL AND {metrics_extra} IS NULL) "
+                "THEN NULL ELSE CAST(struct_pack("
                 "total_prompt_tokens := t.final_metrics.total_input_tokens, "
                 "total_completion_tokens := t.final_metrics.total_output_tokens, "
                 "total_cached_tokens := coalesce(t.final_metrics.total_cache_read_tokens, CAST("
                 f"{_v1('t.final_metrics.extensions', 'unpromoted_total_cached_tokens')} AS BIGINT)), "
                 f"total_cost_usd := {cost}, "
                 "total_steps := t.final_metrics.total_steps, "
-                f"extra := {_v1('t.final_metrics.extensions', 'extra')}) "
+                f"extra := {metrics_extra}) "
                 f"AS {_FINAL_METRICS_TYPE}) END"
             ),
             "final_metrics",
@@ -405,6 +500,15 @@ def _trajectory_columns(source: SpineSource) -> tuple[tuple[str, str], ...]:
         (f"coalesce({_v1('t.extensions', 'extra')}, k.extra)", "extra"),
         (f"t.{LAKE_DOCUMENT_PATH}", "trajectory_path"),
     )
+
+
+def _subagent_id(alias: str) -> str:
+    """What a subagent trajectory is called: the agent id its producer recorded, else its own id.
+
+    The same rule the loader names a subagent's steps by
+    (:data:`~atif_duck.domain.spine.LAKE_SUBAGENT_ID`).
+    """
+    return f"coalesce({_ours_string(f'{alias}.extensions', TRAJECTORY_AGENT_ID)}, {alias}.trajectory_id)"
 
 
 def _trajectory_from(source: SpineSource) -> str:
@@ -421,13 +525,25 @@ def _trajectory_from(source: SpineSource) -> str:
     """
     keys = source.join_columns
     trajectories = source.tables[TRAJECTORIES]
+    child_keys = ", ".join(f"c.{key}" for key in keys)
     children = (
-        f"SELECT {', '.join(keys)}, to_json(struct_pack(subagents := list(struct_pack("  # noqa: S608  # nosec B608 - module constants only
-        f"agent_id := trajectory_id, parent_tool_call_id := {LAKE_PARENT_ACTION_KEY}, "
-        "link_source := 'lineage', spawn_depth := trajectory_depth, "
-        "parent_agent_id := CASE WHEN trajectory_depth > 1 THEN parent_trajectory_id END) "
-        "ORDER BY start_time, trajectory_id))) AS extra "
-        f"FROM {trajectories} WHERE parent_reason = 'subagent' GROUP BY {', '.join(keys)}"
+        f"SELECT {child_keys}, to_json(struct_pack(subagents := list(struct_pack("  # noqa: S608  # nosec B608 - module constants only
+        f"agent_id := {_subagent_id('c')}, "
+        f"agent_type := {_ours_string('c.extensions', TRAJECTORY_AGENT_TYPE)}, "
+        f"description := {_ours_string('c.extensions', TRAJECTORY_DESCRIPTION)}, "
+        f"parent_tool_call_id := c.{LAKE_PARENT_ACTION_KEY}, "
+        f"link_source := coalesce({_ours_string('c.extensions', TRAJECTORY_LINK_SOURCE)}, 'lineage'), "
+        f"spawn_depth := coalesce(TRY_CAST({_ours('c.extensions', TRAJECTORY_SPAWN_DEPTH)} AS BIGINT), "
+        "c.trajectory_depth), "
+        f"parent_agent_id := coalesce({_ours_string('c.extensions', TRAJECTORY_PARENT_AGENT_ID)}, "
+        f"CASE WHEN p.parent_reason = 'subagent' AND NOT p.{LAKE_SESSION_ROOT} "
+        f"THEN {_subagent_id('p')} "
+        "WHEN c.trajectory_depth > 1 THEN c.parent_trajectory_id END)) "
+        "ORDER BY c.start_time, c.trajectory_id))) AS extra "
+        f"FROM {trajectories} c LEFT JOIN {trajectories} p "
+        f"ON {' AND '.join(f'p.{key} = c.{key}' for key in keys)} "
+        "AND p.trajectory_id = c.parent_trajectory_id "
+        f"WHERE c.parent_reason = 'subagent' AND NOT c.{LAKE_SESSION_ROOT} GROUP BY {child_keys}"
     )
     # The specification's all-or-nothing rule: a total exists only when every
     # trajectory of the session states one.
