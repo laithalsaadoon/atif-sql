@@ -242,6 +242,27 @@ class TestExport:
         assert _records(upgraded)[0]["meta"]["document_type"] == "trajectories"
         assert any(record["type"] == "step" for record in _records(upgraded))
 
+    @pytest.mark.parametrize("form", [ExportForm.ATIF, ExportForm.ATIF_V1])
+    def test_a_stored_document_cut_short_is_refused_and_nothing_is_printed(
+        self, corpus: Path, capsys: pytest.CaptureFixture[str], form: ExportForm
+    ) -> None:
+        """A zstd file that ends inside its frame names its session, with exit 65.
+
+        The two forms that read the stored document; the events document is
+        made from the source archive.
+        """
+        stored = corpus / "sessions" / SESSION_A / "trajectory.atif.jsonl.zst"
+        whole = stored.read_bytes()
+        stored.chmod(0o644)
+        stored.write_bytes(whole[: len(whole) // 2])
+        with pytest.raises(SystemExit) as info:
+            export(SESSION_A, corpus_root=corpus, to=form, fmt=OutputFormat.JSON)
+        captured = capsys.readouterr()
+        assert info.value.code == EXIT_CODES["sessions_refused"] == 65
+        assert captured.out == ""
+        assert SESSION_A in captured.err
+        assert "trajectory.atif.jsonl.zst" in captured.err
+
     def test_the_corpus_is_not_written(
         self, corpus: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:

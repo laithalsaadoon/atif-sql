@@ -159,16 +159,29 @@ def _resolve(sessions_dir: Path, wanted: str, fmt: OutputFormat) -> Path:
 
 
 def _stored_document(session_dir: Path, fmt: OutputFormat) -> tuple[bytes, bool]:
-    """The session's stored document, and whether it is an ATIF v1 trajectory."""
-    from atif_duck.domain.artifacts import TRAJECTORY_ATIF_JSONL, TRAJECTORY_JSON
-    from atif_duck.infrastructure.stored_artifacts import read_bytes, stored_artifact
+    """The session's stored document, and whether it is an ATIF v1 trajectory.
 
-    document = stored_artifact(session_dir, TRAJECTORY_ATIF_JSONL)
-    if document is not None:
-        return read_bytes(document), False
-    trajectory = stored_artifact(session_dir, TRAJECTORY_JSON)
-    if trajectory is not None:
-        return read_bytes(trajectory), True
+    Read the way the lake's loader reads it: under the reader's bound, and
+    refused when the file ends before its last zstd frame does, so a cut
+    file is never printed as a shorter session.
+    """
+    from atif_duck.domain.artifacts import TRAJECTORY_ATIF_JSONL, TRAJECTORY_JSON
+    from atif_duck.infrastructure.atif_documents import DocumentRefusedError, read_document_bytes
+    from atif_duck.infrastructure.stored_artifacts import stored_artifact
+
+    for name, is_v1 in ((TRAJECTORY_ATIF_JSONL, False), (TRAJECTORY_JSON, True)):
+        stored = stored_artifact(session_dir, name)
+        if stored is None:
+            continue
+        try:
+            return read_document_bytes(stored), is_v1
+        except DocumentRefusedError as exc:
+            _fail(
+                "sessions_refused",
+                f"session {session_dir.name}: its stored document cannot be read: {exc}",
+                "`atif-sql materialize` converts the session again while its source is there",
+                fmt,
+            )
     _fail(
         "session_not_found",
         f"session {session_dir.name} holds no stored document",
