@@ -78,6 +78,13 @@ LAKE_SKIPPED: Final = "skipped"
 
 _REBUILD_HINT: Final = "run `atif-sql lake rebuild`: it loads every corpus, this one included"
 
+#: How many bytes of input one run holds as records before it writes the
+#: sessions it has read. A run over a directory of thousands of documents
+#: would otherwise hold every one until the last was read. A session whose
+#: trajectories arrive on both sides of a write is merged with what the first
+#: write stored, which is the upsert the command does between runs.
+WRITE_EVERY_INPUT_BYTES: Final = 64 * 1024 * 1024
+
 
 @dataclass(slots=True)
 class DocumentReport:
@@ -208,7 +215,9 @@ def ingest_documents(
     reason. Every other session is stored, whatever else was refused.
 
     A file is read under the SDK's default bounds, or under the lake loader's
-    raised ones with ``raised_limits``.
+    raised ones with ``raised_limits``. Sessions are written as the run goes,
+    each time it has read :data:`WRITE_EVERY_INPUT_BYTES` of input, so what
+    the run holds does not grow with the number of files.
     """
     import hashlib
 
@@ -240,6 +249,48 @@ def ingest_documents(
     pending: dict[str, list[dict[str, Any]]] = {}
     keys: dict[str, str] = {}
     sources: dict[str, list[dict[str, Any]]] = {}
+    # Every session this run may write is owed to the lake from before it is
+    # written, so a run that dies between the two leaves it recorded. The
+    # exact list (what was owed before, plus what was written) replaces the
+    # wider one once the writes are done.
+    owed = pending_sessions(layout)
+    written: list[str] = []
+    refused: dict[str, str] = {}
+    held_bytes = 0
+
+    def write_pending() -> None:
+        if not pending:
+            return
+        set_pending_sessions(layout, [*owed, *written, *pending])
+        for session_id, document in pending.items():
+            text = document_text(document)
+            session = IngestedSession(
+                session_id=session_id,
+                session_key=keys[session_id],
+                document=text,
+                sources=tuple(sources[session_id]),
+            )
+            if session.document_sha256 == _stored_digest(layout, session_id):
+                continue
+            reason = reload_refusal(document, text)
+            if reason is not None:
+                refused[session_id] = reason
+                continue
+            try:
+                write_ingested_session(
+                    layout, session, materialized_at=materialized_at, converter_version=version
+                )
+            except (OSError, InvalidIngestSessionError) as exc:
+                # One session the corpus cannot hold is that session's refusal,
+                # not the end of the run: the others are stored and synced.
+                refused[session_id] = f"it could not be stored ({type(exc).__name__}: {exc})"
+                continue
+            refused.pop(session_id, None)
+            if session_id not in written:
+                written.append(session_id)
+        pending.clear()
+        set_pending_sessions(layout, [*owed, *written])
+
     for path in files:
         report = DocumentReport(path=str(path))
         reports.append(report)
@@ -275,42 +326,11 @@ def ingest_documents(
             report.sessions.append(session_id)
         if not parts:
             report.reason = "the document holds no session"
-
-    # Every session this run may write is owed to the lake from before it is
-    # written, so a run that dies between the two leaves it recorded. The
-    # exact list (what was owed before, plus what was written) replaces this
-    # wider one once the writes are done.
-    owed = pending_sessions(layout)
-    if pending:
-        set_pending_sessions(layout, [*owed, *pending])
-    written: list[str] = []
-    refused: dict[str, str] = {}
-    for session_id, document in pending.items():
-        text = document_text(document)
-        session = IngestedSession(
-            session_id=session_id,
-            session_key=keys[session_id],
-            document=text,
-            sources=tuple(sources[session_id]),
-        )
-        if session.document_sha256 == _stored_digest(layout, session_id):
-            continue
-        reason = reload_refusal(document, text)
-        if reason is not None:
-            refused[session_id] = reason
-            continue
-        try:
-            write_ingested_session(
-                layout, session, materialized_at=materialized_at, converter_version=version
-            )
-        except (OSError, InvalidIngestSessionError) as exc:
-            # One session the corpus cannot hold is that session's refusal,
-            # not the end of the run: the others are stored and synced.
-            refused[session_id] = f"it could not be stored ({type(exc).__name__}: {exc})"
-            continue
-        written.append(session_id)
-    if pending:
-        set_pending_sessions(layout, [*owed, *written])
+        held_bytes += len(data)
+        if held_bytes >= WRITE_EVERY_INPUT_BYTES:
+            write_pending()
+            held_bytes = 0
+    write_pending()
     for report in reports:
         if not report.sessions:
             continue

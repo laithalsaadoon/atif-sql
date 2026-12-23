@@ -133,6 +133,47 @@ class TestStoring:
         assert meta["session_key"] == REFERENCE_SESSION
         assert [source["name"] for source in meta["ingested_from"]] == ["trajectory.atif.jsonl"]
 
+    def test_a_run_that_writes_as_it_goes_stores_what_one_write_would(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """What a run holds does not grow with its files, and the result does not depend on it.
+
+        One session arrives as two files, a trajectory in each. With a write
+        after every file the second file meets the first on disk; with one
+        write at the end the two meet in memory. Both end as the same stored
+        document.
+        """
+        lines = (VALID / "multi-trajectory-manifest" / "input.atif.jsonl").read_text().splitlines()
+        records = [json.loads(line) for line in lines]
+        shared = [r for r in records if r["type"] in {"meta", "session"}]
+        trajectories = [r["trajectory_id"] for r in records if r["type"] == "trajectory"]
+        assert len(trajectories) >= 2
+        halves = []
+        for index, trajectory_id in enumerate(trajectories):
+            half = tmp_path / f"half-{index}.atif.jsonl"
+            own = [r for r in records if r.get("trajectory_id") == trajectory_id]
+            half.write_text("".join(json.dumps(r) + "\n" for r in [*shared, *own]))
+            halves.append(half)
+        files = [halves[0], REFERENCE, *halves[1:]]
+
+        def digests(root: Path) -> dict[str, str]:
+            return {
+                meta.parent.name: json.loads(meta.read_text())["document_sha256"]
+                for meta in sorted(root.glob("sessions/*/meta.json"))
+            }
+
+        at_the_end = _ingest(capsys, *files, corpus_root=tmp_path / "one-write")
+        monkeypatch.setattr("atif_cli.ingest.WRITE_EVERY_INPUT_BYTES", 1)
+        as_it_goes = _ingest(capsys, *files, corpus_root=tmp_path / "many-writes")
+        assert digests(tmp_path / "many-writes") == digests(tmp_path / "one-write")
+        assert len(digests(tmp_path / "one-write")) == 2
+        for report in (at_the_end, as_it_goes):
+            assert report["sessions_written"] == 2
+            assert [d["status"] for d in report["documents"]] == ["ingested"] * len(files)
+        again = _ingest(capsys, *files, corpus_root=tmp_path / "many-writes")
+        assert again["sessions_written"] == 0
+        assert {d["status"] for d in again["documents"]} == {"unchanged"}
+
     def test_ingesting_again_changes_nothing(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str], ingest_root: Path
     ) -> None:
