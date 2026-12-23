@@ -390,8 +390,8 @@ def _listed_steps(
     session. Where steps do (the converter numbers the steps a session has
     when read as one transcript), the list is the numbered steps: a step that
     states no number is left out with its calls, and a step that states a
-    number an earlier one has is a part of that step, so its calls are that
-    step's.
+    number an earlier one has is a part of that step, so its calls, its text
+    and its token counts are that step's (:func:`_with_part`).
     """
     numbers = [_session_number(step) for _trajectory_id, step in own]
     if all(number is None for number in numbers):
@@ -406,8 +406,44 @@ def _listed_steps(
             first[number] = holder = dict(step)
             listed.append((trajectory_id, holder))
         else:
-            holder["actions"] = [*_parts(holder.get("actions")), *_parts(step.get("actions"))]
+            _with_part(holder, step)
     return listed
+
+
+#: The token counts of a step's ``metrics`` that a step of several parts sums.
+_SUMMED_COUNTS: Final = ("input_tokens", "output_tokens", "cache_read_tokens")
+
+
+def _with_part(holder: dict[str, Any], part: dict[str, Any]) -> None:
+    """Make ``holder`` the step it is together with ``part``, a later step that states its number.
+
+    The calls are the holder's, then the part's. The text is the two texts
+    with one blank line between them where both have text (a part's text
+    that opens with the blank line is not given a second one), held as the
+    holder's one text part in front of its other parts. Each token count is
+    the sum of the ones stated. Everything else stays the holder's.
+    """
+    holder["actions"] = [*_parts(holder.get("actions")), *_parts(part.get("actions"))]
+    parts = [*_parts(holder.get("content")), *_parts(part.get("content"))]
+    texts = [
+        _joined_text(_parts(holder.get("content"))),
+        _joined_text(_parts(part.get("content"))).removeprefix(_PART_SEPARATOR),
+    ]
+    text = _PART_SEPARATOR.join(piece for piece in texts if piece)
+    others = [piece for piece in parts if piece.get("type", "text") != "text"]
+    holder["content"] = [{"type": "text", "text": text}, *others] if text else others
+    stated = [_mapping(holder.get("metrics")), _mapping(part.get("metrics"))]
+    if any(stated):
+        metrics = dict(stated[0])
+        for name in _SUMMED_COUNTS:
+            counts = [
+                count
+                for count in (metrics_of.get(name) for metrics_of in stated)
+                if isinstance(count, int) and not isinstance(count, bool)
+            ]
+            if counts:
+                metrics[name] = sum(counts)
+        holder["metrics"] = metrics
 
 
 def flat_trajectory(records: Iterable[Any], *, listed: bool = False) -> dict[str, Any]:

@@ -395,6 +395,37 @@ class TestFlatReading:
         )
         assert flat_trajectory(plain, listed=True) == flat_trajectory(plain)
 
+    def test_the_listed_reading_holds_a_parts_text_and_tokens_in_its_step(self) -> None:
+        def step(step_id: int, text: str | None, **members: Any) -> dict[str, Any]:
+            stated = {"io.github.laithalsaadoon.atif-sql": {"session_step_id": 1}}
+            content = [] if text is None else [{"type": "text", "text": text}]
+            return {
+                "step_id": step_id,
+                "source": "agent",
+                "content": content,
+                "extensions": stated,
+                **members,
+            }
+
+        document = _document(
+            _record("step", step(1, None, actions=[{"action_id": "call_a"}])),
+            _record("step", step(2, "first words", metrics={"input_tokens": 1000})),
+            # A part whose text opens with the blank line that joins it.
+            _record(
+                "step",
+                step(3, "\n\nthe answer", metrics={"input_tokens": 300, "output_tokens": 12}),
+            ),
+        )
+        (listed,) = flat_trajectory(document, listed=True)["steps"]
+        assert listed["message"] == "first words\n\nthe answer"
+        assert listed["metrics"] == {
+            "prompt_tokens": 1300,
+            "completion_tokens": 12,
+            "cached_tokens": None,
+            "cost_usd": None,
+        }
+        assert [call["tool_call_id"] for call in listed["tool_calls"]] == ["call_a"]
+
     def test_the_agent_is_the_root_trajectorys_and_the_cost_the_sessions(self) -> None:
         # The child comes first in the document and names a parent the document holds.
         flat = flat_trajectory(_document())
