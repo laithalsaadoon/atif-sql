@@ -601,3 +601,51 @@ class TestSidechainLineage:
         assert _all(
             con, "SELECT count(*) FROM atif_trajectories WHERE parent_reason = 'retry'"
         ) == [(1,)]
+
+
+def _cost_document(session_id: str, *, sub_total: float | None) -> list[dict[str, Any]]:
+    """A root that cost 1.0 and a subagent that cost ``sub_total``, with no session record."""
+    sub_metrics = {} if sub_total is None else {"final_metrics": _totals(400, 40, sub_total, 1)}
+    return [
+        META_RECORD,
+        trajectory_record(session_id, "root", final_metrics=_totals(100, 10, 1.0, 1)),
+        step_record(session_id, "root", 1, metrics=_tokens(100, 10, 1.0)),
+        trajectory_record(
+            session_id,
+            "sub",
+            parent_trajectory_id="root",
+            parent_reason="subagent",
+            trajectory_depth=1,
+            **sub_metrics,
+        ),
+        step_record(session_id, "sub", 1, metrics=_tokens(400, 40, sub_total or 0.0)),
+    ]
+
+
+class TestSessionCost:
+    """``sessions.total_cost_usd`` of a native document is the whole session's."""
+
+    def test_with_no_session_total_the_trajectories_totals_are_summed(self, tmp_path: Path) -> None:
+        con, _ = _document_lake(
+            tmp_path, records={"cost-session": _cost_document("cost-session", sub_total=2.0)}
+        )
+        assert _all(con, "SELECT total_cost_usd FROM sessions") == [(3.0,)]
+
+    def test_a_trajectory_with_no_total_leaves_the_session_without_one(
+        self, tmp_path: Path
+    ) -> None:
+        con, _ = _document_lake(
+            tmp_path, records={"cost-session": _cost_document("cost-session", sub_total=None)}
+        )
+        assert _all(con, "SELECT total_cost_usd FROM sessions") == [(None,)]
+
+    def test_the_session_records_total_wins(self, tmp_path: Path) -> None:
+        con, _ = _document_lake(tmp_path, records={"fork-session": FORK_DOCUMENT})
+        assert _all(con, "SELECT total_cost_usd FROM sessions") == [(0.025,)]
+
+    def test_a_copied_steps_cost_is_counted_once(self, tmp_path: Path) -> None:
+        """The fork's total includes the step it copied; the session's does not."""
+        document = [record for record in FORK_DOCUMENT if record["type"] != "session"]
+        con, _ = _document_lake(tmp_path, records={"fork-session": document})
+        ((total,),) = _all(con, "SELECT total_cost_usd FROM sessions")
+        assert total == pytest.approx(0.02 + 0.015 - 0.01)

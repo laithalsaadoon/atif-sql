@@ -38,6 +38,8 @@ Column                 Source, first that is not null
 ``exit_code``          v1 ``exit_code``; the canonical overlay's ``exit_code``
 ``interrupted``        v1 ``interrupted`` (no v2 source)
 ``cwd``, ``git_branch``  v1 ``agent.extra``; ``environments[1]``
+``total_cost_usd``     v1 root ``final_metrics``; the session record's total; the
+                       trajectories' totals summed, less the copied steps' cost
 =====================  ==========================================================
 
 ``tool_use_id`` and the step key the embedding store uses
@@ -332,9 +334,12 @@ def _trajectory_columns(source: SpineSource) -> tuple[tuple[str, str], ...]:
         "'cwd', t.environments[1].cwd, 'git', json_object('branch', t.environments[1].vcs.branch)) END"
     )
     from_v1 = f"{_v1('t.extensions')} IS NOT NULL"
+    # A v1 root's total is the session's already. A native session's is its
+    # session record's, else the sum over its trajectories less what the
+    # copied steps cost (a copy counts in its own trajectory's total).
     cost = (
         f"CASE WHEN {from_v1} THEN t.final_metrics.total_cost_usd "
-        "ELSE coalesce(s.final_metrics.total_cost_usd, t.final_metrics.total_cost_usd) END"
+        "ELSE coalesce(s.final_metrics.total_cost_usd, c.cost - coalesce(p.cost, 0)) END"
     )
     return (
         (
@@ -361,7 +366,7 @@ def _trajectory_columns(source: SpineSource) -> tuple[tuple[str, str], ...]:
         (
             (
                 f"CASE WHEN coalesce({_v1_flag('t.extensions', 'omitted_final_metrics')}, false) "
-                "OR t.final_metrics IS NULL THEN NULL ELSE CAST(struct_pack("
+                f"OR (t.final_metrics IS NULL AND {cost} IS NULL) THEN NULL ELSE CAST(struct_pack("
                 "total_prompt_tokens := t.final_metrics.total_input_tokens, "
                 "total_completion_tokens := t.final_metrics.total_output_tokens, "
                 "total_cached_tokens := t.final_metrics.total_cache_read_tokens, "
@@ -378,7 +383,11 @@ def _trajectory_columns(source: SpineSource) -> tuple[tuple[str, str], ...]:
 
 
 def _trajectory_from(source: SpineSource) -> str:
-    """The ``FROM`` of the session rows: the root trajectory, its session record, its children.
+    """The ``FROM`` of the session rows: the root trajectory, its session record, its children, its cost.
+
+    ``c`` holds the sum of the session's trajectories' total cost and ``p``
+    what its copied steps cost, for a session whose session record states no
+    total of its own.
 
     ``k`` holds, per session, the subagent trajectories as the JSON list a v1
     trajectory declares under ``extra.subagents``, for a session whose root
@@ -395,10 +404,23 @@ def _trajectory_from(source: SpineSource) -> str:
         "ORDER BY start_time, trajectory_id))) AS extra "
         f"FROM {trajectories} WHERE parent_reason = 'subagent' GROUP BY {', '.join(keys)}"
     )
+    # The specification's all-or-nothing rule: a total exists only when every
+    # trajectory of the session states one.
+    totals = (
+        f"SELECT {', '.join(keys)}, CASE WHEN count(*) = count(final_metrics.total_cost_usd) "  # noqa: S608  # nosec B608 - module constants only
+        "THEN sum(final_metrics.total_cost_usd) END AS cost "
+        f"FROM {trajectories} GROUP BY {', '.join(keys)}"
+    )
+    copies = (
+        f"SELECT {', '.join(keys)}, sum(metrics.cost_usd) AS cost "  # noqa: S608  # nosec B608 - module constants only
+        f"FROM {source.tables[STEPS]} WHERE NOT ({NATIVE_STEP_FILTER}) GROUP BY {', '.join(keys)}"
+    )
     return (
         f"{trajectories} t "
         f"LEFT JOIN {source.tables[SESSIONS]} s ON {_on('s', keys)} "
         f"LEFT JOIN ({children}) k ON {_on('k', keys)} "
+        f"LEFT JOIN ({totals}) c ON {_on('c', keys)} "
+        f"LEFT JOIN ({copies}) p ON {_on('p', keys)} "
         f"WHERE t.{LAKE_SESSION_ROOT}"
     )
 
