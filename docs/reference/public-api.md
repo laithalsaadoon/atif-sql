@@ -140,7 +140,7 @@ is an hour old, so a reader holding the previous published catalog keeps every f
 With `text_index`, the text index is caught up first and compacted after. `atif-sql lake compact`
 calls it.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1614-1685`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1627-1698`
 
 ### `ConversionOutput`
 
@@ -278,7 +278,7 @@ installs its stderr log sink. With `text_index`, each batch that lands also brin
 up to the lake. That step never raises: `text_outcome` records what it came to, and an index it
 could not write stays behind until the next sync.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1102-1249`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1115-1262`
 
 ### `EmbeddingProviderMismatch`
 
@@ -374,7 +374,7 @@ Reads the published reader catalog and reports the schema identity, the corpora,
 file counts, and the last write. It takes no lock, so it never waits on a writer.
 `atif-sql lake status` and `atif-sql status` call it.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1535-1586`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1548-1599`
 
 ### `LakeCorpus`
 
@@ -389,7 +389,7 @@ One corpus the lake holds: its root directory and the agent whose sessions it ho
 the directory's name, which is the key the lake files a corpus under and the value `sessions.corpus`
 carries.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:261-271`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:262-272`
 
 ### `LakeLayout`
 
@@ -404,7 +404,7 @@ Every path under one lake root, as pure path arithmetic: the writer's `catalog.d
 that sits beside the root because a rebuild swaps the root. `exists()` is true when both catalogs
 are present.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:230-258`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:231-259`
 
 ### `LakeReader`
 
@@ -421,7 +421,7 @@ A lake attached to a query connection, and what the sandbox must grant for it: t
 views are scoped to (`None` for every corpus), every data and delete file of the attached snapshot,
 the corpora the lake holds, and their roots. `register` takes one as `lake`.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1257-1269`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1270-1282`
 
 ### `LakeSettings`
 
@@ -779,7 +779,7 @@ build came to. A session whose stored document can't be staged is left out of th
 in the report's `refused`, each a `RefusedSession` with its corpus, session id and reason, and the
 report's `session_ids` names the sessions each corpus loaded.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1060-1093`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1073-1106`
 
 ### `RefusalError`
 
@@ -898,7 +898,7 @@ def registered_corpora(layout: LakeLayout) -> dict[str, LakeCorpus]:
 The corpora the published lake holds, by name. It is empty when there is no lake or the lake
 can't be read.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1042-1057`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1055-1070`
 
 ### `review_prompt`
 
@@ -1073,7 +1073,7 @@ before it deletes those files. A session whose document can't be staged is in th
 `refused`, and such a report is not clean. `stage_worker_setup` is the hook `DuckLakeSessionSink`
 takes.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1410-1488`
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1423-1501`
 
 ### `VIEW_NAMES`
 

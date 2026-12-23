@@ -94,7 +94,7 @@ compute from the trajectory, never a source of truth, and materialize doesn't wr
 passes no artifact producer (`packages/atif-cli/src/atif_cli/app.py:1199-1201`), and the lake loader
 runs the events half of atif-duck's `ColumnarArtifactProducer` to stage the `session_events` rows
 of each ATIF v1 session it loads, beside the session's ATIF v2 spine rows
-(`packages/atif-duck/src/atif_duck/infrastructure/lake.py:647`). atif-duck reads a session's own
+(`packages/atif-duck/src/atif_duck/infrastructure/lake.py:648`). atif-duck reads a session's own
 parquet files only when `meta.columnar_schema` matches its version and all five are present and
 non-empty (`packages/atif-duck/src/atif_duck/infrastructure/columnar.py:118`), and falls back to
 the trajectory per session otherwise. The names and the schema version live in
@@ -1142,7 +1142,7 @@ rather than skipping a file that no longer contains the current version; the gua
   `ColumnarArtifactProducer` fits (`packages/atif-duck/src/atif_duck/infrastructure/columnar.py:452`)
   and which the CLI's `materialize` doesn't inject, and `SessionSink`
   (`packages/atif-corpus/src/atif_corpus/domain/ports.py:155`), which atif-duck's
-  `DuckLakeSessionSink` fits (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1102`) and
+  `DuckLakeSessionSink` fits (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1115`) and
   the CLI wires in at `packages/atif-cli/src/atif_cli/app.py:1169-1177`; atif-embed's `LakeStepsPort` and
   `LakeStepSnapshot` (`packages/atif-embed/src/atif_embed/domain/ports.py:221` and `:173`), which
   atif-cli's `DuckLakeSteps` fits (`packages/atif-cli/src/atif_cli/embed_lake.py:70`); and

@@ -75,10 +75,10 @@ flowchart TD
    `lake rebuild` creates it from the corpora, and from then on `materialize` replaces each
    converted session's rows in it through `SessionSink`, an interface atif-corpus declares and
    atif-duck implements (`packages/atif-corpus/src/atif_corpus/domain/ports.py:155`,
-   `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1102`). A reader attaches a published
+   `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1115`). A reader attaches a published
    read-only copy of the lake's catalog. When the lake is absent, stale, or doesn't hold the
    corpus, the reader prints one warning and reads the per-session files
-   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1292`).
+   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1305`).
 5. **Views and macros.** Every view and macro name is declared in one static catalog
    (`packages/atif-duck/src/atif_duck/domain/catalog.py:32`), which is what `schema` prints and
    what the tested `examples` are derived from. `register` binds them on a connection in a fixed
@@ -148,7 +148,7 @@ downloads the model, 207 MB or 1,117 MB by variant, from Hugging Face
 (`packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:29-35`). No command that reads
 asks for an install: each one loads `ducklake` and `lance` only after checking that the
 extension is already installed
-(`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1309-1310`,
+(`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1322-1323`,
 `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1862-1873`). `query`, `sessions`,
 `find`, `read`, and `describe` also switch DuckDB's extension auto-install off
 (`packages/atif-cli/src/atif_cli/app.py:512-513`). `search` opens a connection of its own and

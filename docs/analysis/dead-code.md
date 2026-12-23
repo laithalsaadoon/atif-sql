@@ -157,12 +157,12 @@ atif-converter 11, atif-corpus 1.
 | `LAKE_INFO_COLUMNS` | `packages/atif-duck/src/atif_duck/domain/lake.py:142` | `:280` |
 | `CORPORA_COLUMNS` | `packages/atif-duck/src/atif_duck/domain/lake.py:143` | `:284` |
 | `FIND_TEXT_DDL` | `packages/atif-duck/src/atif_duck/infrastructure/find_text.py:136` | `:219` |
-| `DUCKLAKE_EXTENSION` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:129` | `:338` |
-| `CLEANUP_GRACE_HOURS` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:158` | `:1660` |
-| `LakeExtensionMissingError` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:185` | `:363` |
-| `RebuildReport` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:897` | `:964` |
-| `LakeStatus` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1497` | `:1535` |
-| `CompactReport` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1595` | `:1621` |
+| `DUCKLAKE_EXTENSION` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:129` | `:339` |
+| `CLEANUP_GRACE_HOURS` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:158` | `:1673` |
+| `LakeExtensionMissingError` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:185` | `:364` |
+| `RebuildReport` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:910` | `:977` |
+| `LakeStatus` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1510` | `:1548` |
+| `CompactReport` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1608` | `:1634` |
 | `DEFAULT_READER_MEMORY_BYTES` | `packages/atif-duck/src/atif_duck/infrastructure/lake_sessions.py:59` | `:105` |
 | `STEPS_TABLE` | `packages/atif-duck/src/atif_duck/infrastructure/lake_steps.py:54` | `:69` |
 | `STEP_TEXTS_SQL` | `packages/atif-duck/src/atif_duck/infrastructure/lake_steps.py:76` | `:137` |
@@ -228,7 +228,7 @@ narrow. They are listed so that a later measurement can tell a new one from an o
 | `WATCHED_SIDE_FILE_GLOBS` | `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:67` | `:152` | none |
 | `ARCHIVE_CODEC` | `packages/atif-corpus/src/atif_corpus/infrastructure/source_archive.py:51` | `:109` | none |
 | `read_manifest` | `packages/atif-corpus/src/atif_corpus/infrastructure/source_archive.py:122` | `:172` | none |
-| `DEFAULT_AGENT` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:133` | `:284` | leaves it out |
+| `DEFAULT_AGENT` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:133` | `:285` | leaves it out |
 
 `main` and `AudioMediaType` are in the vendored harbor tree and stay as upstream wrote them.
 

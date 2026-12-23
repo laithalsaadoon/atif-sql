@@ -136,16 +136,16 @@ console script declared at `pyproject.toml:75`.
 | `CorpusMaterializer` | atif-corpus | `scan_source_root` | `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:387` |
 | `CorpusMaterializer` | atif-corpus | `build_plan` | `packages/atif-corpus/src/atif_corpus/domain/sessions.py:218` |
 | `DuckRegistry` | atif-duck | `register` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2526` |
-| `DuckRegistry` | atif-duck | `register_lake_raw` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1338` |
+| `DuckRegistry` | atif-duck | `register_lake_raw` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1351` |
 | `DuckRegistry` | atif-duck | `register_views` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1174` |
 | `DuckRegistry` | atif-duck | `register_vss` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1893` |
 | `DuckRegistry` | atif-duck | `register_macros` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2209` |
 | `DuckRegistry` | atif-duck | `register_authorship` | `packages/atif-duck/src/atif_duck/infrastructure/authorship.py:118` |
 | `DuckRegistry` | atif-duck | `register_find_text` | `packages/atif-duck/src/atif_duck/infrastructure/find_text.py:210` |
 | `DuckRegistry` | atif-duck | `register_analytics` | `packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191` |
-| `DuckRegistry` | atif-duck | `attach_lake_for_query` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1292` |
-| `DuckRegistry` | atif-duck | `sync_sessions` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1142`, the method of `DuckLakeSessionSink` at `:1102` |
-| `DuckRegistry` | atif-duck | `rebuild_lake` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1060` |
+| `DuckRegistry` | atif-duck | `attach_lake_for_query` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1305` |
+| `DuckRegistry` | atif-duck | `sync_sessions` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1155`, the method of `DuckLakeSessionSink` at `:1115` |
+| `DuckRegistry` | atif-duck | `rebuild_lake` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1073` |
 | `DuckRegistry` | atif-duck | `build_examples` | `packages/atif-duck/src/atif_duck/domain/examples.py:340` |
 | `EmbedBackfill` | atif-embed | `run_backfill` | `packages/atif-embed/src/atif_embed/application/embed.py:64` |
 | `EmbedBackfill` | atif-embed | `embed_query` | `packages/atif-embed/src/atif_embed/application/embed.py:312` |
