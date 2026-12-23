@@ -44,9 +44,11 @@ leaf of every input record against them.
 The lake's own columns (``lake_*``) are filled here too, from the same
 records: the step's number across the session, the owning trajectory's depth,
 which subagent it belongs to, which trajectory is the session's root, the
-stored document's path, and the keys a step and an action have across the session
+stored document's path, the keys a step and an action have across the session
 (:data:`~atif_duck.domain.spine.LAKE_STEP_KEY`,
-:data:`~atif_duck.domain.spine.LAKE_ACTION_KEY`).
+:data:`~atif_duck.domain.spine.LAKE_ACTION_KEY`), and, for a step its
+document writes as several steps, the whole step on the first of them
+(:data:`~atif_duck.domain.spine.LAKE_PARTS`).
 
 Pure functions over JSON values: no duckdb import, no SDK import, no I/O.
 """
@@ -68,6 +70,8 @@ from atif_duck.domain.spine import (
     LAKE_DOCUMENT_PATH,
     LAKE_PARENT_ACTION_KEY,
     LAKE_PARENT_SUBAGENT_ID,
+    LAKE_PARTS,
+    LAKE_PARTS_TOKEN_COUNTS,
     LAKE_SESSION_ROOT,
     LAKE_SPAWN_DEPTH,
     LAKE_STEP_ID,
@@ -412,6 +416,7 @@ class SpineRowBuilder:
         )
         _set_session_keys(self._steps, self._actions, from_v1, self.step_key_scope)
         _set_parent_action_keys(self._trajectories, self._steps, self._actions)
+        parts = _parts_of(in_order, numbers, filed)
         steps: list[dict[str, Any]] = []
         actions: list[dict[str, Any]] = []
         for key in sorted(keys, key=lambda key: _numbered_first(numbers[key], rank[key])):
@@ -419,6 +424,11 @@ class SpineRowBuilder:
             row[LAKE_STEP_ID] = numbers[key]
             row[LAKE_DEPTH] = depths[key[0]]
             row[LAKE_SUBAGENT_ID] = subagents[key[0]]
+            row[LAKE_PARTS] = (
+                _whole_step([row, *(self._steps[part] for part in parts[key])])
+                if key in parts
+                else None
+            )
             steps.append(row)
             for action in self._actions[key]:
                 action[LAKE_STEP_ID] = filed[key]
@@ -662,7 +672,9 @@ def _session_step_ids(
       several state one;
     * a later step that states a number already taken is a part of that
       step (one step of the list written as two): it has no number of its
-      own and its actions are filed under the number it states;
+      own, its actions are filed under the number it states, and its text,
+      its event ids and its token counts are read through the step that
+      holds the number (:func:`_whole_step`);
     * a step that states none (an API error, a compaction record with no
       summary) has no number, and neither have its actions.
 
@@ -695,6 +707,61 @@ def _session_step_ids(
             after += 1
             numbers[key] = filed[key] = after
     return numbers, filed
+
+
+def _parts_of(
+    keys: Sequence[tuple[str, int]],
+    numbers: Mapping[tuple[str, int], int | None],
+    filed: Mapping[tuple[str, int], int | None],
+) -> dict[tuple[str, int], list[tuple[str, int]]]:
+    """Each step that has parts, with its parts in the order of ``keys``.
+
+    A part is a step with no number of its own that is filed under a number
+    (:func:`_session_step_ids`); the step it is a part of holds that number.
+    """
+    holder = {number: key for key, number in numbers.items() if number is not None}
+    parts: dict[tuple[str, int], list[tuple[str, int]]] = {}
+    for key in keys:
+        number = filed[key]
+        if numbers[key] is None and number is not None:
+            parts.setdefault(holder[number], []).append(key)
+    return parts
+
+
+def _whole_step(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """A step and its parts, in session order, as the one step they are.
+
+    The value of :data:`~atif_duck.domain.spine.LAKE_PARTS`. The texts are
+    joined with one separator between two that are not empty: a part whose
+    text already opens with the separator (a producer that continues a
+    response's text writes it so) is not given a second one.
+    """
+    texts: list[str] = []
+    event_ids: dict[str, None] = {}
+    for index, row in enumerate(rows):
+        text = row.get("content_text")
+        if isinstance(text, str):
+            text = text.removeprefix(TEXT_PART_SEPARATOR) if index else text
+            if text:
+                texts.append(text)
+        stated = row.get("event_ids")
+        if isinstance(stated, list):
+            event_ids.update((event_id, None) for event_id in stated if isinstance(event_id, str))
+    whole: dict[str, Any] = {
+        "text": TEXT_PART_SEPARATOR.join(texts) if texts else None,
+        "event_ids": list(event_ids) or None,
+    }
+    for name in LAKE_PARTS_TOKEN_COUNTS:
+        counts = [count for row in rows if (count := _token_count(row, name)) is not None]
+        whole[name] = sum(counts) if counts else None
+    return whole
+
+
+def _token_count(row: Mapping[str, Any], name: str) -> int | None:
+    """The count a step's ``metrics`` states under ``name``, if it states one."""
+    metrics = row.get("metrics")
+    count = metrics.get(name) if isinstance(metrics, Mapping) else None
+    return count if isinstance(count, int) and not isinstance(count, bool) else None
 
 
 def _numbered_first(number: int | None, position: int) -> tuple[bool, int]:

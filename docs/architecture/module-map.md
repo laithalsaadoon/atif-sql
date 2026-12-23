@@ -181,13 +181,13 @@ it carries no layers contract (`pyproject.toml:585`).
   `packages/atif-duck/src/atif_duck/domain/spine_rows.py` and
   `packages/atif-duck/src/atif_duck/infrastructure/spine_stage.py`: the five tables of the ATIF v2
   spine, the pure builder that turns a session's records into their rows
-  (`packages/atif-duck/src/atif_duck/domain/spine_rows.py:448`), and the module that has DuckDB
+  (`packages/atif-duck/src/atif_duck/domain/spine_rows.py:458`), and the module that has DuckDB
   type the rows into one Parquet file per table
   (`packages/atif-duck/src/atif_duck/infrastructure/spine_stage.py:203`).
 - `packages/atif-duck/src/atif_duck/domain/compat.py` and
   `packages/atif-duck/src/atif_duck/domain/atif_sql_extension.py`: the four relations every view
   reads (one row per session, step, tool call and tool result) as `SELECT` statements over the
-  spine (`packages/atif-duck/src/atif_duck/domain/compat.py:687`), and the names of the members
+  spine (`packages/atif-duck/src/atif_duck/domain/compat.py:727`), and the names of the members
   the converter writes under `extensions["io.github.laithalsaadoon.atif-sql"]`, which those
   statements read for what ATIF v2 has no typed field for. The names are a twin of
   `atif_converter.domain.v2`, pinned by `packages/atif-cli/tests/test_extension_names_twin_pin.py`.

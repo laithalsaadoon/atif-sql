@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
-"""The keys a store outside the corpus can hold survive a session being converted again.
+"""The keys a store outside the corpus can hold, and each step's text, survive a session being converted again.
 
 A corpus written by converter schema 20 holds each session as an ATIF v1
 trajectory; schema 21 converts every session again and stores an ATIF v2
@@ -12,9 +12,11 @@ key on ``source_uuids[0]``), a raw record's uuid (``read --uuid``), a tool
 call's id, a subagent's id, a session event's sequence number.
 
 STABLE means: every such key the stored v1 session returns, the v2 session
-returns for the same thing. This module holds that for every synthetic
-session of both agents (the converter's fixtures and the conformance
-fixtures):
+returns for the same thing, and a step both conversions make reads the same
+text. This module holds that for every synthetic session of both agents (the
+converter's fixtures, the conformance fixtures, and the sessions in which one
+numbered step is several steps of the stored document,
+``several_part_sessions.py``):
 
 1. the session is converted by the ATIF v1 use case and stored the way a
    schema 20 corpus holds it, and read through the loader's v1 ingestion
@@ -31,6 +33,8 @@ What is compared, per session (:class:`Held`):
 
 ``step``
     ``steps.step_id`` -> the step's ``source`` and primary uuid.
+``text``
+    ``steps.step_id`` -> ``steps.message``, for a step both reads return.
 ``record``
     every uuid of ``steps.source_uuids`` -> the step ``read --uuid`` answers with.
 ``embedding``
@@ -62,6 +66,7 @@ from typing import Any, Final
 
 import duckdb
 import pytest
+import several_part_sessions as several
 import zstandard
 
 from atif_cli.converter_adapter import RealConverter
@@ -119,10 +124,14 @@ _CONFORMANCE_SESSIONS: Final[dict[str, dict[str, Path]]] = {
     CODEX: _conformance_codex(),
 }
 
+#: The converter's fixtures and the sessions that write one numbered step as several.
+_CLAUDE_SESSIONS: Final[dict[str, Any]] = {**claude.FIXTURES, **several.SESSIONS}
+_CODEX_ROLLOUTS: Final[dict[str, Any]] = {**codex.ROLLOUTS, **several.ROLLOUTS}
+
 SESSIONS: Final[list[tuple[str, str]]] = [
-    *((CLAUDE, name) for name in claude.FIXTURES),
+    *((CLAUDE, name) for name in _CLAUDE_SESSIONS),
     *((CLAUDE, name) for name in _CONFORMANCE_SESSIONS[CLAUDE]),
-    *((CODEX, name) for name in codex.ROLLOUTS),
+    *((CODEX, name) for name in _CODEX_ROLLOUTS),
     *((CODEX, name) for name in _CONFORMANCE_SESSIONS[CODEX]),
 ]
 
@@ -132,7 +141,7 @@ def _write_source(agent: str, name: str, base: Path) -> Path:
     committed = _CONFORMANCE_SESSIONS[agent].get(name)
     if agent == CLAUDE:
         if committed is None:
-            claude.FIXTURES[name]().write(base)
+            _CLAUDE_SESSIONS[name]().write(base)
             return base / "projects"
         project = base / "projects" / committed.parent.name
         project.mkdir(parents=True)
@@ -142,7 +151,7 @@ def _write_source(agent: str, name: str, base: Path) -> Path:
             shutil.copytree(side, project / side.name)
         return base / "projects"
     if committed is None:
-        codex.write_rollout(base / "sessions" / "2026" / "11" / "02", codex.ROLLOUTS[name]())
+        codex.write_rollout(base / "sessions" / "2026" / "11" / "02", _CODEX_ROLLOUTS[name]())
         return base / "sessions"
     day = base / "sessions" / committed.relative_to(_CONFORMANCE / "codex" / "sessions").parent
     day.mkdir(parents=True)
@@ -174,7 +183,7 @@ def _compressed(text: str) -> bytes:
     return zstandard.ZstdCompressor(write_content_size=True).compress(text.encode("utf-8"))
 
 
-def _as_schema_20_stored_it(corpus: Path, session_id: str, agent: str) -> None:
+def as_schema_20_stored_it(corpus: Path, session_id: str, agent: str) -> None:
     """Replace a stored session's document and sidecars with what converter schema 20 stored.
 
     That schema ran the ATIF v1 use case and stored its trajectory as
@@ -214,6 +223,8 @@ class Held:
     step: dict[int, tuple[str, str | None]] = field(
         default_factory=dict[int, tuple[str, str | None]]
     )
+    #: ``step_id`` -> ``message``.
+    text: dict[int, str] = field(default_factory=dict[int, str])
     #: A raw record's uuid -> the step ``read --uuid`` answers with.
     record: dict[str, int] = field(default_factory=dict[str, int])
     #: The embedding store's keys, as a lake of the corpus gives them.
@@ -256,11 +267,12 @@ def _read(corpus: Path, session_id: str, lake_root: Path, records: set[str] | No
     connection = _staged(corpus)
     try:
         own: set[str] = set()
-        for step_id, source, uuids, agent_id in connection.execute(
-            "SELECT step_id, source, CAST(source_uuids AS VARCHAR[]), agent_id FROM steps"
+        for step_id, source, uuids, agent_id, message in connection.execute(
+            "SELECT step_id, source, CAST(source_uuids AS VARCHAR[]), agent_id, message FROM steps"
         ).fetchall():
             held.step[step_id] = (source, uuids[0] if uuids else None)
             held.agent[step_id] = agent_id
+            held.text[step_id] = message
             own.update(uuids or ())
         for uuid in sorted(own if records is None else records):
             held.record[uuid] = _step_of_record(connection, session_id, uuid)
@@ -312,7 +324,9 @@ def differences(v1: Held, v2: Held) -> set[Difference]:
     Each is ``(kind, key, what v1 returned, what v2 returned)``, all as text;
     ``-`` stands for a key the v2 read does not have. A member the v1 read
     left empty (a step with no record id, a subagent with no known call) is
-    no key anyone holds, and is not compared.
+    no key anyone holds, and is not compared. A step's text is compared
+    where both reads return the step: a step the v2 read does not have is a
+    ``step`` difference already.
     """
     found: set[Difference] = set()
     for kind in ("step", "record", "agent", "subagent", "event"):
@@ -322,6 +336,11 @@ def differences(v1: Held, v2: Held) -> set[Difference]:
             now = after.get(key, "-")
             if not _same_keys(value, now):
                 found.add((kind, str(key), _shown(value), _shown(now)))
+    found.update(
+        ("text", str(step_id), text, v2.text[step_id])
+        for step_id, text in v1.text.items()
+        if step_id in v2.text and v2.text[step_id] != text
+    )
     for kind in ("call", "result"):
         listed: dict[str, set[Any]] = getattr(v1, kind)
         returned: dict[str, set[Any]] = getattr(v2, kind)
@@ -389,6 +408,19 @@ REASONS: Final[dict[str, str]] = {
         "the step-level relations hold a step once, in the session that took it. The fork's "
         "own steps keep their numbers, which start after the copy's."
     ),
+    "the-image-marker-is-not-text": (
+        "The v1 conversion ended the text of a prompt that carried an image with a line "
+        "naming the image (`[image sha256:<digest> <media type> <size>]`). The image is the "
+        "step's `images` entry and a row of the `images` view; the step's text is what was "
+        "typed."
+    ),
+    "a-request-with-no-usage-shared-its-messages": (
+        "A rollout in which no `token_count` event ends a response is one model request by "
+        "the v1 conversion's count, and that conversion listed every assistant message of a "
+        "request among the records of each of the request's steps, so `read --uuid` with a "
+        "message of a later step answered with the request's first step. Each record belongs "
+        "to the one step that holds it."
+    ),
 }
 
 _COMPACTION: Final = "compaction-is-a-system-step"
@@ -397,6 +429,8 @@ _ONE_ID: Final = "one-call-id-on-two-calls"
 _SECOND_RESULT: Final = "a-second-result-is-dropped"
 _TWO_STEPS: Final = "a-record-of-two-steps"
 _PARENTS: Final = "a-forks-copied-step-is-its-parents"
+_IMAGE_MARKER: Final = "the-image-marker-is-not-text"
+_SHARED_MESSAGES: Final = "a-request-with-no-usage-shared-its-messages"
 
 #: Every difference that stays: ``(agent, session)`` -> ``{difference: reason id}``.
 EXCEPTIONS: Final[dict[tuple[str, str], dict[Difference, str]]] = {
@@ -411,10 +445,38 @@ EXCEPTIONS: Final[dict[tuple[str, str], dict[Difference, str]]] = {
     (CLAUDE, "conformance-02"): {("step", "3", "user/u-2", "system/u-2"): _COMPACTION},
     (CLAUDE, "conformance-08"): {("step", "3", "user/u-2", "system/u-2"): _COMPACTION},
     (CLAUDE, "slash_command"): {("step", "5", "user/s1", "system/s1"): _COMPACTION},
+    (CLAUDE, "images"): {
+        (
+            "text",
+            "1",
+            (
+                "what is this?\n\n[image sha256:"
+                "bec0a6d0ee7a1ed8744b4843f02c044833f2b45bd3443e9cb175400f82c100ac "
+                "image/png 69 bytes]"
+            ),
+            "what is this?",
+        ): _IMAGE_MARKER
+    },
+    (CLAUDE, "conformance-05"): {
+        (
+            "text",
+            "1",
+            (
+                "Plan the work in this sketch, track it, and write the report.\n\n[image sha256:"
+                "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640 "
+                "image/png 69 bytes]"
+            ),
+            "Plan the work in this sketch, track it, and write the report.",
+        ): _IMAGE_MARKER
+    },
     (CLAUDE, "conformance-20"): {("step", "5", "user/u-2", "system/u-2"): _COMPACTION},
     (CODEX, "injected_context_and_empty_message"): {
         ("step", "1", "user/msg_0001", "system/msg_0001"): _INJECTED,
         ("step", "2", "user/msg_0002", "system/msg_0002"): _INJECTED,
+    },
+    (CODEX, "no_usage"): {
+        ("record", "msg_0008", "2", "4"): _SHARED_MESSAGES,
+        ("record", "msg_0010", "2", "4"): _SHARED_MESSAGES,
     },
     (CODEX, "fork_with_copied_history"): {
         ("step", "1", "user/msg_0001", "-"): _PARENTS,
@@ -457,7 +519,7 @@ def _both_reads(agent: str, name: str, base: Path) -> tuple[Held, Held]:
     session_id = _materialize(_write_source(agent, name, base / "source"), new, source)
     old = base / "v1" / corpus_name
     shutil.copytree(new, old)
-    _as_schema_20_stored_it(old, session_id, agent)
+    as_schema_20_stored_it(old, session_id, agent)
 
     v1 = _read(old, session_id, base / "lake-v1")
     v2 = _read(new, session_id, base / "lake-v2", records=set(v1.record))

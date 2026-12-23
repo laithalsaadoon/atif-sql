@@ -509,7 +509,7 @@ names them (`packages/atif-embed/src/atif_embed/domain/provider_default.py:44-81
    document through atif-duck, 64 sessions per statement
    (`packages/atif-embed/src/atif_embed/infrastructure/lake_text_rows.py:108`,
    `packages/atif-cli/src/atif_cli/embed_lake.py:73`, `:104`,
-   `packages/atif-duck/src/atif_duck/infrastructure/lake_steps.py:244`). A step whose stored text hash is absent or
+   `packages/atif-duck/src/atif_duck/infrastructure/lake_steps.py:245`). A step whose stored text hash is absent or
    stale is a candidate.
 4. The selected provider's embedder is built once
    (`packages/atif-embed/src/atif_embed/application/embed.py:191`), the store's stamped model and

@@ -13,7 +13,8 @@ conversions both make has one number. Held here, over hand-written records:
 * a step that states none in such a session has no number, and neither have
   its actions;
 * a later step that states a number already taken is a part of that step:
-  no number of its own, its actions filed under the one it states;
+  no number of its own, its actions filed under the one it states, and its
+  text, its event ids and its token counts on the step that holds the number;
 * a document none of whose steps states a number is counted by start time.
 """
 
@@ -24,6 +25,7 @@ from typing import Any
 from atif_duck.domain.spine import (
     ACTIONS,
     EXTENSION_NAMESPACE,
+    LAKE_PARTS,
     LAKE_STEP_ID,
     STEPS,
 )
@@ -111,6 +113,104 @@ def test_a_step_that_states_a_taken_number_is_a_part_of_that_step() -> None:
     )
     assert steps == [("root-1", 1), ("root-3", 2), ("root-2", None)]
     assert sorted(actions) == [("call_a", 1), ("call_b", 1)]
+
+
+def _whole_steps(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """``event id -> lake_parts`` of each step row."""
+    tables = build_rows([([META, *records], None)]).tables
+    return {row["event_ids"][0]: row[LAKE_PARTS] for row in tables[STEPS]}
+
+
+def _text(text: str) -> list[dict[str, Any]]:
+    return [{"type": "text", "text": text}]
+
+
+def test_the_step_that_holds_the_number_holds_its_parts_text_records_and_tokens() -> None:
+    whole = _whole_steps(
+        [
+            _trajectory(),
+            _step(1, 1, number=1, content=_text("first words"), actions=("call_a",)),
+            _step(2, 2, number=1, content=_text("more words"), metrics={"input_tokens": 1000}),
+            _step(
+                3,
+                3,
+                number=1,
+                content=_text("last words"),
+                metrics={"input_tokens": 300, "output_tokens": 12},
+            ),
+            _step(4, 4, number=2, content=_text("next")),
+        ]
+    )
+    assert whole == {
+        "root-1": {
+            "text": "first words\n\nmore words\n\nlast words",
+            "event_ids": ["root-1", "root-2", "root-3"],
+            "input_tokens": 1300,
+            "output_tokens": 12,
+            "cache_read_tokens": None,
+            "cache_write_tokens": None,
+        },
+        "root-2": None,
+        "root-3": None,
+        "root-4": None,
+    }
+
+
+def test_a_part_is_read_in_session_order_whichever_trajectory_holds_it() -> None:
+    whole = _whole_steps(
+        [
+            _trajectory(),
+            _trajectory("rewind", parent_trajectory_id="root", parent_reason="rewind"),
+            _step(1, 5, number=1, content=_text("said again")),
+            _step(1, 2, number=1, trajectory_id="rewind", content=_text("said first")),
+        ]
+    )
+    assert whole["rewind-1"]["text"] == "said first\n\nsaid again"
+    assert whole["rewind-1"]["event_ids"] == ["rewind-1", "root-1"]
+    assert whole["root-1"] is None
+
+
+def test_parts_are_joined_by_one_blank_line_and_an_empty_part_adds_none() -> None:
+    whole = _whole_steps(
+        [
+            _trajectory(),
+            _step(1, 1, number=1, actions=("call_a",)),
+            _step(2, 2, number=1, content=_text("")),
+            _step(3, 3, number=1, content=_text("\n\nopens with the separator")),
+            _step(4, 4, number=1, content=_text("the answer")),
+        ]
+    )
+    assert whole["root-1"]["text"] == "opens with the separator\n\nthe answer"
+
+
+def test_a_step_none_of_whose_parts_has_text_or_tokens_states_neither() -> None:
+    whole = _whole_steps(
+        [
+            _trajectory(),
+            _step(1, 1, number=1, actions=("call_a",)),
+            _step(2, 2, number=1, actions=("call_b",)),
+        ]
+    )
+    assert whole["root-1"] == {
+        "text": None,
+        "event_ids": ["root-1", "root-2"],
+        "input_tokens": None,
+        "output_tokens": None,
+        "cache_read_tokens": None,
+        "cache_write_tokens": None,
+    }
+
+
+def test_a_step_written_once_and_a_step_outside_the_list_hold_no_whole_step() -> None:
+    whole = _whole_steps(
+        [
+            _trajectory(),
+            _step(1, 1, number=1, content=_text("one")),
+            _step(2, 2, content=_text("outside the list")),
+            _step(3, 3, number=2, content=_text("two")),
+        ]
+    )
+    assert whole == {"root-1": None, "root-2": None, "root-3": None}
 
 
 def test_stated_numbers_hold_across_trajectories() -> None:

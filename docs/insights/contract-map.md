@@ -635,7 +635,7 @@ class TextRowsPort(Protocol):
 - **`iter_unembedded`'s laziness bounds only the CALLER's residency.** The port says so explicitly
   at `packages/atif-embed/src/atif_embed/domain/ports.py:136-139`: peak resident text inside an implementation is each adapter's own
   problem. `CorpusTextRows` holds no text of its own, and the reader atif-cli hands it stages 64
-  sessions per statement (`packages/atif-duck/src/atif_duck/infrastructure/lake_steps.py:241-286`).
+  sessions per statement (`packages/atif-duck/src/atif_duck/infrastructure/lake_steps.py:242-287`).
 - **Staleness is decided by hash, not by uuid presence.** A uuid under a different `text_hash` is
   yielded with `replaces_existing=True` (`packages/atif-embed/src/atif_embed/domain/ports.py:131-134`), and the caller must delete before
   appending or the uuid fans out to two vectors
@@ -808,11 +808,11 @@ DEFAULT_PRICING: dict[str, tuple[float, float]] = {
 **Assumptions consumers make:**
 
 - **`prompt_tokens` is a CUMULATIVE TOTAL, per step: non-cached + cache_read + cache_creation.**
-  Stated at `packages/atif-duck/src/atif_duck/infrastructure/registry.py:79-81` and read from the spine's `metrics.input_tokens` at `packages/atif-duck/src/atif_duck/domain/compat.py:261`. The
+  Stated at `packages/atif-duck/src/atif_duck/infrastructure/registry.py:79-81` and read from the spine's `metrics.input_tokens` at `packages/atif-duck/src/atif_duck/domain/compat.py:296`. The
   identifier does not say so, so a consumer summing `prompt_tokens + cached_tokens` double-counts
   every cache read.
 - **`cached_tokens` is the cache-READ subset of `prompt_tokens`**, not an additional quantity
-  (`metrics.cache_read_tokens`, `packages/atif-duck/src/atif_duck/domain/compat.py:263-269`). `cost_estimate` therefore prices `prompt_tokens - cached_tokens` and
+  (`metrics.cache_read_tokens`, `packages/atif-duck/src/atif_duck/domain/compat.py:298-304`). `cost_estimate` therefore prices `prompt_tokens - cached_tokens` and
   documents that identity at `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1950-1953`; cache reads are charged nothing.
 - **`in_rate` / `out_rate` are USD per 1,000,000 tokens.** The unit appears in neither name: only
   the comment at `packages/atif-duck/src/atif_duck/domain/catalog.py:997` and the `/ 1e6` at `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1984` carry it.
@@ -831,7 +831,7 @@ DEFAULT_PRICING: dict[str, tuple[float, float]] = {
   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1995`), so `claude-haiku-4-5-20251001` prices as `claude-haiku-4-5`.
 
 **Drift risk:** `cached_tokens` exists in two coordinate spaces under one name: atif-duck's
-per-step cache-read count (`packages/atif-duck/src/atif_duck/domain/compat.py:263-269`) and atif-models' per-call
+per-step cache-read count (`packages/atif-duck/src/atif_duck/domain/compat.py:298-304`) and atif-models' per-call
 `CallUsage.cached_tokens` (`packages/atif-models/src/atif_models/domain/ports.py:130`). Neither
 name states its scope, so a cross-plane join or a copied formula silently mixes them. Mitigation:
 attribute the field by module path, and read the producer docstring

@@ -178,6 +178,36 @@ LAKE_ACTION_KEY: Final = "lake_action_key"
 #: so a subagent is joined to the call that started it by one key.
 LAKE_PARENT_ACTION_KEY: Final = "lake_parent_action_key"
 
+#: A step that its document writes as several steps, read as the one step it
+#: is. A producer that numbers a session's steps itself may write one of them
+#: as several steps that state the same number
+#: (:mod:`atif_duck.domain.spine_rows`): the first holds the number and the
+#: later ones are its parts, rows with no number of their own. On the first,
+#: this column holds the whole step:
+#:
+#: * ``text``: the text of the step and of each part, in session order, joined
+#:   with :data:`TEXT_PART_SEPARATOR` as a step's own text parts are;
+#: * ``event_ids``: the step's event ids, then each part's;
+#: * the four token counts: for each, the sum over the step and its parts of
+#:   the ones that state it, NULL where none does. A part's usage is its own
+#:   model call's, so no count is taken twice.
+#:
+#: NULL on every other step, a part included: a step written once reads from
+#: its own columns, and a part is read through the step it is a part of.
+LAKE_PARTS: Final = "lake_parts"
+#: The token counts of ``metrics`` that :data:`LAKE_PARTS` sums.
+LAKE_PARTS_TOKEN_COUNTS: tuple[str, ...] = (
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+)
+_LAKE_PARTS_TYPE: Final = (
+    'STRUCT("text" VARCHAR, event_ids VARCHAR[], '
+    + ", ".join(f"{name} BIGINT" for name in LAKE_PARTS_TOKEN_COUNTS)
+    + ")"
+)
+
 #: The namespace the SDK keeps an ATIF v1 document's own members under. A
 #: trajectory upgraded from v1 always carries it (its ``schema_version`` is there).
 V1_NAMESPACE: Final = "com.harborframework.v1"
@@ -198,6 +228,7 @@ LAKE_LOCAL_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         (LAKE_DEPTH, "BIGINT"),
         (LAKE_STEP_KEY, "VARCHAR"),
         (LAKE_SUBAGENT_ID, "VARCHAR"),
+        (LAKE_PARTS, _LAKE_PARTS_TYPE),
     ),
     ACTIONS: ((LAKE_STEP_ID, "BIGINT"), (LAKE_TS, "TIMESTAMP"), (LAKE_ACTION_KEY, "VARCHAR")),
     EXTENSIONS: (),
@@ -396,6 +427,8 @@ __all__ = [
     "LAKE_LOCAL_COLUMNS",
     "LAKE_PARENT_ACTION_KEY",
     "LAKE_PARENT_SUBAGENT_ID",
+    "LAKE_PARTS",
+    "LAKE_PARTS_TOKEN_COUNTS",
     "LAKE_SESSION_ROOT",
     "LAKE_SPAWN_DEPTH",
     "LAKE_STEP_ID",

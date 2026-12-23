@@ -1217,6 +1217,88 @@ class TestSessionOrder:
         assert _all(after, numbered)[6:] == [(7, "root again"), (8, "sub again")]
 
 
+class TestAStepWrittenAsSeveralSteps:
+    """A later step that states a number already taken is read through the step that holds it."""
+
+    @staticmethod
+    def _document() -> list[dict[str, Any]]:
+        def numbered(step_id: int, number: int, text: str, **members: Any) -> dict[str, Any]:
+            stated = {EXTENSION_NAMESPACE: {"session_step_id": number}}
+            return step_record("parts", "root", step_id, text=text, extensions=stated, **members)
+
+        return [
+            META_RECORD,
+            trajectory_record("parts", "root"),
+            numbered(1, 1, "the ask", source="user", event_ids=["ev-1"]),
+            numbered(
+                2,
+                2,
+                "first words",
+                event_ids=["ev-2", "ev-2b"],
+                model={"name": "some-model"},
+                actions=[tool_action("call_a")],
+            ),
+            numbered(
+                3,
+                2,
+                "the answer",
+                event_ids=["ev-3"],
+                metrics={"input_tokens": 1300, "output_tokens": 12, "cache_read_tokens": 100},
+            ),
+            numbered(4, 3, "the next ask", source="user", event_ids=["ev-4"]),
+            step_record("parts", "root", 5, "system", "outside the list", event_ids=["ev-5"]),
+        ]
+
+    @pytest.mark.parametrize("path", DOCUMENT_READ_PATHS)
+    def test_its_message_is_the_text_of_every_part(self, tmp_path: Path, path: str) -> None:
+        con = _document_views(tmp_path, path, {"parts": self._document()})
+        assert _all(con, "SELECT step_id, message FROM steps ORDER BY step_id") == [
+            (1, "the ask"),
+            (2, "first words\n\nthe answer"),
+            (3, "the next ask"),
+        ]
+
+    @pytest.mark.parametrize("path", DOCUMENT_READ_PATHS)
+    def test_its_tokens_are_its_parts_summed_and_its_records_are_every_parts(
+        self, tmp_path: Path, path: str
+    ) -> None:
+        con = _document_views(tmp_path, path, {"parts": self._document()})
+        assert _all(
+            con,
+            "SELECT prompt_tokens, completion_tokens, cached_tokens, cache_creation, "
+            "CAST(source_uuids AS VARCHAR[]) FROM steps WHERE step_id = 2",
+        ) == [(1300, 12, 100, None, ["parts:ev-2", "ev-2b", "ev-3"])]
+        assert _all(con, "SELECT sum(prompt_tokens), sum(completion_tokens) FROM steps") == _all(
+            con,
+            "SELECT sum(metrics.input_tokens), sum(metrics.output_tokens) FROM atif_steps",
+        )
+
+    @pytest.mark.parametrize("path", DOCUMENT_READ_PATHS)
+    def test_every_other_column_is_the_first_parts_and_it_counts_once(
+        self, tmp_path: Path, path: str
+    ) -> None:
+        con = _document_views(tmp_path, path, {"parts": self._document()})
+        assert _all(
+            con,
+            "SELECT model_name, llm_call_count, CAST(ts AS VARCHAR) FROM steps WHERE step_id = 2",
+        ) == [("some-model", 1, "2026-03-01 10:00:02")]
+        assert _all(con, "SELECT agent_steps FROM sessions") == [(1,)]
+        assert _all(con, "SELECT step_id, tool_use_id FROM tool_calls") == [(2, "call_a")]
+
+    @pytest.mark.parametrize("path", DOCUMENT_READ_PATHS)
+    def test_the_spine_views_keep_each_part_as_it_was_written(
+        self, tmp_path: Path, path: str
+    ) -> None:
+        con = _document_views(tmp_path, path, {"parts": self._document()})
+        assert _all(con, "SELECT step_id, content_text FROM atif_steps ORDER BY step_id") == [
+            (1, "the ask"),
+            (2, "first words"),
+            (3, "the answer"),
+            (4, "the next ask"),
+            (5, "outside the list"),
+        ]
+
+
 class TestSpawnedSession:
     """A session whose root another session spawned is that session's own thread."""
 

@@ -23,15 +23,18 @@ Column                 Source, first that is not null
 =====================  ==========================================================
 ``step_id``            ``lake_step_id``: the step's number across the session
 ``ts``                 ``lake_ts``: the step's ``start_time`` in UTC
-``message``            ``content_text``: the step's text parts, joined
+``message``            ``content_text``: the step's text parts, joined; the whole
+                       step's text where the document writes it as several steps
 ``is_sidechain``       v1 ``extra.is_sidechain``; the step belongs to a subagent
 ``is_compact_summary`` v1 ``extra.is_compact_summary``; ``compaction`` is set
-``prompt_tokens``      ``metrics.input_tokens`` (and so on for the token columns)
+``prompt_tokens``      ``metrics.input_tokens`` (and so on for the token columns);
+                       the sum over the step's parts where it has parts
 ``cached_tokens``      ``metrics.cache_read_tokens``; v1 ``cached_tokens`` where the SDK
                        left it unpromoted (a count larger than the input count)
 ``cache_creation``     v1 ``metrics.extra``; ``metrics.cache_write_tokens``
 ``llm_call_count``     v1 ``llm_call_count``; 1 for an agent step that states none
-``source_uuids``       v1 ``extra.source_uuids``; the step's key, then its other ``event_ids``
+``source_uuids``       v1 ``extra.source_uuids``; the step's key, then its other
+                       ``event_ids``, then its parts' ``event_ids``
 ``agent_id``           v1 ``extra.agent_id``; the subagent the step belongs to, by
                        the agent id its trajectory states (ours), else its trajectory id
 ``images``             v1 ``extra.images``; ours ``images``
@@ -108,6 +111,21 @@ stay the ones every earlier reading of the session returned; the ``atif_*``
 views have it. A document none of whose steps states a number is numbered
 whole, by when each step started.
 
+A step written as several steps is one row. Such a producer may also write
+one step of its list as several steps that state the same number (the
+converter does where a model call ends inside what the ATIF v1 conversion
+read as one step). The first is the row and the later ones are its parts:
+the loader files a part's actions under the number, and puts the whole step
+on the first row (:data:`~atif_duck.domain.spine.LAKE_PARTS`). So for such a
+step ``message`` is the text of every part in session order, joined with a
+blank line; ``source_uuids`` lists every part's records; and each token
+column is the sum over the parts that state it, each part's usage being its
+own model call's. Every other column is the first part's: ``ts`` is when the
+step began, ``model_name`` its first call's model, and ``llm_call_count``
+counts the step once, as the ``agent_steps`` of its session does. No text,
+record or token count of a part is left out of the step-level relations, and
+none is counted twice.
+
 A copied step is not a row. A self-contained child trajectory (a fork, a
 context rollover, a document written self-contained) repeats its parent's
 steps and marks each copy with ``original_trajectory_id``. The specification
@@ -171,6 +189,7 @@ from atif_duck.domain.spine import (
     LAKE_DOCUMENT_PATH,
     LAKE_PARENT_ACTION_KEY,
     LAKE_PARENT_SUBAGENT_ID,
+    LAKE_PARTS,
     LAKE_SESSION_ROOT,
     LAKE_SPAWN_DEPTH,
     LAKE_STEP_ID,
@@ -243,13 +262,29 @@ def _ours_flag(column: str, member: str) -> str:
 #: Codex response's the record of one of its calls).
 _STATED_PRIMARY: Final = _ours_string("extensions", STEP_PRIMARY_UUID)
 
+#: A step's text, never NULL, over a row of the spine's ``steps`` table: the
+#: whole step's where its document writes it as several steps
+#: (:data:`~atif_duck.domain.spine.LAKE_PARTS`), else the row's own. What the
+#: ``steps`` view calls ``message``, and what every reader of a step's text
+#: selects, so a part's text is in each of them.
+STEP_MESSAGE_SQL: Final = f"coalesce({LAKE_PARTS}.\"text\", content_text, '')"
+
+#: A step's event ids: the whole step's where it has parts, else the row's own.
+_EVENT_IDS: Final = f"coalesce({LAKE_PARTS}.event_ids, event_ids)"
+
+
+def _token_count(name: str) -> str:
+    """A token count of ``metrics``: the whole step's where it has parts, else the row's own."""
+    return f"coalesce({LAKE_PARTS}.{name}, metrics.{name})"
+
+
 #: ``steps`` columns after the session key, as ``(expression, alias)``.
 STEP_COLUMNS: tuple[tuple[str, str], ...] = (
     (LAKE_STEP_ID, "step_id"),
     (LAKE_TS, "ts"),
     ("source", "source"),
     ('model."name"', "model_name"),
-    ("coalesce(content_text, '')", "message"),
+    (STEP_MESSAGE_SQL, "message"),
     (
         f"coalesce({_v1_flag('extensions', 'extra.is_sidechain')}, {LAKE_SUBAGENT_ID} IS NOT NULL)",
         "is_sidechain",
@@ -258,11 +293,11 @@ STEP_COLUMNS: tuple[tuple[str, str], ...] = (
         f"coalesce({_v1_flag('extensions', 'extra.is_compact_summary')}, compaction IS NOT NULL)",
         "is_compact_summary",
     ),
-    ("metrics.input_tokens", "prompt_tokens"),
-    ("metrics.output_tokens", "completion_tokens"),
+    (_token_count("input_tokens"), "prompt_tokens"),
+    (_token_count("output_tokens"), "completion_tokens"),
     (
         (
-            "coalesce(metrics.cache_read_tokens, "
+            f"coalesce({_token_count('cache_read_tokens')}, "
             f"CAST({_v1('metrics.extensions', 'unpromoted_cached_tokens')} AS BIGINT))"
         ),
         "cached_tokens",
@@ -271,7 +306,7 @@ STEP_COLUMNS: tuple[tuple[str, str], ...] = (
         (
             f"coalesce(CAST({_v1('metrics.extensions', 'extra.cache_creation_input_tokens')} AS BIGINT), "
             f"CAST({_v1('metrics.extensions', 'extra.cache_write_input_tokens')} AS BIGINT), "
-            "metrics.cache_write_tokens)"
+            f"{_token_count('cache_write_tokens')})"
         ),
         "cache_creation",
     ),
@@ -288,14 +323,17 @@ STEP_COLUMNS: tuple[tuple[str, str], ...] = (
         # The first entry is the step's primary uuid (PRIMARY_UUID_SQL): a
         # native step's key stands where its first event id was, and before
         # every event id where the key is the record its producer states.
+        # The event ids are the whole step's, its parts' after its own, and
+        # the key stands for the row's own first event id where it has one.
         (
             f"coalesce({_v1('extensions', 'extra.source_uuids')}, "
             f"CASE WHEN {LAKE_STEP_KEY} = {_STATED_PRIMARY} THEN to_json(list_prepend("
-            f"{LAKE_STEP_KEY}, list_filter(coalesce(event_ids, []), "
+            f"{LAKE_STEP_KEY}, list_filter(coalesce({_EVENT_IDS}, []), "
             f"lambda event_id: event_id <> {_STATED_PRIMARY}))) "
             f"WHEN {LAKE_STEP_KEY} IS NOT NULL THEN to_json(list_prepend("
-            f"{LAKE_STEP_KEY}, coalesce(event_ids[2:], CAST([] AS VARCHAR[])))) "
-            "WHEN event_ids IS NOT NULL THEN to_json(event_ids) END)"
+            f"{LAKE_STEP_KEY}, coalesce(({_EVENT_IDS})[CASE WHEN len(event_ids) > 0 "
+            "THEN 2 ELSE 1 END:], CAST([] AS VARCHAR[])))) "
+            f"WHEN {_EVENT_IDS} IS NOT NULL THEN to_json({_EVENT_IDS}) END)"
         ),
         "source_uuids",
     ),
@@ -454,7 +492,9 @@ _COPIED_STEP: Final = "original_trajectory_id IS NOT NULL"
 #: API error or a compaction record with no summary as a step outside that
 #: list, so no number after it moves. Such a step is a row of ``atif_steps``
 #: only. Its actions are rows of ``atif_actions`` only, unless the step is a
-#: part of a numbered step, whose number they then carry.
+#: part of a numbered step: its actions then carry that number, and its text,
+#: its event ids and its token counts are on that step's row
+#: (:data:`~atif_duck.domain.spine.LAKE_PARTS`).
 NATIVE_STEP_FILTER: Final = f"original_trajectory_id IS NULL AND {LAKE_STEP_ID} IS NOT NULL"
 
 #: The order of a step's calls, and of its results (a v1 document says when
@@ -774,6 +814,7 @@ __all__ = [
     "RAW_ORDERED_SQL",
     "RAW_SPINE_SOURCE",
     "STEP_COLUMNS",
+    "STEP_MESSAGE_SQL",
     "TOOL_CALL_CANONICAL_COLUMNS",
     "TOOL_CALL_COLUMNS",
     "TOOL_CALL_FILTER",
