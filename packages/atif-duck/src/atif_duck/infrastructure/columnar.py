@@ -545,6 +545,7 @@ class ColumnarArtifactProducer:
             self._produce_events(con, session_dir, session_id, events_path, durable=self.durable)
         finally:
             con.close()
+        logger.debug("columnar: wrote {} for session {}", (SESSION_EVENTS_PARQUET,), session_id)
 
     @staticmethod
     def _produce(
