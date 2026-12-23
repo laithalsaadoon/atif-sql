@@ -70,7 +70,7 @@ grepping every `*.py` under `packages/*/src` for a `from X` or `import X` line a
 | --- | --- | --- | --- |
 | pytz | none | `packages/atif-duck/pyproject.toml:38` | no import site; DuckDB's own client imports it to materialize TIMESTAMPTZ, per the comment at `:35-37` |
 | `zstandard` | atif-corpus most often; atif-analytics, atif-converter, atif-duck, and atif-embed too | `packages/atif-corpus/pyproject.toml:22` | `packages/atif-corpus/src/atif_corpus/infrastructure/source_archive.py:38` |
-| `imagesize` | atif-converter | `packages/atif-converter/pyproject.toml:30` | `packages/atif-converter/src/atif_converter/domain/blobs.py:69` |
+| `imagesize` | atif-converter | `packages/atif-converter/pyproject.toml:35` | `packages/atif-converter/src/atif_converter/domain/blobs.py:69` |
 
 Three kinds of dependency are off the diagram by its own rule, because no `[project.dependencies]`
 list names them as a requirement of their own:
@@ -147,7 +147,7 @@ on import-site count, then on the member's own src line count, descending.
 
 | external node | edge drawn from | declared at | import site |
 | --- | --- | --- | --- |
-| loguru | atif-converter | `packages/atif-converter/pyproject.toml:24` | `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:93` |
+| loguru | atif-converter | `packages/atif-converter/pyproject.toml:29` | `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:93` |
 | polars | atif-analytics | `packages/atif-analytics/pyproject.toml:25` | `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:43` |
 | pydantic | atif-converter | `packages/atif-converter/pyproject.toml:23` | `packages/atif-converter/src/atif_converter/domain/atif/trajectory.py:10` |
 | duckdb | atif-duck | `packages/atif-duck/pyproject.toml:25` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:148` |
@@ -162,7 +162,7 @@ on import-site count, then on the member's own src line count, descending.
 What the drawn edge deliberately compresses:
 
 - **loguru is universal.** Every member declares it (`packages/atif-analytics/pyproject.toml:24`,
-  `packages/atif-cli/pyproject.toml:43`, `packages/atif-converter/pyproject.toml:24`,
+  `packages/atif-cli/pyproject.toml:43`, `packages/atif-converter/pyproject.toml:29`,
   `packages/atif-corpus/pyproject.toml:19`, `packages/atif-duck/pyproject.toml:26`,
   `packages/atif-embed/pyproject.toml:22`, `packages/atif-models/pyproject.toml:25`), and the edge is
   drawn from atif-converter only because more of the importing files are its than any other
