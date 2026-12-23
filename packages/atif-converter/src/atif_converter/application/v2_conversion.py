@@ -31,6 +31,7 @@ from atif_converter.domain.blobs import Blob
 from atif_converter.domain.v2 import ACTION_EXIT_CODE, EXTENSION_NAMESPACE
 from atif_converter.domain.v2.events import events_document
 from atif_converter.infrastructure.atif_sdk import (
+    SEVERITY_ERROR,
     SdkFinding,
     consolidate_events,
     strict_findings,
@@ -66,6 +67,13 @@ class V2Conversion:
     def is_clean(self) -> bool:
         """True when the SDK had nothing at WARNING or above to say."""
         return not self.findings
+
+    @property
+    def errors(self) -> tuple[str, ...]:
+        """The findings at ERROR severity, as text: what makes the document one nothing should store."""
+        return tuple(
+            str(finding) for finding in self.findings if finding.severity == SEVERITY_ERROR
+        )
 
 
 def _place_exit_codes(records: list[dict[str, Any]]) -> None:

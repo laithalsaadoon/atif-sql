@@ -3,9 +3,10 @@
 """The converter's one door to the official ``atif`` SDK.
 
 The emitters write an ATIF v2 events document. Turning it into the
-trajectories document (consolidation), saying whether a document is valid, and
-writing a v1 trajectory from a v2 one are the SDK's, and this module is the
-only place the converter calls it. The SDK is imported inside the functions:
+trajectories document (consolidation), saying whether a document is valid,
+writing a v1 trajectory from a v2 one, and the result and the error an SDK
+adapter hands back are the SDK's, and this module is the only one in the
+converter that imports it. The SDK is imported inside the functions:
 importing the converter does not import it.
 
 ``atif validate --strict`` fails on any finding at WARNING or above;
@@ -16,7 +17,7 @@ from __future__ import annotations
 
 import io
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final, override
 
@@ -246,6 +247,35 @@ def downgrade_to_v1(
     return trajectories, tuple(findings)
 
 
+def adapter_result(
+    *, records_written: int, from_format: str, to_format: str, findings: Iterable[SdkFinding]
+) -> Any:
+    """The SDK's ``ConvertResult`` for one import by an adapter, ``findings`` as the SDK's own type."""
+    import atif
+    from atif.adapters import ConvertResult
+
+    return ConvertResult(
+        records_written=records_written,
+        findings=tuple(
+            atif.Finding(
+                rule_id=finding.rule,
+                severity=atif.Severity(finding.severity),
+                message=finding.message,
+            )
+            for finding in findings
+        ),
+        from_format=from_format,
+        to_format=to_format,
+    )
+
+
+def adapter_failure(message: str) -> Exception:
+    """An ``atif.AtifError``: the failure the SDK's command line prints as one line."""
+    import atif
+
+    return atif.AtifError(message)
+
+
 __all__ = [
     "MAX_DOCUMENT_BYTES",
     "MAX_LINE_BYTES",
@@ -253,6 +283,8 @@ __all__ = [
     "SEVERITY_WARNING",
     "ConsolidationError",
     "SdkFinding",
+    "adapter_failure",
+    "adapter_result",
     "consolidate_events",
     "downgrade_to_v1",
     "strict_findings",

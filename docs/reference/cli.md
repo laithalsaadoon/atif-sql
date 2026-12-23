@@ -178,6 +178,13 @@ Without `--trajectory-out`, stdout carries the document and nothing else, so `at
 
 The validator of the official `atif` SDK checks the document the way `atif validate --strict` does, and standard error lists each finding. A warning leaves the exit code at `0`. An error exits `65` after the document has been written.
 
+The same conversion runs under the command line of the official `atif` SDK. The `atif-sql` distribution registers both converters there as adapters, `atif-sql-claude-code` and `atif-sql-codex`, and `atif convert --from atif-sql-claude-code <session.jsonl> -o session.atif.jsonl` writes the bytes `atif-sql convert <session.jsonl>` writes: the trajectories document the corpus stores. A session the converter refuses, or a document the validator has an error for, is one `error:` line and exit `1` with nothing written. A warning is printed and the document is written. Four things differ, each because of how the SDK calls an adapter (`packages/atif-converter/src/atif_converter/application/atif_adapters.py`):
+
+- With no `-o`, under `atif convert --self-contained`, and under a `normalizer=` of the Python API of the SDK, the SDK loads the adapter's document into its own model and writes it again. The records are the same and the bytes are the serialization the SDK makes of them, except that a `normalizer=` replaces each canonical overlay it has an answer for.
+- `atif convert --to atif-e@2.0` and `atif convert --events-out` are refused in one line, because the adapters declare the trajectories document. `atif-sql convert --to atif-events` writes the events document.
+- The `ConvertOptions` of the SDK aren't applied: the ids, the model and the agent version come from the session, and `normalize=False` doesn't remove the canonical overlays, which are part of the stored document.
+- From standard input, a Claude Code session is converted without its subagent transcripts, which are files beside the transcript.
+
 Exit codes: `0` success, `2` empty session, `64` invalid input, `65` a validator error, `70` conversion.
 
 ### `export`

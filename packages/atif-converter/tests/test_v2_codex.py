@@ -1560,10 +1560,10 @@ class TestRefusals:
 
 
 class TestSdkAdapter:
-    def test_the_registered_adapter_writes_the_emitters_events(self, tmp_path: Path) -> None:
+    def test_the_registered_adapter_writes_the_stored_document(self, tmp_path: Path) -> None:
         path = write_rollout(tmp_path, ROLLOUTS["code_mode"]())
-        destination = tmp_path / "out.atif-e.jsonl"
+        destination = tmp_path / "out.atif.jsonl"
         adapter: Any = adapters.get_adapter(ADAPTER_CODEX)
         adapter.import_path(path, destination)
         conversion, _report = emit_codex_v2(path)
-        assert destination.read_bytes() == conversion.events_document
+        assert destination.read_bytes() == conversion.trajectories_document

@@ -78,7 +78,6 @@ from atif_converter.application.emit_claude_code import emit_claude_code_v2
 from atif_converter.application.emit_codex import emit_codex_v2
 from atif_converter.domain.agents import DEFAULT_AGENT, AgentSource
 from atif_converter.domain.errors import ConversionError, EmptySessionError
-from atif_converter.infrastructure.atif_sdk import SEVERITY_ERROR
 from atif_converter.infrastructure.source_archive import SourceArchiveWriter
 from atif_corpus.domain.ports import (
     ArchivedSource,
@@ -131,7 +130,7 @@ def convert_session(
         conversion, report = emit_claude_code_v2(
             session_jsonl, include_subagents=include_subagents, archive=archive
         )
-    errors = [str(finding) for finding in conversion.findings if finding.severity == SEVERITY_ERROR]
+    errors = list(conversion.errors)
     if errors:
         raise DocumentFindingsError(errors)
     return conversion, report

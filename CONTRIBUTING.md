@@ -651,9 +651,10 @@ The converter writes every ATIF document through the official `atif` SDK, and ev
 one through it (`atif[pydantic]>=2.0,<2.1`, the range harbor declares): format detection, the
 consolidation of an events document, the v1 upgrade and downgrade, validation and the built-in
 canonical action normalizer belong to the SDK. Don't write a second copy of any of them here.
-Three modules import it, inside function bodies: `atif_converter/infrastructure/atif_sdk.py`,
-`atif_converter/application/atif_adapters.py` and `atif_duck/infrastructure/atif_documents.py`.
-`packages/atif-cli/tests/test_lean_import.py` fails when starting the CLI imports it.
+Two modules import it, inside function bodies: `atif_converter/infrastructure/atif_sdk.py` and
+`atif_duck/infrastructure/atif_documents.py`. `packages/atif-cli/tests/test_lean_import.py` fails
+when starting the CLI imports it, and `packages/atif-converter/tests/test_atif_adapters.py` fails
+when a second module of the converter does.
 
 **One loader, and no other reader of a stored document.** `materialize` stores a session as one
 ATIF v2 trajectories document, and every read path (the lake load, a query with no lake, `read`,

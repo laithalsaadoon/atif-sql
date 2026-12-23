@@ -29,7 +29,10 @@ wheel bundles every member; members under `packages/*`):
   calls the SDK: it consolidates the events into the trajectories document,
   types the calls the SDK's table leaves untyped
   (`domain.v2.canonical_gap`, a twin of atif-duck's table), validates the
-  result and writes ATIF v1 from it on request. What ATIF v2 has no typed
+  result and writes ATIF v1 from it on request. `application.atif_adapters`
+  registers the two converters as adapters of the SDK (`atif convert --from
+  atif-sql-claude-code`), and what they write is the document the corpus
+  stores. What ATIF v2 has no typed
   field for goes under `extensions["io.github.laithalsaadoon.atif-sql"]` on
   the object it describes. The ATIF v1 conversion the package began as
   (ported from harbor's converters, on the ATIF models vendored in
