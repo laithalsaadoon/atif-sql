@@ -575,6 +575,15 @@
           "field": "step",
           "when": {
             "side": "theirs-only",
+            "source": "system",
+            "record": "inherited"
+          }
+        },
+        {
+          "check": "oracle-steps",
+          "field": "step",
+          "when": {
+            "side": "theirs-only",
             "source": "agent",
             "record": "inherited"
           }

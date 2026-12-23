@@ -112,6 +112,8 @@ _TRANSCRIPT_SUFFIX: Final = ".jsonl"
 _SYNTHETIC_MODEL: Final = "<synthetic>"
 _PASSTHROUGH: Final = "internal_chat_message_metadata_passthrough"
 _CALL_ITEMS: Final = frozenset({"function_call", "custom_tool_call", "local_shell_call"})
+#: The kinds of Codex record that never start a step: bookkeeping, usage, a call's output.
+_NEVER_OPENS_A_STEP: Final = frozenset({"other", "usage", EXCLUSIVE_USAGE, "call-output"})
 _OUTPUT_ITEMS: Final = frozenset({"function_call_output", "custom_tool_call_output"})
 
 
@@ -230,14 +232,22 @@ class RawIndex:
         )
 
     def instant_name(self, start_time: str | None) -> str:
-        """The name of the records stamped with ``start_time``, for a step tied to no record id."""
+        """The name of the records stamped with ``start_time``, for a step tied to no record id.
+
+        Only a step the official output holds alone is named this way. An
+        inherited record at that instant names it: this repository's emitter
+        reads every record that is the rollout's own, so the step is the copy's.
+        Otherwise the name is the kind of the first record there that can open a
+        step, and of the first record when none can.
+        """
         instant = parse_instant(start_time)
         stamped = self.instants.get(instant) if instant is not None else None
         if not stamped:
             return UNKNOWN
-        if all(found.inherited for found in stamped):
+        if any(found.inherited for found in stamped):
             return INHERITED
-        return stamped[0].kind
+        opening = [found.kind for found in stamped if found.kind not in _NEVER_OPENS_A_STEP]
+        return opening[0] if opening else stamped[0].kind
 
     def call_name(self, action_id: str, *, nested: bool = False) -> str:
         """The name of a tool call, for an action only one side holds or holds more often."""
