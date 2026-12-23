@@ -1332,9 +1332,9 @@ how to read each row, and where each kind of fix goes.
   own history starts, the row also holds the trajectory's user and system
   steps to the rollout's own prompts, counted by the tool's own reader
   (`scan.own_history`). `oracle` converts each session twice, with the
-  ATIF v2 emitters and with the `atif` SDK's own `claude-code` and `codex`
-  adapters, and holds every difference between the two documents to the
-  classification file (next bullet). `atif` holds the vendored models and
+  ATIF v2 emitters and with the `claude-code` and `codex` adapters the
+  `atif` SDK ships, and holds every difference between the two documents to
+  the classification file (next bullet). `atif` holds the vendored models and
   validator, and the converter's output, to a harbor release installed in a
   throwaway environment. `engine` loads the trajectories into a temporary corpus and
   lake, binds every catalog view and macro, runs the derived examples and
@@ -1347,14 +1347,14 @@ how to read each row, and where each kind of fix goes.
 - The oracle's classification, `conformance/oracle_differences.json`. The
   official adapters are the oracle of the ATIF v2 emitters, and this file is
   the one list of differences from them that are accepted. An entry has an
-  id (`<agent>/<name>`), a class and matchers. `theirs-wrong` means the
+  id (`<agent>/<name>`), a class, and a list under `matchers`. `theirs-wrong` means the
   official adapter misstates the log, and the entry carries evidence fit for
-  an upstream issue: what the adapter does, the SDK file and line at the
-  release `atif_version` names, and what the raw log says.
+  an upstream issue: what the adapter does, its place in the SDK as a file
+  with a line at the release `atif_version` names, plus what the raw log says.
   `ours-carries-more` means the emitter keeps something the official
   adapter doesn't write, and the entry names the field. A difference where
   the emitter is wrong is fixed and never listed. A matcher names a check,
-  a field and a value for every fact a difference on that field carries
+  a field, and a value for every fact a difference on that field carries
   (`SIGNATURES` in `atif_conformance/oracle/classification.py`), and matches
   only a difference with exactly those: it has no pattern syntax. The file
   is held in both directions, as the allowlist is: a difference no matcher
@@ -1362,13 +1362,13 @@ how to read each row, and where each kind of fix goes.
   drift too, so every entry needs a fixture session that shows it. The
   converter's oracle tests (`test_v2_claude_code_oracle.py`,
   `test_v2_codex_oracle.py`) read the same file. Over the `local` source an
-  oracle row prints fields, entry ids and counts, and never the id of a
+  oracle row prints fields, entry ids, and counts, and never the id of a
   record.
 - The release watch. `.github/workflows/conformance.yml` runs
   `scripts/conformance_release_watch.py` daily. It compares the releases
   pinned in `.github/conformance-pins.json` with the ones Claude Code, Codex,
-  harbor and the `atif` SDK have published (npm, GitHub releases, and PyPI
-  for `atif`), and fails when a Codex wire enum writes a name
+  harbor, and the `atif` SDK have published (the `npm` registry, GitHub
+  releases, and PyPI for `atif`), and fails when a Codex wire enum writes a name
   the allowlist doesn't list. For each release newer than its pin it then
   runs the tool against that release (the `live` source for Claude Code and Codex,
   the `atif` and `engine` legs for harbor, the `oracle` leg for the `atif`

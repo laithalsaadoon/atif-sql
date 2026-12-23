@@ -240,7 +240,7 @@ release: which task to run, how to read each row, and where each kind of fix goe
 | --- | --- |
 | `conformance` | every session source for both agents through every leg |
 | `conformance:offline` | the committed fixtures through the legs that need no network: what a pull request runs |
-| `conformance:claude-code`, `conformance:codex` | one agent's sessions through the `shapes`, `convert`, `oracle` and `engine` legs: the task for a new release of that CLI |
+| `conformance:claude-code`, `conformance:codex` | one agent's sessions through the `shapes`, `convert`, `oracle`, and `engine` legs: the task for a new release of that CLI |
 | `conformance:atif` | the `atif` leg: the task for a new harbor release |
 | `conformance:oracle` | the `oracle` leg over the fixtures: the task for a new `atif` SDK release (`--atif-version X`) |
 | `conformance:engine` | the `engine` leg over the fixtures |
@@ -280,8 +280,8 @@ file there without changing a record: 2.1.339 and later write `subagents/model-c
 table, and then asks whether the trajectory still carries what the session held (the
 `values` row): over any source that no kind of value is missing from the whole set, and
 over a recording that each session carries every value its scenario scripted. `oracle`
-converts each session twice, with this repository's ATIF v2 emitters and with the `atif`
-SDK's own `claude-code` and `codex` adapters, and compares what the two documents state:
+converts each session twice, with this repository's ATIF v2 emitters and with the
+`claude-code` and `codex` adapters the `atif` SDK ships, and compares what the two documents state:
 the trajectories and their links, the steps by source, the actions by id and name, the kind
 of each canonical overlay, exit codes, approvals, the four token counts, the compaction
 steps, and the SDK validator's findings about each. Every difference is held to
