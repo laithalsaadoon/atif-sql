@@ -249,7 +249,7 @@ flowchart LR
 | Query engine | `duckdb>=2.0.0,<3`, in the same process | `packages/atif-duck/pyproject.toml:26` |
 | Lake | DuckLake, through DuckDB's `ducklake` extension, with a DuckDB file as its catalog | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:130` |
 | ATIF v1 models | Vendored from harbor 0.31.0 (`pydantic>=2.13.2`) | `packages/atif-converter/src/atif_converter/domain/atif/__init__.py` |
-| ATIF SDK | `atif[pydantic]>=2.0,<2.1`, the official SDK: it consolidates and validates the document the converter writes, and reads every stored document for the loader | `packages/atif-converter/pyproject.toml:28`, `packages/atif-duck/pyproject.toml:25` |
+| ATIF SDK | `atif[pydantic]==2.0.0`, the official SDK at the release the conformance oracle verified: it consolidates and validates the document the converter writes, and reads every stored document for the loader | `packages/atif-converter/pyproject.toml:28`, `packages/atif-duck/pyproject.toml:25` |
 | Vector store | Lance files written and read through DuckDB's `lance` extension | `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:30` |
 | Model access | `pydantic-ai-slim[anthropic,google,openai]>=2.80.0,<3` for the model hosts and the vendor API embedding providers, and `boto3>=1.42.91` for the calls to Bedrock | `packages/atif-models/pyproject.toml:32`, `:24` |
 | Local embeddings | The optional `local` extra: `onnxruntime`, `tokenizers`, `numpy`, `huggingface-hub` | `pyproject.toml:67-72` |

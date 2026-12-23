@@ -25,10 +25,14 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import json
 import re
+import sys
 import tomllib
 from importlib import metadata
 from pathlib import Path
+
+import pytest
 
 from atif_converter.domain import schema_version
 from atif_converter.domain.schema_version import CONVERTER_SCHEMA_VERSION
@@ -38,13 +42,25 @@ from atif_converter.domain.schema_version import CONVERTER_SCHEMA_VERSION
 PINNED_VERSION = 21
 PINNED_SOURCE_DIGEST = "16d81b1852c508952f0148ead94ff6e249fb02a8930ce5732e9c127ba9822091"
 
-#: The range of the official ``atif`` SDK the pair above was reviewed against:
-#: every patch release of ONE minor release. The SDK consolidates the events and
-#: stamps its release into the canonical overlays its own table makes, so its
-#: minor release is part of what decides the stored bytes. A patch release
-#: re-converts nothing (``meta.json`` records which one stored a session); a
-#: move of this range is reviewed like a code change.
-PINNED_SDK_RANGE = "atif[pydantic]>=2.0,<2.1"
+#: The ONE release of the official ``atif`` SDK the pair above was reviewed
+#: against, as every manifest that depends on the SDK requires it. The SDK
+#: consolidates the events, types the calls its table knows, validates the
+#: document and stamps its release into the overlays it makes, so its release
+#: is part of what decides the stored bytes, and an install must not get one
+#: the conformance oracle never ran against. The release is the ``atif`` pin of
+#: ``.github/conformance-pins.json`` and moves with it, by that pin's
+#: checklist. A new release re-converts nothing (``meta.json`` records which
+#: one stored a session); the move is reviewed like a code change.
+PINNED_SDK_REQUIREMENT = "atif[pydantic]==2.0.0"
+
+#: Every manifest that requires the SDK: the two packages that import it, and
+#: the root, whose dependencies are the union the one wheel ships with.
+_REPO = Path(__file__).resolve().parents[3]
+SDK_MANIFESTS = (
+    "pyproject.toml",
+    "packages/atif-converter/pyproject.toml",
+    "packages/atif-duck/pyproject.toml",
+)
 
 _PACKAGE = Path(__file__).resolve().parents[1]
 _SRC = _PACKAGE / "src" / "atif_converter"
@@ -93,30 +109,82 @@ def test_converter_code_matches_the_reviewed_digest() -> None:
     )
 
 
-def test_the_sdk_range_is_the_reviewed_one() -> None:
-    manifest = tomllib.loads((_PACKAGE / "pyproject.toml").read_text(encoding="utf-8"))
-    declared = [
-        requirement
-        for requirement in manifest["project"]["dependencies"]
-        if requirement.startswith("atif[")
+def _sdk_requirements(manifest: str) -> list[str]:
+    """Every requirement of ``manifest`` on the SDK, in any dependency table it has."""
+    document = tomllib.loads((_REPO / manifest).read_text(encoding="utf-8"))
+    tables = [
+        document["project"].get("dependencies", []),
+        *document["project"].get("optional-dependencies", {}).values(),
+        *document.get("dependency-groups", {}).values(),
     ]
-    assert declared == [PINNED_SDK_RANGE], (
-        "The range of the atif SDK the converter depends on changed.\n"
+    return [
+        requirement
+        for table in tables
+        for requirement in table
+        if isinstance(requirement, str) and re.match(r"atif(\[|[<>=!~ ]|$)", requirement)
+    ]
+
+
+@pytest.mark.parametrize("manifest", SDK_MANIFESTS)
+def test_the_sdk_requirement_is_the_reviewed_one(manifest: str) -> None:
+    declared = _sdk_requirements(manifest)
+    assert declared == [PINNED_SDK_REQUIREMENT], (
+        f"The release of the atif SDK that {manifest} requires changed, or differs from the "
+        "other manifests'.\n"
         "The SDK consolidates every document and stamps its release into the canonical "
-        "overlays, so another minor release can alter stored bytes for the same source. "
-        "If it can, bump CONVERTER_SCHEMA_VERSION in "
+        "overlays, so another release can alter stored bytes for the same source. Move it "
+        "by the `atif` checklist of .github/conformance-pins.json, in every manifest. If a "
+        "stored byte can change, bump CONVERTER_SCHEMA_VERSION in "
         "src/atif_converter/domain/schema_version.py (every corpus session re-converts on "
         "the next materialize). Then set, in this file:\n"
-        f'    PINNED_SDK_RANGE = "{declared[0] if declared else ""}"'
+        f'    PINNED_SDK_REQUIREMENT = "{declared[0] if declared else ""}"'
     )
 
 
-def test_the_reviewed_range_is_one_minor_release_and_holds_the_installed_sdk() -> None:
-    matched = re.fullmatch(r"atif\[pydantic\]>=(\d+)\.(\d+),<(\d+)\.(\d+)", PINNED_SDK_RANGE)
-    assert matched is not None
-    major, minor, top_major, top_minor = (int(part) for part in matched.groups())
-    assert (top_major, top_minor) == (major, minor + 1)
-    assert metadata.version("atif").startswith(f"{major}.{minor}.")
+def test_no_other_manifest_requires_the_sdk() -> None:
+    """A manifest that gains the SDK must be listed, or its range would go unread."""
+    manifests = [_REPO / "pyproject.toml", *sorted(_REPO.glob("packages/*/pyproject.toml"))]
+    requiring = [
+        path.relative_to(_REPO).as_posix()
+        for path in manifests
+        if _sdk_requirements(path.relative_to(_REPO).as_posix())
+    ]
+    assert sorted(requiring) == sorted(SDK_MANIFESTS)
+
+
+def test_the_reviewed_requirement_is_one_release_the_pin_and_the_installed_sdk() -> None:
+    matched = re.fullmatch(r"atif\[pydantic\]==(\d+\.\d+\.\d+)", PINNED_SDK_REQUIREMENT)
+    assert matched is not None, "the SDK is required at one release, written `==X.Y.Z`"
+    release = matched.group(1)
+    assert metadata.version("atif") == release
+    pins = json.loads((_REPO / ".github" / "conformance-pins.json").read_text(encoding="utf-8"))
+    assert pins["upstreams"]["atif"]["version"] == release
+
+
+@pytest.mark.parametrize(
+    "requirement",
+    [
+        "atif[pydantic]>=2.0,<2.1",
+        "atif[pydantic]>=2.0.0,<2.0.1",
+        "atif[pydantic]~=2.0.0",
+        "atif[pydantic]>=2.0.0",
+        "atif[pydantic]",
+        "atif==2.0.0",
+    ],
+)
+def test_a_range_is_not_the_reviewed_requirement(
+    requirement: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A requirement that admits a release nobody verified fails the manifest check."""
+    manifest = tmp_path / "pyproject.toml"
+    manifest.write_text(
+        f'[project]\nname = "example"\ndependencies = ["pydantic>=2", "{requirement}"]\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys.modules[__name__], "_REPO", tmp_path)
+    assert _sdk_requirements("pyproject.toml") == [requirement]
+    with pytest.raises(AssertionError, match="requires changed"):
+        test_the_sdk_requirement_is_the_reviewed_one("pyproject.toml")
 
 
 def history_versions(module_docstring: str) -> list[int]:

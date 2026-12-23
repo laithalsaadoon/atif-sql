@@ -571,15 +571,19 @@ that release lists no other drift.
 | Claude Code | `claude_code.verified_through` in `conformance/known_shapes.json`; `version` and `verified_on` of `claude-code` in the pins file |
 | Codex | `codex.verified_through` in `conformance/known_shapes.json`; `version`, `tag` and `verified_on` of `codex` in the pins file |
 | harbor | `UPSTREAM_VERSION` in the vendored package's `__init__.py`; `uv lock --upgrade-package harbor==X`; `version`, `tag` and `verified_on` of `harbor` in the pins file |
-| atif | `uv lock --upgrade-package atif==X`; `atif_version` in `conformance/oracle_differences.json`; `version` and `verified_on` of `atif` in the pins file |
+| atif | `atif[pydantic]==X` in the three manifests that require the SDK (`pyproject.toml`, `packages/atif-converter/pyproject.toml`, `packages/atif-duck/pyproject.toml`) and in `PINNED_SDK_REQUIREMENT` of `packages/atif-converter/tests/test_converter_schema_version.py`, then `uv lock`; `atif_version` in `conformance/oracle_differences.json`; `version` and `verified_on` of `atif` in the pins file |
 
 Tests hold each pin equal to the matching `verified_through`, the harbor pin equal to
-`UPSTREAM_VERSION`, and the `atif` pin equal to the installed SDK and to the classification
-file's `atif_version`, so they move together or `mise run check` fails. Moving the harbor dev
+`UPSTREAM_VERSION`, and the `atif` pin equal to the installed SDK, to the classification
+file's `atif_version` and to the one release the manifests require, so they move together or
+`mise run check` fails. Moving the harbor dev
 pin also moves the parity oracle: run the atif-converter suite and read its failures as
 `CONTRIBUTING.md` describes under "harbor and litellm are test oracles, not dependencies".
 
-The `atif` pin moves once `mise run conformance:oracle --atif-version X` lists no drift.
+The `atif` pin moves once `mise run conformance:oracle --atif-version X` lists no drift. It
+is also the release an install gets: the SDK writes and validates every stored document, so the
+manifests require exactly the pinned release, and no release reaches an install before the
+oracle has run against it.
 Before it does, read each `theirs-wrong` entry's SDK places at release X: a test holds
 every cited line to a line that exists in the installed SDK, and only a reader can say
 that it is still the line the evidence describes. harbor constrains which `atif` releases

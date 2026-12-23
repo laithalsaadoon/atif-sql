@@ -443,10 +443,11 @@ upstream ([CONFORMING.md](CONFORMING.md) walks through it), then edit
   and `verified_on`. A test holds the harbor pin equal to `UPSTREAM_VERSION`, and another
   holds each pin equal to the matching `verified_through`.
 - **atif.** Run `mise run conformance:oracle --atif-version X` and fix or classify each
-  drift row as CONFORMING.md describes. Then move the locked SDK
-  (`uv lock --upgrade-package atif==X`), set `atif_version` in
-  `conformance/oracle_differences.json` once each cited SDK line is read at that release,
-  and set `version` and `verified_on`. A test holds the three to each other.
+  drift row as CONFORMING.md describes. Then move the SDK: write `atif[pydantic]==X` in the
+  three manifests that require it and in `PINNED_SDK_REQUIREMENT`, and run `uv lock`. Set
+  `atif_version` in `conformance/oracle_differences.json` once each cited SDK line is read at
+  that release, and set `version` and `verified_on`. Tests hold the manifests, the lock, the
+  classification file and the pin to each other.
 
 `mise run conformance:upstream` runs the same check from a laptop; it needs the network, so it
 stays out of `check`. Set `GITHUB_TOKEN` or `GH_TOKEN` when the 60 requests an hour that
@@ -657,7 +658,7 @@ materialize, so read the diff as a pricing change. A bare Claude id the table ga
 ## The ATIF SDK is a dependency, and `sqlglot` is a dev tool
 
 The converter writes every ATIF document through the official `atif` SDK, and every reader loads
-one through it (`atif[pydantic]>=2.0,<2.1`, the range harbor declares): format detection, the
+one through it (`atif[pydantic]==2.0.0`): format detection, the
 consolidation of an events document, the v1 upgrade and downgrade, validation and the built-in
 canonical action normalizer belong to the SDK. Don't write a second copy of any of them here.
 Two modules import it, inside function bodies: `atif_converter/infrastructure/atif_sdk.py` and
@@ -665,14 +666,20 @@ Two modules import it, inside function bodies: `atif_converter/infrastructure/at
 when starting the CLI imports it, and `packages/atif-converter/tests/test_atif_adapters.py` fails
 when a second module of the converter does.
 
-The range is one minor release on purpose. The SDK consolidates every document and stamps its
-release into the canonical overlays its own table makes, so its minor release is part of what
-decides the stored bytes. `packages/atif-converter/tests/test_converter_schema_version.py` pins the
-range beside `CONVERTER_SCHEMA_VERSION` and the source digest: moving it is reviewed like a code
+The requirement is one release on purpose: the `atif` pin of `.github/conformance-pins.json`,
+the release the conformance oracle was run against. The SDK consolidates every document, types
+the calls its table knows, validates the result and stamps its release into the canonical
+overlays it makes, so its release is part of what decides the stored bytes, and a range would
+hand a fresh install a release the oracle never saw. The three manifests that require the SDK
+(the root's, atif-converter's and atif-duck's) say the same `==`, and
+`packages/atif-converter/tests/test_converter_schema_version.py` holds them to each other, to
+the pin and to the installed SDK, beside `CONVERTER_SCHEMA_VERSION` and the source digest.
+Moving it is the last step of the `atif` pin's checklist, after the release watch ran the oracle
+against the new release and its drift was fixed or classified, and it is reviewed like a code
 change, with the same question (can a stored byte change?) and the same answer (bump the schema
-version). A patch release inside the range re-converts nothing. `meta.json` records the release
-each session was stored with (`atif_sdk_version`), and the release watch runs the oracle against
-a new release, so a patch release that changes output shows up there as drift.
+version). A new release re-converts nothing by itself: `meta.json` records the release each
+session was stored with (`atif_sdk_version`). harbor, a dev-only oracle, requires
+`atif[pydantic]>=2.0,<2.1`, so the pin stays inside that range until a harbor release widens it.
 
 **One loader, and no other reader of a stored document.** `materialize` stores a session as one
 ATIF v2 trajectories document, and every read path (the lake load, a query with no lake, `read`,

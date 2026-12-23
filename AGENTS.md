@@ -346,8 +346,10 @@ Rules of the road:
   packages (a `forbidden` contract pins its other edges shut).
 - Inter-package deps: declare in the member's `[project.dependencies]` AND
   `[tool.uv.sources] <pkg> = { workspace = true }`.
-- The official `atif` SDK (`atif[pydantic]>=2.0,<2.1`, the range harbor 0.30
-  and later declare) is a RUNTIME dependency of atif-converter and atif-duck.
+- The official `atif` SDK (`atif[pydantic]==2.0.0`, one release: the `atif`
+  pin of `.github/conformance-pins.json`, which the conformance oracle
+  verified and whose checklist moves it) is a RUNTIME dependency of
+  atif-converter and atif-duck.
   It consolidates the events the converter writes into the document the
   corpus stores, and it reads every document a session is loaded from:
   format detection, the v1 upgrade and downgrade, the consolidation of an

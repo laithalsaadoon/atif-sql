@@ -70,16 +70,16 @@ session. An events stream the SDK cannot consolidate at all raises the
 converter's ``ConsolidationError``, a ``DomainError`` like any other
 conversion failure.
 
-A LATER SDK RELEASE. The converter's dependency range admits every patch
-release of one minor release of the SDK, and the verdict is always the
-installed release's. A patch release that adds an ERROR rule refuses, from
-then on, each session whose document trips it, and that is the posture on
-purpose: the corpus holds only documents the SDK that reads them calls
-valid, and a refusal loses nothing. The session is named under ``failed``
-with the rule, the generation an earlier pass stored stays in place and
-readable, the source is untouched, and every later pass tries again, so the
-session converts as soon as the emitter or the SDK is corrected. Which
-release judged a stored document is in its ``meta.json``.
+A LATER SDK RELEASE. The converter requires one release of the SDK, the one
+the conformance oracle was run against, and a release of atif-sql moves it.
+The verdict is always the installed release's. A release that adds an ERROR
+rule refuses, from then on, each session whose document trips it, and that
+is the posture on purpose: the corpus holds only documents the SDK that
+reads them calls valid, and a refusal loses nothing. The session is named
+under ``failed`` with the rule, the generation an earlier pass stored stays
+in place and readable, the source is untouched, and every later pass tries
+again, so the session converts as soon as the emitter or the SDK is
+corrected. Which release judged a stored document is in its ``meta.json``.
 
 NOTE: importing this module imports the converter's use cases, so it must
 only be imported inside command bodies — never at ``atif_cli.app`` module top
