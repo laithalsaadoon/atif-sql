@@ -10,6 +10,15 @@ is the record's id in ``edges.jsonl``
 record that yields a second event gets ``<id>#1``. Events are written in file
 order; the SDK's consolidator makes the steps.
 
+Every event carries its record's time, except that no event is dated before
+the one ahead of it: ATIF asks that a step not start before the step before
+it, and a rollout's clock can step back. A record dated earlier than the
+latest time read takes that latest time, and the step it opens keeps the
+record's own time under the namespace as ``recorded_time``. A record with no
+time takes the time of the record before it, and one ahead of every dated
+record takes the first dated record's; only a rollout with no dated record
+at all reads the epoch.
+
 Steps
 -----
 One step per model call. The items of one response carry the provider's
@@ -98,6 +107,8 @@ message ``role``                            ``step.source``; ``step.extensions[n
 message ``phase``                           the text part's ``extensions[ns].phase``
 ``content_item_kinds``                      ``step.extensions[ns].content_kinds``
 ``turn_id`` of the open turn                ``step.extensions[ns].turn_id``
+record ``timestamp``                        ``event.timestamp``; ``step.extensions[ns]``
+                                            ``.recorded_time`` where the event's is a later time
 ``reasoning.summary`` / ``.content``        a ``reasoning`` part (``summarized`` for a summary)
 ``reasoning.encrypted_content``             the reasoning part's ``signature``
 ``function_call`` / ``custom_tool_call``    an action: ``name``, ``arguments``, ``start_time``;
@@ -159,6 +170,7 @@ from atif_converter.domain.v2 import (
     AGENT_CODEX,
     EXTENSION_NAMESPACE,
     IMAGES,
+    MEMBER_RECORDED_TIME,
     STEP_PRIMARY_UUID,
     STEP_SESSION_STEP_ID,
     TRAJECTORY_AGENT_ID,
@@ -575,6 +587,8 @@ class _Emitter:
         self._uses: dict[str, int] = {}
         self._now = _EPOCH
         self._moment: datetime | None = None
+        #: The current record's own time, when ``_now`` is a later one.
+        self._recorded: str | None = None
         self.saw_time = False
         # the trajectory
         self._model: str | None = None
@@ -606,13 +620,19 @@ class _Emitter:
         return key if used == 0 else sub_event_id(key, used)
 
     def _stamp(self, value: Any) -> str:
-        """``value`` as this record's time: never earlier than the record before it."""
+        """``value`` as this record's time: never earlier than the record before it.
+
+        A time that is earlier is kept as ``_recorded``, for the step the
+        record opens.
+        """
+        self._recorded = None
         stamp = utc_timestamp(value)
         moment = _moment(stamp) if stamp is not None else None
         if stamp is None or moment is None:
             return self._now
         self.saw_time = True
         if self._moment is not None and moment < self._moment:
+            self._recorded = stamp
             return self._now
         self._moment = moment
         return stamp
@@ -853,7 +873,7 @@ class _Emitter:
         if first:
             self._call_open = True
             self._call_model = self._model
-            self._call_ours = {}
+            self._call_ours = without_none({MEMBER_RECORDED_TIME: self._recorded})
         if self._turn_id is not None:
             self._call_ours[STEP_TURN_ID] = self._turn_id
         self._call_ours.update(ours)
@@ -886,6 +906,7 @@ class _Emitter:
             STEP_TURN_ID: self._turn_id,
             STEP_CONTENT_KINDS: _content_kinds(payload),
             IMAGES: _image_entries(refs),
+            MEMBER_RECORDED_TIME: self._recorded,
             **self._session_key(position, opening=True),
         }
         if person:
@@ -1097,7 +1118,9 @@ class _Emitter:
         }
         if closing.without_items:
             step["model"] = self._model_meta(model)
-            step["extensions"] = {EXTENSION_NAMESPACE: {STEP_NO_ITEMS: True}}
+            step["extensions"] = namespaced(
+                EXTENSION_NAMESPACE, {STEP_NO_ITEMS: True, MEMBER_RECORDED_TIME: self._recorded}
+            )
         self._step(position, step, response_id=closing.response_id, patch=not closing.without_items)
         self._turn_has_agent = True
         self._last_response_id = closing.response_id
@@ -1140,6 +1163,9 @@ class _Emitter:
                 "source": SOURCE_SYSTEM,
                 "compaction": compaction,
                 "content": [text_part(summary)] if summary else None,
+                "extensions": namespaced(
+                    EXTENSION_NAMESPACE, {MEMBER_RECORDED_TIME: self._recorded}
+                ),
             },
         )
 
@@ -1168,7 +1194,10 @@ class _Emitter:
                 "source": SOURCE_SYSTEM,
                 "content": [text_part(message)],
                 "error": {"message": message},
-                "extensions": {EXTENSION_NAMESPACE: {STEP_EVENT: "error"}},
+                "extensions": namespaced(
+                    EXTENSION_NAMESPACE,
+                    {STEP_EVENT: "error", MEMBER_RECORDED_TIME: self._recorded},
+                ),
             },
         )
         self._set_status(position, STATUS_FAILED)

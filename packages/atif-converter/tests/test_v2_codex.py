@@ -864,6 +864,77 @@ class TestStatusAndStopReason:
         assert conversion.findings == ()
 
 
+class TestTimes:
+    """No step starts before the step ahead of it, and a record's own time is never lost."""
+
+    def test_a_step_dated_before_the_one_ahead_keeps_its_records_time(self, tmp_path: Path) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Go.")
+        ahead = "2026-11-02T12:00:00.000Z"
+        rollout.records[-1]["timestamp"] = ahead
+        rollout.message("developer", "<permissions>sandboxed</permissions>")
+        rollout.assistant("Going.")
+        rollout.close("resp_1", usage_block(100, 5))
+        rollout.respond("resp_2", usage_block(40, 1))
+        rollout.event("error", message="stream disconnected")
+        rollout.add("compacted", {"message": "A summary.", "replacement_history": []})
+        developer, answer, usage, error, compacted = (
+            rollout.records[index]["timestamp"] for index in (4, 5, 8, 9, 10)
+        )
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        assert [step["source"] for step in doc.root_steps] == [
+            "user",
+            "system",
+            "agent",
+            "agent",
+            "system",
+            "system",
+        ]
+        assert [step["start_time"] for step in doc.root_steps] == [ahead] * 6
+        assert [ours(step).get("recorded_time") for step in doc.root_steps] == [
+            None,
+            developer,
+            answer,
+            usage,
+            error,
+            compacted,
+        ]
+        assert developer < answer < usage < error < compacted < ahead
+        assert conversion.findings == ()
+
+    def test_a_record_with_no_time_ahead_of_every_dated_one_takes_the_first_time(
+        self, tmp_path: Path
+    ) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Go.")
+        rollout.assistant("Going.")
+        rollout.close("resp_1", usage_block(100, 5))
+        for record in rollout.records[:4]:
+            del record["timestamp"]
+        first_dated = rollout.records[4]["timestamp"]
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        user, answer = doc.root_steps
+        assert user["start_time"] == first_dated
+        assert answer["start_time"] == first_dated
+        assert "recorded_time" not in ours(user)
+        assert doc.session["start_time"] == first_dated
+        assert conversion.findings == ()
+
+    def test_a_rollout_with_no_dated_record_reads_the_epoch(self, tmp_path: Path) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Go.")
+        rollout.assistant("Going.")
+        for record in rollout.records:
+            del record["timestamp"]
+        doc = Document(convert(tmp_path, rollout.records)[0].trajectories_document)
+        assert {step["start_time"] for step in doc.root_steps} == {"1970-01-01T00:00:00Z"}
+
+
 class TestTokens:
     """The inclusive rule, and the totals of a session whose provider excludes cache tokens."""
 
