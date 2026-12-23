@@ -768,7 +768,7 @@ def test_a_cli_that_renames_the_text_of_a_message_is_drift_at_the_keys_and_the_v
     # The scripted text itself is not what the row prints.
     assert "The project directory holds a short notes file." not in report.to_markdown()
     files = [fix.file for fix in drift["values"].fix_here]
-    assert files[0].endswith("codex_conversion.py")
+    assert files[0].endswith("domain/v2/codex.py")
     assert "conformance/scenarios/codex/01-text.json" in files
 
 

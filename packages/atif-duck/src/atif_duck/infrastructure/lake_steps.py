@@ -32,8 +32,8 @@ from typing import TYPE_CHECKING, Self
 
 from atif_duck.domain.compat import NATIVE_STEP_FILTER, PRIMARY_UUID_SQL
 from atif_duck.domain.lake import CORPORA_TABLE, LAKE_ALIAS, SESSION_KEY
-from atif_duck.domain.raw_readers import CORPUS_COLUMN
-from atif_duck.domain.spine import LAKE_STEP_ID
+from atif_duck.domain.raw_readers import CORPUS_COLUMN, SESSION_ID_PATH
+from atif_duck.domain.spine import LAKE_STEP_ID, SPINE_TABLES
 from atif_duck.domain.sql_literal import SqlFragment, sql_literal
 from atif_duck.infrastructure.lake import (
     DEFAULT_WRITER_MEMORY_BYTES,
@@ -43,7 +43,7 @@ from atif_duck.infrastructure.lake import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from types import TracebackType
 
     import duckdb
@@ -222,13 +222,79 @@ def open_lake_steps(
     )
 
 
+#: One staged batch's steps with the key computed once: what
+#: :data:`_KEYED_STEPS` selects, over the raw spine relation a registration
+#: that staged the sessions binds.
+_STAGED_KEYED_STEPS: str = (
+    f"SELECT {SESSION_ID_PATH} AS session_id, {LAKE_STEP_ID} AS step_id, {_PRIMARY_UUID} AS uuid, "  # noqa: S608  # nosec B608 - module constants only
+    "coalesce(content_text, '') AS message "
+    f"FROM {SPINE_TABLES[STEPS_TABLE].relation} WHERE {NATIVE_STEP_FILTER}"
+)
+
+#: Every qualifying row of the staged sessions, in corpus order (param: min chars).
+STAGED_STEP_TEXTS_SQL: SqlFragment = SqlFragment(
+    f"SELECT uuid, message FROM ({_STAGED_KEYED_STEPS}) WHERE {_QUALIFIES} "  # noqa: S608  # nosec B608 - module constants only
+    "ORDER BY session_id, step_id"
+)
+
+#: Sessions staged per statement by :func:`staged_step_texts`.
+STAGED_BATCH_SESSIONS: int = 64
+
+
+def staged_step_texts(
+    corpus_root: Path,
+    *,
+    min_chars: int,
+    memory_limit_bytes: int | None = None,
+    stage_workers: int = 1,
+    stage_worker_setup: Callable[[], None] | None = None,
+) -> Iterator[tuple[str, str]]:
+    """``(uuid, text)`` for every embeddable step of a corpus no lake holds, in corpus order.
+
+    The rows :meth:`LakeSteps.step_texts` yields for the same corpus, read
+    without a lake: the sessions are staged from their stored documents a
+    batch at a time (:func:`atif_duck.infrastructure.registry.register_raw`),
+    so what is held at once is one batch's rows. Session order is the
+    session id's, as in the lake read.
+    """
+    import duckdb
+
+    from atif_duck.infrastructure.lake import corpus_session_ids
+    from atif_duck.infrastructure.registry import register_raw
+
+    session_ids = corpus_session_ids(corpus_root)
+    con = duckdb.connect()
+    try:
+        if memory_limit_bytes is not None:
+            con.execute(f"SET memory_limit='{int(memory_limit_bytes)}B'")
+        con.execute(f"SET threads={int(_READ_THREADS)}")
+        for start in range(0, len(session_ids), STAGED_BATCH_SESSIONS):
+            batch = session_ids[start : start + STAGED_BATCH_SESSIONS]
+            register_raw(
+                con,
+                corpus_root,
+                session_ids=batch,
+                stage_workers=stage_workers,
+                stage_worker_setup=stage_worker_setup,
+            )
+            cursor = con.execute(STAGED_STEP_TEXTS_SQL, [int(min_chars)])
+            while rows := cursor.fetchmany(_FETCH_PAGE_ROWS):
+                for uuid, message in rows:
+                    yield str(uuid), str(message)
+    finally:
+        con.close()
+
+
 __all__ = [
     "CHANGED_STEP_TEXTS_SQL",
     "REGISTERED_AT_SQL",
     "SNAPSHOT_RANGE_SQL",
+    "STAGED_BATCH_SESSIONS",
+    "STAGED_STEP_TEXTS_SQL",
     "STEPS_TABLE",
     "STEP_KEYS_SQL",
     "STEP_TEXTS_SQL",
     "LakeSteps",
     "open_lake_steps",
+    "staged_step_texts",
 ]

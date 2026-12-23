@@ -120,7 +120,7 @@ LAKE_DOCUMENT_PATH: Final = "lake_document_path"
 #:
 #: A step of a trajectory upgraded from ATIF v1 keeps its first event id as it
 #: is, and NULL when it has none: those are the uuids its session was embedded
-#: and narrated under, and the per-session readers still return them.
+#: and narrated under.
 LAKE_STEP_KEY: Final = "lake_step_key"
 #: An action's key across the lake session: what the compatibility views call
 #: ``tool_use_id`` when the action kept no ATIF v1 call id. ATIF v2 makes an

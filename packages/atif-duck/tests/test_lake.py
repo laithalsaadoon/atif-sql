@@ -23,11 +23,9 @@ import duckdb
 import pytest
 from duck_fixtures import SESSION_IDS, build_corpus, write_codex_session, write_document_records
 from spine_fixtures import META_RECORD, step_record, trajectory_record
-from test_columnar import add_columnar
 
 from atif_duck.domain import atif_v2, lake as lake_domain
 from atif_duck.domain.catalog import VIEW_SCHEMA
-from atif_duck.domain.columnar import COLUMNAR_SCHEMA_VERSION
 from atif_duck.domain.lake import (
     LAKE_ALIAS,
     LAKE_SCHEMA_VERSION,
@@ -250,20 +248,6 @@ class TestSchema:
 
 
 class TestLoad:
-    def test_columnar_and_json_sessions_load_to_the_same_rows(self, tmp_path: Path) -> None:
-        json_root = build_corpus(tmp_path / "same")
-        json_layout = _lake(tmp_path / "j", LakeCorpus(json_root, "claude-code"))
-        json_rows = _all_rows(_writer(json_layout))
-        add_columnar(json_root, tuple(SESSION_IDS))
-        col_layout = _lake(tmp_path / "c", LakeCorpus(json_root, "claude-code"))
-        col_rows = _all_rows(_writer(col_layout))
-        # session_meta differs by design: add_columnar stamps columnar_schema.
-        assert {t: r for t, r in col_rows.items() if t != "session_meta"} == {
-            t: r for t, r in json_rows.items() if t != "session_meta"
-        }
-        assert all(row[-4] == COLUMNAR_SCHEMA_VERSION for row in col_rows["session_meta"])
-        assert all(row[-4] is None for row in json_rows["session_meta"])
-
     def test_a_filtered_registration_holds_only_the_named_sessions(self, tmp_path: Path) -> None:
         root = build_corpus(tmp_path / "corpus")
         con = duckdb.connect()
@@ -632,7 +616,6 @@ class TestRefusedSessions:
         sources = register_raw(con, corpus.root, stage_columnar=stage)
         assert sources.staged_session_ids == (kept,)
         assert sources.unstaged_session_ids == (left_out,)
-        assert sources.json_session_ids == ()
         for relation in (
             "v_raw_meta",
             "v_raw_edges",
@@ -652,7 +635,7 @@ class TestRefusedSessions:
         assert _rows(con, "SELECT count(*) FROM v_raw_steps") != [(0,)]
 
     def test_a_v1_session_is_staged_as_its_spine_rows_and_its_events(self, tmp_path: Path) -> None:
-        """The trajectory is typed once: the columnar files that repeated it are not written."""
+        """The trajectory is typed once, as spine rows; the events come from their sidecar."""
         corpus = _corpus(tmp_path / "corpus")
         staged = tmp_path / "staged"
         assert lake_mod._stage_session(corpus.root, staged, SESSION_IDS[0]) is None

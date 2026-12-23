@@ -766,7 +766,8 @@ DESCRIPTIONS: dict[str, str] = {
         "(subtype is the item type; payload.item holds the item). payload is the "
         "record body, cut to 8 KB (payload_bytes = original size, "
         "payload_truncated says whether it was cut). ts is NULL for cost-state and "
-        "mode rows; order by seq. parent_uuid joins steps.source_uuids."
+        "mode rows; order by seq. parent_uuid joins steps.source_uuids, or "
+        "atif_actions.event_ids when its record is a tool result's."
     ),
     "message_embeddings": "Step embeddings from the Lance store: uuid, model, dim, vector.",
     "user_steps": (

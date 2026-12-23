@@ -23,6 +23,7 @@ from corpus_fixtures import (
     path_check_budget,
     read_artifact_bytes,
     read_artifact_text,
+    trajectory_record,
     write_session,
 )
 
@@ -95,11 +96,11 @@ class TestFirstPass:
         assert report.materialized_count == 1
         assert report.failed_count == 0
         layout = CorpusLayout(corpus_root=corpus_root)
-        trajectory = json.loads(read_artifact_text(layout.trajectory_path(SESSION_A)))
-        assert trajectory["session_id"] == SESSION_A
-        # Compact separators per contract: no spaces after , or :
-        raw = read_artifact_text(layout.trajectory_path(SESSION_A))
-        assert '", "' not in raw
+        assert trajectory_record(layout, SESSION_A)["session_id"] == SESSION_A
+        # The stored file is the converter's document, one zstd frame, and
+        # the session holds no ATIF v1 trajectory beside it.
+        assert layout.trajectory_document_path(SESSION_A).name == "trajectory.atif.jsonl.zst"
+        assert not layout.trajectory_path(SESSION_A).exists()
         assert json.loads(layout.loss_report_path(SESSION_A).read_text())
         edges = read_artifact_text(layout.edges_path(SESSION_A)).splitlines()
         assert len(edges) == 1
@@ -299,7 +300,7 @@ class TestSourceRemovalRetention:
         write_session(source_root, SESSION_B, mtime_ns=STALE_NS)
         run(source_root, corpus_root, FakeConverter())
         layout = CorpusLayout(corpus_root=corpus_root)
-        trajectory_before = read_artifact_bytes(layout.trajectory_path(SESSION_A))
+        trajectory_before = read_artifact_bytes(layout.trajectory_document_path(SESSION_A))
         assert _meta(corpus_root, SESSION_A)["source_present"] is True
 
         main.unlink()
@@ -308,7 +309,7 @@ class TestSourceRemovalRetention:
         assert report.sessions_removed == 1
         assert report.removed_session_ids == (SESSION_A,)
         assert report.retained_count == 1
-        assert read_artifact_bytes(layout.trajectory_path(SESSION_A)) == trajectory_before
+        assert read_artifact_bytes(layout.trajectory_document_path(SESSION_A)) == trajectory_before
         meta = _meta(corpus_root, SESSION_A)
         assert meta["source_present"] is False
         assert meta["source_removed_at"] == VERSIONS["materialized_at"]
@@ -420,8 +421,8 @@ class TestFailureIsolation:
         assert report.failures[0].session_id == SESSION_A
         assert "scripted failure" in report.failures[0].error
         layout = CorpusLayout(corpus_root=corpus_root)
-        assert layout.trajectory_path(SESSION_B).exists()
-        assert not layout.trajectory_path(SESSION_A).exists()
+        assert layout.trajectory_document_path(SESSION_B).exists()
+        assert not layout.trajectory_document_path(SESSION_A).exists()
 
     def test_failed_session_watermark_not_advanced_so_it_retries(
         self, source_root: Path, corpus_root: Path
@@ -447,7 +448,7 @@ class TestTornArtifactSets:
         main = write_session(source_root, SESSION_A, mtime_ns=STALE_NS)
         run(source_root, corpus_root, FakeConverter())
         layout = CorpusLayout(corpus_root=corpus_root)
-        old_trajectory = read_artifact_text(layout.trajectory_path(SESSION_A))
+        old_trajectory = read_artifact_text(layout.trajectory_document_path(SESSION_A))
         old_edges = read_artifact_text(layout.edges_path(SESSION_A))
         old_meta = layout.meta_path(SESSION_A).read_text()
 
@@ -467,7 +468,7 @@ class TestTornArtifactSets:
         # The published dir is byte-identical to the old generation —
         # complete and internally consistent, never a new-trajectory/
         # old-edges mix.
-        assert read_artifact_text(layout.trajectory_path(SESSION_A)) == old_trajectory
+        assert read_artifact_text(layout.trajectory_document_path(SESSION_A)) == old_trajectory
         assert read_artifact_text(layout.edges_path(SESSION_A)) == old_edges
         assert layout.meta_path(SESSION_A).read_text() == old_meta
         # No staging litter under sessions/ where readers glob.
@@ -871,7 +872,7 @@ class TestUnlistableProjectDirs:
         assert report.removed_session_ids == ()
         assert layout.session_dir(SESSION_A).is_dir()
         assert layout.session_dir(SESSION_B).is_dir()
-        assert layout.trajectory_path(SESSION_A).is_file()
+        assert layout.trajectory_document_path(SESSION_A).is_file()
         # Watermark entries survive, so the sessions stay retryable.
         assert json.loads(layout.watermark_path.read_text()) == watermark_before
         assert sorted(report.unreadable_session_ids) == sorted([SESSION_A, SESSION_B])
@@ -914,7 +915,7 @@ class TestUnlistableProjectDirs:
         assert SESSION_A not in report.unreadable_session_ids
         assert report.removed_session_ids == ()
         assert layout.session_dir(SESSION_A).is_dir()
-        assert layout.trajectory_path(SESSION_A).is_file()
+        assert layout.trajectory_document_path(SESSION_A).is_file()
         assert layout.meta_path(SESSION_A).is_file()
 
     def test_sessions_recover_once_the_directory_is_readable_again(
@@ -1043,7 +1044,7 @@ class TestUnlistableProjectDirs:
         assert report.up_to_date_count == 0
         assert report.materialized_count == 1
         assert [p.stem for p in recovery.converted] == [SESSION_A]
-        assert layout.trajectory_path(SESSION_A).is_file()
+        assert layout.trajectory_document_path(SESSION_A).is_file()
         assert layout.meta_path(SESSION_A).is_file()
         assert json.loads(layout.watermark_path.read_text()) == watermark_before
 
@@ -1077,7 +1078,7 @@ class TestTransientStatErrors:
         assert report.sessions_removed == 0
         assert report.removed_session_ids == ()
         assert layout.session_dir(SESSION_A).is_dir()
-        assert layout.trajectory_path(SESSION_A).is_file()
+        assert layout.trajectory_document_path(SESSION_A).is_file()
 
         # Once the blip clears the session is untouched and still current.
         recovered = run(source_root, corpus_root, FakeConverter())
@@ -1096,7 +1097,7 @@ class TestTransientStatErrors:
         report = run(source_root, corpus_root, FakeConverter())
 
         assert report.removed_session_ids == (SESSION_A,)
-        assert CorpusLayout(corpus_root=corpus_root).trajectory_path(SESSION_A).is_file()
+        assert CorpusLayout(corpus_root=corpus_root).trajectory_document_path(SESSION_A).is_file()
         assert _meta(corpus_root, SESSION_A)["source_present"] is False
 
 
@@ -1173,10 +1174,8 @@ class _StagedEventsReader:
     def __init__(self) -> None:
         self.seen: list[str] = []
 
-    def produce(
-        self, session_dir: Path, *, session_id: str, trajectory: Mapping[str, Any]
-    ) -> Mapping[str, Any]:
-        del session_id, trajectory
+    def produce(self, session_dir: Path, *, session_id: str, document: bytes) -> Mapping[str, Any]:
+        del session_id, document
         self.seen.append(read_artifact_text(layout_events(session_dir)))
         return {}
 

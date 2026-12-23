@@ -276,8 +276,9 @@ sidecar file of a subagent. A renamed member there is a new key, and without tho
 For Claude Code it also lists every file under a session's side directory by form and holds
 the forms to the `side_files` section (the `side-files` row), because a release can add a
 file there without changing a record: 2.1.339 and later write `subagents/model-calls/calls.jsonl.record`.
-`convert` puts each session through the converter, the vendored ATIF validator, and the price
-table, and then asks whether the trajectory still carries what the session held (the
+`convert` puts each session through the converter (the v2 use cases that `materialize` runs), the
+validator of the official `atif` SDK as `atif validate --strict` runs it, and the price
+table, and then asks whether the document still carries what the session held (the
 `values` row): over any source that no kind of value is missing from the whole set, and
 over a recording that each session carries every value its scenario scripted. `oracle`
 converts each session twice, with this repository's ATIF v2 emitters and with the
@@ -293,11 +294,11 @@ interpreter and no network, or the one `--atif-version` names, built in a throwa
 environment. `atif` installs a harbor release into a throwaway environment (`uv run --isolated`,
 so the workspace and `uv.lock` stay as they are) and holds the vendored model and validator
 files, the `Trajectory` JSON Schema, the accepted spec versions, the ATIF major versions the
-release writes, and the converter's output
+release writes, and the ATIF v1 trajectory the converter's v1 use case writes for each session
 to it: the newest release `uv` resolves, or the one `--harbor-version` names. `engine` runs
 the path after conversion in a temporary corpus and lake: the `materialize` use case, `lake
 rebuild` and `lake verify`, every catalog view and macro, every derived example query (the row
-names the ones that returned no row), and a comparison of each trajectory with its rows, in
+names the ones that returned no row), and a comparison of each stored document with its rows, in
 counts and in values: every message, model name, tool name, call id, and text result is
 compared as a digest, so a column that reads the wrong member is seen and no session text
 reaches the report. It then does the same for trajectories written
@@ -646,12 +647,24 @@ materialize, so read the diff as a pricing change. A bare Claude id the table ga
 
 ## The ATIF SDK is a dependency, and `sqlglot` is a dev tool
 
-The lake loader reads every ATIF document through the official `atif` SDK
-(`atif[pydantic]>=2.0,<2.1`, the range harbor declares): format detection, the v1 upgrade,
-validation and the built-in canonical action normalizer belong to the SDK. Don't write a second copy
-of any of them here. One module imports it, `atif_duck/infrastructure/atif_documents.py`, inside
-function bodies, and `packages/atif-cli/tests/test_lean_import.py` fails when starting the CLI
-imports it.
+The converter writes every ATIF document through the official `atif` SDK, and every reader loads
+one through it (`atif[pydantic]>=2.0,<2.1`, the range harbor declares): format detection, the
+consolidation of an events document, the v1 upgrade and downgrade, validation and the built-in
+canonical action normalizer belong to the SDK. Don't write a second copy of any of them here.
+Three modules import it, inside function bodies: `atif_converter/infrastructure/atif_sdk.py`,
+`atif_converter/application/atif_adapters.py` and `atif_duck/infrastructure/atif_documents.py`.
+`packages/atif-cli/tests/test_lean_import.py` fails when starting the CLI imports it.
+
+**One loader, and no other reader of a stored document.** `materialize` stores a session as one
+ATIF v2 trajectories document, and every read path (the lake load, a query with no lake, `read`,
+`analyze`, `embed`) loads it through `atif_duck.infrastructure.lake._stage_session`. Don't add a
+second reader of `trajectory.atif.jsonl` or of an ATIF v1 `trajectory.json`: a package that
+needs a session's rows takes a relation or a port that atif-cli hands it. What ATIF v2 has no
+typed field for is written under `extensions["io.github.laithalsaadoon.atif-sql"]`; the member
+names live in `atif_converter.domain.v2`, are twinned in `atif_duck.domain.atif_sql_extension`,
+and `packages/atif-cli/tests/test_extension_names_twin_pin.py` holds the two together. A new
+member needs both, a row in the table at the top of `atif_duck.domain.compat`, and a
+`CONVERTER_SCHEMA_VERSION` bump.
 
 `sqlglot` sits in the root `[dependency-groups] dev` beside harbor and litellm, and
 `packages/atif-converter/tests/test_dev_only_imports_guard.py` fails on a `src/` import of it. Its one user is `scripts/generate_spine_ddl.py`.

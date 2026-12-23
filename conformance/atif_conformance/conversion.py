@@ -3,15 +3,30 @@
 """Convert one session to ATIF the way ``materialize`` does, and keep what a leg needs.
 
 The use cases are the converter's own
-(``convert_and_audit`` for a Claude Code session, ``convert_codex_and_audit``
-for a Codex rollout), so a conversion here is the conversion the corpus gets.
-The outcome is a :class:`Conversion`: the trajectory written to a scratch
-directory (never beside the session, never in the repository), the loss
-report, the vendored validator's errors, the models the price table has no
-entry for, how many steps used tokens and name no model at all, what the
-trajectory carries in counts (:mod:`atif_conformance.values`), and, for a Codex
+(``emit_claude_code_v2`` for a Claude Code session, ``emit_codex_v2`` for a
+Codex rollout), so a conversion here is the conversion the corpus gets: an
+ATIF v2 trajectories document, consolidated and validated by the official
+``atif`` SDK. The outcome is a :class:`Conversion`. It holds three files in a
+scratch directory (never beside the session, never in the repository):
+
+* the document, as ``materialize`` stores it;
+* the document's flat reading (:func:`flat_trajectory`): the members the
+  tool's checks read, one object per step under the names an ATIF v1
+  trajectory gives them, every trajectory's steps in one list. The checks
+  count and compare values, and take this reading with plain Python, so they
+  share nothing with the loader the engine leg holds them against;
+* the ATIF v1 trajectory the converter's v1 use case writes for the same
+  session, which is what the ATIF leg hands to a harbor release's validator.
+
+Beside them: the loss report, what the SDK's validator says of the document
+under ``--strict``, the models the price table has no entry for, how many
+steps used tokens and name no model at all, what the document carries in
+counts (:mod:`atif_conformance.values`), what the flat reading cannot say of
+a step (:class:`StepOrigins`: whether a message of the session made it, and
+whether its time is the session's or the conversion's), and, for a Codex
 sub-agent rollout that says where its own history starts, what the tool's own
-reader found on each side of that line (:func:`atif_conformance.scan.own_history`).
+reader found on each side of that line
+(:func:`atif_conformance.scan.own_history`).
 
 A session with nothing to convert, and one that was written to while it was
 read, are not failures of the format: they are ``skipped`` with the reason.
@@ -23,12 +38,15 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from atif_conformance.scan import OwnHistory, own_history
 from atif_conformance.values import Carried, carried
 from atif_converter.application.convert_and_audit import convert_and_audit
 from atif_converter.application.convert_codex import convert_codex_and_audit
+from atif_converter.application.emit_claude_code import emit_claude_code_v2
+from atif_converter.application.emit_codex import emit_codex_v2
 from atif_converter.domain.agents import AgentSource
 from atif_converter.domain.errors import (
     DomainError,
@@ -40,10 +58,46 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
     from pathlib import Path
 
-#: The trajectory's file name in a conversion's scratch directory.
+#: The stored document's file name in a conversion's scratch directory.
+DOCUMENT_FILENAME: Final = "trajectory.atif.jsonl"
+#: The file name of the document's flat reading beside it.
 TRAJECTORY_FILENAME: Final = "trajectory.json"
+#: The file name of the ATIF v1 trajectory the v1 use case writes for the session.
+V1_TRAJECTORY_FILENAME: Final = "trajectory.v1.json"
 #: The loss report's file name beside it.
 LOSS_REPORT_FILENAME: Final = "loss_report.json"
+
+
+@dataclass(frozen=True, slots=True)
+class StepOrigins:
+    """What a document's steps are made from, where the flat reading cannot say.
+
+    A compaction and an error are ``system`` steps, and their text is not a
+    message's: a set whose every prompt lost its text still holds system
+    steps with text. ``message_steps`` counts the user and system steps a
+    message of the session made (every one that is neither a compaction nor
+    an error), and ``message_steps_with_text`` the ones among them that hold
+    text.
+
+    A record that states no time is stamped by the conversion: at the time
+    of the record before it, and at the epoch when none stated one.
+    ``steps_at_epoch`` counts the steps that start at the epoch, so a set
+    whose every step does is one where no record's time was read.
+    """
+
+    steps: int = 0
+    steps_at_epoch: int = 0
+    message_steps: int = 0
+    message_steps_with_text: int = 0
+
+    def __add__(self, other: StepOrigins) -> StepOrigins:
+        """The counts of two documents together."""
+        return StepOrigins(
+            self.steps + other.steps,
+            self.steps_at_epoch + other.steps_at_epoch,
+            self.message_steps + other.message_steps,
+            self.message_steps_with_text + other.message_steps_with_text,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,20 +105,26 @@ class Conversion:
     """What converting one session produced.
 
     Exactly one of three holds. ``trajectory_path`` is set: the session
-    converted, and ``validation_errors``, ``loss_report``,
-    ``unpriced_models``, ``unattributed_steps`` and ``carried`` describe the
-    result. ``skipped`` is set: the session says nothing about the format
+    converted, ``document_path`` is the ATIF v2 document, ``trajectory_path``
+    its flat reading, and ``validation_errors``, ``loss_report``,
+    ``unpriced_models``, ``unattributed_steps``, ``carried`` and ``origins``
+    describe the result. ``v1_trajectory_path`` is the ATIF v1 trajectory of the same
+    session, or ``None`` when the v1 use case did not get through it.
+    ``skipped`` is set: the session says nothing about the format
     (empty, or still being written). ``error`` is set: the converter could
     not get through it, and ``error_type`` names the exception.
     """
 
     session: Path
     trajectory_path: Path | None = None
+    document_path: Path | None = None
+    v1_trajectory_path: Path | None = None
     loss_report_path: Path | None = None
     validation_errors: tuple[str, ...] = ()
     unpriced_models: tuple[str, ...] = ()
     unattributed_steps: int = 0
     carried: Carried = field(default_factory=Carried)
+    origins: StepOrigins = field(default_factory=StepOrigins)
     own_history: OwnHistory | None = None
     skipped: str | None = None
     error: str | None = None
@@ -121,13 +181,311 @@ def unattributed_steps(steps: Iterable[Any]) -> int:
     return count
 
 
-def convert_session(session: Path, agent: AgentSource, out_dir: Path) -> Conversion:
-    """Convert ``session`` and write its trajectory and loss report under ``out_dir``."""
+#: What separates the text parts of a step in its flat reading: what the ``steps`` view joins them with.
+_PART_SEPARATOR: Final = "\n\n"
+
+#: The extension namespace the converter writes its own members under.
+_OURS: Final = "io.github.laithalsaadoon.atif-sql"
+
+#: The canonical kinds whose payload states an exit code.
+_EXIT_CODE_KINDS: Final = ("shell_command", "script_exec")
+
+
+def _mapping(value: object) -> dict[str, Any]:
+    return cast("dict[str, Any]", value) if isinstance(value, dict) else {}
+
+
+def _parts(value: object) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    return [
+        cast("dict[str, Any]", part) for part in cast("list[Any]", value) if isinstance(part, dict)
+    ]
+
+
+def _strings(values: Iterable[object]) -> list[str]:
+    return [value for value in values if isinstance(value, str)]
+
+
+def _joined_text(parts: list[dict[str, Any]]) -> str:
+    return _PART_SEPARATOR.join(
+        _strings(part.get("text") for part in parts if part.get("type", "text") == "text")
+    )
+
+
+def _joined_reasoning(parts: list[dict[str, Any]]) -> str | None:
+    texts = _strings(_mapping(part.get("reasoning")).get("text") for part in parts)
+    return _PART_SEPARATOR.join(texts) if texts else None
+
+
+def _exit_code(action: dict[str, Any]) -> int | None:
+    canonical = _mapping(action.get("canonical"))
+    for kind in _EXIT_CODE_KINDS:
+        code = _mapping(canonical.get(kind)).get("exit_code")
+        if isinstance(code, int) and not isinstance(code, bool):
+            return code
+    code = _mapping(_mapping(action.get("extensions")).get(_OURS)).get("exit_code")
+    return code if isinstance(code, int) and not isinstance(code, bool) else None
+
+
+@dataclass(frozen=True, slots=True)
+class _CallIds:
+    """How a trajectory's calls are named in a session's one list of steps.
+
+    An action id names one call inside its trajectory. Across a session it
+    is the call's id where the session's own steps hold it once; an id two
+    of them hold is qualified by its trajectory, ``<trajectory id>:<action
+    id>``, so each call still has an id of its own.
+    """
+
+    trajectory_id: object
+    shared: frozenset[str]
+
+    def of(self, action_id: object) -> object:
+        """The id a call has across the session."""
+        if isinstance(action_id, str) and action_id in self.shared:
+            return f"{self.trajectory_id}:{action_id}"
+        return action_id
+
+
+def _shared_action_ids(steps: Iterable[dict[str, Any]]) -> frozenset[str]:
+    """The action ids more than one action of ``steps`` carries."""
+    uses: dict[str, int] = {}
+    for step in steps:
+        for action in _parts(step.get("actions")):
+            action_id = action.get("action_id")
+            if isinstance(action_id, str):
+                uses[action_id] = uses.get(action_id, 0) + 1
+    return frozenset(action_id for action_id, count in uses.items() if count > 1)
+
+
+def _flat_result(action: dict[str, Any], call_id: object) -> dict[str, Any] | None:
+    """An action's result under the call's id, or ``None`` when the action holds none.
+
+    An action holds a result when it has output, states whether it failed,
+    or carries an error. Output that is one text part is that text; any
+    other output is the list of its parts.
+    """
+    output = _parts(action.get("output"))
+    errored: object = action.get("errored")
+    if not output and errored is None and action.get("error") is None:
+        return None
+    content: object = None
+    if len(output) == 1 and output[0].get("type", "text") == "text":
+        content = output[0].get("text")
+    elif output:
+        content = output
+    extra: dict[str, Any] = {}
+    if isinstance(errored, bool):
+        extra["is_error"] = errored
+    elif action.get("error") is not None:
+        extra["is_error"] = True
+    code = _exit_code(action)
+    if code is not None:
+        extra["exit_code"] = code
+    return {"source_call_id": call_id, "content": content, "extra": extra}
+
+
+def _flat_step(step: dict[str, Any], number: int, call_ids: _CallIds) -> dict[str, Any]:
+    parts = _parts(step.get("content"))
+    actions = _parts(step.get("actions"))
+    metrics = _mapping(step.get("metrics"))
+    flat: dict[str, Any] = {
+        "step_id": number,
+        "timestamp": step.get("start_time"),
+        "source": step.get("source"),
+        "message": _joined_text(parts),
+        "model_name": _mapping(step.get("model")).get("name"),
+    }
+    reasoning = _joined_reasoning(parts)
+    if reasoning is not None:
+        flat["reasoning_content"] = reasoning
+    if metrics:
+        flat["metrics"] = {
+            "prompt_tokens": metrics.get("input_tokens"),
+            "completion_tokens": metrics.get("output_tokens"),
+            "cached_tokens": metrics.get("cache_read_tokens"),
+            "cost_usd": metrics.get("cost_usd"),
+        }
+    if actions:
+        ids = [call_ids.of(action.get("action_id")) for action in actions]
+        flat["tool_calls"] = [
+            {
+                "tool_call_id": call_id,
+                "function_name": action.get("name"),
+                "arguments": action.get("arguments"),
+            }
+            for action, call_id in zip(actions, ids, strict=True)
+        ]
+        results = [
+            result
+            for action, call_id in zip(actions, ids, strict=True)
+            if (result := _flat_result(action, call_id)) is not None
+        ]
+        if results:
+            flat["observation"] = {"results": results}
+    return flat
+
+
+def _session_cost(session: dict[str, Any], trajectories: dict[str, dict[str, Any]]) -> float | None:
+    """The session's cost: the session record's total, else every trajectory's total summed."""
+    stated = _mapping(session.get("final_metrics")).get("total_cost_usd")
+    if isinstance(stated, int | float) and not isinstance(stated, bool):
+        return float(stated)
+    totals: list[float] = []
+    for trajectory in trajectories.values():
+        total: object = _mapping(trajectory.get("final_metrics")).get("total_cost_usd")
+        if not isinstance(total, int | float) or isinstance(total, bool):
+            return None
+        totals.append(float(total))
+    return sum(totals) if totals else None
+
+
+def flat_trajectory(records: Iterable[Any]) -> dict[str, Any]:
+    """An ATIF v2 trajectories document's records as the flat reading the tool's checks take.
+
+    One object per step, every trajectory's steps in one list, under the
+    names an ATIF v1 trajectory gives a step's members (``timestamp``,
+    ``message``, ``model_name``, ``metrics.prompt_tokens``, ``tool_calls``,
+    ``observation.results``), so the value checks and the engine's facts read
+    it as they read a v1 trajectory. ``agent`` is the root trajectory's (the
+    first with no parent among the document's own), ``schema_version`` the
+    document's, and ``final_metrics.total_cost_usd`` the session's. A step a
+    self-contained child copied from its parent is left out: it is the
+    parent's step. A call is named by its action id, qualified by its
+    trajectory where two of the session's calls share one
+    (:class:`_CallIds`). This is the tool's own reading, written without the
+    loader the engine leg holds it against.
+    """
+    schema_version: object = None
+    session: dict[str, Any] = {}
+    session_id: object = None
+    trajectories: dict[str, dict[str, Any]] = {}
+    own: list[tuple[object, dict[str, Any]]] = []
+    for raw in records:
+        record = _mapping(raw)
+        kind = record.get("type")
+        if kind == "meta":
+            if schema_version is None:
+                schema_version = _mapping(record.get("meta")).get("schema_version")
+        elif kind == "session":
+            session = _mapping(record.get("session"))
+            session_id = record.get("session_id")
+        elif kind == "trajectory" and isinstance(record.get("trajectory_id"), str):
+            trajectories[record["trajectory_id"]] = _mapping(record.get("trajectory"))
+            session_id = session_id or record.get("session_id")
+        elif kind == "step":
+            step = _mapping(record.get("step"))
+            if step.get("original_trajectory_id") is None:
+                own.append((record.get("trajectory_id"), step))
+    shared = _shared_action_ids(step for _trajectory_id, step in own)
+    steps = [
+        _flat_step(step, number, _CallIds(trajectory_id, shared))
+        for number, (trajectory_id, step) in enumerate(own, start=1)
+    ]
+    roots = [
+        trajectory
+        for trajectory in trajectories.values()
+        if trajectory.get("parent_trajectory_id") not in trajectories
+    ]
+    agent = _mapping((roots[0] if roots else {}).get("agent"))
+    flat: dict[str, Any] = {
+        "schema_version": schema_version,
+        "session_id": session_id,
+        "agent": {
+            "name": agent.get("name"),
+            "version": agent.get("version"),
+            "model_name": _mapping(agent.get("model")).get("name"),
+        },
+        "steps": steps,
+    }
+    cost = _session_cost(session, trajectories)
+    if cost is not None:
+        flat["final_metrics"] = {"total_cost_usd": cost}
+    return flat
+
+
+_EPOCH: Final = datetime.fromtimestamp(0, tz=UTC)
+
+
+def _at_epoch(value: object) -> bool:
+    """Whether a step's ``start_time`` is the epoch, however the instant is written."""
+    if not isinstance(value, str):
+        return False
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return (moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)) == _EPOCH
+
+
+def step_origins(records: Iterable[Any]) -> StepOrigins:
+    """What the steps of an ATIF v2 trajectories document are made from (:class:`StepOrigins`).
+
+    The steps are the ones :func:`flat_trajectory` reads: a copy a
+    self-contained child holds of its parent's step is left out.
+    """
+    steps = at_epoch = messages = with_text = 0
+    for raw in records:
+        record = _mapping(raw)
+        step = _mapping(record.get("step"))
+        if record.get("type") != "step" or step.get("original_trajectory_id") is not None:
+            continue
+        steps += 1
+        at_epoch += _at_epoch(step.get("start_time"))
+        made_by_message = (
+            step.get("source") != "agent"
+            and step.get("compaction") is None
+            and step.get("error") is None
+        )
+        if made_by_message:
+            messages += 1
+            with_text += bool(_joined_text(_parts(step.get("content"))).strip())
+    return StepOrigins(steps, at_epoch, messages, with_text)
+
+
+def document_records(data: bytes) -> list[Any]:
+    """The records of an NDJSON document, one per line that is not blank."""
+    return [json.loads(line) for line in data.splitlines() if line.strip()]
+
+
+def read_document(data: bytes) -> dict[str, Any] | None:
+    """A stored document as the object the checks read, or ``None`` when it holds none.
+
+    An ATIF v2 trajectories document is its flat reading
+    (:func:`flat_trajectory`). A document that is one JSON object, an ATIF v1
+    trajectory stored as it arrived, is that object.
+    """
+    records = document_records(data)
+    if not records or not isinstance(records[0], dict):
+        return None
+    first = cast("dict[str, Any]", records[0])
+    if first.get("type") != "meta":
+        return first if len(records) == 1 else None
+    return flat_trajectory(records)
+
+
+def _v1_trajectory(session: Path, agent: AgentSource, out_dir: Path) -> Path | None:
+    """The ATIF v1 trajectory the v1 use case writes for ``session``, or ``None`` when it raises."""
     try:
         if agent is AgentSource.CODEX:
-            result, report = convert_codex_and_audit(session)
+            result, _report = convert_codex_and_audit(session)
         else:
-            result, report = convert_and_audit(session)
+            result, _report = convert_and_audit(session)
+    except Exception:  # noqa: BLE001 - the v2 conversion is the one this tool reports on
+        return None
+    path = out_dir / V1_TRAJECTORY_FILENAME
+    path.write_text(json.dumps(result.trajectory, default=str) + "\n", encoding="utf-8")
+    return path
+
+
+def convert_session(session: Path, agent: AgentSource, out_dir: Path) -> Conversion:
+    """Convert ``session`` and write its document, its flat reading and its loss report under ``out_dir``."""
+    try:
+        if agent is AgentSource.CODEX:
+            conversion, report = emit_codex_v2(session)
+        else:
+            conversion, report = emit_claude_code_v2(session)
     except EmptySessionError:
         return Conversion(session, skipped="nothing to convert")
     except SourceMutatedDuringConversion:
@@ -138,29 +496,43 @@ def convert_session(session: Path, agent: AgentSource, out_dir: Path) -> Convers
         name = type(exc).__name__
         return Conversion(session, error=f"{name}: {exc}", error_type=name)
     out_dir.mkdir(parents=True, exist_ok=True)
+    document_path = out_dir / DOCUMENT_FILENAME
+    document_path.write_bytes(conversion.trajectories_document)
+    records = document_records(conversion.trajectories_document)
+    flat = flat_trajectory(records)
     trajectory_path = out_dir / TRAJECTORY_FILENAME
-    trajectory_path.write_text(json.dumps(result.trajectory, default=str) + "\n", encoding="utf-8")
+    trajectory_path.write_text(json.dumps(flat) + "\n", encoding="utf-8")
     loss_report_path = out_dir / LOSS_REPORT_FILENAME
     loss_report_path.write_text(json.dumps(report.to_json()) + "\n", encoding="utf-8")
-    raw_steps = result.trajectory.get("steps")
+    raw_steps = flat.get("steps")
     steps = cast("list[Any]", raw_steps) if isinstance(raw_steps, list) else []
     return Conversion(
         session,
         trajectory_path=trajectory_path,
+        document_path=document_path,
+        v1_trajectory_path=_v1_trajectory(session, agent, out_dir),
         loss_report_path=loss_report_path,
-        validation_errors=tuple(result.validation_errors),
+        validation_errors=tuple(str(finding) for finding in conversion.findings),
         unpriced_models=unpriced_models(steps),
         unattributed_steps=unattributed_steps(steps),
-        carried=carried(result.trajectory),
+        carried=carried(flat),
+        origins=step_origins(records),
         own_history=own_history(session, agent),
     )
 
 
 __all__ = [
+    "DOCUMENT_FILENAME",
     "LOSS_REPORT_FILENAME",
     "TRAJECTORY_FILENAME",
+    "V1_TRAJECTORY_FILENAME",
     "Conversion",
+    "StepOrigins",
     "convert_session",
+    "document_records",
+    "flat_trajectory",
+    "read_document",
+    "step_origins",
     "unattributed_steps",
     "unpriced_models",
 ]

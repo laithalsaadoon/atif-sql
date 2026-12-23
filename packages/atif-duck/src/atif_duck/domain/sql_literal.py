@@ -13,7 +13,7 @@ type is advisory at runtime (a NewType is its underlying ``str``); the AST test
 over the registry modules is what enforces the rule.
 
 :func:`sql_literal` is for the few statement kinds DuckDB refuses to prepare:
-``ATTACH``, and the producer's one-row session projection. It doubles every
+``ATTACH``, ``SET temp_directory``, and a ``COPY`` to a staged file. It doubles every
 embedded single quote, which is the SQL standard's own escape. It lives in
 ``domain`` so every module that still needs it reaches the SAME implementation.
 

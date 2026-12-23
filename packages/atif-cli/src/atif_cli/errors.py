@@ -36,7 +36,7 @@ EXIT_CODES: dict[str, int] = {
     "invalid_input": 64,  # malformed user-supplied flags / paths
     "parse_error": 64,  # malformed SQL
     "catalog_error": 65,  # unknown view/macro/column
-    "validation_error": 65,  # convert: trajectory failed TrajectoryValidator
+    "validation_error": 65,  # convert: the ATIF validator reported an error
     "embedding_mismatch": 65,  # query/search: Lance store written by another provider
     "runtime_error": 70,  # everything else duckdb (or the adapter) raises
     "sandbox_refused": 70,  # query: a statement kind the sandbox never runs (COPY, EXPORT,

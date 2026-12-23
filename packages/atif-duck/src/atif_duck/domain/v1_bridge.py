@@ -2,7 +2,8 @@
 
 """THE V1 INGESTION PATH: what atif-sql's ATIF v1 conventions become in ATIF v2.
 
-The converter still writes ATIF-v1.7 trajectories, and the lake's base is ATIF
+A session an earlier version of the converter stored is an ATIF-v1.7
+trajectory, and so is a v1 file from another tool; the lake's base is ATIF
 v2. A v1 trajectory reaches the lake through the official SDK's
 ``upgrade_v1``, which is lossless: it keeps every ``extra`` payload verbatim
 under ``extensions["com.harborframework.v1"]``. It cannot know what this

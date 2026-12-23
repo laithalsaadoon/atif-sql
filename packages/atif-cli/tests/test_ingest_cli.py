@@ -793,7 +793,7 @@ class TestAgentCommands:
         assert steps["row_count"] == 4
         spine = run_json(capsys, describe, "atif_actions", corpus_root=ingested)
         assert spine["row_count"] == 1
-        assert spine["requires"] == "lake"
+        assert spine["requires"] == "core"
         assert "canonical" in {column["column"] for column in spine["columns"]}
         rows = run_json(
             capsys,

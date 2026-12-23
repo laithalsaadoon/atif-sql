@@ -42,7 +42,6 @@ from atif_duck.domain.examples import (
     build_examples,
     object_requires,
 )
-from atif_duck.domain.lake import LAKE_ALIAS
 from atif_duck.infrastructure import (
     analytics as analytics_mod,
     authorship as authorship_mod,
@@ -145,19 +144,10 @@ def test_view_examples_return_rows(full_con: duckdb.DuckDBPyConnection) -> None:
     view.) Empty results would mean the exemplar corpus no longer exercises
     the surface and the executing test has gone hollow.
     """
-    reads_lake = bool(
-        full_con.execute(
-            "SELECT count(*) FROM duckdb_databases() WHERE database_name = ?", [LAKE_ALIAS]
-        ).fetchall()[0][0]
-    )
     for example in EXAMPLES:
         if example.category != "view" or example.requires == "vss":
             continue
         rows = full_con.execute(example.sql).fetchall()
-        if example.requires == "lake" and not reads_lake:
-            # The spine views bind without a lake and hold rows only with one.
-            assert rows == [], f"{example.name}: a spine view held rows with no lake attached"
-            continue
         assert rows, f"{example.name}: view example returned zero rows on the fixture corpus"
 
 

@@ -5,7 +5,7 @@
 atif-corpus may never import atif-converter or atif-duck (import-linter
 independence contract), so both Protocols are typed to CONTRACT.md's artifact
 shapes rather than to either package's internals. atif-cli adapts the real
-converter and the real columnar producer to these ports; tests use
+converter to its port and wires no artifact producer; tests use
 :class:`atif_corpus.infrastructure.fake_converter.FakeConverter` and a fake
 producer of their own.
 """
@@ -68,8 +68,14 @@ class ConversionOutput:
 
     Shapes are the contract's, pre-serialized by the adapter:
 
-    * ``trajectory_dict`` — the ATIF-v1.7 trajectory, ready for compact
-      ``json.dumps(separators=(",", ":"))``.
+    * ``trajectory_document`` — the session as one ATIF v2 trajectories
+      document: the bytes of the NDJSON file, the ``meta`` record first. The
+      writer stores them as they are (compressed), and reads none of them.
+    * ``findings`` — the rule id of each thing the ATIF validator noted about
+      the document below the severity that refuses it (a warning), one entry
+      a finding. The writer records how many of each in ``meta.json`` and the
+      pass reports the session. An adapter raises, instead of returning, for
+      a document the validator calls an error.
     * ``loss_report_dict`` — ``LossReport.to_json()``-shaped dict.
     * ``edges_lines`` — one already-serialized JSON line per RAW record
       (uuid, parent_uuid, message_id, type, ts, is_sidechain,
@@ -90,12 +96,13 @@ class ConversionOutput:
       the session that references it.
     """
 
-    trajectory_dict: dict[str, Any]
+    trajectory_document: bytes
     loss_report_dict: dict[str, Any]
     edges_lines: list[str]
     events_lines: list[str] = field(default_factory=list)
     source_archive: tuple[ArchivedSource, ...] = ()
     blobs: tuple[BlobOutput, ...] = ()
+    findings: tuple[str, ...] = ()
 
 
 class ConverterPort(Protocol):
@@ -124,7 +131,7 @@ class ArtifactProducer(Protocol):
     """Anything that writes EXTRA per-session artifacts beside the contract ones.
 
     The materialize use case calls :meth:`produce` once per session, inside
-    the staged session directory, after ``trajectory.json`` /
+    the staged session directory, after ``trajectory.atif.jsonl`` /
     ``loss_report.json`` / ``edges.jsonl`` / ``session_events.jsonl`` are
     written (so a producer may read those staged files) and before
     ``meta.json`` is. Whatever the producer writes therefore publishes
@@ -146,9 +153,13 @@ class ArtifactProducer(Protocol):
         session_dir: Path,
         *,
         session_id: str,
-        trajectory: Mapping[str, Any],
+        document: bytes,
     ) -> Mapping[str, Any]:
-        """Write extra artifacts for ``session_id`` into ``session_dir``; return meta extras."""
+        """Write extra artifacts for ``session_id`` into ``session_dir``; return meta extras.
+
+        ``document`` is the session's ATIF v2 trajectories document, the bytes
+        the writer has just stored.
+        """
         ...
 
 

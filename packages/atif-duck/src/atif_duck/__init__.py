@@ -4,8 +4,8 @@
 
 Layered: ``infrastructure`` (DuckDB registry) > ``domain`` (static
 view/macro catalog). ``register(con, corpus_root)`` wires a connection to a
-CONTRACT-shaped corpus (``<root>/sessions/<id>/{trajectory.json,
-edges.jsonl, loss_report.json, meta.json}``) and exposes the core query
+CONTRACT-shaped corpus (``<root>/sessions/<id>/{trajectory.atif.jsonl,
+edges.jsonl, session_events.jsonl, loss_report.json, meta.json}``) and exposes the core query
 surface: the views in :data:`VIEW_NAMES` (sessions / steps / messages /
 tool_calls / user_steps / human_turns / session_outcomes / ...) plus the
 macros in :data:`MACRO_NAMES`. The v2

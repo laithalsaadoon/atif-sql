@@ -3,7 +3,7 @@
 Measured 2026-12-12 on release 0.10.0 (commit `3181bb2`). The method is in
 [How this was measured](#how-this-was-measured), written so the next reader can repeat it.
 
-**Five definitions can be deleted, and 114 names are exported to no one.** Under
+**Five definitions can be deleted, and 104 names are exported to no one.** Under
 `packages/*/src`, six public top-level definitions are used by nothing: no tracked file outside the
 docs imports, calls, or reads them, and their own module does not either. Five are first-party code
 and can go, with their `__all__` entry where they have one. The sixth sits in the vendored harbor
@@ -60,9 +60,9 @@ it that imported one of these names was never promised it.
 
 ## Unreferenced exports
 
-The 110 names below appear in their module's `__all__` and are referenced by no other tracked file
+The 104 names below appear in their module's `__all__` and are referenced by no other tracked file
 outside `docs/` and `site/`. Each one is used inside its own module, and the last column cites the
-first such use. By member: atif-analytics 44, atif-duck 26, atif-cli 23, atif-embed 5,
+first such use. By member: atif-analytics 39, atif-duck 25, atif-cli 23, atif-embed 5,
 atif-converter 11, atif-corpus 1.
 
 | Symbol | Defined at | First use in its module |
@@ -97,39 +97,34 @@ atif-converter 11, atif-corpus 1.
 | `Citation` | `packages/atif-analytics/src/atif_analytics/domain/review.py:250` | `:269` |
 | `CitationResult` | `packages/atif-analytics/src/atif_analytics/domain/review.py:260` | `:296` |
 | `UUID_HEADER_ESCAPE` | `packages/atif-analytics/src/atif_analytics/domain/transcript.py:79` | `:91` |
-| `parse_trajectory_step` | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:118` | `:283` |
-| `read_trajectory` | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:272` | `:444` |
-| `SOURCE_DIRNAME` | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:290` | `:317` |
-| `TOOL_RESULTS_DIRNAME` | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:291` | `:318` |
-| `MAX_TOOL_RESULT_FILE_BYTES` | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:300` | `:324` |
-| `read_tool_result_file` | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:303` | `:464` |
-| `QUEUED_EVENT_TYPE` | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:338` | `:367` |
-| `QUEUED_EVENT_SUBTYPE` | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:339` | `:359` |
-| `read_task_notices` | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:342` | `:460` |
-| `read_edges_uuids` | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:384` | `:468` |
+| `SOURCE_DIRNAME` | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:239` | `:266` |
+| `TOOL_RESULTS_DIRNAME` | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:240` | `:267` |
+| `MAX_TOOL_RESULT_FILE_BYTES` | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:249` | `:273` |
+| `QUEUED_EVENT_TYPE` | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:287` | `:316` |
+| `QUEUED_EVENT_SUBTYPE` | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:288` | `:308` |
 | `is_sharded_dir` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:35` | `:97` |
 | `write_part` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:90` | `:162` |
 | `read_all` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:114` | `:166` |
 | `MAX_ATTEMPTS_DEFAULT` | `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/retry_queue.py:42` | `:150` |
-| `RegisteredConnection` | `packages/atif-cli/src/atif_cli/app.py:2668` | `:2691` |
-| `StorageLayout` | `packages/atif-cli/src/atif_cli/corpus.py:85` | `:127` |
+| `RegisteredConnection` | `packages/atif-cli/src/atif_cli/app.py:2695` | `:2740` |
+| `StorageLayout` | `packages/atif-cli/src/atif_cli/corpus.py:87` | `:129` |
 | `REFRESH_SCRIPT_NAME` | `packages/atif-cli/src/atif_cli/cron.py:100` | `:311` |
 | `REFRESH_LOG_NAME` | `packages/atif-cli/src/atif_cli/cron.py:108` | `:239` |
 | `LaneStatus` | `packages/atif-cli/src/atif_cli/cron.py:132` | `:590` |
-| `SAMPLE_ROWS` | `packages/atif-cli/src/atif_cli/describe.py:32` | `:99` |
-| `describe_view` | `packages/atif-cli/src/atif_cli/describe.py:78` | `:257` |
-| `DuckLakeSteps` | `packages/atif-cli/src/atif_cli/embed_lake.py:70` | `:89` |
+| `SAMPLE_ROWS` | `packages/atif-cli/src/atif_cli/describe.py:32` | `:98` |
+| `describe_view` | `packages/atif-cli/src/atif_cli/describe.py:77` | `:256` |
+| `DuckLakeSteps` | `packages/atif-cli/src/atif_cli/embed_lake.py:73` | `:92` |
 | `DEFAULT_SINCE` | `packages/atif-cli/src/atif_cli/find.py:42` | `:211` |
 | `FindInputError` | `packages/atif-cli/src/atif_cli/find.py:96` | `:156` |
 | `FindRequest` | `packages/atif-cli/src/atif_cli/find.py:101` | `:173` |
-| `check_pattern` | `packages/atif-cli/src/atif_cli/find.py:228` | `:532` |
-| `find_rows` | `packages/atif-cli/src/atif_cli/find.py:247` | `:533` |
-| `TURNS_BATCH_SIZE` | `packages/atif-cli/src/atif_cli/lake_sessions.py:68` | `:99` |
-| `STEPS_BATCH_SIZE` | `packages/atif-cli/src/atif_cli/lake_sessions.py:72` | `:100` |
+| `check_pattern` | `packages/atif-cli/src/atif_cli/find.py:228` | `:538` |
+| `find_rows` | `packages/atif-cli/src/atif_cli/find.py:247` | `:539` |
+| `TURNS_BATCH_SIZE` | `packages/atif-cli/src/atif_cli/lake_sessions.py:84` | `:290` |
+| `STEPS_BATCH_SIZE` | `packages/atif-cli/src/atif_cli/lake_sessions.py:88` | `:291` |
 | `NO_CAPS` | `packages/atif-cli/src/atif_cli/output.py:156` | `:348` |
 | `emit_row_batches` | `packages/atif-cli/src/atif_cli/output.py:409` | `:371` |
-| `DEFAULT_CONTEXT` | `packages/atif-cli/src/atif_cli/read.py:88` | `:688` |
-| `is_ref` | `packages/atif-cli/src/atif_cli/read.py:152` | `:833` |
+| `DEFAULT_CONTEXT` | `packages/atif-cli/src/atif_cli/read.py:90` | `:707` |
+| `is_ref` | `packages/atif-cli/src/atif_cli/read.py:154` | `:854` |
 | `DEFAULT_LIMIT` | `packages/atif-cli/src/atif_cli/sessions.py:50` | `:191` |
 | `list_sessions` | `packages/atif-cli/src/atif_cli/sessions.py:184` | `:414` |
 | `PROBE_SQL` | `packages/atif-cli/src/atif_cli/vector_probe.py:47` | `:84` |
@@ -146,9 +141,9 @@ atif-converter 11, atif-corpus 1.
 | `ARCHIVE_ZSTD_LEVEL` | `packages/atif-converter/src/atif_converter/infrastructure/source_archive.py:51` | `:119` |
 | `ArchivedSourceFile` | `packages/atif-converter/src/atif_converter/infrastructure/source_archive.py:65` | `:93` |
 | `Compressed` | `packages/atif-corpus/src/atif_corpus/infrastructure/compress_artifacts.py:57` | `:114` |
-| `Requires` | `packages/atif-duck/src/atif_duck/domain/examples.py:54` | `:66` |
-| `Category` | `packages/atif-duck/src/atif_duck/domain/examples.py:64` | `:67` |
-| `Hop` | `packages/atif-duck/src/atif_duck/domain/examples.py:138` | `:171` |
+| `Requires` | `packages/atif-duck/src/atif_duck/domain/examples.py:53` | `:65` |
+| `Category` | `packages/atif-duck/src/atif_duck/domain/examples.py:63` | `:66` |
+| `Hop` | `packages/atif-duck/src/atif_duck/domain/examples.py:137` | `:170` |
 | `IDENTITY_COLUMNS` | `packages/atif-duck/src/atif_duck/domain/lake.py:123` | `:188` |
 | `COLLISION_PREFIX` | `packages/atif-duck/src/atif_duck/domain/lake.py:131` | `:200` |
 | `INFO_SCHEMA_VERSION` | `packages/atif-duck/src/atif_duck/domain/lake.py:134` | `:406` |
@@ -158,21 +153,20 @@ atif-converter 11, atif-corpus 1.
 | `CORPORA_COLUMNS` | `packages/atif-duck/src/atif_duck/domain/lake.py:143` | `:284` |
 | `FIND_TEXT_DDL` | `packages/atif-duck/src/atif_duck/infrastructure/find_text.py:136` | `:219` |
 | `DUCKLAKE_EXTENSION` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:129` | `:339` |
-| `CLEANUP_GRACE_HOURS` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:158` | `:1673` |
+| `CLEANUP_GRACE_HOURS` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:158` | `:1704` |
 | `LakeExtensionMissingError` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:185` | `:364` |
-| `RebuildReport` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:910` | `:977` |
-| `LakeStatus` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1510` | `:1548` |
-| `CompactReport` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1608` | `:1634` |
-| `DEFAULT_READER_MEMORY_BYTES` | `packages/atif-duck/src/atif_duck/infrastructure/lake_sessions.py:59` | `:105` |
+| `RebuildReport` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:943` | `:1010` |
+| `LakeStatus` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1541` | `:1579` |
+| `CompactReport` | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1639` | `:1665` |
+| `DEFAULT_READER_MEMORY_BYTES` | `packages/atif-duck/src/atif_duck/infrastructure/lake_sessions.py:67` | `:113` |
 | `STEPS_TABLE` | `packages/atif-duck/src/atif_duck/infrastructure/lake_steps.py:54` | `:69` |
 | `STEP_TEXTS_SQL` | `packages/atif-duck/src/atif_duck/infrastructure/lake_steps.py:76` | `:137` |
 | `CHANGED_STEP_TEXTS_SQL` | `packages/atif-duck/src/atif_duck/infrastructure/lake_steps.py:84` | `:142` |
 | `STEP_KEYS_SQL` | `packages/atif-duck/src/atif_duck/infrastructure/lake_steps.py:93` | `:158` |
 | `REGISTERED_AT_SQL` | `packages/atif-duck/src/atif_duck/infrastructure/lake_steps.py:99` | `:209` |
 | `SNAPSHOT_RANGE_SQL` | `packages/atif-duck/src/atif_duck/infrastructure/lake_steps.py:104` | `:210` |
-| `StepMemberAccess` | `packages/atif-duck/src/atif_duck/infrastructure/projections.py:35` | `:69` |
 | `is_compressed` | `packages/atif-duck/src/atif_duck/infrastructure/stored_artifacts.py:41` | `:58` |
-| `SqlFragment` | `packages/atif-embed/src/atif_embed/domain/sql_literal.py:30` | `:33` |
+| `SqlFragment` | `packages/atif-embed/src/atif_embed/domain/sql_literal.py:28` | `:31` |
 | `watermark_position` | `packages/atif-embed/src/atif_embed/infrastructure/lake_text_rows.py:79` | `:149` |
 | `write_schema_version` | `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:359` | `:395` |
 | `migrate_pre_stamp_table` | `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:366` | `:431` |
@@ -195,14 +189,14 @@ narrow. They are listed so that a later measurement can tell a new one from an o
 
 | Symbol | Defined at | First use in its module | Module's `__all__` |
 | --- | --- | --- | --- |
-| `QUERY_MAX_ROWS_ENV` | `packages/atif-cli/src/atif_cli/app.py:213` | `:490` | leaves it out |
-| `QUERY_MAX_CELL_CHARS_ENV` | `packages/atif-cli/src/atif_cli/app.py:217` | `:492` | leaves it out |
-| `search_rows` | `packages/atif-cli/src/atif_cli/app.py:4000` | `:3919` | leaves it out |
-| `SessionLayout` | `packages/atif-cli/src/atif_cli/corpus.py:73` | `:88` | leaves it out |
-| `CorpusSlimReport` | `packages/atif-cli/src/atif_cli/corpus.py:160` | `:232` | leaves it out |
-| `REF_SCHEME` | `packages/atif-cli/src/atif_cli/read.py:93` | `:146` | leaves it out |
-| `STEP_BY_UUID_SQL` | `packages/atif-cli/src/atif_cli/read.py:601` | `:892` | leaves it out |
-| `WINDOW_SQL` | `packages/atif-cli/src/atif_cli/read.py:611` | `:923` | leaves it out |
+| `QUERY_MAX_ROWS_ENV` | `packages/atif-cli/src/atif_cli/app.py:217` | `:494` | leaves it out |
+| `QUERY_MAX_CELL_CHARS_ENV` | `packages/atif-cli/src/atif_cli/app.py:221` | `:496` | leaves it out |
+| `search_rows` | `packages/atif-cli/src/atif_cli/app.py:4087` | `:4006` | leaves it out |
+| `SessionLayout` | `packages/atif-cli/src/atif_cli/corpus.py:75` | `:90` | leaves it out |
+| `CorpusSlimReport` | `packages/atif-cli/src/atif_cli/corpus.py:162` | `:234` | leaves it out |
+| `REF_SCHEME` | `packages/atif-cli/src/atif_cli/read.py:95` | `:148` | leaves it out |
+| `STEP_BY_UUID_SQL` | `packages/atif-cli/src/atif_cli/read.py:603` | `:914` | leaves it out |
+| `WINDOW_SQL` | `packages/atif-cli/src/atif_cli/read.py:630` | `:949` | leaves it out |
 | `STORY_CHARS` | `packages/atif-cli/src/atif_cli/sessions.py:58` | `:145` | leaves it out |
 | `AudioMediaType` | `packages/atif-converter/src/atif_converter/domain/atif/content.py:21` | `:79` | none |
 | `main` | `packages/atif-converter/src/atif_converter/domain/atif/trajectory_validator.py:238` | `:301` | none |
@@ -218,11 +212,11 @@ narrow. They are listed so that a later measurement can tell a new one from an o
 | `MAX_ZSTD_WINDOW_BYTES` | `packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:127` | `:192` | none |
 | `is_compressed_transcript` | `packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:135` | `:151` | none |
 | `MaterializationFailure` | `packages/atif-corpus/src/atif_corpus/application/materialize.py:211` | `:232` | none |
-| `DEFAULT_SINK_BATCH_SIZE` | `packages/atif-corpus/src/atif_corpus/application/materialize.py:322` | `:1528` | none |
-| `PassPreview` | `packages/atif-corpus/src/atif_corpus/application/materialize.py:1426` | `:1455` | none |
-| `WATERMARK_FILENAME` | `packages/atif-corpus/src/atif_corpus/domain/layout.py:29` | `:88` | none |
-| `EMPTY_SESSIONS_FILENAME` | `packages/atif-corpus/src/atif_corpus/domain/layout.py:31` | `:110` | none |
-| `SINK_PENDING_FILENAME` | `packages/atif-corpus/src/atif_corpus/domain/layout.py:34` | `:121` | none |
+| `DEFAULT_SINK_BATCH_SIZE` | `packages/atif-corpus/src/atif_corpus/application/materialize.py:327` | `:1554` | none |
+| `PassPreview` | `packages/atif-corpus/src/atif_corpus/application/materialize.py:1452` | `:1481` | none |
+| `WATERMARK_FILENAME` | `packages/atif-corpus/src/atif_corpus/domain/layout.py:32` | `:92` | none |
+| `EMPTY_SESSIONS_FILENAME` | `packages/atif-corpus/src/atif_corpus/domain/layout.py:34` | `:114` | none |
+| `SINK_PENDING_FILENAME` | `packages/atif-corpus/src/atif_corpus/domain/layout.py:37` | `:125` | none |
 | `SourceDelta` | `packages/atif-corpus/src/atif_corpus/domain/watermark.py:26` | `:60` | none |
 | `COMPACT_SEPARATORS` | `packages/atif-corpus/src/atif_corpus/infrastructure/atomic.py:36` | `:92` | none |
 | `WATCHED_SIDE_FILE_GLOBS` | `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:67` | `:152` | none |
@@ -259,13 +253,13 @@ classes; the converter imports them through it
 (`packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:66`), and
 `packages/atif-converter/tests/test_vendored_atif.py:112` pins every name against upstream.
 atif-duck's three `__init__.py` files hold the rest, and **nothing in the repository consumes any
-of those 28 re-exports**:
+of those 25 re-exports**:
 
 | File | Names it re-exports |
 | --- | --- |
 | `packages/atif-duck/src/atif_duck/__init__.py:17-30` | `DEFAULT_PRICING`, `MACRO_NAMES`, `MACRO_SIGNATURES`, `VIEW_NAMES`, `VIEW_SCHEMA`, `RawSources`, `register`, `register_macros`, `register_raw`, `register_views` |
 | `packages/atif-duck/src/atif_duck/domain/__init__.py:11-21` | `DEFAULT_PRICING`, `DESCRIPTIONS`, `MACRO_NAMES`, `MACRO_SIGNATURES`, `TABLE_MACRO_NAMES`, `VIEW_NAMES`, `VIEW_SCHEMA`, `ExampleQuery`, `build_examples` |
-| `packages/atif-duck/src/atif_duck/infrastructure/__init__.py:10-22` | `ColumnarArtifactProducer`, `ColumnarCoverage`, `columnar_coverage`, `session_has_columnar`, `RawSources`, `register`, `register_macros`, `register_raw`, `register_views` |
+| `packages/atif-duck/src/atif_duck/infrastructure/__init__.py:10-17` | `ColumnarArtifactProducer`, `RawSources`, `register`, `register_macros`, `register_raw`, `register_views` |
 
 The absence was checked against the import forms a consumer would have to write, over every tracked
 Python file:
@@ -273,15 +267,15 @@ Python file:
 - `from atif_duck import ...` and a bare `import atif_duck`: no site.
 - `from atif_duck.domain import ...`: five sites, each importing a submodule (`artifacts`,
   `authorship`, `find_text`, `lake`) and never a re-exported name, for example
-  `packages/atif-duck/src/atif_duck/domain/columnar.py:38` and
+  `packages/atif-duck/src/atif_duck/domain/columnar.py:30` and
   `packages/atif-cli/tests/test_scope.py:15`.
 - `from atif_duck.infrastructure import ...`: sixteen sites, each importing a submodule
   (`analytics`, `authorship`, `find_text`, `lake`, `registry`), for example
-  `packages/atif-duck/tests/test_examples.py:46-53` and
-  `conformance/tests/test_conformance_leg_engine.py:54`.
+  `packages/atif-duck/tests/test_examples.py:45-52` and
+  `conformance/tests/test_conformance_leg_engine.py:57`.
 
 Every consumer imports from the module that defines the name, as
-`packages/atif-cli/src/atif_cli/app.py:2369` does for `register`. The package docstring presents
+`packages/atif-cli/src/atif_cli/app.py:2386` does for `register`. The package docstring presents
 the facade as the entry point (`packages/atif-duck/src/atif_duck/__init__.py:6`), so its one
 possible consumer is code outside the repository that imports the installed wheel.
 
@@ -322,7 +316,7 @@ What the method cannot see:
   Pass 4 is what separates them.
 - **Dynamic dispatch was swept by hand.** No module under `packages/*/src` is imported by a
   computed string: the two `importlib` uses are
-  `packages/atif-cli/src/atif_cli/app.py:193`, which reads an installed distribution's version, and
+  `packages/atif-cli/src/atif_cli/app.py:197`, which reads an installed distribution's version, and
   `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:169`, which imports the `local` extra's
   modules (`onnxruntime`, `tokenizers`, `numpy`, `huggingface_hub`) by name; `:139` looks the same
   four up with `importlib.util.find_spec` and imports none, as

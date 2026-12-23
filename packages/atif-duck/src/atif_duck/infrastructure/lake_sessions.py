@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
-"""Read one corpus's sessions out of the published lake, a batch at a time.
+"""Read one corpus's sessions a batch at a time: out of the published lake, or staged with none.
 
-The analytics read path. atif-cli wraps :class:`LakeSessionReader` in
+The analytics read path. atif-cli wraps :class:`LakeSessionReader`, and
+:class:`StagedSessionReader` for a session the lake does not hold, in
 atif-analytics' ``SessionSource`` port (the two packages may not import each
 other, so the rows cross as plain tuples). The statements are the constants in
 :mod:`atif_duck.domain.lake_sessions`.
@@ -34,6 +35,13 @@ from atif_duck.domain.lake_sessions import (
     LAST_EDGE_TS_SQL,
     QUEUED_COMMANDS_SQL,
     SESSION_FRESHNESS_SQL,
+    STAGED_EDGE_UUIDS_SQL,
+    STAGED_ERROR_STEPS_SQL,
+    STAGED_QUEUED_COMMANDS_SQL,
+    STAGED_SUBAGENTS_SQL,
+    STAGED_TOOL_CALLS_SQL,
+    STAGED_TOOL_RESULTS_SQL,
+    STAGED_TURNS_SQL,
     SUBAGENTS_SQL,
     TOOL_CALLS_SQL,
     TOOL_RESULTS_SQL,
@@ -48,7 +56,7 @@ from atif_duck.infrastructure.lake import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     import duckdb
 
@@ -198,9 +206,144 @@ class LakeSessionReader:
         return {str(uuid) for (uuid,) in rows}
 
 
+class StagedSessionReader:
+    """One corpus's session rows with no lake: staged from the stored documents, a batch at a time.
+
+    What :class:`LakeSessionReader` reads out of the lake, this reads out of
+    a registration that stages the sessions it is asked about
+    (:func:`atif_duck.infrastructure.registry.register_raw` with
+    ``session_ids``): the same loader, the same compatibility relations, so
+    the same rows. The connection holds the last batch it was asked about. A
+    read of sessions it already holds costs no staging; a read of others
+    stages those and lets the earlier batch go, which is what bounds its
+    memory to a batch.
+
+    A session the loader refuses yields no rows, like a session that has
+    none. A staging failure that is the machine's raises
+    :class:`~atif_duck.infrastructure.lake.SessionStagingError`.
+    """
+
+    def __init__(
+        self,
+        con: duckdb.DuckDBPyConnection,
+        corpus_root: Path,
+        spill: Path,
+        stage_workers: int,
+        stage_worker_setup: Callable[[], None] | None = None,
+    ) -> None:
+        self._con = con
+        self._corpus_root = corpus_root
+        self._spill = spill
+        self._stage_workers = stage_workers
+        self._stage_worker_setup = stage_worker_setup
+        self._held: frozenset[str] = frozenset()
+
+    @classmethod
+    def open(
+        cls,
+        corpus_root: Path,
+        *,
+        memory_limit_bytes: int | None = None,
+        stage_workers: int = 1,
+        stage_worker_setup: Callable[[], None] | None = None,
+    ) -> StagedSessionReader:
+        """A reader over ``corpus_root``'s sessions; nothing is staged until a read asks.
+
+        ``stage_workers`` processes stage a batch large enough to repay a
+        pool, each running ``stage_worker_setup`` first.
+        """
+        import duckdb
+
+        spill = Path(tempfile.mkdtemp(prefix="atif-sql-staged-read-"))
+        con = duckdb.connect()
+        try:
+            cap = min(
+                memory_limit_bytes or DEFAULT_READER_MEMORY_BYTES, DEFAULT_READER_MEMORY_BYTES
+            )
+            con.execute(f"SET memory_limit='{int(cap)}B'")
+            con.execute(f"SET threads={int(_READER_THREADS)}")
+            con.execute(f"SET temp_directory={sql_literal(str(spill))}")
+            con.execute("SET autoinstall_known_extensions=false")
+            con.execute("SET autoload_known_extensions=false")
+        except BaseException:
+            con.close()
+            shutil.rmtree(spill, ignore_errors=True)
+            raise
+        return cls(con, corpus_root, spill, stage_workers, stage_worker_setup)
+
+    @property
+    def corpus(self) -> str:
+        """The corpus name the reads are scoped to."""
+        return self._corpus_root.name
+
+    def close(self) -> None:
+        """Close the connection and remove its spill directory."""
+        self._con.close()
+        shutil.rmtree(self._spill, ignore_errors=True)
+
+    def _hold(self, session_ids: Sequence[str]) -> None:
+        """Make the connection hold ``session_ids``' rows, staging them unless it already does."""
+        wanted = frozenset(session_ids)
+        if wanted <= self._held:
+            return
+        from atif_duck.infrastructure.registry import register_raw
+
+        register_raw(
+            self._con,
+            self._corpus_root,
+            session_ids=sorted(wanted),
+            stage_workers=self._stage_workers,
+            stage_worker_setup=self._stage_worker_setup,
+            stage_dir=self._spill / "stage",
+        )
+        self._held = wanted
+
+    def _batch(self, statement: str, session_ids: Sequence[str]) -> list[tuple[Any, ...]]:
+        if not session_ids:
+            return []
+        self._hold(session_ids)
+        return self._con.execute(statement, [list(session_ids)]).fetchall()
+
+    def _one(self, statement: str, session_id: str) -> list[tuple[Any, ...]]:
+        self._hold([session_id])
+        return self._con.execute(statement, [session_id]).fetchall()
+
+    def turns(self, session_ids: Sequence[str]) -> list[tuple[Any, ...]]:
+        """The rows of :meth:`LakeSessionReader.turns`, in session, then step order."""
+        return self._batch(STAGED_TURNS_SQL, session_ids)
+
+    def error_steps(self, session_ids: Sequence[str]) -> set[tuple[str, int]]:
+        """``(session_id, step_id)`` of every step with an error result."""
+        rows = self._batch(STAGED_ERROR_STEPS_SQL, session_ids)
+        return {(str(sid), int(step)) for sid, step in rows}
+
+    def tool_calls(self, session_ids: Sequence[str]) -> list[tuple[Any, ...]]:
+        """The rows of :meth:`LakeSessionReader.tool_calls`, in source order."""
+        return self._batch(STAGED_TOOL_CALLS_SQL, session_ids)
+
+    def tool_results(self, session_ids: Sequence[str]) -> list[tuple[Any, ...]]:
+        """The rows of :meth:`LakeSessionReader.tool_results`, in source order."""
+        return self._batch(STAGED_TOOL_RESULTS_SQL, session_ids)
+
+    def subagents_json(self, session_id: str) -> str | None:
+        """The session's declared subagents as JSON text, or ``None``."""
+        rows = self._one(STAGED_SUBAGENTS_SQL, session_id)
+        return None if not rows or rows[0][0] is None else str(rows[0][0])
+
+    def queued_commands(self, session_id: str) -> list[tuple[datetime | None, str]]:
+        """``(ts, payload)`` of the session's queued-command events, in source order."""
+        rows = self._one(STAGED_QUEUED_COMMANDS_SQL, session_id)
+        return [(_utc(ts), "" if payload is None else str(payload)) for ts, payload in rows]
+
+    def edge_uuids(self, session_id: str) -> set[str]:
+        """The session's non-empty raw-record uuids."""
+        return {str(uuid) for (uuid,) in self._one(STAGED_EDGE_UUIDS_SQL, session_id)}
+
+
 __all__ = [
     "DEFAULT_READER_MEMORY_BYTES",
     "LakeReadError",
     "LakeSessionReader",
     "SessionFreshness",
+    "StagedSessionReader",
 ]

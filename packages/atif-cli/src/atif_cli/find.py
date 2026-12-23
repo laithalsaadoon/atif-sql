@@ -521,7 +521,13 @@ def find(
         raise refuse(problem) from problem
 
     with registered_connection(
-        "find", agent=agent, corpus_root=corpus_root, all_corpora=all_corpora, lake=lake, fmt=fmt
+        "find",
+        agent=agent,
+        corpus_root=corpus_root,
+        all_corpora=all_corpora,
+        lake=lake,
+        fmt=fmt,
+        session=request.session,
     ) as registered:
         try:
             if request.session is not None:

@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import json
 import re
-import tempfile
+import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -106,6 +106,9 @@ def _empty_select(table: SpineTable) -> SqlFragment:
     parts.append(f"CAST(? AS VARCHAR) AS {SESSION_ID_PATH}")
     return SqlFragment(f"SELECT {', '.join(parts)} WHERE false")
 
+
+#: The directory, inside a session's staging directory, the staged NDJSON is written to.
+_SCRATCH_DIRNAME: Final = ".rows"
 
 #: The scratch table an empty table's typed columns pass through on their way to parquet.
 _SCRATCH_TABLE: Final = "staged_spine_rows"
@@ -201,7 +204,7 @@ def write_staged_spine(rows: SpineRows, directory: Path, *, session_key: str) ->
     """Write ``rows`` as the five spine parquet files under ``directory``; return their paths.
 
     ``directory`` must exist. The NDJSON the rows pass through is written to a
-    temporary directory beside the targets and removed before this returns.
+    scratch directory beside the targets and removed before this returns.
     Each table is typed and written by one ``COPY`` over the reader, in row
     groups of a few megabytes, so DuckDB holds a row group of the session at
     a time and never the whole table.
@@ -218,11 +221,15 @@ def write_staged_spine(rows: SpineRows, directory: Path, *, session_key: str) ->
     try:
         con.execute(f"SET threads = {_STAGE_THREADS}")
         con.execute("SET TimeZone = 'UTC'")
-        with tempfile.TemporaryDirectory(dir=directory, prefix=".rows-") as scratch:
+        # ``directory`` is one session's own staging directory, so a fixed
+        # name inside it is private to this call.
+        scratch = directory / _SCRATCH_DIRNAME
+        scratch.mkdir()
+        try:
             for name, target in zip(SPINE_TABLE_NAMES, targets, strict=True):
                 table_rows = rows.tables[name]
                 if table_rows:
-                    source = Path(scratch) / f"{name}.jsonl"
+                    source = scratch / f"{name}.jsonl"
                     longest = _write_lines(source, table_rows)
                     bound = max(_OBJECT_SIZE_FLOOR, longest + _OBJECT_SIZE_HEADROOM)
                     group = max(1, min(_ROW_GROUP_MAX_ROWS, _ROW_GROUP_BYTES // max(longest, 1)))
@@ -241,6 +248,8 @@ def write_staged_spine(rows: SpineRows, directory: Path, *, session_key: str) ->
                 else:
                     con.execute(_EMPTY_ROWS_SQL[name], [session_key])
                     _write_parquet(con, target)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
     finally:
         con.close()
     return targets

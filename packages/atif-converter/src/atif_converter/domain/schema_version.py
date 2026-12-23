@@ -236,12 +236,30 @@ History:
   ``total_cost_usd``. No other model's rate changes. The profile-less ids
   (``anthropic.claude-opus-5-6``, ``anthropic.claude-sonnet-5-6``) stay
   unpriced.
+* 21: the corpus stores what the ATIF v2 emitters write. A session's stored
+  document is ``trajectory.atif.jsonl``, one ATIF v2 trajectories document
+  that the official ``atif`` SDK consolidates from the events the emitters
+  map each raw record to, in place of the ATIF v1.7 ``trajectory.json``:
+  every byte of it is new. What changes in the rows read from it: a
+  compaction and an API error are ``system`` steps; a subagent, a retried
+  response and a rewound turn are trajectories of their own; a record marked
+  ``isMeta`` is a step and keeps the mark; a Codex message the harness wrote
+  into the conversation is a ``system`` step; a tool result is the result's
+  own content, without the ``[stdout]``, ``[metadata]`` and ``[error]``
+  blocks the v1 conversion appended; a result with no call is an action; a
+  Codex usage block that counts input tokens without the cached ones is read
+  as such, and a repeated ``token_count`` no longer closes a call. The loss
+  report no longer names the gaps ATIF v2 closes (the parent chain, inlined
+  subagents, record ids, compaction summaries, the cache split), and the
+  document carries it as an ``extension`` record. ``edges.jsonl`` and
+  ``session_events.jsonl`` are as they were. ``meta.json`` gains
+  ``atif_findings`` for a document the ATIF validator warns about.
 """
 
 from __future__ import annotations
 
 from typing import Final
 
-CONVERTER_SCHEMA_VERSION: Final = 20
+CONVERTER_SCHEMA_VERSION: Final = 21
 
 __all__ = ["CONVERTER_SCHEMA_VERSION"]

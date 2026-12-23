@@ -38,8 +38,9 @@ What it does with a document, in order:
 
 The ingest corpus is one more corpus under ``ATIF_SQL_CORPUS_BASE``
 (``ingest`` by default), so ``lake rebuild`` finds it and
-``query --all-corpora`` spans it. Its sessions are read through the lake
-only: the per-session readers parse ATIF v1 trajectories.
+``query --all-corpora`` spans it. Its sessions are read like any other
+corpus's: from the lake, or from their stored documents when no lake holds
+the corpus.
 
 Nothing here calls a model, and nothing leaves the machine.
 """

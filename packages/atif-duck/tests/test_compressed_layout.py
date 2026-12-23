@@ -25,7 +25,7 @@ import duckdb
 import pytest
 import zstandard
 from duck_fixtures import SESSION_IDS, build_corpus, compress_artifacts
-from test_columnar import ALL_SESSION_IDS, _write_three_sessions, add_columnar
+from test_columnar import ALL_SESSION_IDS, write_old_layout_parquet, write_three_sessions
 
 from atif_duck.domain.artifacts import COMPRESSED_ARTIFACTS, stored_names
 from atif_duck.domain.compat import RAW_COMPAT_COLUMNS
@@ -183,13 +183,8 @@ class TestPerSessionPath:
             str(sessions / sid / "edges.jsonl") for sid in sorted(SESSION_IDS)
         ]
 
-    def test_the_json_bound_is_the_decompressed_size(self, tmp_path: Path) -> None:
-        """A document far larger than its file must still parse.
-
-        DuckDB's JSON reader refuses an object above ``maximum_object_size``,
-        and the registry sizes that from the files. Sized from a compressed
-        file's own few kilobytes, a 20 MB document would not parse.
-        """
+    def test_a_document_far_larger_than_its_file_still_loads(self, tmp_path: Path) -> None:
+        """A compressed document is read at its decompressed size, whatever its file's."""
         root = build_corpus(tmp_path / "corpus")
         session_dir = root / "sessions" / SESSION_IDS[1]
         trajectory = json.loads((session_dir / "trajectory.json").read_text())
@@ -207,7 +202,7 @@ class TestPerSessionPath:
 
 
 # ---------------------------------------------------------------------------
-# The lake loader: parquet staged from the trajectory
+# The loader: parquet staged from the stored document
 # ---------------------------------------------------------------------------
 
 
@@ -217,27 +212,27 @@ def _touch_pid_file(directory: str) -> None:
 
 
 class TestStagedLoad:
-    def test_the_lakes_compatibility_rows_equal_the_json_readers_rows(self, tmp_path: Path) -> None:
-        """The four trajectory relations, read from the spine, are the rows DuckDB's JSON reader yields."""
-        root = _write_three_sessions(tmp_path / "corpus")
+    def test_both_read_paths_return_the_same_rows(self, tmp_path: Path) -> None:
+        """The four trajectory relations read the same from the lake as from a registration that stages."""
+        root = write_three_sessions(tmp_path / "corpus")
         compress_artifacts(root)
         layout = LakeLayout(tmp_path / "lake")
         rebuild_lake(layout, [LakeCorpus(root, "claude-code")])
-        json_con = duckdb.connect()
-        register_raw(json_con, root)
+        staged_con = duckdb.connect()
+        register_raw(staged_con, root)
         lake_con = duckdb.connect()
         reader = attach_lake_for_query(lake_con, layout, corpus_root=root, all_corpora=False)
         assert isinstance(reader, LakeReader), reader
         register_lake_raw(lake_con, reader)
         for relation, columns in RAW_COMPAT_COLUMNS.items():
-            names = ", ".join(name for name, _ in columns if not name.startswith("canonical_"))
+            names = ", ".join(name for name, _ in columns)
             query = f"SELECT {names} FROM {relation} ORDER BY ALL"
-            expected = _rows(json_con, query)
+            expected = _rows(staged_con, query)
             assert expected, relation
             assert _rows(lake_con, query) == expected, relation
         assert verify_lake(layout).clean
 
-    def test_the_loader_stages_every_session_without_parquet_and_cleans_up(
+    def test_the_loader_stages_every_session_and_cleans_up(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         root = build_corpus(tmp_path / "corpus")
@@ -258,7 +253,7 @@ class TestStagedLoad:
         assert leftovers == []
 
     def test_a_pool_stages_the_same_rows(self, tmp_path: Path) -> None:
-        root = _write_three_sessions(tmp_path / "corpus")
+        root = write_three_sessions(tmp_path / "corpus")
         compress_artifacts(root)
         corpus = LakeCorpus(root, "claude-code")
         inline = LakeLayout(tmp_path / "inline")
@@ -269,7 +264,7 @@ class TestStagedLoad:
 
     def test_a_pool_runs_the_worker_setup_in_its_workers_only(self, tmp_path: Path) -> None:
         """The hook a composition root passes runs in the spawned stagers, on a load and on a verify."""
-        root = _write_three_sessions(tmp_path / "corpus")
+        root = write_three_sessions(tmp_path / "corpus")
         compress_artifacts(root)
         corpus = LakeCorpus(root, "claude-code")
         layout = LakeLayout(tmp_path / "lake")
@@ -296,7 +291,7 @@ class TestStagedLoad:
             assert os.getpid() not in pids
 
     def test_one_worker_stages_inline_and_never_runs_the_setup(self, tmp_path: Path) -> None:
-        root = _write_three_sessions(tmp_path / "corpus")
+        root = write_three_sessions(tmp_path / "corpus")
         compress_artifacts(root)
         marks = tmp_path / "marks"
         marks.mkdir()
@@ -308,12 +303,13 @@ class TestStagedLoad:
         )
         assert list(marks.iterdir()) == []
 
-    def test_a_session_with_parquet_of_its_own_is_staged_like_any_other(
-        self, tmp_path: Path
-    ) -> None:
-        """The lake's rows come from a session's stored document, never from old-layout parquet."""
-        root = _write_three_sessions(tmp_path / "corpus")
-        add_columnar(root, ALL_SESSION_IDS)
+    def test_old_layout_parquet_beside_a_session_is_never_read(self, tmp_path: Path) -> None:
+        """Every reader takes a session's stored document, whatever an older layout left beside it."""
+        root = write_three_sessions(tmp_path / "corpus")
+        plain = duckdb.connect()
+        register(plain, root, skip_vss=True)
+        expected = _views(plain)
+        write_old_layout_parquet(root, ALL_SESSION_IDS)
         asked: list[str] = []
 
         def stage(ids: Sequence[str]) -> dict[str, Path]:
@@ -322,18 +318,21 @@ class TestStagedLoad:
 
         sources = register_raw(duckdb.connect(), root, stage_columnar=stage)
         assert sorted(asked) == sorted(ALL_SESSION_IDS)
-        assert sources.columnar_session_ids == ()
-        # Without a stager the per-session readers still take the parquet.
-        plain = register_raw(duckdb.connect(), root)
-        assert plain.columnar_session_ids == tuple(sorted(ALL_SESSION_IDS))
+        assert sources.staged_session_ids == ()
+        assert sources.unstaged_session_ids == tuple(sorted(ALL_SESSION_IDS))
+        beside = duckdb.connect()
+        assert register(beside, root, skip_vss=True).staged_session_ids == tuple(
+            sorted(ALL_SESSION_IDS)
+        )
+        assert _views(beside) == expected
         layout = LakeLayout(tmp_path / "lake")
         rebuild_lake(layout, [LakeCorpus(root, "claude-code")])
         assert verify_lake(layout).clean
 
-    def test_verify_sees_a_trajectory_the_parquet_hides(self, tmp_path: Path) -> None:
-        """The check slim runs before it deletes parquet reads the trajectory, not the parquet."""
-        root = _write_three_sessions(tmp_path / "corpus")
-        add_columnar(root, ALL_SESSION_IDS)
+    def test_verify_sees_a_trajectory_that_changed(self, tmp_path: Path) -> None:
+        """The check slim runs before it deletes old-layout parquet reads the stored document."""
+        root = write_three_sessions(tmp_path / "corpus")
+        write_old_layout_parquet(root, ALL_SESSION_IDS)
         layout = LakeLayout(tmp_path / "lake")
         rebuild_lake(layout, [LakeCorpus(root, "claude-code")])
         assert verify_lake(layout).clean

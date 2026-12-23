@@ -149,11 +149,11 @@ class TestADryRunShowsTheHostAndChecksNothing:
 class TestARealRunStopsOnAHostWithNoCredential:
     @pytest.fixture(autouse=True)
     def _nothing_runs(self, monkeypatch: pytest.MonkeyPatch) -> None:  # pyright: ignore[reportUnusedFunction]
-        """The run's body and the lake are out of reach: the refusal has to come first."""
+        """The run's body and the session source are out of reach: the refusal has to come first."""
         monkeypatch.setattr(
             "atif_analytics.application.analyze.run_analyze", _never("the analyze run")
         )
-        monkeypatch.setattr(app_module, "_analyze_lake_source", _never("the lake"))
+        monkeypatch.setattr(app_module, "_analyze_source", _never("the session source"))
 
     @pytest.mark.parametrize(
         ("host", "variables"),
@@ -795,7 +795,7 @@ class TestACredentialSourceThatFailsIsOneLineAndNoTraceback:
         monkeypatch.setattr(
             "atif_analytics.application.analyze.run_analyze", _never("the analyze run")
         )
-        monkeypatch.setattr(app_module, "_analyze_lake_source", _never("the lake"))
+        monkeypatch.setattr(app_module, "_analyze_source", _never("the session source"))
 
     @staticmethod
     def _main(

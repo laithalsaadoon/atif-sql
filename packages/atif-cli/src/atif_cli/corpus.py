@@ -2,13 +2,15 @@
 
 """The ``atif-sql corpus`` subcommand group: ``slim``, and the storage-layout report ``status`` prints.
 
-materialize stores each session's ``trajectory.json``, ``edges.jsonl`` and
-``session_events.jsonl`` zstd-compressed and no longer writes the five
-per-session parquet files: the lake holds the queryable rows, and it loads a
-session from its compressed trajectory. A corpus written before that keeps its
-plain files and its parquet, and keeps working, until ``corpus slim`` converts
-it. Nothing converts a corpus on its own: deploying this version leaves every
-existing artifact as it is.
+materialize stores each session's ATIF document, ``edges.jsonl`` and
+``session_events.jsonl`` zstd-compressed and writes no per-session parquet:
+the lake holds the queryable rows, and every reader loads a session from its
+stored document. A corpus an earlier version wrote holds plain files and five
+parquet files per session, and keeps working, until ``corpus slim`` compresses
+the one and removes the other. Nothing rewrites a corpus on its own: deploying
+this version leaves every existing artifact as it is. ``corpus slim`` does not
+convert a session again either: a session stored as an ATIF v1 trajectory
+stays one, compressed, until materialize converts it.
 
 ``corpus slim`` per corpus, in this order:
 
@@ -25,7 +27,7 @@ A corpus the lake doesn't hold, or whose sessions differ from their lake rows
 (a pending lake write, say), keeps its parquet; the report says why and the
 command exits 65 or 78 after finishing every corpus. ``meta.json`` is never
 rewritten: the lake's ``session_meta`` rows stay equal to it, and a session
-whose parquet is gone is read from its trajectory whatever its meta says.
+is read from its stored document whatever its meta says.
 
 Dry run by default: step 1 compresses into a byte counter instead of a file,
 so the report's numbers are exact, and steps 2 and 3 are only described.

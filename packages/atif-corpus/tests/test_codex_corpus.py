@@ -176,7 +176,7 @@ class TestCodexMaterialization:
         assert report.materialized_count == 1
         layout = CorpusLayout(corpus_root=corpus_root)
         for path in (
-            layout.trajectory_path(SESSION_A),
+            layout.trajectory_document_path(SESSION_A),
             layout.loss_report_path(SESSION_A),
             layout.edges_path(SESSION_A),
             layout.meta_path(SESSION_A),
@@ -223,7 +223,7 @@ class TestCodexMaterialization:
         report = _materialize_codex(codex_source_root, corpus_root)
         assert report.removed_session_ids == (SESSION_A,)
         layout = CorpusLayout(corpus_root=corpus_root)
-        assert layout.trajectory_path(SESSION_A).is_file()
+        assert layout.trajectory_document_path(SESSION_A).is_file()
         meta = json.loads(layout.meta_path(SESSION_A).read_text(encoding="utf-8"))
         assert meta["source_present"] is False
 

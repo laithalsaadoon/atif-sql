@@ -137,8 +137,9 @@ either. The schedule that `cron install` prints never narrates or reviews.
 
 | Your goal | Command | What you get, what it costs, what it needs |
 | --- | --- | --- |
-| Inspect or share one session as ATIF | [`atif-sql convert <session.jsonl>`](../../docs/reference/cli.md#convert) | The ATIF trajectory and then its loss report, as two JSON documents on standard output. `--trajectory-out <path>` writes the trajectory to a file, with `edges.jsonl` beside it. Needs one session file and no corpus. |
-| Convert one Codex rollout | [`atif-sql convert --agent codex <rollout.jsonl>`](../../docs/reference/cli.md#convert) | The same two documents for a Codex rollout, plain or zstd-compressed. Needs one rollout file and no corpus. |
+| Inspect or share one session as ATIF | [`atif-sql convert <session.jsonl>`](../../docs/reference/cli.md#convert) | The session as one ATIF v2 trajectories document on standard output, with its loss report as a record inside it. `--to atif-events` and `--to atif-v1` write the other two forms, and `--trajectory-out <path>` writes the document to a file, with `edges.jsonl` beside it. Needs one session file and no corpus. |
+| Convert one Codex rollout | [`atif-sql convert --agent codex <rollout.jsonl>`](../../docs/reference/cli.md#convert) | The same document for a Codex rollout, plain or zstd-compressed. Needs one rollout file and no corpus. |
+| Hand a stored session to another tool | [`atif-sql export <session> -o session.atif.jsonl`](../../docs/reference/cli.md#export) | The ATIF v2 trajectories document the corpus stores for the session, which is the file `atif validate` and other ATIF tools read. `--to atif-v1` writes one ATIF v1 trajectory for a tool that reads only that, and says what ATIF v1 has no place for. `--to atif-events` writes the ATIF v2 events document, converted again from the copy of the source the corpus keeps. |
 
 Next, [Use it with your agent](with-your-agent.md) has the guide that lets your coding agent run
 these commands for you, and [Ready-made questions](ready-made-questions.md#ready-made-questions) lists the questions

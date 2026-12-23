@@ -15,6 +15,21 @@ converted output). harbor is a dev dependency only; the tests pin harbor 0.31.0
 behavior and hold the vendored models to it, so they are the drift alarm for a
 harbor bump.
 
+There are two use cases per agent. The ATIF v2 ones,
+`atif_converter.application.emit_claude_code.emit_claude_code_v2` and
+`atif_converter.application.emit_codex.emit_codex_v2`, map the raw records to
+the events of one ATIF v2 events document, have the official `atif` SDK
+consolidate it into the trajectories document and validate it, and return
+`(V2Conversion, LossReport)`. `atif-sql materialize` stores that trajectories
+document and `atif-sql convert` prints it. What ATIF v2 has no typed field for
+goes under `extensions["io.github.laithalsaadoon.atif-sql"]` (the names are
+in `atif_converter.domain.v2`), and the loss report is also an `extension`
+record of the document. The ATIF v1 ones, `convert_and_audit` and
+`convert_codex_and_audit`, write one ATIF v1 trajectory on the vendored
+models; they are tested against harbor, and neither command calls them. Both
+kinds read a session the same way and return the same `edges.jsonl` and
+`session_events.jsonl` lines and blobs.
+
 ## Census scope
 
 `LossReport.record_counts` (and therefore `records_total` / `records_dropped`)

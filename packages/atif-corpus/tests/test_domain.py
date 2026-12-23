@@ -416,8 +416,11 @@ class TestCorpusLayout:
 
     def test_contract_paths(self) -> None:
         sid = "11111111-1111-1111-1111-111111111111"
-        # The three bulk JSON artifacts are stored zstd-compressed; the small
-        # two stay plain.
+        # The document and the two bulk sidecars are stored zstd-compressed;
+        # the small two stay plain.
+        assert self.layout.trajectory_document_path(sid) == Path(
+            f"/corpus/sessions/{sid}/trajectory.atif.jsonl.zst"
+        )
         assert self.layout.trajectory_path(sid) == Path(
             f"/corpus/sessions/{sid}/trajectory.json.zst"
         )

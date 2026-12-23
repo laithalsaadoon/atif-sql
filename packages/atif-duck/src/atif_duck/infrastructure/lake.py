@@ -640,26 +640,29 @@ def _stage_files(corpus_root: Path, target: Path, session_id: str) -> None:
     document_file = stored_artifact(session_dir, TRAJECTORY_ATIF_JSONL)
     trajectory_file = stored_artifact(session_dir, TRAJECTORY_JSON)
     if document_file is not None:
-        target.mkdir(parents=True)
         document_path = session_dir / TRAJECTORY_ATIF_JSONL
         loaded = records_from_bytes(read_bytes(document_file), name=TRAJECTORY_ATIF_JSONL)
     elif trajectory_file is not None:
-        target.mkdir(parents=True)
-        ColumnarArtifactProducer(durable=False).produce_events(
-            target,
-            session_id=session_id,
-            events_path=stored_artifact(session_dir, SESSION_EVENTS_JSONL),
-        )
         document_path = session_dir / TRAJECTORY_JSON
         loaded = _v1_records(trajectory_file, session_id)
     else:
         msg = "the session has no stored trajectory or document"
         raise DocumentRefusedError(msg)
+    target.mkdir(parents=True)
     rows = build_rows([(loaded.records, str(document_path))])
     # The rows hold every value the records do; the records' own containers
     # can go before DuckDB types the rows.
     del loaded
     write_staged_spine(rows, target, session_key=session_id)
+    del rows
+    # The one staged file no document holds: the session's events, typed from
+    # their sidecar. A session with no sidecar (a document from another
+    # producer) gets the empty file.
+    ColumnarArtifactProducer(durable=False).produce_events(
+        target,
+        session_id=session_id,
+        events_path=stored_artifact(session_dir, SESSION_EVENTS_JSONL),
+    )
 
 
 def _stage_session(corpus_root: Path, stage_root: Path, session_id: str) -> str | None:
@@ -668,12 +671,13 @@ def _stage_session(corpus_root: Path, stage_root: Path, session_id: str) -> str 
     The session's spine rows, as five parquet files
     (:func:`atif_duck.infrastructure.spine_stage.write_staged_spine`), come
     from its ATIF v2 trajectories document when it is stored as one (what
-    ``atif-sql ingest`` writes), and otherwise from its ATIF v1 trajectory
-    through THE V1 INGESTION PATH
-    (:func:`atif_duck.infrastructure.atif_documents.records_from_v1`): the
-    converter still writes v1, and this is where every session it wrote
-    becomes v2. A v1 session also gets ``session_events.parquet``, the one
-    columnar file that is not derived from the trajectory.
+    materialize and ``atif-sql ingest`` write), and otherwise from its ATIF
+    v1 trajectory through THE V1 INGESTION PATH
+    (:func:`atif_duck.infrastructure.atif_documents.records_from_v1`): a
+    session an older version converted, whose source is gone, stays readable
+    that way. Beside them goes ``session_events.parquet``, typed from the
+    session's own sidecar. This is the one loader: the lake stages every
+    batch through it, and so does a registration that reads no lake.
 
     Module-level so a spawned pool worker can run it. Returns ``None`` when
     the session is staged, and otherwise the reason it is REFUSED: the SDK
@@ -764,6 +768,35 @@ class _Stager:
                 RefusedSession(corpus=self.corpus_root.name, session_id=session_id, reason=reason)
             )
         return staged
+
+
+@contextlib.contextmanager
+def staged_for_registration(
+    corpus_root: Path,
+    *,
+    stage_dir: Path | None = None,
+    workers: int = 1,
+    worker_setup: Callable[[], None] | None = None,
+) -> Generator[_Stager]:
+    """A ``stage_columnar`` callback for a registration that reads no lake.
+
+    The sessions are staged under ``stage_dir`` (a directory the caller owns,
+    such as a query's private spill directory), or under a temporary
+    directory of this process's own when none is given. What was staged is
+    removed when the block ends: the registration loads the rows before then
+    (:func:`atif_duck.infrastructure.registry.register_raw`). With more than
+    one worker the sessions are staged on a spawn-context process pool, each
+    worker running ``worker_setup`` first.
+    """
+    own = stage_dir is None
+    root = Path(tempfile.mkdtemp(prefix="atif-sql-stage-")) if stage_dir is None else stage_dir
+    try:
+        staging = Staging(root / "sessions", workers, worker_setup=worker_setup)
+        with _stage_pool(staging) as pooled, _staged_columnar(pooled, corpus_root) as stager:
+            yield stager
+    finally:
+        if own:
+            shutil.rmtree(root, ignore_errors=True)
 
 
 @contextlib.contextmanager
@@ -1372,8 +1405,6 @@ def register_lake_raw(con: duckdb.DuckDBPyConnection, reader: LakeReader) -> Raw
     for relation, select in LAKE_READER_COMPAT_SQL.items():
         con.execute(f"CREATE OR REPLACE VIEW {relation} AS {select};")  # nosec B608 - module constants only
     return RawSources(
-        columnar_session_ids=(),
-        json_session_ids=(),
         lazy_read_paths=reader.grants,
         lake_corpus=reader.corpus,
         from_lake=True,

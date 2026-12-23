@@ -8,9 +8,10 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from analytics_fixtures import build_fixture_corpus
+from analytics_fixtures import FixtureSessionSource, build_fixture_corpus
 from loguru import logger
 
+from atif_analytics.infrastructure import corpus_reader
 from atif_analytics.infrastructure.corpus_reader import CorpusReader
 from atif_analytics.infrastructure.settings import AnalyticsSettings
 
@@ -29,6 +30,18 @@ def captured_logs() -> Iterator[list[str]]:
         yield messages
     finally:
         logger.remove(sink_id)
+
+
+@pytest.fixture(autouse=True)
+def fixture_session_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give every reader built without a source the tests' adapter of the session port.
+
+    The package has no source of its own (its composition root hands one
+    over), so a ``CorpusReader(corpus_root)`` or a ``run_analyze(settings)``
+    in a test reads the fixture corpus through
+    :class:`~analytics_fixtures.FixtureSessionSource`.
+    """
+    monkeypatch.setattr(corpus_reader, "default_source", FixtureSessionSource)
 
 
 @pytest.fixture

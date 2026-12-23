@@ -12,6 +12,7 @@ trajectory and from the rows.
 from __future__ import annotations
 
 import copy
+import json
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,7 @@ from atif_conformance.conversion import Conversion
 from atif_conformance.engine import invariants
 from atif_conformance.engine.corpus import (
     differing_keys,
+    differing_records,
     link_source_root,
     session_id_of,
 )
@@ -263,6 +265,37 @@ class TestSourceRoot:
             "agent",
             "extra",
             "notes",
+        ]
+
+    def test_differing_records_names_the_record_and_its_members_and_quotes_no_value(self) -> None:
+        def document(*records: dict[str, Any]) -> bytes:
+            return "".join(json.dumps(record) + "\n" for record in records).encode()
+
+        meta = {"type": "meta", "meta": {"schema_version": "ATIF-v2.0"}}
+        step = {"type": "step", "trajectory_id": "t", "step": {"step_id": 1, "source": "user"}}
+        written = document(meta, step, step, step, step)
+        assert differing_records(written, written) == []
+        # A member of the record's body, and a member of the record itself.
+        moved = {**step, "trajectory_id": "another"}
+        told = {**step, "step": {"step_id": 1, "source": "agent", "secret": "a session's text"}}
+        assert differing_records(document(meta, told, moved, step, step), written) == [
+            "record 2 (`step`) under `step.secret`, `step.source`",
+            "record 3 (`step`) under `trajectory_id`",
+        ]
+        # A record of another type, more records than are listed, and a record count.
+        assert differing_records(document(step, told, told, told), written) == [
+            "record 1 is a `step` record and the converter's a `meta`",
+            "record 2 (`step`) under `step.secret`, `step.source`",
+            "record 3 (`step`) under `step.secret`, `step.source`",
+            "1 more record(s)",
+            "4 record(s) where the converter wrote 5",
+        ]
+        assert differing_records(document(meta, step), document(meta, step, step)) == [
+            "2 record(s) where the converter wrote 3"
+        ]
+        # The same records in other bytes are still not what the converter wrote.
+        assert differing_records(written.replace(b"\n", b"\n\n"), written) == [
+            "their bytes alone: both parse to the same records"
         ]
 
 

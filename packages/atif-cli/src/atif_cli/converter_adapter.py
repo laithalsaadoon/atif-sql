@@ -5,10 +5,10 @@
 atif-corpus may never import atif-converter (import-linter independence
 contract), so its materialize use case is written against
 :class:`atif_corpus.domain.ports.ConverterPort`. This module — living in the
-one package allowed to import both — adapts the real
-:func:`atif_converter.application.convert_and_audit` (Claude Code) and
-:func:`atif_converter.application.convert_codex.convert_codex_and_audit`
-(Codex CLI) to that port.
+one package allowed to import both — adapts the converter's ATIF v2 use cases,
+:func:`atif_converter.application.emit_claude_code.emit_claude_code_v2`
+(Claude Code) and :func:`atif_converter.application.emit_codex.emit_codex_v2`
+(Codex CLI), to that port.
 
 ONE PORT, TWO AGENTS. The port takes a path and returns contract-shaped
 artifacts, and that is all materialization needs to know: which agent wrote the
@@ -25,18 +25,24 @@ so ``settings.agent is AgentSource.CODEX`` is FALSE when ``settings`` came from
 atif-corpus — which silently routed a Codex pass into the Claude Code converter
 until this seam started converting the value instead of comparing the object.
 
-Mapping decisions (ConversionResult -> ConversionOutput):
+Mapping decisions (V2Conversion -> ConversionOutput):
 
-* ``trajectory_dict``  <- ``ConversionResult.trajectory`` (the ENRICHED
-  trajectory; the corpus writer owns compact serialization).
+* ``trajectory_document`` <- ``V2Conversion.trajectories_document``: the
+  session as one ATIF v2 trajectories document, the bytes the official SDK
+  consolidated from the converter's events. The corpus stores them as they
+  are. The events document is not stored: it is a function of the archived
+  source, and ``atif-sql export --to atif-events`` makes it again.
+* ``findings``         <- the rule id of each finding of
+  ``V2Conversion.findings`` below the severity that refuses a document.
 * ``loss_report_dict`` <- ``LossReport.to_json()`` (the contract's
-  loss_report.json shape, enum members flattened to strings).
-* ``edges_lines``      <- ``ConversionResult.edges_lines`` (already-serialized
+  loss_report.json shape, enum members flattened to strings). The document
+  carries the same report as an ``extension`` record.
+* ``edges_lines``      <- ``V2Conversion.edges_lines`` (already-serialized
   JSON lines derived from the RAW records, per the contract; the writer owns
   line termination).
-* ``events_lines``     <- ``ConversionResult.events_lines`` (session_events.jsonl,
+* ``events_lines``     <- ``V2Conversion.events_lines`` (session_events.jsonl,
   same serialization and termination rules as the edges).
-* ``blobs``            <- ``ConversionResult.blobs`` (the inline attachments the
+* ``blobs``            <- ``V2Conversion.blobs`` (the inline attachments the
   converter replaced with placeholders), one ``BlobOutput`` per content hash.
 * ``source_archive``   <- the files a
   :class:`~atif_converter.infrastructure.source_archive.SourceArchiveWriter`
@@ -46,25 +52,33 @@ Mapping decisions (ConversionResult -> ConversionOutput):
   the port's "nothing to convert" verdict, which materialize records instead
   of retrying every pass.
 
-Validation posture: a trajectory that fails post-enrichment validation
-raises rather than materializing — the materialize use case records the
-failure against the session and continues (its documented port contract),
-so one invalid trajectory degrades to a per-session failure line instead of
-a silently-wrong artifact.
+Validation posture. The SDK validates the document it consolidated, and the
+adapter reads its verdict the way ``atif validate`` does. A finding at ERROR
+severity means the document is not valid ATIF: the adapter raises
+:class:`DocumentFindingsError` rather than returning it, and the materialize
+use case records the failure against the session and continues (its
+documented port contract), so one invalid document degrades to a per-session
+failure line instead of a stored artifact no reader should trust. A finding at
+WARNING severity leaves a valid document: it is stored, the rule is recorded
+in the session's ``meta.json`` and the pass names the session. Storing it is
+what keeps a rule a later SDK release adds from stopping every new session.
+An events stream the SDK cannot consolidate at all raises the converter's
+``ConsolidationError``, a ``DomainError`` like any other conversion failure.
 
-NOTE: importing this module builds the ATIF pydantic models (via
-atif_converter.application), so it must only be imported inside command bodies — never at
-``atif_cli.app`` module top (pinned by the lean-import test).
+NOTE: importing this module imports the converter's use cases, so it must
+only be imported inside command bodies — never at ``atif_cli.app`` module top
+(pinned by the lean-import test).
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from atif_converter.application.convert_and_audit import convert_and_audit
-from atif_converter.application.convert_codex import convert_codex_and_audit
+from atif_converter.application.emit_claude_code import emit_claude_code_v2
+from atif_converter.application.emit_codex import emit_codex_v2
 from atif_converter.domain.agents import DEFAULT_AGENT, AgentSource
-from atif_converter.domain.errors import EmptySessionError, TrajectoryValidationError
+from atif_converter.domain.errors import ConversionError, EmptySessionError
+from atif_converter.infrastructure.atif_sdk import SEVERITY_ERROR
 from atif_converter.infrastructure.source_archive import SourceArchiveWriter
 from atif_corpus.domain.ports import (
     ArchivedSource,
@@ -75,6 +89,52 @@ from atif_corpus.domain.ports import (
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from atif_converter.application.v2_conversion import V2Conversion
+    from atif_converter.domain.fidelity import LossReport
+
+#: The most findings a refusal's message lists.
+_LISTED_FINDINGS = 5
+
+
+class DocumentFindingsError(ConversionError):
+    """The ATIF validator calls the document the converter wrote invalid."""
+
+    def __init__(self, findings: list[str]) -> None:
+        listed = "; ".join(findings[:_LISTED_FINDINGS])
+        more = len(findings) - _LISTED_FINDINGS
+        suffix = f"; and {more} more" if more > 0 else ""
+        super().__init__(f"the ATIF validator refuses the converted document: {listed}{suffix}")
+        self.findings = findings
+
+
+def convert_session(
+    session_jsonl: Path,
+    *,
+    agent: AgentSource,
+    include_subagents: bool = True,
+    archive: SourceArchiveWriter | None = None,
+) -> tuple[V2Conversion, LossReport]:
+    """One session through its agent's ATIF v2 use case.
+
+    Raises
+    ------
+    DocumentFindingsError
+        The SDK's validator has a finding at ERROR severity for the document.
+    atif_converter.domain.errors.DomainError
+        The converter's own refusals: an empty session, an invalid input, an
+        events stream the SDK cannot consolidate.
+    """
+    if agent is AgentSource.CODEX:
+        conversion, report = emit_codex_v2(session_jsonl, archive=archive)
+    else:
+        conversion, report = emit_claude_code_v2(
+            session_jsonl, include_subagents=include_subagents, archive=archive
+        )
+    errors = [str(finding) for finding in conversion.findings if finding.severity == SEVERITY_ERROR]
+    if errors:
+        raise DocumentFindingsError(errors)
+    return conversion, report
 
 
 class RealConverter:
@@ -106,8 +166,8 @@ class RealConverter:
         EmptySourceError
             The session holds no convertible record (the converter's
             ``EmptySessionError``, translated to the port's type).
-        TrajectoryValidationError
-            When the enriched trajectory fails the ATIF validator — the
+        DocumentFindingsError
+            The ATIF validator calls the converted document invalid — the
             materialize use case records this against the session.
         atif_converter.domain.errors.DomainError
             For invalid sessions or adapter failures (same handling).
@@ -118,24 +178,22 @@ class RealConverter:
             else SourceArchiveWriter(archive_dir, base=session_jsonl.parent)
         )
         try:
-            if self.agent is AgentSource.CODEX:
-                result, report = convert_codex_and_audit(session_jsonl, archive=archive)
-            else:
-                result, report = convert_and_audit(
-                    session_jsonl, include_subagents=self.include_subagents, archive=archive
-                )
+            conversion, report = convert_session(
+                session_jsonl,
+                agent=self.agent,
+                include_subagents=self.include_subagents,
+                archive=archive,
+            )
         except EmptySessionError as error:
             raise EmptySourceError(str(error)) from error
-        if result.validation_errors:
-            raise TrajectoryValidationError(list(result.validation_errors))
         return ConversionOutput(
-            trajectory_dict=result.trajectory,
+            trajectory_document=conversion.trajectories_document,
             loss_report_dict=report.to_json(),
-            edges_lines=list(result.edges_lines),
-            events_lines=list(result.events_lines),
+            edges_lines=list(conversion.edges_lines),
+            events_lines=list(conversion.events_lines),
             blobs=tuple(
                 BlobOutput(sha256=blob.ref.sha256, extension=blob.ref.extension, data=blob.data)
-                for blob in result.blobs
+                for blob in conversion.blobs
             ),
             source_archive=(
                 ()
@@ -145,7 +203,8 @@ class RealConverter:
                     for f in archive.files
                 )
             ),
+            findings=tuple(finding.rule for finding in conversion.findings),
         )
 
 
-__all__ = ["RealConverter"]
+__all__ = ["DocumentFindingsError", "RealConverter", "convert_session"]

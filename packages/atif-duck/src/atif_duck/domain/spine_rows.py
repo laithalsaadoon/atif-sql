@@ -586,7 +586,8 @@ def _in_session_order(
     pending: list[tuple[str, int]] = []
     for key in keys:
         if key[0] != current_trajectory:
-            current_trajectory, last, pending = key[0], None, []
+            current_trajectory, last = key[0], None
+            pending = []
         stated = _instant(steps[key].get("start_time"))
         if stated is not None:
             last = stated

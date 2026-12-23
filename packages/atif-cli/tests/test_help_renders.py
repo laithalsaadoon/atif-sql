@@ -69,9 +69,9 @@ SPHINX_ROLE = re.compile(r"(?<![\w:]):(?:func|mod|data|class|meth|attr|obj|exc|r
 #: What a sentence, or a parenthesis around its end, closes with.
 SENTENCE_END = (".", ")", "?", "!")
 
-#: Pages the real app yields: the root, its eighteen commands (three of them groups), and the
+#: Pages the real app yields: the root, its nineteen commands (three of them groups), and the
 #: seven commands under ``lake``, ``cron`` and ``corpus``. A command added to the app raises it.
-PAGES = 26
+PAGES = 27
 
 Path_ = tuple[str, ...]
 
@@ -223,7 +223,16 @@ def test_every_help_page_renders_whole() -> None:
 def test_the_walk_reaches_every_command_and_group() -> None:
     reached = [" ".join(path) for path, _ in pages(app)]
     assert len(reached) == PAGES, reached
-    for expected in ("", "query", "read", "lake", "lake rebuild", "cron install", "corpus slim"):
+    for expected in (
+        "",
+        "query",
+        "read",
+        "export",
+        "lake",
+        "lake rebuild",
+        "cron install",
+        "corpus slim",
+    ):
         assert expected in reached
 
 

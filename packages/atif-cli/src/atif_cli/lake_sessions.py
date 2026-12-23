@@ -1,27 +1,38 @@
 # SPDX-License-Identifier: Apache-2.0
 
-"""The lake behind atif-analytics' session port: what ``analyze`` reads when the lake holds the corpus.
+"""atif-duck behind atif-analytics' session port: what ``analyze`` reads a corpus through.
 
-atif-analytics may import no package of ours but atif-models, so it declares
-the port (:class:`atif_analytics.domain.ports.SessionSource`) and atif-cli,
-the composition root, adapts atif-duck's :class:`~atif_duck.infrastructure.lake_sessions.LakeSessionReader`
-to it here. The rows become :class:`~atif_analytics.domain.transcript.StepEvent`
-through :func:`~atif_analytics.domain.transcript.step_event`, the projection
-the file source uses too, so both sources apply one set of rules, and the
-author label comes from atif-analytics' rule table (pinned to atif-duck's
-``step_author`` by ``test_authorship_twin_pin.py``).
+atif-analytics may import no package of ours but atif-models, and parses no
+stored ATIF document itself, so it declares the port
+(:class:`atif_analytics.domain.ports.SessionSource`) and atif-cli, the
+composition root, adapts atif-duck's readers to it here. Two sources:
+
+* :class:`LakeSessionSource` reads the lake's rows
+  (:class:`~atif_duck.infrastructure.lake_sessions.LakeSessionReader`) when
+  the lake holds the corpus.
+* :class:`StagedSessionSource` reads rows atif-duck stages from each
+  session's stored document
+  (:class:`~atif_duck.infrastructure.lake_sessions.StagedSessionReader`): the
+  same loader the lake is built with, a batch of sessions at a time. It is
+  what ``analyze`` reads with no lake (``--no-lake``), and what the lake
+  source falls back to for a session the lake does not hold currently.
+
+Either way the rows become :class:`~atif_analytics.domain.transcript.StepEvent`
+through :func:`~atif_analytics.domain.transcript.step_event`, so both sources
+apply one set of rules, and the author label comes from atif-analytics' rule
+table (pinned to atif-duck's ``step_author`` by ``test_authorship_twin_pin.py``).
 
 Per session, the lake is used only when it holds the session's CURRENT
 artifacts: its ``session_meta`` row must carry the ``materialized_at`` and
 ``source_mtime_ns`` the session's ``meta.json`` carries now. Anything else (a
 session the lake has not loaded, one a failed or skipped lake write left
-behind, one whose ``meta.json`` cannot be read) is read from its files, so a
+behind, one whose ``meta.json`` cannot be read) is staged from its files, so a
 lagging lake can never hand the pipelines an older transcript than the files
-hold. Enumeration and the ``trajectory.json`` mtime bound come from the
-session directories exactly as on the file path, which keeps the checkpoint's
-bounds identical whichever source ran.
+hold. Enumeration and the stored document's mtime bound come from the
+session directories on both sources, which keeps the checkpoint's bounds
+identical whichever one ran.
 
-Order inside that per-session check matters: the trajectory is stat'ed before
+Order inside that per-session check matters: the document is stat'ed before
 ``meta.json`` is read, so a materialize swapping the session in between leaves
 an OLD mtime beside whatever was read, and the checkpoint re-admits the
 session next run rather than skipping a transcript it never analyzed.
@@ -33,10 +44,9 @@ come from the files, so a rebuild never takes a stage down.
 
 from __future__ import annotations
 
-import dataclasses
 import json
 from collections import defaultdict
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from loguru import logger
 
@@ -44,23 +54,29 @@ from atif_analytics.domain.narration import task_notices
 from atif_analytics.domain.transcript import StepEvent, format_step_ts, step_event
 from atif_analytics.infrastructure.corpus_reader import (
     META_FILENAME,
-    TrajectoryFileSource,
     complete_session_dirs,
+    document_mtime,
     last_edge_ts,
     parse_subagents,
-    trajectory_mtime,
+    read_edges_uuids,
+    read_task_notices,
+    read_tool_result_file,
 )
 from atif_duck.infrastructure.lake_sessions import LakeReadError
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from datetime import datetime
     from pathlib import Path
 
     from atif_analytics.domain.narration import SubagentRef, TaskNotice
     from atif_analytics.domain.ports import SessionBounds
     from atif_duck.infrastructure.lake import LakeLayout, LakeUnavailable
-    from atif_duck.infrastructure.lake_sessions import LakeSessionReader, SessionFreshness
+    from atif_duck.infrastructure.lake_sessions import (
+        LakeSessionReader,
+        SessionFreshness,
+        StagedSessionReader,
+    )
 
 #: Sessions per gate-level lake read. One read costs about the same for one
 #: session as for this many (it scans the same row groups' metadata), and the
@@ -70,6 +86,11 @@ TURNS_BATCH_SIZE: int = 64
 #: Sessions per full read (the tool payloads). Smaller: a batch of results can
 #: be large, and the renderer only reads what it admits.
 STEPS_BATCH_SIZE: int = 4
+
+#: Sessions per gate-level read of the staged source. Staging costs per
+#: session, so reading ahead saves no work; a small batch only saves a
+#: registration per session on a walk that goes on to the next one.
+STAGED_TURNS_BATCH_SIZE: int = 8
 
 
 def _json(text: str | None) -> Any:
@@ -92,18 +113,190 @@ def _is_current(session_dir: Path, recorded: SessionFreshness | None) -> bool:
     )
 
 
+class _RowReader(Protocol):
+    """What both of atif-duck's session readers answer: a batch of sessions' rows."""
+
+    def turns(self, session_ids: Sequence[str]) -> list[tuple[Any, ...]]: ...
+
+    def error_steps(self, session_ids: Sequence[str]) -> set[tuple[str, int]]: ...
+
+    def tool_calls(self, session_ids: Sequence[str]) -> list[tuple[Any, ...]]: ...
+
+    def tool_results(self, session_ids: Sequence[str]) -> list[tuple[Any, ...]]: ...
+
+
+def _turns(reader: _RowReader, in_lake: Sequence[str]) -> dict[str, list[StepEvent]]:
+    """Each session's steps without tool payloads, error flags included, from a reader's rows."""
+    errors = reader.error_steps(in_lake)
+    grouped: dict[str, list[StepEvent]] = defaultdict(list)
+    for (
+        sid,
+        step_id,
+        ts,
+        source,
+        message,
+        sidechain,
+        compact,
+        uuids,
+        agent_id,
+        origin,
+        meta,
+    ) in reader.turns(in_lake):
+        grouped[str(sid)].append(
+            step_event(
+                ts=ts,
+                source=source,
+                text=message,
+                source_uuids=_json(uuids),
+                is_sidechain=bool(sidechain),
+                is_compact_summary=bool(compact),
+                has_error_result=(str(sid), int(step_id)) in errors,
+                agent_id=agent_id,
+                origin=origin,
+                is_meta=bool(meta),
+            )
+        )
+    return {sid: grouped.get(sid, []) for sid in in_lake}
+
+
+def _steps(reader: _RowReader, in_lake: Sequence[str]) -> dict[str, list[StepEvent]]:
+    """Each session's steps with every tool call and result, in source order, from a reader's rows."""
+    calls: dict[tuple[str, int], list[tuple[str | None, object]]] = defaultdict(list)
+    call_ids: dict[tuple[str, int], list[str | None]] = defaultdict(list)
+    for sid, step_id, name, tool_input, call_id in reader.tool_calls(in_lake):
+        calls[(str(sid), int(step_id))].append((name, _json(tool_input)))
+        call_ids[(str(sid), int(step_id))].append(call_id)
+    results: dict[tuple[str, int], list[tuple[str | None, object, bool]]] = defaultdict(list)
+    for sid, step_id, call_id, content, is_error in reader.tool_results(in_lake):
+        results[(str(sid), int(step_id))].append((call_id, _json(content), is_error is True))
+    grouped: dict[str, list[StepEvent]] = defaultdict(list)
+    for (
+        sid,
+        step_id,
+        ts,
+        source,
+        message,
+        sidechain,
+        compact,
+        uuids,
+        agent_id,
+        origin,
+        meta,
+    ) in reader.turns(in_lake):
+        key = (str(sid), int(step_id))
+        grouped[key[0]].append(
+            step_event(
+                ts=ts,
+                source=source,
+                text=message,
+                source_uuids=_json(uuids),
+                is_sidechain=bool(sidechain),
+                is_compact_summary=bool(compact),
+                tool_calls=calls.get(key, ()),
+                tool_results=results.get(key, ()),
+                agent_id=agent_id,
+                tool_call_ids=call_ids.get(key, ()),
+                origin=origin,
+                is_meta=bool(meta),
+            )
+        )
+    return {sid: grouped.get(sid, []) for sid in in_lake}
+
+
+class StagedSessionSource:
+    """atif-analytics' ``SessionSource`` with no lake: each session staged from its stored document.
+
+    Steps, tool calls, results and declared subagents come from atif-duck's
+    :class:`~atif_duck.infrastructure.lake_sessions.StagedSessionReader`,
+    which runs the lake's loader over the sessions it is asked about. The
+    bounds, the queued task notices, a saved tool result and the record uuids
+    come from the session's own small files, as they always did.
+    """
+
+    name: str = "files"
+    turns_batch_size: int = STAGED_TURNS_BATCH_SIZE
+    steps_batch_size: int = STEPS_BATCH_SIZE
+    turns_are_complete: bool = False
+
+    def __init__(self, reader: StagedSessionReader, corpus_root: Path) -> None:
+        self._reader = reader
+        self._sessions_dir = corpus_root / "sessions"
+
+    @classmethod
+    def open(
+        cls,
+        corpus_root: Path,
+        *,
+        memory_limit_bytes: int | None = None,
+        stage_workers: int = 1,
+        stage_worker_setup: Callable[[], None] | None = None,
+    ) -> StagedSessionSource:
+        """A source over ``corpus_root``'s sessions; nothing is staged until a stage reads."""
+        from atif_duck.infrastructure.lake_sessions import StagedSessionReader
+
+        reader = StagedSessionReader.open(
+            corpus_root,
+            memory_limit_bytes=memory_limit_bytes,
+            stage_workers=stage_workers,
+            stage_worker_setup=stage_worker_setup,
+        )
+        return cls(reader, corpus_root)
+
+    def close(self) -> None:
+        """Release the reader's connection."""
+        self._reader.close()
+
+    def session_bounds(self) -> SessionBounds:
+        """``{session_id: (last_record_ts, document_mtime)}`` over every complete dir."""
+        return {
+            d.name: (last_edge_ts(d), document_mtime(d))
+            for d in complete_session_dirs(self._sessions_dir)
+        }
+
+    def batchable(self, session_id: str) -> bool:
+        """Always: every session is read the same way."""
+        del session_id
+        return True
+
+    def load_turns(self, session_ids: Sequence[str]) -> dict[str, list[StepEvent]]:
+        """Each session's steps without tool payloads, error flags included."""
+        return _turns(self._reader, list(session_ids))
+
+    def load_steps(self, session_ids: Sequence[str]) -> dict[str, list[StepEvent]]:
+        """Each session's steps with every tool call and result, in source order."""
+        return _steps(self._reader, list(session_ids))
+
+    def subagents(self, session_id: str) -> list[SubagentRef]:
+        """The session's declared subagents."""
+        return parse_subagents(_json(self._reader.subagents_json(session_id)))
+
+    def task_notices(self, session_id: str) -> list[TaskNotice]:
+        """The task notifications queued beside the session's transcript."""
+        return read_task_notices(self._sessions_dir / session_id)
+
+    def tool_result_file(self, session_id: str, path: str) -> str | None:
+        """A saved tool result's text, from the session's source archive."""
+        return read_tool_result_file(self._sessions_dir / session_id, path)
+
+    def edges_uuids(self, session_id: str) -> set[str] | None:
+        """Non-null raw-record uuids from the session's ``edges.jsonl``."""
+        return read_edges_uuids(self._sessions_dir / session_id)
+
+
 class LakeSessionSource:
-    """atif-analytics' ``SessionSource`` over the lake, falling back to the files per session."""
+    """atif-analytics' ``SessionSource`` over the lake, staging a session from its files where the lake lags."""
 
     name: str = "lake"
     turns_batch_size: int = TURNS_BATCH_SIZE
     steps_batch_size: int = STEPS_BATCH_SIZE
     turns_are_complete: bool = False
 
-    def __init__(self, reader: LakeSessionReader, corpus_root: Path) -> None:
+    def __init__(
+        self, reader: LakeSessionReader, corpus_root: Path, files: StagedSessionSource
+    ) -> None:
         self._reader = reader
         self._sessions_dir = corpus_root / "sessions"
-        self._files = TrajectoryFileSource(corpus_root)
+        self._files = files
         self._current: set[str] | None = None
         #: Sessions the last enumeration found on disk but read from files.
         self.from_files: tuple[str, ...] = ()
@@ -112,7 +305,13 @@ class LakeSessionSource:
 
     @classmethod
     def open(
-        cls, layout: LakeLayout, corpus_root: Path, *, memory_limit_bytes: int | None = None
+        cls,
+        layout: LakeLayout,
+        corpus_root: Path,
+        *,
+        memory_limit_bytes: int | None = None,
+        stage_workers: int = 1,
+        stage_worker_setup: Callable[[], None] | None = None,
     ) -> LakeSessionSource | LakeUnavailable:
         """Attach the lake for ``corpus_root``, or return why it cannot serve it."""
         from atif_duck.infrastructure.lake_sessions import LakeSessionReader
@@ -120,11 +319,18 @@ class LakeSessionSource:
         reader = LakeSessionReader.open(layout, corpus_root, memory_limit_bytes=memory_limit_bytes)
         if not isinstance(reader, LakeSessionReader):
             return reader
-        return cls(reader, corpus_root)
+        files = StagedSessionSource.open(
+            corpus_root,
+            memory_limit_bytes=memory_limit_bytes,
+            stage_workers=stage_workers,
+            stage_worker_setup=stage_worker_setup,
+        )
+        return cls(reader, corpus_root, files)
 
     def close(self) -> None:
-        """Release the lake connection."""
+        """Release the lake connection and the staged reader's."""
         self._reader.close()
+        self._files.close()
 
     # ------------------------------------------------------------------
     # Enumeration
@@ -147,7 +353,7 @@ class LakeSessionSource:
         from_files: list[str] = []
         for session_dir in complete_session_dirs(self._sessions_dir):
             sid = session_dir.name
-            mtime = trajectory_mtime(session_dir)
+            mtime = document_mtime(session_dir)
             if _is_current(session_dir, freshness.get(sid)):
                 current.add(sid)
                 bounds[sid] = (newest.get(sid), mtime)
@@ -178,7 +384,7 @@ class LakeSessionSource:
         return in_lake, on_disk
 
     def batchable(self, session_id: str) -> bool:
-        """True for a session read from the lake; a file fallback is parsed only on request."""
+        """True for a session read from the lake; a file fallback is staged only on request."""
         return self._current is not None and session_id in self._current
 
     # ------------------------------------------------------------------
@@ -189,109 +395,25 @@ class LakeSessionSource:
         """Each session's steps without tool payloads, error flags included."""
         in_lake, on_disk = self._split(session_ids)
         try:
-            from_lake = self._lake_turns(in_lake)
+            from_lake = _turns(self._reader, in_lake)
         except LakeReadError as exc:
             self._fail(exc)
             from_lake, on_disk = {}, list(session_ids)
-        # A fallback parse yields the payloads; the turns memo holds many
-        # sessions, so keep it as small as the lake's rows.
-        out = {
-            sid: [
-                dataclasses.replace(
-                    s, tool_calls=[], tool_results=[], tool_call_ids=[], tool_result_errors=[]
-                )
-                for s in steps
-            ]
-            for sid, steps in self._files.load_turns(on_disk).items()
-        }
+        out: dict[str, list[StepEvent]] = dict(self._files.load_turns(on_disk))
         out.update(from_lake)
         return out
-
-    def _lake_turns(self, in_lake: list[str]) -> dict[str, list[StepEvent]]:
-        errors = self._reader.error_steps(in_lake)
-        grouped: dict[str, list[StepEvent]] = defaultdict(list)
-        for (
-            sid,
-            step_id,
-            ts,
-            source,
-            message,
-            sidechain,
-            compact,
-            uuids,
-            agent_id,
-            origin,
-            meta,
-        ) in self._reader.turns(in_lake):
-            grouped[str(sid)].append(
-                step_event(
-                    ts=ts,
-                    source=source,
-                    text=message,
-                    source_uuids=_json(uuids),
-                    is_sidechain=bool(sidechain),
-                    is_compact_summary=bool(compact),
-                    has_error_result=(str(sid), int(step_id)) in errors,
-                    agent_id=agent_id,
-                    origin=origin,
-                    is_meta=bool(meta),
-                )
-            )
-        return {sid: grouped.get(sid, []) for sid in in_lake}
 
     def load_steps(self, session_ids: Sequence[str]) -> dict[str, list[StepEvent]]:
         """Each session's steps with every tool call and result, in source order."""
         in_lake, on_disk = self._split(session_ids)
         try:
-            from_lake = self._lake_steps(in_lake)
+            from_lake = _steps(self._reader, in_lake)
         except LakeReadError as exc:
             self._fail(exc)
             from_lake, on_disk = {}, list(session_ids)
         out: dict[str, list[StepEvent]] = dict(self._files.load_steps(on_disk))
         out.update(from_lake)
         return out
-
-    def _lake_steps(self, in_lake: list[str]) -> dict[str, list[StepEvent]]:
-        calls: dict[tuple[str, int], list[tuple[str | None, object]]] = defaultdict(list)
-        call_ids: dict[tuple[str, int], list[str | None]] = defaultdict(list)
-        for sid, step_id, name, tool_input, call_id in self._reader.tool_calls(in_lake):
-            calls[(str(sid), int(step_id))].append((name, _json(tool_input)))
-            call_ids[(str(sid), int(step_id))].append(call_id)
-        results: dict[tuple[str, int], list[tuple[str | None, object, bool]]] = defaultdict(list)
-        for sid, step_id, call_id, content, is_error in self._reader.tool_results(in_lake):
-            results[(str(sid), int(step_id))].append((call_id, _json(content), is_error is True))
-        grouped: dict[str, list[StepEvent]] = defaultdict(list)
-        for (
-            sid,
-            step_id,
-            ts,
-            source,
-            message,
-            sidechain,
-            compact,
-            uuids,
-            agent_id,
-            origin,
-            meta,
-        ) in self._reader.turns(in_lake):
-            key = (str(sid), int(step_id))
-            grouped[key[0]].append(
-                step_event(
-                    ts=ts,
-                    source=source,
-                    text=message,
-                    source_uuids=_json(uuids),
-                    is_sidechain=bool(sidechain),
-                    is_compact_summary=bool(compact),
-                    tool_calls=calls.get(key, ()),
-                    tool_results=results.get(key, ()),
-                    agent_id=agent_id,
-                    tool_call_ids=call_ids.get(key, ()),
-                    origin=origin,
-                    is_meta=bool(meta),
-                )
-            )
-        return {sid: grouped.get(sid, []) for sid in in_lake}
 
     def subagents(self, session_id: str) -> list[SubagentRef]:
         """The session's declared subagents, from the lake when it holds the session's current rows."""
@@ -332,4 +454,10 @@ class LakeSessionSource:
         return self._files.edges_uuids(session_id)
 
 
-__all__ = ["STEPS_BATCH_SIZE", "TURNS_BATCH_SIZE", "LakeSessionSource"]
+__all__ = [
+    "STAGED_TURNS_BATCH_SIZE",
+    "STEPS_BATCH_SIZE",
+    "TURNS_BATCH_SIZE",
+    "LakeSessionSource",
+    "StagedSessionSource",
+]

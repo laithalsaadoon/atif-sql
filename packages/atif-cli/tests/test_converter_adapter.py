@@ -1,31 +1,38 @@
 # SPDX-License-Identifier: Apache-2.0
 
-"""Unit tests for the ConverterPort adapter mapping (ConversionResult -> ConversionOutput)."""
+"""Unit tests for the ConverterPort adapter mapping (V2Conversion -> ConversionOutput)."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
 
 import pytest
 
-from atif_cli.converter_adapter import RealConverter
-from atif_converter.domain.errors import TrajectoryValidationError
+from atif_cli.converter_adapter import DocumentFindingsError, RealConverter
+from atif_converter.application.v2_conversion import V2Conversion
 from atif_converter.domain.fidelity import FidelityGap, LossReport, RecordType
-from atif_converter.infrastructure.harbor_adapter import ConversionResult
+from atif_converter.infrastructure.atif_sdk import (
+    SEVERITY_ERROR,
+    SEVERITY_WARNING,
+    SdkFinding,
+    strict_findings,
+)
 from atif_corpus.domain.ports import ConversionOutput, ConverterPort
 
+DOCUMENT = b'{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}\n'
 
-def _fake_convert_and_audit(
-    trajectory: dict[str, Any],
+
+def _fake_conversion(
     *,
-    validation_errors: tuple[str, ...] = (),
+    findings: tuple[SdkFinding, ...] = (),
     edges_lines: tuple[str, ...] = ('{"uuid":"u-1"}',),
-) -> tuple[ConversionResult, LossReport]:
-    result = ConversionResult(
-        trajectory=trajectory,
-        validation_errors=validation_errors,
+) -> tuple[V2Conversion, LossReport]:
+    conversion = V2Conversion(
+        session_id="s-1",
+        events_document=b"the events document, which the corpus does not store\n",
+        trajectories_document=DOCUMENT,
+        findings=findings,
         edges_lines=edges_lines,
     )
     report = LossReport(
@@ -37,30 +44,30 @@ def _fake_convert_and_audit(
         subagent_files_convertible=1,
         workflow_subagent_files_found=0,
     )
-    return result, report
+    return conversion, report
+
+
+def _stub(*findings: SdkFinding) -> object:
+    def emit(
+        path: Path, *, include_subagents: bool, archive: object = None
+    ) -> tuple[V2Conversion, LossReport]:
+        del path, include_subagents, archive
+        return _fake_conversion(findings=findings)
+
+    return emit
 
 
 class TestAdapterMapping:
     def test_maps_result_fields_onto_conversion_output(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        trajectory: dict[str, Any] = {
-            "schema_version": "ATIF-v1.7",
-            "session_id": "s-1",
-            "steps": [],
-        }
-
-        def _stub(
-            path: Path, *, include_subagents: bool, archive: object = None
-        ) -> tuple[ConversionResult, LossReport]:
-            del path, include_subagents
-            return _fake_convert_and_audit(trajectory)
-
-        monkeypatch.setattr("atif_cli.converter_adapter.convert_and_audit", _stub)
+        monkeypatch.setattr("atif_cli.converter_adapter.emit_claude_code_v2", _stub())
         output = RealConverter().convert(Path("s-1.jsonl"))
 
         assert isinstance(output, ConversionOutput)
-        assert output.trajectory_dict is trajectory
+        # The trajectories document, byte for byte; the events document is not handed over.
+        assert output.trajectory_document == DOCUMENT
+        assert output.findings == ()
         assert output.edges_lines == ['{"uuid":"u-1"}']
         # loss_report_dict is the CONTRACT loss_report.json shape: enum
         # members flattened, records_total materialized as a plain key.
@@ -76,18 +83,24 @@ class TestAdapterMapping:
         # Fully JSON-serializable — the corpus writer json.dumps this verbatim.
         json.dumps(output.loss_report_dict)
 
-    def test_validation_errors_raise_instead_of_materializing(
+    def test_a_document_the_validator_calls_invalid_raises_instead_of_materializing(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        def _stub(
-            path: Path, *, include_subagents: bool, archive: object = None
-        ) -> tuple[ConversionResult, LossReport]:
-            del path, include_subagents
-            return _fake_convert_and_audit({"steps": []}, validation_errors=("step 3: bad shape",))
-
-        monkeypatch.setattr("atif_cli.converter_adapter.convert_and_audit", _stub)
-        with pytest.raises(TrajectoryValidationError):
+        refused = SdkFinding(SEVERITY_ERROR, "unknown-field", "step 3: bad shape")
+        monkeypatch.setattr("atif_cli.converter_adapter.emit_claude_code_v2", _stub(refused))
+        with pytest.raises(DocumentFindingsError) as info:
             RealConverter().convert(Path("s-1.jsonl"))
+        assert "unknown-field" in str(info.value)
+        assert info.value.findings == [str(refused)]
+
+    def test_a_document_the_validator_warns_about_is_handed_over_with_the_rules(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        warned = SdkFinding(SEVERITY_WARNING, "chronology-inversion", "step 2 starts early")
+        monkeypatch.setattr("atif_cli.converter_adapter.emit_claude_code_v2", _stub(warned, warned))
+        output = RealConverter().convert(Path("s-1.jsonl"))
+        assert output.trajectory_document == DOCUMENT
+        assert output.findings == ("chronology-inversion", "chronology-inversion")
 
     def test_real_converter_satisfies_the_port(self) -> None:
         # Structural check: assigning to the Protocol type is what ty
@@ -98,10 +111,13 @@ class TestAdapterMapping:
     def test_adapter_output_round_trips_through_real_conversion(
         self, synthetic_session: Path
     ) -> None:
-        """End-to-end through the REAL convert_and_audit (harbor) once."""
+        """End-to-end through the REAL emitter and the official SDK once."""
         output = RealConverter().convert(synthetic_session)
-        assert output.trajectory_dict["schema_version"].startswith("ATIF")
-        assert output.trajectory_dict["steps"]
+        records = [json.loads(line) for line in output.trajectory_document.splitlines()]
+        assert records[0]["meta"]["schema_version"] == "ATIF-v2.0"
+        assert any(record["type"] == "step" for record in records)
+        assert strict_findings(output.trajectory_document) == ()
+        assert output.findings == ()
         assert output.loss_report_dict["records_total"] >= 4
         for line in output.edges_lines:
             edge = json.loads(line)

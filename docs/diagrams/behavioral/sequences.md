@@ -27,8 +27,8 @@ sequenceDiagram
     UC->>FS: intend: sink_pending.json
     loop each planned session
         UC->>ADP: convert(session file)
-        ADP->>CONV: convert_and_audit or convert_codex_and_audit
-        CONV-->>ADP: trajectory + loss report
+        ADP->>CONV: emit_claude_code_v2 or emit_codex_v2
+        CONV-->>ADP: V2Conversion + loss report
         ADP-->>UC: conv output
         UC->>FS: write + swap
     end
@@ -43,43 +43,46 @@ sequenceDiagram
 
 Sources, in dispatch order:
 
-- CLI materialize: `packages/atif-cli/src/atif_cli/app.py:1050`; the use case called at `:1182`
-  with the converter (`:1185`) and the lake sink (`:1169-1170`); report rendered at `:1238`.
-- materialize UC: `packages/atif-corpus/src/atif_corpus/application/materialize.py:1509`;
-  `read_watermark` at `:433` called from `:1632`, `scan_sources` called at `:1634`, `build_plan` called
-  at `:1708`, the sink ledger's `intend` at `:1724`, `_write_session` at `:621` called from `:786`,
-  the ledger's `sync` at `:1781`, watermark advanced at `:1788-1791`, report built at `:1803`.
+- CLI materialize: `packages/atif-cli/src/atif_cli/app.py:1078`; the use case called at `:1212`
+  with the converter (`:1215`) and the lake sink (`:1199-1200`); report rendered at `:1268`.
+- materialize UC: `packages/atif-corpus/src/atif_corpus/application/materialize.py:1535`;
+  `read_watermark` at `:438` called from `:1658`, `scan_sources` called at `:1660`, `build_plan` called
+  at `:1734`, the sink ledger's `intend` at `:1750`, `_write_session` at `:633` called from `:811`,
+  the ledger's `sync` at `:1812`, watermark advanced at `:1819-1822`, report built at `:1834`.
 - scanner: `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:291`.
 - build_plan: `packages/atif-corpus/src/atif_corpus/domain/sessions.py:218`.
-- RealConverter: `packages/atif-cli/src/atif_cli/converter_adapter.py:80`, which calls the Codex
-  use case for a Codex corpus and the Claude Code one otherwise (`:121-126`).
+- RealConverter: `packages/atif-cli/src/atif_cli/converter_adapter.py:140`, which calls the Codex
+  use case for a Codex corpus and the Claude Code one otherwise, and raises for a document the
+  ATIF validator calls invalid (`:128-137`).
 - converter: for Claude Code,
-  `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:284` over the
-  conversion at
-  `packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:1015`, reached from the
-  seam at `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:138`. For
-  Codex, `packages/atif-converter/src/atif_converter/application/convert_codex.py:153` over
-  `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:1020`, with a compressed
+  `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:215` over the
+  pure map to ATIF v2 events at
+  `packages/atif-converter/src/atif_converter/domain/v2/claude_code.py:1188`. For
+  Codex, `packages/atif-converter/src/atif_converter/application/emit_codex.py:119` over
+  `packages/atif-converter/src/atif_converter/domain/v2/codex.py:1142`, with a compressed
   rollout decoded at `packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:329`.
-  The ATIF data classes and the validator both paths check with
-  (`packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:84`) are harbor's,
-  vendored under `atif_converter.domain.atif`.
+  Both end in `build_documents`
+  (`packages/atif-converter/src/atif_converter/application/v2_conversion.py:81`), where the
+  official `atif` SDK consolidates the events into the trajectories document and validates it
+  (`packages/atif-converter/src/atif_converter/infrastructure/atif_sdk.py:121`, `:180`).
 - corpus artifacts: path arithmetic in
-  `packages/atif-corpus/src/atif_corpus/domain/layout.py:70`; the artifacts written and the
-  directory swapped at `packages/atif-corpus/src/atif_corpus/application/materialize.py:700-742`
-  through `write_json_atomic` (`packages/atif-corpus/src/atif_corpus/infrastructure/atomic.py:72`),
-  its zstd siblings (`:142`, `:159`), and `replace_dir_atomic` (`:165`).
-- DuckLakeSessionSink: `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1115`;
-  `sync_sessions` at `:1155`, which loads the batch at `:1056` and publishes the reader catalog at
-  `:1213`. The ledger that calls it and keeps `sink_pending.json` is
-  `packages/atif-corpus/src/atif_corpus/application/materialize.py:369`.
+  `packages/atif-corpus/src/atif_corpus/domain/layout.py:74`; the artifacts written and the
+  directory swapped at `packages/atif-corpus/src/atif_corpus/application/materialize.py:719-765`
+  through `write_bytes_zstd_atomic` for the document
+  (`packages/atif-corpus/src/atif_corpus/infrastructure/atomic.py:159`), `write_json_atomic`
+  (`:72`), `write_text_zstd_atomic` (`:164`), and `replace_dir_atomic` (`:169`).
+- DuckLakeSessionSink: `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1148`;
+  `sync_sessions` at `:1188`, which loads the batch at `:1089` and publishes the reader catalog at
+  `:1246`. The ledger that calls it and keeps `sink_pending.json` is
+  `packages/atif-corpus/src/atif_corpus/application/materialize.py:374`.
 
 ## `query`
 
-The lake attach is the default read path. The per-session files are the fallback, taken when no
+The lake attach is the default read path. Staging each session from its stored document is the
+fallback, taken when no
 lake exists, the lake is stale, or it doesn't hold the corpus, and under `--no-lake`.
 
-```mermaid The query sequence: refuse root, size a connection, attach the lake read-only, register the catalog over the lake's tables (or over the per-session files when no usable lake holds the corpus), lock the connection, check the statement's kinds, execute, and emit the rows under any caps.
+```mermaid The query sequence: refuse root, size a connection, attach the lake read-only, register the catalog over the lake's tables (or over rows staged from each session's stored document when no usable lake holds the corpus), lock the connection, check the statement's kinds, execute, and emit the rows under any caps.
 sequenceDiagram
     participant CLI as CLI query
     participant LK as atif_duck lake
@@ -97,8 +100,8 @@ sequenceDiagram
     alt the lake holds the corpus
         REG->>DB: register_lake_raw: views over the lake tables
     else no usable lake
-        REG->>DB: register_raw: TEMP tables over the session files
-        DB->>FS: read_json and read_parquet per session
+        REG->>DB: register_raw: stage each session, load its rows into TEMP tables
+        DB->>FS: read_json over meta, edges and loss reports; the staged Parquet, once
     end
     REG->>DB: register_views
     REG->>DB: ATTACH lance
@@ -119,33 +122,35 @@ sequenceDiagram
 
 Sources, in dispatch order:
 
-- CLI query: `packages/atif-cli/src/atif_cli/app.py:2155`; `_refuse_root` at `:2338`, the output
-  caps resolved at `:2352`, `duckdb.connect()` at `:2385`, `_configure_query_resources` at `:2389`,
-  the lake attached at `:2391`, `register` called at `:2395`,
-  `_harden_query_connection` at `:663` called from `:2410`, the statement kinds checked at `:2417`
-  against the allowlist at `:592`, caller SQL executed at `:2446`, emit at `:2452`.
+- CLI query: `packages/atif-cli/src/atif_cli/app.py:2172`; `_refuse_root` at `:2355`, the output
+  caps resolved at `:2369`, `duckdb.connect()` at `:2402`, `_configure_query_resources` at `:2406`,
+  the lake attached at `:2408`, `register` called at `:2412`,
+  `_harden_query_connection` at `:666` called from `:2430`, the statement kinds checked at `:2437`
+  against the allowlist at `:596`, caller SQL executed at `:2466`, emit at `:2472`.
 - atif_duck lake: `attach_lake_for_query` at
-  `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1305`, which loads the extension without
-  installing it and attaches the published catalog copy read-only (`:1325-1326`), and returns the
-  reason when the lake can't serve the corpus (`:1332-1342`).
-- atif_duck register: `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2534`, whose
-  order is fixed at `:2625-2647`: `register_lake_raw`
-  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1351`) when a lake is attached and
-  `register_raw` (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:710`) otherwise,
-  then `register_views` `:1174`, `register_vss` `:1893`, `register_macros` `:2209`,
+  `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1338`, which loads the extension without
+  installing it and attaches the published catalog copy read-only (`:1358-1359`), and returns the
+  reason when the lake can't serve the corpus (`:1365-1375`).
+- atif_duck register: `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2204`, whose
+  order is fixed at `:2307-2336`: `register_lake_raw`
+  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1384`) when a lake is attached and
+  `register_raw` (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:499`) otherwise,
+  then `register_views` `:855`, `register_vss` `:1571`, `register_macros` `:1887`,
   the authorship surface, the `find_text` macro, and the analytics pair.
 - DuckDB in-process: the connection opened by the CLI; the sandbox settings and
-  `lock_configuration` are issued against it at `packages/atif-cli/src/atif_cli/app.py:723-732`.
+  `lock_configuration` are issued against it at `packages/atif-cli/src/atif_cli/app.py:726-735`.
 - lake and corpus files: on the lake path, the Parquet files of the attached snapshot, each granted
-  by name (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1292-1302`). On the per-session
-  path, session globs read through `read_json` at
-  `packages/atif-duck/src/atif_duck/infrastructure/registry.py:834-849`. The analytics parquets bind
+  by name (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1325-1335`). With no lake,
+  the meta, edges and loss-report files read through `read_json` at
+  `packages/atif-duck/src/atif_duck/infrastructure/registry.py:628-643`, and each session's stored
+  document read by the loader at
+  `packages/atif-duck/src/atif_duck/infrastructure/lake.py:632-665`. The analytics parquets bind
   through `packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191`, with the analytics
   macros at `:316`.
 - Lance store: written by atif-embed and read here, both through DuckDB's lance extension;
-  `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1954-1973` loads it and ATTACHes the
-  store (installing it is `install_lance_extension` at `:1877`, behind `atif-sql embed`); the
-  stamped `(model, dim)` identity is read at `:2011` and checked by
+  `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1632-1651` loads it and ATTACHes the
+  store (installing it is `install_lance_extension` at `:1555`, behind `atif-sql embed`); the
+  stamped `(model, dim)` identity is read at `:1689` and checked by
   `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:56`.
 - stdout emitter: `packages/atif-cli/src/atif_cli/output.py:374`, which stops a row past
   `--max-rows`, clips cells past `--max-cell-chars`, and writes the envelope object for a JSON
@@ -158,7 +163,7 @@ The retrieval loop: a `find` hit carries a step reference, and `read` opens it. 
 `describe` open the same connection and run three statements each: an id page, a check for
 `session_stories`, and the lines for `sessions`
 (`packages/atif-cli/src/atif_cli/sessions.py:217`, `:234`, `:235`); a `DESCRIBE`, a count, and
-two sample rows for `describe` (`packages/atif-cli/src/atif_cli/describe.py:86`, `:90-95`, `:99`).
+two sample rows for `describe` (`packages/atif-cli/src/atif_cli/describe.py:85`, `:89-94`, `:98`).
 
 ```mermaid The retrieval loop: find parses its flags, opens the registered connection without the sandbox, runs the find text macro once, and prints hits that each carry a step reference; read parses that reference, resolves the session, plans the window, reads it through the transcript macro, and prints it under a character budget.
 sequenceDiagram
@@ -190,19 +195,19 @@ sequenceDiagram
 Sources, in dispatch order:
 
 - CLI find: `packages/atif-cli/src/atif_cli/find.py:354`; `build_request` at `:160` called from
-  `:507`, the connection opened at `:523`, `find_rows` at `:247` called from `:533`, and each hit
+  `:507`, the connection opened at `:523`, `find_rows` at `:247` called from `:539`, and each hit
   given its reference at `:319`.
-- CLI read: `packages/atif-cli/src/atif_cli/read.py:680`; `parse_ref` at `:157` called from `:835`,
-  the connection opened at `:875`, `resolve_session` at `:650` called from `:887`, `plan_window` at
-  `:214` called from `:910`, the window read with `WINDOW_SQL` (`:611`) at `:923`, and
-  `apply_budget` at `:391` called from `:933`.
-- registered_connection: `packages/atif-cli/src/atif_cli/app.py:2680`; it refuses root at `:2719`,
-  attaches the lake at `:2763`, and registers without the embeddings surface at `:2485`. It applies
+- CLI read: `packages/atif-cli/src/atif_cli/read.py:699`; `parse_ref` at `:159` called from `:856`,
+  the connection opened at `:896`, `resolve_session` at `:669` called from `:909`, `plan_window` at
+  `:216` called from `:936`, the window read with `WINDOW_SQL` (`:630`) at `:949`, and
+  `apply_budget` at `:393` called from `:959`.
+- registered_connection: `packages/atif-cli/src/atif_cli/app.py:2728`; it refuses root at `:2773`,
+  attaches the lake at `:2817`, and registers without the embeddings surface at `:2505`. It applies
   no sandbox, because the statements are the CLI's own with every value bound; `describe` binds
   none and names only a view the static catalog lists.
 - DuckDB in-process: the `find_text` macro at
   `packages/atif-duck/src/atif_duck/infrastructure/find_text.py:136` and the `transcript` macro at
-  `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2450`.
+  `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2120`.
 
 ## `analyze`: one judgment stage
 
@@ -225,7 +230,7 @@ sequenceDiagram
     LLM->>PV: build_structured_provider()
     LLM->>AN: checkpoint read
     LLM->>RD: session_text()
-    RD->>SRC: load steps (lake rows, or the session's files)
+    RD->>SRC: load steps (lake rows, or rows staged from the stored document)
     SRC-->>RD: StepEvent rows
     LLM->>PV: classify_structured()
     PV->>MH: model_request()
@@ -236,8 +241,8 @@ sequenceDiagram
 
 Sources, in dispatch order:
 
-- CLI analyze: `packages/atif-cli/src/atif_cli/app.py:2800`; settings resolved at `:2955-2963`,
-  the lake's session source opened at `:2984`, `run_analyze` called at `:2986`.
+- CLI analyze: `packages/atif-cli/src/atif_cli/app.py:2869`; settings resolved at `:3024-3032`,
+  the session source chosen at `:3053` (`_analyze_source`, `:3164`), `run_analyze` called at `:3055`.
 - The credential check: with `--no-dry-run` the command calls `check_analyze_hosts`
   (`packages/atif-analytics/src/atif_analytics/application/analyze.py:103`) before it opens the
   lake, and exits 78 when no credential can be confirmed for a host the selected stages call. The check is
@@ -247,17 +252,17 @@ Sources, in dispatch order:
   chain (`:224-246`). It sends no request to a model host. A dry run
   skips it.
 - run_analyze: `packages/atif-analytics/src/atif_analytics/application/analyze.py:131`; the
-  stages of the run chosen at `:168-175`, the table of stage functions at `:224-231`, each stage
-  invoked at `:251`.
-- CorpusReader: `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:471`,
+  stages of the run chosen at `:169-176`, the table of stage functions at `:225-232`, each stage
+  invoked at `:252`.
+- CorpusReader: `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:379`,
   constructed once per run at
-  `packages/atif-analytics/src/atif_analytics/application/analyze.py:181`; `session_text` at
-  `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:676`.
+  `packages/atif-analytics/src/atif_analytics/application/analyze.py:182`; `session_text` at
+  `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:580`.
 - session source: the `SessionSource` Protocol at
-  `packages/atif-analytics/src/atif_analytics/domain/ports.py:41`, satisfied by the lake's
-  `LakeSessionSource` (`packages/atif-cli/src/atif_cli/lake_sessions.py:95`) or by
-  `TrajectoryFileSource`
-  (`packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:406`).
+  `packages/atif-analytics/src/atif_analytics/domain/ports.py:42`, satisfied by the lake's
+  `LakeSessionSource` (`packages/atif-cli/src/atif_cli/lake_sessions.py:286`) or by
+  `StagedSessionSource` (`:206`), which stages each session from its stored document and is
+  the one `analyze` reads with no lake.
 - LLM stages: the classify exemplar at
   `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:387`; structured
   call dispatched at
@@ -360,7 +365,7 @@ Sources, in dispatch order:
   and the subagents under it in `_narrate_stream` at `:727`, the windows planned at `:755` and
   each one called at `:773`, the subagent story at `:838`, and the session story at `:916`.
 - CorpusReader: `load_full_steps`, `subagents`, and `task_notices` at
-  `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:641`, `:650`, `:660`.
+  `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:547`, `:556`, `:564`.
 - The pure steps: `split_streams`, `link_subagents`, `plan_windows`, and `resume_position` at
   `packages/atif-analytics/src/atif_analytics/domain/narration.py:366`, `:475`, `:713`, `:787`;
   the messages built by `narration_prompt` and `story_prompt` at

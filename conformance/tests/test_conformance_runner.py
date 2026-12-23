@@ -42,6 +42,7 @@ from atif_conformance.model import (
 )
 from atif_conformance.report import EXIT_DRIFT, EXIT_NOT_RUN, EXIT_PASS, Report
 from atif_conformance.runner import run, selected_legs, selected_sources
+from atif_converter.application import v2_conversion
 from atif_converter.domain.agents import AgentSource
 
 #: The CLI version each agent's fixtures are stamped with: the allowlist's ``verified_through``.
@@ -321,7 +322,40 @@ class TestPlantedDrift:
         assert row.status is Status.DRIFT, row.to_json()
         assert "6 of 7 session(s) converted" in row.evidence[0]
         assert "000000000009.jsonl" in row.evidence[1]
-        assert row.fix_here[0].file == f"{_DOMAIN}/claude_code_conversion.py"
+        assert row.fix_here[0].file == f"{_DOMAIN}/v2/claude_code.py"
+
+    def test_a_document_the_sdk_validator_has_a_finding_for_is_drift_at_the_validation(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        consolidate = v2_conversion.consolidate_events
+
+        def miscounts(events_document: bytes, *, create_time: str | None = None) -> Any:
+            """Consolidates, then states one step more than each trajectory holds."""
+            records, noted = consolidate(events_document, create_time=create_time)
+            for record in records:
+                if record["type"] == "trajectory":
+                    record["trajectory"]["step_count"] += 1
+            return records, noted
+
+        monkeypatch.setattr(v2_conversion, "consolidate_events", miscounts)
+        report = run(
+            make_options(
+                tmp_path, agents=(AgentSource.CODEX,), sources=("fixtures",), legs=("convert",)
+            )
+        )
+        row = _one(report, "validate", Point.CODEX)
+        assert row.status is Status.DRIFT, row.to_json()
+        assert len(row.evidence) == 4
+        assert row.evidence[0] == (
+            f"conformance/fixtures/codex/sessions/{CODEX_ROLLOUT}: 1 finding(s), first: ERROR "
+            "step-count-mismatch: Trajectory '00000000-0000-7000-8000-000000000003' declared "
+            "step_count (6) != serialized step count (5)."
+        )
+        assert [fix.file for fix in row.fix_here] == [f"{_DOMAIN}/v2/codex.py"]
+        assert f"{_DOMAIN}/v2/events.py" in row.fix_here[0].change
+        # The conversion itself got through every session: only the validator objects.
+        assert _one(report, "convert", Point.CODEX).status is Status.PASS
+        assert report.exit_code == EXIT_DRIFT
 
 
 class TestNothingUnlookedAtPasses:

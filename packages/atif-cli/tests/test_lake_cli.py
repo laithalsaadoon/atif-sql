@@ -2,8 +2,8 @@
 
 """The lake through the CLI: materialize writes it, query reads it, lake * maintains it.
 
-Everything goes through the REAL converter, the REAL columnar producer and the
-REAL DuckLake sink into tmp dirs, because the composition is the point: atif-cli
+Everything goes through the REAL converter and the REAL DuckLake sink into
+tmp dirs, because the composition is the point: atif-cli
 is the one place atif-corpus's ``SessionSink`` port meets atif-duck's lake.
 The autouse ``isolated_lake`` fixture points ``ATIF_SQL_LAKE_ROOT`` into each
 test's tmp dir.
@@ -38,16 +38,17 @@ from atif_cli.errors import EXIT_CODES
 from atif_cli.lake import compact, rebuild, status as lake_status_cmd, verify
 from atif_corpus.application.materialize import materialize as materialize_use_case
 from atif_corpus.domain.source_layout import CLAUDE_CODE_LAYOUT
-from atif_duck.domain.columnar import COLUMNAR_SCHEMA_VERSION, META_COLUMNAR_KEY
 from atif_duck.domain.lake import LAKE_ALIAS, LAKE_TABLES
 from atif_duck.infrastructure import lake as lake_mod
-from atif_duck.infrastructure.columnar import ColumnarArtifactProducer
 from atif_duck.infrastructure.lake import DuckLakeSessionSink, LakeLayout, rebuild_lake
 from atif_duck.infrastructure.lake_settings import LakeSettings
 
 SESSION_A = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 SESSION_B = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
 SESSION_C = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+
+#: What the warning says when a command reads no lake and was not told to.
+_FALLBACK = "reading each session from its stored document instead"
 
 pytestmark = pytest.mark.integration
 
@@ -266,9 +267,7 @@ class TestPoolAndSingleWorkerWriteTheSameLake:
                 harbor_version="0.23.0",
                 converter_version="test",
                 converter_schema=1,
-                expected_meta={META_COLUMNAR_KEY: COLUMNAR_SCHEMA_VERSION},
                 workers=workers,
-                artifact_producer=ColumnarArtifactProducer(),
                 session_sink=DuckLakeSessionSink(layout),
                 sink_batch_size=2,
             )
@@ -313,7 +312,7 @@ class TestQueryReadsTheLake:
         catalog = str(_lake_root() / "catalog.reader.duckdb")
         assert all(p.startswith((data_dir, catalog)) for p in paths), paths
         assert not any(d.startswith(str(_lake_root())) for d in dirs)
-        assert not [line for line in warnings if "per-session artifacts" in line]
+        assert not [line for line in warnings if _FALLBACK in line]
         same = _query("SELECT count(*) AS n FROM steps", shared_lake_corpus, capsys)
         assert same == _query(
             "SELECT count(*) AS n FROM steps", shared_lake_corpus, capsys, lake=False
@@ -340,12 +339,13 @@ class TestQueryReadsTheLake:
         _materialize(source_root, corpus, capsys)
         rows = _query("SELECT count(*) AS n FROM sessions", corpus, capsys)
         assert rows == [{"n": 2}]
-        fallbacks = [line for line in warnings if "reading the per-session artifacts" in line]
+        fallbacks = [line for line in warnings if _FALLBACK in line]
         assert len(fallbacks) == 1
         assert "no lake" in fallbacks[0]
+        assert fallbacks[0].rstrip().endswith("which a lake makes fast")
         warnings.clear()
         _query("SELECT count(*) AS n FROM sessions", corpus, capsys, lake=False)
-        assert not [line for line in warnings if "per-session artifacts" in line]
+        assert not [line for line in warnings if _FALLBACK in line]
 
     def test_a_stale_lake_falls_back(
         self, shared_lake_corpus: Path, capsys: pytest.CaptureFixture[str], warnings: list[str]

@@ -7,13 +7,13 @@ Three properties, each pinned behaviorally and then structurally:
 * Corpus CONTENT carrying SQL text (quotes, ``;``, ``--``, ``$1``, ``?``,
   backslashes, newlines, deep nesting) registers as rows with those exact
   values, from a corpus root whose own path carries the same characters, on
-  both the JSON and the columnar path. The paths reach DuckDB as bound
-  parameters, so there is nothing for the text to escape from.
+  both read paths. The paths reach DuckDB as bound parameters, so there is
+  nothing for the text to escape from.
 * A session DIRECTORY whose name fails the session id boundary registers
-  nothing, is reported once, and is invisible to every view and to the
-  coverage count ``atif-sql status`` prints.
-* The two statement kinds DuckDB will not prepare (``ATTACH``, the producer's
-  one-row session projection) still go through ``sql_literal``; a test each
+  nothing, is reported once, is never handed to a stager, and is invisible
+  to every view.
+* The two statement kinds DuckDB will not prepare (``ATTACH``, the stager's
+  ``COPY`` of a session's rows) still go through ``sql_literal``; a test each
   fails the moment that wrapping is removed. The AST audit in
   ``sql_text_audit`` then proves every other placeholder in the SQL
   modules resolves to a constant, a projection call, or ``sql_literal``, and
@@ -31,12 +31,11 @@ import pytest
 from duck_fixtures import SESSION_IDS, build_corpus
 from loguru import logger
 from sql_text_audit import audit_source
-from test_columnar import add_columnar
+from test_columnar import write_old_layout_parquet
 from test_vss import DIM, MODEL, _write_lance
 
 from atif_duck.domain.catalog import VIEW_NAMES
 from atif_duck.domain.spine import SPINE_VIEW_NAMES
-from atif_duck.infrastructure.columnar import ColumnarArtifactProducer, columnar_coverage
 from atif_duck.infrastructure.lake import (
     LakeCorpus,
     LakeError,
@@ -50,7 +49,6 @@ from atif_duck.infrastructure.registry import register, register_raw, register_v
 #: packages/atif-duck/tests/ -> packages/
 _PACKAGES_DIR = Path(__file__).resolve().parents[2]
 _DUCK_INFRA = _PACKAGES_DIR / "atif-duck" / "src" / "atif_duck" / "infrastructure"
-_EMBED_INFRA = _PACKAGES_DIR / "atif-embed" / "src" / "atif_embed" / "infrastructure"
 
 #: The modules that build SQL text.
 SQL_MODULES: dict[str, Path] = {
@@ -65,7 +63,6 @@ SQL_MODULES: dict[str, Path] = {
     "lake_steps": _DUCK_INFRA / "lake_steps.py",
     "lake_sessions": _DUCK_INFRA / "lake_sessions.py",
     "lake_session_reads": _DUCK_INFRA.parent / "domain" / "lake_sessions.py",
-    "corpus_text_rows": _EMBED_INFRA / "corpus_text_rows.py",
     "text_index_statements": _DUCK_INFRA.parent / "domain" / "text_index.py",
     "text_index": _DUCK_INFRA / "text_index.py",
     "text_search": _DUCK_INFRA / "text_search.py",
@@ -257,38 +254,30 @@ def _assert_adversarial_content_is_data(con: duckdb.DuckDBPyConnection, root: Pa
 
 
 class TestAdversarialContentIsData:
-    def test_json_path(self, hostile_root: Path) -> None:
+    def test_per_session_path(self, hostile_root: Path) -> None:
         con = duckdb.connect(":memory:")
         sources = register(con, hostile_root)
-        assert sources.json_session_ids == (*sorted(SESSION_IDS), ADVERSARIAL_SESSION)
+        assert sources.staged_session_ids == (*sorted(SESSION_IDS), ADVERSARIAL_SESSION)
+        assert sources.unstaged_session_ids == ()
         assert sources.rejected_session_ids == ()
         _assert_adversarial_content_is_data(con, hostile_root)
 
-    def test_columnar_path(self, hostile_root: Path) -> None:
-        add_columnar(hostile_root, (*SESSION_IDS, ADVERSARIAL_SESSION))
-        con = duckdb.connect(":memory:")
-        sources = register(con, hostile_root)
-        assert set(sources.columnar_session_ids) == {*SESSION_IDS, ADVERSARIAL_SESSION}
-        assert sources.json_session_ids == ()
-        _assert_adversarial_content_is_data(con, hostile_root)
-
-    def test_both_paths_agree_row_for_row(self, hostile_root: Path) -> None:
-        json_con = duckdb.connect(":memory:")
-        register(json_con, hostile_root)
-        json_rows = {
-            view: sorted(map(repr, json_con.execute(f"SELECT * FROM {view}").fetchall()))
+    def test_old_layout_parquet_changes_no_row(self, hostile_root: Path) -> None:
+        before = duckdb.connect(":memory:")
+        register(before, hostile_root)
+        rows = {
+            view: sorted(map(repr, before.execute(f"SELECT * FROM {view}").fetchall()))
             for view in VIEW_NAMES
         }
-        add_columnar(hostile_root, (*SESSION_IDS, ADVERSARIAL_SESSION))
-        columnar_con = duckdb.connect(":memory:")
-        register(columnar_con, hostile_root)
+        write_old_layout_parquet(hostile_root, (*SESSION_IDS, ADVERSARIAL_SESSION))
+        after = duckdb.connect(":memory:")
+        register(after, hostile_root)
         for view in VIEW_NAMES:
-            live = sorted(map(repr, columnar_con.execute(f"SELECT * FROM {view}").fetchall()))
-            assert live == json_rows[view], view
+            live = sorted(map(repr, after.execute(f"SELECT * FROM {view}").fetchall()))
+            assert live == rows[view], view
 
     def test_lake_path_under_a_hostile_corpus_and_lake_root(self, hostile_root: Path) -> None:
         """The corpus name enters the lake as data and a quoted lake root still attaches."""
-        add_columnar(hostile_root, (*SESSION_IDS, ADVERSARIAL_SESSION))
         per_session = duckdb.connect(":memory:")
         register(per_session, hostile_root)
         # Everything but '?', which DuckDB reads as the start of options in
@@ -304,14 +293,10 @@ class TestAdversarialContentIsData:
         for view in VIEW_NAMES:
             query = f"SELECT * FROM {view}"
             rows = sorted(map(repr, con.execute(query).fetchall()))
-            if view in SPINE_VIEW_NAMES:
-                # The spine holds rows only where the lake is read, and the
-                # hostile corpus name reaches its ``corpus`` column as data.
-                assert per_session.execute(query).fetchall() == []
-                if view != "atif_extensions":
-                    assert rows, view
-                    assert all(repr(HOSTILE_ROOT_NAME) in row for row in rows), view
-                continue
+            if view in SPINE_VIEW_NAMES and view != "atif_extensions":
+                # The hostile corpus name reaches the spine's ``corpus`` column as data.
+                assert rows, view
+                assert all(repr(HOSTILE_ROOT_NAME) in row for row in rows), view
             assert rows == sorted(map(repr, per_session.execute(query).fetchall())), view
 
     def test_a_lake_root_with_a_question_mark_is_refused(self, hostile_root: Path) -> None:
@@ -358,7 +343,7 @@ class TestBadDirectoryNamesRegisterNothing:
         finally:
             logger.remove(sink_id)
         assert sources.rejected_session_ids == tuple(sorted(BAD_DIR_NAMES))
-        assert set(sources.json_session_ids) == {*SESSION_IDS, ADVERSARIAL_SESSION}
+        assert set(sources.staged_session_ids) == {*SESSION_IDS, ADVERSARIAL_SESSION}
         rejecting = [w for w in warnings if "Rejecting session dir" in w]
         assert len(rejecting) == len(BAD_DIR_NAMES)
         for name in BAD_DIR_NAMES:
@@ -369,23 +354,17 @@ class TestBadDirectoryNamesRegisterNothing:
         assert ids == {*SESSION_IDS, ADVERSARIAL_SESSION}
         assert not (ids & set(BAD_DIR_NAMES))
 
-    def test_coverage_count_agrees_with_the_registry(self, root_with_bad_dirs: Path) -> None:
-        coverage = columnar_coverage(root_with_bad_dirs)
-        con = duckdb.connect(":memory:")
-        sources = register_raw(con, root_with_bad_dirs)
-        assert coverage == sources.coverage
-        assert coverage.total_sessions == 3
+    def test_a_bad_dir_is_never_handed_to_the_stager(self, root_with_bad_dirs: Path) -> None:
+        asked: list[str] = []
 
-    def test_a_bad_dir_with_columnar_artifacts_is_still_rejected(
-        self, root_with_bad_dirs: Path
-    ) -> None:
+        def stage(ids: Any) -> dict[str, Path]:
+            asked.extend(ids)
+            return {}
+
+        sources = register_raw(duckdb.connect(":memory:"), root_with_bad_dirs, stage_columnar=stage)
         bad = BAD_DIR_NAMES[0]
-        # The producer accepts any id (it escapes it); the registry still refuses the dir.
-        add_columnar(root_with_bad_dirs, (bad,))
-        con = duckdb.connect(":memory:")
-        sources = register_raw(con, root_with_bad_dirs)
         assert bad in sources.rejected_session_ids
-        assert bad not in sources.columnar_session_ids
+        assert not (set(asked) & set(BAD_DIR_NAMES))
         assert all(bad not in str(path) for path in sources.lazy_read_paths)
 
 
@@ -420,9 +399,9 @@ class TestGlobShapedNamesDoNotMultiplyRows:
         _write_session(
             root / "sessions" / name, name, _adversarial_trajectory() | {"session_id": name}
         )
-        for path_label in ("json", "columnar"):
-            if path_label == "columnar":
-                add_columnar(root, tuple(SESSION_IDS))
+        for path_label in ("stored", "beside old-layout parquet"):
+            if path_label != "stored":
+                write_old_layout_parquet(root, tuple(SESSION_IDS))
             con = duckdb.connect(":memory:")
             sources = register(con, root)
             assert sources.rejected_session_ids == (name,), path_label
@@ -439,22 +418,26 @@ class TestGlobShapedNamesDoNotMultiplyRows:
 class TestRemainingSqlLiteralSites:
     """The two statements DuckDB will not prepare; each fails without ``sql_literal``."""
 
-    def test_producer_stamps_a_quoted_session_id_as_data(self, tmp_path: Path) -> None:
+    def test_the_stager_stamps_a_quoted_session_id_as_data(self, tmp_path: Path) -> None:
+        from atif_duck.domain.spine_rows import build_rows
+        from atif_duck.infrastructure.atif_documents import records_from_v1
+        from atif_duck.infrastructure.columnar import ColumnarArtifactProducer
+        from atif_duck.infrastructure.spine_stage import write_staged_spine
+
         session_id = "o'brien'); DROP TABLE x; --"
         session_dir = tmp_path / "staged"
         session_dir.mkdir()
-        ColumnarArtifactProducer().produce(
-            session_dir, session_id=session_id, trajectory=_adversarial_trajectory()
+        records = records_from_v1(_adversarial_trajectory()).records
+        write_staged_spine(build_rows([(records, None)]), session_dir, session_key=session_id)
+        ColumnarArtifactProducer(durable=False).produce_events(
+            session_dir, session_id=session_id, events_path=None
         )
         con = duckdb.connect(":memory:")
-        rows = con.execute(
-            "SELECT session_id_path FROM read_parquet(?)", [str(session_dir / "session.parquet")]
-        ).fetchall()
-        assert rows == [(session_id,)]
-        steps = con.execute(
-            "SELECT DISTINCT session_id FROM read_parquet(?)", [str(session_dir / "steps.parquet")]
-        ).fetchall()
-        assert steps == [(session_id,)]
+        for staged in ("atif_trajectories.parquet", "atif_steps.parquet", "atif_actions.parquet"):
+            rows = con.execute(
+                "SELECT DISTINCT session_id_path FROM read_parquet(?)", [str(session_dir / staged)]
+            ).fetchall()
+            assert rows == [(session_id,)], staged
 
     def test_lance_store_under_a_quoted_path_attaches(self, tmp_path: Path) -> None:
         lance_uri = _write_lance(tmp_path / HOSTILE_ROOT_NAME / "lance")

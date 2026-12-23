@@ -156,10 +156,14 @@ def write_json_zstd_atomic(path: Path, obj: Any, *, compact: bool = False) -> No
     _write_zstd_chunks(path, chunks, size)
 
 
+def write_bytes_zstd_atomic(path: Path, data: bytes) -> None:
+    """Write ``data`` zstd-compressed to ``path`` atomically and durably, one frame that records its size."""
+    _write_zstd_chunks(path, lambda: (data,), len(data))
+
+
 def write_text_zstd_atomic(path: Path, text: str) -> None:
     """Write ``text`` zstd-compressed to ``path`` atomically and durably (see :func:`write_text_atomic`)."""
-    data = text.encode("utf-8")
-    _write_zstd_chunks(path, lambda: (data,), len(data))
+    write_bytes_zstd_atomic(path, text.encode("utf-8"))
 
 
 def replace_dir_atomic(tmp_dir: Path, dst_dir: Path) -> None:

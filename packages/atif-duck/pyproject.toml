@@ -17,10 +17,11 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    # The official ATIF SDK (https://github.com/harbor-framework/atif, Apache-2.0). The lake
-    # loader reads every document through it: format detection, the v1 upgrade, validation
-    # and the built-in canonical action normalizer are its, never ours. The same range harbor
-    # 0.30 and later declare. Imported lazily, inside the loader.
+    # The official ATIF SDK (https://github.com/harbor-framework/atif, Apache-2.0). The one
+    # loader reads every stored document through it, for the lake and for a registration
+    # that reads no lake: format detection, the v1 upgrade, validation and the built-in
+    # canonical action normalizer are its, never ours. The same range harbor 0.30 and later
+    # declare. Imported lazily, inside the loader.
     "atif[pydantic]>=2.0,<2.1",
     "duckdb>=2.0.0,<3",
     "loguru>=0.7.3",
@@ -28,16 +29,18 @@ dependencies = [
     # its batch sizes come from ATIF_SQL_* env vars like every other setting.
     "pydantic>=2.13.2",
     "pydantic-settings>=2.13.1",
-    # The columnar producer streams a session's steps into DuckDB as Arrow
-    # record batches (atif_duck.infrastructure.columnar); imported lazily, so
-    # the query and status paths never load it.
+    # The session-events producer hands a session's events to DuckDB as Arrow
+    # record batches and writes the typed rows to parquet
+    # (atif_duck.infrastructure.columnar); imported lazily, so a connection
+    # that reads the lake never loads it.
     "pyarrow>=23.0.1",
     # DuckDB's Python client imports pytz to materialize TIMESTAMPTZ values
     # (the analytics views carry tz-aware ts/classified_at/detected_at
     # columns); without it every fetch of those columns raises.
     "pytz>=2024.1",
-    # The lake loader decodes compressed trajectories (trajectory.json.zst) in
-    # Python, and reads a compressed artifact's size from its frame header.
+    # The loader decodes a session's compressed document
+    # (trajectory.atif.jsonl.zst, or an ATIF v1 trajectory.json.zst) in Python,
+    # and reads a compressed artifact's size from its frame header.
     "zstandard>=0.25.0",
 ]
 

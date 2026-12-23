@@ -9,11 +9,12 @@ Three things are held here:
   over a session's steps, calls and results, reads of what a person typed, a
   count of a session by its id, and a join on a tool call's id. A change that
   renames, retypes or removes one fails here before it fails there. The same
-  statements run over the per-session readers and over a lake.
-* EXACTNESS. A session the converter wrote reads back from the lake's
-  compatibility relations row for row as the ATIF v1 readers return it: every
-  column of ``v_raw_trajectories``, ``v_raw_steps``, ``v_raw_tool_calls`` and
-  ``v_raw_tool_results``.
+  statements run over the per-session path and over a lake.
+* EXACTNESS. A session stored as an ATIF v1 trajectory reads back from the
+  compatibility relations, on both read paths, row for row as the ATIF v1
+  readers returned it (rows frozen from the last version that had them):
+  every column of ``v_raw_trajectories``, ``v_raw_steps``,
+  ``v_raw_tool_calls`` and ``v_raw_tool_results``.
 * DERIVATION. A document that never was ATIF v1 (a native v2 trajectories
   document with a subagent) fills the same views from the typed v2 fields.
 """
@@ -203,10 +204,18 @@ class TestConsumerContract:
             con.execute("DESCRIBE SELECT session_id, renamed_away FROM steps")
 
 
+#: The rows DuckDB's JSON readers returned for the fixture corpus (the two
+#: Claude Code sessions and the Codex one) from their ATIF v1 trajectories,
+#: every column of the four relations but ``trajectory_path``, which names a
+#: temporary directory. Frozen from the last version that had those readers:
+#: a stored v1 session must read back as exactly these rows.
+V1_READER_ROWS: dict[str, dict[str, list[str]]] = json.loads(
+    (Path(__file__).resolve().parent / "fixtures" / "v1_reader_rows.json").read_text()
+)
+
+
 def _rows(connection: duckdb.DuckDBPyConnection, relation: str) -> list[str]:
-    names = [name for name, _ in RAW_COMPAT_COLUMNS[relation]]
-    if relation == RAW_TOOL_CALLS:
-        names = [name for name in names if not name.startswith("canonical_")]
+    names = V1_READER_ROWS[relation]["columns"]
     return sorted(
         map(repr, connection.execute(f"SELECT {', '.join(names)} FROM {relation}").fetchall())
     )
@@ -216,59 +225,43 @@ class TestExactness:
     @pytest.mark.parametrize(
         "relation", [RAW_TRAJECTORIES, RAW_STEPS, RAW_TOOL_CALLS, RAW_TOOL_RESULTS]
     )
-    def test_the_lake_returns_the_v1_readers_rows(self, tmp_path: Path, relation: str) -> None:
+    @pytest.mark.parametrize("path", ["per-session", "lake"])
+    def test_a_stored_v1_session_reads_as_the_v1_readers_read_it(
+        self, tmp_path: Path, relation: str, path: str
+    ) -> None:
         """Both agents' fixture sessions, every column, through the v1 ingestion path and back."""
         root = build_corpus(tmp_path / "corpus")
         write_codex_session(root)
-        per_session = duckdb.connect(":memory:")
-        register_via(per_session, root, "per-session", skip_vss=True)
-        # A lake of its own, beside the corpus: a shared lake is loaded from
-        # a copy of the corpus, and ``trajectory_path`` names that copy.
-        lake = duckdb.connect(":memory:")
-        register_via(lake, root, "lake", skip_vss=True)
-        expected = _rows(per_session, relation)
-        assert expected
-        assert _rows(lake, relation) == expected
+        connection = duckdb.connect(":memory:")
+        register_via(connection, root, path, skip_vss=True)
+        assert _rows(connection, relation) == V1_READER_ROWS[relation]["rows"]
 
-    @pytest.mark.parametrize("relation", [RAW_TRAJECTORIES, RAW_STEPS])
-    def test_a_cached_count_above_the_input_count_reads_back(
-        self, tmp_path: Path, relation: str
-    ) -> None:
-        """A v1 producer that counts input without its cached part keeps its cached count.
+    def test_the_frozen_rows_cover_every_column_but_the_path(self) -> None:
+        for relation, columns in RAW_COMPAT_COLUMNS.items():
+            names = [
+                name
+                for name, _ in columns
+                if not name.startswith("canonical_") and name != "trajectory_path"
+            ]
+            assert V1_READER_ROWS[relation]["columns"] == names, relation
+            assert V1_READER_ROWS[relation]["rows"], relation
 
-        ATIF v2 makes ``input_tokens`` include the cached tokens, so the SDK's
-        upgrade does not promote a v1 ``cached_tokens`` larger than
-        ``prompt_tokens``: it sets the number aside under the v1 extension.
-        The compatibility relations read it from there, so the session
-        answers what its v1 file says.
-        """
-        trajectory = codex_trajectory()
-        metered = [step for step in trajectory["steps"] if step.get("metrics")]
-        metered[0]["metrics"].update(prompt_tokens=2, cached_tokens=10_574)
-        trajectory["final_metrics"].update(total_prompt_tokens=1_102, total_cached_tokens=11_574)
-        root = tmp_path / "corpus"
-        write_codex_session(root, trajectory)
-        per_session = duckdb.connect(":memory:")
-        register_via(per_session, root, "per-session", skip_vss=True)
-        lake = duckdb.connect(":memory:")
-        register_via(lake, root, "lake", skip_vss=True)
-        expected = _rows(per_session, relation)
-        assert any("10574" in row or "11574" in row for row in expected)
-        assert _rows(lake, relation) == expected
-
-    def test_the_canonical_columns_are_filled_only_from_the_lake(
+    def test_both_read_paths_carry_the_canonical_kind(
         self, corpus_root: Path, shared_lakes_dir: Path
     ) -> None:
-        per_session = duckdb.connect(":memory:")
-        register_via(per_session, corpus_root, "per-session", skip_vss=True)
-        lake = duckdb.connect(":memory:")
-        register_via(lake, corpus_root, "lake", lakes_dir=shared_lakes_dir, skip_vss=True)
-        query = f"SELECT count(*), count(canonical_type) FROM {RAW_TOOL_CALLS}"
-        total, typed = per_session.execute(query).fetchone() or (0, 0)
-        assert (total > 0, typed) == (True, 0)
-        lake_total, lake_typed = lake.execute(query).fetchone() or (0, 0)
-        assert lake_total == total
-        assert lake_typed > 0
+        counts = []
+        for path in ("per-session", "lake"):
+            connection = duckdb.connect(":memory:")
+            register_via(connection, corpus_root, path, lakes_dir=shared_lakes_dir, skip_vss=True)
+            counts.append(
+                connection.execute(
+                    f"SELECT count(*), count(canonical_type) FROM {RAW_TOOL_CALLS}"
+                ).fetchone()
+            )
+        assert counts[0] == counts[1]
+        assert counts[0] is not None
+        assert counts[0][0] > 0
+        assert counts[0][1] > 0
 
 
 def _document_lake(
@@ -367,14 +360,28 @@ class TestNativeDocuments:
         assert _all(con, "SELECT count(*) FROM sessions") == [(1,)]
         assert _all(con, "SELECT count(*) FROM atif_steps") == [(4,)]
 
-    def test_the_per_session_readers_leave_a_document_session_out(self, tmp_path: Path) -> None:
-        """Without a lake a v2 document session is skipped, and the spine views bind empty."""
+    def test_a_document_session_reads_the_same_without_a_lake(self, tmp_path: Path) -> None:
+        """One loader: a v2 document beside v1 sessions is read on the per-session path too."""
         root = build_corpus(tmp_path / "corpus")
-        write_document_sessions(root, REFERENCE_TRAJECTORIES)
-        connection = duckdb.connect(":memory:")
-        register(connection, root, skip_vss=True)
-        assert _all(connection, "SELECT count(*) FROM sessions") == [(len(SESSION_IDS),)]
-        assert _all(connection, "SELECT count(*) FROM atif_steps") == [(0,)]
+        documents = write_document_sessions(root, REFERENCE_TRAJECTORIES)
+        per_session = duckdb.connect(":memory:")
+        sources = register_via(per_session, root, "per-session", skip_vss=True)
+        assert sources.staged_session_ids == tuple(sorted([*SESSION_IDS, *documents]))
+        lake = duckdb.connect(":memory:")
+        register_via(lake, root, "lake", skip_vss=True)
+        assert _all(per_session, "SELECT count(*) FROM sessions") == [(len(SESSION_IDS) + 1,)]
+        for view in (
+            "sessions",
+            "steps",
+            "tool_calls",
+            "tool_results",
+            "atif_steps",
+            "atif_actions",
+        ):
+            query = f"SELECT * FROM {view} ORDER BY ALL"
+            rows = _all(per_session, query)
+            assert rows, view
+            assert _all(lake, query) == rows, view
 
 
 def _tokens(prompt: int, completion: int, cost: float) -> dict[str, Any]:
@@ -728,6 +735,31 @@ class TestToolOutcomes:
             (None,)
         ]
         assert _all(con, "SELECT count(*) FROM tool_calls") == [(4,)]
+
+    def test_a_call_that_returned_nothing_is_a_result_and_one_that_never_returned_is_not(
+        self, tmp_path: Path
+    ) -> None:
+        document = [
+            META_RECORD,
+            trajectory_record("returns", "root"),
+            step_record(
+                "returns",
+                "root",
+                1,
+                actions=[
+                    tool_action("returned-nothing", output=None, end_time="2026-11-02T12:00:05Z"),
+                    tool_action("never-returned", output=None),
+                ],
+            ),
+        ]
+        con, _ = _document_lake(tmp_path, records={"returns": document})
+        assert _all(con, "SELECT tool_use_id FROM tool_calls ORDER BY 1") == [
+            ("never-returned",),
+            ("returned-nothing",),
+        ]
+        assert _all(con, "SELECT tool_use_id, content, is_error FROM tool_results") == [
+            ("returned-nothing", None, None)
+        ]
 
 
 _OURS = "io.github.laithalsaadoon.atif-sql"

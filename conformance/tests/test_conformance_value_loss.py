@@ -29,16 +29,19 @@ from conformance_helpers import (
     write_records,
 )
 
+from atif_conformance.conversion import StepOrigins
+from atif_conformance.legs import convert as convert_leg
 from atif_conformance.model import Point, Result, Status
 from atif_conformance.report import EXIT_DRIFT, EXIT_NOT_RUN, EXIT_PASS, Report
 from atif_conformance.runner import run
 from atif_conformance.scan import OwnHistory, own_history
-from atif_converter.domain import codex_conversion
+from atif_conformance.values import Carried
 from atif_converter.domain.agents import AgentSource
-from atif_converter.domain.codex_fidelity import own_records
+from atif_converter.domain.codex_fidelity import inherited_record_flags
+from atif_converter.domain.v2 import codex as codex_emitter
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
 _ALLOWLIST = "conformance/known_shapes.json"
 _DOMAIN = "packages/atif-converter/src/atif_converter/domain"
@@ -105,7 +108,7 @@ def test_a_renamed_model_member_of_a_claude_code_message(tmp_path: Path) -> None
     assert "claude_code.nested_keys.assistant.message" in _wheres(rows["keys"])
     # No model, so no step can be priced, and the row no longer reads as "every model priced".
     assert any("used tokens and name no model" in line for line in rows["price"].evidence)
-    assert rows["price"].fix_here[0].file == f"{_DOMAIN}/claude_code_conversion.py"
+    assert rows["price"].fix_here[0].file == f"{_DOMAIN}/v2/claude_code.py"
     assert any(line.startswith("no agent step names a model") for line in rows["values"].evidence)
     # The conversion and the validator see nothing wrong, which is why the rows above exist.
     assert rows["convert"].status is Status.PASS
@@ -129,9 +132,63 @@ def test_a_renamed_text_member_of_a_codex_message_block(tmp_path: Path) -> None:
     assert "codex.content_block_keys.output_text" in _wheres(rows["keys"])
     lost = "\n".join(rows["values"].evidence)
     assert "no agent step carries answer text" in lost
-    assert "no user or system step carries text" in lost
-    assert rows["values"].fix_here[0].file == f"{_DOMAIN}/codex_conversion.py"
+    # Two of the rollouts were compacted, and a compaction is a system step whose text is
+    # its summary: system steps with text are still there. The seven steps the user and
+    # developer messages made are the ones that lost theirs.
+    assert "no user or system step carries text" not in lost
+    assert "no user or system step made from a message carries text, in 7 of them" in lost
+    assert rows["values"].fix_here[0].file == f"{_DOMAIN}/v2/codex.py"
     assert rows["validate"].status is Status.PASS
+
+
+@pytest.mark.parametrize("agent", list(AgentSource))
+def test_a_renamed_timestamp_member_of_every_record(tmp_path: Path, agent: AgentSource) -> None:
+    if agent is AgentSource.CLAUDE_CODE:
+        root, pattern = copy_claude_fixtures(tmp_path / "sessions"), "*.jsonl"
+    else:
+        root, pattern = copy_codex_fixtures(tmp_path / "sessions"), CODEX_ROLLOUT_GLOB
+
+    def rename(record: dict[str, Any]) -> None:
+        if "timestamp" in record:
+            record["time"] = record.pop("timestamp")
+
+    _rewrite(root, pattern, rename)
+    report = _run(tmp_path, agent, root)
+    rows = _by_check(report)
+    assert _drift(report) == {"keys", "values"}, report.to_markdown()
+    assert any(line.startswith("top_level_keys: `time` on ") for line in rows["keys"].evidence)
+    # The conversion stamps a record that states no time, so every step has a timestamp and
+    # the document is valid: the row says that none of those times is the session's.
+    steps = sum(1 for line in rows["values"].evidence if "are stamped at the epoch" in line)
+    assert steps == 1, rows["values"].evidence
+    assert rows["values"].evidence[0].startswith("no step carries a time of its own: all ")
+    assert "no step carries a timestamp" not in "\n".join(rows["values"].evidence)
+    assert rows["validate"].status is Status.PASS
+
+
+class TestWhatOnlyTheDocumentShows:
+    """The kinds the conversion fills in for a step that lost them, read from the document."""
+
+    def test_steps_stamped_at_the_epoch_are_a_kind_only_when_every_step_is(self) -> None:
+        carried = Carried(steps=4, steps_with_timestamp=4)
+        (line,) = convert_leg._origin_kinds(carried, StepOrigins(steps=4, steps_at_epoch=4))
+        assert line.startswith("no step carries a time of its own: all 4 are stamped at the epoch")
+        # One session that starts with a record with no time is not a set that lost its times.
+        assert convert_leg._origin_kinds(carried, StepOrigins(steps=4, steps_at_epoch=3)) == []
+        assert convert_leg._origin_kinds(Carried(), StepOrigins()) == []
+
+    def test_message_steps_without_text_are_said_once(self) -> None:
+        lost = StepOrigins(steps=5, message_steps=3, message_steps_with_text=0)
+        # A compaction's summary is the one text a user or system step holds.
+        with_summary = Carried(steps=5, other_steps=4, other_steps_with_text=1)
+        assert convert_leg._origin_kinds(with_summary, lost) == [
+            "no user or system step made from a message carries text, in 3 of them"
+        ]
+        # No user or system step holds text at all: the counts already say so.
+        without = Carried(steps=5, other_steps=3, other_steps_with_text=0)
+        assert convert_leg._origin_kinds(without, lost) == []
+        kept = StepOrigins(steps=5, message_steps=3, message_steps_with_text=1)
+        assert convert_leg._origin_kinds(with_summary, kept) == []
 
 
 def test_renamed_members_of_a_codex_token_count(tmp_path: Path) -> None:
@@ -307,7 +364,8 @@ class TestASubagentRolloutHoldsItsOwnTurnsOnly:
 
     The fixture states where its own history starts. The tool reads that
     boundary with its own reader, so a conversion that stops cutting there, or
-    cuts somewhere else, is a ``values`` row and not a pass.
+    cuts somewhere else, is a ``values`` row and not a pass. The cut is planted
+    where the ATIF v2 emitter takes it from.
     """
 
     def test_the_tools_reader_finds_the_boundary_and_both_sides_of_it(self, tmp_path: Path) -> None:
@@ -345,40 +403,76 @@ class TestASubagentRolloutHoldsItsOwnTurnsOnly:
     def test_a_conversion_that_keeps_the_parents_turns_is_drift(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        def keeps_everything(records: list[Any]) -> list[Any]:
-            return records
+        def keeps_everything(_records: Sequence[Any]) -> list[bool] | None:
+            """States no cut, as for a rollout that is not a sub-agent's."""
+            return None
 
-        monkeypatch.setattr(codex_conversion, "own_records", keeps_everything)
+        monkeypatch.setattr(codex_emitter, "inherited_record_flags", keeps_everything)
         root = copy_codex_fixtures(tmp_path / "sessions")
         report = _run(tmp_path, AgentSource.CODEX, root)
         rows = _by_check(report)
         assert _drift(report) == {"values"}, report.to_markdown()
         (line,) = [text for text in rows["values"].evidence if _SUBAGENT_ROLLOUT in text]
-        assert "2 user and system step(s)" in line
+        assert "2 user and system step(s) made from a message" in line
         assert "hold 1 such message(s)" in line
         assert "starts at ordinal 4, and 3 record(s) below it" in line
-        assert f"{_DOMAIN}/codex_fidelity.py" in {fix.file for fix in rows["values"].fix_here}
+        assert [fix.file for fix in rows["values"].fix_here] == [
+            f"{_DOMAIN}/v2/codex.py",
+            f"{_DOMAIN}/codex_fidelity.py",
+        ]
         assert "inherited_record_flags" in _wheres(rows["values"])
 
     def test_a_conversion_that_cuts_too_much_is_drift(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        def keeps_only_the_first(records: list[Any]) -> list[Any]:
+        def cuts_the_own_prompt_too(records: Sequence[Any]) -> list[bool] | None:
             """Cuts the sub-agent's own prompt with the prefix: only its answer is left."""
-            kept = own_records(records)
-            if kept is records:
-                return records
-            return [record for record in kept if record.get("ordinal") != 6]
+            flags = inherited_record_flags(records)
+            if flags is None:
+                return None
+            return [
+                inherited or (isinstance(record, dict) and record.get("ordinal") == 6)
+                for record, inherited in zip(records, flags, strict=True)
+            ]
 
-        monkeypatch.setattr(codex_conversion, "own_records", keeps_only_the_first)
+        monkeypatch.setattr(codex_emitter, "inherited_record_flags", cuts_the_own_prompt_too)
         root = copy_codex_fixtures(tmp_path / "sessions")
         report = _run(tmp_path, AgentSource.CODEX, root)
         assert "values" in _drift(report), report.to_markdown()
         (line,) = [
             text for text in _by_check(report)["values"].evidence if _SUBAGENT_ROLLOUT in text
         ]
-        assert "0 user and system step(s)" in line
+        assert "0 user and system step(s) made from a message" in line
         assert "hold 1 such message(s)" in line
+
+    def test_a_compaction_in_the_rollouts_own_history_is_no_prompt_of_its_parents(
+        self, tmp_path: Path
+    ) -> None:
+        # A compaction is a system step no message made. Counted with the prompts, a
+        # sub-agent that was compacted would read as one that kept a turn of its parent's.
+        root = copy_codex_fixtures(tmp_path / "sessions")
+        path = root / _SUBAGENT_ROLLOUT
+        records = read_records(path)
+        records.append(
+            {
+                "timestamp": "2026-01-04T00:00:09.000Z",
+                "type": "compacted",
+                "ordinal": 10,
+                "payload": {"message": "A made-up summary.", "replacement_history": []},
+            }
+        )
+        write_records(path, records)
+        assert own_history(path, AgentSource.CODEX) == OwnHistory(
+            start=4, inherited=3, own_prompts=1
+        )
+        report = _run(tmp_path, AgentSource.CODEX, root)
+        assert report.exit_code == EXIT_PASS, report.to_markdown()
+        values = _by_check(report)["values"]
+        assert values.status is Status.PASS
+        assert any(
+            line.startswith("1 sub-agent rollout(s) state where their own history starts")
+            for line in values.evidence
+        )
 
     def test_the_fixture_as_it_is_passes_and_the_row_says_what_it_checked(
         self, tmp_path: Path

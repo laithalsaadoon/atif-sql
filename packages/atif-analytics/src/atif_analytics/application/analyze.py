@@ -147,9 +147,10 @@ def run_analyze(
     ``skip_*`` flags subtract individual stages, ``narrate`` adds the
     narrate stage after them, and ``review`` adds the review stage after
     that. ``source`` is where session
-    data comes from (atif-cli passes the lake's when the lake holds the
-    corpus); the default reads the per-session files. The summary's
-    ``session_source`` names which one ran.
+    data comes from: atif-cli passes the lake's when the lake holds the
+    corpus, and the one that stages each session from its stored document
+    otherwise. There is no default (this package parses no stored document).
+    The summary's ``session_source`` names which one ran.
 
     Raises :class:`~atif_models.domain.ports.ProviderMisconfigured` when a
     model host rejects a stage's calls for a reason no retry can fix (a

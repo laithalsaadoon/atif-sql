@@ -25,6 +25,7 @@ values, and a scan uses them for names alone.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,8 @@ from atif_conformance.allowlist import (
 )
 from atif_converter.application.convert_and_audit import convert_and_audit
 from atif_converter.application.convert_codex import convert_codex_and_audit
+from atif_converter.application.emit_claude_code import emit_claude_code_v2
+from atif_converter.application.emit_codex import emit_codex_v2
 from atif_converter.domain.agents import AgentSource
 from atif_converter.domain.codex_fidelity import (
     CODEX_CONVERTIBLE_ITEM_TYPES,
@@ -50,7 +53,7 @@ from atif_converter.domain.codex_fidelity import (
     CodexRecordType,
 )
 from atif_converter.domain.codex_nested_calls import NESTED_CALL_ITEM_TYPES
-from atif_converter.domain.fidelity import CONVERTIBLE_RECORD_TYPES, RecordType
+from atif_converter.domain.fidelity import CONVERTIBLE_RECORD_TYPES, LossReport, RecordType
 from atif_converter.domain.session_events import (
     CLAUDE_ATTACHMENT_TYPES,
     CLAUDE_SYSTEM_SUBTYPES,
@@ -333,7 +336,11 @@ class TestClaudeCodeAgreesWithTheCode:
             captured = is_claude_session_event(_claude_attachment(name[:-1] + "probe"))
             assert (disposition is Disposition.CAPTURED) == captured, name
 
-    def test_the_loss_report_names_every_listed_type_and_no_other(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("use_case", [emit_claude_code_v2, convert_and_audit])
+    def test_the_loss_report_names_every_listed_type_and_no_other(
+        self, tmp_path: Path, use_case: Callable[[Path], tuple[Any, LossReport]]
+    ) -> None:
+        """Of the ATIF v2 use case, which is what a corpus stores, and of the ATIF v1 one."""
         names = _exact_names(_CLAUDE, "record_types")
         records: list[dict[str, Any]] = [
             {
@@ -360,7 +367,7 @@ class TestClaudeCodeAgreesWithTheCode:
         session = tmp_path / "33333333-3333-3333-3333-333333333333.jsonl"
         session.write_text("".join(json.dumps(record) + "\n" for record in records))
 
-        _result, report = convert_and_audit(session)
+        _result, report = use_case(session)
 
         counts = {record_type.value: count for record_type, count in report.record_counts.items()}
         assert counts == {**dict.fromkeys(names, 1), "other": 1}
@@ -421,7 +428,11 @@ class TestCodexAgreesWithTheCode:
     def test_every_captured_item_type_is_listed(self) -> None:
         assert set(_CODEX.names["item_types"]) >= CODEX_COMPLETED_ITEM_TYPES
 
-    def test_the_loss_report_names_every_listed_type_and_no_other(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("use_case", [emit_codex_v2, convert_codex_and_audit])
+    def test_the_loss_report_names_every_listed_type_and_no_other(
+        self, tmp_path: Path, use_case: Callable[[Path], tuple[Any, LossReport]]
+    ) -> None:
+        """Of the ATIF v2 use case, which is what a corpus stores, and of the ATIF v1 one."""
         names = _exact_names(_CODEX, "record_types")
         fixture = codex_fixture_records()
         present = {record["type"] for record in fixture}
@@ -432,7 +443,7 @@ class TestCodexAgreesWithTheCode:
         ]
         rollout = write_codex_rollout(tmp_path / "sessions", records)
 
-        _result, report = convert_codex_and_audit(rollout)
+        _result, report = use_case(rollout)
 
         counts = {record_type.value: count for record_type, count in report.record_counts.items()}
         assert set(counts) == {*names, "other"}

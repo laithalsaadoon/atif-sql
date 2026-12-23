@@ -8,9 +8,15 @@ Two corpora are materialized once for the module and loaded into one lake:
   only a tool call and its result, one closing message), a short session
   whose id shares the long one's first block, so a prefix can be ambiguous,
   and a session of Bash results that Claude Code recorded with their
-  structured copy, so the stored text holds a ``[stdout]`` block;
+  structured copy;
 * ``corpus-two`` holds one short session, so a step reference can name a
   corpus other than the selected one.
+
+A third corpus, ``corpus-legacy``, in a lake of its own, holds that session
+of Bash results as an earlier version stored it: an ATIF v1 trajectory, in
+which the conversion appended the structured copy to each result, so the
+stored text holds a ``[stdout]`` block. The document stored now holds each
+result once.
 
 One tool result in the long session is far over the default character
 budget and one is flagged as an error. The pure parts (references, window
@@ -30,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from cli_fixtures import to_legacy_layout
 from loguru import logger
 
 from atif_cli.app import app, materialize, query
@@ -74,7 +81,9 @@ ERROR_STEP = 6
 CLOSING = "all done, the summary is under [step 99] above"
 
 #: The session whose Bash results carry Claude Code's structured copy, and the
-#: step each case is. The stored text of each is in ``STORED``.
+#: step each case is. ``STORED`` is the text an ATIF v1 trajectory holds for
+#: each, and ``RESULTS`` the result's own content, which is what the document
+#: stored now holds.
 REPEATS = "cccc3333-0000-4000-8000-000000000004"
 SAME_STEP = 2
 STDERR_STEP = 3
@@ -91,6 +100,14 @@ STORED = {
     FAILED_STEP: "1 failed\n\n[stdout]\n1 failed\n\n[error] tool reported failure",
     LONG_REPEAT_STEP: f"{LONG_OUTPUT}\n\n[stdout]\n{LONG_OUTPUT}",
     STRUCTURED_STEP: 'one line\n\n[metadata] {"type": "text", "file": {"content": "one line"}}',
+}
+RESULTS = {
+    SAME_STEP: "alpha\nbeta",
+    STDERR_STEP: "built\nwarning: slow",
+    PREVIEW_STEP: PREVIEW,
+    FAILED_STEP: "1 failed",
+    LONG_REPEAT_STEP: LONG_OUTPUT,
+    STRUCTURED_STEP: "one line",
 }
 
 _STALE_NS = 3_000 * 1_000_000_000
@@ -195,12 +212,17 @@ def _bash_output(stdout: str, stderr: str = "") -> dict[str, Any]:
 def _repeats_session(sid: str) -> list[dict[str, Any]]:
     """Step 1 a user turn, then one tool call a step, each result with its structured copy."""
     results: list[tuple[str, str, Any, bool]] = [
-        ("Bash", "alpha\nbeta", _bash_output("alpha\nbeta\n"), False),
-        ("Bash", "built\nwarning: slow", _bash_output("built\n", "warning: slow\n"), False),
-        ("Bash", PREVIEW, _bash_output("row 1\nrow 2\nrow 3\n"), False),
-        ("Bash", "1 failed", _bash_output("1 failed\n"), True),
-        ("Bash", LONG_OUTPUT, _bash_output(LONG_OUTPUT), False),
-        ("Read", "one line", {"type": "text", "file": {"content": "one line"}}, False),
+        ("Bash", RESULTS[SAME_STEP], _bash_output("alpha\nbeta\n"), False),
+        ("Bash", RESULTS[STDERR_STEP], _bash_output("built\n", "warning: slow\n"), False),
+        ("Bash", RESULTS[PREVIEW_STEP], _bash_output("row 1\nrow 2\nrow 3\n"), False),
+        ("Bash", RESULTS[FAILED_STEP], _bash_output("1 failed\n"), True),
+        ("Bash", RESULTS[LONG_REPEAT_STEP], _bash_output(LONG_OUTPUT), False),
+        (
+            "Read",
+            RESULTS[STRUCTURED_STEP],
+            {"type": "text", "file": {"content": "one line"}},
+            False,
+        ),
     ]
     events = [_user("r-u0", None, sid, 0, "build it and show me the output")]
     parent = "r-u0"
@@ -242,12 +264,15 @@ def _write_session(source_root: Path, sid: str, events: list[dict[str, Any]]) ->
 
 
 class Built:
-    """The module's two corpora and the lake that holds them."""
+    """The module's corpora and the lakes that hold them."""
 
     def __init__(self, base: Path) -> None:
         self.one = base / "corpus-one"
         self.two = base / "corpus-two"
         self.lake = base / "lake"
+        #: ``REPEATS`` alone, stored as an ATIF v1 trajectory, and its own lake.
+        self.legacy = base / "corpus-legacy"
+        self.legacy_lake = base / "lake-legacy"
 
 
 @pytest.fixture(scope="module")
@@ -270,6 +295,14 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> Built:
         materialize(source_root=source_one, corpus_root=made.one, fmt=OutputFormat.JSON)
         materialize(source_root=source_two, corpus_root=made.two, fmt=OutputFormat.JSON)
         rebuild(corpus_root=[made.one, made.two], fmt=OutputFormat.JSON)
+        # The session an earlier version stored: converted, rewritten into the
+        # ATIF v1 trajectory of that version, then loaded into a lake of its own.
+        source_legacy = base / "src-legacy" / "projects"
+        _write_session(source_legacy, REPEATS, _repeats_session(REPEATS))
+        patch.setenv("ATIF_SQL_LAKE_ROOT", str(made.legacy_lake))
+        materialize(source_root=source_legacy, corpus_root=made.legacy, fmt=OutputFormat.JSON)
+        to_legacy_layout(made.legacy, REPEATS, parquet=False, plain=False)
+        rebuild(corpus_root=[made.legacy], fmt=OutputFormat.JSON)
     return made
 
 
@@ -503,7 +536,7 @@ def _row(*contents: str) -> tuple[Any, ...]:
 
 
 class TestStdoutRepeat:
-    """The ``[stdout]`` block the Claude Code converter writes after a Bash result."""
+    """The ``[stdout]`` block the ATIF v1 conversion wrote after a Claude Code Bash result."""
 
     def test_a_block_that_repeats_the_result_is_left_out(self) -> None:
         assert collapse_stdout_repeat("alpha\nbeta\n\n[stdout]\nalpha\nbeta") == "alpha\nbeta"
@@ -859,6 +892,22 @@ def _result(payload: dict[str, Any], step_id: int) -> dict[str, Any]:
 
 
 class TestRepeatedResults:
+    """A session stored as an ATIF v1 trajectory, whose results hold the ``[stdout]`` block."""
+
+    @pytest.fixture(autouse=True)
+    def _stored_as_atif_v1(  # pyright: ignore[reportUnusedFunction]
+        self, built: Built, _selected: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """These tests read ``corpus-legacy`` through its own lake."""
+        del _selected
+        monkeypatch.setenv("ATIF_SQL_LAKE_ROOT", str(built.legacy_lake))
+        monkeypatch.setenv("ATIF_SQL_CORPUS_ROOT", str(built.legacy))
+
+    def test_the_session_is_stored_as_an_atif_v1_trajectory(self, built: Built) -> None:
+        stored = sorted(path.name for path in (built.legacy / "sessions" / REPEATS).iterdir())
+        assert "trajectory.json.zst" in stored
+        assert "trajectory.atif.jsonl.zst" not in stored
+
     def test_json_carries_the_stored_text_and_flags_the_repeat(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -1012,6 +1061,57 @@ class TestRepeatedResults:
             (output, False)
         ]
         assert f"] {output}\n" in _text(capsys, session_id, **window)
+
+
+class TestResultsOfAStoredDocument:
+    """The document stored now holds a result once: its own content, and no ``[stdout]`` block."""
+
+    def test_json_carries_each_result_once_and_flags_no_repeat(
+        self, built: Built, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        stored = sorted(path.name for path in (built.one / "sessions" / REPEATS).iterdir())
+        assert "trajectory.atif.jsonl.zst" in stored
+        payload = _read(capsys, REPEATS, full=True)
+        assert {step_id: _result(payload, step_id)["content"] for step_id in RESULTS} == RESULTS
+        assert {_result(payload, step_id)["stdout_repeat"] for step_id in RESULTS} == {False}
+        assert _result(payload, FAILED_STEP)["is_error"] is True
+        (same,) = [step for step in payload["steps"] if step["step_id"] == SAME_STEP]
+        assert same["chars"] == len(same["tool_calls"][0]["arguments"]) + len(RESULTS[SAME_STEP])
+
+    def test_text_prints_each_result_once(self, capsys: pytest.CaptureFixture[str]) -> None:
+        text = _text(capsys, REPEATS, from_step=SAME_STEP, to_step=FAILED_STEP)
+        assert "[stdout]" not in text
+        assert "[stderr]" not in text
+        assert "[error] tool reported failure" not in text
+        assert text.splitlines()[2:-1] == [
+            f"[step {SAME_STEP}]",
+            '[tool_use:Bash 2026-08-22T00:00:02.000Z] {"n":1}',
+            "[tool_result toolu_r1 2026-08-22T00:00:02.000Z] alpha",
+            "beta",
+            f"[step {STDERR_STEP}]",
+            '[tool_use:Bash 2026-08-22T00:00:04.000Z] {"n":2}',
+            "[tool_result toolu_r2 2026-08-22T00:00:04.000Z] built",
+            "warning: slow",
+            f"[step {PREVIEW_STEP}]",
+            '[tool_use:Bash 2026-08-22T00:00:06.000Z] {"n":3}',
+            "[tool_result toolu_r3 2026-08-22T00:00:06.000Z] <persisted-output>",
+            "row 1",
+            "</persisted-output>",
+            f"[step {FAILED_STEP}]",
+            '[tool_use:Bash 2026-08-22T00:00:08.000Z] {"n":4}',
+            "[tool_result toolu_r4 2026-08-22T00:00:08.000Z error] 1 failed",
+        ]
+
+    def test_the_uuid_of_a_results_record_finds_the_step_that_holds_its_call(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The document names a result's record on the action, not among the step's own."""
+        assert _ids(_read(capsys, REPEATS, uuid="r-a1", context=0)) == [SAME_STEP]
+        assert _ids(_read(capsys, REPEATS, uuid="r-r1", context=0)) == [SAME_STEP]
+        assert _fails(capsys, REPEATS, uuid="r-r9")[:2] == (65, "step_not_found")
+
+    def test_a_no_lake_read_finds_it_too(self, capsys: pytest.CaptureFixture[str]) -> None:
+        assert _ids(_read(capsys, REPEATS, uuid="r-r1", context=0, lake=False)) == [SAME_STEP]
 
 
 class TestReferences:

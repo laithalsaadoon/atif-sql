@@ -139,7 +139,7 @@ tells a reviewed session with no finding from one no review has read.
 every macro with its signature, each with what it `requires`. It reads a static catalog, so it opens
 no corpus, and its output ends by pointing at `examples` and `describe`. `atif-sql examples` prints
 a runnable statement per view and per macro. Each is tested, so copy one before you adapt it. Filter
-with `--requires core|analytics|vss|text|lake` and `--category view|table-macro|scalar-macro|hop`: a
+with `--requires core|analytics|vss|text` and `--category view|table-macro|scalar-macro|hop`: a
 `hop` goes from a hit, or from a story, to its steps in one statement. `search_text` is the ranking
 behind `search`: call it in a statement that joins or filters its hits. `atif-sql describe <view>` opens
 the corpus for one view and prints its columns, its row count, the span of its first timestamp

@@ -20,8 +20,9 @@ because it resolves its lake root from the environment and this tool passes
 every root explicitly.
 
 WHAT LANDED is read back from the corpus: which sessions have a directory
-and a stored trajectory, and whether each stored trajectory is the document
-the converter wrote for that session.
+and a stored document, and whether each stored document is the one the
+converter wrote for that session, record for record
+(:func:`differing_records`).
 """
 
 from __future__ import annotations
@@ -29,9 +30,10 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from atif_cli.converter_adapter import RealConverter
+from atif_conformance.conversion import document_records, read_document
 from atif_conformance.evidence import quoted
 from atif_converter.domain.atif import UPSTREAM_VERSION
 from atif_converter.domain.schema_version import CONVERTER_SCHEMA_VERSION
@@ -39,7 +41,7 @@ from atif_corpus.application.materialize import materialize
 from atif_corpus.domain.agents import AgentSource as CorpusAgentSource
 from atif_corpus.domain.ports import ConversionOutput
 from atif_corpus.domain.source_layout import layout_for
-from atif_duck.domain.artifacts import TRAJECTORY_JSON
+from atif_duck.domain.artifacts import TRAJECTORY_ATIF_JSONL, TRAJECTORY_JSON
 from atif_duck.infrastructure.lake import DuckLakeSessionSink
 from atif_duck.infrastructure.stored_artifacts import read_bytes, stored_artifact
 
@@ -130,31 +132,44 @@ def materialize_corpus(
     )
 
 
+def stored_document(corpus_root: Path, session_id: str) -> bytes | None:
+    """The bytes of the document a corpus stores for a session, or ``None`` when it stores none."""
+    session_dir = corpus_root / "sessions" / session_id
+    stored = stored_artifact(session_dir, TRAJECTORY_ATIF_JSONL) or stored_artifact(
+        session_dir, TRAJECTORY_JSON
+    )
+    return None if stored is None else read_bytes(stored)
+
+
 def stored_trajectory(corpus_root: Path, session_id: str) -> dict[str, Any] | None:
-    """The trajectory a corpus stores for a session, or ``None`` when it stores none."""
-    stored = stored_artifact(corpus_root / "sessions" / session_id, TRAJECTORY_JSON)
-    if stored is None:
-        return None
-    document = json.loads(read_bytes(stored))
-    return document if isinstance(document, dict) else None
+    """What a corpus stores for a session, as the object the checks read, or ``None`` when it stores nothing.
+
+    The stored document is the session's ATIF v2 trajectories document, read
+    as :func:`atif_conformance.conversion.read_document` reads one; a document
+    that arrived as an ATIF v1 trajectory is that trajectory.
+    """
+    data = stored_document(corpus_root, session_id)
+    return None if data is None else read_document(data)
 
 
 class DocumentConverter:
     """A converter port that converts nothing: each source file already is an ATIF document.
 
-    It hands the document to the corpus writer with an empty loss report and
-    no edges or events, so the corpus holds ATIF that no transcript and no
-    conversion of this repository stands behind.
+    It hands the document to the corpus writer as it is, with an empty loss
+    report and no edges or events, so the corpus holds ATIF that no
+    transcript and no conversion of this repository stands behind. The loader
+    recognizes a document by its first line, so an ATIF v1 trajectory stored
+    this way is read through the v1 ingestion path.
     """
 
     def convert(self, session_jsonl: Path, *, archive_dir: Path | None = None) -> ConversionOutput:
         """The document in ``session_jsonl`` as the artifacts of one session."""
         del archive_dir
-        document = json.loads(session_jsonl.read_text(encoding="utf-8"))
-        if not isinstance(document, dict):
+        data = session_jsonl.read_bytes()
+        if not isinstance(json.loads(data), dict):
             msg = f"{session_jsonl.name} does not hold one JSON object"
             raise TypeError(msg)
-        return ConversionOutput(trajectory_dict=document, loss_report_dict={}, edges_lines=[])
+        return ConversionOutput(trajectory_document=data, loss_report_dict={}, edges_lines=[])
 
 
 def write_documents(documents: Mapping[str, Mapping[str, Any]], source_root: Path) -> Path:
@@ -173,6 +188,54 @@ def differing_keys(stored: Mapping[str, Any], expected: Mapping[str, Any]) -> li
     return sorted(key for key in {*stored, *expected} if stored.get(key) != expected.get(key))
 
 
+def _object(value: object) -> dict[str, Any] | None:
+    return cast("dict[str, Any]", value) if isinstance(value, dict) else None
+
+
+def _record_kind(record: dict[str, Any] | None) -> str:
+    kind = record.get("type") if record is not None else None
+    return kind if isinstance(kind, str) else "untyped"
+
+
+def _record_difference(number: int, stored: object, expected: object) -> str:
+    """Where one record differs from the one expected in its place, without a value of either."""
+    ours, theirs = _object(stored), _object(expected)
+    kind = _record_kind(theirs)
+    if ours is None or theirs is None or _record_kind(ours) != kind:
+        return f"record {number} is a `{_record_kind(ours)}` record and the converter's a `{kind}`"
+    body, wanted = _object(ours.get(kind)), _object(theirs.get(kind))
+    if body is not None and wanted is not None and body != wanted:
+        members = [f"{kind}.{member}" for member in differing_keys(body, wanted)]
+    else:
+        members = differing_keys(ours, theirs)
+    return f"record {number} (`{kind}`) under " + ", ".join(f"`{member}`" for member in members)
+
+
+def differing_records(stored: bytes, expected: bytes, *, limit: int = 3) -> list[str]:
+    """Where a stored document differs from the one expected, or ``[]`` when they are the same.
+
+    The documents are compared record for record, as parsed JSON, so
+    everything a document holds is compared, and not only what the checks
+    read. Each difference names the record by its number and type and the
+    members it differs under; no value of either document is quoted. At most
+    ``limit`` records are named, then how many more differ.
+    """
+    if stored == expected:
+        return []
+    ours, theirs = document_records(stored), document_records(expected)
+    found = [
+        _record_difference(number, mine, wanted)
+        for number, (mine, wanted) in enumerate(zip(ours, theirs, strict=False), start=1)
+        if mine != wanted
+    ]
+    listed = found[:limit]
+    if len(found) > limit:
+        listed.append(f"{len(found) - limit} more record(s)")
+    if len(ours) != len(theirs):
+        listed.append(f"{len(ours)} record(s) where the converter wrote {len(theirs)}")
+    return listed or ["their bytes alone: both parse to the same records"]
+
+
 def failure_of(report: MaterializationReport, session_id: str) -> str:
     """Why a pass says a session isn't in the corpus, in a few words."""
     for failure in report.failures:
@@ -189,10 +252,12 @@ __all__ = [
     "CONVERTER_LABEL",
     "DocumentConverter",
     "differing_keys",
+    "differing_records",
     "failure_of",
     "link_source_root",
     "materialize_corpus",
     "session_id_of",
+    "stored_document",
     "stored_trajectory",
     "write_documents",
 ]

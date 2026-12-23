@@ -23,10 +23,10 @@ from atif_cli.app import convert, embed, materialize, query, search, status
 from atif_cli.converter_adapter import RealConverter
 from atif_cli.errors import EXIT_CODES
 from atif_cli.output import OutputFormat
+from atif_converter.application.v2_conversion import V2Conversion
 from atif_converter.domain import schema_version as schema_version_module
 from atif_converter.domain.agents import AgentSource
 from atif_converter.domain.fidelity import LossReport
-from atif_converter.infrastructure.harbor_adapter import ConversionResult
 from atif_corpus.domain.ports import ConverterPort
 
 #: A rollout carrying one user turn and one assistant reply — the smallest
@@ -141,31 +141,35 @@ class TestAgentFlagParsing:
         assert "codex" in err
 
 
+def _conversion(*, edges_lines: tuple[str, ...] = ()) -> V2Conversion:
+    """A conversion's result with nothing in it but what a routing test reads back."""
+    return V2Conversion(
+        session_id="s",
+        events_document=b"",
+        trajectories_document=b"",
+        edges_lines=edges_lines,
+    )
+
+
 class TestAdapterRouting:
     def test_the_default_adapter_is_the_claude_code_one(self) -> None:
         assert RealConverter().agent is AgentSource.CLAUDE_CODE
 
     def test_codex_adapter_calls_the_codex_use_case(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Routing, asserted without harbor: the seam picks the use case, nothing else."""
+        """Routing, asserted without a conversion: the seam picks the use case, nothing else."""
         calls: list[Path] = []
 
-        def _stub(path: Path, *, archive: object = None) -> tuple[ConversionResult, LossReport]:
+        def _stub(path: Path, *, archive: object = None) -> tuple[V2Conversion, LossReport]:
+            del archive
             calls.append(path)
-            return (
-                ConversionResult(
-                    trajectory={"schema_version": "ATIF-v1.7", "session_id": "s", "steps": []},
-                    validation_errors=(),
-                    edges_lines=('{"uuid":"u-1"}',),
-                ),
-                LossReport(),
-            )
+            return _conversion(edges_lines=('{"uuid":"u-1"}',)), LossReport()
 
-        def _never(*_args: object, **_kwargs: object) -> tuple[ConversionResult, LossReport]:
+        def _never(*_args: object, **_kwargs: object) -> tuple[V2Conversion, LossReport]:
             msg = "the Claude Code use case must not run for --agent codex"
             raise AssertionError(msg)
 
-        monkeypatch.setattr("atif_cli.converter_adapter.convert_codex_and_audit", _stub)
-        monkeypatch.setattr("atif_cli.converter_adapter.convert_and_audit", _never)
+        monkeypatch.setattr("atif_cli.converter_adapter.emit_codex_v2", _stub)
+        monkeypatch.setattr("atif_cli.converter_adapter.emit_claude_code_v2", _never)
         converter: ConverterPort = RealConverter(agent=AgentSource.CODEX)
         output = converter.convert(Path("rollout-x.jsonl"))
         assert calls == [Path("rollout-x.jsonl")]
@@ -193,37 +197,63 @@ class TestAdapterRouting:
 
         def _stub(
             path: Path, *, include_subagents: bool, archive: object = None
-        ) -> tuple[ConversionResult, LossReport]:
+        ) -> tuple[V2Conversion, LossReport]:
+            del archive
             seen["path"] = path
             seen["include_subagents"] = include_subagents
-            return (
-                ConversionResult(
-                    trajectory={"schema_version": "ATIF-v1.7", "session_id": "s", "steps": []},
-                    validation_errors=(),
-                ),
-                LossReport(),
-            )
+            return _conversion(), LossReport()
 
-        monkeypatch.setattr("atif_cli.converter_adapter.convert_and_audit", _stub)
+        monkeypatch.setattr("atif_cli.converter_adapter.emit_claude_code_v2", _stub)
         RealConverter(include_subagents=False).convert(Path("s.jsonl"))
         assert seen == {"path": Path("s.jsonl"), "include_subagents": False}
 
 
+def _document_records(path: Path) -> list[dict[str, Any]]:
+    """The records of an ATIF v2 document ``convert`` wrote to ``path``."""
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def _agent_names(records: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """``(session_id, agent name)`` of each trajectory record of a document."""
+    return [
+        (record["session_id"], record["trajectory"]["agent"]["name"])
+        for record in records
+        if record["type"] == "trajectory"
+    ]
+
+
 class TestConvertCommand:
-    def test_convert_codex_writes_trajectory_and_edges(
+    def test_convert_codex_writes_the_document_and_edges(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         rollout = write_rollout(tmp_path / "sessions")
-        out = tmp_path / "out" / "trajectory.json"
+        out = tmp_path / "out" / "trajectory.atif.jsonl"
         convert(rollout, agent="codex", trajectory_out=out)
-        trajectory = json.loads(out.read_text())
-        assert trajectory["agent"]["name"] == "codex"
-        assert trajectory["session_id"] == _SESSION_ID
+        records = _document_records(out)
+        assert records[0]["meta"]["document_type"] == "trajectories"
+        assert _agent_names(records) == [(_SESSION_ID, "codex")]
         edges = (out.parent / "edges.jsonl").read_text().splitlines()
         assert len(edges) == 5, "one edge line per raw rollout record"
         captured = capsys.readouterr().out
-        assert "loss_report" in captured
-        assert "codex_" in captured, "the loss report must name the Codex gaps"
+        report = json.loads(captured[captured.index("{") :])
+        assert report["validation_errors"] == []
+        # The report counts the rollout's own record types: it is the Codex report.
+        assert report["loss_report"]["record_counts"] == {
+            "event_msg": 1,
+            "response_item": 2,
+            "session_meta": 1,
+            "turn_context": 1,
+        }
+        assert report["loss_report"]["records_converted"] == 5
+        assert report["loss_report"]["records_dropped"] == 0
+        # ... and the document carries the same report as an extension record.
+        (carried,) = [
+            record["extension"]["data"]
+            for record in records
+            if record["type"] == "extension"
+            and record["extension"]["namespace"].endswith(".loss_report")
+        ]
+        assert carried == report["loss_report"]
 
     def test_convert_honors_the_atif_sql_agent_setting(
         self,
@@ -239,10 +269,10 @@ class TestConvertCommand:
         """
         monkeypatch.setenv("ATIF_SQL_AGENT", "codex")
         rollout = write_rollout(tmp_path / "sessions")
-        out = tmp_path / "out" / "trajectory.json"
+        out = tmp_path / "out" / "trajectory.atif.jsonl"
         convert(rollout, trajectory_out=out)
         capsys.readouterr()
-        assert json.loads(out.read_text())["agent"]["name"] == "codex"
+        assert _agent_names(_document_records(out)) == [(_SESSION_ID, "codex")]
 
     def test_an_explicit_agent_flag_beats_the_setting(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

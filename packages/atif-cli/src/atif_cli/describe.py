@@ -51,7 +51,6 @@ _REQUIRES_HINT: dict[str, str] = {
     "(`atif-sql lake rebuild` creates one); neither calls a model",
     "text+vss": "it needs the text index (`atif-sql materialize` over a lake keeps it, and "
     f"calls no model) and the embeddings store: {EMBED_HINT}",
-    "lake": "its rows come from the lake: run `atif-sql lake rebuild`, which calls no model",
 }
 
 

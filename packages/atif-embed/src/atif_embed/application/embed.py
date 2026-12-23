@@ -93,8 +93,9 @@ async def run_backfill(
         provider's libraries are installed, and a vendor API's key is set,
         before it reads or writes anything.
     text_rows
-        Optional :class:`TextRowsPort`; defaults to the contract-layout
-        DuckDB reader.
+        The :class:`TextRowsPort` the corpus's step texts come through.
+        Required: atif-sql embed passes the lake's reader, or the one that
+        stages each session from its stored document with no lake.
     store
         Optional :class:`VectorStorePort`; defaults to the Lance-backed store
         over ``settings.lance_uri``.
@@ -113,16 +114,18 @@ async def run_backfill(
     """
     import polars as pl
 
+    if text_rows is None:
+        msg = (
+            "run_backfill needs a TextRowsPort: this package parses no stored document, "
+            "so the caller hands over the reader (atif-sql embed passes atif-duck's)"
+        )
+        raise ValueError(msg)
     settings = settings.for_corpus(corpus_root, install_extension=not dry_run)
     if not dry_run and embedder is None:
         from atif_embed.infrastructure.providers import ensure_provider_installed
 
         ensure_provider_installed(settings)
     lance_uri = settings.resolve_lance_uri(corpus_root)
-    if text_rows is None:
-        from atif_embed.infrastructure.corpus_text_rows import DuckDbTextRows
-
-        text_rows = DuckDbTextRows()
     if store is None:
         from atif_embed.infrastructure.lance_store import LanceVectorStore
 

@@ -697,7 +697,7 @@ def write_document_records(root: Path, session_id: str, records: list[dict[str, 
 # message in its equivalence corpus).
 # ---------------------------------------------------------------------------
 
-CODEX_SESSION_ID = "01a09182-2858-7f42-936b-7f027b341fdf"
+CODEX_SESSION_ID = "01000000-0000-7000-8000-000000000000"
 
 #: Codex's cache-creation spelling in ``metrics.extra`` — the one the Claude
 #: Code adapter does NOT use, which is why the steps view coalesces both.

@@ -27,14 +27,14 @@ import pytest
 from loguru import logger
 
 from atif_cli.app import embed, materialize, query, search
-from atif_cli.embed_lake import lake_steps_port
+from atif_cli.embed_lake import lake_steps_port, staged_step_texts
 from atif_cli.errors import EXIT_CODES
 from atif_cli.lake import compact, rebuild
 from atif_cli.output import OutputFormat
 from atif_cli.read import ReadFormat, read
 from atif_cli.search_text import SearchMode
 from atif_embed.domain.text_stamp import text_hash
-from atif_embed.infrastructure.corpus_text_rows import DuckDbTextRows
+from atif_embed.infrastructure.corpus_text_rows import CorpusTextRows
 from atif_embed.infrastructure.lake_text_rows import (
     LAKE_WATERMARK_FILE,
     LakeTextRows,
@@ -268,7 +268,7 @@ def _watermark(corpus: Path) -> dict[str, Any] | None:
 def _candidates(corpus: Path, *, lake: bool) -> list[tuple[str, str, bool]]:
     """The discovery's rows against the store's current contents, as the use case sees them."""
     embedded = get_embedded_hashes(_store(corpus)) if _store(corpus).exists() else {}
-    rows: Any = DuckDbTextRows()
+    rows: Any = CorpusTextRows(staged_step_texts)
     if lake:
         rows = LakeTextRows(
             lake=lake_steps_port(),
@@ -311,7 +311,7 @@ class TestDiscoveryFromTheLake:
         assert [step["session_id"] for step in steps] == [SESSION_A, SESSION_B]
         assert "second part" in steps[1]["message"]
         assert "second part" not in steps[0]["message"]
-        rows = DuckDbTextRows()
+        rows = CorpusTextRows(staged_step_texts)
         by_uuid = {p.uuid: p.text for p in rows.iter_unembedded(corpus, embedded={})}
         assert "second part" not in by_uuid["a-a1"]
         assert {p.uuid: p.text_hash for p in rows.iter_unembedded(corpus, embedded={})} == {

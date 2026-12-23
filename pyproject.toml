@@ -578,9 +578,9 @@ version_files = [
 # independence contract: atif-converter / atif-corpus / atif-duck /
 # atif-models / atif-embed may never import each other. Only atif-cli
 # composes them (atif-analytics additionally composes atif-models — see the
-# forbidden contract below). atif-embed reads the corpus through its own
-# TextRowsPort duckdb adapter over the CONTRACT corpus layout (read_json
-# directly), never through atif-duck.
+# forbidden contract below). atif-embed parses no stored document and never
+# imports atif-duck: its TextRowsPort adapters take their step texts from a
+# reader atif-cli hands them, which reads through atif-duck.
 # ---------------------------------------------------------------------------
 [tool.importlinter]
 root_packages = ["atif_converter", "atif_corpus", "atif_duck", "atif_models", "atif_analytics", "atif_embed", "atif_cli"]

@@ -121,7 +121,7 @@ class TestEndToEnd:
         assert pooled["failures"] == []
         for session_id in (SESSION_A, SESSION_B):
             for name in (
-                "trajectory.json.zst",
+                "trajectory.atif.jsonl.zst",
                 "edges.jsonl.zst",
                 "session_events.jsonl.zst",
                 "loss_report.json",

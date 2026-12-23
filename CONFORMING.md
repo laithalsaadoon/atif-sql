@@ -38,9 +38,9 @@ look is never a pass.
 | | | `side-files` | Claude Code only: a file under a session's side directory whose form (the first directory, `*`, the suffix) the allowlist's `side_files` section does not list |
 | | | `cli-version` | sessions from a CLI newer than the allowlist's `verified_through` |
 | | `convert` | `convert` | the converter raised on a session |
-| | | `validate` | the vendored ATIF validator rejects a trajectory the converter wrote |
+| | | `validate` | the validator of the official `atif` SDK, run as `atif validate --strict` runs it, rejects a document the converter wrote |
 | | | `price` | a model that used tokens has no price, or a step that used tokens names no model |
-| | | `values` | the trajectories do not carry what the sessions held: a kind of value (answer text, a model, token counts, tool names, tool results) is missing from the whole set, a recorded session lacks a value its scenario scripted, or a Codex sub-agent rollout's trajectory holds its parent's turns or lacks its own |
+| | | `values` | the documents do not carry what the sessions held: a kind of value (answer text, prompt text, a model, token counts, tool names, tool results, step times) is missing from the whole set, a recorded session lacks a value its scenario scripted, or a Codex sub-agent rollout's trajectory holds its parent's turns or lacks its own |
 | | `oracle` | `oracle-emit` | this repository's ATIF v2 emitter raised on a session |
 | | | `oracle-adapter` | the official adapter refuses a file, and no entry of `conformance/oracle_differences.json` accepts that; `not-run` when the `atif` release could not be reached |
 | | | `oracle-trajectories` | the two outputs differ in which trajectories a session has, or in a trajectory's `parent_reason`, its parent trajectory or the action that spawned it, and no entry accepts the difference |
@@ -69,15 +69,15 @@ Which leg answers which question:
 | Question | Leg | What it runs |
 | --- | --- | --- |
 | Does the allowlist list everything the CLI writes? | `shapes` | the tool's own scan of the session files |
-| Does the conversion the corpus gets still work, and does it keep the values? | `convert` | the ATIF v1 use cases `materialize` calls |
+| Does the conversion the corpus gets still work, and does it keep the values? | `convert` | the ATIF v2 use cases `materialize` calls |
 | Is the ATIF v2 this repository writes what the official adapters write, and where it is not, why? | `oracle` | the ATIF v2 emitters (`emit_claude_code_v2`, `emit_codex_v2`) and the `atif` SDK's own adapters, on the same sessions |
-| Are the vendored ATIF v1 models and validator still harbor's, and does harbor's validator accept the stored trajectories? | `atif` | a harbor release in a throwaway environment |
+| Are the vendored ATIF v1 models and validator still harbor's, and does harbor's validator accept what the ATIF v1 use cases write? | `atif` | a harbor release in a throwaway environment |
 | Do the corpus, the lake and the views take it? | `engine` | `materialize`, `lake rebuild`, every view and example |
 
-The converters can write ATIF v2, and the corpus stores ATIF v1 until `materialize` stores
-what the v2 emitters write. Until then the `convert`, `atif` and `engine` legs run the v1
-path, because that is what a user's corpus holds, and the `oracle` leg is the one that runs
-the v2 emitters.
+The corpus stores what the ATIF v2 emitters write, so the `convert` and `engine` legs run
+them the way `materialize` does, and the `oracle` leg holds the same output to the official
+adapters. The `atif` leg is the one that still runs the ATIF v1 use cases: they stay in the
+package, and no corpus holds what they write.
 
 Sessions come from three sources, and each row says which one it ran over:
 
@@ -227,8 +227,9 @@ The CLI writes something the allowlist, `conformance/known_shapes.json`, does no
   `extra.tool_result_metadata.tool_use_result`. The `write-file` scenario
   records it. No scenario called `Write` before, so no recording held the key and it was
   first met in a `local` session.
-- **`convert`** and **`validate`**: the converter raised, or wrote a trajectory the vendored
-  validator rejects. The row names the session and the agent's `*_conversion.py`.
+- **`convert`** and **`validate`**: the converter raised, or wrote a document the validator of
+  the official `atif` SDK rejects. The row names the session and the agent's emitter under
+  `atif_converter/domain/v2/`.
 - **`price`**: a model has no price. Refresh the price table with
   `scripts/update_prices.py`; never edit the JSON by hand. Over `live` sessions the
   model is usually the release's new default: each agent's default-model scenario
@@ -422,18 +423,15 @@ harbor changed a model, the validator, or the spec version.
   neither the converters' own nor listed in `ATIF_MAJORS_NOT_YET_HELD`
   (`conformance/atif_conformance/legs/atif.py`) is drift: read what the release writes
   and who gets it, then either read and write it here or list it there with what was
-  read. A listed one is named in the passing row on every run. Major version 2 is
-  listed. The corpus stores ATIF v1: `materialize` calls the v1 converters, which stamp
-  `ATIF-v1.7`, and the vendored models and validator hold ATIF-v1.0 to ATIF-v1.8 and are
-  still upstream's byte for byte. The converters can write ATIF v2
-  (`emit_claude_code_v2`, `emit_codex_v2`), and the `oracle` leg holds that output to the
-  `atif` SDK's own adapters. The lake reads ATIF v2: its loader takes a v2 document as it
-  is and a v1 trajectory through the `atif` SDK's upgrade, and `atif-sql ingest` takes
-  the `trajectory.atif.jsonl` a harbor trial writes. No stored trajectory changed with
-  the harbor releases that write v2, because atif-sql converts sessions itself. The
-  maintainer decided that atif-sql follows ATIF v2. The entry stays in the list, and in
-  every report, until the corpus stores what the v2 emitters write, and the change that
-  makes it so deletes it. The row turns to drift again when a release
+  read. A listed one is named in the passing row on every run. No major version is
+  listed. The converters write ATIF v2: the emitters stamp `ATIF-v2.0` on the document
+  the corpus stores, which the `atif` SDK consolidates from their events and validates.
+  The `oracle` leg holds that document to the `atif` SDK's own adapters.
+  The ATIF v1 use cases still stamp `ATIF-v1.7`, and the vendored models and validator
+  hold ATIF-v1.0 to ATIF-v1.8 and are still upstream's byte for byte. The lake reads
+  both: its loader takes a v2 document as it is and a v1 trajectory through the `atif`
+  SDK's upgrade, and `atif-sql ingest` takes the `trajectory.atif.jsonl` a harbor trial
+  writes. The row turns to drift again when a release
   stops offering major version 1, or when its Claude Code or Codex agent stops writing
   it, because the parity oracle then has no upstream conversion to compare with.
 - **`validate-output`**: upstream's validator rejects what the converter writes. Re-vendor
@@ -447,10 +445,10 @@ by that release's own models.
 
 The trajectories are valid ATIF and the corpus, the lake, or a view does not take them.
 
-- **`materialize`**: the evidence quotes the corpus pass or names the keys that differ
-  between the stored trajectory and the converter's output.
-- **`lake`**: "did not load" carries DuckDB's error, usually a cast in the columnar
-  producer; a verify difference names the table and the session.
+- **`materialize`**: the evidence quotes the corpus pass or names the records and members
+  that differ between the stored document and the converter's output.
+- **`lake`**: "did not load" carries the loader's error, usually a value a spine column
+  can't type; a verify difference names the table and the session.
 - **`views-bind`** and **`examples`**: the evidence names the view or macro. Fix its DDL
   where the row points, or the catalog entry in `atif_duck/domain/catalog.py` when the DDL
   is right. The `examples` row also says how many examples returned rows and names the ones
@@ -699,8 +697,8 @@ you suspect the stand-in is hiding a shape the real API produces.
   writes the fixture and the entry.
 - No leg loads a document the official adapters wrote into the lake. `atif-sql ingest`
   takes one, and the tests under `packages/atif-duck/tests/` hold the loader.
-- The `convert`, `atif` and `engine` legs run the ATIF v1 path the corpus stores, not the
-  v2 emitters: see "Which leg answers which question".
+- The `atif` leg checks the ATIF v1 trajectory the v1 use cases write, which the corpus
+  no longer stores: see "Which leg answers which question".
 - An ATIF field with no column in the lake is not compared, because there is nothing to
   compare it with. A step's reasoning is one: the convert leg checks that the trajectory
   carries it, and no view has a column for it.

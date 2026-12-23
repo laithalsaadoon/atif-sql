@@ -53,7 +53,7 @@ Notes on the inputs:
   validator module.
   `packages/atif-analytics/src/atif_analytics/domain/ports.py` reads as 17 missed lines of 17 because
   every import of it sits under `TYPE_CHECKING`
-  (`packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:68-72`), so the
+  (`packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:69-73`), so the
   module never executes; that is a measurement artifact.
 - **`C` counts four ratchets.** `max-statements = 119` is set by `_friction_async`,
   `max-branches = 39` and `max-complexity = 38` by `enrich_trajectory`, and `max-args = 19` by
@@ -111,12 +111,12 @@ missing cost, not as an error.
 
 The composition root, and the only module that imports the other members together
 (`packages/atif-cli/src/atif_cli/app.py:3-9`). It has more commits than any other source file: 34,
-ten of them in the window. Its uncovered units sit in `status` (`:1712-1964`, the table rendering at
-`:1900-1926`), in `registered_connection` (`:2680-2791`), which every reading command opens the
-catalog through, and in `materialize` (`:1050-1248`). Two of those gaps are error paths a user meets:
-the exit 78 refusal when a pass is aimed at the other agent's corpus (`:1216-1225`), and the exit 64
-for a malformed `ATIF_SQL_QUERY_MEMORY_LIMIT` or `ATIF_SQL_QUERY_THREADS` (`:2731-2740`). It builds
-no SQL text of its own: `search_rows` (`:4000`) binds its values as parameters.
+ten of them in the window. Its uncovered units sit in `status` (`:1742-1981`, the table rendering at
+`:1925-1949`), in `registered_connection` (`:2728-2861`), which every reading command opens the
+catalog through, and in `materialize` (`:1078-1278`). Two of those gaps are error paths a user meets:
+the exit 78 refusal when a pass is aimed at the other agent's corpus (`:1246-1255`), and the exit 64
+for a malformed `ATIF_SQL_QUERY_MEMORY_LIMIT` or `ATIF_SQL_QUERY_THREADS` (`:2785-2794`). It builds
+no SQL text of its own: `search_rows` (`:4087`) binds its values as parameters.
 
 ### `atif_analytics.application.use_cases.friction`
 
@@ -134,9 +134,9 @@ and no test executes it.
 
 What every pipeline reads sessions through
 (`packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:3-11`). Its uncovered
-units are the arms for files that are absent or unreadable: `read_tool_result_file` (`:303-334`),
+units are the arms for files that are absent or unreadable: `read_tool_result_file` (`:252-283`),
 which fetches a persisted tool result from the session's source archive for narrate,
-`read_task_notices` (`:342-381`), and `complete_session_dirs` (`:212-225`). Each logs and returns
+`read_task_notices` (`:291-330`), and `complete_session_dirs` (`:177-190`). Each logs and returns
 nothing, so a failure here reads downstream as a shorter transcript.
 
 ### `atif_converter.domain.enrichment`
@@ -178,13 +178,13 @@ picks up.
 ### `atif_corpus.application.materialize`
 
 The materialize pass (`packages/atif-corpus/src/atif_corpus/application/materialize.py:3-24`).
-`materialize` (`:1509-1838`) sets the `max-args = 19` ratchet. Eight of its 36 uncovered units are
-the pool worker's setup and task functions (`:824-870`), which run in spawned processes that the
+`materialize` (`:1535-1870`) sets the `max-args = 19` ratchet. Eight of its 36 uncovered units are
+the pool worker's setup and task functions (`:850-896`), which run in spawned processes that the
 coverage run does not follow (`pyproject.toml:659`), so they read as missed although the pool tests
 execute them. The gaps that are real are the arm at
-`packages/atif-corpus/src/atif_corpus/application/materialize.py:1261-1266`, for a session with no
+`packages/atif-corpus/src/atif_corpus/application/materialize.py:1287-1292`, for a session with no
 source and an unreadable metadata file, and the failure of a re-conversion from the archive
-(`:1764-1770`).
+(`:1793-1799`).
 
 ### `atif_analytics.infrastructure.parquet_cache`
 

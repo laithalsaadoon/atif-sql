@@ -16,9 +16,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 #: Per-session artifact filenames fixed by CONTRACT.md.
+#: The ATIF v1 trajectory an earlier version of materialize stored. Nothing
+#: writes it now; a session that holds one keeps it until it is converted
+#: again, and readers still take it.
 TRAJECTORY_FILENAME = "trajectory.json"
-#: The ATIF v2 trajectories document of a session that was ingested as one
-#: (``atif-sql ingest``). Such a session holds this file and no
+#: The session as one ATIF v2 trajectories document: what materialize and
+#: ``atif-sql ingest`` store. A session holds this file and no
 #: ``trajectory.json``.
 TRAJECTORY_DOCUMENT_FILENAME = "trajectory.atif.jsonl"
 LOSS_REPORT_FILENAME = "loss_report.json"
@@ -37,12 +40,13 @@ SOURCE_ARCHIVE_DIRNAME = "source"
 
 #: The suffix a compressed artifact carries after its logical name.
 COMPRESSED_SUFFIX = ".zst"
-#: The artifacts materialize stores zstd-compressed, as ``<name>.zst``: the
-#: bulk of a corpus's bytes. ``meta.json`` and ``loss_report.json`` stay plain
-#: (small, and ``meta.json`` is what every reader and the writer check first).
-#: A session written before this keeps its plain files until ``atif-sql corpus
-#: slim`` compresses them; readers accept either spelling. atif-duck carries
-#: the twin names (``atif_duck.domain.artifacts``), pinned by atif-cli's tests.
+#: The artifacts stored zstd-compressed, as ``<name>.zst``, beside the v2
+#: document: the bulk of a corpus's bytes. ``meta.json`` and
+#: ``loss_report.json`` stay plain (small, and ``meta.json`` is what every
+#: reader and the writer check first). A session an earlier version wrote
+#: keeps its plain files until ``atif-sql corpus slim`` compresses these
+#: three; readers accept either spelling. atif-duck carries the twin names
+#: (``atif_duck.domain.artifacts``), pinned by atif-cli's tests.
 COMPRESSED_ARTIFACT_FILENAMES: tuple[str, ...] = (
     TRAJECTORY_FILENAME,
     EDGES_FILENAME,
@@ -149,11 +153,11 @@ class CorpusLayout:
         return self.sessions_dir / session_id
 
     def trajectory_path(self, session_id: str) -> Path:
-        """Compact ATIF-v1.7 trajectory JSON for one session, as materialize stores it (zstd)."""
+        """The ATIF v1 trajectory an earlier version stored for one session (zstd)."""
         return self.session_dir(session_id) / stored_filename(TRAJECTORY_FILENAME)
 
     def trajectory_document_path(self, session_id: str) -> Path:
-        """The ATIF v2 trajectories document of an ingested session, as it is stored (zstd)."""
+        """The session's ATIF v2 trajectories document, as materialize and ingest store it (zstd)."""
         return self.session_dir(session_id) / stored_filename(TRAJECTORY_DOCUMENT_FILENAME)
 
     def loss_report_path(self, session_id: str) -> Path:

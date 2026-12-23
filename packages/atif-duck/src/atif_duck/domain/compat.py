@@ -6,9 +6,8 @@ The lake's base tables are the ATIF v2 spine (:mod:`atif_duck.domain.spine`).
 Every view and macro in the catalog, and every query written against them,
 reads the four relations an ATIF v1 trajectory used to be unpacked into:
 one row per session, per step, per tool call and per tool result. This module
-defines those four as ``SELECT`` statements over the spine, column for column
-what the v1 readers return (:mod:`atif_duck.infrastructure.projections`), so
-nothing above them changes.
+defines those four as ``SELECT`` statements over the spine, with the columns
+those relations have always had, so nothing above them changes.
 
 How a column is derived. Three sources, in this order. Where the spine row
 came from an ATIF v1 trajectory, the member the SDK kept under
@@ -91,12 +90,12 @@ row.
 
 Three renderings of each relation, from the same expressions:
 
-* :data:`RAW_COMPAT_SQL` reads the raw spine relations (``v_raw_atif_*``) and
-  yields the raw relation the registry's views read (``v_raw_steps``, ...),
-  keyed on the session alone.
-* :data:`LAKE_READER_COMPAT_SQL` is the same over raw spine relations that
-  hold every corpus: what the lake's reader binds, and what the registry binds
-  over the rows a loader staged.
+* :data:`LAKE_READER_COMPAT_SQL` reads the raw spine relations
+  (``v_raw_atif_*``) and yields the raw relation the registry's views read
+  (``v_raw_steps``, ...): what the lake's reader binds, and what the registry
+  binds over the rows a loader staged.
+* :data:`RAW_ORDERED_SQL` is a session's calls and results over the same raw
+  relations with the ordinal a step's calls and results are walked in.
 * :func:`lake_compat_sources` reads the lake's own tables and yields the
   shape the lake's own readers expect, the session's ``corpus`` and
   ``session_id`` in front: the text index, the embedding discovery and the
@@ -163,7 +162,7 @@ _OURS: Final = f'$."{EXTENSION_NAMESPACE}"'
 
 #: The extra columns ``v_raw_tool_calls`` carries after the ``tool_calls``
 #: view's own: the canonical kind, and the overlay's payload as JSON for the
-#: kinds a view reads. NULL on the per-session path, which has no overlay.
+#: kinds a view reads.
 TOOL_CALL_CANONICAL_COLUMNS: tuple[tuple[str, str], ...] = (
     ("canonical_type", "VARCHAR"),
     ("canonical_payload", "JSON"),
@@ -323,10 +322,12 @@ _RESULT_MARKS: tuple[str, ...] = (
 )
 
 #: Which actions hold a tool result: one with an output, an error flag or an
-#: error (a call that failed with no output still has an outcome), or a mark
-#: the SDK leaves for a v1 result.
+#: error (a call that failed with no output still has an outcome), an end
+#: time (a call that returned nothing still returned), or a mark the SDK
+#: leaves for a v1 result.
 TOOL_RESULT_FILTER: Final = (
     "((output IS NOT NULL AND len(output) > 0) OR errored IS NOT NULL OR error IS NOT NULL OR "
+    "end_time IS NOT NULL OR "
     + " OR ".join(f"{_v1('extensions', mark)} IS NOT NULL" for mark in _RESULT_MARKS)
     + ")"
 )
@@ -600,16 +601,11 @@ RAW_SPINE_SOURCE: SpineSource = SpineSource(
     agent="agent",
 )
 
-#: Each compatibility raw relation over the raw spine relations. The
-#: trajectories one ends with ``session_id_path``; the caller appends ``corpus``.
-RAW_COMPAT_SQL: dict[str, SqlFragment] = {
-    relation: _raw_relation(RAW_SPINE_SOURCE, relation)
-    for relation in (RAW_TRAJECTORIES, RAW_STEPS, RAW_TOOL_CALLS, RAW_TOOL_RESULTS)
-}
-
-#: The same over raw spine relations that hold every corpus the lake does
-#: (the lake reader's): a session is the corpus and the key together, and the
-#: trajectories relation ends with the row's own ``corpus``.
+#: Each compatibility raw relation over the raw spine relations, which hold
+#: every corpus their registration does (the lake reader's hold every corpus
+#: of the lake, a staging registration's the one it staged): a session is the
+#: corpus and the key together, and the trajectories relation ends with the
+#: row's own ``corpus``.
 LAKE_READER_COMPAT_SQL: dict[str, SqlFragment] = {
     relation: _raw_relation(
         SpineSource(
@@ -622,6 +618,21 @@ LAKE_READER_COMPAT_SQL: dict[str, SqlFragment] = {
         relation,
     )
     for relation in (RAW_TRAJECTORIES, RAW_STEPS, RAW_TOOL_CALLS, RAW_TOOL_RESULTS)
+}
+
+#: A session's tool calls and its tool results over the raw spine relations,
+#: each ``session_id``, the relation's columns, then :data:`ORDER_COLUMN`:
+#: what a reader that walks a step's calls and results in document order
+#: selects from (the raw relations the views read carry no ordinal).
+RAW_ORDERED_SQL: dict[str, SqlFragment] = {
+    relation: SqlFragment(
+        f"(SELECT {SESSION_ID_PATH} AS session_id, {_select(columns)}, {order} AS {ORDER_COLUMN} "  # noqa: S608  # nosec B608 - module constants only
+        f"FROM {RAW_SPINE_SOURCE.tables[ACTIONS]} WHERE {where})"
+    )
+    for relation, columns, order, where in (
+        (RAW_TOOL_CALLS, TOOL_CALL_COLUMNS, _CALL_ORDER, _CALL_WHERE),
+        (RAW_TOOL_RESULTS, TOOL_RESULT_COLUMNS, _RESULT_ORDER, _RESULT_WHERE),
+    )
 }
 
 #: Each compatibility raw relation's columns: a raw reader may carry more than its view shows.
@@ -682,7 +693,7 @@ __all__ = [
     "PAYLOAD_KINDS",
     "PRIMARY_UUID_SQL",
     "RAW_COMPAT_COLUMNS",
-    "RAW_COMPAT_SQL",
+    "RAW_ORDERED_SQL",
     "RAW_SPINE_SOURCE",
     "STEP_COLUMNS",
     "TOOL_CALL_CANONICAL_COLUMNS",

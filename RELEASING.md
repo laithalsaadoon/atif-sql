@@ -292,11 +292,18 @@ against the row being installed:
   next `materialize` converts every session again (a source-removed one from its archive), and
   the newer release does the same on the way forward. No release shares 0.10.0's value, so
   every rollback from 0.10.0 pays this, and so does the upgrade back.
+- **A release reads only the trajectory file it knows.** 0.12.0 and every release before it
+  store each session as an ATIF v1 `trajectory.json.zst` and read nothing else. A release that
+  stores the session as one ATIF v2 trajectories document (`trajectory.atif.jsonl.zst`) still
+  reads the v1 file of a session it has not converted. So after a rollback across that line, a
+  session stored as a v2 document is in no view until the older release's `materialize` has
+  converted it again, which it does for every session whose source or source archive is on
+  disk, because the converter schema differs.
 - **A different columnar schema makes the lake stale.** The lake records the
   `COLUMNAR_SCHEMA_VERSION` it was loaded under; a release that expects another value reads
-  the per-session files until its next `materialize` rebuilds the lake. `atif-sql lake status`
-  says which state it is in, and `atif-sql lake rebuild` builds a fresh lake from the
-  per-session artifacts, which are the source of truth either way.
+  each session from its own files until its next `materialize` rebuilds the lake.
+  `atif-sql lake status` says which state it is in, and `atif-sql lake rebuild` builds a fresh
+  lake from the per-session artifacts, which are the source of truth either way.
 - **DuckDB 1.5 can't open a lake catalog that DuckDB 2.0 has written.** A release whose wheel
   requires `duckdb<2` (0.4.0 and older) then reads the per-session files and its lake writes
   fail, so a rollback that far needs a `lake rebuild` on the old release before its lake is
