@@ -850,6 +850,77 @@ class TestTokens:
         assert [step_text(step) for step in agent_steps(doc)] == ["Hi."]
         assert doc.root["final_metrics"]["total_input_tokens"] == 100
 
+    def test_a_token_count_that_arrives_after_the_next_response_began_ends_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("List the files.")
+        rollout.call("exec_command", {"cmd": "ls"}, "call_list")
+        rollout.respond("resp_1", usage_block(1000, 50))
+        rollout.output("call_list", "Process exited with code 0\nOutput:\na\n")
+        rollout.reasoning(summary="One file.")
+        rollout.token_count()
+        rollout.assistant("One file.")
+        rollout.close("resp_2", usage_block(1100, 10))
+        rollout.complete()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        first, second = agent_steps(doc)
+        assert (first["metrics"]["response_id"], first["metrics"]["input_tokens"]) == (
+            "resp_1",
+            1000,
+        )
+        assert [part["type"] for part in second["content"]] == ["reasoning", "text"]
+        assert (second["metrics"]["response_id"], second["metrics"]["input_tokens"]) == (
+            "resp_2",
+            1100,
+        )
+        totals = doc.root["final_metrics"]
+        assert (totals["total_input_tokens"], totals["total_output_tokens"]) == (2100, 60)
+        assert totals["total_llm_calls"] == 2
+        assert conversion.findings == ()
+
+    def test_a_token_count_with_other_counts_is_the_calls_usage_in_place_of_the_records(
+        self, tmp_path: Path
+    ) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Hello.")
+        rollout.assistant("Hi.")
+        rollout.respond("resp_1", usage_block(1000, 50, cached=900, cache_write=None))
+        stated = {"input_tokens": 500, "output_tokens": 5, "total_tokens": 505}
+        rollout.event("token_count", info={"total_token_usage": stated, "last_token_usage": stated})
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        (step,) = agent_steps(doc)
+        assert step["metrics"]["response_id"] == "resp_1"
+        assert step["metrics"]["input_tokens"] == 500
+        assert step["metrics"]["output_tokens"] == 5
+        assert "cache_read_tokens" not in step["metrics"]
+        assert ours(step["metrics"]) == {"total_tokens": 505}
+        assert doc.root["final_metrics"]["total_input_tokens"] == 500
+        assert conversion.findings == ()
+
+    def test_a_token_count_of_zeros_after_a_usage_record_changes_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Hello.")
+        rollout.assistant("Hi.")
+        rollout.respond("resp_1", usage_block(100, 5))
+        rollout.event(
+            "token_count",
+            info={
+                "total_token_usage": {**usage_block(0, 0), "total_tokens": 258_400},
+                "last_token_usage": {**usage_block(0, 0), "total_tokens": 258_295},
+            },
+        )
+        doc = Document(convert(tmp_path, rollout.records)[0].trajectories_document)
+        (step,) = agent_steps(doc)
+        assert (step["metrics"]["input_tokens"], step["metrics"]["output_tokens"]) == (100, 5)
+
     def test_a_cost_the_rollout_reports_is_the_sessions_cost(self, tmp_path: Path) -> None:
         rollout = Rollout()
         rollout.start_turn()

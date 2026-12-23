@@ -595,7 +595,6 @@ class _Emitter:
         self._last_response_id: str | None = None
         self._call_open = False
         self._call_model: str | None = None
-        self._closed_model: str | None = None
         self._call_ours: dict[str, Any] = {}
         self._call_ends_in_plain_text = False
         self._action_ours: dict[str, dict[str, Any]] = {}
@@ -1098,9 +1097,7 @@ class _Emitter:
         usage = normalize_usage(closing.usage) if closing is not None else None
         if closing is None or usage is None:
             return
-        model = self._call_model or self._closed_model or self._model
-        if closing.without_items:
-            model = self._model
+        model = self._model if closing.without_items else self._call_model or self._model
         step: dict[str, Any] = {
             "source": SOURCE_AGENT,
             "metrics": step_metrics(usage, model),
@@ -1113,7 +1110,6 @@ class _Emitter:
         self._usages[closing.response_id or f"@{position}"] = usage
         self._turn_has_agent = True
         self._last_response_id = closing.response_id
-        self._closed_model = model
         self._call_open = False
         self._call_model = None
 

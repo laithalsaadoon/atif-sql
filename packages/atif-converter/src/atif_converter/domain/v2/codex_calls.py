@@ -15,15 +15,18 @@ one step however the records interleave. A rollout without those records
 gets no response id: nothing is invented.
 
 **Where a model call ends, and its usage.** A call ends at its
-``token_usage_record``, or, in a rollout that has none, at the first
-``token_count`` event after its items whose running total moved. Codex
-also writes ``token_count`` events whose totals did not change, and such a
-repeat ends nothing. A ``token_count``
-event that follows a ``token_usage_record`` with other counts replaces the
-call's metrics. Until a rollout's first ``token_usage_record``, a
+``token_usage_record``. Until a rollout's first one, it ends at the first
+``token_count`` event after its items whose running total moved, and a
 ``token_count`` whose total moved while no item waits is a response none
-of whose items the emitter models (a ``tool_search_call``, say), and it
-ends a call without items so the tokens it states are counted. A record
+of whose items the emitter models (a ``tool_search_call``, say): it ends a
+call without items, so the tokens it states are counted. Codex also writes
+``token_count`` events whose totals did not change, and such a repeat ends
+nothing. Once a rollout writes ``token_usage_record`` records, a
+``token_count`` ends no call: the one that directly follows a record states
+that call's usage again, and when its counts differ they are the call's
+usage in place of the record's, so the step's metrics are written once. One
+that arrives after the next response began is left out, because the record
+already stated what it says. A record
 that is a ``user`` or ``system`` step (a message
 that is not the assistant's, a compaction, an ``error`` event) ends the
 call open before it with no usage: usage written after it belongs to what
@@ -62,7 +65,7 @@ import json
 import math
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
 from atif_converter.domain.codex_nested_calls import NESTED_CALL_ITEM_TYPES
@@ -330,8 +333,8 @@ class _Planner:
         self._pending_actions: list[str] = []
         self._action_response: dict[str, str] = {}
         self._previous_total: Any = None
-        #: The last call a ``token_usage_record`` closed, while no call is open after it.
-        self._record_closed: Closing | None = None
+        #: The last call a ``token_usage_record`` closed and where, while no call is open after it.
+        self._record_closed: tuple[int, Closing] | None = None
         #: Whether a ``token_usage_record`` has stated a usage yet.
         self._usage_records = False
 
@@ -460,9 +463,8 @@ class _Planner:
         if not isinstance(payload.get("usage"), dict):
             return
         self._usage_records = True
-        self._record_closed = self._close(
-            position, _text(payload.get("response_id")), payload.get("usage")
-        )
+        closing = self._close(position, _text(payload.get("response_id")), payload.get("usage"))
+        self._record_closed = (position, closing)
 
     def token_count(self, position: int, payload: dict[str, Any]) -> None:
         info = _obj(payload.get("info"))
@@ -478,17 +480,11 @@ class _Planner:
             self._previous_total = total
         if repeat or not isinstance(usage, dict) or not usage:
             return
-        if self._pending:
-            self._close(position, None, usage)
-        elif self._record_closed is not None and self._record_closed.usage != usage:
-            closed = self._record_closed
-            self.plan.closings[position] = Closing(
-                response_id=closed.response_id,
-                usage=usage,
-                actions=closed.actions,
-                without_items=False,
-            )
-        elif self._record_closed is None and not self._usage_records and _counts_tokens(usage):
+        if self._record_closed is not None:
+            closed_at, closed = self._record_closed
+            if closed.usage != usage and _counts_tokens(usage):
+                self.plan.closings[closed_at] = replace(closed, usage=usage)
+        elif not self._usage_records and (self._pending or _counts_tokens(usage)):
             self._close(position, None, usage)
         self._record_closed = None
 
