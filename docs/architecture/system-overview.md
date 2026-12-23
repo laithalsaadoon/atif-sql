@@ -68,7 +68,7 @@ flowchart TD
    a rollout of its own, so it is a session of its own. The conversion leaves out the copy of the
    parent's turns that such a rollout opens with, and the child's root trajectory names its parent
    in `parent_trajectory_id`
-   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:629-638`). The
+   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:631-640`). The
    `subagents` view lists each such session under the session that spawned it
    (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1326-1331`).
 4. **The lake.** One DuckLake, a DuckDB catalog over Parquet files, holds every corpus.
