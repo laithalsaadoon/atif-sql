@@ -283,3 +283,8 @@
 "\"agent_path\""
 "\"agent_nickname\""
 "\"depth\""
+"\"pointer\""
+"\"digest\""
+"\"prefix\""
+"\"dimensions\""
+"\"@codex-rollout-image:\""
