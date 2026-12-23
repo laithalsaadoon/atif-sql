@@ -213,7 +213,7 @@ atif-sql ingest [OPTIONS] PATHS...
 ```
 
 Store ATIF documents from any producer and load their sessions into the lake.
-`packages/atif-cli/src/atif_cli/ingest.py:413`
+`packages/atif-cli/src/atif_cli/ingest.py:433`
 
 `materialize` reads an agent's own transcripts. `ingest` reads ATIF itself: an ATIF v2 trajectories document (`*.atif.jsonl`), an ATIF v2 events document (`*.atif-e.jsonl`), or an ATIF v1 `trajectory.json`. Each may be plain, a `.gz` file, or one zstd frame (`.zst`), which is how the `ingest` corpus stores a document, so the command reads the files it writes. The official `atif` SDK reads all three, so a file is recognized by its first line and never by its name. The SDK upgrades a v1 trajectory and consolidates an events document, and what is stored is always an ATIF v2 trajectories document.
 
@@ -221,13 +221,13 @@ A file is read under the default bounds of the SDK: 16 MiB a line, 512 MiB a doc
 
 Flags:
 
-- `PATHS`: required positional-only. One or more files and directories. A file is read whatever it is called. A directory is searched at any depth for `*.atif.jsonl`, `*.atif.jsonl.gz` and `*.atif.jsonl.zst` (`packages/atif-cli/src/atif_cli/ingest.py:68`), so a harness's job directory can be given whole. An events document or a v1 trajectory is ingested only when it is named, because a harness that writes a trajectories document writes those two beside it for the same session. `:414`
-- `--corpus-root`: the corpus the sessions are stored in. Default: `ingest` under `ATIF_SQL_CORPUS_BASE`, which is `~/.atif-sql/corpus/ingest`. `lake rebuild` finds it there with the other corpora. `:417`
-- `--lake-root`: the lake to write. Default: `ATIF_SQL_LAKE_ROOT`. `:418`
-- `--strict`: refuse a document that the SDK validator reports an error for. Without the flag such a document is stored when the SDK reader accepts it, and the errors are counted in the output. The ATIF specification asks a reader to accept documents that its strict schema rejects, such as one that holds a record of an unknown type. `:419`
-- `--raise-limits`: read each file under the bounds the lake's loader reads the corpus with, 128 MiB a line and 8 GiB a document, in place of the default bounds. A file over the bound in force is refused. `:420`
-- `--lake` / `--no-lake`: write the sessions that changed to the lake, which is the default, with every session an earlier run left owed to it. `--no-lake` only stores them and leaves them owed: the next `ingest` without the flag writes them, and so does `lake rebuild`. `:421`
-- `--format`: `auto` prints one line a document on a terminal and JSON on a pipe. `:422`
+- `PATHS`: required positional-only. One or more files and directories. A file is read whatever it is called. A directory is searched at any depth for `*.atif.jsonl`, `*.atif.jsonl.gz` and `*.atif.jsonl.zst` (`packages/atif-cli/src/atif_cli/ingest.py:68`), so a harness's job directory can be given whole. An events document or a v1 trajectory is ingested only when it is named, because a harness that writes a trajectories document writes those two beside it for the same session. `:434`
+- `--corpus-root`: the corpus the sessions are stored in. Default: `ingest` under `ATIF_SQL_CORPUS_BASE`, which is `~/.atif-sql/corpus/ingest`. `lake rebuild` finds it there with the other corpora. `:437`
+- `--lake-root`: the lake to write. Default: `ATIF_SQL_LAKE_ROOT`. `:438`
+- `--strict`: refuse a document that the SDK validator reports an error for. Without the flag such a document is stored when the SDK reader accepts it, and the errors are counted in the output. The ATIF specification asks a reader to accept documents that its strict schema rejects, such as one that holds a record of an unknown type. `:439`
+- `--raise-limits`: read each file under the bounds the lake's loader reads the corpus with, 128 MiB a line and 8 GiB a document, in place of the default bounds. A file over the bound in force is refused. `:440`
+- `--lake` / `--no-lake`: write the sessions that changed to the lake, which is the default, with every session an earlier run left owed to it. `--no-lake` only stores them and leaves them owed: the next `ingest` without the flag writes them, and so does `lake rebuild`. `:441`
+- `--format`: `auto` prints one line a document on a terminal and JSON on a pipe. `:442`
 
 A session is stored as one document, `sessions/<id>/trajectory.atif.jsonl.zst`, with a `meta.json` beside it, and it is upserted on its `session_id`. A file ingested twice changes nothing. A newer copy of a trajectory replaces the older one and its steps. A session whose trajectories arrive in several files, each repeating the session record, ends as one session. A file that holds several sessions is split, one stored document a session. A run over many files writes sessions as it reads, so what it holds in memory does not grow with the number of files. A trajectory that states no `session_id` is keyed by the `trajectory_id` of its root, and a key that can't be a directory name, or is longer than 200 characters, is stored under a digest of it, with the key itself in `meta.json`. Sessions are merged on that key alone, with no producer in it: two tools that both write session `sess-1` end as one session. Where two files of one run hold the same trajectory, the file read later replaces the earlier one, and a directory's files are read in the sorted order of their paths, so "newer" there means the later path, not the later file time.
 
@@ -239,7 +239,7 @@ The JSON report holds `corpus_root`, `documents` (for each file its `status`, on
 
 An ingested session is read like any other: `sessions`, `find`, `search`, `read`, `describe` and `query` return it in the shapes they return any session in, from the lake, or from its stored document when no lake holds the corpus. Run them with `--corpus-root` naming the `ingest` corpus, or across every corpus where a command has a flag for that. [`atif-sql export`](#export) writes it back out.
 
-Exit codes: `0` every document stored or already stored unchanged, `64` a path that names nothing or no document found, `65` at least one document refused (the others were stored), or `sessions_refused`: every document was stored, the lake was written, and its loader left at least one session out, `78` the documents were stored and the lake write failed, whatever it raised. `packages/atif-cli/src/atif_cli/ingest.py:444-457`
+Exit codes: `0` every document stored or already stored unchanged, `64` a path that names nothing or no document found, `65` at least one document refused (the others were stored), or `sessions_refused`: every document was stored, the lake was written, and its loader left at least one session out, `78` the documents were stored and the lake write failed, whatever it raised. `packages/atif-cli/src/atif_cli/ingest.py:464-477`
 
 ### `guide`
 

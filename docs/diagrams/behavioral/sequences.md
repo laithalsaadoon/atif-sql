@@ -62,7 +62,7 @@ Sources, in dispatch order:
   `packages/atif-converter/src/atif_converter/domain/v2/codex.py:1142`, with a compressed
   rollout decoded at `packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:329`.
   Both end in `build_documents`
-  (`packages/atif-converter/src/atif_converter/application/v2_conversion.py:81`), where the
+  (`packages/atif-converter/src/atif_converter/application/v2_conversion.py:119`), where the
   official `atif` SDK consolidates the events into the trajectories document and validates it
   (`packages/atif-converter/src/atif_converter/infrastructure/atif_sdk.py:121`, `:180`).
 - corpus artifacts: path arithmetic in

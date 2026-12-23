@@ -144,7 +144,7 @@ behind the converter port. The Claude Code steps come first, then what differs f
 6. Serialize the events, have the official `atif` SDK consolidate them into the trajectories
    document, place exit codes on the canonical overlays that hold one, and ask the SDK
    validator about the result, as `atif validate --strict` does:
-   `packages/atif-converter/src/atif_converter/application/v2_conversion.py:81-101`.
+   `packages/atif-converter/src/atif_converter/application/v2_conversion.py:119-140`.
 7. Re-check each fingerprint's stat and digest. Any movement since the
    read raises `SourceMutatedDuringConversion` rather than publishing
    artifacts that describe bytes the session no longer holds:
