@@ -420,11 +420,11 @@ Sources, in dispatch order:
 - provider adapter and model host: as in the judgment stage, built with the model's own output
   limit as the cap
   (`packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:1054`). With
-  `ATIF_SQL_LLM_MODEL_REVIEW` unset the model is `claude-sonnet-5-5` on a host that serves it
+  `ATIF_SQL_LLM_MODEL_REVIEW` unset the model is `claude-sonnet-5-6` on a host that serves it
   and the stage's size alias on a host that does not
   (`packages/atif-models/src/atif_models/infrastructure/settings.py:129-130`, `:170-173`). A
   `host:name` value sends this stage's calls to the host it names
-  (`packages/atif-models/src/atif_models/domain/registry.py:473-479`).
+  (`packages/atif-models/src/atif_models/domain/registry.py:515-521`).
 - analytics dir: findings written before the review row in `flush` at
   `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:397-404`, under the
   directories named at `packages/atif-analytics/src/atif_analytics/domain/layout.py:38-39`.

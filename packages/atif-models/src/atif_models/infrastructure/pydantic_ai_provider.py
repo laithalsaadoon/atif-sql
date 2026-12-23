@@ -53,7 +53,7 @@ reasoning effort sent alone: ``output_config.effort`` for Claude with no
 ``thinking`` block, ``reasoning.effort`` for GPT with no stored response and
 no encrypted reasoning, and a thinking level for Gemini with no thought
 summaries. No ``temperature``, ``top_p`` or assistant prefill is sent; the
-Claude 5.5 models reject all three.
+Claude 5.5 and 5.6 models reject all three.
 
 Response. Usage is recorded first, because a refused or truncated call still
 billed tokens. Then the finish reason gates: a content filter is a

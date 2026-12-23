@@ -500,7 +500,7 @@ class TestGptBody:
 
 
 class TestClaudeBody:
-    @pytest.mark.parametrize("target", ["bedrock:claude-haiku-5-5", "anthropic:claude-haiku-5-5"])
+    @pytest.mark.parametrize("target", CLAUDE_MODELS)
     def test_the_body_carries_the_effort_alone_the_cap_and_the_schema(self, target: str):
         body = _sent(target).body
         assert body["output_config"]["effort"] == "high"
@@ -510,23 +510,27 @@ class TestClaudeBody:
         assert body["messages"] == [
             {"role": "user", "content": [{"type": "text", "text": "user prompt"}]}
         ]
-        # No thinking block (which would ask for summaries), no sampling
-        # parameter and no assistant prefill: the Claude 5.5 models reject the
-        # last three.
-        assert not {"thinking", "temperature", "top_p", "top_k", "tools"} & set(body)
+        # No thinking block (which would ask for summaries; the 5.6 models
+        # also reject one that turns thinking off or gives it a budget), no
+        # sampling parameter and no assistant prefill, which the Claude 5.5
+        # and 5.6 models reject, and no tool, so no forced ``tool_choice``,
+        # which they reject too.
+        assert not {"thinking", "temperature", "top_p", "top_k", "tools", "tool_choice"} & set(body)
 
     @pytest.mark.parametrize("target", CLAUDE_MODELS)
     def test_the_effort_reaches_the_wire_for_every_claude_model_on_both_hosts(self, target: str):
         assert _sent(target, effort="max").body["output_config"]["effort"] == "max"
 
-    def test_a_call_at_the_full_output_cap_stays_on_invoke_model(self):
+    @pytest.mark.parametrize("name", ["claude-sonnet-5-5", "claude-sonnet-5-6"])
+    def test_a_call_at_the_full_output_cap_stays_on_invoke_model(self, name: str):
         """Streaming is a second IAM action on Bedrock; the cap alone must not switch routes."""
-        wire = _sent("bedrock:claude-sonnet-5-5", full=True)
+        wire = _sent(f"bedrock:{name}", full=True)
         assert wire.body["max_tokens"] == 128_000
-        assert wire.url.endswith("/model/global.anthropic.claude-sonnet-5-5/invoke")
+        assert wire.url.endswith(f"/model/global.anthropic.{name}/invoke")
 
-    def test_a_call_at_the_full_output_cap_is_not_streamed_on_anthropics_api(self):
-        wire = _sent("anthropic:claude-opus-5-5", full=True)
+    @pytest.mark.parametrize("name", ["claude-opus-5-5", "claude-opus-5-6"])
+    def test_a_call_at_the_full_output_cap_is_not_streamed_on_anthropics_api(self, name: str):
+        wire = _sent(f"anthropic:{name}", full=True)
         assert wire.body["max_tokens"] == 128_000
         assert wire.body["stream"] is False
 

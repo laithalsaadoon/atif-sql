@@ -654,15 +654,15 @@ call and bills it: `bedrock`, the default, or a vendor's own API, `openai`, `ant
 `google` (`packages/atif-models/src/atif_models/domain/registry.py:45`, `:66`). The registry keeps
 three tables: `MODELS`, what holds for a model on every host, under the model's own name;
 `HOST_MODEL_IDS`, the id each host takes for each model it serves; and `SIZE_ALIASES`, the model
-each family and size resolves to (`:352`, `:355`, `:408`). So a pipeline names a size, and
-`resolve` picks the model for the configured family on the configured host (`:493`). The four
+each family and size resolves to (`:385`, `:388`, `:450`). So a pipeline names a size, and
+`resolve` picks the model for the configured family on the configured host (`:535`). The four
 sizes are classes that line up across the three families. `small`, `medium`, `large`, and
 `xlarge` resolve to `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, and `gpt-6.3-astra` in the openai
-family; to Claude Haiku 5.5, Sonnet 5.5, Opus 5.5, and Fable 5.2 in the anthropic family; and to
-Gemini 3.5 Flash-Lite, 4 Hydrogen, 4 Neon, and 4 Carbon in the google family (`:408-421`).
-`gpt-6.1-sol` and `gpt-6-astra` sit behind no alias and are reached by name through a pipeline's
-model setting (`:404-407`). Bedrock serves the openai and the anthropic models, and each
-vendor's API serves that vendor's (`:355-402`).
+family; to Claude Haiku 5.5, Sonnet 5.6, Opus 5.6, and Fable 5.2 in the anthropic family; and to
+Gemini 3.5 Flash-Lite, 4 Hydrogen, 4 Neon, and 4 Carbon in the google family (`:450-463`).
+`gpt-6.1-sol`, `gpt-6-astra`, `claude-sonnet-5-5`, and `claude-opus-5-5` sit behind no alias and
+are reached by name through a pipeline's model setting (`:444-449`). Bedrock serves the openai and the anthropic models, and each
+vendor's API serves that vendor's (`:388-442`).
 
 One adapter serves every host. `build_structured_provider` returns a
 `PydanticAiStructuredProvider` bound to the spec, and imports the adapter's module, and
@@ -684,9 +684,9 @@ the retries of each host SDK turned off
 (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1076`, `:1189-1195`,
 `:965-983`, `:358`). Constructing a provider builds no client and reads no credential, and the model is
 built on the first call (`:1053-1057`). The registry records which Bedrock ids answered a call
-through this adapter (`packages/atif-models/src/atif_models/domain/registry.py:356-362`). It
+through this adapter (`packages/atif-models/src/atif_models/domain/registry.py:389-398`). It
 records no answered call for the `openai`, `anthropic`, or `google` host: their ids were read
-from each vendor's documentation (`:375-401`), and their routes are held by tests over a mock
+from each vendor's documentation (`:413-441`), and their routes are held by tests over a mock
 HTTP transport (`packages/atif-models/tests/test_provider_wire.py:411`, `:417`, `:422`).
 
 - `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py`:
@@ -726,9 +726,9 @@ HTTP transport (`packages/atif-models/tests/test_provider_wire.py:411`, `:417`, 
   rates price a request over the threshold at the long rates and whose `chars_per_token` is the
   family's characters per token on rendered transcripts, measured for GPT-6 and Claude 5.5 and
   assumed for Gemini (`:144-151`); `ModelSpec`, which adds the host and the id that host takes
-  to a card (`:129`); `resolve` (`:493`), `resolve_model` for a `name` or a `host:name` (`:463`),
-  `is_long_context` (`:524`), and `estimate_cost` over per-1M-token rates, which bills the
-  long-context share of the tokens at the long rates (`:529`).
+  to a card (`:129`); `resolve` (`:535`), `resolve_model` for a `name` or a `host:name` (`:505`),
+  `is_long_context` (`:566`), and `estimate_cost` over per-1M-token rates, which bills the
+  long-context share of the tokens at the long rates (`:571`).
 - `packages/atif-models/src/atif_models/domain/ports.py`: the `LlmStructuredProvider`
   Protocol (`packages/atif-models/src/atif_models/domain/ports.py:185`), whose members are
   `classify_structured` and the read-only `usage` the cost ceiling prices a run from (`:192-199`);

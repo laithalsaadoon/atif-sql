@@ -23,8 +23,8 @@ pipeline's size picks a comparable model whichever family runs it:
 size        openai          anthropic            google
 ==========  ==============  ===================  ======================
 ``small``   GPT-6 Luna      Claude Haiku 5.5     Gemini 3.5 Flash-Lite
-``medium``  GPT-6.1 Terra   Claude Sonnet 5.5    Gemini 4 Hydrogen
-``large``   GPT-6.2 Sol     Claude Opus 5.5      Gemini 4 Neon
+``medium``  GPT-6.1 Terra   Claude Sonnet 5.6    Gemini 4 Hydrogen
+``large``   GPT-6.2 Sol     Claude Opus 5.6      Gemini 4 Neon
 ``xlarge``  GPT-6.3 Astra   Claude Fable 5.2     Gemini 4 Carbon
 ==========  ==============  ===================  ======================
 
@@ -47,7 +47,7 @@ Size = Literal["small", "medium", "large", "xlarge"]
 
 #: Reasoning levels, in atif-sql's own words; each adapter route translates
 #: them. GPT-6 Luna and GPT-6.1 Terra accept all six. The Sol and Astra
-#: models, the Claude 5.5 models and Claude Fable 5.2 accept ``low`` through
+#: models, the Claude 5.5 and 5.6 models and Fable 5.2 accept ``low`` through
 #: ``max`` (no ``none``; Claude's five levels are listed at
 #: platform.claude.com/docs/en/build-with-claude/effort, read 2026-12-14).
 #: Gemini has thinking levels instead: ``minimal`` to ``high`` on 3.5
@@ -285,6 +285,39 @@ _CARDS: tuple[ModelCard, ...] = (
         pricing_out=20.00,
         chars_per_token=_CLAUDE55_CHARS_PER_TOKEN,
     ),
+    # Claude Sonnet 5.6 and Claude Opus 5.6, the vendor's current Sonnet and
+    # Opus, at the 5.5 models' prices ($2/$10 and $4/$20, the full 1M window
+    # at the standard rate; platform.claude.com/docs/en/about-claude/models/overview,
+    # read 2026-12-22). 128K max output there and on each model's Bedrock
+    # card, read the same day
+    # (docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-<name>.html).
+    # Adaptive thinking is always on in both, and the API's default effort
+    # is ``medium``; every call here names its effort, so the card's
+    # ``high`` is what the host receives. Their tokenizer density is the
+    # family's measured figure, not one measured on these models.
+    #
+    # On Amazon Bedrock, Opus 5.6 answers only an account whose data
+    # retention mode is ``aws_review`` (or one approved for zero data
+    # retention), and Bedrock keeps that model's inputs and outputs for up
+    # to 30 days for abuse detection (its Bedrock card, "Data Retention").
+    ModelCard(
+        family="anthropic",
+        size="medium",
+        name="claude-sonnet-5-6",
+        max_output_tokens=128_000,
+        pricing_in=2.00,
+        pricing_out=10.00,
+        chars_per_token=_CLAUDE55_CHARS_PER_TOKEN,
+    ),
+    ModelCard(
+        family="anthropic",
+        size="large",
+        name="claude-opus-5-6",
+        max_output_tokens=128_000,
+        pricing_in=4.00,
+        pricing_out=20.00,
+        chars_per_token=_CLAUDE55_CHARS_PER_TOKEN,
+    ),
     # Claude Fable 5.2, the class above Opus: $8/$40 with the full 1M window
     # at the standard rate ("Claude 4.6 and later models (except Claude Haiku
     # 5.5) ... include the full 1M token context window at standard pricing"),
@@ -358,8 +391,11 @@ HOST_MODEL_IDS: dict[Host, dict[str, str]] = {
     # 2026-12-14. Luna, 6.1 Sol, 6 Astra and the three Claude 5.5 ids
     # answered a structured-output call in us-east-1 on 2026-10-12, and 6.1
     # Terra on 2026-11-15. Through the pydantic-ai adapter on 2026-12-14:
-    # Luna, 6.1 Terra, 6.2 Sol, Haiku, Sonnet and Fable 5.2 (which also took
-    # ``max_tokens`` 128,000 there).
+    # Luna, 6.1 Terra, 6.2 Sol, Haiku, Sonnet 5.5 and Fable 5.2 (which also
+    # took ``max_tokens`` 128,000 there). The Sonnet 5.6 and Opus 5.6 ids
+    # were listed ACTIVE on 2026-12-22 and answered through the adapter in
+    # us-east-1 that day: Sonnet 5.6 every schema but perceived's, one at
+    # ``max_tokens`` 128,000, and Opus 5.6 the perceived schema.
     "bedrock": {
         "gpt-6-luna": "global.openai.gpt-6-luna",
         "gpt-6.1-sol": "global.openai.gpt-6.1-sol",
@@ -370,6 +406,8 @@ HOST_MODEL_IDS: dict[Host, dict[str, str]] = {
         "claude-haiku-5-5": "global.anthropic.claude-haiku-5-5",
         "claude-sonnet-5-5": "global.anthropic.claude-sonnet-5-5",
         "claude-opus-5-5": "global.anthropic.claude-opus-5-5",
+        "claude-sonnet-5-6": "global.anthropic.claude-sonnet-5-6",
+        "claude-opus-5-6": "global.anthropic.claude-opus-5-6",
         "claude-fable-5-2": "global.anthropic.claude-fable-5-2",
     },
     # OpenAI's API takes the model's own name
@@ -389,6 +427,8 @@ HOST_MODEL_IDS: dict[Host, dict[str, str]] = {
         "claude-haiku-5-5": "claude-haiku-5-5",
         "claude-sonnet-5-5": "claude-sonnet-5-5",
         "claude-opus-5-5": "claude-opus-5-5",
+        "claude-sonnet-5-6": "claude-sonnet-5-6",
+        "claude-opus-5-6": "claude-opus-5-6",
         "claude-fable-5-2": "claude-fable-5-2",
     },
     # The Gemini Developer API takes the model's own name; all four are
@@ -403,16 +443,18 @@ HOST_MODEL_IDS: dict[Host, dict[str, str]] = {
 
 #: The model each (family, size) pair resolves to: the vendor's current
 #: model of that class. A model behind no alias (``gpt-6.1-sol`` and
-#: ``gpt-6-astra``, which 6.2 Sol and 6.3 Astra succeed) is reachable by name
-#: only, through a pipeline's ``ATIF_SQL_LLM_MODEL_<PIPELINE>`` setting.
+#: ``gpt-6-astra``, which 6.2 Sol and 6.3 Astra succeed, and
+#: ``claude-sonnet-5-5`` and ``claude-opus-5-5``, which Sonnet 5.6 and Opus
+#: 5.6 succeed) is reachable by name only, through a pipeline's
+#: ``ATIF_SQL_LLM_MODEL_<PIPELINE>`` setting.
 SIZE_ALIASES: dict[tuple[Family, Size], str] = {
     ("openai", "small"): "gpt-6-luna",
     ("openai", "medium"): "gpt-6.1-terra",
     ("openai", "large"): "gpt-6.2-sol",
     ("openai", "xlarge"): "gpt-6.3-astra",
     ("anthropic", "small"): "claude-haiku-5-5",
-    ("anthropic", "medium"): "claude-sonnet-5-5",
-    ("anthropic", "large"): "claude-opus-5-5",
+    ("anthropic", "medium"): "claude-sonnet-5-6",
+    ("anthropic", "large"): "claude-opus-5-6",
     ("anthropic", "xlarge"): "claude-fable-5-2",
     ("google", "small"): "gemini-3.5-flash-lite",
     ("google", "medium"): "gemini-4-hydrogen",

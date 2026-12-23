@@ -163,10 +163,10 @@ console script declared at `pyproject.toml:74`.
 | `AnalyticsPipelines` | atif-analytics | `narrate_sessions` | `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:1166` |
 | `AnalyticsPipelines` | atif-analytics | `review_sessions` | `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:1023` |
 | `AnalyticsPipelines` | atif-analytics | `build_provider` | `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:47` |
-| `ModelRegistry` | atif-models | `resolve` | `packages/atif-models/src/atif_models/domain/registry.py:493` |
-| `ModelRegistry` | atif-models | `resolve_model` | `packages/atif-models/src/atif_models/domain/registry.py:463` |
+| `ModelRegistry` | atif-models | `resolve` | `packages/atif-models/src/atif_models/domain/registry.py:535` |
+| `ModelRegistry` | atif-models | `resolve_model` | `packages/atif-models/src/atif_models/domain/registry.py:505` |
 | `ModelRegistry` | atif-models | `spec_for` | `packages/atif-models/src/atif_models/infrastructure/settings.py:188` |
-| `ModelRegistry` | atif-models | `estimate_cost` | `packages/atif-models/src/atif_models/domain/registry.py:529` |
+| `ModelRegistry` | atif-models | `estimate_cost` | `packages/atif-models/src/atif_models/domain/registry.py:571` |
 | `ModelRegistry` | atif-models | `check_hosts` | `packages/atif-models/src/atif_models/infrastructure/readiness.py:396` |
 | `ModelRegistry` | atif-models | `build_structured_provider` | `packages/atif-models/src/atif_models/infrastructure/providers.py:20` |
 | `ModelRegistry` | atif-models | `classify_structured` | `packages/atif-models/src/atif_models/domain/ports.py:201`, the one method of the `LlmStructuredProvider` Protocol at `packages/atif-models/src/atif_models/domain/ports.py:185`, which also carries a `usage` property (`:192-193`). One class implements it for every model host: `PydanticAiStructuredProvider`, at `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1121` |

@@ -110,6 +110,8 @@ class TestModelIds:
             ("claude-haiku-5-5", "global.anthropic.claude-haiku-5-5"),
             ("claude-sonnet-5-5", "global.anthropic.claude-sonnet-5-5"),
             ("claude-opus-5-5", "global.anthropic.claude-opus-5-5"),
+            ("claude-sonnet-5-6", "global.anthropic.claude-sonnet-5-6"),
+            ("claude-opus-5-6", "global.anthropic.claude-opus-5-6"),
             ("claude-fable-5-2", "global.anthropic.claude-fable-5-2"),
         ],
     )
@@ -118,8 +120,8 @@ class TestModelIds:
         assert (spec.host, spec.name, spec.model_id) == ("bedrock", name, model_id)
         assert set(HOST_MODEL_IDS["bedrock"]) >= {name}
 
-    def test_bedrock_serves_nothing_but_those_ten(self):
-        assert len(HOST_MODEL_IDS["bedrock"]) == 10
+    def test_bedrock_serves_nothing_but_those_twelve(self):
+        assert len(HOST_MODEL_IDS["bedrock"]) == 12
         assert all(
             model_id == f"global.{MODELS[name].family}.{name}"
             for name, model_id in HOST_MODEL_IDS["bedrock"].items()
@@ -163,8 +165,8 @@ class TestResolve:
             ("openai", "large", "gpt-6.2-sol"),
             ("openai", "xlarge", "gpt-6.3-astra"),
             ("anthropic", "small", "claude-haiku-5-5"),
-            ("anthropic", "medium", "claude-sonnet-5-5"),
-            ("anthropic", "large", "claude-opus-5-5"),
+            ("anthropic", "medium", "claude-sonnet-5-6"),
+            ("anthropic", "large", "claude-opus-5-6"),
             ("anthropic", "xlarge", "claude-fable-5-2"),
             ("google", "small", "gemini-3.5-flash-lite"),
             ("google", "medium", "gemini-4-hydrogen"),
@@ -201,12 +203,12 @@ class TestResolve:
             },
             "medium": {
                 "openai": "gpt-6.1-terra",
-                "anthropic": "claude-sonnet-5-5",
+                "anthropic": "claude-sonnet-5-6",
                 "google": "gemini-4-hydrogen",
             },
             "large": {
                 "openai": "gpt-6.2-sol",
-                "anthropic": "claude-opus-5-5",
+                "anthropic": "claude-opus-5-6",
                 "google": "gemini-4-neon",
             },
             "xlarge": {
@@ -253,7 +255,7 @@ class TestResolveModel:
     def test_a_bare_name_resolves_on_the_host_given_and_on_bedrock_by_default(self):
         assert resolve_model("gpt-6-luna").host == "bedrock"
         assert resolve_model("gpt-6-luna", "openai").model_id == "gpt-6-luna"
-        assert resolve_model("claude-opus-5-5") is resolve("large", "anthropic")
+        assert resolve_model("claude-opus-5-6") is resolve("large", "anthropic")
 
     def test_host_colon_name_names_its_own_host_and_wins_over_the_argument(self):
         spec = resolve_model("anthropic:claude-sonnet-5-5", "openai")
@@ -267,10 +269,19 @@ class TestResolveModel:
         assert resolve_model("gpt-6-luna") is resolve("small")
         assert resolve_model("bedrock:gpt-6-luna") is resolve_model("gpt-6-luna", "bedrock")
 
-    def test_the_models_behind_no_alias_are_the_two_that_6_2_sol_and_6_3_astra_succeed(self):
+    def test_the_models_behind_no_alias_are_the_four_that_a_newer_model_succeeds(self):
         """Naming a model is opt-in: the aliases every pipeline defaults to don't reach these."""
-        assert set(MODELS) - set(SIZE_ALIASES.values()) == {"gpt-6.1-sol", "gpt-6-astra"}
+        assert set(MODELS) - set(SIZE_ALIASES.values()) == {
+            "gpt-6.1-sol",
+            "gpt-6-astra",
+            "claude-sonnet-5-5",
+            "claude-opus-5-5",
+        }
         assert (MODELS["gpt-6.1-sol"].size, MODELS["gpt-6-astra"].size) == ("large", "xlarge")
+        assert (MODELS["claude-sonnet-5-5"].size, MODELS["claude-opus-5-5"].size) == (
+            "medium",
+            "large",
+        )
 
     def test_terra_and_neon_carry_their_own_prices(self):
         terra = resolve_model("gpt-6.1-terra")
@@ -290,6 +301,16 @@ class TestResolveModel:
         assert hosts_for_model(name) == ("bedrock", "openai")
         assert resolve_model(name, "bedrock").model_id == f"global.openai.{name}"
         assert resolve_model(f"openai:{name}").model_id == name
+
+    @pytest.mark.parametrize(
+        "name", ["claude-sonnet-5-5", "claude-opus-5-5", "claude-sonnet-5-6", "claude-opus-5-6"]
+    )
+    def test_every_sonnet_and_opus_model_is_reachable_by_name_on_both_hosts(self, name: str):
+        """A name is one model: asking for a 5.5 model never answers with its successor."""
+        assert hosts_for_model(name) == ("bedrock", "anthropic")
+        assert resolve_model(name, "bedrock").model_id == f"global.anthropic.{name}"
+        assert resolve_model(f"anthropic:{name}").model_id == name
+        assert resolve_model(name).name == name
 
     def test_an_unknown_name_lists_the_known_ones(self):
         with pytest.raises(KeyError, match=r"no model named 'gpt-7'.*gpt-6\.1-terra"):
@@ -329,6 +350,8 @@ class TestPricing:
             ("claude-haiku-5-5", (0.10, 0.50), (0.50, 2.50)),
             ("claude-sonnet-5-5", (2.0, 10.0), (None, None)),
             ("claude-opus-5-5", (4.0, 20.0), (None, None)),
+            ("claude-sonnet-5-6", (2.0, 10.0), (None, None)),
+            ("claude-opus-5-6", (4.0, 20.0), (None, None)),
             ("claude-fable-5-2", (8.0, 40.0), (None, None)),
             ("gemini-3.5-flash-lite", (0.30, 2.50), (None, None)),
             ("gemini-4-hydrogen", (1.50, 7.50), (None, None)),
@@ -347,7 +370,7 @@ class TestPricing:
         assert (card.long_pricing_in, card.long_pricing_out) == long_pricing
 
     def test_the_table_above_covers_every_model(self):
-        assert len(MODELS) == 14
+        assert len(MODELS) == 16
 
     def test_a_model_costs_the_same_on_every_host_that_serves_it(self):
         """Bedrock's GLOBAL profiles and the vendors' own APIs both bill list price."""
@@ -417,7 +440,7 @@ class TestEstimateCost:
 
     @pytest.mark.parametrize("size", SIZES)
     def test_each_familys_tokenizer_density(self, size: Size):
-        """Claude 5.5 spends about 1.5x GPT-6's tokens on the same transcript.
+        """Claude spends about 1.5x GPT-6's tokens on the same transcript.
 
         Gemini's figure is an assumption on the conservative side of GPT-6's:
         a plan must never estimate fewer tokens for it than for GPT-6.

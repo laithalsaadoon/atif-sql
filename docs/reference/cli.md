@@ -40,7 +40,7 @@ Two settings say who is called. `ATIF_SQL_LLM_HOST` names the model host of `ana
 
 | What bills | When | What it calls |
 | --- | --- | --- |
-| [`analyze`](#analyze) | With `--no-dry-run`. A bare `analyze` is a dry run that prints the plan and a cost estimate. | The models of the family `ATIF_SQL_LLM_FAMILY` names, on the host `ATIF_SQL_LLM_HOST` names. By default that is GPT-6 on Amazon Bedrock. The review stage calls `claude-sonnet-5-5` by default on the `bedrock` and `anthropic` hosts, and the host's medium model elsewhere. |
+| [`analyze`](#analyze) | With `--no-dry-run`. A bare `analyze` is a dry run that prints the plan and a cost estimate. | The models of the family `ATIF_SQL_LLM_FAMILY` names, on the host `ATIF_SQL_LLM_HOST` names. By default that is GPT-6 on Amazon Bedrock. The review stage calls `claude-sonnet-5-6` by default on the `bedrock` and `anthropic` hosts, and the host's medium model elsewhere. |
 | [`embed`](#embed) | A real run under a paid provider, which a corpus uses when it already holds that provider's store or when `ATIF_SQL_EMBED_PROVIDER` names it. `--dry-run` and the `gemma` provider are free. | That provider's embedding model, once per batch of steps: Cohere Embed v4 on Amazon Bedrock under `cohere`, or the OpenAI, Gemini or Cohere API under `openai`, `google` or `cohere-api`. |
 | [`search`](#search) in its `hybrid` or `dense` mode | Every call under a paid provider, whether `--mode` names the mode or, when the flag is absent, `ATIF_SQL_SEARCH_MODE` does. In `lexical` mode, never. | The corpus's embedding provider, for one query embedding. |
 | The schedule [`cron install`](#cron-install) prints | Every ten minutes and every night, with nobody present. | `embed` and `analyze --no-dry-run`, with the `analyze` ceilings out of reach. |
@@ -828,12 +828,12 @@ that show it. There's no severity and no confidence: a finding is its quotes.
   `steps_read`, `calls`, `findings`, `dropped`, `dropped_reasons` (a JSON object), the session's
   first and last step uuid, and the same provenance columns. A session with a review row and no
   finding was read and nothing was found.
-- Model. On the `bedrock` and `anthropic` hosts the stage names its model, `claude-sonnet-5-5` by
+- Model. On the `bedrock` and `anthropic` hosts the stage names its model, `claude-sonnet-5-6` by
   default, so that on Bedrock the reviewer isn't from the default narrator's vendor. On the
   `openai` and `google` hosts, which don't serve that model, the default is the host's medium
   model (`gpt-6.1-terra`, `gemini-4-hydrogen`), which is the narrator's vendor: to review with
   another vendor's model there, set `ATIF_SQL_LLM_MODEL_REVIEW` to `host:name`, such as
-  `anthropic:claude-sonnet-5-5`, and give that host its key. `ATIF_SQL_LLM_EFFORT_REVIEW` sets the
+  `anthropic:claude-sonnet-5-6`, and give that host its key. `ATIF_SQL_LLM_EFFORT_REVIEW` sets the
   reasoning effort of its calls, and an empty model name falls back to
   `ATIF_SQL_LLM_SIZE_REVIEW` (default `medium`) in the run's family. Every call sends the model's
   own output limit as its cap. On Bedrock, an AWS account with access to the GPT-6 models only

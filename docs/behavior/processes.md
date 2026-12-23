@@ -584,7 +584,7 @@ per finding, an `expected` and an `actual` under one of nine checklist headings)
 `session_reviews` (one row each time a session is reviewed).
 
 1. Resolve the caches and the model. With `ATIF_SQL_LLM_MODEL_REVIEW` unset, the model is
-   `claude-sonnet-5-5` on a host that serves it (`bedrock` and `anthropic`), and the stage's
+   `claude-sonnet-5-6` on a host that serves it (`bedrock` and `anthropic`), and the stage's
    size in the configured family on a host that does not. On `bedrock` with no family and no
    narrate model set, that puts review on another vendor's model than the narrate stage's
    `gpt-6-luna`. A `host:name` value sends this stage's calls to another host

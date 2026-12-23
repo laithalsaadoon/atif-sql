@@ -181,7 +181,7 @@ wheel bundles every member; members under `packages/*`):
   operator's goal file (`ATIF_SQL_REVIEW_GOAL_FILE`) goes last in each
   prompt as one JSON string and, with the checklist, makes the
   `rubric_digest` on every row. Review names its model
-  (`ATIF_SQL_LLM_MODEL_REVIEW`): unset, it is Claude Sonnet 5.5 on a host
+  (`ATIF_SQL_LLM_MODEL_REVIEW`): unset, it is Claude Sonnet 5.6 on a host
   that serves it (`bedrock`, `anthropic`), which on the default host is
   another vendor's model than the narrate stage's, and the host's `medium`
   model elsewhere. `host:name` reaches another vendor with a second

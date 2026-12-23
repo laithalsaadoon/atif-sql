@@ -247,8 +247,8 @@ family:
 | Size | GPT | Claude | Gemini |
 | --- | --- | --- | --- |
 | `small` | `gpt-6-luna` | `claude-haiku-5-5` | `gemini-3.5-flash-lite` |
-| `medium` | `gpt-6.1-terra` | `claude-sonnet-5-5` | `gemini-4-hydrogen` |
-| `large` | `gpt-6.2-sol` | `claude-opus-5-5` | `gemini-4-neon` |
+| `medium` | `gpt-6.1-terra` | `claude-sonnet-5-6` | `gemini-4-hydrogen` |
+| `large` | `gpt-6.2-sol` | `claude-opus-5-6` | `gemini-4-neon` |
 | `xlarge` | `gpt-6.3-astra` | `claude-fable-5-2` | `gemini-4-carbon` |
 
 A vendor's own API runs that vendor's family. Amazon Bedrock serves the GPT and Claude
@@ -258,7 +258,7 @@ families and runs GPT unless `ATIF_SQL_LLM_FAMILY=anthropic` is set. The `classi
 `ATIF_SQL_LLM_MODEL_<STAGE>` gives a stage one model by name.
 
 The `review` stage names its model. With `ATIF_SQL_LLM_MODEL_REVIEW` unset it calls
-`claude-sonnet-5-5` on the `bedrock` and `anthropic` hosts, and the host's `medium` model on
+`claude-sonnet-5-6` on the `bedrock` and `anthropic` hosts, and the host's `medium` model on
 the `openai` and `google` hosts. A model setting also takes `host:name`, which sends that one
 stage to another host with that host's credential:
 `ATIF_SQL_LLM_MODEL_REVIEW=anthropic:claude-sonnet-5-5` reviews with Claude while the other

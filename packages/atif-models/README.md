@@ -51,7 +51,7 @@ environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` or
   host, the family, the per-pipeline size, model and effort overrides.
 
 Unset, five of the six pipelines call OpenAI's models on Bedrock, and review
-calls Claude Sonnet 5.5 there. `ATIF_SQL_LLM_FAMILY` picks another vendor among those
+calls Claude Sonnet 5.6 there. `ATIF_SQL_LLM_FAMILY` picks another vendor among those
 the host serves, and a model setting may name its own host
 (`ATIF_SQL_LLM_MODEL_REVIEW=anthropic:claude-sonnet-5-5`).
 

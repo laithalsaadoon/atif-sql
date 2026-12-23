@@ -234,7 +234,7 @@ URL below is the one a test reads off a mock transport.
 
 | Model host | Destination | Client built at | Test |
 | --- | --- | --- | --- |
-| `bedrock` | The `bedrock-runtime` endpoint the AWS SDK resolves for the Region in `ATIF_SQL_LLM_REGION` (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:539-559`), which is `https://bedrock-runtime.<region>.amazonaws.com` unless the AWS configuration names another: `/openai/v1/responses` for a GPT model, through `AsyncOpenAI` over the Bedrock runtime provider of the OpenAI SDK, and `/model/<id>/invoke` for a Claude model, through `AsyncAnthropicBedrock` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:712-721`, `:804-810` | `packages/atif-models/tests/test_provider_wire.py:363`, `:369`, `:385`, `:1918` |
+| `bedrock` | The `bedrock-runtime` endpoint the AWS SDK resolves for the Region in `ATIF_SQL_LLM_REGION` (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:539-559`), which is `https://bedrock-runtime.<region>.amazonaws.com` unless the AWS configuration names another: `/openai/v1/responses` for a GPT model, through `AsyncOpenAI` over the Bedrock runtime provider of the OpenAI SDK, and `/model/<id>/invoke` for a Claude model, through `AsyncAnthropicBedrock` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:712-721`, `:804-810` | `packages/atif-models/tests/test_provider_wire.py:363`, `:369`, `:385`, `:1922` |
 | `openai` | `https://api.openai.com/v1/responses` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:723-729` | `packages/atif-models/tests/test_provider_wire.py:411` |
 | `anthropic` | `https://api.anthropic.com/v1/messages` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:770-776` | `packages/atif-models/tests/test_provider_wire.py:417` |
 | `google` | `https://generativelanguage.googleapis.com/v1beta/models/<id>:generateContent` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:827-829` | `packages/atif-models/tests/test_provider_wire.py:422` |
@@ -261,7 +261,7 @@ vendor's own endpoint
 base-URL variable set for another tool (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`,
 `ANTHROPIC_BEDROCK_BASE_URL`, `AWS_BEDROCK_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`, `CO_API_URL`)
 does not move a call, and no setting names a gateway or another base URL
-(`packages/atif-models/tests/test_provider_wire.py:1774`,
+(`packages/atif-models/tests/test_provider_wire.py:1778`,
 `packages/atif-embed/tests/test_embedder_wire.py:234`, `:253`). The chat adapter sends none of
 the headers `ANTHROPIC_CUSTOM_HEADERS` and `OPENAI_CUSTOM_HEADERS` name, and gives the
 Anthropic client its key, so `ANTHROPIC_AUTH_TOKEN` is not sent
@@ -283,9 +283,9 @@ Region that is not a Region code, and an endpoint setting that names another Reg
 `bedrock-runtime` host, end the run before anything is sent (`:499-515`, `:583-604`).
 
 The registry records which Bedrock ids have answered a live call
-(`packages/atif-models/src/atif_models/domain/registry.py:356-362`). The ids of the `openai`,
+(`packages/atif-models/src/atif_models/domain/registry.py:389-398`). The ids of the `openai`,
 `anthropic`, and `google` hosts are recorded as read from each vendor's documentation
-(`:375-376`, `:385-387`, `:394-395`), and so are the three vendor rows of the embedding table
+(`:413-414`, `:423-425`, `:434-435`), and so are the three vendor rows of the embedding table
 (`packages/atif-embed/src/atif_embed/domain/provider_table.py:15-18`).
 
 Before a call on the `bedrock` host, and in the credential check of `analyze --no-dry-run`,

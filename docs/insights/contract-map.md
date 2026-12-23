@@ -425,14 +425,14 @@ class LlmStructuredProvider(Protocol):
   `long_input_tokens` / `long_output_tokens` are subsets too: the accumulator adds a long-context call's tokens to both
   the totals and the long split (`packages/atif-models/src/atif_models/domain/ports.py:161-163`),
   and `estimate_cost` bills the split at the long rates in place of the standard ones
-  (`packages/atif-models/src/atif_models/domain/registry.py:551-559`).
+  (`packages/atif-models/src/atif_models/domain/registry.py:593-601`).
 - **`input_tokens` is the TOTAL billed input on each route, and `output_tokens` includes
   reasoning or thinking tokens.** The adapter copies four counters from pydantic-ai's
   `RequestUsage` (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:403-416`)
   and relies on pydantic-ai to normalize the hosts, since Anthropic reports cache reads and writes
   apart from `input_tokens`, and Gemini reports thought tokens apart from candidate tokens. Three
   tests feed each vendor's usage JSON through the real model class over a mock transport and
-  check the sums (`packages/atif-models/tests/test_provider_wire.py:601`, `:615`, and `:624`). An
+  check the sums (`packages/atif-models/tests/test_provider_wire.py:605`, `:619`, and `:628`). An
   adapter that copied a vendor's own field as-is would under-report Claude input or Gemini
   output.
 - **`UsageAccumulator` is thread-safe.** Its counters sit behind a `threading.Lock`
@@ -447,7 +447,7 @@ class LlmStructuredProvider(Protocol):
   treating `max_cost_usd` as a hard ceiling is wrong.
 - **`pricing_in` / `pricing_out` on `ModelSpec` are USD per 1,000,000 tokens**, stated at
   `packages/atif-models/src/atif_models/domain/registry.py:89-90`, and `None` when unknown, which
-  `estimate_cost` (`packages/atif-models/src/atif_models/domain/registry.py:529`) turns into a `None` cost rather than a zero.
+  `estimate_cost` (`packages/atif-models/src/atif_models/domain/registry.py:571`) turns into a `None` cost rather than a zero.
 - **A call over `long_context_threshold` bills WHOLE at the long rates**
   (`packages/atif-models/src/atif_models/domain/registry.py:92-96`). The adapter marks such a
   call through `is_long_context` before it adds the usage
@@ -465,7 +465,7 @@ class LlmStructuredProvider(Protocol):
   `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:47-49` passes the
   port type on as `tuple[LlmStructuredProvider, ModelSpec]`. The conformance test runs once per
   host (`packages/atif-models/tests/test_models_ports.py:34-45`), and
-  `packages/atif-models/tests/test_pydantic_ai_provider.py:1465` checks that the factory returns
+  `packages/atif-models/tests/test_pydantic_ai_provider.py:1468` checks that the factory returns
   the adapter bound to its spec on each of the five routes.
 - **`build_structured_provider` has no branch: it passes the spec to the one adapter**
   (`packages/atif-models/src/atif_models/infrastructure/providers.py:33-35`), and the
@@ -473,7 +473,7 @@ class LlmStructuredProvider(Protocol):
   (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:858-866`). A
   spec whose host does not serve its model is not built by either resolver: `resolve` and `resolve_model` raise
   `KeyError` for such a pair
-  (`packages/atif-models/src/atif_models/domain/registry.py:463-508`), and settings load
+  (`packages/atif-models/src/atif_models/domain/registry.py:505-550`), and settings load
   refuses a family or a model name the host does not serve, naming the hosts that do
   (`packages/atif-models/src/atif_models/infrastructure/settings.py:68-85` and `:133-157`).
 
