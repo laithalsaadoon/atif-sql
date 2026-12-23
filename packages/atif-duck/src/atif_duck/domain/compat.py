@@ -52,8 +52,9 @@ session holds it once, the id qualified by its trajectory otherwise. A
 session the converter wrote keeps every id it had.
 
 A tool result is an action that holds one: an output, an error flag, an
-error, or one of the marks the SDK leaves for a v1 result. A v1 result with no call (the
-SDK keeps it as an action of its own) is a result row with no call row.
+error, or one of the marks the SDK leaves for a v1 result. A v1 result with
+no call (the SDK keeps it as an action of its own) is a result row with no
+call row.
 
 Which steps are a subagent's. ``is_sidechain`` and ``agent_id`` follow
 lineage, not depth (:data:`~atif_duck.domain.spine.LAKE_SUBAGENT_ID`): a step
@@ -73,13 +74,19 @@ step-level relations do (:data:`NATIVE_STEP_FILTER`): a step, its tokens and
 its tool calls are counted once in a session. The ``atif_*`` views keep every
 row.
 
-Two renderings of each relation, from the same expressions:
+Three renderings of each relation, from the same expressions:
 
 * :data:`RAW_COMPAT_SQL` reads the raw spine relations (``v_raw_atif_*``) and
-  yields the raw relation the registry's views read (``v_raw_steps``, ...).
-* :data:`LAKE_COMPAT_SOURCE` reads the lake's tables and yields the shape the
-  lake's own readers expect, the session's ``corpus`` and ``session_id`` in
-  front: the text index, the embedding discovery and the analytics reader.
+  yields the raw relation the registry's views read (``v_raw_steps``, ...),
+  keyed on the session alone.
+* :data:`LAKE_READER_COMPAT_SQL` is the same over raw spine relations that
+  hold every corpus: what the lake's reader binds, and what the registry binds
+  over the rows a loader staged.
+* :func:`lake_compat_sources` reads the lake's own tables and yields the
+  shape the lake's own readers expect, the session's ``corpus`` and
+  ``session_id`` in front: the text index, the embedding discovery and the
+  analytics reader. :mod:`atif_duck.domain.lake` holds the result as
+  ``LAKE_COMPAT_SOURCE``.
 
 Pure constants and string building: no duckdb import.
 """
