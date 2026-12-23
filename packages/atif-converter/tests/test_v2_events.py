@@ -63,6 +63,11 @@ SESSION = "5e551000-0000-4000-8000-000000000002"
 CHILD = f"{SESSION}#sub-a1"
 
 
+def _refuse_constant(name: str) -> Any:
+    msg = f"{name} is not JSON"
+    raise AssertionError(msg)
+
+
 def _at(second: int) -> str:
     return f"2026-11-02T10:00:{second:02d}Z"
 
@@ -386,6 +391,46 @@ class TestBuildDocuments:
 
     def test_the_same_stream_gives_the_same_bytes(self) -> None:
         assert build_documents(_stream()) == build_documents(_stream())
+
+    def test_a_number_json_cannot_hold_is_written_as_its_name(self) -> None:
+        arguments = {
+            "timeout": float("nan"),
+            "limits": [float("inf"), float("-inf"), 1.5],
+            "nested": {"budget": float("inf")},
+        }
+        stream = _stream()
+        stream[4]["event"]["action"]["arguments"] = arguments
+        events, trajectories, findings = build_documents(stream)
+        assert findings == ()
+        for document in (events, trajectories):
+            for line in document.split(b"\n"):
+                if line:
+                    json.loads(line, parse_constant=_refuse_constant)
+        action = next(
+            record["step"]["actions"][0]
+            for record in map(json.loads, trajectories.splitlines())
+            if record["type"] == "step" and record["step"].get("actions")
+        )
+        assert action["arguments"] == {
+            "timeout": "NaN",
+            "limits": ["Infinity", "-Infinity", 1.5],
+            "nested": {"budget": "Infinity"},
+        }
+
+    def test_every_line_end_in_a_document_ends_a_record(self) -> None:
+        stream = _stream()
+        stream[2]["event"]["step"]["content"] = [text_part("a\u0085b\u2028c\u2029d\x0be\x1cf")]
+        events, trajectories, findings = build_documents(stream)
+        assert findings == ()
+        for document in (events, trajectories):
+            text = document.decode("utf-8")
+            assert len(text.splitlines()) == text.count("\n")
+        step = next(
+            record["step"]
+            for record in map(json.loads, trajectories.split(b"\n")[:-1])
+            if record["type"] == "step"
+        )
+        assert step["content"][0]["text"] == "a\u0085b\u2028c\u2029d\x0be\x1cf"
 
     def test_a_stream_the_sdk_cannot_read_raises_a_conversion_error(self) -> None:
         with pytest.raises(ConsolidationError) as raised:

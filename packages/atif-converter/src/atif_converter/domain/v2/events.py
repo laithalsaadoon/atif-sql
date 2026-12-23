@@ -35,6 +35,7 @@ yields several events, the first keeps the record's own id and the rest get
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -293,13 +294,44 @@ def namespaced(namespace: str, members: Mapping[str, Any]) -> dict[str, Any] | N
     return {namespace: kept} if kept else None
 
 
-#: U+2028 and U+2029 are line ends to ``str.splitlines``, and legal raw inside a JSON string.
-#: A reader that splits a document that way would cut a record in two, so both are escaped.
-_LINE_ENDS_IN_STRINGS: Final = {"\u2028": "\\u2028", "\u2029": "\\u2029"}
+#: U+0085, U+2028 and U+2029 are line ends to ``str.splitlines``, and legal raw inside a JSON
+#: string. A reader that splits a document that way would cut a record in two, so each is
+#: escaped. (The other characters ``str.splitlines`` splits at are control characters, which
+#: JSON never carries raw.)
+_LINE_ENDS_IN_STRINGS: Final = {
+    "\u0085": "\\u0085",
+    "\u2028": "\\u2028",
+    "\u2029": "\\u2029",
+}
+
+#: What a number JSON has no literal for is written as: its name, as text.
+_NAN: Final = "NaN"
+_INFINITY: Final = "Infinity"
+
+
+def _finite(value: Any) -> Any:
+    """``value`` with every NaN and infinity replaced by its name as a string."""
+    if isinstance(value, Mapping):
+        return {key: _finite(member) for key, member in value.items()}  # pyright: ignore[reportUnknownVariableType]
+    if isinstance(value, list | tuple):
+        return [_finite(member) for member in value]  # pyright: ignore[reportUnknownVariableType]
+    if not isinstance(value, float) or math.isfinite(value):
+        return value
+    if math.isnan(value):
+        return _NAN
+    return _INFINITY if value > 0 else f"-{_INFINITY}"
 
 
 def _line(record: Mapping[str, Any]) -> bytes:
-    text = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+    try:
+        text = json.dumps(record, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except ValueError:
+        # A NaN or an infinity, which Python's parser reads from a log (``NaN``,
+        # ``1e999``) and JSON cannot hold: a document with one is refused by
+        # every strict reader. The value is kept, as text.
+        text = json.dumps(
+            _finite(record), ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        )
     for raw, escaped in _LINE_ENDS_IN_STRINGS.items():
         text = text.replace(raw, escaped)
     try:
@@ -315,9 +347,14 @@ def events_document(records: Iterable[Mapping[str, Any]]) -> bytes:
     """``records`` as NDJSON bytes: one compact JSON object a line, each ending in a newline.
 
     Keys keep the order the builders gave them, so the same session always
-    yields the same bytes. A lone surrogate in any text is written as U+FFFD,
-    and U+2028 and U+2029 are written escaped, so every line end in the bytes
-    ends a record.
+    yields the same bytes. Three things a raw log can hold and a document
+    must not are written another way: a lone surrogate in any text becomes
+    U+FFFD; U+0085, U+2028 and U+2029 are written escaped, so the only line
+    ends in the bytes are the ones that end a record, for a reader that
+    splits at newlines and for one that uses ``str.splitlines``; and a number
+    that is NaN or an infinity is written as the string ``"NaN"``,
+    ``"Infinity"`` or ``"-Infinity"``, so the document is strict JSON whatever
+    a record held.
     """
     return b"".join(_line(record) + b"\n" for record in records)
 
