@@ -12,13 +12,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import pytest
 
 from atif_conformance.oracle.raw import (
-    CODEX_EXTERNAL_TAG_PREFIX,
-    CODEX_HARNESS_TAGS,
+    CODEX_HARNESS_MARKERS,
     MAIN,
     claude_code_index,
     claude_usage,
@@ -26,6 +25,7 @@ from atif_conformance.oracle.raw import (
     codex_usage,
     harness_fragment,
 )
+from atif_converter.domain.v2.codex import HARNESS_MARKERS, typed_by_person
 
 Record = dict[str, Any]
 
@@ -63,60 +63,114 @@ def _user(message_id: str, *texts: str, kinds: list[str] | None = None) -> tuple
     return "response_item", payload
 
 
+#: One whole fragment the Codex harness writes, each a text block of a
+#: ``role: user`` message. The converter's emitter is held to the same list
+#: (``packages/atif-converter/tests/test_v2_codex.py``).
+HARNESS_FRAGMENTS: Final = (
+    "<turn_aborted>\nThe user interrupted the previous turn.\n</turn_aborted>",
+    "  <turn_aborted>\ninterrupted\n</turn_aborted>\n",
+    "<TURN_ABORTED>interrupted</TURN_ABORTED>",
+    "<environment_context>\n  <cwd>/work</cwd>\n</environment_context>",
+    "<user_instructions>Use tabs.</user_instructions>",
+    "<user_shell_command>\n<command>\nls\n</command>\n</user_shell_command>",
+    "<subagent_notification>{}</subagent_notification>",
+    "<skill>\n<name>lint</name>\n</skill>",
+    "<recommended_plugins>\n- lint\n</recommended_plugins>",
+    "<agent_message_board_notification>one new note</agent_message_board_notification>",
+    "<user_action>\n  <action>review</action>\n</user_action>",
+    "# AGENTS.md instructions for /work\n\n<INSTRUCTIONS>\nUse tabs.\n</INSTRUCTIONS>",
+    "# agents.md instructions for /work\n\n<instructions>\nUse tabs.\n</instructions>",
+    "<goal_context>Keep going.</goal_context>",
+    '<codex_internal_context source="goal">\nKeep going.\n</codex_internal_context>',
+    '<codex_internal_context source="goal_2">x</codex_internal_context>',
+    '<hook_prompt hook_run_id="run-1">Retry with tests.</hook_prompt>',
+    "<external_notes>Remember the deadline.</external_notes>",
+    "<external_calendar>busy until noon</external_calendar>",
+    "Warning: The maximum number of unified exec processes you can keep open is 4.",
+    "Warning: apply_patch was requested via sh. Use the apply_patch tool instead of exec_command.",
+    "Warning: Your account was flagged for potentially high-risk cyber activity.",
+)
+#: Text a person typed, an element of their own and a near miss of each
+#: harness form included.
+PERSONS_TEXTS: Final = (
+    "fix the login bug",
+    "<task>Fix the login check and add a test.</task>",
+    "<div>why does this render twice?</div>",
+    "<p>one</p>\nplease explain\n<p>two</p>",
+    "<turn_aborted>interrupted</turn_aborted> and then what?",
+    "Is <turn_aborted>this</turn_aborted> yours?",
+    "<turn_aborted>one</turn_aborted> and then <skill>two</skill> more",
+    "what does <turn_aborted> mean?",
+    "<turn_aborted_twice>interrupted</turn_aborted_twice>",
+    '<turn_aborted reason="user">interrupted</turn_aborted>',
+    "<environment_context>x</turn_aborted>",
+    "<environment_contexts>x</environment_contexts>",
+    "# AGENTS.md instructions are hard to follow",
+    "<GOAL_CONTEXT>Keep going.</GOAL_CONTEXT>",
+    "<codex_internal_context>no source</codex_internal_context>",
+    '<codex_internal_context source="Goal">x</codex_internal_context>',
+    '<codex_internal_context source="">x</codex_internal_context>',
+    "<hook_prompt>no run</hook_prompt>",
+    '<hook_prompt hook_run_id=" ">blank run</hook_prompt>',
+    "<external_notes>never closed",
+    "<external_calendar>busy until noon</external_notes>",
+    "<EXTERNAL_notes>x</EXTERNAL_notes>",
+    "Warning: apply_patch was requested via sh.",
+    "Warning: the build is slow today",
+)
+
+
 class TestACodexUserMessage:
-    @pytest.mark.parametrize(
-        "text",
-        [
-            "<turn_aborted>\nThe user interrupted the previous turn.\n</turn_aborted>",
-            "<environment_context>\n  <cwd>/work</cwd>\n</environment_context>",
-            "<user_instructions>Use tabs.</user_instructions>",
-            "<user_shell_command>\n<command>\nls\n</command>\n</user_shell_command>",
-            "<subagent_notification>{}</subagent_notification>",
-            "<skill>\n<name>lint</name>\n</skill>",
-            '<codex_internal_context source="goal">\nKeep going.\n</codex_internal_context>',
-            '<hook_prompt hook_run_id="run-1">Retry with tests.</hook_prompt>',
-            "<external_notes>Remember the deadline.</external_notes>",
-            "  <TURN_ABORTED>interrupted</TURN_ABORTED>\n",
-            "# AGENTS.md instructions for /work\n\n<INSTRUCTIONS>\nUse tabs.\n</INSTRUCTIONS>",
-        ],
-    )
+    @pytest.mark.parametrize("text", HARNESS_FRAGMENTS)
     def test_one_whole_fragment_the_harness_writes_is_the_harnesss(self, text: str) -> None:
         assert harness_fragment(text)
 
-    @pytest.mark.parametrize(
-        "text",
-        [
-            "fix the login bug",
-            "<task>Fix the login bug in auth.py and add a test</task>",
-            "<div>why does this render twice?</div>",
-            "<p>one</p>\nplease explain\n<p>two</p>",
-            "<turn_aborted>interrupted</turn_aborted> and then what?",
-            "what does <turn_aborted> mean?",
-            "<turn_aborted_twice>interrupted</turn_aborted_twice>",
-            "<codex_internal_context>no source</codex_internal_context>",
-            "<external_notes>never closed",
-            "# AGENTS.md instructions are hard to follow",
-        ],
-    )
+    @pytest.mark.parametrize("text", PERSONS_TEXTS)
     def test_anything_else_is_a_persons(self, text: str) -> None:
         assert not harness_fragment(text)
 
-    def test_the_tags_are_the_ones_codex_recognizes(self) -> None:
-        assert sorted(CODEX_HARNESS_TAGS) == [
-            "agent_message_board_notification",
-            "codex_internal_context",
-            "environment_context",
-            "goal_context",
-            "hook_prompt",
-            "recommended_plugins",
-            "skill",
-            "subagent_notification",
-            "turn_aborted",
-            "user_instructions",
-            "user_shell_command",
+    def test_the_marked_fragments_are_the_ones_the_codex_source_states(self) -> None:
+        assert list(CODEX_HARNESS_MARKERS) == [
+            ("# AGENTS.md instructions", "</INSTRUCTIONS>"),
+            ("<environment_context>", "</environment_context>"),
+            ("<agent_message_board_notification>", "</agent_message_board_notification>"),
+            ("<skill>", "</skill>"),
+            ("<user_shell_command>", "</user_shell_command>"),
+            ("<turn_aborted>", "</turn_aborted>"),
+            ("<subagent_notification>", "</subagent_notification>"),
+            ("<recommended_plugins>", "</recommended_plugins>"),
+            ("<user_instructions>", "</user_instructions>"),
+            ("<user_action>", "</user_action>"),
         ]
-        assert CODEX_EXTERNAL_TAG_PREFIX == "external_"
-        assert all(place.endswith((".rs", ")")) for place in CODEX_HARNESS_TAGS.values())
+        # Each names the file and the lines of the Codex source that state its markers.
+        for place in CODEX_HARNESS_MARKERS.values():
+            path, _, lines = place.rpartition(":")
+            assert path.endswith((".rs", ".md")), place
+            assert lines.replace("-", "").isdigit(), place
+
+    @pytest.mark.parametrize(("opening", "closing"), list(CODEX_HARNESS_MARKERS))
+    def test_a_marked_fragment_is_told_by_its_two_ends_without_case(
+        self, opening: str, closing: str
+    ) -> None:
+        fragment = f"{opening}\nwritten by Codex\n{closing}"
+        assert harness_fragment(f"  {fragment.upper()}\n")
+        assert not harness_fragment(f"{fragment} and me")
+        assert not harness_fragment(f"me and {fragment}")
+
+    def test_the_converters_emitter_tells_a_fragment_the_same_way(self) -> None:
+        """Two copies of one rule: this reader's, and the emitter's the oracle leg checks with it."""
+
+        def typed(text: str) -> bool:
+            return typed_by_person(
+                {"role": "user", "content": [{"type": "input_text", "text": text}]}
+            )
+
+        assert tuple(CODEX_HARNESS_MARKERS) == HARNESS_MARKERS
+        texts = [*HARNESS_FRAGMENTS, *PERSONS_TEXTS]
+        for opening, closing in HARNESS_MARKERS:
+            texts += [f"{opening}x{closing}", f"{opening.lower()}x{closing.upper()}", f"x{closing}"]
+        for text in texts:
+            assert harness_fragment(text) is not typed(text), text
 
     def test_a_message_is_named_by_its_labels_first_and_by_its_text_without_them(
         self, tmp_path: Path

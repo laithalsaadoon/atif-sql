@@ -366,7 +366,7 @@ itself and takes nothing from either output:
 | `record=copied` | several transcripts hold the record or the call, and this output keeps it once, in the transcript it belongs to; `copied-elsewhere` when it keeps it in another |
 | `record=nested` | the rollout holds a completed item of that id, completed while that script was open; any other nested call is `unknown` |
 | `record=no-transcript` | a subagent a spawn result names, with no transcript file; `unnamed` when no result names it |
-| `record=message-harness-context` | an unlabeled Codex `role: user` message whose every text block is one whole fragment the Codex harness writes (`CODEX_HARNESS_TAGS` in `raw.py`, the `<external_*>` elements and the `# AGENTS.md instructions` block); anything else unlabeled is `message-user` |
+| `record=message-harness-context` | an unlabeled Codex `role: user` message whose every text block is one whole fragment the Codex harness writes (`harness_fragment` in `raw.py`: the marked fragments of `CODEX_HARNESS_MARKERS`, the internal context, an `<external_*>` element, a hook prompt, and three warnings of earlier releases, each told the way the Codex source at `rust-v0.179.0` tells it; the converter's emitter applies the same rule in `domain/v2/codex.py`); anything else unlabeled is `message-user` |
 | `ours=other-than-logged`, `parent=other-than-logged` | a rollout's `parent_reason`, or a parent trajectory, where the log names another |
 | `recorded=kept`, `absent`, `other` on `start_time` | whether a step that starts at another time than the official one states its record's own time as `recorded_time` under the step's extension of this repository |
 

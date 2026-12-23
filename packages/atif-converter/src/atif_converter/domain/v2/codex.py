@@ -36,41 +36,57 @@ turn was aborted): ATIF's ``user`` is the human side of the exchange, and a
 view of what a person typed must not show injected context. Codex labels the
 parts of a message (``content_item_kinds`` beside the turn id); a message with
 a ``user.*`` kind is the person's. A message without labels is the harness's
-only when every text block is one whole element the harness writes (the table
-below) or starts with ``# AGENTS.md instructions``; anything else is the
-person's, an element of their own such as ``<task>…</task>`` included. A
-``developer`` message is a ``system`` step. The raw role is kept whenever the
-source does not say it.
+only when every text block is one whole fragment the harness writes (below);
+anything else is the person's, an element of their own such as
+``<task>…</task>`` included. A ``developer`` message is a ``system`` step. The
+raw role is kept whenever the source does not say it.
 
-The elements (:data:`HARNESS_ELEMENTS`), with where the Codex source
-(``codex-rs/`` at release ``rust-v0.179.0``) writes or recognizes each. A
-block is one whole element when, without the whitespace around it, it opens
-with the tag (attributes allowed) and ends with the same tag's closing form.
+Which text is a fragment of the harness is read the way Codex reads it
+(``codex-rs/`` at release ``rust-v0.179.0``): ``is_contextual_user_fragment``
+(``core/src/context/contextual_user_message.rs:98-103``) takes a hook prompt
+or any matcher of ``CONTEXTUAL_USER_FRAGMENT_MATCHERS`` (the same file,
+``:21-34``). Every test is on the block without the whitespace around it.
 
-====================================  ==============================================================
-element                               where
-====================================  ==============================================================
-``environment_context``               ``core/src/context/world_state/environment.rs``
-``user_instructions``                 ``protocol/src/protocol.rs`` (the instructions block of
-                                      releases that predate ``# AGENTS.md instructions``)
-``user_shell_command``                ``core/src/context/user_shell_command.rs``
-``turn_aborted``                      ``core/src/context/turn_aborted.rs``
-``subagent_notification``             ``core/src/context/subagent_notification.rs``
-``skill``                             ``ext/skills/src/fragments.rs``
-``hook_prompt``                       ``protocol/src/items.rs``
-``codex_internal_context``            ``core/src/context/internal_model_context.rs``
-``goal_context``                      the same file (the name ``codex_internal_context`` replaced)
-``recommended_plugins``               ``core/src/context/recommended_plugins_instructions.rs``
-``agent_message_board_notification``  ``core/src/context/agent_message_board_notification.rs``
-``user_action``                       ``core/templates/review/history_message_completed.md`` and
-                                      ``history_message_interrupted.md``
-``external_<key>``                    ``core/src/context/world_state/additional_context.rs``
-``# AGENTS.md instructions``          ``core/src/context/user_instructions.rs``
-====================================  ==============================================================
+* *A marked fragment* (:data:`HARNESS_MARKERS`) starts with its opening and
+  ends with its closing, each compared without ASCII case
+  (``matches_marked_text``, ``context-fragments/src/fragment.rs:163-177``).
+  The opening is the whole of the tag, so ``<turn_aborted reason="x">`` is
+  not one.
+* *The internal context* is ``<codex_internal_context source="NAME">`` to
+  ``</codex_internal_context>``, ``NAME`` a lowercase letter and then
+  lowercase letters, digits and underscores, or ``<goal_context>`` to
+  ``</goal_context>``; case counts
+  (``core/src/context/internal_model_context.rs:98-135``).
+* *Additional context* is ``<external_KEY>`` to ``</external_KEY>`` for one
+  ``KEY``; case counts
+  (``core/src/context/world_state/additional_context.rs:96-101``).
+* *A hook prompt* is one ``hook_prompt`` element whose ``hook_run_id`` is not
+  blank (``parse_hook_prompt_fragment``, ``protocol/src/items.rs:822-830``,
+  which parses the XML; here the element is read by its opening tag and its
+  end).
+* *A warning of an earlier release* is one of three texts
+  (``is_legacy_warning``, ``contextual_user_message.rs:37-45``).
 
-All but ``user_instructions`` and ``user_action`` are what Codex's own test
-for a contextual user message reads
-(``core/src/context/contextual_user_message.rs``).
+====================================  ==========================================================
+marked fragment                       where the Codex source states its markers
+====================================  ==========================================================
+``# AGENTS.md instructions`` to       ``core/src/context/user_instructions.rs:30-32``
+``</INSTRUCTIONS>``
+``environment_context``               ``protocol/src/protocol.rs:132-133``
+``agent_message_board_notification``  ``core/src/context/agent_message_board_notification.rs:23-24``
+``skill``                             ``ext/skills/src/fragments.rs:105``
+``user_shell_command``                ``core/src/context/user_shell_command.rs:46``
+``turn_aborted``                      ``core/src/context/turn_aborted.rs:36``
+``subagent_notification``             ``core/src/context/subagent_notification.rs:37``
+``recommended_plugins``               ``core/src/context/recommended_plugins_instructions.rs:52``
+``user_instructions``                 ``protocol/src/protocol.rs:130-131``
+``user_action``                       ``core/templates/review/history_message_completed.md:1-7``
+====================================  ==========================================================
+
+The last two are fragments the harness writes that its own matcher list does
+not hold: the instructions block of releases that predate
+``# AGENTS.md instructions``, and the note a finished or interrupted review
+leaves in the history. They are read like the others.
 
 An assistant message with no text still is a step: the model call behind it
 used tokens, and its metrics need a step of their own.
@@ -300,27 +316,41 @@ _HEADER_EVENT: Final = "trajectory"
 #: The timestamp of a rollout none of whose records carries one.
 _EPOCH: Final = "1970-01-01T00:00:00Z"
 _PASSTHROUGH_KEY: Final = "internal_chat_message_metadata_passthrough"
-_AGENTS_HEADER: Final = "# AGENTS.md instructions"
-#: The elements the Codex harness writes as the whole of a ``role: user`` text
-#: block (module docstring), read from the Codex source at ``rust-v0.179.0``.
-#: ``external_<key>`` is matched beside them.
-HARNESS_ELEMENTS: Final = (
-    "environment_context",
-    "user_instructions",
-    "user_shell_command",
-    "turn_aborted",
-    "subagent_notification",
-    "skill",
-    "hook_prompt",
-    "codex_internal_context",
-    "goal_context",
-    "recommended_plugins",
-    "agent_message_board_notification",
-    "user_action",
+#: The fragments the Codex harness writes as the whole of a ``role: user`` text
+#: block, each as ``(opening, closing)`` (module docstring), read from the
+#: Codex source at ``rust-v0.179.0``. The ends are compared without ASCII case.
+HARNESS_MARKERS: Final = (
+    ("# AGENTS.md instructions", "</INSTRUCTIONS>"),
+    ("<environment_context>", "</environment_context>"),
+    ("<agent_message_board_notification>", "</agent_message_board_notification>"),
+    ("<skill>", "</skill>"),
+    ("<user_shell_command>", "</user_shell_command>"),
+    ("<turn_aborted>", "</turn_aborted>"),
+    ("<subagent_notification>", "</subagent_notification>"),
+    ("<recommended_plugins>", "</recommended_plugins>"),
+    ("<user_instructions>", "</user_instructions>"),
+    ("<user_action>", "</user_action>"),
 )
-_HARNESS_ELEMENT: Final = re.compile(
-    rf"\A<({'|'.join(HARNESS_ELEMENTS)}|external_[^\s<>/]+)(?:\s[^>]*)?>.*</\1>\Z", re.DOTALL
+_GOAL_CONTEXT: Final = ("<goal_context>", "</goal_context>")
+_INTERNAL_CONTEXT: Final = re.compile(
+    r'\A<codex_internal_context source="[a-z][a-z0-9_]*">.*</codex_internal_context>\Z',
+    re.DOTALL,
 )
+_EXTERNAL_CONTEXT: Final = re.compile(r"\A<external_([^>]*)>.*</external_\1>\Z", re.DOTALL)
+_HOOK_PROMPT: Final = re.compile(
+    r'\A<hook_prompt\s+hook_run_id="([^"]*)"\s*>.*</hook_prompt>\Z', re.DOTALL
+)
+#: How the three warnings an earlier release stored as user messages start,
+#: and how the second of them ends.
+_LEGACY_WARNINGS: Final = (
+    ("Warning: The maximum number of unified exec processes you can keep open is", ""),
+    (
+        "Warning: apply_patch was requested via ",
+        "Use the apply_patch tool instead of exec_command.",
+    ),
+    ("Warning: Your account was flagged for potentially high-risk cyber activity", ""),
+)
+_ASCII_LOWER: Final = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 _MS_PER_SECOND: Final = 1000
 
 STOP_COMPLETED: Final = "completed"
@@ -414,10 +444,29 @@ def _content_kinds(payload: dict[str, Any]) -> list[str]:
     return [kind for kind in kinds if isinstance(kind, str)] if isinstance(kinds, list) else []  # pyright: ignore[reportUnknownVariableType]
 
 
+def _marked(text: str, opening: str, closing: str) -> bool:
+    """Whether ``text`` starts with ``opening`` and ends with ``closing``, without ASCII case."""
+    lowered = text.translate(_ASCII_LOWER)
+    return lowered.startswith(opening.translate(_ASCII_LOWER)) and lowered.endswith(
+        closing.translate(_ASCII_LOWER)
+    )
+
+
 def _injected(text: str) -> bool:
-    """Whether a text block is context the harness wrote: one whole element of its own, or the AGENTS.md block."""
+    """Whether a text block is one whole fragment the Codex harness writes (module docstring)."""
     stripped = text.strip()
-    return stripped.startswith(_AGENTS_HEADER) or _HARNESS_ELEMENT.match(stripped) is not None
+    if any(_marked(stripped, opening, closing) for opening, closing in HARNESS_MARKERS):
+        return True
+    if stripped.startswith(_GOAL_CONTEXT[0]) and stripped.endswith(_GOAL_CONTEXT[1]):
+        return True
+    if _INTERNAL_CONTEXT.match(stripped) or _EXTERNAL_CONTEXT.match(stripped):
+        return True
+    hook = _HOOK_PROMPT.match(stripped)
+    if hook is not None and hook.group(1).strip():
+        return True
+    return any(
+        stripped.startswith(start) and stripped.endswith(end) for start, end in _LEGACY_WARNINGS
+    )
 
 
 def typed_by_person(payload: dict[str, Any]) -> bool:
@@ -1440,7 +1489,7 @@ def codex_events(
 
 
 __all__ = [
-    "HARNESS_ELEMENTS",
+    "HARNESS_MARKERS",
     "CodexEvents",
     "codex_events",
     "typed_by_person",

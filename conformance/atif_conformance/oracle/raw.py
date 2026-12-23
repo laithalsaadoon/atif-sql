@@ -52,16 +52,42 @@ are read as written (:func:`codex_usage`).
 
 A CODEX ``role: user`` MESSAGE is the harness's, not a person's, when every
 text block it holds is one whole fragment the harness writes into the
-conversation: an element whose tag is in :data:`CODEX_HARNESS_TAGS`, or the
-``# AGENTS.md instructions`` block. The list is the one Codex itself uses to
-tell such a message from a prompt. A message whose labels
-(``content_item_kinds``) name a ``user.*`` kind is a person's whatever its
-text, and one whose labels name only other kinds is context.
+conversation (:func:`harness_fragment`). The test is the one Codex itself
+uses to tell such a message from a prompt, read from its source at release
+``rust-v0.179.0`` (paths under ``codex-rs/``): ``is_contextual_user_fragment``
+(``core/src/context/contextual_user_message.rs:98-103``) takes a hook prompt
+or any matcher of ``CONTEXTUAL_USER_FRAGMENT_MATCHERS`` (``:21-34``), each on
+the block without the white space around it:
+
+* a marked fragment (:data:`CODEX_HARNESS_MARKERS`) starts with its opening
+  and ends with its closing, compared without ASCII case
+  (``context-fragments/src/fragment.rs:163-177``);
+* the internal context is ``<codex_internal_context source="NAME">`` to its
+  closing tag, ``NAME`` a lowercase letter and then lowercase letters, digits
+  and underscores, or ``<goal_context>`` to its closing tag, and case counts
+  (``core/src/context/internal_model_context.rs:98-135``);
+* additional context is ``<external_KEY>`` to ``</external_KEY>`` for one
+  ``KEY``, and case counts
+  (``core/src/context/world_state/additional_context.rs:96-101``);
+* a hook prompt is one ``hook_prompt`` element whose ``hook_run_id`` is not
+  blank (``protocol/src/items.rs:822-830``, which parses the XML; here the
+  element is read by its opening tag and its end);
+* a warning an earlier release stored as a user message is one of three texts
+  (``contextual_user_message.rs:37-45``).
+
+Two marked fragments are written by the harness and absent from that matcher
+list: ``<user_instructions>`` (``protocol/src/protocol.rs:130-131``) and the
+``<user_action>`` note of a review
+(``core/templates/review/history_message_completed.md:1-7``). They are read
+like the others. A message whose labels (``content_item_kinds``) name a
+``user.*`` kind is a person's whatever its text, and one whose labels name
+only other kinds is context.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, cast
@@ -111,31 +137,59 @@ CODEX_KINDS: Final = (
     "other",
 )
 
-#: The tags of the fragments the Codex harness writes into a ``role: user`` message, each
-#: with the place in the Codex source that names it (paths under ``codex-rs/``). They are
-#: the markers of ``CONTEXTUAL_USER_FRAGMENT_MATCHERS``
-#: (``core/src/context/contextual_user_message.rs``), the hook prompt it reads beside
-#: them, and the wrapper earlier releases put around the user's instructions.
-CODEX_HARNESS_TAGS: Final[dict[str, str]] = {
-    "environment_context": "protocol/src/protocol.rs (ENVIRONMENT_CONTEXT_OPEN_TAG)",
-    "user_instructions": "protocol/src/protocol.rs (USER_INSTRUCTIONS_OPEN_TAG)",
-    "user_shell_command": "core/src/context/user_shell_command.rs",
-    "turn_aborted": "core/src/context/turn_aborted.rs",
-    "subagent_notification": "core/src/context/subagent_notification.rs",
-    "skill": "ext/skills/src/fragments.rs (SkillInstructions)",
-    "agent_message_board_notification": "core/src/context/agent_message_board_notification.rs",
-    "recommended_plugins": "core/src/context/recommended_plugins_instructions.rs",
-    "goal_context": "core/src/context/internal_model_context.rs (the legacy goal context)",
-    "codex_internal_context": "core/src/context/internal_model_context.rs",
-    "hook_prompt": "protocol/src/items.rs (HookPromptXml)",
+#: The marked fragments the Codex harness writes into a ``role: user`` message:
+#: ``(opening, closing)`` -> the place in the Codex source (``codex-rs/`` at
+#: ``rust-v0.179.0``) that states the two markers. The first eight are markers of
+#: ``CONTEXTUAL_USER_FRAGMENT_MATCHERS``; the last two are written by the harness and
+#: read by no matcher of that list (module docstring).
+CODEX_HARNESS_MARKERS: Final[dict[tuple[str, str], str]] = {
+    ("# AGENTS.md instructions", "</INSTRUCTIONS>"): "core/src/context/user_instructions.rs:30-32",
+    ("<environment_context>", "</environment_context>"): "protocol/src/protocol.rs:132-133",
+    (
+        "<agent_message_board_notification>",
+        "</agent_message_board_notification>",
+    ): "core/src/context/agent_message_board_notification.rs:23-24",
+    ("<skill>", "</skill>"): "ext/skills/src/fragments.rs:105",
+    ("<user_shell_command>", "</user_shell_command>"): "core/src/context/user_shell_command.rs:46",
+    ("<turn_aborted>", "</turn_aborted>"): "core/src/context/turn_aborted.rs:36",
+    (
+        "<subagent_notification>",
+        "</subagent_notification>",
+    ): "core/src/context/subagent_notification.rs:37",
+    (
+        "<recommended_plugins>",
+        "</recommended_plugins>",
+    ): "core/src/context/recommended_plugins_instructions.rs:52",
+    ("<user_instructions>", "</user_instructions>"): "protocol/src/protocol.rs:130-131",
+    (
+        "<user_action>",
+        "</user_action>",
+    ): "core/templates/review/history_message_completed.md:1-7",
 }
-#: The harness tags that carry an attribute, so the opening tag ends later than its name.
-_TAGS_WITH_ATTRIBUTES: Final = frozenset({"codex_internal_context", "hook_prompt"})
-#: The prefix of the tags of ``core/src/context/world_state/additional_context.rs``: an
-#: ``<external_KEY>`` element, for any key.
-CODEX_EXTERNAL_TAG_PREFIX: Final = "external_"
-#: How the AGENTS.md block starts and ends (``core/src/context/user_instructions.rs``).
-_AGENTS_MARKERS: Final = ("# agents.md instructions", "</instructions>")
+#: The legacy goal context (``core/src/context/internal_model_context.rs:12-13``, ``:122-125``).
+_GOAL_CONTEXT: Final = ("<goal_context>", "</goal_context>")
+#: ``core/src/context/internal_model_context.rs:98-116`` and ``:127-135``.
+_INTERNAL_CONTEXT: Final = re.compile(
+    r'\A<codex_internal_context source="[a-z][a-z0-9_]*">.*</codex_internal_context>\Z',
+    re.DOTALL,
+)
+#: ``core/src/context/world_state/additional_context.rs:96-101``.
+_EXTERNAL_CONTEXT: Final = re.compile(r"\A<external_([^>]*)>.*</external_\1>\Z", re.DOTALL)
+#: ``protocol/src/items.rs:822-830``.
+_HOOK_PROMPT: Final = re.compile(
+    r'\A<hook_prompt\s+hook_run_id="([^"]*)"\s*>.*</hook_prompt>\Z', re.DOTALL
+)
+#: ``core/src/context/contextual_user_message.rs:37-45``: how each warning starts, and how
+#: the second ends.
+_LEGACY_WARNINGS: Final = (
+    ("Warning: The maximum number of unified exec processes you can keep open is", ""),
+    (
+        "Warning: apply_patch was requested via ",
+        "Use the apply_patch tool instead of exec_command.",
+    ),
+    ("Warning: Your account was flagged for potentially high-risk cyber activity", ""),
+)
+_ASCII_LOWER: Final = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 #: A record, or a call, of the part of a Codex sub-agent rollout copied from its parent.
 INHERITED: Final = "inherited"
@@ -758,27 +812,33 @@ def codex_usage(usage: object) -> tuple[dict[str, int] | None, bool]:
     return counts, adds_cache
 
 
-def _is_element(text: str, tag: str) -> bool:
-    """Whether ``text`` is one whole ``<tag>`` element, as the Codex harness tells: by its two ends."""
-    opening = f"<{tag} " if tag in _TAGS_WITH_ATTRIBUTES else f"<{tag}>"
-    return text.startswith(opening) and text.endswith(f"</{tag}>")
+def _marked(text: str, opening: str, closing: str) -> bool:
+    """Whether ``text`` starts with ``opening`` and ends with ``closing``, without ASCII case."""
+    lowered = text.translate(_ASCII_LOWER)
+    return lowered.startswith(opening.translate(_ASCII_LOWER)) and lowered.endswith(
+        closing.translate(_ASCII_LOWER)
+    )
 
 
 def harness_fragment(text: str) -> bool:
     """Whether one text block of a ``role: user`` message is a fragment the Codex harness writes.
 
-    The ends are compared without case and without the white space around
-    the block, as Codex compares them.
+    The block is read without the white space around it, by the tests of
+    the module docstring.
     """
-    stripped = text.strip().lower()
-    if stripped.startswith(_AGENTS_MARKERS[0]) and stripped.endswith(_AGENTS_MARKERS[1]):
+    stripped = text.strip()
+    if any(_marked(stripped, opening, closing) for opening, closing in CODEX_HARNESS_MARKERS):
         return True
-    if any(_is_element(stripped, tag) for tag in CODEX_HARNESS_TAGS):
+    if stripped.startswith(_GOAL_CONTEXT[0]) and stripped.endswith(_GOAL_CONTEXT[1]):
         return True
-    if not stripped.startswith(f"<{CODEX_EXTERNAL_TAG_PREFIX}"):
-        return False
-    tag, closed, _rest = stripped[1:].partition(">")
-    return bool(closed) and stripped.endswith(f"</{tag}>")
+    if _INTERNAL_CONTEXT.match(stripped) or _EXTERNAL_CONTEXT.match(stripped):
+        return True
+    hook = _HOOK_PROMPT.match(stripped)
+    if hook is not None and hook.group(1).strip():
+        return True
+    return any(
+        stripped.startswith(start) and stripped.endswith(end) for start, end in _LEGACY_WARNINGS
+    )
 
 
 def _codex_user_kind(payload: dict[str, Any]) -> str:
@@ -993,8 +1053,7 @@ def raw_index(session: Path, agent: AgentSource) -> RawIndex:
 __all__ = [
     "CALL",
     "CLAUDE_KINDS",
-    "CODEX_EXTERNAL_TAG_PREFIX",
-    "CODEX_HARNESS_TAGS",
+    "CODEX_HARNESS_MARKERS",
     "CODEX_KINDS",
     "COPIED",
     "EMPTY_ASSISTANT",
