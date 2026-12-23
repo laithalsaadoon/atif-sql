@@ -35,6 +35,8 @@ EMPTY_SESSIONS_FILENAME = "empty_sessions.json"
 #: Corpus-level record of published sessions a ``SessionSink`` has not yet
 #: taken (a failed or interrupted sync); retried on the next pass.
 SINK_PENDING_FILENAME = "sink_pending.json"
+#: The lock file the runs of ``atif-sql ingest`` into one corpus take turns on.
+INGEST_LOCK_FILENAME = ".ingest.lock"
 #: Per-session directory holding the zstd copy of the raw source files.
 SOURCE_ARCHIVE_DIRNAME = "source"
 
@@ -123,6 +125,17 @@ class CorpusLayout:
         leaves the session recorded.
         """
         return self.corpus_root / SINK_PENDING_FILENAME
+
+    @property
+    def ingest_lock_path(self) -> Path:
+        """The lock two runs that store documents in this corpus take turns on.
+
+        A run holds it while it reads a session's stored document, merges
+        into it, writes it and brings ``sink_pending.json`` up to date, so a
+        second run reads what the first one wrote and never what it is about
+        to replace.
+        """
+        return self.corpus_root / INGEST_LOCK_FILENAME
 
     @property
     def blobs_dir(self) -> Path:

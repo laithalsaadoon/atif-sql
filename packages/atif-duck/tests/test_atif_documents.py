@@ -20,6 +20,7 @@ Held here:
 from __future__ import annotations
 
 import copy
+import io
 import json
 import tracemalloc
 from pathlib import Path
@@ -211,6 +212,72 @@ class TestReading:
         with pytest.raises(DocumentRefusedError, match="an incomplete zstd frame"):
             read_document_bytes(torn)
 
+    def test_a_zstd_file_of_several_frames_is_their_contents_in_order(self, tmp_path: Path) -> None:
+        """What a parallel compressor or an appending writer leaves: legal, and one document."""
+        import zstandard
+
+        plain = REFERENCE_TRAJECTORIES.read_bytes()
+        lines = plain.splitlines(keepends=True)
+        compressor = zstandard.ZstdCompressor()
+        packed = tmp_path / "frames.atif.jsonl.zst"
+        packed.write_bytes(
+            compressor.compress(b"".join(lines[:4])) + compressor.compress(b"".join(lines[4:]))
+        )
+        assert read_document_bytes(packed) == plain
+        assert (
+            records_from_file(packed).records == records_from_file(REFERENCE_TRAJECTORIES).records
+        )
+        torn = tmp_path / "torn.zst"
+        torn.write_bytes(packed.read_bytes()[:-8])
+        with pytest.raises(DocumentRefusedError, match="an incomplete zstd frame"):
+            read_document_bytes(torn)
+
+    def test_a_frame_that_records_no_size_is_refused_when_it_is_cut_short(
+        self, tmp_path: Path
+    ) -> None:
+        """A streamed frame has no content size in its header: its end marker is what is checked."""
+        import zstandard
+
+        # Lines of one kibibyte, so every block of the frame ends on a line end
+        # and what a cut frame still decodes to is whole lines.
+        line = b'{"type":"extension","extension":{"namespace":"a.b","data":"%s"}}\n'
+        plain = b"".join(
+            line % f"{number:07d}".encode().rjust(1024 - len(line) + 2, b"x")
+            for number in range(600)
+        )
+        assert len(plain) == 600 * 1024
+        packed = tmp_path / "streamed.zst"
+        with packed.open("wb") as raw, zstandard.ZstdCompressor().stream_writer(raw) as writer:
+            writer.write(plain)
+        assert zstandard.frame_content_size(packed.read_bytes()[:18]) == -1
+        assert read_document_bytes(packed) == plain
+        whole = packed.read_bytes()
+        packed.write_bytes(whole[: len(whole) * 6 // 10])
+        with pytest.raises(DocumentRefusedError, match="an incomplete zstd frame"):
+            read_document_bytes(packed)
+
+    def test_a_zstd_file_is_bounded_like_one_document_not_like_a_whole_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The SDK stops a document at the smaller of its two byte bounds, and so does this reader."""
+        import atif
+        import zstandard
+
+        from atif_duck.infrastructure import atif_documents
+
+        document_bound = 1024 * 1024
+        monkeypatch.setattr(
+            atif_documents,
+            "_limits",
+            lambda *, raised=True: atif.ReadLimits(
+                max_document_bytes=document_bound, max_total_bytes=64 * document_bound
+            ),
+        )
+        path = tmp_path / "two-bounds.zst"
+        path.write_bytes(zstandard.ZstdCompressor().compress(b"\n" * (2 * document_bound)))
+        with pytest.raises(DocumentRefusedError, match=f"bound of {document_bound} bytes"):
+            read_document_bytes(path, raised_limits=False)
+
     @pytest.mark.parametrize("compressed", [False, True])
     def test_a_file_larger_than_the_bound_is_refused_before_it_is_held_whole(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compressed: bool
@@ -263,6 +330,155 @@ class TestReading:
         assert set(finding.as_dict()) >= {"rule_id", "severity", "message"}
         (unreadable,) = validate_bytes(b"\x1f\x8b not gzip")
         assert unreadable.severity == SEVERITY_ERROR
+
+
+def _sdk_records(document: Any) -> list[dict[str, Any]]:
+    """The document's records as the SDK's own writer serializes them, parsed."""
+    import atif
+
+    return [json.loads(atif.dump_record(record)) for record in document.to_records()]
+
+
+def _document_with_calls(*, typed: bool, agent: str = "some-harness") -> bytes:
+    """A document of three shell calls, each with its producer's overlay or with none."""
+    overlay: dict[str, Any] = (
+        {"canonical": {"type": "shell_command", "shell_command": {"command": "theirs"}}}
+        if typed
+        else {}
+    )
+    records = [
+        META_RECORD,
+        trajectory_record("s", "root", agent=agent),
+        step_record("s", "root", 1, "user", "go"),
+        *(
+            step_record(
+                "s",
+                "root",
+                number,
+                actions=[tool_action(f"call_{number}", arguments={"command": "ls"}, **overlay)],
+            )
+            for number in (2, 3, 4)
+        ),
+    ]
+    return document_text(records).encode("utf-8")
+
+
+class TestWhatStagingCosts:
+    """Reading a stored document does no whole-document pass that changes nothing."""
+
+    @pytest.mark.parametrize(
+        "path",
+        [*VALID_TRAJECTORIES, *READER_CASES, REFERENCE_TRAJECTORIES, REFERENCE_EVENTS],
+        ids=lambda p: f"{p.parent.name}-{p.name}",
+    )
+    def test_the_records_are_the_ones_the_sdks_writer_serializes(self, path: Path) -> None:
+        """Every upstream document: the objects built directly equal the SDK's bytes, parsed."""
+        import atif
+
+        from atif_duck.infrastructure import atif_documents
+
+        loaded = atif.load_trajectories(
+            io.BytesIO(read_document_bytes(path)), limits=atif_documents._limits()
+        )
+        document = atif_documents._normalized(loaded)
+        direct = atif_documents._dump_records(document)
+        assert direct == _sdk_records(document)
+        assert direct == records_from_file(path).records
+        # Not merely equal: the same JSON text, key for key and number for number.
+        assert document_text(direct) == document_text(_sdk_records(document))
+
+    @pytest.mark.parametrize("path", V1_CASES, ids=lambda p: p.parent.name)
+    def test_an_upgraded_v1_trajectorys_records_are_too(
+        self, path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from atif_duck.infrastructure import atif_documents
+
+        direct = records_from_file(path).records
+        monkeypatch.setattr(atif_documents, "_dump_records", _sdk_records)
+        assert document_text(direct) == document_text(records_from_file(path).records)
+
+    @given(
+        value=st.recursive(
+            st.none()
+            | st.booleans()
+            | st.integers(min_value=-(2**70), max_value=2**70)
+            | st.floats(allow_nan=False, allow_infinity=False)
+            | st.text(st.characters(exclude_categories=["Cs"]), max_size=8),
+            lambda inner: (
+                st.lists(inner, max_size=3)
+                | st.dictionaries(
+                    st.text(st.characters(exclude_categories=["Cs"]), max_size=4), inner, max_size=3
+                )
+            ),
+            max_leaves=12,
+        )
+    )
+    @hyp_settings(max_examples=150, deadline=None)
+    def test_any_json_value_a_call_carries_is_the_same_either_way(self, value: Any) -> None:
+        """Free-form arguments and extensions: integers of any size, floats, nesting, any text."""
+        import atif
+
+        from atif_duck.infrastructure import atif_documents
+
+        records = [
+            META_RECORD,
+            trajectory_record("s", "root", extensions={"some.tool": {"value": value}}),
+            step_record(
+                "s",
+                "root",
+                1,
+                actions=[tool_action("call_1", name="mystery", arguments={"value": value})],
+            ),
+        ]
+        document = atif.load_trajectories(
+            io.BytesIO(document_text(records).encode("utf-8")), limits=atif_documents._limits()
+        )
+        direct = atif_documents._dump_records(document)
+        assert document_text(direct) == document_text(_sdk_records(document))
+
+    def test_a_document_whose_calls_are_typed_is_not_copied(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No whole-document pass, and no copy of an action that needs nothing."""
+        import atif
+
+        def copied(*_args: object, **_kwargs: object) -> None:
+            pytest.fail("a document was copied to type calls that are typed already")
+
+        monkeypatch.setattr(atif, "normalize_document_actions", copied)
+        monkeypatch.setattr(atif, "normalize_action", copied)
+        loaded = records_from_bytes(_document_with_calls(typed=True))
+        overlays = [
+            action["canonical"]
+            for record in loaded.records
+            if record["type"] == "step"
+            for action in record["step"].get("actions") or []
+        ]
+        # The producer's own overlays, as written: nothing replaced them.
+        assert overlays == [{"type": "shell_command", "shell_command": {"command": "theirs"}}] * 3
+
+    def test_a_document_whose_calls_are_untyped_is_typed_without_a_whole_copy(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Another producer's document still gets the overlays the rule tables know."""
+        import atif
+
+        def copied(*_args: object, **_kwargs: object) -> None:
+            pytest.fail("the whole document was copied to type its calls")
+
+        monkeypatch.setattr(atif, "normalize_document_actions", copied)
+        loaded = records_from_bytes(_document_with_calls(typed=False))
+        overlays = [
+            action["canonical"]
+            for record in loaded.records
+            if record["type"] == "step"
+            for action in record["step"].get("actions") or []
+        ]
+        assert [overlay["type"] for overlay in overlays] == ["shell_command"] * 3
+        assert [overlay["shell_command"]["command"] for overlay in overlays] == ["ls"] * 3
+        assert all(
+            overlay["extensions"][EXTENSION_NAMESPACE]["normalizer"]["name"] for overlay in overlays
+        )
 
 
 class TestV1Files:
@@ -664,6 +880,130 @@ class TestSessionKeys:
             ("fork", 1): "fork:call_1",
         }
 
+    def test_an_id_that_reads_as_a_qualified_key_is_qualified_too(self) -> None:
+        """``b:call_1`` is one trajectory's raw id and the qualified key of another's ``call_1``."""
+        rows = build_rows(
+            [
+                (
+                    [
+                        META_RECORD,
+                        trajectory_record("s", "a"),
+                        step_record(
+                            "s",
+                            "a",
+                            1,
+                            event_ids=["b:ev-1"],
+                            actions=[tool_action("call_1"), tool_action("b:call_1")],
+                        ),
+                        step_record("s", "a", 2, event_ids=["ev-1"]),
+                        trajectory_record(
+                            "s", "b", parent_trajectory_id="a", parent_reason="subagent"
+                        ),
+                        step_record(
+                            "s", "b", 1, event_ids=["ev-1"], actions=[tool_action("call_1")]
+                        ),
+                    ],
+                    None,
+                )
+            ]
+        )
+        assert [row["lake_action_key"] for row in rows.tables["actions"]] == [
+            "a:call_1",
+            "a:b:call_1",
+            "b:call_1",
+        ]
+        assert _keys(rows.tables["steps"], "lake_step_key") == {
+            ("a", 1): "a:b:ev-1",
+            ("a", 2): "a:ev-1",
+            ("b", 1): "b:ev-1",
+        }
+
+    def test_a_colon_in_a_trajectory_id_is_escaped_in_a_qualified_key(self) -> None:
+        """``a`` holding ``b:x`` and ``a:b`` holding ``x`` are two pairs, and two keys."""
+        rows = build_rows(
+            [
+                (
+                    [
+                        META_RECORD,
+                        trajectory_record("s", "a"),
+                        step_record("s", "a", 1, actions=[tool_action("b:x"), tool_action("x")]),
+                        trajectory_record(
+                            "s", "a:b", parent_trajectory_id="a", parent_reason="subagent"
+                        ),
+                        step_record("s", "a:b", 1, actions=[tool_action("x"), tool_action("b:x")]),
+                    ],
+                    None,
+                )
+            ]
+        )
+        assert [row["lake_action_key"] for row in rows.tables["actions"]] == [
+            "a:b:x",
+            "a:x",
+            "a%3Ab:x",
+            "a%3Ab:b:x",
+        ]
+
+    @given(
+        steps=st.lists(
+            st.tuples(
+                st.sampled_from(["a", "b", "a:b", "a%3Ab"]),
+                st.sampled_from(["x", "b:x", "a:b:x", "a%3Ab:x", "step-1", "a:step-1"]),
+                st.booleans(),
+            ),
+            max_size=12,
+            unique_by=lambda step: step[:2],
+        )
+    )
+    @hyp_settings(max_examples=200, deadline=None)
+    def test_no_two_steps_or_actions_of_a_session_share_a_key(
+        self, steps: list[tuple[str, str, bool]]
+    ) -> None:
+        """Whatever ids a producer writes, unique inside each trajectory as ATIF v2 asks."""
+        records: list[dict[str, Any]] = [META_RECORD]
+        numbers: dict[str, int] = {}
+        for trajectory_id, local_id, copied in steps:
+            if trajectory_id not in numbers:
+                records.append(trajectory_record("s", trajectory_id))
+            numbers[trajectory_id] = numbers.get(trajectory_id, 0) + 1
+            copy_of = (
+                {"original_trajectory_id": "elsewhere", "original_trajectory_reason": "fork"}
+                if copied
+                else {}
+            )
+            records.append(
+                step_record(
+                    "s",
+                    trajectory_id,
+                    numbers[trajectory_id],
+                    event_ids=[local_id],
+                    actions=[tool_action(local_id)],
+                    **copy_of,
+                )
+            )
+        rows = build_rows([(records, None)])
+        for table, column in (("steps", "lake_step_key"), ("actions", "lake_action_key")):
+            keys = [row[column] for row in rows.tables[table]]
+            assert len(set(keys)) == len(steps), (table, keys)
+
+    def test_a_step_key_scope_goes_in_front_of_every_step_key(self) -> None:
+        """A session whose ids are its producer's is keyed apart from every other session."""
+        records = [
+            META_RECORD,
+            trajectory_record("s", "root"),
+            step_record("s", "root", 1, "user", event_ids=["ev-1"], actions=[tool_action("c")]),
+            step_record("s", "root", 2),
+            trajectory_record("s", "sub", parent_trajectory_id="root", parent_reason="subagent"),
+            step_record("s", "sub", 1, "user", event_ids=["ev-1"]),
+        ]
+        rows = build_rows([(records, None)], step_key_scope="session-a")
+        assert _keys(rows.tables["steps"], "lake_step_key") == {
+            ("root", 1): "session-a:root:ev-1",
+            ("root", 2): "session-a:root:step-2",
+            ("sub", 1): "session-a:sub:ev-1",
+        }
+        # A call id is joined inside its session, so it stays as it is.
+        assert [row["lake_action_key"] for row in rows.tables["actions"]] == ["c"]
+
     def test_a_trajectory_upgraded_from_v1_keeps_every_id_it_had(self) -> None:
         """A v1 session's uuids and call ids are session-wide already, and its readers return them."""
         document = _converter_trajectory()
@@ -672,7 +1012,7 @@ class TestSessionKeys:
         document["steps"][3]["observation"]["results"][0]["source_call_id"] = "toolu_spawn"
         document["extra"]["subagents"][1]["parent_tool_call_id"] = "toolu_spawn"
         del document["steps"][8]["extra"]["source_uuids"]
-        rows = build_rows([(records_from_v1(document).records, None)])
+        rows = build_rows([(records_from_v1(document).records, None)], step_key_scope="scope")
         actions = rows.tables["actions"]
         assert [row["lake_action_key"] for row in actions] == [row["action_id"] for row in actions]
         assert sorted(row["action_id"] for row in actions).count("toolu_spawn") == 2
@@ -729,6 +1069,17 @@ class TestSubagentLineage:
             "sub": "sub",
             "sub-2": "sub",
             "inner": "inner",
+        }
+        # How deep each trajectory sits in subagents, and which subagent spawned its own.
+        rows = build_rows([(records, None)])
+        assert {
+            row["trajectory_id"]: (row["lake_spawn_depth"], row["lake_parent_subagent_id"])
+            for row in rows.tables["trajectories"]
+        } == {
+            "root": (0, None),
+            "sub": (1, None),
+            "sub-2": (1, None),
+            "inner": (2, "sub"),
         }
 
     def test_a_parent_cycle_ends(self) -> None:
@@ -794,6 +1145,20 @@ class TestSessionDocuments:
 
     def test_the_stored_text_round_trips(self) -> None:
         (document,) = split_sessions(read_records(REFERENCE_TRAJECTORIES)).values()
+        assert parse_document_text(document_text(document)) == document
+
+    @given(text=st.text(st.characters(exclude_categories=["Cs"]), max_size=40))
+    @hyp_settings(max_examples=200, deadline=None)
+    def test_any_text_a_record_holds_round_trips(self, text: str) -> None:
+        document = [META_RECORD, step_record("s", "root", 1, "user", text)]
+        assert parse_document_text(document_text(document)) == document
+
+    @pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\u0085", "\x0b", "\x0c", "\x1c"])
+    def test_a_line_separator_inside_a_records_text_does_not_end_the_record(
+        self, separator: str
+    ) -> None:
+        """The stored text holds the character as it is; only a line feed ends a record."""
+        document = [META_RECORD, step_record("s", "root", 1, "user", f"one{separator}two")]
         assert parse_document_text(document_text(document)) == document
 
     def test_a_document_extension_goes_to_the_first_session(self) -> None:

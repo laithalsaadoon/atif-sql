@@ -103,20 +103,49 @@ LAKE_DEPTH: Final = "lake_depth"
 #: root is the session's own thread whatever its ``parent_reason``: a session
 #: another session spawned is listed under that session, not under itself.
 LAKE_SUBAGENT_ID: Final = "lake_subagent_id"
+#: How many subagent spawns lie between the session's own thread and a
+#: trajectory, its own included: 0 on the session's own thread (a root, and a
+#: ``continuation``, ``fork``, ``retry`` or ``rewind`` of it), 1 on a subagent
+#: that thread spawned, 2 on a subagent of that one. Counted along
+#: ``parent_trajectory_id`` from each trajectory's ``parent_reason``, never
+#: read from ``trajectory_depth``, which counts every kind of child and which
+#: a producer may leave out.
+LAKE_SPAWN_DEPTH: Final = "lake_spawn_depth"
+#: The subagent that spawned the subagent a trajectory belongs to: the second
+#: trajectory with ``parent_reason: "subagent"`` on the way up from it, the
+#: trajectory itself counted, named as :data:`LAKE_SUBAGENT_ID` names one. NULL
+#: for a subagent the session's own thread
+#: spawned, and for that thread.
+LAKE_PARENT_SUBAGENT_ID: Final = "lake_parent_subagent_id"
 #: True on the one trajectory a session's row in the ``sessions`` view is read from.
 LAKE_SESSION_ROOT: Final = "lake_session_root"
 #: The logical path of the stored document the row was loaded from.
 LAKE_DOCUMENT_PATH: Final = "lake_document_path"
 
-#: A step's key across the lake session: what the embedding store keys a
-#: step's text by when the step kept no ATIF v1 record uuid. ATIF v2 makes an
-#: ``event_id`` unique inside one trajectory only, so the bare id is the key
-#: only where no other step of the session starts with the same one:
+#: A step's key: what the embedding store keys a step's text by when the step
+#: kept no ATIF v1 record uuid, and the first entry of ``steps.source_uuids``
+#: for such a step. ATIF v2 makes an ``event_id`` unique inside one trajectory
+#: only, so the bare id is the key only where no other step of the session
+#: starts with the same one:
 #:
 #: * the step's first event id, when no other step of the session's own
-#:   (a copy a child trajectory holds of its parent's step is not one) has it;
+#:   (a copy a child trajectory holds of its parent's step is not one) has it
+#:   and it does not read as another step's qualified key;
 #: * ``<trajectory_id>:<event id>`` otherwise, and for every copied step;
 #: * ``<trajectory_id>:step-<step_id>`` for a step with no event id.
+#:
+#: A colon in the trajectory id is written ``%3A`` (and a ``%`` as ``%25``),
+#: so the first colon ends the trajectory id and no two steps of a session
+#: share a key.
+#:
+#: Where the key is unique. Inside its session, always. Across a corpus, when
+#: the corpus's ids are: a session the converter wrote is keyed by its agent's
+#: own record uuids. A session stored from a document (``atif-sql ingest``)
+#: keeps the ids its producer chose, which another session may repeat, so
+#: its loader puts the session's directory name and a colon in front of every
+#: step key (:attr:`~atif_duck.domain.spine_rows.SpineRowBuilder.step_key_scope`).
+#: The embedding store holds one corpus and keys a vector by this value
+#: alone, which is why the key has to be the corpus's.
 #:
 #: A step of a trajectory upgraded from ATIF v1 keeps its first event id as it
 #: is, and NULL when it has none: those are the uuids its session was embedded
@@ -127,8 +156,13 @@ LAKE_STEP_KEY: Final = "lake_step_key"
 #: ``action_id`` unique inside one trajectory only, so a root and its subagent
 #: may both hold ``call_1``:
 #:
-#: * the ``action_id``, when no other action of the session's own steps has it;
-#: * ``<trajectory_id>:<action_id>`` otherwise, and for an action of a copied step.
+#: * the ``action_id``, when no other action of the session's own steps has it
+#:   and it does not read as another action's qualified key;
+#: * ``<trajectory_id>:<action_id>`` otherwise, and for an action of a copied
+#:   step (the trajectory id escaped as in :data:`LAKE_STEP_KEY`).
+#:
+#: The key is unique inside its session and no further: two sessions may hold
+#: the same one, so a join on ``tool_use_id`` carries ``session_id``.
 #:
 #: An action of a trajectory upgraded from ATIF v1 keeps its ``action_id``: a
 #: v1 session's call ids are the ones its readers have always returned.
@@ -149,6 +183,8 @@ LAKE_LOCAL_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         (LAKE_SESSION_ROOT, "BOOLEAN"),
         (LAKE_DOCUMENT_PATH, "VARCHAR"),
         (LAKE_PARENT_ACTION_KEY, "VARCHAR"),
+        (LAKE_SPAWN_DEPTH, "BIGINT"),
+        (LAKE_PARENT_SUBAGENT_ID, "VARCHAR"),
     ),
     STEPS: (
         (LAKE_STEP_ID, "BIGINT"),
@@ -353,7 +389,9 @@ __all__ = [
     "LAKE_DOCUMENT_PATH",
     "LAKE_LOCAL_COLUMNS",
     "LAKE_PARENT_ACTION_KEY",
+    "LAKE_PARENT_SUBAGENT_ID",
     "LAKE_SESSION_ROOT",
+    "LAKE_SPAWN_DEPTH",
     "LAKE_STEP_ID",
     "LAKE_STEP_KEY",
     "LAKE_SUBAGENT_ID",

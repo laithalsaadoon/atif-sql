@@ -7,7 +7,7 @@ Three things are held here:
 * THE CONSUMER CONTRACT. :data:`CONSUMER_COLUMNS` pins, by name and type, the
   columns that programs outside this repository select: drill-down queries
   over a session's steps, calls and results, reads of what a person typed, a
-  count of a session by its id, and a join on a tool call's id. A change that
+  count of a session by its id, and a join on a session's tool call id. A change that
   renames, retypes or removes one fails here before it fails there. The same
   statements run over the per-session path and over a lake.
 * EXACTNESS. A session stored as an ATIF v1 trajectory reads back from the
@@ -146,10 +146,11 @@ CONSUMER_MACROS: dict[str, tuple[str, ...]] = {
     "perceived_examples": ("signal_name", "n"),
 }
 
-#: The join those programs depend on: a call and its result share one id.
+#: The join those programs depend on: a call and its result share one id
+#: inside their session.
 CONSUMER_JOIN = (
     "SELECT c.tool_name, r.content, r.is_error, r.exit_code "
-    "FROM tool_calls c JOIN tool_results r USING (tool_use_id)"
+    "FROM tool_calls c JOIN tool_results r USING (session_id, tool_use_id)"
 )
 
 
@@ -185,7 +186,8 @@ class TestConsumerContract:
     def test_a_call_joins_its_result_on_tool_use_id(self, con: duckdb.DuckDBPyConnection) -> None:
         rows = con.execute(CONSUMER_JOIN).fetchall()
         calls = con.execute(
-            "SELECT count(*) FROM tool_calls WHERE tool_use_id IN (SELECT tool_use_id FROM tool_results)"
+            "SELECT count(*) FROM tool_calls WHERE (session_id, tool_use_id) IN "
+            "(SELECT (session_id, tool_use_id) FROM tool_results)"
         ).fetchone()
         assert calls is not None
         assert rows
@@ -317,6 +319,22 @@ def _document_lake(
 
 def _all(connection: duckdb.DuckDBPyConnection, sql: str) -> list[tuple[Any, ...]]:
     return connection.execute(sql).fetchall()
+
+
+#: The two ways a stored document reaches the views: staged for one query, or loaded into a lake.
+DOCUMENT_READ_PATHS = ("per-session", "lake")
+
+
+def _document_views(
+    tmp_path: Path, path: str, records: dict[str, list[dict[str, Any]]]
+) -> duckdb.DuckDBPyConnection:
+    """The views over the sessions of ``records``, read as ``path`` says (:data:`DOCUMENT_READ_PATHS`)."""
+    root = tmp_path / "ingest"
+    for session_id, document in records.items():
+        write_document_records(root, session_id, document)
+    connection = duckdb.connect(":memory:")
+    register_via(connection, root, path, skip_vss=True)
+    return connection
 
 
 class TestNativeDocuments:
@@ -608,6 +626,67 @@ class TestSessionKeys:
         assert ids.count(reused) == 2
 
 
+def _task_document(session_id: str, task_number: int) -> list[dict[str, Any]]:
+    """A session whose one call, ``call_1``, creates the task its result numbers ``task_number``."""
+    return [
+        META_RECORD,
+        trajectory_record(session_id, "root"),
+        step_record(session_id, "root", 1, "user", "go"),
+        step_record(
+            session_id,
+            "root",
+            2,
+            actions=[
+                tool_action(
+                    "call_1",
+                    name="TaskCreate",
+                    arguments={"subject": f"task of {session_id}", "description": "d"},
+                    output=f"Task #{task_number} created successfully",
+                )
+            ],
+        ),
+    ]
+
+
+class TestIdsAcrossSessions:
+    """A call id is unique inside its session: two sessions of one corpus may hold the same one."""
+
+    @pytest.fixture(params=DOCUMENT_READ_PATHS)
+    def two_sessions(
+        self, tmp_path: Path, request: pytest.FixtureRequest
+    ) -> duckdb.DuckDBPyConnection:
+        con = _document_views(
+            tmp_path,
+            str(request.param),
+            {
+                "session-a": _task_document("session-a", 7),
+                "session-b": _task_document("session-b", 9),
+            },
+        )
+        assert _all(con, "SELECT session_id, tool_use_id FROM tool_calls ORDER BY 1") == [
+            ("session-a", "call_1"),
+            ("session-b", "call_1"),
+        ]
+        return con
+
+    def test_a_task_takes_its_number_from_its_own_sessions_result(
+        self, two_sessions: duckdb.DuckDBPyConnection
+    ) -> None:
+        assert _all(
+            two_sessions,
+            "SELECT session_id, task_id, subject FROM tasks_state_current ORDER BY 1, 2",
+        ) == [
+            ("session-a", "7", "task of session-a"),
+            ("session-b", "9", "task of session-b"),
+        ]
+
+    def test_the_consumer_join_pairs_a_call_with_its_own_sessions_result(
+        self, two_sessions: duckdb.DuckDBPyConnection
+    ) -> None:
+        contents = sorted(json.loads(row[1]) for row in _all(two_sessions, CONSUMER_JOIN))
+        assert contents == ["Task #7 created successfully", "Task #9 created successfully"]
+
+
 #: A context rollover: the thread carries on in a child trajectory that copies
 #: the first request, and the person's second request is typed there.
 ROLLOVER_DOCUMENT: list[dict[str, Any]] = [
@@ -636,8 +715,71 @@ ROLLOVER_DOCUMENT: list[dict[str, Any]] = [
 ]
 
 
+def _lineage_document(*, depths: bool) -> list[dict[str, Any]]:
+    """A rollover, a subagent the thread spawned after it, that subagent's own subagent and rollover.
+
+    ``depths`` states each child's ``trajectory_depth``, which counts the
+    rollover too; without it the member is left out, as ATIF v2 allows.
+    """
+
+    def child(trajectory_id: str, parent: str, reason: str, depth: int, **members: Any) -> Any:
+        stated = {"trajectory_depth": depth} if depths else {}
+        return trajectory_record(
+            "lineage",
+            trajectory_id,
+            parent_trajectory_id=parent,
+            parent_reason=reason,
+            **stated,
+            **members,
+        )
+
+    def spawn(action_id: str, trajectory_id: str) -> dict[str, Any]:
+        return tool_action(
+            action_id,
+            name="invoke_subagent",
+            arguments={"prompt": "review"},
+            canonical={"type": "subagent", "subagent": {"trajectory_id": trajectory_id}},
+        )
+
+    return [
+        META_RECORD,
+        trajectory_record("lineage", "r1"),
+        step_record("lineage", "r1", 1, "user", "first ask"),
+        child("r2", "r1", "continuation", 1),
+        step_record("lineage", "r2", 1, "user", "second ask"),
+        step_record("lineage", "r2", 2, actions=[spawn("spawn-1", "sub")]),
+        child("sub", "r2", "subagent", 2, parent_action_id="spawn-1"),
+        step_record("lineage", "sub", 1, "user", "review"),
+        step_record("lineage", "sub", 2, actions=[spawn("spawn-2", "nested")]),
+        child("nested", "sub", "subagent", 3, parent_action_id="spawn-2"),
+        step_record("lineage", "nested", 1, "user", "review one file"),
+        child("sub-2", "sub", "continuation", 3),
+        step_record("lineage", "sub-2", 1, text="the review, after the subagent's own rollover"),
+    ]
+
+
 class TestSidechainLineage:
     """A step is a subagent's because its trajectory was spawned as one, not because it is deep."""
+
+    @pytest.mark.parametrize("path", DOCUMENT_READ_PATHS)
+    @pytest.mark.parametrize("depths", [True, False], ids=["depth-stated", "depth-left-out"])
+    def test_a_subagents_depth_and_parent_are_counted_in_spawns(
+        self, tmp_path: Path, depths: bool, path: str
+    ) -> None:
+        """The thread's subagent is a first-level one, though a rollover sits above it."""
+        con = _document_views(tmp_path, path, {"lineage": _lineage_document(depths=depths)})
+        assert _all(
+            con,
+            "SELECT agent_id, spawn_depth, parent_agent_id, parent_tool_call_id, step_count "
+            "FROM subagents ORDER BY agent_id",
+        ) == [
+            ("nested", 2, "sub", "spawn-2", 1),
+            ("sub", 1, None, "spawn-1", 3),
+        ]
+        assert _all(con, "SELECT message FROM human_turns ORDER BY step_id") == [
+            ("first ask",),
+            ("second ask",),
+        ]
 
     def test_the_thread_after_a_context_rollover_is_still_the_sessions_own(
         self, tmp_path: Path
@@ -715,6 +857,38 @@ class TestSessionCost:
         con, _ = _document_lake(tmp_path, records={"fork-session": document})
         ((total,),) = _all(con, "SELECT total_cost_usd FROM sessions")
         assert total == pytest.approx(0.02 + 0.015 - 0.01)
+
+    @staticmethod
+    def _without_step_costs(*, copied_only: bool) -> list[dict[str, Any]]:
+        """The fork document with no session record and no ``cost_usd`` on its copies, or on any step."""
+        document = json.loads(json.dumps(FORK_DOCUMENT))
+        for record in document:
+            step = record.get("step") or {}
+            if "metrics" in step and not (copied_only and "original_trajectory_id" not in step):
+                del step["metrics"]["cost_usd"]
+        return [record for record in document if record["type"] != "session"]
+
+    @pytest.mark.parametrize("path", DOCUMENT_READ_PATHS)
+    def test_a_copy_that_states_no_cost_is_not_counted_at_all(
+        self, tmp_path: Path, path: str
+    ) -> None:
+        """Nothing can be taken off the fork's total, so the native steps' costs are summed."""
+        document = self._without_step_costs(copied_only=True)
+        con = _document_views(tmp_path, path, {"fork-session": document})
+        ((total,),) = _all(con, "SELECT total_cost_usd FROM sessions")
+        assert total == pytest.approx(0.01 + 0.01 + 0.005)
+
+    @pytest.mark.parametrize("path", DOCUMENT_READ_PATHS)
+    def test_a_cost_stated_per_trajectory_only_is_not_split_by_guessing(
+        self, tmp_path: Path, path: str
+    ) -> None:
+        """The fork's 0.015 holds its copy and its own step, and no step says how much is whose."""
+        document = self._without_step_costs(copied_only=False)
+        con = _document_views(tmp_path, path, {"fork-session": document})
+        assert _all(con, "SELECT total_cost_usd FROM sessions") == [(None,)]
+        assert _all(con, "SELECT sum(final_metrics.total_cost_usd) FROM atif_trajectories") == [
+            (pytest.approx(0.02 + 0.015),)
+        ]
 
 
 #: One step whose calls end every way a native action can: an error with no

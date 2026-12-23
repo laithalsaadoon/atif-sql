@@ -68,6 +68,9 @@ proofs are out of scope for the workspace.
                                    #  hasn't taken yet; absent when none are pending.
                                    #  `atif-sql ingest` keeps the same list for the
                                    #  corpus it writes
+  .ingest.lock                     # empty; the runs of `atif-sql ingest` into this corpus
+                                   #  take turns on it, so two at once keep each other's
+                                   #  sessions and each other's entries in the list above
 
 <lake_root>/                       # default: ~/.atif-sql/lake/ (ATIF_SQL_LAKE_ROOT)
   catalog.duckdb                   # the writer's DuckLake catalog
@@ -485,14 +488,19 @@ events) hold for both.
   states no session-wide number; a subagent is named by the `agent_id` its
   trajectory states, else its trajectory id, and the session's root is never
   one; `llm_call_count` is 1 for an agent step that states none;
-  `tool_use_id` and the embedding key
-  are keys across the session (`lake_action_key`, `lake_step_key`), because
+  `tool_use_id` is a key across the
+  session (`lake_action_key`), so a join on it carries `session_id`, and the
+  embedding key, which is also `source_uuids[0]`, is a key across the corpus
+  (`lake_step_key`, which starts with the session's directory name for a
+  session `atif-sql ingest` stored), because
   ATIF v2 makes an `action_id` and an `event_id` unique inside one trajectory
   only; `is_sidechain` and `agent_id` follow lineage (`parent_reason:
   "subagent"`), not depth; a step a self-contained child copied from its
   parent is in `atif_steps` and not in `steps`, `tool_calls` or
   `tool_results`; `sessions.total_cost_usd` is the session record's total,
-  else the trajectories' totals summed less the copied steps' cost.
+  else the trajectories' totals summed less the copied steps' cost, and
+  where a copied step states no cost to take off, the native steps' cost
+  summed (NULL when a native step states none either).
   The lake is attached READ_ONLY from catalog.reader.duckdb before the sandbox
   locks the connection, and the grants name each live lake file.
 

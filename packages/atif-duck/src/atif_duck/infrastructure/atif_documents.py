@@ -81,11 +81,14 @@ SEVERITY_ERROR: Final = "ERROR"
 MAX_LINE_BYTES: Final = 128 * 1024 * 1024
 MAX_DOCUMENT_BYTES: Final = 8 * 1024 * 1024 * 1024
 
-#: The first four bytes of a zstd frame, and the most bytes its header takes.
+#: The first four bytes of a zstd frame.
 _ZSTD_MAGIC: Final = b"\x28\xb5\x2f\xfd"
-_ZSTD_HEADER_MAX_BYTES: Final = 18
 #: How much of a file is read, or decompressed, at a time while it is measured against its bound.
 _READ_CHUNK_BYTES: Final = 4 * 1024 * 1024
+#: How much compressed input is handed to the decompressor at a time while a
+#: file's frames are checked for an end. Small, because the output of one
+#: piece is held until the next.
+_FRAME_CHECK_CHUNK_BYTES: Final = 64 * 1024
 
 
 def _limits(*, raised: bool = True) -> Any:
@@ -260,28 +263,48 @@ def _normalized(document: Any) -> Any:
     """``document`` with every action that has no canonical overlay given one, where a table knows it.
 
     The SDK hands a normalizer one action and never its trajectory, and
-    atif-sql's override rule belongs to one agent. So the override is applied
-    first, trajectory by trajectory, to the document this module has just
-    loaded and owns; the SDK then runs the rest of the chain over every
-    action still untyped.
+    atif-sql's override rule belongs to one agent, so each trajectory's
+    actions are typed by a chain built for that trajectory's agent.
+
+    The document is the one this module has just loaded and owns, so it is
+    changed where it stands and never copied whole. An action that has an
+    overlay is left as it is, which is every action of a document whose
+    producer typed its own calls. An action that has none, and whose call
+    the chain knows, is replaced by the SDK's own copy of it with the
+    overlay set (``atif.normalize_action``); one no table knows is not
+    copied either. What a session costs to load therefore grows with the
+    calls that still need typing, not with the size of the document.
     """
     import atif
 
     for entry in document.trajectories:
-        scoped = AtifSqlActionNormalizer(_agent_name(entry.trajectory))
-        if not scoped.overrides:
-            continue
+        chain = AtifSqlActionNormalizer(_agent_name(entry.trajectory))
         for step in entry.steps:
-            for action in step.actions or ():
-                if action.canonical is None:
-                    action.canonical = scoped.override(action)
-    return atif.normalize_document_actions(document, AtifSqlActionNormalizer())
+            actions = step.actions
+            if not actions:
+                continue
+            for index, action in enumerate(actions):
+                if action.canonical is None and chain.normalize(action) is not None:
+                    actions[index] = atif.normalize_action(action, chain)
+    return document
 
 
 def _dump_records(document: Any) -> list[dict[str, Any]]:
-    import atif
+    """The document's records as JSON objects: what ``atif.dump_record`` writes, parsed.
 
-    return [json.loads(atif.dump_record(record)) for record in document.to_records()]
+    The SDK's writer checks a record (no lone surrogate, no non-finite
+    number) and serializes it; reading those bytes back gives these objects.
+    Here the same check runs and pydantic builds the objects directly, so a
+    session is not also held as its serialized text. ``tests/test_atif_documents.py``
+    holds the two equal over every document the loader's tests read.
+    """
+    from atif.v2.primitives import assert_model_json_serializable
+
+    records: list[dict[str, Any]] = []
+    for record in document.to_records():
+        assert_model_json_serializable(record)
+        records.append(record.model_dump(mode="json", exclude_none=True))
+    return records
 
 
 def _names_itself(trajectory: Mapping[str, Any]) -> bool:
@@ -362,56 +385,88 @@ def records_from_v1(
     )
 
 
+def _zstd_frames_end(path: Path) -> bool:
+    """True when the zstd file at ``path`` is whole frames: its last frame ends where the file does.
+
+    The decompressor returns what a cut-off frame held without a word, and
+    only some frames record how much they hold, so each frame is followed to
+    its end marker. What is decompressed on the way is let go piece by piece.
+    """
+    import zstandard
+
+    decompressor = zstandard.ZstdDecompressor()
+    frame = decompressor.decompressobj()
+    open_frame = False
+    with path.open("rb") as raw:
+        while piece := raw.read(_FRAME_CHECK_CHUNK_BYTES):
+            data = piece
+            while data:
+                frame.decompress(data)
+                if frame.eof:
+                    data = frame.unused_data
+                    frame = decompressor.decompressobj()
+                    open_frame = False
+                else:
+                    data = b""
+                    open_frame = True
+    return not open_frame
+
+
 def read_document_bytes(path: Path, *, raised_limits: bool = True) -> bytes:
-    """A document file's bytes, a zstd frame decompressed, and never more than the reader's bound.
+    """A document file's bytes, zstd frames decompressed, and never more than the reader's bound.
 
     The SDK reads plain and gzipped documents and bounds what a gzip stream
     expands to. It does not read zstd, which is how this project stores a
     document (``trajectory.atif.jsonl.zst``), so a file that starts with a
-    zstd frame is decompressed here, under the same bound. The file is read a
+    zstd frame is decompressed here, under the same bound: the smaller of
+    the SDK's bound on one document and its bound on a whole read, which is
+    what its own reader stops at. A file of several frames is their contents
+    in order, as it is for the zstd tool. The file is read a
     chunk at a time and the read stops one byte past the bound, so a file
     larger than the reader would accept is refused before it is held whole.
 
     Raises
     ------
     DocumentRefusedError
-        The file could not be read, is a zstd frame that ends before the size
-        its header records, or is larger than the bound.
+        The file could not be read, is zstd whose last frame is cut off, or
+        is larger than the bound.
     """
     import zstandard
 
-    bound = int(_limits(raised=raised_limits).max_total_bytes)
+    limits = _limits(raised=raised_limits)
+    bound = min(int(limits.max_document_bytes), int(limits.max_total_bytes))
     chunks: list[bytes] = []
     size = 0
-    frame_bytes = -1
     try:
         with path.open("rb") as raw:
-            header = raw.read(_ZSTD_HEADER_MAX_BYTES)
-            compressed = header.startswith(_ZSTD_MAGIC)
-            if compressed:
-                # -1 when the frame does not record how much it holds.
-                frame_bytes = int(zstandard.frame_content_size(header))
+            compressed = raw.read(len(_ZSTD_MAGIC)) == _ZSTD_MAGIC
             raw.seek(0)
-            stream: Any = zstandard.ZstdDecompressor().stream_reader(raw) if compressed else raw
+            stream: Any = (
+                zstandard.ZstdDecompressor().stream_reader(raw, read_across_frames=True)
+                if compressed
+                else raw
+            )
             while size <= bound:
                 chunk = stream.read(min(_READ_CHUNK_BYTES, bound + 1 - size))
                 if not chunk:
                     break
                 chunks.append(chunk)
                 size += len(chunk)
+        if size > bound:
+            raising = (
+                "" if raised_limits else "; --raise-limits reads it under the lake loader's bounds"
+            )
+            msg = f"{path.name}: larger than the reader's bound of {bound} bytes{raising}"
+            raise DocumentRefusedError(msg)
+        if compressed and not _zstd_frames_end(path):
+            msg = (
+                f"{path.name}: an incomplete zstd frame: the file ends before its last frame "
+                f"does, {size} bytes in"
+            )
+            raise DocumentRefusedError(msg)
     except (OSError, zstandard.ZstdError) as exc:
         msg = f"{path.name}: {_brief(exc)}"
         raise DocumentRefusedError(msg) from exc
-    if size > bound:
-        raising = (
-            "" if raised_limits else "; --raise-limits reads it under the lake loader's bounds"
-        )
-        msg = f"{path.name}: larger than the reader's bound of {bound} bytes{raising}"
-        raise DocumentRefusedError(msg)
-    if 0 <= frame_bytes != size:
-        # The decompressor returns what a cut-off frame held, without a word.
-        msg = f"{path.name}: an incomplete zstd frame ({size} of {frame_bytes} bytes)"
-        raise DocumentRefusedError(msg)
     return b"".join(chunks)
 
 

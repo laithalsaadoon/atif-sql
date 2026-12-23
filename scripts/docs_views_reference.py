@@ -74,8 +74,8 @@ START_HERE: tuple[tuple[str, tuple[str, ...], str], ...] = (
         "Tool calls: what the agent ran and what came back",
         ("tool_calls", "tool_results", "tool_rank"),
         (
-            "Join `tool_calls` to `tool_results` on `tool_use_id`. `tool_rank` counts calls "
-            "per tool."
+            "Join `tool_calls` to `tool_results` on `session_id` and `tool_use_id`. `tool_rank` "
+            "counts calls per tool."
         ),
     ),
     (

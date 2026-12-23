@@ -59,7 +59,7 @@ from atif_duck.infrastructure.registry import register, register_raw
 #: LAKE_SCHEMA_VERSION bumped, then re-pin: a lake recording another digest is
 #: rebuilt by the next materialize, so the digest alone already forces the
 #: rebuild; the version is for a change the definitions do not show.
-PINNED_SCHEMA = (2, "73b2daf7581a7a787e60934784b0cca0ccdbeaa91df784206b9615569df0920b")
+PINNED_SCHEMA = (2, "60ea2b03152a7d03de323e5212a215b38ee3874bc5b34b94a7e0208e3cc1f244")
 
 
 def _corpus(root: Path) -> LakeCorpus:
@@ -539,10 +539,10 @@ class TestRefusedSessions:
 
             real_build = spine_rows.build_rows
 
-            def build(documents: Any) -> Any:
+            def build(documents: Any, **kwargs: Any) -> Any:
                 if target in str(documents[0][1]):
                     raise KeyError(target)
-                return real_build(documents)
+                return real_build(documents, **kwargs)
 
             monkeypatch.setattr(spine_rows, "build_rows", build)
         else:
@@ -561,6 +561,47 @@ class TestRefusedSessions:
         assert refused.session_id == target
         assert reason in refused.reason
         assert report.corpora == (("corpus", "claude-code", len(SESSION_IDS) - 1),)
+
+    def test_a_stored_document_cut_short_is_refused_and_not_loaded_as_a_shorter_session(
+        self, tmp_path: Path
+    ) -> None:
+        """A partial copy of a compressed document still decodes, to the lines before the cut."""
+        import zstandard
+
+        from atif_duck.domain.session_documents import document_text
+
+        # The two leading records one kibibyte together and every step one
+        # kibibyte, so each block of the frame ends on a line end and the cut
+        # file decodes to whole records.
+        opening = trajectory_record("cut", "root")
+        head = len(document_text([META_RECORD, opening]).encode())
+        version = opening["trajectory"]["agent"]["version"]
+        opening["trajectory"]["agent"]["version"] = "1" * (len(version) + 1024 - head)
+        lines = [document_text([META_RECORD, opening])]
+        for number in range(1, 601):
+            step = step_record("cut", "root", number, text="x", start_time="2026-03-01T10:00:00Z")
+            size = len(document_text([step]).encode())
+            step["step"]["content"][0]["text"] = "x" * (1 + 1024 - size)
+            lines.append(document_text([step]))
+        assert {len(line.encode()) for line in lines} == {1024}
+        session_dir = write_document_records(tmp_path / "ingest", "cut", [META_RECORD])
+        (session_dir / "trajectory.atif.jsonl").unlink()
+        stored = session_dir / "trajectory.atif.jsonl.zst"
+        whole = zstandard.ZstdCompressor().compress("".join(lines).encode())
+        stored.write_bytes(whole)
+        staged = tmp_path / "staged"
+        assert lake_mod._stage_session(tmp_path / "ingest", staged, "cut") is None
+        stored.write_bytes(whole[: len(whole) * 6 // 10])
+        reason = lake_mod._stage_session(tmp_path / "ingest", staged, "cut")
+        assert reason is not None
+        assert "an incomplete zstd frame" in reason
+        assert not (staged / "cut").exists()
+
+    def test_a_document_that_holds_only_its_meta_record_is_refused(self, tmp_path: Path) -> None:
+        """Nothing a view could show: staged, it would count as a session the lake holds."""
+        write_document_records(tmp_path / "ingest", "empty", [META_RECORD])
+        reason = lake_mod._stage_session(tmp_path / "ingest", tmp_path / "staged", "empty")
+        assert reason == "the document holds no trajectory and no step"
 
     @pytest.mark.parametrize("error", [OSError("No space left on device"), MemoryError()])
     def test_a_failure_that_is_the_machines_stops_the_load_and_names_the_session(

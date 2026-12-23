@@ -55,8 +55,8 @@ STEPS_TABLE: str = "steps"
 
 #: A step's primary uuid: the key the embedding store uses. Over a row of the
 #: spine's ``steps`` table: the first raw record uuid an ATIF v1 step kept,
-#: else the step's first event id, which is the same uuid for a session the
-#: converter wrote.
+#: else the step's key, which no other step of the corpus has
+#: (:data:`~atif_duck.domain.spine.LAKE_STEP_KEY`).
 _PRIMARY_UUID: str = PRIMARY_UUID_SQL
 
 #: One corpus's steps with the key computed once (param: corpus). ``message``

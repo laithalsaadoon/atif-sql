@@ -21,7 +21,7 @@ printed here as `STRUCT(...)`, and `atif-sql schema` prints it whole.
 | --- | --- | --- |
 | Sessions: when, where, which model, how long | [`sessions`](#sessions), [`session_outcomes`](#session_outcomes), [`session_briefs`](#session_briefs) | `sessions` has one row per session. `session_outcomes` adds its kind and how it ended. `session_briefs` returns the listing line `atif-sql sessions` prints. |
 | Steps: what was said, in order | [`steps`](#steps), [`transcript`](#transcript), [`subagent_steps`](#subagent_steps) | `steps` has one row per step with its message text. `transcript` returns a step range with each step's tool calls and results joined. `subagent_steps` keeps the sub-agent steps only. |
-| Tool calls: what the agent ran and what came back | [`tool_calls`](#tool_calls), [`tool_results`](#tool_results), [`tool_rank`](#tool_rank) | Join `tool_calls` to `tool_results` on `tool_use_id`. `tool_rank` counts calls per tool. |
+| Tool calls: what the agent ran and what came back | [`tool_calls`](#tool_calls), [`tool_results`](#tool_results), [`tool_rank`](#tool_rank) | Join `tool_calls` to `tool_results` on `session_id` and `tool_use_id`. `tool_rank` counts calls per tool. |
 | Human turns: what a person typed | [`human_turns`](#human_turns), [`user_steps`](#user_steps) | `human_turns` holds the main-chain steps a person wrote. `user_steps` holds every user-role step, the machine-written ones included, with its `author`. |
 | Costs: what a session cost | [`sessions`](#sessions), [`cost_estimate`](#cost_estimate), [`model_used`](#model_used) | `sessions.total_cost_usd` is the estimate from token counts and `sessions.reported_cost_usd` is what Claude Code recorded. `cost_estimate` is a second estimate that charges cache reads at zero, so it is a lower bound. |
 | A topic: the steps that best match a few words | [`search_text`](#search_text) | Ranked by relevance over the text index. Word forms match, and no model is called. `atif-sql search` runs it. |
@@ -56,7 +56,7 @@ that prints a cost estimate first, and the ceilings.
 | [`steps`](#steps) | `core` | 18 | One row per ATIF step (turn): flattened message text plus token metrics. |
 | [`messages`](#messages) | `core` | 9 | Raw-record identity from edges.jsonl: uuid, `parent_uuid`, type, timestamp. |
 | [`tool_calls`](#tool_calls) | `core` | 6 | One row per tool call: `tool_name` plus JSON `tool_input`. |
-| [`tool_results`](#tool_results) | `core` | 9 | One row per tool result; join `tool_calls` USING (`tool_use_id`). |
+| [`tool_results`](#tool_results) | `core` | 9 | One row per tool result; join `tool_calls` USING (`session_id`, `tool_use_id`): a call id names one call of its session, not of the corpus. |
 | [`todo_events`](#todo_events) | `core` | 7 | Every TodoWrite snapshot item with status and snapshot index. |
 | [`todo_state_current`](#todo_state_current) | `core` | 5 | Latest todo status per (`session_id`, subject). |
 | [`subagent_spawns`](#subagent_spawns) | `core` | 9 | Task/Agent launches: `subagent_type`, description, prompt. |
@@ -185,7 +185,7 @@ SELECT * FROM tool_calls ORDER BY ts DESC LIMIT 10
 
 ### `tool_results`
 
-Requires `core`. One row per tool result; join `tool_calls` USING (`tool_use_id`).
+Requires `core`. One row per tool result; join `tool_calls` USING (`session_id`, `tool_use_id`): a call id names one call of its session, not of the corpus.
 
 | Column | Type |
 | --- | --- |

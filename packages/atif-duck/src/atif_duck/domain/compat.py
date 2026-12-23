@@ -31,7 +31,7 @@ Column                 Source, first that is not null
                        left it unpromoted (a count larger than the input count)
 ``cache_creation``     v1 ``metrics.extra``; ``metrics.cache_write_tokens``
 ``llm_call_count``     v1 ``llm_call_count``; 1 for an agent step that states none
-``source_uuids``       v1 ``extra.source_uuids``; ``event_ids``
+``source_uuids``       v1 ``extra.source_uuids``; the step's key, then its other ``event_ids``
 ``agent_id``           v1 ``extra.agent_id``; the subagent the step belongs to, by
                        the agent id its trajectory states (ours), else its trajectory id
 ``images``             v1 ``extra.images``; ours ``images``
@@ -50,8 +50,20 @@ Column                 Source, first that is not null
                        ``description``, ``link_source``, ``spawn_depth``,
                        ``parent_agent_id``)
 ``total_cost_usd``     v1 root ``final_metrics``; the session record's total; the
-                       trajectories' totals summed, less the copied steps' cost
+                       trajectories' totals summed, less the copied steps' cost;
+                       the native steps' cost summed (see below)
 =====================  ==========================================================
+
+What a native session cost, when its session record states no total. The
+specification counts a copied step in its own trajectory's total and not in
+the session's, so the session's cost is the trajectories' totals summed
+(when every trajectory states one) less what the copied steps cost. That
+holds while every copied step that has ``metrics`` states its ``cost_usd``.
+Where one does not, the subtraction would leave its cost counted twice, so
+the total is instead the sum of the native steps' ``cost_usd``, which is
+what the specification defines a session's total as, and is NULL when a
+native step with ``metrics`` states no cost either: a cost stated per
+trajectory only cannot be split between a copy and the steps after it.
 
 ``tool_use_id`` and the step key the embedding store uses
 (:data:`PRIMARY_UUID_SQL`) name one call and one step across the session.
@@ -60,14 +72,20 @@ trajectory only, so the loader computes a key for each
 (:data:`~atif_duck.domain.spine.LAKE_ACTION_KEY`,
 :data:`~atif_duck.domain.spine.LAKE_STEP_KEY`): the id itself where the
 session holds it once, the id qualified by its trajectory otherwise. A
-session the converter wrote keeps every id it had.
+session the converter wrote keeps every id it had. ``tool_use_id`` is unique
+inside its session, so a join on it carries ``session_id``. The step key is
+unique in its corpus, because the embedding store keys a vector by it alone:
+a session stored from a document has its session in front of every step key.
+``source_uuids[0]`` is that same key for every step, which is how a vector
+is joined back to its step.
 
 A tool result is an action that holds one: an output, an error flag, an
 error, or one of the marks the SDK leaves for a v1 result. A v1 result with
 no call (the SDK keeps it as an action of its own) is a result row with no
 call row.
 
-Which steps are a subagent's. ``is_sidechain`` and ``agent_id`` follow
+Which steps are a subagent's. ``is_sidechain`` and ``agent_id``, and the
+``subagents`` view's ``spawn_depth`` and ``parent_agent_id``, follow
 lineage, not depth (:data:`~atif_duck.domain.spine.LAKE_SUBAGENT_ID`): a step
 belongs to the nearest trajectory, its own or an ancestor, whose
 ``parent_reason`` is ``subagent``. The session's root is never one: a session
@@ -140,7 +158,9 @@ from atif_duck.domain.spine import (
     LAKE_ACTION_KEY,
     LAKE_DOCUMENT_PATH,
     LAKE_PARENT_ACTION_KEY,
+    LAKE_PARENT_SUBAGENT_ID,
     LAKE_SESSION_ROOT,
+    LAKE_SPAWN_DEPTH,
     LAKE_STEP_ID,
     LAKE_STEP_KEY,
     LAKE_SUBAGENT_ID,
@@ -247,9 +267,13 @@ STEP_COLUMNS: tuple[tuple[str, str], ...] = (
         "llm_call_count",
     ),
     (
+        # The first entry is the step's primary uuid (PRIMARY_UUID_SQL): a
+        # native step's key stands where its first event id was.
         (
             f"coalesce({_v1('extensions', 'extra.source_uuids')}, "
-            "CASE WHEN event_ids IS NOT NULL THEN to_json(event_ids) END)"
+            f"CASE WHEN {LAKE_STEP_KEY} IS NOT NULL THEN to_json(list_prepend("
+            f"{LAKE_STEP_KEY}, coalesce(event_ids[2:], CAST([] AS VARCHAR[])))) "
+            "WHEN event_ids IS NOT NULL THEN to_json(event_ids) END)"
         ),
         "source_uuids",
     ),
@@ -283,7 +307,8 @@ STEP_COLUMNS: tuple[tuple[str, str], ...] = (
 
 #: A step's primary uuid, the key the embedding store uses, over a ``steps``
 #: row: the first raw record uuid an ATIF v1 step kept, else the step's key
-#: across the session.
+#: (:data:`~atif_duck.domain.spine.LAKE_STEP_KEY`, unique in its corpus). It
+#: is ``source_uuids[0]`` of the same step in the ``steps`` view.
 PRIMARY_UUID_SQL: Final = (
     f"coalesce(json_extract_string(extensions, '{_V1}.extra.source_uuids[0]'), {LAKE_STEP_KEY})"
 )
@@ -455,10 +480,12 @@ def _trajectory_columns(source: SpineSource) -> tuple[tuple[str, str], ...]:
     from_v1 = f"{_v1('t.extensions')} IS NOT NULL"
     # A v1 root's total is the session's already. A native session's is its
     # session record's, else the sum over its trajectories less what the
-    # copied steps cost (a copy counts in its own trajectory's total).
+    # copied steps cost (a copy counts in its own trajectory's total), else,
+    # where a copy states no cost to take off, the native steps' own.
     cost = (
         f"CASE WHEN {from_v1} THEN t.final_metrics.total_cost_usd "
-        "ELSE coalesce(s.final_metrics.total_cost_usd, c.cost - coalesce(p.cost, 0)) END"
+        "ELSE coalesce(s.final_metrics.total_cost_usd, CASE WHEN coalesce(p.unpriced, 0) = 0 "
+        "THEN c.cost - coalesce(p.cost, 0) ELSE n.cost END) END"
     )
     return (
         (
@@ -515,14 +542,22 @@ def _subagent_id(alias: str) -> str:
 def _trajectory_from(source: SpineSource) -> str:
     """The ``FROM`` of the session rows: the root trajectory, its session record, its children, its cost.
 
-    ``c`` holds the sum of the session's trajectories' total cost and ``p``
-    what its copied steps cost, for a session whose session record states no
-    total of its own.
+    ``c`` holds the sum of the session's trajectories' total cost, ``p`` what
+    its copied steps cost and how many of them have ``metrics`` and no cost,
+    and ``n`` what the native steps cost in a session that has such a copy
+    (NULL when a native step is unpriced too), for a session whose session
+    record states no total of its own.
 
     ``k`` holds, per session, the subagent trajectories as the JSON list a v1
     trajectory declares under ``extra.subagents``, for a session whose root
     carries no v1 ``extra`` of its own: the inverse of how the SDK turns a
-    v1.7 embedded subagent into a child trajectory.
+    v1.7 embedded subagent into a child trajectory. ``spawn_depth`` and
+    ``parent_agent_id`` are what the trajectory's producer states under this
+    project's namespace, and otherwise follow lineage like ``agent_id`` does
+    (:data:`~atif_duck.domain.spine.LAKE_SPAWN_DEPTH`,
+    :data:`~atif_duck.domain.spine.LAKE_PARENT_SUBAGENT_ID`): a subagent the
+    thread spawned after a context rollover is a first-level one with no
+    parent agent, whatever its ``trajectory_depth``.
     """
     keys = source.join_columns
     trajectories = source.tables[TRAJECTORIES]
@@ -535,15 +570,11 @@ def _trajectory_from(source: SpineSource) -> str:
         f"parent_tool_call_id := c.{LAKE_PARENT_ACTION_KEY}, "
         f"link_source := coalesce({_ours_string('c.extensions', TRAJECTORY_LINK_SOURCE)}, 'lineage'), "
         f"spawn_depth := coalesce(TRY_CAST({_ours('c.extensions', TRAJECTORY_SPAWN_DEPTH)} AS BIGINT), "
-        "c.trajectory_depth), "
+        f"c.{LAKE_SPAWN_DEPTH}), "
         f"parent_agent_id := coalesce({_ours_string('c.extensions', TRAJECTORY_PARENT_AGENT_ID)}, "
-        f"CASE WHEN p.parent_reason = 'subagent' AND NOT p.{LAKE_SESSION_ROOT} "
-        f"THEN {_subagent_id('p')} "
-        "WHEN c.trajectory_depth > 1 THEN c.parent_trajectory_id END)) "
+        f"c.{LAKE_PARENT_SUBAGENT_ID})) "
         "ORDER BY c.start_time, c.trajectory_id))) AS extra "
-        f"FROM {trajectories} c LEFT JOIN {trajectories} p "
-        f"ON {' AND '.join(f'p.{key} = c.{key}' for key in keys)} "
-        "AND p.trajectory_id = c.parent_trajectory_id "
+        f"FROM {trajectories} c "
         f"WHERE c.parent_reason = 'subagent' AND NOT c.{LAKE_SESSION_ROOT} GROUP BY {child_keys}"
     )
     # The specification's all-or-nothing rule: a total exists only when every
@@ -553,9 +584,20 @@ def _trajectory_from(source: SpineSource) -> str:
         "THEN sum(final_metrics.total_cost_usd) END AS cost "
         f"FROM {trajectories} GROUP BY {', '.join(keys)}"
     )
+    steps = source.tables[STEPS]
+    unpriced = "metrics IS NOT NULL AND metrics.cost_usd IS NULL"
     copies = (
-        f"SELECT {', '.join(keys)}, sum(metrics.cost_usd) AS cost "  # noqa: S608  # nosec B608 - module constants only
-        f"FROM {source.tables[STEPS]} WHERE NOT ({NATIVE_STEP_FILTER}) GROUP BY {', '.join(keys)}"
+        f"SELECT {', '.join(keys)}, sum(metrics.cost_usd) AS cost, "  # noqa: S608  # nosec B608 - module constants only
+        f"count(*) FILTER (WHERE {unpriced}) AS unpriced "
+        f"FROM {steps} WHERE NOT ({NATIVE_STEP_FILTER}) GROUP BY {', '.join(keys)}"
+    )
+    # Read only for a session with an unpriced copy, which is the one case
+    # the subtraction cannot serve.
+    natives = (
+        f"SELECT {', '.join(keys)}, CASE WHEN count(*) FILTER (WHERE {unpriced}) = 0 "  # noqa: S608  # nosec B608 - module constants only
+        f"THEN sum(metrics.cost_usd) END AS cost FROM {steps} WHERE {NATIVE_STEP_FILTER} "
+        f"AND ({', '.join(keys)}) IN (SELECT {', '.join(keys)} FROM {steps} "
+        f"WHERE NOT ({NATIVE_STEP_FILTER}) AND {unpriced}) GROUP BY {', '.join(keys)}"
     )
     return (
         f"{trajectories} t "
@@ -563,6 +605,7 @@ def _trajectory_from(source: SpineSource) -> str:
         f"LEFT JOIN ({children}) k ON {_on('k', keys)} "
         f"LEFT JOIN ({totals}) c ON {_on('c', keys)} "
         f"LEFT JOIN ({copies}) p ON {_on('p', keys)} "
+        f"LEFT JOIN ({natives}) n ON {_on('n', keys)} "
         f"WHERE t.{LAKE_SESSION_ROOT}"
     )
 

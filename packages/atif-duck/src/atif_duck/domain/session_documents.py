@@ -252,8 +252,14 @@ def document_text(document: Sequence[Mapping[str, Any]]) -> str:
 
 
 def parse_document_text(text: str) -> list[dict[str, Any]]:
-    """The records of a stored document: every non-empty line of ``text``, parsed."""
-    return [json.loads(line) for line in text.splitlines() if line.strip()]
+    """The records of a stored document: every non-empty line of ``text``, parsed.
+
+    A line ends at a line feed and nowhere else. :func:`document_text`
+    writes text as it is, so a record's own text may hold a character that
+    ``str.splitlines`` also breaks on (U+2028, U+2029, U+0085), and that
+    character is part of the record.
+    """
+    return [json.loads(line) for line in text.split("\n") if line.strip()]
 
 
 __all__ = [

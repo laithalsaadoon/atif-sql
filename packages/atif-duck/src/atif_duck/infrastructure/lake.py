@@ -132,6 +132,16 @@ DUCKLAKE_EXTENSION: str = "ducklake"
 #: no corpus from before Codex support can hold Codex sessions.
 DEFAULT_AGENT: str = "claude-code"
 
+#: ``meta.agent`` of a session stored from an ATIF document rather than
+#: converted from an agent's transcript, and the agent a corpus of such
+#: sessions is registered under. The writer's name for it is
+#: ``atif_corpus.application.ingest.INGEST_AGENT``; the two packages may not
+#: import each other, and ``packages/atif-cli/tests/test_ingest_cli.py`` holds
+#: the two equal. Such a session keeps the ids its producer chose, so the
+#: loader makes its step keys the corpus's
+#: (:data:`~atif_duck.domain.spine.LAKE_STEP_KEY`).
+DOCUMENT_AGENT: str = "atif"
+
 #: Sessions per transaction when materialize hands the sink its published
 #: sessions. Measured on the copied corpora (see the PR): per-batch cost is
 #: dominated by the fixed attach/commit/publish overhead up to about this size.
@@ -629,10 +639,27 @@ def _v1_records(trajectory_file: Path, session_id: str) -> Any:
     )
 
 
+def _stored_from_a_document(session_dir: Path) -> bool:
+    """True when the session's ``meta.json`` says it was stored from a document (:data:`DOCUMENT_AGENT`)."""
+    import json
+
+    try:
+        meta = json.loads((session_dir / "meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    agent: object = meta.get(AGENT_COLUMN) if isinstance(meta, dict) else None
+    return isinstance(agent, str) and agent == DOCUMENT_AGENT
+
+
 def _stage_files(corpus_root: Path, target: Path, session_id: str) -> None:
     """Write the staged files of one session into ``target``; raise when it cannot be done."""
+    from atif_duck.domain.spine import STEPS, TRAJECTORIES
     from atif_duck.domain.spine_rows import build_rows
-    from atif_duck.infrastructure.atif_documents import DocumentRefusedError, records_from_bytes
+    from atif_duck.infrastructure.atif_documents import (
+        DocumentRefusedError,
+        read_document_bytes,
+        records_from_bytes,
+    )
     from atif_duck.infrastructure.columnar import ColumnarArtifactProducer
     from atif_duck.infrastructure.spine_stage import write_staged_spine
 
@@ -641,15 +668,25 @@ def _stage_files(corpus_root: Path, target: Path, session_id: str) -> None:
     trajectory_file = stored_artifact(session_dir, TRAJECTORY_JSON)
     if document_file is not None:
         document_path = session_dir / TRAJECTORY_ATIF_JSONL
-        loaded = records_from_bytes(read_bytes(document_file), name=TRAJECTORY_ATIF_JSONL)
+        # Through the reader that refuses a file cut short: a document that
+        # lost its tail would otherwise load as a shorter session.
+        loaded = records_from_bytes(read_document_bytes(document_file), name=TRAJECTORY_ATIF_JSONL)
     elif trajectory_file is not None:
         document_path = session_dir / TRAJECTORY_JSON
         loaded = _v1_records(trajectory_file, session_id)
     else:
         msg = "the session has no stored trajectory or document"
         raise DocumentRefusedError(msg)
+    # A document from another producer keeps that producer's ids, which
+    # another session of the corpus may repeat: its step keys carry the session.
+    scope = session_id if _stored_from_a_document(session_dir) else None
+    rows = build_rows([(loaded.records, str(document_path))], step_key_scope=scope)
+    if not rows.tables[TRAJECTORIES] and not rows.tables[STEPS]:
+        # A meta record and nothing a view could show: staged, it would be
+        # counted as a session the lake holds.
+        msg = "the document holds no trajectory and no step"
+        raise DocumentRefusedError(msg)
     target.mkdir(parents=True)
-    rows = build_rows([(loaded.records, str(document_path))])
     # The rows hold every value the records do; the records' own containers
     # can go before DuckDB types the rows.
     del loaded

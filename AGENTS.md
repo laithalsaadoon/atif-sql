@@ -878,14 +878,26 @@ project's own, `extensions`.
   restarts in every trajectory), `lake_ts` (the owning step's start in UTC),
   `lake_depth`, `lake_session_root`, `lake_document_path`, and four that make
   a session out of trajectories. `lake_step_key` and `lake_action_key` are a
-  step's and an action's key across the session: ATIF v2 makes an `event_id`
+  step's and an action's key: ATIF v2 makes an `event_id`
   and an `action_id` unique inside one trajectory only, so the key is the id
   where the session's own steps hold it once and `<trajectory_id>:<id>`
   otherwise (and for a copied step; a step with no event id is
-  `<trajectory_id>:step-<n>`). `lake_parent_action_key` is the key of the
+  `<trajectory_id>:step-<n>`). A colon in the trajectory id is written
+  `%3A`, so no two keys of a session are equal. An action key is unique in
+  its session and no further, so a join on `tool_use_id` carries
+  `session_id`. A step key is unique in its corpus, because the embedding
+  store keys a vector by it alone: a session `atif-sql ingest` stored keeps
+  its producer's ids, which another session may repeat, so each of its step
+  keys starts with the session's directory name and a colon.
+  `lake_parent_action_key` is the key of the
   action that spawned a trajectory. `lake_subagent_id` is the nearest
   trajectory, a step's own or an ancestor, whose `parent_reason` is
-  `subagent`. A trajectory upgraded from ATIF v1 keeps every id as it is:
+  `subagent`. `lake_spawn_depth` counts the trajectories spawned as
+  subagents on the way up from a trajectory, itself included, and
+  `lake_parent_subagent_id` is the second of them: the `subagents` view's
+  `spawn_depth` and `parent_agent_id` for a trajectory whose producer states
+  neither under this project's extension namespace, read from lineage and
+  never from `trajectory_depth`. A trajectory upgraded from ATIF v1 keeps every id as it is:
   those are the ids its session is embedded and narrated under. Each column
   is derived at load from the same document.
 - `lake_step_id` is stable for a session the converter wrote, which states
@@ -969,7 +981,8 @@ project's own, `extensions`.
   document from another tool has none of those members, so those columns are
   NULL (or false) for it, and `llm_call_count` is 1 for an agent step that
   states none. What a v2 document derives:
-  `tool_use_id` is `lake_action_key` and the embedding key `lake_step_key`;
+  `tool_use_id` is `lake_action_key`, and the embedding key, which is also
+  the first entry of `source_uuids`, is `lake_step_key`;
   `is_sidechain` and `agent_id` follow lineage (`lake_subagent_id`), so a
   `continuation`, `fork`, `retry` or `rewind` child carries on its parent's
   thread and isn't a subagent, a subagent is named by the `agent_id` its
@@ -983,7 +996,8 @@ project's own, `extensions`.
   `steps`, `tool_calls` or `tool_results`, so it's counted once;
   `sessions.total_cost_usd` is the session record's total, else the
   trajectories' totals summed (NULL when one has none) less the copied
-  steps' cost; an action with `error` set and no `errored` flag is a failed
+  steps' cost, and where a copied step has metrics and states no cost, the
+  native steps' cost summed (NULL when one of those states none either); an action with `error` set and no `errored` flag is a failed
   result, and one with an `end_time` and no output is a result with NULL
   `content` (the call returned nothing), while a call with none of an
   output, a flag, an error or an end time has no `tool_results` row; a `data` output part keeps its payload in `content`. A discarded

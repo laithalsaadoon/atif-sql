@@ -993,7 +993,9 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
         # One row per ObservationResult. ``source_call_id`` is ATIF's join
         # key back to the tool_calls array, surfaced under the SAME name
         # ``tool_use_id`` that ``tool_calls`` exposes, so the two views join
-        # with `USING (tool_use_id)` and neither side needs a rename.
+        # with `USING (session_id, tool_use_id)` and neither side needs a
+        # rename. The session is part of the key: a call id is unique inside
+        # its session, and two sessions may hold the same one.
         # Expressions: projections.RESULT_COLUMNS.
         con.execute(
             f"CREATE OR REPLACE VIEW tool_results AS SELECT {_catalog_columns('tool_results')} "  # noqa: S608  # nosec B608 - catalog columns over a module-constant table
@@ -1185,7 +1187,9 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
                         ) AS VARCHAR)
                     ) AS task_id
                 FROM task_creations tc
-                LEFT JOIN tool_results tr USING (tool_use_id)
+                LEFT JOIN tool_results tr
+                  ON tr.session_id = tc.session_id
+                 AND tr.tool_use_id = tc.tool_use_id
             ),
             latest_status AS (
                 SELECT session_id, task_id, status, updated_at,

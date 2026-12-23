@@ -30,10 +30,17 @@ lake yet) or fail. The corpus keeps the same list materialize keeps for that,
 ``sink_pending.json`` (:func:`pending_sessions`, :func:`set_pending_sessions`):
 a session is on it from before it is written until a lake write has taken it,
 so a later run hands it over whether or not its document changed again.
+
+Two runs into one corpus. A run reads a session's stored document, merges
+what it was given into it, and writes it back; it reads the pending list,
+adds to it, and writes that back. Two runs doing so at once would each undo
+the other's write, so each does it under the corpus's ingest lock
+(:func:`ingest_lock`), and reads both inside the lock.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import shutil
@@ -53,9 +60,10 @@ from atif_corpus.infrastructure.atomic import (
     write_json_atomic,
     write_text_zstd_atomic,
 )
+from atif_corpus.infrastructure.locking import exclusive_lock
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Generator, Mapping, Sequence
 
 #: ``meta.agent`` of a session stored from a document, and the agent a corpus
 #: of such sessions is registered under in the lake.
@@ -140,6 +148,30 @@ def write_ingested_session(
         raise
 
 
+@contextlib.contextmanager
+def ingest_lock(layout: CorpusLayout) -> Generator[None]:
+    """Hold the corpus's ingest lock until the block ends, waiting while another run has it.
+
+    What a run reads inside the block (a session's stored document, its
+    ``meta.json``, the pending list) is what the last run to hold the lock
+    left, and stays so until the block ends.
+    """
+    with exclusive_lock(layout.ingest_lock_path):
+        yield
+
+
+def stored_document_sha256(layout: CorpusLayout, session_id: str) -> str | None:
+    """The digest ``meta.json`` records for a session's stored document, or ``None`` with none."""
+    import json
+
+    try:
+        meta = json.loads(layout.meta_path(session_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    digest = meta.get(META_DOCUMENT_SHA256) if isinstance(meta, dict) else None
+    return digest if isinstance(digest, str) else None
+
+
 def pending_sessions(layout: CorpusLayout) -> tuple[str, ...]:
     """The sessions of the corpus that are stored and not yet written to the lake, oldest first."""
     return read_sink_pending(layout.sink_pending_path)
@@ -164,7 +196,9 @@ __all__ = [
     "META_SOURCES",
     "IngestedSession",
     "InvalidIngestSessionError",
+    "ingest_lock",
     "pending_sessions",
     "set_pending_sessions",
+    "stored_document_sha256",
     "write_ingested_session",
 ]
