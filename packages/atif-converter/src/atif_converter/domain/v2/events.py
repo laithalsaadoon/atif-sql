@@ -309,12 +309,22 @@ _NAN: Final = "NaN"
 _INFINITY: Final = "Infinity"
 
 
+def _mapping(value: object) -> Mapping[Any, Any] | None:
+    return value if isinstance(value, Mapping) else None
+
+
+def _sequence(value: object) -> list[Any] | tuple[Any, ...] | None:
+    return value if isinstance(value, list | tuple) else None
+
+
 def _finite(value: Any) -> Any:
     """``value`` with every NaN and infinity replaced by its name as a string."""
-    if isinstance(value, Mapping):
-        return {key: _finite(member) for key, member in value.items()}  # pyright: ignore[reportUnknownVariableType]
-    if isinstance(value, list | tuple):
-        return [_finite(member) for member in value]  # pyright: ignore[reportUnknownVariableType]
+    mapping = _mapping(value)
+    if mapping is not None:
+        return {key: _finite(member) for key, member in mapping.items()}
+    sequence = _sequence(value)
+    if sequence is not None:
+        return [_finite(member) for member in sequence]
     if not isinstance(value, float) or math.isfinite(value):
         return value
     if math.isnan(value):

@@ -45,6 +45,8 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple
 
+from atif_converter.domain.v2.json_values import json_array, json_object
+
 type Record = dict[str, Any]
 
 #: The directory part a side file's flat name leaves out.
@@ -119,9 +121,9 @@ def _in_reading_order(
     files = [main, *(records for _name, records in sorted(side, key=lambda item: item[0]))]
     for file_records in files:
         for record in file_records:
-            if not isinstance(record, dict):
+            entry = json_object(record)
+            if entry is None:
                 continue
-            entry: Record = record  # pyright: ignore[reportUnknownVariableType]
             uuid = _text(entry.get("uuid"))
             if uuid is not None:
                 if uuid in seen:
@@ -145,12 +147,14 @@ def has_own_content(content: object) -> bool:
     """Whether a user record's ``content`` holds anything but tool results and blank text."""
     if isinstance(content, str):
         return bool(content.strip())
-    if isinstance(content, list):
-        for block in content:  # pyright: ignore[reportUnknownVariableType]
-            if isinstance(block, dict) and block.get("type") == "tool_result":  # pyright: ignore[reportUnknownMemberType]
+    blocks = json_array(content)
+    if blocks is not None:
+        for block in blocks:
+            entry = json_object(block) or {}
+            if entry.get("type") == "tool_result":
                 continue
-            text: object = block.get("text") if isinstance(block, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-            is_text = isinstance(block, dict) and block.get("type") == "text"  # pyright: ignore[reportUnknownMemberType]
+            text = entry.get("text")
+            is_text = entry.get("type") == "text"
             shown = text if is_text and isinstance(text, str) else _as_text(block)
             if shown.strip():
                 return True
@@ -159,12 +163,10 @@ def has_own_content(content: object) -> bool:
 
 
 def _blocks(content: object, kind: str) -> list[Record]:
-    if not isinstance(content, list):
-        return []
     return [
-        block  # pyright: ignore[reportUnknownVariableType]
-        for block in content  # pyright: ignore[reportUnknownVariableType]
-        if isinstance(block, dict) and block.get("type") == kind  # pyright: ignore[reportUnknownMemberType]
+        block
+        for block in map(json_object, json_array(content) or ())
+        if block is not None and block.get("type") == kind
     ]
 
 
@@ -224,24 +226,23 @@ def claude_code_step_keys(
     records = _in_reading_order(main, side)
     first_result: dict[str, str | None] = {}
     for record in records:
-        message = record.get("message")
-        if record.get("type") != "user" or not isinstance(message, dict):
+        message = json_object(record.get("message"))
+        if record.get("type") != "user" or message is None:
             continue
-        for block in _blocks(message.get("content"), "tool_result"):  # pyright: ignore[reportUnknownMemberType]
+        for block in _blocks(message.get("content"), "tool_result"):
             call_id = block.get("tool_use_id")
             uuid = _text(record.get("uuid"))
             if isinstance(call_id, str) and call_id and uuid is not None:
                 first_result.setdefault(call_id, uuid)
     walk = _Walk()
     for record in records:
-        message = record.get("message")
-        if not isinstance(message, dict):
+        message = json_object(record.get("message"))
+        if message is None:
             continue
-        entry: Record = message  # pyright: ignore[reportUnknownVariableType]
         if record.get("type") == "assistant":
-            walk.assistant(record, entry)
+            walk.assistant(record, message)
         elif record.get("type") == "user":
-            walk.user(record, entry, first_result)
+            walk.user(record, message, first_result)
     return StepKeys(responses=walk.responses, records=walk.records, orphans=walk.orphans)
 
 

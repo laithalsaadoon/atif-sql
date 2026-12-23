@@ -75,6 +75,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
 from atif_converter.domain.codex_nested_calls import NESTED_CALL_ITEM_TYPES
+from atif_converter.domain.v2.json_values import json_array
 
 #: Codex's output headers that state an exit code, within the first lines.
 _EXIT_RE: Final = re.compile(r"^(?:Process exited with code|Exit code:) (-?\d+)\b", re.MULTILINE)
@@ -281,11 +282,10 @@ def _fold(first: Outcome, later: Outcome) -> Outcome:
 def _output_text(output: Any) -> str | None:
     if isinstance(output, str):
         return output
-    if isinstance(output, list):
-        for item in output:  # pyright: ignore[reportUnknownVariableType]
-            text = _obj(item).get("text")
-            if isinstance(text, str):
-                return text
+    for item in json_array(output) or ():
+        text = _obj(item).get("text")
+        if isinstance(text, str):
+            return text
     return None
 
 

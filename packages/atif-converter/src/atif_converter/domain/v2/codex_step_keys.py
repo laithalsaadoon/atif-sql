@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final
 
 from atif_converter.domain.v2.claude_code_step_keys import StepKey
+from atif_converter.domain.v2.json_values import json_object
 
 _CALLS: Final = frozenset({"function_call", "custom_tool_call"})
 _OUTPUTS: Final = frozenset({"function_call_output", "custom_tool_call_output"})
@@ -75,15 +76,16 @@ def _members(records: Sequence[Any], own: Sequence[bool]) -> list[_Member]:
     request = 1
     output_seen = False
     for position, record in enumerate(records):
-        if not own[position] or not isinstance(record, dict):
+        entry = json_object(record)
+        if not own[position] or entry is None:
             continue
-        payload: Any = record.get("payload")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-        if not isinstance(payload, dict):
+        payload = json_object(entry.get("payload"))
+        if payload is None:
             continue
-        kind: Any = payload.get("type")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        kind = payload.get("type")
         if not isinstance(kind, str):
             continue
-        record_type: Any = record.get("type")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        record_type = entry.get("type")
         if record_type == "event_msg":
             if kind == "token_count" and output_seen:
                 request += 1
@@ -91,10 +93,10 @@ def _members(records: Sequence[Any], own: Sequence[bool]) -> list[_Member]:
             continue
         if record_type != "response_item":
             continue
-        call_id: Any = payload.get("call_id")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        call_id = payload.get("call_id")
         named = call_id if isinstance(call_id, str) and call_id else None
         if kind == "message":
-            assistant = payload.get("role", "user") == "assistant"  # pyright: ignore[reportUnknownMemberType]
+            assistant = payload.get("role", "user") == "assistant"
             placed.append(_Member(position, request, alone=not assistant))
             output_seen = output_seen or assistant
         elif kind == _WEB_SEARCH:
@@ -139,13 +141,14 @@ def codex_step_keys(
     """
     by_call: dict[str, str] = {}
     for position, record in enumerate(records):
-        if not own[position] or not isinstance(record, dict):
+        entry = json_object(record)
+        if not own[position] or entry is None:
             continue
-        payload: Any = record.get("payload")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-        if record.get("type") != "response_item" or not isinstance(payload, dict):  # pyright: ignore[reportUnknownMemberType]
+        payload = json_object(entry.get("payload"))
+        if entry.get("type") != "response_item" or payload is None:
             continue
-        call_id: Any = payload.get("call_id")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-        kind: Any = payload.get("type")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        call_id = payload.get("call_id")
+        kind = payload.get("type")
         keyed = isinstance(kind, str) and kind not in _UNKEYED and kind != _WEB_SEARCH
         if isinstance(call_id, str) and call_id and keyed:
             by_call.setdefault(call_id, keys[position])

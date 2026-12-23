@@ -258,6 +258,7 @@ from atif_converter.domain.v2.events import (
     utc_timestamp,
     without_none,
 )
+from atif_converter.domain.v2.json_values import json_array, json_object
 
 # --- members of ``extensions[EXTENSION_NAMESPACE]`` this emitter adds ---------
 #: On a step: the raw message role, when ``source`` does not say it.
@@ -450,7 +451,7 @@ def _from_ms(value: Any) -> str | None:
 def _text_blocks(payload: dict[str, Any]) -> list[str]:
     content = payload.get("content")
     blocks: list[str] = []
-    for block in content if isinstance(content, list) else ():  # pyright: ignore[reportUnknownVariableType]
+    for block in json_array(content) or ():
         text = _obj(block).get("text")
         if isinstance(text, str):
             blocks.append(text)
@@ -459,7 +460,7 @@ def _text_blocks(payload: dict[str, Any]) -> list[str]:
 
 def _content_kinds(payload: dict[str, Any]) -> list[str]:
     kinds = _obj(payload.get(_PASSTHROUGH_KEY)).get("content_item_kinds")
-    return [kind for kind in kinds if isinstance(kind, str)] if isinstance(kinds, list) else []  # pyright: ignore[reportUnknownVariableType]
+    return [kind for kind in json_array(kinds) or () if isinstance(kind, str)]
 
 
 def _marked(text: str, opening: str, closing: str) -> bool:
@@ -509,7 +510,8 @@ def _arguments(raw: Any) -> dict[str, Any]:
         if isinstance(raw, str):
             return {"input": raw}
         return {} if raw is None else {"value": raw}
-    return parsed if isinstance(parsed, dict) else {"value": parsed}  # pyright: ignore[reportUnknownVariableType]
+    arguments = json_object(parsed)
+    return arguments if arguments is not None else {"value": parsed}
 
 
 def _web_search_arguments(action: dict[str, Any]) -> dict[str, Any]:
@@ -537,15 +539,14 @@ def _output_content(raw: Any) -> tuple[str | None, dict[str, Any] | None]:
             return raw, None
     else:
         parsed = raw
-    if isinstance(parsed, dict):
-        entry: dict[str, Any] = parsed  # pyright: ignore[reportUnknownVariableType]
+    entry = json_object(parsed)
+    if entry is not None:
         output = entry.get("output")
         if output is None and entry:
             output = json.dumps(entry, ensure_ascii=False)
         elif output is not None and not isinstance(output, str):
             output = json.dumps(output, ensure_ascii=False)
-        metadata = entry.get("metadata")
-        return output, metadata if isinstance(metadata, dict) else None  # pyright: ignore[reportUnknownVariableType]
+        return output, json_object(entry.get("metadata"))
     blocks = structured_output_text(parsed)
     if blocks is not None:
         return blocks, None
@@ -555,7 +556,7 @@ def _output_content(raw: Any) -> tuple[str | None, dict[str, Any] | None]:
 def _reasoning_texts(value: Any) -> str | None:
     """The text of a reasoning item's ``summary`` or ``content`` list."""
     texts: list[str] = []
-    for item in value if isinstance(value, list) else ():  # pyright: ignore[reportUnknownVariableType]
+    for item in json_array(value) or ():
         text = item if isinstance(item, str) else _obj(item).get("text")
         if isinstance(text, str) and text:
             texts.append(text)
@@ -600,8 +601,9 @@ def _decision(raw: Any) -> tuple[str | None, str | None]:
     ATIF's decisions are a closed set, so a decision outside it, and a request
     the rollout records no answer to, give no ``approval.decision``.
     """
-    if isinstance(raw, dict):
-        raw = next(iter(raw), None)  # pyright: ignore[reportUnknownArgumentType]
+    keyed = json_object(raw)
+    if keyed is not None:
+        raw = next(iter(keyed), None)
     stated = str(raw).strip().lower() if isinstance(raw, str) else ""
     if not stated:
         return None, None
@@ -661,15 +663,13 @@ def _sandbox(payload: dict[str, Any]) -> dict[str, Any]:
     policy = payload.get("sandbox_policy")
     entry = _obj(policy)
     network = entry.get("network_access")
-    roots = entry.get("writable_roots")
+    roots = json_array(entry.get("writable_roots"))
     return without_none(
         {
             "type": _text(entry.get("type")) or _text(policy),
             "network_restricted": (not network) if isinstance(network, bool) else None,
             "writable_roots": (
-                [root for root in roots if isinstance(root, str)]  # pyright: ignore[reportUnknownVariableType]
-                if isinstance(roots, list)
-                else None
+                [root for root in roots if isinstance(root, str)] if roots is not None else None
             ),
             "approval_mode": _text(payload.get("approval_policy")),
         }
@@ -1288,12 +1288,12 @@ class _Emitter:
 
     def _compaction(self, position: int, payload: dict[str, Any]) -> None:
         summary = _text(payload.get("message"))
-        history = payload.get("replacement_history")
+        history = json_array(payload.get("replacement_history"))
         ours = {
             COMPACTION_WINDOW_NUMBER: _int(payload.get("window_number")),
             COMPACTION_WINDOW_ID: _text(payload.get("window_id")),
             COMPACTION_RESPONSE_ID: _text(payload.get("compaction_response_id")),
-            COMPACTION_HISTORY_ITEMS: len(history) if isinstance(history, list) else None,  # pyright: ignore[reportUnknownArgumentType]
+            COMPACTION_HISTORY_ITEMS: len(history) if history is not None else None,
         }
         compaction = without_none(
             {
@@ -1386,9 +1386,9 @@ def _compaction_steps(records: Sequence[Any], own: Sequence[bool]) -> frozenset[
     chosen: set[int] = set()
     run: dict[int, list[int]] = {}
     for position, record in enumerate(records):
-        if not own[position] or not isinstance(record, dict):
+        entry = json_object(record)
+        if not own[position] or entry is None:
             continue
-        entry: dict[str, Any] = record  # pyright: ignore[reportUnknownVariableType]
         rank = _compaction_rank(entry)
         if rank is not None:
             run.setdefault(rank, []).append(position)
@@ -1409,10 +1409,9 @@ def _copied_prefix(
         return None
     holds_another_thread = False
     for position in range(meta_position + 1, len(records)):
-        record = records[position]
-        if not own[position] or not isinstance(record, dict):
+        entry = json_object(records[position])
+        if not own[position] or entry is None:
             continue
-        entry: dict[str, Any] = record  # pyright: ignore[reportUnknownVariableType]
         payload = _obj(entry.get("payload"))
         if entry.get("type") == "session_meta":
             holds_another_thread = holds_another_thread or _text(payload.get("id")) not in {
@@ -1444,9 +1443,9 @@ def _counts(
         )
     stored_images = 0
     for position, record in enumerate(records):
-        if not own[position] or not isinstance(record, dict):
+        entry = json_object(record)
+        if not own[position] or entry is None:
             continue
-        entry: dict[str, Any] = record  # pyright: ignore[reportUnknownVariableType]
         stored_images += stored_image_count(entry)
         kind = _obj(entry.get("payload")).get("type")
         member = _COUNTED_ITEMS.get(kind) if isinstance(kind, str) else None
@@ -1485,7 +1484,7 @@ def codex_events(
         (
             position
             for position, record in enumerate(records)
-            if own[position] and isinstance(record, dict) and record.get("type") == "session_meta"  # pyright: ignore[reportUnknownMemberType]
+            if own[position] and _obj(record).get("type") == "session_meta"
         ),
         None,
     )
@@ -1512,8 +1511,9 @@ def codex_events(
     )
     emitter.header(meta_position, meta, first_time, _counts(records, own, copied))
     for position, record in enumerate(records):
-        if own[position] and isinstance(record, dict):
-            emitter.feed(position, record)  # pyright: ignore[reportUnknownArgumentType]
+        entry = json_object(record)
+        if own[position] and entry is not None:
+            emitter.feed(position, entry)
     return CodexEvents(
         session_id=session_id,
         records=(meta_record(), *emitter.events),
