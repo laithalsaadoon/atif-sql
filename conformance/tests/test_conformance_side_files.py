@@ -109,11 +109,11 @@ def _scan(root: Path) -> tuple[list[tuple[str, int]], int]:
 def test_the_scan_lists_every_side_file_of_the_fixtures_by_form() -> None:
     forms, listed = _scan(CLAUDE_FIXTURES)
     assert forms == [
-        ("subagents/*.jsonl", 1),
+        ("subagents/*.jsonl", 4),
         (_MODEL_CALLS_FORM, 1),
-        ("subagents/*.meta.json", 1),
+        ("subagents/*.meta.json", 4),
     ]
-    assert listed == 3
+    assert listed == 9
 
 
 def test_a_scan_given_no_session_lists_no_side_file() -> None:
@@ -131,7 +131,7 @@ def test_a_side_file_is_listed_and_never_opened(tmp_path: Path) -> None:
     _inventory, stats = scan_transcripts(
         list(found.files), AgentSource.CLAUDE_CODE, sessions=found.sessions
     )
-    assert (stats.unparsed_lines, stats.unreadable_files, stats.side_files) == (0, 0, 3)
+    assert (stats.unparsed_lines, stats.unreadable_files, stats.side_files) == (0, 0, 9)
 
 
 def _side_files_row(tmp_path: Path, root: Path) -> Result:
@@ -154,7 +154,7 @@ def test_the_fixtures_side_files_pass(tmp_path: Path) -> None:
     assert row.status is Status.PASS, row.evidence
     (evidence,) = row.evidence
     assert evidence == (
-        "the form of each of the 3 side file(s) is listed: `subagents/*.jsonl`, "
+        "the form of each of the 9 side file(s) is listed: `subagents/*.jsonl`, "
         f"`{_MODEL_CALLS_FORM}`, `subagents/*.meta.json`"
     )
 

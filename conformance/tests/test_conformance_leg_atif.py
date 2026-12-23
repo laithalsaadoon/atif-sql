@@ -34,9 +34,10 @@ from typing import Any
 
 import pydantic
 import pytest
-from conformance_helpers import REPO_ROOT, make_options
+from conformance_helpers import CODEX_FIXTURES, REPO_ROOT, make_options
 
 from atif_conformance.allowlist import load_known_shapes
+from atif_conformance.evidence import WITHHELD
 from atif_conformance.isolated import (
     RETURNCODE_NOT_STARTED,
     RETURNCODE_TIMED_OUT,
@@ -228,7 +229,7 @@ class TestAnUpstreamThatIsTheVendoredCopy:
             for entry in context.conversions(session_set)
         ]
         assert listed == converted
-        assert len(listed) == 7
+        assert len(listed) == 13
         assert list_file.is_relative_to(tmp_path / "work")
         assert all(Path(path).is_relative_to(tmp_path / "work") for path in listed)
 
@@ -729,8 +730,9 @@ class TestSpecVersion:
         assert row.status is Status.PASS
         assert row.evidence[-1] == (
             f"harbor {_RECORDED} also writes ATIF major version(s) `2` with the `atif` SDK "
-            "2.0.0; from their own logs for `claude-code`, `codex`. The lake reads it and "
-            "the converters do not write it yet: `ATIF_MAJORS_NOT_YET_HELD` in "
+            "2.0.0; from their own logs for `claude-code`, `codex`. The lake reads it, the "
+            "converters can write it, and the corpus stores ATIF v1 until `materialize` stores "
+            "what they write: `ATIF_MAJORS_NOT_YET_HELD` in "
             "`conformance/atif_conformance/legs/atif.py` says what was read, and CONFORMING.md "
             "that atif-sql follows it"
         )
@@ -871,8 +873,8 @@ class TestValidateOutput:
         _assert_drift_names_a_real_file(row)
         assert row.source == "fixtures"
         assert row.evidence == (
-            f"claude-code: harbor {_RECORDED}'s validator accepts all 3 trajectory(ies)",
-            f"codex: harbor {_RECORDED}'s validator rejects 1 of 4 trajectory(ies)",
+            f"claude-code: harbor {_RECORDED}'s validator accepts all 6 trajectory(ies)",
+            f"codex: harbor {_RECORDED}'s validator rejects 1 of 7 trajectory(ies)",
             (
                 f"codex: {context.shown(session)}: 1 error(s), first: trajectory.agent: required "
                 "field is missing"
@@ -920,11 +922,53 @@ class TestValidateOutput:
         assert (row.status, row.source) == (Status.NOT_RUN, "fixtures")
         assert "AttributeError: TrajectoryValidator" in row.evidence[0]
 
+    def test_over_a_developers_own_sessions_the_validators_message_is_withheld(
+        self, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "sessions"
+        shutil.copytree(CODEX_FIXTURES, root)
+        options = make_options(
+            tmp_path / "work",
+            agents=(AgentSource.CODEX,),
+            sources=("local",),
+            legs=("atif",),
+            codex_dir=root,
+            newest=0,
+        )
+        outcomes = [source.collect(options) for source in selected_sources(options)]
+        session_sets = tuple(outcome for outcome in outcomes if isinstance(outcome, SessionSet))
+        context = LegContext(
+            options=options,
+            session_sets=session_sets,
+            known_shapes=load_known_shapes(),
+            pins=load_pins(REPO_ROOT),
+        )
+        session = _break_first_trajectory(context, AgentSource.CODEX)
+
+        def raise_on_the_last(document: dict[str, Any]) -> None:
+            document["validations"][-1] = {
+                "path": document["validations"][-1]["path"],
+                "valid": None,
+                "errors": [],
+                "raised": "TypeError: the value a session held",
+            }
+
+        rows = atif_rows(context, isolated=_Upstream(edit=raise_on_the_last))
+        row = _checks(rows)["validate-output"]
+        assert (row.status, row.source) == (Status.DRIFT, "local")
+        assert f"codex: {context.shown(session)}: 1 error(s) {WITHHELD}" in row.evidence
+        assert any(
+            line.endswith(f"the validator raised TypeError {WITHHELD}") for line in row.evidence
+        )
+        said = "\n".join(row.evidence)
+        assert "required field is missing" not in said
+        assert "the value a session held" not in said
+
     def test_one_agent_alone_has_one_line(self, tmp_path: Path) -> None:
         context = _context(tmp_path, agents=(AgentSource.CLAUDE_CODE,))
         row = _checks(atif_rows(context, isolated=_Upstream()))["validate-output"]
         assert row.evidence == (
-            f"claude-code: harbor {_RECORDED}'s validator accepts all 3 trajectory(ies)",
+            f"claude-code: harbor {_RECORDED}'s validator accepts all 6 trajectory(ies)",
         )
 
 

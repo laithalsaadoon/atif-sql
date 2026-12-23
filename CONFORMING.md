@@ -2,7 +2,8 @@
 
 atif-sql sits between three things other projects define and change without telling this
 repository: the session files Claude Code writes, the rollouts Codex writes, and ATIF (the
-spec, and the models and validator this repository vendors from harbor).
+spec, the models and validator this repository vendors from harbor, and the `atif` SDK,
+whose own `claude-code` and `codex` adapters are what harbor writes ATIF v2 with).
 
 ```text
 Claude Code session --+
@@ -40,6 +41,16 @@ look is never a pass.
 | | | `validate` | the vendored ATIF validator rejects a trajectory the converter wrote |
 | | | `price` | a model that used tokens has no price, or a step that used tokens names no model |
 | | | `values` | the trajectories do not carry what the sessions held: a kind of value (answer text, a model, token counts, tool names, tool results) is missing from the whole set, a recorded session lacks a value its scenario scripted, or a Codex sub-agent rollout's trajectory holds its parent's turns or lacks its own |
+| | `oracle` | `oracle-emit` | this repository's ATIF v2 emitter raised on a session |
+| | | `oracle-adapter` | the official adapter refuses a file, and no entry of `conformance/oracle_differences.json` accepts that; `not-run` when the `atif` release could not be reached |
+| | | `oracle-trajectories` | the two outputs differ in which trajectories a session has, or in a trajectory's `parent_reason`, its parent trajectory or the action that spawned it, and no entry accepts the difference |
+| | | `oracle-steps` | a step only one output holds, or holds more often, or holds under another `source` or in another trajectory, and no entry accepts it |
+| | | `oracle-actions` | an action (by `action_id`) only one output holds, or holds more often, or holds under another tool name or in another trajectory, and no entry accepts it |
+| | | `oracle-action-fields` | for an action both hold under one name: another kind of canonical overlay, or an exit code, an approval or `errored` that only one states, and no entry accepts it |
+| | | `oracle-tokens` | for a step both hold: one of the four token counts differs, or only one states a cost or a response id, and no entry accepts it |
+| | | `oracle-compaction` | one compaction is not one compaction step in both outputs, and no entry accepts it |
+| | | `oracle-strict` | the SDK's validator has a finding at WARNING or above: any about this repository's document, or one about the official adapter's that no entry accepts |
+| | | `oracle-classification` | over the fixtures, a matcher of `conformance/oracle_differences.json` matched no difference (the entry is stale, or no fixture shows it), or the file is not in the form its reader takes |
 | `atif` | `atif` | `upstream-release` | never drift; `not-run` when harbor could not be installed |
 | | | `vendored-models` | a vendored model or validator file differs from that harbor release, or the files match and the recorded release is older |
 | | | `json-schema` | the `Trajectory` JSON Schema differs from upstream's |
@@ -52,6 +63,21 @@ look is never a pass.
 | | | `invariants` | a trajectory and its rows disagree: on the counts of steps, tool calls and tool results, on the token sums, on the value of a message, model name, tool name, call id or text result (compared as digests), or on the agent, version, model or cost |
 | | | `reference-load` | a trajectory written by harbor's own models, with no transcript behind it, does not load |
 | | | `reference-query` | it loads, and a view, macro, example, or fact fails over it |
+
+Which leg answers which question:
+
+| Question | Leg | What it runs |
+| --- | --- | --- |
+| Does the allowlist list everything the CLI writes? | `shapes` | the tool's own scan of the session files |
+| Does the conversion the corpus gets still work, and does it keep the values? | `convert` | the ATIF v1 use cases `materialize` calls |
+| Is the ATIF v2 this repository writes what the official adapters write, and where it is not, why? | `oracle` | the ATIF v2 emitters (`emit_claude_code_v2`, `emit_codex_v2`) and the `atif` SDK's own adapters, on the same sessions |
+| Are the vendored ATIF v1 models and validator still harbor's, and does harbor's validator accept the stored trajectories? | `atif` | a harbor release in a throwaway environment |
+| Do the corpus, the lake and the views take it? | `engine` | `materialize`, `lake rebuild`, every view and example |
+
+The converters can write ATIF v2, and the corpus stores ATIF v1 until `materialize` stores
+what the v2 emitters write. Until then the `convert`, `atif` and `engine` legs run the v1
+path, because that is what a user's corpus holds, and the `oracle` leg is the one that runs
+the v2 emitters.
 
 Sessions come from three sources, and each row says which one it ran over:
 
@@ -89,6 +115,7 @@ no session reached is a `not-run` row.
 | Check a Claude Code release | `mise run conformance:claude-code` | `claude` on `PATH`, or `--claude-bin` |
 | Check a Codex release | `mise run conformance:codex` | `codex` and `node` on `PATH`, or `--codex-bin` |
 | Check a harbor release | `mise run conformance:atif` then `mise run conformance:engine --harbor-version X` | `uv` and the network |
+| Check an `atif` SDK release | `mise run conformance:oracle --atif-version X` | `uv` and the network; without the flag, nothing beyond the dev environment |
 | Check the engine after changing a view | `mise run conformance:engine` | nothing beyond the dev environment |
 | Check everything at once | `mise run conformance` | all of the above |
 | See which releases are newer than the pins | `mise run conformance:upstream` | the network |
@@ -107,12 +134,22 @@ mise run conformance:codex --source live \
 
 mise run conformance:atif --harbor-version X
 mise run conformance:engine --harbor-version X
+
+mise run conformance:oracle --atif-version X
 ```
 
 A live recording takes a few seconds per agent. The ATIF leg builds a throwaway environment
 that holds the harbor release (`uv run --isolated`), so nothing is installed into the
 workspace and `uv.lock` does not change. Without `--harbor-version` it takes the newest
 release `uv` resolves.
+
+The oracle leg asks one `atif` SDK release: the one `--atif-version` names, else the `atif`
+pin. When that is the release `uv.lock` pins, the SDK installed in the dev environment
+answers and the leg needs no network, which is how `mise run conformance:offline` and a pull
+request run it. Any other release is built in a throwaway environment
+(`uv run --isolated --no-project --with 'atif[pydantic]==X'`), and the workspace and
+`uv.lock` stay as they are. An offline run never builds one: it uses the installed SDK and
+its rows say so, and asked by version for another release it is `not-run`.
 
 Useful flags: `--workdir DIR` keeps the recordings, the stand-in's request log, the
 converted trajectories, and the temporary corpora and lakes for inspection; `--json-out FILE`
@@ -127,7 +164,10 @@ converter, the validator and DuckDB each say what they failed on. Over the fixtu
 recording that value is synthetic and the message is printed. Over the `local` source the
 report gives the error's type and withholds its message, and the shipped packages' loggers
 are silenced meanwhile; `--quote-errors` prints the messages when you need them, in a report
-you then keep to yourself.
+you then keep to yourself. A validator's message is withheld the same way, since it names
+the value it refused. An oracle row describes a difference by its field and a few words from
+a closed vocabulary; the id of the record it sits on is printed over the fixtures and
+recordings, and left out over the `local` source.
 
 ## 2. Read the report
 
@@ -143,7 +183,8 @@ also be a `validate` or an `invariants` row further down the chain.
 
 ## 3. Make the fix
 
-There are three kinds, one per moving part.
+There are four kinds: one per moving part, and one for a difference from the official
+adapters.
 
 ### A new record type, subtype, block type or key (points `claude-code` and `codex`)
 
@@ -291,6 +332,67 @@ A form change also goes through the `codex_compressed` fuzz target (or a new one
 fixtures, and the text that names the file: `docs/CONTRACT.md`, the README, and the
 `convert` help.
 
+### A difference from the official adapters (leg `oracle`)
+
+The `atif` SDK's `claude-code` and `codex` adapters and this repository's emitters read the
+same session and state something else about it. A drift row lists each such difference no
+entry of `conformance/oracle_differences.json` accepts, one line per session and kind:
+
+```text
+<session>: 2 unclassified difference(s) on `step` (side=ours-only, source=user, record=user-meta), at m-1, m-2
+```
+
+The check is the row's name, the word in backticks is the field, and the words in
+parentheses are the facts: which output holds the thing (`ours` is this repository's,
+`theirs` the official adapter's), which way a count leans, and the name the tool gives the
+raw record the difference sits on (`atif_conformance/oracle/raw.py` lists the names). The
+ids after `at` are record, action or trajectory ids of a synthetic session; over `local`
+sessions they are left out. To see both outputs, run with `--workdir DIR`: each session's
+two documents are kept under `DIR/oracle/<source>/<agent>/<n>/`, as `ours.atif.jsonl` and
+one `official-<n>.atif.jsonl` per file the official adapter converted.
+
+Read the raw record first, then decide which of three things the difference is.
+
+- **This repository's output is wrong.** Fix the map
+  (`atif_converter.domain.v2.claude_code` or `domain.v2.codex`) with a test, and list
+  nothing. A difference where ours is the wrong side has no class.
+- **The official adapter is wrong** (`theirs-wrong`): its output misstates the log. The
+  entry carries what an upstream issue needs, written so it can be pasted into one:
+  `evidence.official` (what the adapter does, in full sentences), `evidence.sdk` (each place
+  in the SDK as `atif/<path>.py:<line>` or `:<first>-<last>`, read at the release the file's
+  `atif_version` names), and `evidence.raw` (what the raw log says, in field names).
+- **This repository's output carries more** (`ours-carries-more`): the official output is
+  right as far as it goes and ours keeps something the log states that it does not write.
+  The entry's `field` names the ATIF member and where its value comes from.
+
+An entry also has an `id` (`<agent>/<name>`, which a report and the converter's own oracle
+tests cite), its `agent`, and `matchers`. A matcher names a `check`, a `field`, and under
+`when` a value for every fact a difference on that field carries (`SIGNATURES` in
+`atif_conformance/oracle/classification.py` lists them). It matches a difference whose
+check, field and facts are exactly those: there is no pattern syntax and no fact can be left
+open, so copy the facts from the drift line. One cause often shows on several fields (a
+record the official adapter drops is a missing step, a renamed action and four token
+counts), and each is one matcher of the same entry. Two entries cannot hold the same
+matcher.
+
+Every matcher has to match something in the committed fixtures, so add a synthetic session
+under `conformance/fixtures/` that shows the difference, with made-up values and the
+placeholder ids the other fixtures use. A new fixture session goes through every leg, and
+the tests that pin a count of fixtures move by what you added. Then run
+`mise run conformance:offline`: the row passes, and `oracle-classification` lists the entry
+with the sessions and occurrences it accepted.
+
+An `oracle-classification` drift row is the other direction: a matcher that matched nothing
+over the fixtures. Either the release under test no longer differs there, which is how an
+upstream fix shows, and the matcher goes (the entry with its last one); or the fixture that
+showed it changed, and the difference is still real, so restore a fixture that shows it.
+Over `local` and `live` sessions an entry the sessions do not show is no finding.
+
+The converter's own oracle tests
+(`packages/atif-converter/tests/test_v2_claude_code_oracle.py` and
+`test_v2_codex_oracle.py`) read the same file, so an entry that is renamed or removed fails
+there until the test that cites it follows.
+
 ### An ATIF model change (point `atif`)
 
 harbor changed a model, the validator, or the spec version.
@@ -321,15 +423,17 @@ harbor changed a model, the validator, or the spec version.
   (`conformance/atif_conformance/legs/atif.py`) is drift: read what the release writes
   and who gets it, then either read and write it here or list it there with what was
   read. A listed one is named in the passing row on every run. Major version 2 is
-  listed. The converters write ATIF v1 today: they stamp `ATIF-v1.7`, and the vendored
-  models and validator hold ATIF-v1.0 to ATIF-v1.8 and are still upstream's byte for
-  byte. The lake reads ATIF v2: its loader takes a v2 document as it is and a v1
-  trajectory through the `atif` SDK's upgrade, and `atif-sql ingest` takes the
-  `trajectory.atif.jsonl` a harbor trial writes. No stored trajectory changed with the
-  harbor releases that write v2, because atif-sql converts sessions itself. The
-  maintainer decided that atif-sql follows ATIF v2. Writing it is a change of its
-  own, and the entry stays in the list, and in every report, until that change
-  deletes it. The row turns to drift again when a release
+  listed. The corpus stores ATIF v1: `materialize` calls the v1 converters, which stamp
+  `ATIF-v1.7`, and the vendored models and validator hold ATIF-v1.0 to ATIF-v1.8 and are
+  still upstream's byte for byte. The converters can write ATIF v2
+  (`emit_claude_code_v2`, `emit_codex_v2`), and the `oracle` leg holds that output to the
+  `atif` SDK's own adapters. The lake reads ATIF v2: its loader takes a v2 document as it
+  is and a v1 trajectory through the `atif` SDK's upgrade, and `atif-sql ingest` takes
+  the `trajectory.atif.jsonl` a harbor trial writes. No stored trajectory changed with
+  the harbor releases that write v2, because atif-sql converts sessions itself. The
+  maintainer decided that atif-sql follows ATIF v2. The entry stays in the list, and in
+  every report, until the corpus stores what the v2 emitters write, and the change that
+  makes it so deletes it. The row turns to drift again when a release
   stops offering major version 1, or when its Claude Code or Codex agent stops writing
   it, because the parity oracle then has no upstream conversion to compare with.
 - **`validate-output`**: upstream's validator rejects what the converter writes. Re-vendor
@@ -377,11 +481,20 @@ that release lists no other drift.
 | Claude Code | `claude_code.verified_through` in `conformance/known_shapes.json`; `version` and `verified_on` of `claude-code` in the pins file |
 | Codex | `codex.verified_through` in `conformance/known_shapes.json`; `version`, `tag` and `verified_on` of `codex` in the pins file |
 | harbor | `UPSTREAM_VERSION` in the vendored package's `__init__.py`; `uv lock --upgrade-package harbor==X`; `version`, `tag` and `verified_on` of `harbor` in the pins file |
+| atif | `uv lock --upgrade-package atif==X`; `atif_version` in `conformance/oracle_differences.json`; `version` and `verified_on` of `atif` in the pins file |
 
-Tests hold each pin equal to the matching `verified_through`, and the harbor pin equal to
-`UPSTREAM_VERSION`, so they move together or `mise run check` fails. Moving the harbor dev
+Tests hold each pin equal to the matching `verified_through`, the harbor pin equal to
+`UPSTREAM_VERSION`, and the `atif` pin equal to the installed SDK and to the classification
+file's `atif_version`, so they move together or `mise run check` fails. Moving the harbor dev
 pin also moves the parity oracle: run the atif-converter suite and read its failures as
 `CONTRIBUTING.md` describes under "harbor and litellm are test oracles, not dependencies".
+
+The `atif` pin moves once `mise run conformance:oracle --atif-version X` lists no drift.
+Before it does, read each `theirs-wrong` entry's SDK places at release X: a test holds
+every cited line to a line that exists in the installed SDK, and only a reader can say
+that it is still the line the evidence describes. harbor constrains which `atif` releases
+can be locked (0.31.0 requires `atif[pydantic]>=2.0,<2.1`), so a release outside that range
+waits for the harbor release that admits it.
 
 Finish with `mise run conformance` and `mise run check`.
 
@@ -401,6 +514,9 @@ Finish with `mise run conformance` and `mise run check`.
 | `shapes`, `convert` | the leg had nothing to check | no source delivered sessions to it; the `sessions` row above it says why |
 | `read-sessions` | a line written in full is not a JSON object, or a file ends in a line cut short | the names on that line were compared with nothing; the row names the file. Only the `local` source accepts a last line cut short, as a session still being written |
 | `examples` | an example returned no row over the Claude Code fixtures | fix the view, or add a fixture session that holds what the view reads |
+| `oracle-adapter` | the isolated `atif` environment did not start, timed out or exited nonzero | fix the environment (`uv`, the network); a release inside the `exclude-newer` window waits, as below |
+| `oracle-adapter` | an offline run was asked for another release than the installed SDK | run without `--offline`, or without `--atif-version` |
+| other `oracle-*` rows | no official output to compare with | the `oracle-adapter` row of the same sessions has the reason |
 | `upstream-release` | `uv` is missing, or the network is | fix the environment |
 | `upstream-release` | the release is inside the `exclude-newer` window | wait: see below |
 | engine rows | DuckDB's ducklake extension is not installed, in an offline run | run `mise run conformance:engine` once with the network |
@@ -415,10 +531,10 @@ the report's Sessions table; find the release's switch that turns the call off a
 the recorder (`standin_environment` in `live_claude/recorder.py`, `config_toml` in
 `live_codex/recorder.py`).
 
-The ATIF and engine legs build their harbor environment under this repository's
-`[tool.uv] exclude-newer = "72 hours"` rule. A harbor release less than 72 hours old cannot
-be installed, so its rows are `not-run` and name the window, and "the newest release" means
-the newest one at least 72 hours old. The daily workflow tests the release again once the
+The ATIF and engine legs build their harbor environment, and the oracle leg its `atif`
+environment, under this repository's `[tool.uv] exclude-newer = "72 hours"` rule. A release
+less than 72 hours old cannot be installed, so its rows are `not-run` and name the window,
+and for harbor "the newest release" means the newest one at least 72 hours old. The daily workflow tests the release again once the
 window has passed. The one exception is a release that an `exclude-newer-package` entry
 for harbor in the root `pyproject.toml` admits, up to the instant the entry states: the
 legs resolve under that entry too, and the `upstream-release` row names it, with
@@ -440,11 +556,15 @@ That is the row to act on: delete the line and run `uv lock`.
 
 1. `watch` compares the pins with what is published (`mise run conformance:upstream`),
    lists the release-note lines that mention the session or rollout format, and holds the
-   Codex wire enums to the allowlist.
+   Codex wire enums to the allowlist. Claude Code is read from npm, Codex and harbor from
+   their GitHub releases, and the `atif` SDK from PyPI, with its notes from the GitHub
+   release tagged `python-v<version>`; a PyPI release that was yanked is never pending.
 2. `conform` runs once per upstream that has a release newer than its pin. It installs each
    pending Claude Code or Codex release from npm into a temporary prefix and runs the live
    recording against it; for harbor it runs the ATIF leg and the engine leg against the
-   release. It tests up to three releases per upstream in a run: the oldest two and the
+   release; for the `atif` SDK it runs the oracle leg against the release
+   (`mise run conformance:oracle --atif-version X`). It tests up to three releases per
+   upstream in a run: the oldest two and the
    newest when more are pending, with the ones in between named as not run. It holds no
    secret and no write permission.
 3. `issues` keeps one issue per upstream, titled "Conformance watch: <upstream> X is newer
@@ -545,8 +665,8 @@ you suspect the stand-in is hiding a shape the real API produces.
   Vertex AI Codex keeps the bare id, and a price is keyed by model name alone, so such a
   session is priced at OpenAI's direct rates; whether Vertex AI bills the same was not
   checked.
-- No row compares a trajectory with harbor's own converter. That comparison is the parity
-  oracle, which is a test (`CONTRIBUTING.md`, "harbor and litellm are test oracles, not
+- No row compares an ATIF v1 trajectory with harbor's own v1 converter. That comparison is
+  the parity oracle, which is a test (`CONTRIBUTING.md`, "harbor and litellm are test oracles, not
   dependencies"). To hold a Codex recording to it, keep the recording with `--workdir DIR`
   and give the live parity test the rollouts under it. A root that does not exist skips
   that agent's half, so naming both keeps the run off your own sessions:
@@ -563,12 +683,24 @@ you suspect the stand-in is hiding a shape the real API produces.
   `conformance/scenarios/`.
 - The analytics views and macros are not part of `views-bind` and `examples`: they read the
   output of the analyze pipelines, which no session produces.
-- ATIF v2 is not checked by this tool yet. atif-sql follows it by the maintainer's
-  decision. At this commit the converters write ATIF v1 (`ATIF-v1.7`), and the lake reads
-  v2 and upgrades v1 through the `atif` SDK, which the tests under
-  `packages/atif-duck/tests/` hold. The `spec-version` row says that a harbor release
-  writes v2, and until the converters write it nothing here compares a trajectory with
-  the `atif` SDK's adapters for Claude Code and Codex.
+- The oracle leg compares what the two ATIF v2 documents state about structure: the
+  trajectories and their links, steps by source, actions by id and name, the kind of a
+  canonical overlay, exit codes, approvals, `errored`, the four token counts, a cost and a
+  response id by presence, compaction steps, and the validator's findings. It does not
+  compare text, arguments, outputs, timestamps, `status`, environments, or the members of
+  an overlay beyond its kind and exit code (the official `shell_command` overlay carries a
+  `cwd`, for one).
+- The official Codex adapter numbers its events, so a Codex step is tied to the other
+  output's by its trajectory, its start time and its place among the steps that start at
+  that instant. Two outputs that split one instant's records into steps differently show as
+  a step each side holds alone.
+- The classification file is held to the fixtures. A difference only real sessions show
+  is a drift row over `local` sessions until someone reads the record behind it and
+  writes the fixture and the entry.
+- No leg loads a document the official adapters wrote into the lake. `atif-sql ingest`
+  takes one, and the tests under `packages/atif-duck/tests/` hold the loader.
+- The `convert`, `atif` and `engine` legs run the ATIF v1 path the corpus stores, not the
+  v2 emitters: see "Which leg answers which question".
 - An ATIF field with no column in the lake is not compared, because there is nothing to
   compare it with. A step's reasoning is one: the convert leg checks that the trajectory
   carries it, and no view has a column for it.

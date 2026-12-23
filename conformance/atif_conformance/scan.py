@@ -215,6 +215,17 @@ def _lines(path: Path, agent: AgentSource) -> Iterator[bytes]:
         yield rest
 
 
+def transcript_lines(path: Path, agent: AgentSource) -> Iterator[bytes]:
+    """The lines of one transcript file as this tool reads them, plain or zstd-compressed.
+
+    Raises
+    ------
+    OSError
+        The file could not be read, or is a compressed rollout that is damaged.
+    """
+    return _lines(path, agent)
+
+
 def _is_file(path: Path) -> bool:
     """Whether ``path`` is a regular file or a link to one; true when that cannot be told."""
     try:
@@ -478,4 +489,5 @@ __all__ = [
     "own_history",
     "scan_transcripts",
     "side_file_form",
+    "transcript_lines",
 ]

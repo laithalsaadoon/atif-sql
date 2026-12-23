@@ -876,6 +876,7 @@
         "cli_version",
         "context_window",
         "cwd",
+        "forked_from_id",
         "git",
         "history_mode",
         "id",

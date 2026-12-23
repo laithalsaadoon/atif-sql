@@ -904,12 +904,12 @@ description = "The conformance run a pull request can make: committed fixtures o
 run = "uv run python conformance/run.py --offline"
 
 [tasks."conformance:claude-code"]
-description = "Claude Code moved: its sessions (fixtures, your own, a fresh recording) through shapes, conversion and the engine"
-run = "uv run python conformance/run.py --agent claude-code --leg shapes --leg convert --leg engine"
+description = "Claude Code moved: its sessions (fixtures, your own, a fresh recording) through shapes, conversion, the official adapter's reading and the engine"
+run = "uv run python conformance/run.py --agent claude-code --leg shapes --leg convert --leg oracle --leg engine"
 
 [tasks."conformance:codex"]
-description = "Codex moved: its rollouts (fixtures, your own, a fresh recording) through shapes, conversion and the engine"
-run = "uv run python conformance/run.py --agent codex --leg shapes --leg convert --leg engine"
+description = "Codex moved: its rollouts (fixtures, your own, a fresh recording) through shapes, conversion, the official adapter's reading and the engine"
+run = "uv run python conformance/run.py --agent codex --leg shapes --leg convert --leg oracle --leg engine"
 
 [tasks."conformance:atif"]
 description = "ATIF moved: the vendored models and validator against upstream's latest, and the converter's output under upstream's validator (network)"
@@ -920,7 +920,7 @@ description = "The engine on its own: fixture sessions and reference trajectorie
 run = "uv run python conformance/run.py --source fixtures --leg engine"
 
 [tasks."conformance:upstream"]
-description = "What moved upstream: compare .github/conformance-pins.json with the published Claude Code, Codex and harbor releases (network; exit 3 = releases pending, 4 = unknown Codex wire names, 1 = a fetch or parse failed)"
+description = "What moved upstream: compare .github/conformance-pins.json with the published Claude Code, Codex, harbor and atif releases (network; exit 3 = releases pending, 4 = unknown Codex wire names, 1 = a fetch or parse failed)"
 # The release watch, the trigger half of conformance: it says which releases are newer than
 # the ones this repository was verified against, lists their release-note lines that mention
 # the session or rollout format, and holds the Codex wire enums to conformance/known_shapes.json.
@@ -955,3 +955,11 @@ description = "Regenerate docs/reference/views-and-macros.md from the static ati
 # `atif-sql examples` print, so it needs the workspace installed. `--check` (exit 1 on a stale
 # page) is what test_views_reference.py asserts through the script's own render().
 run = "uv run python scripts/docs_views_reference.py"
+
+# The oracle leg on its own: the task the release watch runs for a new `atif` SDK release
+# (`--atif-version X` builds a throwaway environment that holds it; without the flag the SDK
+# `uv.lock` pins answers, with no network). Appended here, after the tasks above, so that no
+# line a doc cites moves.
+[tasks."conformance:oracle"]
+description = "atif moved: this repository's ATIF v2 output against the official atif adapters over the fixture sessions, every difference held to conformance/oracle_differences.json"
+run = "uv run python conformance/run.py --source fixtures --leg oracle"

@@ -319,7 +319,7 @@ class TestPlantedDrift:
         )
         row = _one(report, "convert", Point.CLAUDE_CODE)
         assert row.status is Status.DRIFT, row.to_json()
-        assert "3 of 4 session(s) converted" in row.evidence[0]
+        assert "6 of 7 session(s) converted" in row.evidence[0]
         assert "000000000009.jsonl" in row.evidence[1]
         assert row.fix_here[0].file == f"{_DOMAIN}/claude_code_conversion.py"
 
@@ -476,7 +476,12 @@ class TestSelection:
     ) -> None:
         options = make_options(tmp_path, offline=True)
         assert {source.name for source in selected_sources(options)} == {"fixtures"}
-        assert [leg.name for leg in selected_legs(options)] == ["shapes", "convert", "engine"]
+        assert [leg.name for leg in selected_legs(options)] == [
+            "shapes",
+            "convert",
+            "oracle",
+            "engine",
+        ]
 
     def test_an_agent_selection_limits_the_sources(self, tmp_path: Path) -> None:
         options = make_options(tmp_path, agents=(AgentSource.CODEX,))
@@ -502,7 +507,7 @@ class TestSelection:
         assert seen
         assert all(first == second for first, second in seen)
         converted = sorted(path.name for path in (tmp_path / "converted").rglob("*.json"))
-        assert converted.count("trajectory.json") == 7, "under the working directory, not the repo"
+        assert converted.count("trajectory.json") == 13, "under the working directory, not the repo"
 
 
 def test_evidence_names_a_file_in_the_repository_by_its_relative_path(tmp_path: Path) -> None:

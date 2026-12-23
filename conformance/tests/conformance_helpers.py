@@ -46,8 +46,12 @@ def read_session_text(path: Path) -> str:
 
 
 def read_records(path: Path) -> list[dict[str, Any]]:
-    """Every record of a JSONL file, plain or a compressed rollout."""
-    return [json.loads(line) for line in read_session_text(path).splitlines() if line]
+    """Every record of a JSONL file, plain or a compressed rollout.
+
+    Lines end at a newline only: a JSON string may hold U+2028 unescaped, which
+    ``str.splitlines`` would cut a record at.
+    """
+    return [json.loads(line) for line in read_session_text(path).split("\n") if line]
 
 
 def write_records(path: Path, records: list[dict[str, Any]]) -> Path:

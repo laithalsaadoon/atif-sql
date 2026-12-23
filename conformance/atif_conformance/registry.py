@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Final
 
-from atif_conformance.legs import atif, convert, engine, shapes
+from atif_conformance.legs import atif, convert, engine, oracle, shapes
 from atif_conformance.model import Leg, Source
 from atif_conformance.sources import fixtures, live_claude, live_codex, local
 
@@ -33,6 +33,7 @@ SOURCES: Final[tuple[Source, ...]] = (
 LEGS: Final[tuple[Leg, ...]] = (
     shapes.LEG,
     convert.LEG,
+    oracle.LEG,
     atif.LEG,
     engine.LEG,
 )

@@ -150,7 +150,7 @@ class TestCleanTree:
         # trajectory equals the converter's only when the side directory was linked whole.
         materialize = by_check(clean_run.report)["materialize"]
         assert (
-            "claude-code: 3 of 3 session(s) are in a temporary corpus, each stored trajectory "
+            "claude-code: 6 of 6 session(s) are in a temporary corpus, each stored trajectory "
             "equal to the converter's output"
         ) in materialize.evidence
 
@@ -187,7 +187,7 @@ class TestCleanTree:
     def test_the_offline_run_of_every_leg_exits_zero(self, tmp_path: Path) -> None:
         # What a pull request runs (`mise run conformance:offline`): no row is left not-run.
         report = run(make_options(tmp_path, offline=True))
-        assert report.legs == ("shapes", "convert", "engine")
+        assert report.legs == ("shapes", "convert", "oracle", "engine")
         assert {row.status for row in report.results} == {Status.PASS}
         assert report.exit_code == EXIT_PASS
 
@@ -720,7 +720,7 @@ class TestMaterialize:
         assert "the adapter refused this session" in line
         assert row.fix_here[0].file == "packages/atif-cli/src/atif_cli/converter_adapter.py"
         assert _statuses(report)["invariants"] is Status.PASS
-        assert by_check(report)["invariants"].evidence[0].startswith("codex: 3 session(s): ")
+        assert by_check(report)["invariants"].evidence[0].startswith("codex: 6 session(s): ")
 
     def test_a_stored_trajectory_that_is_not_the_converters_is_drift_naming_what_differs(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -736,7 +736,7 @@ class TestMaterialize:
         without_reference(monkeypatch)
         row = by_check(run_engine(tmp_path))["materialize"]
         assert row.status is Status.DRIFT
-        assert len(row.evidence) == 4
+        assert len(row.evidence) == 7
         assert row.evidence[0] == (
             f"codex: {_CODEX_SESSION_FILE}: the stored trajectory is not the converter's "
             "output; they differ under `notes`"

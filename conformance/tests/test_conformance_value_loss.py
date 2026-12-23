@@ -387,6 +387,6 @@ class TestASubagentRolloutHoldsItsOwnTurnsOnly:
         report = _run(tmp_path, AgentSource.CODEX, root)
         assert report.exit_code == EXIT_PASS, report.to_markdown()
         assert any(
-            line.startswith("1 sub-agent rollout(s) state where their own history starts")
+            line.startswith("2 sub-agent rollout(s) state where their own history starts")
             for line in _by_check(report)["values"].evidence
         )

@@ -198,6 +198,9 @@ class TestSourceRoot:
             "02",
             "03",
             "04",
+            "05",
+            "06",
+            "07",
         ]
         assert (root / CODEX_COMPRESSED_ROLLOUT).is_symlink()
 
@@ -212,6 +215,10 @@ class TestSourceRoot:
             "00000000-0000-7000-8000-000000000002",
             "00000000-0000-7000-8000-000000000002.jsonl",
             "00000000-0000-7000-8000-000000000005.jsonl",
+            "00000000-0000-7000-8000-000000000007.jsonl",
+            "00000000-0000-7000-8000-000000000008.jsonl",
+            "00000000-0000-7000-8000-000000000013",
+            "00000000-0000-7000-8000-000000000013.jsonl",
         ]
 
     def test_two_sessions_that_map_to_one_place_are_refused(self, tmp_path: Path) -> None:
@@ -230,7 +237,7 @@ class TestSourceRoot:
     def test_a_session_written_to_after_it_was_listed_is_noticed(self, tmp_path: Path) -> None:
         sessions = copy_claude_fixtures(tmp_path / "projects")
         session_set = _session_set(AgentSource.CLAUDE_CODE, sessions)
-        first, second, _third = session_set.sessions
+        first, second, *_others = session_set.sessions
         assert not engine_leg._written_since_listed(first, session_set)
         append_record(first.with_suffix("") / "subagents" / "agent-a1.jsonl", {"type": "summary"})
         assert engine_leg._written_since_listed(first, session_set)
@@ -494,7 +501,7 @@ class TestInvariants:
     ) -> None:
         one = {_SESSION: loaded.trajectories[_SESSION]}
         others = sorted(session_id for session_id in loaded.trajectories if session_id != _SESSION)
-        assert len(others) == 3
+        assert len(others) == 6
         assert [
             (item.session_id, item.kind, item.message)
             for item in invariants.disagreements(connection, one)

@@ -49,6 +49,14 @@ _VERSION_FLAGS = (
     ("claude-code", "--claude-code-version", "the version the installed `claude` must report"),
     ("codex", "--codex-version", "the version the installed `codex` must report"),
     ("harbor", "--harbor-version", "the harbor release the ATIF leg installs and compares with"),
+    (
+        "atif",
+        "--atif-version",
+        (
+            "the `atif` SDK release whose adapters the oracle leg compares with (default: the "
+            "pin; another release than the installed one is built in a throwaway environment)"
+        ),
+    ),
 )
 
 

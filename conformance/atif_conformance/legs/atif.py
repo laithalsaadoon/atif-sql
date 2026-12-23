@@ -35,7 +35,9 @@ It builds one throwaway environment holding that release
   release that stops writing the converters' major version is drift.
 * ``validate-output``: that release's validator accepts every trajectory
   the converter writes. One row per session source, with a line per agent,
-  so a row is still identified by its check, point and source.
+  so a row is still identified by its check, point and source. Over a
+  developer's own sessions a rejection is counted and the validator's
+  message is withheld, because the message names the value it refused.
 
 Nothing is installed into the workspace environment and ``uv.lock`` is not
 touched. uv resolves the isolated environment under the repository's own
@@ -62,6 +64,7 @@ from itertools import islice
 from typing import TYPE_CHECKING, Any, Final
 
 from atif_conformance.allowlist import version_key
+from atif_conformance.evidence import WITHHELD
 from atif_conformance.isolated import (
     RETURNCODE_NOT_STARTED,
     RETURNCODE_TIMED_OUT,
@@ -114,14 +117,15 @@ CONVERTER_STAMPS: Final[tuple[tuple[str, str], ...]] = (
     (f"{_DOMAIN}/codex_conversion.py", "_SCHEMA_VERSION"),
 )
 
-#: ATIF major versions a harbor release writes that the converters do not write yet, each
-#: with what was read before it was listed. The converters and the vendored models hold
-#: the major version the converters stamp. A major version a release offers that is
-#: neither that one nor listed here is a ``spec-version`` drift row; a listed one is named
-#: in the row's evidence on every run, so the distance stays in every report until the
-#: entry is deleted with the change that writes that version. Major version 2 is one
-#: atif-sql follows, by the maintainer's decision, and one its lake already reads:
-#: CONFORMING.md ("An ATIF model change").
+#: ATIF major versions a harbor release writes that the corpus does not store yet, each
+#: with what was read before it was listed. The stored trajectories and the vendored
+#: models hold the major version the v1 converters stamp. A major version a release offers
+#: that is neither that one nor listed here is a ``spec-version`` drift row; a listed one
+#: is named in the row's evidence on every run, so the distance stays in every report
+#: until the entry is deleted with the change that stores that version. Major version 2
+#: is one atif-sql follows, by the maintainer's decision: its lake reads it, and its
+#: converters can write it (the oracle leg holds that output to the `atif` SDK's own
+#: adapters). CONFORMING.md ("An ATIF model change").
 ATIF_MAJORS_NOT_YET_HELD: Final[dict[str, str]] = {
     "2": (
         "harbor 0.30.0 and 0.31.0, read in the installed releases: each requires the `atif` "
@@ -130,9 +134,10 @@ ATIF_MAJORS_NOT_YET_HELD: Final[dict[str, str]] = {
         "session logs (Claude Code and Codex among them) writes `trajectory.atif.jsonl` and "
         "`trajectory.atif-e.jsonl` beside the ATIF v1 `trajectory.json`, which it still "
         "writes. `harbor.models.trajectories` and the validator are unchanged and hold "
-        "ATIF-v1.0 to ATIF-v1.8. atif-sql converts sessions itself, so nothing its converters "
-        "store changes until they write ATIF v2; its lake reads a v2 document, and "
-        "`atif-sql ingest` takes the one a trial writes"
+        "ATIF-v1.0 to ATIF-v1.8. atif-sql converts sessions itself: its converters can write "
+        "ATIF v2, and nothing the corpus stores changes until `materialize` stores that "
+        "output; its lake reads a v2 document, and `atif-sql ingest` takes the one a trial "
+        "writes"
     ),
 }
 
@@ -980,8 +985,8 @@ def _major_note(majors: AtifMajors, release: str) -> list[str]:
     return [
         (
             f"harbor {release} also writes ATIF major version(s) {_listed(listed)}{sdk}{whose}. "
-            "The lake reads it and the converters do not write it yet: "
-            "`ATIF_MAJORS_NOT_YET_HELD` in "
+            "The lake reads it, the converters can write it, and the corpus stores ATIF v1 "
+            "until `materialize` stores what they write: `ATIF_MAJORS_NOT_YET_HELD` in "
             f"`{_THIS_FILE}` says what was read, and {_RUNBOOK} that atif-sql follows it"
         )
     ]
@@ -1080,6 +1085,14 @@ class _SetOutcome:
     fix_here: tuple[FixHere, ...] = ()
 
 
+def _said(error: str, *, withheld: bool) -> str:
+    """An error the probe reported as ``Type: message``: the whole of it, or its type alone."""
+    if not withheld:
+        return _short(error, _ERROR_LIMIT)
+    kind, colon, _message = error.partition(":")
+    return f"{kind.strip()} {WITHHELD}" if colon else WITHHELD
+
+
 def _verdict_lines(
     context: LegContext, session_set: SessionSet, verdicts: dict[str, Verdict]
 ) -> tuple[int, list[str], list[str]]:
@@ -1088,6 +1101,9 @@ def _verdict_lines(
     rejected: list[str] = []
     unseen: list[str] = []
     converted = 0
+    # A validator's message names the value it refused, and so does the error of a read or
+    # of a validator that raised. Over a developer's own sessions only its type is kept.
+    withheld = context.withholds_errors(session_set)
     for entry in context.conversions(session_set):
         if entry.trajectory_path is None:
             continue
@@ -1097,14 +1113,18 @@ def _verdict_lines(
         if verdict is None:
             unseen.append(f"{where}: the probe returned no verdict")
         elif verdict.raised is not None:
-            raised = _short(verdict.raised, _ERROR_LIMIT)
+            raised = _said(verdict.raised, withheld=withheld)
             rejected.append(f"{where}: the validator raised {raised}")
         elif verdict.valid is None:
-            reason = _short(verdict.unread or "no reason given", _ERROR_LIMIT)
+            reason = _said(verdict.unread or "no reason given", withheld=withheld)
             unseen.append(f"{where}: the probe could not read the trajectory: {reason}")
         elif not verdict.valid:
-            first = _short(verdict.errors[0], _ERROR_LIMIT) if verdict.errors else "no message"
-            rejected.append(f"{where}: {len(verdict.errors)} error(s), first: {first}")
+            count = f"{where}: {len(verdict.errors)} error(s)"
+            if withheld:
+                rejected.append(f"{count} {WITHHELD}")
+            else:
+                first = _short(verdict.errors[0], _ERROR_LIMIT) if verdict.errors else "no message"
+                rejected.append(f"{count}, first: {first}")
     return converted, rejected, unseen
 
 
