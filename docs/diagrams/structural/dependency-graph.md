@@ -128,7 +128,7 @@ atif-models. They hand work to each other in two ways that need no import. One i
 corpus, the analytics Parquet, and the Lance store are each written by one member and read by
 another. The other is a port that one member declares and atif-cli fills with an adapter over a
 sibling, as an in-process call. atif-corpus hands published sessions to atif-duck's lake writer
-through `SessionSink` (`packages/atif-cli/src/atif_cli/app.py:1198-1207`), atif-embed reads the
+through `SessionSink` (`packages/atif-cli/src/atif_cli/app.py:1200-1209`), atif-embed reads the
 lake's steps through `LakeStepsPort` (`packages/atif-cli/src/atif_cli/embed_lake.py:73`), and
 atif-analytics reads the lake's sessions through `SessionSource`
 (`packages/atif-cli/src/atif_cli/lake_sessions.py:286`). Adding an import edge between any two of
@@ -309,8 +309,8 @@ start, stay off for the process
 
 No reading command asks for an install. `query` and the retrieval commands switch DuckDB's
 extension auto-install and auto-load off before anything registers
-(`packages/atif-cli/src/atif_cli/app.py:516-517`, called at `:2406` and `:2815`). `search` opens
-its own connection and does not apply those settings (`:3905`). All of them, `search` included,
+(`packages/atif-cli/src/atif_cli/app.py:516-517`, called at `:2411` and `:2866`). `search` opens
+its own connection and does not apply those settings (`:3962`). All of them, `search` included,
 load `ducklake` and `lance` only after checking that the extension is already installed
 (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1392-1393`,
 `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1544-1555`). The anthropic

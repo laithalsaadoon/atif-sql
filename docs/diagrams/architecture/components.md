@@ -108,7 +108,7 @@ three: `sync_sessions` is the method of `DuckLakeSessionSink`, `spec_for` is a m
 `describe`, `guide`, `ingest`, and `export` live in their own modules and are registered by `app.command(...)` calls, as are
 the `cron`, `lake`, and `corpus` sub-apps (`packages/atif-cli/src/atif_cli/app.py:159-177`). `app`
 is the `cyclopts.App` at `packages/atif-cli/src/atif_cli/app.py:145`
-and `main` at `packages/atif-cli/src/atif_cli/app.py:4513` is the `atif-sql`
+and `main` at `packages/atif-cli/src/atif_cli/app.py:4571` is the `atif-sql`
 console script declared at `pyproject.toml:75`.
 
 | Class | Workspace member | Method entry | Declared at |
@@ -121,14 +121,14 @@ console script declared at `pyproject.toml:75`.
 | `AtifCliApp` | atif-cli | `query` | `packages/atif-cli/src/atif_cli/app.py:2172` |
 | `AtifCliApp` | atif-cli | `sessions` | `packages/atif-cli/src/atif_cli/sessions.py:279` |
 | `AtifCliApp` | atif-cli | `find` | `packages/atif-cli/src/atif_cli/find.py:354` |
-| `AtifCliApp` | atif-cli | `read` | `packages/atif-cli/src/atif_cli/read.py:699` |
+| `AtifCliApp` | atif-cli | `read` | `packages/atif-cli/src/atif_cli/read.py:718` |
 | `AtifCliApp` | atif-cli | `describe` | `packages/atif-cli/src/atif_cli/describe.py:149` |
 | `AtifCliApp` | atif-cli | `guide` | `packages/atif-cli/src/atif_cli/guide.py:130` |
-| `AtifCliApp` | atif-cli | `analyze` | `packages/atif-cli/src/atif_cli/app.py:2869` |
-| `AtifCliApp` | atif-cli | `embed` | `packages/atif-cli/src/atif_cli/app.py:3245` |
-| `AtifCliApp` | atif-cli | `search` | `packages/atif-cli/src/atif_cli/app.py:3544` |
-| `AtifCliApp` | atif-cli | `examples` | `packages/atif-cli/src/atif_cli/app.py:4176` |
-| `AtifCliApp` | atif-cli | `schema` | `packages/atif-cli/src/atif_cli/app.py:4283` |
+| `AtifCliApp` | atif-cli | `analyze` | `packages/atif-cli/src/atif_cli/app.py:2926` |
+| `AtifCliApp` | atif-cli | `embed` | `packages/atif-cli/src/atif_cli/app.py:3302` |
+| `AtifCliApp` | atif-cli | `search` | `packages/atif-cli/src/atif_cli/app.py:3601` |
+| `AtifCliApp` | atif-cli | `examples` | `packages/atif-cli/src/atif_cli/app.py:4234` |
+| `AtifCliApp` | atif-cli | `schema` | `packages/atif-cli/src/atif_cli/app.py:4341` |
 | `AtifCliApp` | atif-cli | `cron` | `packages/atif-cli/src/atif_cli/cron.py:495` (`install`), `:542` (`status`) |
 | `AtifCliApp` | atif-cli | `lake` | `packages/atif-cli/src/atif_cli/lake.py:167` (`rebuild`), `:328` (`verify`), `:471` (`status`), `:529` (`compact`) |
 | `AtifCliApp` | atif-cli | `corpus` | `packages/atif-cli/src/atif_cli/corpus.py:316` (`slim`) |
@@ -139,8 +139,8 @@ console script declared at `pyproject.toml:75`.
 | `AtifConverter` | atif-converter | `convert_session` | `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:167` |
 | `AtifConverter` | atif-converter | `enrich_trajectory` | `packages/atif-converter/src/atif_converter/domain/enrichment.py:241` |
 | `AtifConverter` | atif-converter | `validate_trajectory` | `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:84` |
-| `CorpusMaterializer` | atif-corpus | `materialize` | `packages/atif-corpus/src/atif_corpus/application/materialize.py:1535` |
-| `CorpusMaterializer` | atif-corpus | `read_watermark` | `packages/atif-corpus/src/atif_corpus/application/materialize.py:438` |
+| `CorpusMaterializer` | atif-corpus | `materialize` | `packages/atif-corpus/src/atif_corpus/application/materialize.py:1549` |
+| `CorpusMaterializer` | atif-corpus | `read_watermark` | `packages/atif-corpus/src/atif_corpus/application/materialize.py:440` |
 | `CorpusMaterializer` | atif-corpus | `scan_source_root` | `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:387` |
 | `CorpusMaterializer` | atif-corpus | `build_plan` | `packages/atif-corpus/src/atif_corpus/domain/sessions.py:218` |
 | `DuckRegistry` | atif-duck | `register` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2216` |
@@ -213,11 +213,11 @@ root. Those edges are the whole of its outbound surface: an unanchored grep for
 
 | Edge | Verb | Import site | Call site |
 | --- | --- | --- | --- |
-| `AtifCliApp -> AtifConverter` | converts | `packages/atif-cli/src/atif_cli/app.py:884-885` | `packages/atif-cli/src/atif_cli/app.py:897`, `:899` |
-| `AtifCliApp -> CorpusMaterializer` | materializes | `packages/atif-cli/src/atif_cli/app.py:1169` | `packages/atif-cli/src/atif_cli/app.py:1212` |
-| `AtifCliApp -> DuckRegistry` | registers | `packages/atif-cli/src/atif_cli/app.py:2386`, `:2800`, `:3884-3888` | `packages/atif-cli/src/atif_cli/app.py:2412` for `query`, `:2824` and `:2839` for `sessions`, `find`, `read`, and `describe`, `:3916` for `search` |
-| `AtifCliApp -> AnalyticsPipelines` | dispatches | `packages/atif-cli/src/atif_cli/app.py:3016-3021` | `packages/atif-cli/src/atif_cli/app.py:3055` |
-| `AtifCliApp -> EmbedBackfill` | embeds | `packages/atif-cli/src/atif_cli/app.py:3405` | `packages/atif-cli/src/atif_cli/app.py:3448` |
+| `AtifCliApp -> AtifConverter` | converts | `packages/atif-cli/src/atif_cli/app.py:886-887` | `packages/atif-cli/src/atif_cli/app.py:899`, `:901` |
+| `AtifCliApp -> CorpusMaterializer` | materializes | `packages/atif-cli/src/atif_cli/app.py:1171` | `packages/atif-cli/src/atif_cli/app.py:1214` |
+| `AtifCliApp -> DuckRegistry` | registers | `packages/atif-cli/src/atif_cli/app.py:2391`, `:2851`, `:3941-3945` | `packages/atif-cli/src/atif_cli/app.py:2417` for `query`, `:2875` and `:2890` for `sessions`, `find`, `read`, and `describe`, `:3973` for `search` |
+| `AtifCliApp -> AnalyticsPipelines` | dispatches | `packages/atif-cli/src/atif_cli/app.py:3073-3078` | `packages/atif-cli/src/atif_cli/app.py:3112` |
+| `AtifCliApp -> EmbedBackfill` | embeds | `packages/atif-cli/src/atif_cli/app.py:3462` | `packages/atif-cli/src/atif_cli/app.py:3505` |
 | `AnalyticsPipelines -> ModelRegistry` | resolves | `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:65` | `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:68`, `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:71` |
 
 ### Relationships the import contracts forbid

@@ -43,17 +43,17 @@ sequenceDiagram
 
 Sources, in dispatch order:
 
-- CLI materialize: `packages/atif-cli/src/atif_cli/app.py:1078`; the use case called at `:1212`
-  with the converter (`:1215`) and the lake sink (`:1199-1200`); report rendered at `:1268`.
-- materialize UC: `packages/atif-corpus/src/atif_corpus/application/materialize.py:1535`;
-  `read_watermark` at `:438` called from `:1658`, `scan_sources` called at `:1660`, `build_plan` called
-  at `:1734`, the sink ledger's `intend` at `:1750`, `_write_session` at `:633` called from `:811`,
-  the ledger's `sync` at `:1812`, watermark advanced at `:1819-1822`, report built at `:1834`.
+- CLI materialize: `packages/atif-cli/src/atif_cli/app.py:1080`; the use case called at `:1214`
+  with the converter (`:1217`) and the lake sink (`:1201-1202`); report rendered at `:1270`.
+- materialize UC: `packages/atif-corpus/src/atif_corpus/application/materialize.py:1549`;
+  `read_watermark` at `:440` called from `:1672`, `scan_sources` called at `:1674`, `build_plan` called
+  at `:1748`, the sink ledger's `intend` at `:1764`, `_write_session` at `:644` called from `:825`,
+  the ledger's `sync` at `:1826`, watermark advanced at `:1833-1836`, report built at `:1848`.
 - scanner: `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:291`.
 - build_plan: `packages/atif-corpus/src/atif_corpus/domain/sessions.py:218`.
-- RealConverter: `packages/atif-cli/src/atif_cli/converter_adapter.py:140`, which calls the Codex
+- RealConverter: `packages/atif-cli/src/atif_cli/converter_adapter.py:156`, which calls the Codex
   use case for a Codex corpus and the Claude Code one otherwise, and raises for a document the
-  ATIF validator calls invalid (`:128-137`).
+  ATIF validator calls invalid (`:144-153`).
 - converter: for Claude Code,
   `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:215` over the
   pure map to ATIF v2 events at
@@ -62,9 +62,9 @@ Sources, in dispatch order:
   `packages/atif-converter/src/atif_converter/domain/v2/codex.py:1169`, with a compressed
   rollout decoded at `packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:329`.
   Both end in `build_documents`
-  (`packages/atif-converter/src/atif_converter/application/v2_conversion.py:119`), where the
+  (`packages/atif-converter/src/atif_converter/application/v2_conversion.py:153`), where the
   official `atif` SDK consolidates the events into the trajectories document and validates it
-  (`packages/atif-converter/src/atif_converter/infrastructure/atif_sdk.py:121`, `:180`).
+  (`packages/atif-converter/src/atif_converter/infrastructure/atif_sdk.py:155`, `:218`).
 - corpus artifacts: path arithmetic in
   `packages/atif-corpus/src/atif_corpus/domain/layout.py:76`; the artifacts written and the
   directory swapped at `packages/atif-corpus/src/atif_corpus/application/materialize.py:719-765`
@@ -122,11 +122,11 @@ sequenceDiagram
 
 Sources, in dispatch order:
 
-- CLI query: `packages/atif-cli/src/atif_cli/app.py:2172`; `_refuse_root` at `:2355`, the output
-  caps resolved at `:2369`, `duckdb.connect()` at `:2402`, `_configure_query_resources` at `:2406`,
-  the lake attached at `:2408`, `register` called at `:2412`,
-  `_harden_query_connection` at `:666` called from `:2430`, the statement kinds checked at `:2437`
-  against the allowlist at `:596`, caller SQL executed at `:2466`, emit at `:2472`.
+- CLI query: `packages/atif-cli/src/atif_cli/app.py:2174`; `_refuse_root` at `:2360`, the output
+  caps resolved at `:2374`, `duckdb.connect()` at `:2407`, `_configure_query_resources` at `:2411`,
+  the lake attached at `:2413`, `register` called at `:2417`,
+  `_harden_query_connection` at `:666` called from `:2435`, the statement kinds checked at `:2442`
+  against the allowlist at `:596`, caller SQL executed at `:2471`, emit at `:2477`.
 - atif_duck lake: `attach_lake_for_query` at
   `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1375`, which loads the extension without
   installing it and attaches the published catalog copy read-only (`:1395-1396`), and returns the
@@ -197,12 +197,12 @@ Sources, in dispatch order:
 - CLI find: `packages/atif-cli/src/atif_cli/find.py:354`; `build_request` at `:160` called from
   `:507`, the connection opened at `:523`, `find_rows` at `:247` called from `:539`, and each hit
   given its reference at `:319`.
-- CLI read: `packages/atif-cli/src/atif_cli/read.py:699`; `parse_ref` at `:159` called from `:856`,
-  the connection opened at `:896`, `resolve_session` at `:669` called from `:909`, `plan_window` at
-  `:216` called from `:936`, the window read with `WINDOW_SQL` (`:630`) at `:949`, and
-  `apply_budget` at `:393` called from `:959`.
-- registered_connection: `packages/atif-cli/src/atif_cli/app.py:2728`; it refuses root at `:2773`,
-  attaches the lake at `:2817`, and registers without the embeddings surface at `:2505`. It applies
+- CLI read: `packages/atif-cli/src/atif_cli/read.py:718`; `parse_ref` at `:159` called from `:877`,
+  the connection opened at `:917`, `resolve_session` at `:688` called from `:930`, `plan_window` at
+  `:216` called from `:959`, the window read with `WINDOW_SQL` (`:649`) at `:972`, and
+  `apply_budget` at `:393` called from `:982`.
+- registered_connection: `packages/atif-cli/src/atif_cli/app.py:2773`; it refuses root at `:2824`,
+  attaches the lake at `:2868`, and registers without the embeddings surface at `:2512`. It applies
   no sandbox, because the statements are the CLI's own with every value bound; `describe` binds
   none and names only a view the static catalog lists.
 - DuckDB in-process: the `find_text` macro at
@@ -241,8 +241,8 @@ sequenceDiagram
 
 Sources, in dispatch order:
 
-- CLI analyze: `packages/atif-cli/src/atif_cli/app.py:2869`; settings resolved at `:3024-3032`,
-  the session source chosen at `:3053` (`_analyze_source`, `:3164`), `run_analyze` called at `:3055`.
+- CLI analyze: `packages/atif-cli/src/atif_cli/app.py:2926`; settings resolved at `:3081-3089`,
+  the session source chosen at `:3110` (`_analyze_source`, `:3221`), `run_analyze` called at `:3112`.
 - The credential check: with `--no-dry-run` the command calls `check_analyze_hosts`
   (`packages/atif-analytics/src/atif_analytics/application/analyze.py:103`) before it opens the
   lake, and exits 78 when no credential can be confirmed for a host the selected stages call. The check is

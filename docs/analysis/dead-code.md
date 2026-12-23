@@ -106,8 +106,8 @@ atif-converter 11, atif-corpus 1.
 | `write_part` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:90` | `:162` |
 | `read_all` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:114` | `:166` |
 | `MAX_ATTEMPTS_DEFAULT` | `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/retry_queue.py:42` | `:150` |
-| `RegisteredConnection` | `packages/atif-cli/src/atif_cli/app.py:2695` | `:2740` |
-| `StorageLayout` | `packages/atif-cli/src/atif_cli/corpus.py:87` | `:129` |
+| `RegisteredConnection` | `packages/atif-cli/src/atif_cli/app.py:2736` | `:2785` |
+| `StorageLayout` | `packages/atif-cli/src/atif_cli/corpus.py:90` | `:144` |
 | `REFRESH_SCRIPT_NAME` | `packages/atif-cli/src/atif_cli/cron.py:100` | `:311` |
 | `REFRESH_LOG_NAME` | `packages/atif-cli/src/atif_cli/cron.py:108` | `:239` |
 | `LaneStatus` | `packages/atif-cli/src/atif_cli/cron.py:132` | `:590` |
@@ -123,8 +123,8 @@ atif-converter 11, atif-corpus 1.
 | `STEPS_BATCH_SIZE` | `packages/atif-cli/src/atif_cli/lake_sessions.py:88` | `:291` |
 | `NO_CAPS` | `packages/atif-cli/src/atif_cli/output.py:156` | `:348` |
 | `emit_row_batches` | `packages/atif-cli/src/atif_cli/output.py:409` | `:371` |
-| `DEFAULT_CONTEXT` | `packages/atif-cli/src/atif_cli/read.py:90` | `:707` |
-| `is_ref` | `packages/atif-cli/src/atif_cli/read.py:154` | `:854` |
+| `DEFAULT_CONTEXT` | `packages/atif-cli/src/atif_cli/read.py:90` | `:726` |
+| `is_ref` | `packages/atif-cli/src/atif_cli/read.py:154` | `:875` |
 | `DEFAULT_LIMIT` | `packages/atif-cli/src/atif_cli/sessions.py:50` | `:191` |
 | `list_sessions` | `packages/atif-cli/src/atif_cli/sessions.py:184` | `:414` |
 | `PROBE_SQL` | `packages/atif-cli/src/atif_cli/vector_probe.py:47` | `:84` |
@@ -191,12 +191,12 @@ narrow. They are listed so that a later measurement can tell a new one from an o
 | --- | --- | --- | --- |
 | `QUERY_MAX_ROWS_ENV` | `packages/atif-cli/src/atif_cli/app.py:217` | `:494` | leaves it out |
 | `QUERY_MAX_CELL_CHARS_ENV` | `packages/atif-cli/src/atif_cli/app.py:221` | `:496` | leaves it out |
-| `search_rows` | `packages/atif-cli/src/atif_cli/app.py:4087` | `:4006` | leaves it out |
-| `SessionLayout` | `packages/atif-cli/src/atif_cli/corpus.py:75` | `:90` | leaves it out |
-| `CorpusSlimReport` | `packages/atif-cli/src/atif_cli/corpus.py:162` | `:234` | leaves it out |
+| `search_rows` | `packages/atif-cli/src/atif_cli/app.py:4145` | `:4063` | leaves it out |
+| `SessionLayout` | `packages/atif-cli/src/atif_cli/corpus.py:75` | `:93` | leaves it out |
+| `CorpusSlimReport` | `packages/atif-cli/src/atif_cli/corpus.py:183` | `:255` | leaves it out |
 | `REF_SCHEME` | `packages/atif-cli/src/atif_cli/read.py:95` | `:148` | leaves it out |
-| `STEP_BY_UUID_SQL` | `packages/atif-cli/src/atif_cli/read.py:603` | `:914` | leaves it out |
-| `WINDOW_SQL` | `packages/atif-cli/src/atif_cli/read.py:630` | `:949` | leaves it out |
+| `STEP_BY_UUID_SQL` | `packages/atif-cli/src/atif_cli/read.py:603` | `:935` | leaves it out |
+| `WINDOW_SQL` | `packages/atif-cli/src/atif_cli/read.py:649` | `:972` | leaves it out |
 | `STORY_CHARS` | `packages/atif-cli/src/atif_cli/sessions.py:58` | `:145` | leaves it out |
 | `AudioMediaType` | `packages/atif-converter/src/atif_converter/domain/atif/content.py:21` | `:79` | none |
 | `main` | `packages/atif-converter/src/atif_converter/domain/atif/trajectory_validator.py:238` | `:301` | none |
@@ -275,7 +275,7 @@ Python file:
   `conformance/tests/test_conformance_leg_engine.py:57`.
 
 Every consumer imports from the module that defines the name, as
-`packages/atif-cli/src/atif_cli/app.py:2386` does for `register`. The package docstring presents
+`packages/atif-cli/src/atif_cli/app.py:2391` does for `register`. The package docstring presents
 the facade as the entry point (`packages/atif-duck/src/atif_duck/__init__.py:6`), so its one
 possible consumer is code outside the repository that imports the installed wheel.
 

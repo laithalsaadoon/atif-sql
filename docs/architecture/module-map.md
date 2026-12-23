@@ -281,10 +281,10 @@ The composition root: it declares five of its six siblings as `==`-pinned depend
 (`packages/atif-cli/pyproject.toml:32-36`) and wires every cross-package seam: the `ConverterPort`
 adapter, the clock, version pins, the DuckDB connection (`packages/atif-cli/src/atif_cli/app.py:7-9`).
 The commands hang off one cyclopts `App`: nine `@app.command` functions from `convert`
-(`packages/atif-cli/src/atif_cli/app.py:827`) to `schema` (`:4283`); `read`, `find`, `sessions`,
+(`packages/atif-cli/src/atif_cli/app.py:827`) to `schema` (`:4341`); `read`, `find`, `sessions`,
 `describe`, `guide`, `ingest`, and `export`, each registered from its own module; and the `cron`,
 `lake`, and `corpus` sub-apps
-(`:159-177`), with `main` (`:4513`) exposed as the single console script named `atif-sql`
+(`:159-177`), with `main` (`:4571`) exposed as the single console script named `atif-sql`
 (`pyproject.toml:75`). Heavy imports (duckdb, the ATIF models through
 atif-converter, pydantic through atif-corpus) are deferred into the command bodies that use them so
 `schema`, `--help`, and `--version` stay on a lean import graph that a fresh-interpreter test pins
@@ -295,14 +295,14 @@ atif-converter, pydantic through atif-corpus) are deferred into the command bodi
 private spill area, and the individual files the views read, turns external access off, and locks
 the configuration. `_refused_statement_kinds` (`:618`) then holds the statement to an allowlist of
 kinds (`:596`), so a kind outside it, or one the Python binding has no name for, is refused before
-anything runs. `registered_connection` (`:2728`) is the same connection without the sandbox, for
+anything runs. `registered_connection` (`:2773`) is the same connection without the sandbox, for
 the commands that run statements the CLI wrote. Every command that opens the catalog, and
 `analyze`, first refuses to run as uid 0 (`:538`).
 
 Failures resolve to stable exit codes. 64 means the call has to change. 65 means a name or a
 datum isn't there. 70 is a runtime failure or a statement the sandbox refuses, 77 is a run as
 root, and 78 is a state an operator has to fix. 2 marks an empty session or an empty embeddings
-store (`packages/atif-cli/src/atif_cli/errors.py:30-82`). The table lives in a pure
+store (`packages/atif-cli/src/atif_cli/errors.py:30-84`). The table lives in a pure
 taxonomy module, apart from the driver-dependent classifier
 (`packages/atif-cli/src/atif_cli/duck_errors.py:36`), so the lean path never imports duckdb.
 
@@ -320,9 +320,9 @@ taxonomy module, apart from the driver-dependent classifier
 - `packages/atif-cli/src/atif_cli/text_index.py`: how `materialize`, `status` and the `lake`
   commands configure, finish and report the text index, so each says the same words for its state.
 - `packages/atif-cli/src/atif_cli/read.py`: the `read` command: the window, the character budget, and the
-  two output shapes over atif-duck's `transcript` macro (`packages/atif-cli/src/atif_cli/read.py:699`).
+  two output shapes over atif-duck's `transcript` macro (`packages/atif-cli/src/atif_cli/read.py:718`).
   It also owns the step reference every retrieval command prints (`:146`) and the
-  session-id resolver `find --session` shares (`:669`).
+  session-id resolver `find --session` shares (`:688`).
 - `packages/atif-cli/src/atif_cli/sessions.py` and `packages/atif-cli/src/atif_cli/describe.py`: the session listing over
   atif-duck's `session_briefs` macro (`packages/atif-cli/src/atif_cli/sessions.py:279`) and
   the one-view report (`packages/atif-cli/src/atif_cli/describe.py:149`).
@@ -375,11 +375,11 @@ taxonomy module, apart from the driver-dependent classifier
   `duckdb.Error` (`packages/atif-cli/src/atif_cli/duck_errors.py:33`).
 - `packages/atif-cli/src/atif_cli/converter_adapter.py`: `RealConverter` adapts
   atif-converter's two ATIF v2 use cases, one per agent, to atif-corpus's port, the one place
-  allowed to import both (`packages/atif-cli/src/atif_cli/converter_adapter.py:140`). It raises
+  allowed to import both (`packages/atif-cli/src/atif_cli/converter_adapter.py:156`). It raises
   `DocumentFindingsError` for a document the ATIF validator calls invalid and hands a warning's
-  rule to the corpus with the document (`:100`, `:134-136`, `:206`).
+  rule to the corpus with the document (`:116`, `:150-152`, `:222`).
 - `packages/atif-cli/src/atif_cli/errors.py`: `EXIT_CODES` and the `ClassifiedError` shape,
-  pure and free of any `atif_*` import (`packages/atif-cli/src/atif_cli/errors.py:30`, `:110`).
+  pure and free of any `atif_*` import (`packages/atif-cli/src/atif_cli/errors.py:30`, `:112`).
 - `packages/atif-cli/src/atif_cli/__main__.py`: `python -m atif_cli` reaching the same `main`
   (`packages/atif-cli/src/atif_cli/__main__.py:5`).
 - `packages/atif-cli/src/atif_cli/__init__.py`: package docstring only
@@ -500,7 +500,7 @@ kept in the store directory
 ## atif-corpus
 
 One materialization pass is sweep, scan, plan, convert, write, advance watermark, and `materialize` is
-that pass (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1535`). The decision half
+that pass (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1549`). The decision half
 is pure: the domain never stats a file and never reads a clock, so `build_plan` partitions scanned
 sessions into to-materialize, up-to-date, and skipped-live deterministically from mtimes in epoch
 nanoseconds plus an injected now (`packages/atif-corpus/src/atif_corpus/domain/sessions.py:218`). The
@@ -510,11 +510,11 @@ atif-duck reads the corpus with no locks and no journal
 (`packages/atif-corpus/src/atif_corpus/infrastructure/atomic.py:5`). Conversion arrives through the
 `ConverterPort` Protocol, typed to the contract's artifact shapes rather than converter internals
 since this member may never import atif-converter
-(`packages/atif-corpus/src/atif_corpus/domain/ports.py:108`). A conversion carries the session as
+(`packages/atif-corpus/src/atif_corpus/domain/ports.py:115`). A conversion carries the session as
 one ATIF v2 trajectories document, in bytes the writer stores as they are, and the rule of each
 ATIF validator warning, which `meta.json` records under `atif_findings`
 (`packages/atif-corpus/src/atif_corpus/domain/ports.py:66`,
-`packages/atif-corpus/src/atif_corpus/application/materialize.py:719-721`, `:495`). The
+`packages/atif-corpus/src/atif_corpus/application/materialize.py:730-732`, `:497`). The
 `SessionSink` Protocol in the same
 module is the other way out: after the swaps, the pass hands it every session it published or
 marked, and records the ones it hasn't taken yet in `sink_pending.json` so a failed or killed
@@ -530,8 +530,8 @@ The agent enum itself is an AST-pinned twin of the converter's, since the indepe
 forbids the import (`packages/atif-corpus/src/atif_corpus/domain/agents.py:25`).
 
 - `packages/atif-corpus/src/atif_corpus/application/materialize.py`: the pass itself
-  (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1535`), the report value object
-  (`:221`), and the public `read_watermark` its consumers call (`:438`).
+  (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1549`), the report value object
+  (`:223`), and the public `read_watermark` its consumers call (`:440`).
 - `packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py`: the only place this
   member stats the source corpus
   (`packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:5`); `SourceScan` keeps a
@@ -566,8 +566,8 @@ The converter has two use cases per agent. The ATIF v2 ones write what the corpu
 `emit_codex_v2` (`packages/atif-converter/src/atif_converter/application/emit_codex.py:119`) map
 a session's raw records to the events of one ATIF v2 events document, and `build_documents` has
 the official `atif` SDK consolidate the events into the trajectories document and validate it
-(`packages/atif-converter/src/atif_converter/application/v2_conversion.py:119`). Each returns a
-`V2Conversion` (`:34`) paired with a loss report, and the loss report is also an `extension`
+(`packages/atif-converter/src/atif_converter/application/v2_conversion.py:153`). Each returns a
+`V2Conversion` (`:45`) paired with a loss report, and the loss report is also an `extension`
 record of the document. The ATIF v1 use cases, described next, are tested against harbor, and
 neither `materialize` nor `convert` calls them.
 
@@ -684,7 +684,7 @@ a dev dependency, for the identity test only.
   (`packages/atif-converter/src/atif_converter/infrastructure/source_archive.py:81`).
 - `packages/atif-converter/src/atif_converter/domain/schema_version.py`: `CONVERTER_SCHEMA_VERSION`,
   the value a session's `meta.json` records and a different running value makes stale
-  (`packages/atif-converter/src/atif_converter/domain/schema_version.py:263`).
+  (`packages/atif-converter/src/atif_converter/domain/schema_version.py:275`).
 - `packages/atif-converter/src/atif_converter/application/convert_and_audit.py`: the use
   case (`packages/atif-converter/src/atif_converter/application/convert_and_audit.py:284`) and its
   refusal on any mid-window mutation (`:263`).
@@ -695,15 +695,16 @@ a dev dependency, for the identity test only.
   `packages/atif-converter/src/atif_converter/application/emit_codex.py:102`).
 - `packages/atif-converter/src/atif_converter/application/v2_conversion.py`: `V2Conversion`, what
   one ATIF v2 conversion yields, and `build_documents`, the step both emitters end with
-  (`packages/atif-converter/src/atif_converter/application/v2_conversion.py:34`, `:119`).
+  (`packages/atif-converter/src/atif_converter/application/v2_conversion.py:45`, `:153`).
 - `packages/atif-converter/src/atif_converter/domain/v2/`: the pure maps from an agent's raw
   records to ATIF v2 events (`claude_code.py`, `codex.py`), and in its `__init__.py` the names
   of the members written under `extensions["io.github.laithalsaadoon.atif-sql"]` for what
   ATIF v2 has no typed field for, which atif-duck reads by name.
 - `packages/atif-converter/src/atif_converter/infrastructure/atif_sdk.py`: the converter's one
   door to the official `atif` SDK: `consolidate_events`
-  (`packages/atif-converter/src/atif_converter/infrastructure/atif_sdk.py:121`),
-  `validate_document` (`:166`), `strict_findings` (`:180`), and `downgrade_to_v1` (`:185`).
+  (`packages/atif-converter/src/atif_converter/infrastructure/atif_sdk.py:155`),
+  `validate_document` (`:204`), `strict_findings` (`:218`), `downgrade_to_v1` (`:323`), and
+  the result and the error an SDK adapter hands back (`adapter_result`, `:384`).
 - `packages/atif-converter/src/atif_converter/domain/fidelity.py`: `RecordType`
   (`packages/atif-converter/src/atif_converter/domain/fidelity.py:26`), `FidelityGap`
   (`:92`), and the `LossReport` value object (`:188`).

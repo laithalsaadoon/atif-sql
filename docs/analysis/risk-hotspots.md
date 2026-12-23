@@ -111,12 +111,12 @@ missing cost, not as an error.
 
 The composition root, and the only module that imports the other members together
 (`packages/atif-cli/src/atif_cli/app.py:3-9`). It has more commits than any other source file: 34,
-ten of them in the window. Its uncovered units sit in `status` (`:1742-1981`, the table rendering at
-`:1925-1949`), in `registered_connection` (`:2728-2861`), which every reading command opens the
-catalog through, and in `materialize` (`:1078-1278`). Two of those gaps are error paths a user meets:
-the exit 78 refusal when a pass is aimed at the other agent's corpus (`:1246-1255`), and the exit 64
-for a malformed `ATIF_SQL_QUERY_MEMORY_LIMIT` or `ATIF_SQL_QUERY_THREADS` (`:2785-2794`). It builds
-no SQL text of its own: `search_rows` (`:4087`) binds its values as parameters.
+ten of them in the window. Its uncovered units sit in `status` (`:1744-1983`, the table rendering at
+`:1927-1951`), in `registered_connection` (`:2772-2917`), which every reading command opens the
+catalog through, and in `materialize` (`:1080-1280`). Two of those gaps are error paths a user meets:
+the exit 78 refusal when a pass is aimed at the other agent's corpus (`:1248-1257`), and the exit 64
+for a malformed `ATIF_SQL_QUERY_MEMORY_LIMIT` or `ATIF_SQL_QUERY_THREADS` (`:2836-2845`). It builds
+no SQL text of its own: `search_rows` (`:4145`) binds its values as parameters.
 
 ### `atif_analytics.application.use_cases.friction`
 
@@ -178,13 +178,13 @@ picks up.
 ### `atif_corpus.application.materialize`
 
 The materialize pass (`packages/atif-corpus/src/atif_corpus/application/materialize.py:3-24`).
-`materialize` (`:1535-1870`) sets the `max-args = 19` ratchet. Eight of its 36 uncovered units are
-the pool worker's setup and task functions (`:850-896`), which run in spawned processes that the
+`materialize` (`:1549-1884`) sets the `max-args = 19` ratchet. Eight of its 36 uncovered units are
+the pool worker's setup and task functions (`:864-910`), which run in spawned processes that the
 coverage run does not follow (`pyproject.toml:659`), so they read as missed although the pool tests
 execute them. The gaps that are real are the arm at
-`packages/atif-corpus/src/atif_corpus/application/materialize.py:1287-1292`, for a session with no
+`packages/atif-corpus/src/atif_corpus/application/materialize.py:1301-1306`, for a session with no
 source and an unreadable metadata file, and the failure of a re-conversion from the archive
-(`:1793-1799`).
+(`:1807-1813`).
 
 ### `atif_analytics.infrastructure.parquet_cache`
 

@@ -32,7 +32,7 @@ the settings classes read is in [Configuration](configuration.md).
 
 These facts about the seam shape are worth carrying into every entry below. First, the boundary
 abstractions are `typing.Protocol` classes, and all of them sit under a `domain/` package:
-`ConverterPort` at `packages/atif-corpus/src/atif_corpus/domain/ports.py:108`, `EmbeddingProvider`,
+`ConverterPort` at `packages/atif-corpus/src/atif_corpus/domain/ports.py:115`, `EmbeddingProvider`,
 `VectorStorePort`, and `TextRowsPort` at
 `packages/atif-embed/src/atif_embed/domain/ports.py:38`, `:88`, and `:112`, and
 `LlmStructuredProvider` at `packages/atif-models/src/atif_models/domain/ports.py:185`. No
@@ -157,7 +157,7 @@ newlines (the writer owns line termination), the same for each kept non-message 
 it replaced with placeholders, and the rule of each ATIF validator warning the document is stored
 with (`findings`).
 
-`packages/atif-corpus/src/atif_corpus/domain/ports.py:65-106`
+`packages/atif-corpus/src/atif_corpus/domain/ports.py:65-113`
 
 ### `convert_and_audit`
 
@@ -572,7 +572,7 @@ The console-script entry point behind the `atif-sql` command; it replaces loguru
 with WARNING-and-up (`ATIF_SQL_LOG_LEVEL` widens it) so routine reads keep stderr quiet, then hands
 off to the cyclopts app and turns a cyclopts usage error into exit `64`.
 
-`packages/atif-cli/src/atif_cli/app.py:4513-4563`
+`packages/atif-cli/src/atif_cli/app.py:4571-4621`
 
 ### `MaterializationReport`
 
@@ -587,7 +587,7 @@ per-session sum and `workers` the pool size the pass used, so with several worke
 sessions stored this pass with an ATIF validator warning; a document the validator refuses is a
 failure instead.
 
-`packages/atif-corpus/src/atif_corpus/application/materialize.py:220-323`
+`packages/atif-corpus/src/atif_corpus/application/materialize.py:222-325`
 
 ### `materialize`
 
@@ -623,7 +623,7 @@ atif-converter.
 `converter` into each worker; `worker_setup` is the composition root's per-process hook (atif-cli
 uses it to install its stderr log sink). The default `1` is the inline path.
 
-`packages/atif-corpus/src/atif_corpus/application/materialize.py:1535-1870`
+`packages/atif-corpus/src/atif_corpus/application/materialize.py:1549-1884`
 
 ### `message_prompt`
 
@@ -796,7 +796,7 @@ The session ids waiting for a lake write: the sessions a failed sink call left f
 materialize pass. An absent or unreadable file reads as empty. atif-cli calls it for `status` and
 before `embed --prune-orphans` deletes anything.
 
-`packages/atif-corpus/src/atif_corpus/application/materialize.py:330-347`
+`packages/atif-corpus/src/atif_corpus/application/materialize.py:332-349`
 
 ### `rebuild_lake`
 
@@ -1075,7 +1075,7 @@ parent process, one batch at a time, after each batch's sessions are swapped int
 return means the copy matches those sessions. A raise makes materialize record the batch and every
 later one as pending and hand them to the sink again on the next pass.
 
-`packages/atif-corpus/src/atif_corpus/domain/ports.py:166-186`
+`packages/atif-corpus/src/atif_corpus/domain/ports.py:173-193`
 
 ### `story_prompt`
 
@@ -1098,7 +1098,7 @@ The converted trajectory failed the vendored ATIF `TrajectoryValidator`, and the
 validator's error list so a caller can report the exact schema violations. Only the ATIF v1 use
 cases validate with that validator, and no command runs them: for a document the official `atif`
 SDK validator calls invalid, atif-cli's adapter raises its own `DocumentFindingsError`
-(`packages/atif-cli/src/atif_cli/converter_adapter.py:100`).
+(`packages/atif-cli/src/atif_cli/converter_adapter.py:116`).
 
 `packages/atif-converter/src/atif_converter/domain/errors.py:31-40`
 
