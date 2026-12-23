@@ -4,7 +4,8 @@
 
 Hypothesis builds rollouts out of the shapes Codex writes: turns of model
 calls, each a mix of reasoning, messages, tool calls, code-mode scripts with
-nested commands and web searches; with or without ``token_usage_record``
+nested commands and web searches, or one item the emitter builds no event
+from; with or without ``token_usage_record``
 records and ordinals; ``call_id`` values drawn from a pool of three so they
 repeat; usage blocks whose ``input_tokens`` hold the cache tokens or leave
 them out; turns that complete, are aborted or stay open; compactions and
@@ -18,7 +19,9 @@ For every one of them:
 * no step starts before the step ahead of it;
 * a trajectory's token totals are the sum of its calls', the totals over
   the document are the sum of the usage blocks the rollout closed, and
-  both satisfy ATIF's inclusive rules.
+  both satisfy ATIF's inclusive rules;
+* where the rollout states usage only in ``token_count`` events, the
+  session's totals are the running total of its last one.
 
 And for records of any JSON shape under the record types and payload types
 Codex uses, the emitter either converts or refuses with one of the
@@ -58,9 +61,10 @@ class Expected:
 
 
 @st.composite
-def usages(draw: st.DrawFn) -> tuple[dict[str, int], int]:
+def usages(draw: st.DrawFn, exclusive: bool | None = None) -> tuple[dict[str, int], int]:
     """A usage block and the input tokens it means, cache tokens included."""
-    exclusive = draw(st.booleans())
+    if exclusive is None:
+        exclusive = draw(st.booleans())
     cached = draw(st.integers(0, 5000))
     cache_write = draw(st.one_of(st.none(), st.integers(0, 5000)))
     cache = cached + (cache_write or 0)
@@ -78,7 +82,17 @@ def usages(draw: st.DrawFn) -> tuple[dict[str, int], int]:
     return block, remainder + cache
 
 
-def _model_call(draw: st.DrawFn, rollout: Rollout, expected: Expected, serial: list[int]) -> None:
+#: Response items the emitter builds no event from.
+UNMODELED_ITEMS = ("tool_search_call", "local_shell_call")
+
+
+def _model_call(
+    draw: st.DrawFn,
+    rollout: Rollout,
+    expected: Expected,
+    serial: list[int],
+    exclusive: bool | None,
+) -> None:
     items = 0
     if draw(st.booleans()):
         summary, encrypted = draw(
@@ -98,7 +112,10 @@ def _model_call(draw: st.DrawFn, rollout: Rollout, expected: Expected, serial: l
     if draw(st.booleans()):
         tools.append("script")
     if not tools and not items:
-        rollout.assistant("Nothing to do.")
+        if draw(st.booleans()):
+            rollout.item(draw(st.sampled_from(UNMODELED_ITEMS)), status="completed")
+        else:
+            rollout.assistant("Nothing to do.")
     pending: list[tuple[str, str]] = []
     for tool in tools:
         expected.calls += 1
@@ -119,7 +136,7 @@ def _model_call(draw: st.DrawFn, rollout: Rollout, expected: Expected, serial: l
             )
     closed = draw(st.booleans())
     if closed:
-        block, inclusive_input = draw(usages())
+        block, inclusive_input = draw(usages(exclusive))
         rollout.respond("resp_" + str(len(rollout.records)), block)
         expected.input_tokens += inclusive_input
         expected.output_tokens += block["output_tokens"]
@@ -149,9 +166,18 @@ def _model_call(draw: st.DrawFn, rollout: Rollout, expected: Expected, serial: l
 
 
 @st.composite
-def rollouts(draw: st.DrawFn) -> tuple[list[dict[str, Any]], Expected]:
-    """A rollout Codex could have written, and what its document must hold."""
-    rollout = Rollout(usage_records=draw(st.booleans()), ordinals=draw(st.booleans()))
+def rollouts(
+    draw: st.DrawFn, usage_records: bool | None = None, exclusive: bool | None = None
+) -> tuple[list[dict[str, Any]], Expected]:
+    """A rollout Codex could have written, and what its document must hold.
+
+    ``usage_records`` and ``exclusive`` fix what is otherwise drawn: whether
+    the rollout writes ``token_usage_record`` records, and whether its usage
+    blocks leave the cache tokens out of ``input_tokens``.
+    """
+    if usage_records is None:
+        usage_records = draw(st.booleans())
+    rollout = Rollout(usage_records=usage_records, ordinals=draw(st.booleans()))
     expected = Expected()
     serial = [0]
     for number in range(draw(st.integers(1, 3))):
@@ -161,7 +187,7 @@ def rollouts(draw: st.DrawFn) -> tuple[list[dict[str, Any]], Expected]:
             rollout.message("user", ENVIRONMENT_CONTEXT)
         rollout.user(f"Request {number}.")
         for _ in range(draw(st.integers(0, 3))):
-            _model_call(draw, rollout, expected, serial)
+            _model_call(draw, rollout, expected, serial, exclusive)
         ending = draw(st.sampled_from(["complete", "complete", "aborted", "open"]))
         if ending == "complete":
             rollout.complete(turn_id)
@@ -281,6 +307,40 @@ def test_token_totals_are_the_sum_over_calls_and_inclusive(
     assert _sum(every_step, "output_tokens") == expected.output_tokens
     assert _sum(every_step, "cache_read_tokens") == expected.cache_read_tokens
     assert _sum(every_step, "cache_write_tokens") == expected.cache_write_tokens
+
+
+#: A ``total_token_usage`` member and the session total it is.
+RUNNING_TOTALS = (
+    ("input_tokens", "total_input_tokens"),
+    ("output_tokens", "total_output_tokens"),
+    ("cached_input_tokens", "total_cache_read_tokens"),
+    ("cache_write_input_tokens", "total_cache_write_tokens"),
+)
+
+
+def _last_running_total(records: list[dict[str, Any]]) -> dict[str, int]:
+    """The ``total_token_usage`` of the rollout's last ``token_count`` event, or nothing."""
+    for record in reversed(records):
+        if record["type"] == "event_msg" and record["payload"]["type"] == "token_count":
+            return record["payload"]["info"]["total_token_usage"]
+    return {}
+
+
+@settings(max_examples=150, deadline=None, derandomize=True)
+@given(rollouts(usage_records=False, exclusive=False))
+def test_a_rollout_with_token_counts_only_totals_what_its_last_count_says(
+    generated: tuple[list[dict[str, Any]], Expected],
+) -> None:
+    records, _expected = generated
+    running = _last_running_total(records)
+    converted = _convert(records)
+    assert converted is not None
+    document, _findings = converted
+    sessions = [record["session"] for record in document.records if record["type"] == "session"]
+    assert len(sessions) == 1
+    totals = sessions[0].get("final_metrics", {})
+    for raw, total in RUNNING_TOTALS:
+        assert totals.get(total, 0) == running.get(raw, 0)
 
 
 JSON_VALUES = st.recursive(

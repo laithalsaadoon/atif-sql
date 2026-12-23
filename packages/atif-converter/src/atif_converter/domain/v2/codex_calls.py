@@ -20,7 +20,11 @@ gets no response id: nothing is invented.
 also writes ``token_count`` events whose totals did not change, and such a
 repeat ends nothing. A ``token_count``
 event that follows a ``token_usage_record`` with other counts replaces the
-call's metrics. A record that is a ``user`` or ``system`` step (a message
+call's metrics. Until a rollout's first ``token_usage_record``, a
+``token_count`` whose total moved while no item waits is a response none
+of whose items the emitter models (a ``tool_search_call``, say), and it
+ends a call without items so the tokens it states are counted. A record
+that is a ``user`` or ``system`` step (a message
 that is not the assistant's, a compaction, an ``error`` event) ends the
 call open before it with no usage: usage written after it belongs to what
 the model produced after it.
@@ -167,6 +171,15 @@ def strict_loads(text: Any) -> Any:
         TypeError: ``text`` is not a string.
     """
     return json.loads(text, parse_constant=_refuse_constant, parse_float=_finite_float)
+
+
+def _counts_tokens(usage: dict[str, Any]) -> bool:
+    """Whether a usage block states a token: Codex also writes blocks of zeros, which are no response."""
+    return any(
+        isinstance(count, int) and not isinstance(count, bool) and count > 0
+        for name, count in usage.items()
+        if name != "total_tokens"
+    )
 
 
 def _parse_int(text: str) -> int | None:
@@ -319,6 +332,8 @@ class _Planner:
         self._previous_total: Any = None
         #: The last call a ``token_usage_record`` closed, while no call is open after it.
         self._record_closed: Closing | None = None
+        #: Whether a ``token_usage_record`` has stated a usage yet.
+        self._usage_records = False
 
     def _unique(self, wanted: str) -> str:
         action_id = wanted
@@ -444,6 +459,7 @@ class _Planner:
     def usage_record(self, position: int, payload: dict[str, Any]) -> None:
         if not isinstance(payload.get("usage"), dict):
             return
+        self._usage_records = True
         self._record_closed = self._close(
             position, _text(payload.get("response_id")), payload.get("usage")
         )
@@ -472,6 +488,8 @@ class _Planner:
                 actions=closed.actions,
                 without_items=False,
             )
+        elif self._record_closed is None and not self._usage_records and _counts_tokens(usage):
+            self._close(position, None, usage)
         self._record_closed = None
 
     # --- result -------------------------------------------------------------

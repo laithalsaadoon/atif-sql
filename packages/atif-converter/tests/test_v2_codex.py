@@ -809,6 +809,47 @@ class TestTokens:
         assert second["metrics"]["input_tokens"] == 40
         assert ours(second) == {"response_without_items": True}
 
+    @pytest.mark.parametrize("item", ["tool_search_call", "local_shell_call"])
+    def test_a_token_count_with_no_modeled_item_is_a_step_of_its_own(
+        self, tmp_path: Path, item: str
+    ) -> None:
+        rollout = Rollout(usage_records=False)
+        rollout.start_turn()
+        rollout.user("Find the tool.")
+        rollout.item(item, call_id="call_search", status="completed")
+        rollout.close("unused", usage_block(1000, 50))
+        rollout.assistant("Found it.")
+        rollout.close("unused", usage_block(1100, 10))
+        rollout.complete()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        search, answer = agent_steps(doc)
+        assert ours(search) == {"response_without_items": True}
+        assert search["model"]["name"] == MODEL
+        assert (search["metrics"]["input_tokens"], search["metrics"]["output_tokens"]) == (1000, 50)
+        assert step_text(answer) == "Found it."
+        assert (answer["metrics"]["input_tokens"], answer["metrics"]["output_tokens"]) == (1100, 10)
+        totals = doc.root["final_metrics"]
+        assert (totals["total_input_tokens"], totals["total_output_tokens"]) == (2100, 60)
+        assert conversion.findings == ()
+
+    def test_a_token_count_of_zeros_is_no_step(self, tmp_path: Path) -> None:
+        rollout = Rollout(usage_records=False)
+        rollout.start_turn()
+        rollout.user("Hello.")
+        rollout.assistant("Hi.")
+        rollout.close("unused", usage_block(100, 5))
+        rollout.event(
+            "token_count",
+            info={
+                "total_token_usage": {**usage_block(0, 0), "total_tokens": 258_400},
+                "last_token_usage": {**usage_block(0, 0), "total_tokens": 258_295},
+            },
+        )
+        doc = Document(convert(tmp_path, rollout.records)[0].trajectories_document)
+        assert [step_text(step) for step in agent_steps(doc)] == ["Hi."]
+        assert doc.root["final_metrics"]["total_input_tokens"] == 100
+
     def test_a_cost_the_rollout_reports_is_the_sessions_cost(self, tmp_path: Path) -> None:
         rollout = Rollout()
         rollout.start_turn()
