@@ -23,7 +23,7 @@ from atif_converter.application.convert_codex import convert_codex_and_audit
 from atif_converter.domain import result_signals
 from atif_converter.infrastructure.codex_converter import convert_codex_rollout
 
-_TS = "2026-09-11T17:27:02.{:03d}Z"
+_TS = "2026-09-11T12:00:02.{:03d}Z"
 
 
 class _Rollout:

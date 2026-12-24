@@ -197,8 +197,8 @@ def test_subagents_lists_a_codex_sub_agent_under_its_parent(
             "session_meta",
             1,
             None,
-            "2026-09-11 17:27:01.5",
-            "2026-09-11 17:27:03",
+            "2026-09-11 12:00:01.5",
+            "2026-09-11 12:00:03",
             3,
         )
     ]

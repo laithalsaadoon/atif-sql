@@ -724,14 +724,14 @@ def codex_trajectory() -> dict[str, Any]:
         "steps": [
             {
                 "step_id": 1,
-                "timestamp": "2026-09-11T17:27:01.500Z",
+                "timestamp": "2026-09-11T12:00:01.500Z",
                 "source": "user",
                 "message": "read marker.txt",
                 "extra": {"source_uuids": ["msg_user_1"]},
             },
             {
                 "step_id": 2,
-                "timestamp": "2026-09-11T17:27:02.300Z",
+                "timestamp": "2026-09-11T12:00:02.300Z",
                 "source": "agent",
                 "message": "",
                 "model_name": "relay/global.openai.gpt-6-astra",
@@ -758,7 +758,7 @@ def codex_trajectory() -> dict[str, Any]:
             },
             {
                 "step_id": 3,
-                "timestamp": "2026-09-11T17:27:03.000Z",
+                "timestamp": "2026-09-11T12:00:03.000Z",
                 "source": "agent",
                 "message": "marker-ok",
                 "model_name": "relay/global.openai.gpt-6-astra",
@@ -833,34 +833,34 @@ def codex_edges() -> list[dict[str, Any]]:
             "ts": ts,
             "is_sidechain": False,
             "is_compact_summary": compact,
-            "source_file": f"rollout-2026-09-11T17-27-01-{CODEX_SESSION_ID}.jsonl",
+            "source_file": f"rollout-2026-09-11T12-00-01-{CODEX_SESSION_ID}.jsonl",
             "tool_use_ids": tool_use_ids or [],
         }
 
     return [
-        edge("msg_dev_1", type_="developer", ts="2026-09-11T17:27:01.400Z", message_id="msg_dev_1"),
-        edge("msg_user_1", type_="user", ts="2026-09-11T17:27:01.500Z", message_id="msg_user_1"),
-        edge("rs_1", type_="reasoning", ts="2026-09-11T17:27:02.000Z"),
+        edge("msg_dev_1", type_="developer", ts="2026-09-11T12:00:01.400Z", message_id="msg_dev_1"),
+        edge("msg_user_1", type_="user", ts="2026-09-11T12:00:01.500Z", message_id="msg_user_1"),
+        edge("rs_1", type_="reasoning", ts="2026-09-11T12:00:02.000Z"),
         edge(
             "msg_agent_empty",
             type_="assistant",
-            ts="2026-09-11T17:27:02.100Z",
+            ts="2026-09-11T12:00:02.100Z",
             message_id="msg_agent_empty",
         ),
-        edge("fc_1", type_="function_call", ts="2026-09-11T17:27:02.200Z", tool_use_ids=["call_1"]),
+        edge("fc_1", type_="function_call", ts="2026-09-11T12:00:02.200Z", tool_use_ids=["call_1"]),
         edge(
             "response_item:L10",
             type_="function_call_output",
-            ts="2026-09-11T17:27:02.300Z",
+            ts="2026-09-11T12:00:02.300Z",
             tool_use_ids=["call_1"],
         ),
         edge(
             "msg_agent_final",
             type_="assistant",
-            ts="2026-09-11T17:27:03.000Z",
+            ts="2026-09-11T12:00:03.000Z",
             message_id="msg_agent_final",
         ),
-        edge("compacted:L17", type_="compacted", ts="2026-09-11T17:27:03.200Z", compact=True),
+        edge("compacted:L17", type_="compacted", ts="2026-09-11T12:00:03.200Z", compact=True),
     ]
 
 
@@ -901,7 +901,7 @@ def write_codex_session(root: Path, trajectory: dict[str, Any] | None = None) ->
             {
                 "session_id": session_id,
                 "source_mtime_ns": 1_789_000_000_000_000_000,
-                "source_files": [f"rollout-2026-09-11T17-27-01-{session_id}.jsonl"],
+                "source_files": [f"rollout-2026-09-11T12-00-01-{session_id}.jsonl"],
                 "harbor_version": "0.22.0",
                 "converter_version": "0.1.0",
                 "materialized_at": "2026-09-11T18:00:00Z",

@@ -21,9 +21,9 @@
    "is_meta"
   ],
   "rows": [
-   "('01000000-0000-7000-8000-000000000000', 1, datetime.datetime(2026, 9, 11, 17, 27, 1, 500000), 'user', None, 'read marker.txt', False, False, None, None, None, None, None, '[\"msg_user_1\"]', None, None, None, False)",
-   "('01000000-0000-7000-8000-000000000000', 2, datetime.datetime(2026, 9, 11, 17, 27, 2, 300000), 'agent', 'relay/global.openai.gpt-6-astra', '', False, False, 1000, 40, 0, 900, 1, '[\"fc_1\",\"response_item:L10\",\"msg_agent_empty\"]', None, None, None, False)",
-   "('01000000-0000-7000-8000-000000000000', 3, datetime.datetime(2026, 9, 11, 17, 27, 3), 'agent', 'relay/global.openai.gpt-6-astra', 'marker-ok', False, False, 1100, 8, 1000, 0, 1, '[\"msg_agent_final\"]', None, None, None, False)",
+   "('01000000-0000-7000-8000-000000000000', 1, datetime.datetime(2026, 9, 11, 12, 0, 1, 500000), 'user', None, 'read marker.txt', False, False, None, None, None, None, None, '[\"msg_user_1\"]', None, None, None, False)",
+   "('01000000-0000-7000-8000-000000000000', 2, datetime.datetime(2026, 9, 11, 12, 0, 2, 300000), 'agent', 'relay/global.openai.gpt-6-astra', '', False, False, 1000, 40, 0, 900, 1, '[\"fc_1\",\"response_item:L10\",\"msg_agent_empty\"]', None, None, None, False)",
+   "('01000000-0000-7000-8000-000000000000', 3, datetime.datetime(2026, 9, 11, 12, 0, 3), 'agent', 'relay/global.openai.gpt-6-astra', 'marker-ok', False, False, 1100, 8, 1000, 0, 1, '[\"msg_agent_final\"]', None, None, None, False)",
    "('11111111-1111-1111-1111-111111111111', 1, datetime.datetime(2026, 8, 20, 10, 0), 'user', None, '<command-message>foo is running</command-message><command-name>/foo</command-name><command-args>--fast now</command-args>', False, False, None, None, None, None, None, '[\"u-1\"]', None, None, None, False)",
    "('11111111-1111-1111-1111-111111111111', 2, datetime.datetime(2026, 8, 20, 10, 0, 10), 'agent', 'claude-opus-4-6', 'Planning the work.', False, False, 60002, 300, 0, 60000, 1, '[\"a-1\",\"a-2\"]', None, None, None, False)",
    "('11111111-1111-1111-1111-111111111111', 3, datetime.datetime(2026, 8, 20, 10, 0, 20), 'user', None, 'Find every caller of frobnicate().', True, False, None, None, None, None, None, '[\"su-1\"]', 'agent-r1', None, None, False)",
@@ -45,7 +45,7 @@
    "tool_input"
   ],
   "rows": [
-   "('01000000-0000-7000-8000-000000000000', 2, datetime.datetime(2026, 9, 11, 17, 27, 2, 300000), 'exec_command', 'call_1', '{\"cmd\":\"cat marker.txt\"}')",
+   "('01000000-0000-7000-8000-000000000000', 2, datetime.datetime(2026, 9, 11, 12, 0, 2, 300000), 'exec_command', 'call_1', '{\"cmd\":\"cat marker.txt\"}')",
    "('11111111-1111-1111-1111-111111111111', 2, datetime.datetime(2026, 8, 20, 10, 0, 10), 'Task', 'toolu_02', '{\"subagent_type\":\"general-purpose\",\"description\":\"Research the API\",\"prompt\":\"Find every caller of frobnicate().\"}')",
    "('11111111-1111-1111-1111-111111111111', 2, datetime.datetime(2026, 8, 20, 10, 0, 10), 'TodoWrite', 'toolu_01', '{\"todos\":[{\"content\":\"Task A\",\"status\":\"pending\",\"activeForm\":\"Doing Task A\"},{\"content\":\"Task B\",\"status\":\"pending\",\"activeForm\":\"Doing Task B\"}]}')",
    "('11111111-1111-1111-1111-111111111111', 5, datetime.datetime(2026, 8, 20, 10, 1), 'Skill', 'toolu_03', '{\"skill\":\"example-plugin:build\",\"args\":\"implement the duck views\"}')",
@@ -70,7 +70,7 @@
    "images"
   ],
   "rows": [
-   "('01000000-0000-7000-8000-000000000000', 2, datetime.datetime(2026, 9, 11, 17, 27, 2, 300000), 'call_1', '\"marker-ok\"', None, None, None, None)",
+   "('01000000-0000-7000-8000-000000000000', 2, datetime.datetime(2026, 9, 11, 12, 0, 2, 300000), 'call_1', '\"marker-ok\"', None, None, None, None)",
    "('11111111-1111-1111-1111-111111111111', 2, datetime.datetime(2026, 8, 20, 10, 0, 10), 'toolu_01', '\"Todos have been modified successfully\"', None, None, None, None)",
    "('11111111-1111-1111-1111-111111111111', 2, datetime.datetime(2026, 8, 20, 10, 0, 10), 'toolu_02', '\"Agent started\"', False, None, None, None)",
    "('11111111-1111-1111-1111-111111111111', 5, datetime.datetime(2026, 8, 20, 10, 1), 'toolu_03', '\"Skill loaded\"', None, None, None, None)",

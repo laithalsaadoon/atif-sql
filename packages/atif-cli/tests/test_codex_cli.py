@@ -32,7 +32,7 @@ from atif_corpus.domain.ports import ConverterPort
 #: A rollout carrying one user turn and one assistant reply — the smallest
 #: shape harbor's Codex converter turns into a valid trajectory.
 _SESSION_ID = "01000000-0000-7000-8000-000000000000"
-_ROLLOUT_NAME = f"rollout-2026-09-11T17-27-01-{_SESSION_ID}.jsonl"
+_ROLLOUT_NAME = f"rollout-2026-09-11T12-00-01-{_SESSION_ID}.jsonl"
 
 
 def write_rollout(
@@ -50,7 +50,7 @@ def write_rollout(
     rollout = day_dir / _ROLLOUT_NAME.replace(_SESSION_ID, session_id)
     records: list[dict[str, Any]] = [
         {
-            "timestamp": "2026-09-11T17:27:01.000Z",
+            "timestamp": "2026-09-11T12:00:01.000Z",
             "type": "session_meta",
             "payload": {
                 "id": session_id,
@@ -61,12 +61,12 @@ def write_rollout(
             },
         },
         {
-            "timestamp": "2026-09-11T17:27:01.200Z",
+            "timestamp": "2026-09-11T12:00:01.200Z",
             "type": "turn_context",
             "payload": {"turn_id": "turn-1", "model": "gpt-6-astra"},
         },
         {
-            "timestamp": "2026-09-11T17:27:01.500Z",
+            "timestamp": "2026-09-11T12:00:01.500Z",
             "type": "response_item",
             "payload": {
                 "type": "message",
@@ -76,7 +76,7 @@ def write_rollout(
             },
         },
         {
-            "timestamp": "2026-09-11T17:27:02.000Z",
+            "timestamp": "2026-09-11T12:00:02.000Z",
             "type": "response_item",
             "payload": {
                 "type": "message",
@@ -86,7 +86,7 @@ def write_rollout(
             },
         },
         {
-            "timestamp": "2026-09-11T17:27:02.100Z",
+            "timestamp": "2026-09-11T12:00:02.100Z",
             "type": "event_msg",
             "payload": {
                 "type": "token_count",

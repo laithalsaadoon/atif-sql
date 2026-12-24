@@ -37,7 +37,7 @@ import pytest
 CODEX_SESSION_ID = "01000000-0000-7000-8000-000000000000"
 
 #: The rollout filename, in Codex's own shape.
-CODEX_ROLLOUT_NAME = f"rollout-2026-09-11T17-27-01-{CODEX_SESSION_ID}.jsonl"
+CODEX_ROLLOUT_NAME = f"rollout-2026-09-11T12-00-01-{CODEX_SESSION_ID}.jsonl"
 
 #: The model ``turn_context`` names, which harbor uses for every agent step.
 #: Priced by the litellm table BUNDLED with the locked version (conftest pins
@@ -74,12 +74,12 @@ def codex_rollout_records() -> list[dict[str, Any]]:
     """The rollout's records, in file order."""
     return [
         {
-            "timestamp": "2026-09-11T17:27:01.000Z",
+            "timestamp": "2026-09-11T12:00:01.000Z",
             "type": "session_meta",
             "payload": {
                 "id": CODEX_SESSION_ID,
                 "session_id": CODEX_SESSION_ID,
-                "timestamp": "2026-09-11T17:27:01.000Z",
+                "timestamp": "2026-09-11T12:00:01.000Z",
                 "cwd": "/home/alice/proj",
                 "originator": "codex-tui",
                 "cli_version": CODEX_CLI_VERSION,
@@ -88,22 +88,22 @@ def codex_rollout_records() -> list[dict[str, Any]]:
             },
         },
         {
-            "timestamp": "2026-09-11T17:27:01.100Z",
+            "timestamp": "2026-09-11T12:00:01.100Z",
             "type": "event_msg",
             "payload": {"type": "task_started", "turn_id": "turn-1"},
         },
         {
-            "timestamp": "2026-09-11T17:27:01.200Z",
+            "timestamp": "2026-09-11T12:00:01.200Z",
             "type": "turn_context",
             "payload": {"turn_id": "turn-1", "cwd": "/home/alice/proj", "model": CODEX_MODEL},
         },
         {
-            "timestamp": "2026-09-11T17:27:01.300Z",
+            "timestamp": "2026-09-11T12:00:01.300Z",
             "type": "world_state",
             "payload": {"full": True, "state": {"model": CODEX_MODEL}},
         },
         {
-            "timestamp": "2026-09-11T17:27:01.400Z",
+            "timestamp": "2026-09-11T12:00:01.400Z",
             "type": "response_item",
             "payload": {
                 "type": "message",
@@ -113,7 +113,7 @@ def codex_rollout_records() -> list[dict[str, Any]]:
             },
         },
         {
-            "timestamp": "2026-09-11T17:27:01.500Z",
+            "timestamp": "2026-09-11T12:00:01.500Z",
             "type": "response_item",
             "payload": {
                 "type": "message",
@@ -123,7 +123,7 @@ def codex_rollout_records() -> list[dict[str, Any]]:
             },
         },
         {
-            "timestamp": "2026-09-11T17:27:02.000Z",
+            "timestamp": "2026-09-11T12:00:02.000Z",
             "type": "response_item",
             "payload": {
                 "type": "reasoning",
@@ -137,7 +137,7 @@ def codex_rollout_records() -> list[dict[str, Any]]:
             # An assistant message with NO text. harbor filters empty message
             # parts out of the bundle, so this record contributes nothing to
             # any step's text and only its API call id can place it.
-            "timestamp": "2026-09-11T17:27:02.100Z",
+            "timestamp": "2026-09-11T12:00:02.100Z",
             "type": "response_item",
             "payload": {
                 "type": "message",
@@ -147,7 +147,7 @@ def codex_rollout_records() -> list[dict[str, Any]]:
             },
         },
         {
-            "timestamp": "2026-09-11T17:27:02.200Z",
+            "timestamp": "2026-09-11T12:00:02.200Z",
             "type": "response_item",
             "payload": {
                 "type": "function_call",
@@ -160,7 +160,7 @@ def codex_rollout_records() -> list[dict[str, Any]]:
         },
         {
             # No payload id at all — the synthetic-id fallback case.
-            "timestamp": "2026-09-11T17:27:02.300Z",
+            "timestamp": "2026-09-11T12:00:02.300Z",
             "type": "response_item",
             "payload": {
                 "type": "function_call_output",
@@ -169,7 +169,7 @@ def codex_rollout_records() -> list[dict[str, Any]]:
             },
         },
         {
-            "timestamp": "2026-09-11T17:27:02.400Z",
+            "timestamp": "2026-09-11T12:00:02.400Z",
             "type": "response_item",
             "payload": {
                 "type": "tool_search_call",
@@ -180,7 +180,7 @@ def codex_rollout_records() -> list[dict[str, Any]]:
             },
         },
         {
-            "timestamp": "2026-09-11T17:27:02.500Z",
+            "timestamp": "2026-09-11T12:00:02.500Z",
             "type": "response_item",
             "payload": {
                 "type": "tool_search_output",
@@ -190,17 +190,17 @@ def codex_rollout_records() -> list[dict[str, Any]]:
             },
         },
         {
-            "timestamp": "2026-09-11T17:27:02.600Z",
+            "timestamp": "2026-09-11T12:00:02.600Z",
             "type": "event_msg",
             "payload": _token_count(1_000, 40, 900),
         },
         {
-            "timestamp": "2026-09-11T17:27:02.700Z",
+            "timestamp": "2026-09-11T12:00:02.700Z",
             "type": "token_usage_record",
             "payload": {"turn_id": "turn-1", "usage": {"input_tokens": 1_000}},
         },
         {
-            "timestamp": "2026-09-11T17:27:03.000Z",
+            "timestamp": "2026-09-11T12:00:03.000Z",
             "type": "response_item",
             "payload": {
                 "type": "message",
@@ -210,17 +210,17 @@ def codex_rollout_records() -> list[dict[str, Any]]:
             },
         },
         {
-            "timestamp": "2026-09-11T17:27:03.100Z",
+            "timestamp": "2026-09-11T12:00:03.100Z",
             "type": "event_msg",
             "payload": _token_count(1_100, 8, 0),
         },
         {
-            "timestamp": "2026-09-11T17:27:03.200Z",
+            "timestamp": "2026-09-11T12:00:03.200Z",
             "type": "compacted",
             "payload": {"message": "summary of the work so far", "replacement_history": []},
         },
         {
-            "timestamp": "2026-09-11T17:27:03.300Z",
+            "timestamp": "2026-09-11T12:00:03.300Z",
             "type": "event_msg",
             "payload": {"type": "task_complete", "turn_id": "turn-1"},
         },
