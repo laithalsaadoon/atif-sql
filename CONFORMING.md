@@ -222,7 +222,7 @@ The CLI writes something the allowlist, `conformance/known_shapes.json`, does no
   `extra.tool_result_metadata`, so the key is listed and not read.
   `toolResultWriteKind` is another. Claude Code 2.1.352 and later write it on the user
   record that carries a `Write` call's result (recordings of 2.1.351 lack it and those of
-  2.1.352 to 2.1.357 hold it; no release note names it): `create` for a file the call
+  2.1.352 to 2.1.358 hold it; no release note names it): `create` for a file the call
   made and `update` for one it replaced, the same word as `toolUseResult.type` of that
   record, which is where it was and which the trajectory keeps under the result's
   `extra.tool_result_metadata.tool_use_result`. The `write-file` scenario
@@ -251,7 +251,7 @@ The CLI writes something the allowlist, `conformance/known_shapes.json`, does no
   runs as a model the recorder names, which the table holds). From Codex 0.177.3 that
   default is `gpt-6.3-astra`, for everyone who configures no model. From Claude Code
   2.1.354 it is `claude-opus-5-6` for a session that reaches the Claude API with an API
-  key, which is what a recording is, and recordings of 2.1.355 to 2.1.357 name the same
+  key, which is what a recording is, and recordings of 2.1.355 to 2.1.358 name the same
   model; the 2.1.354 notes make Opus 5.6 and Sonnet 5.6
   (`claude-sonnet-5-6`) the default Opus and Sonnet "on most plans and providers", and
   name the exceptions (Enterprise plans until an admin allows them, the Claude apps
@@ -602,7 +602,7 @@ Finish with `mise run conformance` and `mise run check`.
 | `sessions` (live) | the binary reports another version than the run asked for | install the version you named |
 | `sessions` (live) | the CLI exited nonzero, did not finish, or wrote no session file | rerun with `--workdir DIR` and read the CLI's output under `DIR/live/<agent>/` |
 | `sessions` (live) | the CLI made fewer or more model calls than the scenario scripts | the release changed when it calls the model, or renamed a tool: adjust the scenario under `conformance/scenarios/` |
-| `sessions` (live) | the session the CLI wrote holds no record type or attachment type its scenario names under `session_must_hold` | the scenario exists to make a release write that name (`agent-setting` for a session started as a named agent, `ultrathink_effort` for the keyword), and this release no longer does: read what the kept recording holds in its place, then change the scenario and the allowlist together |
+| `sessions` (live) | the session the CLI wrote holds no record type or attachment type its scenario names under `session_must_hold` | the scenario exists to make a release write that name (`agent-setting` for a session started as a named agent, `ultrathink_effort` for the keyword, `call-started` for a call that writes a file), and this release no longer does: read what the kept recording holds in its place, then change the scenario and the allowlist together |
 | `sessions` (live) | no line of the rollout the CLI wrote carries a member its scenario lists under `lines_must_hold` | the Codex scenario exists to make a release write that member (`images`, under the `rollout_image_blobs` feature), and this release no longer does, or no longer under that feature key: read the kept rollout and the release's feature list, then change the scenario and the allowlist together |
 | `sessions` (live) | a default-model scenario's model calls asked for no model name, or for more than one | the scenario leaves the model to the release, so nothing says which model its session must name: read the request log, then make the scenario simpler or teach the stand-in the new call |
 | `sessions` (local) | the run asked for the `local` source and the directory is absent | name one with `--claude-dir` or `--codex-dir`, or drop `--source local` |
@@ -696,30 +696,43 @@ you suspect the stand-in is hiding a shape the real API produces.
 - Only non-interactive runs are recorded (`claude --print`, `codex exec`), so a record that
   only an interactive session writes appears in `local` sessions and not in `live` ones.
 - Five names were first met in sessions a host starts as a named agent (Claude Code run
-  with `--agent` by a program, not typed into by a person), and a recording writes two of
-  them. The `named-agent` scenario writes the record type `agent-setting` (`agentSetting`,
+  with `--agent` by a program, not typed into by a person), and a recording writes three
+  of them. The `named-agent` scenario writes the record type `agent-setting` (`agentSetting`,
   the agent's name, and `sessionId`). The `ultrathink` scenario writes the attachment type
   `ultrathink_effort` (a `type` and nothing else: the keyword was in the prompt, which the
   user step already holds); it needs the keyword only, and that scenario starts no agent.
   Both are counted and dropped, and cost a reader of the lake nothing a step held; a
-  recording of 2.1.346 writes both, so neither is new. No recording writes the other
-  three, though the named-agent scenario starts the CLI the same way, so what makes a
-  release write them is not established, and neither is the release each starts at: the
-  released binaries were searched for the names (2.1.330, and 2.1.345 to 2.1.357), a name
-  in a binary says the release knows it and not that it writes it, and the sessions read
-  were written by 2.1.345 to 2.1.348 and 2.1.351 to 2.1.357. A hand-written fixture holds
-  the three, and they reach a report only through `local` sessions:
+  recording of 2.1.346 writes both, so neither is new. The `write-file` scenario writes
+  the record type `call-started`, and it starts no agent either. Each of the three
+  scenarios lists its name under `session_must_hold`. No recording writes the other two
+  names, the keys `wireToolInputs` and `staysIfReplyIsCut`, though the named-agent
+  scenario starts the CLI the same way, so what makes a release write them is not
+  established, and neither is the release each starts at: the released binaries were
+  searched for the names (2.1.330, and 2.1.345 to 2.1.358), a name in a binary says the
+  release knows it and not that it writes it, and the sessions read were written by
+  2.1.345 to 2.1.348 and 2.1.351 to 2.1.358. A hand-written fixture holds the two keys
+  and a `call-started` record for a `Bash` call, and the keys reach a report only through
+  `local` sessions:
   - `call-started` (a record type; the binary holds the name from 2.1.349 and not in
     2.1.348, and the sessions read that hold it are 2.1.351's and later, with none of
-    2.1.349 or 2.1.350 read, and the sessions of 2.1.355 to 2.1.357 read hold none): a
-    tool call the CLI started, with the call's id
+    2.1.349 or 2.1.350 read): a tool call the CLI started, with the call's id
     (`toolUseId`), the tool's `name` and `input`, and the prompt and row it follows
-    (`promptUuid`, `lastRowUuid`). It is counted and dropped, and the loss report names
-    `call_started_records_unread`. A step's tool calls come from `tool_use` blocks alone,
+    (`promptUuid`, `lastRowUuid`). It carries no `version`, so the release that wrote
+    one is read off the other records of its file. It is counted and dropped, and the
+    loss report names `call_started_records_unread`. Which calls get one was read off
+    files and is no rule a source states. A recording of 2.1.348 keeps none, and
+    recordings of 2.1.354, 2.1.357 and 2.1.358 keep
+    one for the `write-file` scenario's `Write` call, ahead of the record of the prompt
+    it follows, and none for the `Read` and `Agent` calls of the other scenarios or for
+    their two `Bash` calls (an `ls` of a directory that is not there, and a `seq`). The
+    sessions read of 2.1.351 to 2.1.358 hold them for `Bash`, `Edit` and `Write` calls and
+    for no other tool. A step's tool calls come from `tool_use` blocks alone,
     so a call with a `call-started` record and no `tool_use` block in any of the session's
     files is in no step. One read of real sessions held such records and a later read of
-    the same directory held none, so they may have been sessions still being written;
-    whether a finished session keeps one, and whether such a call ran, is not established.
+    the same directory held none, and a session that was being written while it was read
+    held a started call with no result yet, which fits a record written before the
+    call runs; whether a finished session keeps one with no block, and whether such a
+    call ran, is not established.
     The 2.1.349 notes say a resumed session is now told that a command or
     edit may have run already when the CLI was killed in the middle of a reply; that this
     record is how is likely and not established.
@@ -744,7 +757,7 @@ you suspect the stand-in is hiding a shape the real API produces.
     CLI does with the mark is not established.
 - The Claude Code default-model scenario names the model a release picks for an API key
   at a custom base URL, which is what the stand-in is to the CLI: `claude-opus-5-6` from
-  2.1.354 to 2.1.357. A release picks by plan and provider, and a recording has one of
+  2.1.354 to 2.1.358. A release picks by plan and provider, and a recording has one of
   each, so the
   default of a subscription plan, of an Enterprise plan, and of Amazon Bedrock, Google
   Cloud or Microsoft Foundry reaches the `price` row only through `local` sessions. The
@@ -845,17 +858,22 @@ you suspect the stand-in is hiding a shape the real API produces.
   trajectory is a decision a person makes by reading one.
 - A release that says nothing is compared with the last one by recording both. The notes
   of Claude Code 2.1.355, 2.1.356 and 2.1.357 are one line each ("Bug fixes and reliability
-  improvements"). Recordings of 2.1.354 to 2.1.357 hold the same record types, the same
+  improvements"), and the one line of 2.1.358 is about how auto mode checks an `rm` on
+  Windows. Recordings of 2.1.354 to 2.1.357 hold the same record types, the same
   keys with values of the same kind at every depth (a tool's input and structured result
   included, which the `keys` row does not walk), the same side-file forms and the same
-  models, and the four binaries hold the same Claude model ids. That comparison was made
-  by hand and is no row, and it covers what the eleven scenarios make a release write.
+  models, and the four binaries hold the same Claude model ids. Recordings of 2.1.357 and
+  2.1.358, made in one run, were compared the same way and differ in the version stamp
+  alone, and the two binaries hold the same Claude model ids, the same names of files
+  that end in `.jsonl`, and the same record type names where the binary spells one as a
+  `type:` literal. That comparison was made by hand and is no row, and it covers what
+  the eleven scenarios make a release write.
 - Claude Code's documentation of `~/.claude` (as read on 2026-12-23) names three things
   on disk that no recording writes and no local session read holds, so nothing here was
   read off a file a release wrote, and no reader was changed for them:
   - `<session>/mcp-tasks/`, under a session's side directory: what a resumed session
     needs to follow its running MCP tasks, and the results of finished ones. The released
-    binaries hold the name (2.1.300, 2.1.330, 2.1.346 and 2.1.354 to 2.1.357). The
+    binaries hold the name (2.1.300, 2.1.330, 2.1.346 and 2.1.354 to 2.1.358). The
     `side_files` section has no form for it, so a session that holds a file there is a
     `side-files` drift row over `local` sessions: read what the file holds before
     listing the form.

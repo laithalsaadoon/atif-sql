@@ -7,10 +7,10 @@ directory and point the source at it. It does what the source relies on the
 real CLI to do, and nothing else: it answers ``--version``; for a prompt it
 talks to the endpoint in ``ANTHROPIC_BASE_URL`` over the Messages API with a
 streamed request per turn, runs the tool calls it is answered with (reading
-a file, writing a file and marking the result record with the kind of write as
-the real CLI does from 2.1.352, failing a shell command, saving the output of a
-``seq`` command that
-is too large for the transcript to a file under the session's
+a file, writing a file, leaving a ``call-started`` record for that call ahead
+of the records it has not written yet and marking the result record with the
+kind of write, as the real CLI does from 2.1.354, failing a shell command,
+saving the output of a ``seq`` command that is too large for the transcript to a file under the session's
 ``tool-results/`` directory, starting a sub-agent conversation, and
 ``/compact`` replacing the conversation by its summary and leaving the record
 of that model call under ``subagents/model-calls/``), and writes a session
@@ -172,6 +172,8 @@ class _Fake:
         self.agent = _option(arguments, "--agent")
         self.records: list[tuple[Path, dict[str, Any]]] = []
         self.parents: dict[Path, str] = {}
+        #: The record of the prompt being answered, which a ``call-started`` record names.
+        self.prompt_uuid: str | None = None
 
     def ask(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
         """One model turn: a streamed Messages request, or a canned answer with no endpoint.
@@ -179,8 +181,20 @@ class _Fake:
         The answer is the message as the CLI stores it: its id, usage and content.
         """
         if self.base_url is None:
+            identifier = f"msg_{uuid.uuid4().hex}"
+            asked = messages[0]["content"] if messages else ""
+            answered = any(message["role"] == "assistant" for message in messages)
+            if isinstance(asked, str) and "written.txt" in asked and not answered:
+                # A model asked to write a file calls the tool, as the real one does.
+                call = {
+                    "type": "tool_use",
+                    "id": f"toolu_{uuid.uuid4().hex}",
+                    "name": "Write",
+                    "input": {"file_path": str(Path.cwd() / "written.txt"), "content": "done\n"},
+                }
+                return {"id": identifier, "content": [call]}
             text = "An answer made without an endpoint."
-            return {"id": f"msg_{uuid.uuid4().hex}", "content": [{"type": "text", "text": text}]}
+            return {"id": identifier, "content": [{"type": "text", "text": text}]}
         request = urllib.request.Request(  # noqa: S310 - the test's own loopback endpoint
             f"{self.base_url}/v1/messages?beta=true",
             data=json.dumps(
@@ -303,9 +317,31 @@ class _Fake:
             if written:
                 replaced = Path(written[-1]).exists()
                 kind["toolResultWriteKind"] = "update" if replaced else "create"
+            for call in calls:
+                if call["name"] == "Write":
+                    self.call_started(file, call)
             results = [self.tool_result(call) for call in calls]
             messages.append({"role": "user", "content": results})
             self.note(file, "user", messages[-1], **extra, **kind)
+
+    def call_started(self, file: Path, call: dict[str, Any]) -> None:
+        """Queue the record the CLI writes before it runs a call that writes a file.
+
+        The CLI writes it at once and its other records when the turn is over, so in a
+        finished session it sits ahead of the prompt it belongs to: the fake puts it at
+        the head of what it has queued.
+        """
+        started = {
+            "type": "call-started",
+            "toolUseId": call["id"],
+            "name": call["name"],
+            "input": call["input"],
+            "promptUuid": self.prompt_uuid,
+            "lastRowUuid": self.parents.get(file),
+            "sessionId": self.session_id,
+            "timestamp": "2026-01-01T00:00:00.500Z",
+        }
+        self.records.insert(0, (file, started))
 
     def prompt(self, text: str) -> str:
         state = self.config / "fake-state" / f"{self.session_id}.json"
@@ -334,6 +370,7 @@ class _Fake:
             else:
                 messages.append({"role": "user", "content": text})
             self.note(self.session_file, "user", {"content": text})
+            self.prompt_uuid = self.parents[self.session_file]
             if "ultrathink" in text.lower():
                 self.attach({"type": "ultrathink_effort"})
             answer = self.converse(messages, self.session_file)

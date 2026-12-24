@@ -258,7 +258,7 @@ class TestFileContract:
         assert {"pointer", "digest"} <= nested["line.images[]"]
 
     def test_the_keys_the_pinned_claude_code_release_writes_are_listed(self) -> None:
-        # The pin says 2.1.357 is verified, so what 2.1.357 writes has to be in the list.
+        # The pin says 2.1.358 is verified, so what 2.1.358 writes has to be in the list.
         top = _CLAUDE.keys["top_level_keys"]
         for scope in ("assistant", "attachment", "user"):
             assert "toolLimits" in top[scope], scope

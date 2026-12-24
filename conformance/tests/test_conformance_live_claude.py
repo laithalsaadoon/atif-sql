@@ -168,11 +168,15 @@ class TestRecording:
         found = recorded.found
         blocks: list[dict[str, Any]] = []
         write_kinds: list[str] = []
+        started: list[tuple[str, str]] = []
         for file in found.files:
             for line in file.path.read_text("utf-8").splitlines():
                 record = json.loads(line)
                 if "toolResultWriteKind" in record:
                     write_kinds.append(record["toolResultWriteKind"])
+                if record["type"] == "call-started":
+                    started.append((record["name"], record["toolUseId"]))
+                    continue
                 if "message" not in record:
                     # What the named-agent and the keyword scenarios add to a session.
                     assert record["type"] in {"agent-setting", "attachment"}
@@ -183,6 +187,12 @@ class TestRecording:
         assert kinds == {"text", "thinking", "tool_use", "tool_result"}
         # The write-file scenario's one Write call makes a file, and its result record says so.
         assert write_kinds == ["create"]
+        # That call is the one the CLI leaves a ``call-started`` record for.
+        written = [
+            block for block in blocks if block["type"] == "tool_use" and block["name"] == "Write"
+        ]
+        assert started == [("Write", block["id"]) for block in written]
+        assert len(started) == 1
         assert {block["name"] for block in blocks if block["type"] == "tool_use"} == {
             "Read",
             "Write",

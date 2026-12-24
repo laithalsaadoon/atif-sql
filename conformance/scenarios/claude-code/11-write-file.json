@@ -1,6 +1,7 @@
 {
   "name": "write-file",
-  "summary": "The model writes a new project file: a Write call, whose result record says what kind of write it was.",
+  "summary": "The model writes a new project file: a Write call, which the CLI leaves a call-started record for before it runs it, and whose result record says what kind of write it was.",
+  "session_must_hold": {"record_types": ["call-started"]},
   "allowed_tools": ["Write"],
   "files": {},
   "prompts": ["conformance scenario write-file: write the word done to written.txt."],

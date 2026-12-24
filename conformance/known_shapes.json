@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "claude_code": {
-    "verified_through": "2.1.357",
+    "verified_through": "2.1.358",
     "record_types": {
       "agent-name": "dropped",
       "agent-setting": "dropped",

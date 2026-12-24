@@ -123,7 +123,7 @@ proofs are out of scope for the workspace.
   the session; meta.source_files lists them too.
   Claude Code 2.1.339 and later also write
   subagents/model-calls/calls.jsonl.record (every release tried from 2.1.339
-  to 2.1.357 wrote it for a session that compacted; no release note names
+  to 2.1.358 wrote it for a session that compacted; no release note names
   it): the request, the prompt, the stop reason, and the token usage of each
   model call the session made outside its main thread. Its suffix keeps it
   out of the *.jsonl readers on purpose here: read as a transcript, its
@@ -156,7 +156,9 @@ proofs are out of scope for the workspace.
   runs as) is counted under its own name and dropped. Which releases write
   the first two is not established: the released binary holds the name
   call-started from 2.1.349 and the name wireToolInputs in every release
-  looked at (the oldest 2.1.330), and no recording writes either.
+  looked at (the oldest 2.1.330). A recording of 2.1.354, 2.1.357 or 2.1.358
+  keeps a call-started record for a call that writes a file, with no agent
+  named, and no recording writes wireToolInputs.
 - Nothing outside sessions/<id>/ belongs to a session: materialize never
   deletes, moves or writes anything under a shared corpus directory such as
   blobs/ except to add a new blob, and the raw source archive lives only in
