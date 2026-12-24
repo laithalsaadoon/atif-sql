@@ -40,7 +40,7 @@ from atif_converter.domain.schema_version import CONVERTER_SCHEMA_VERSION
 #: The reviewed pair. Update BOTH in the commit that changes converter code:
 #: the version only when output can change, the digest always.
 PINNED_VERSION = 21
-PINNED_SOURCE_DIGEST = "a29badfc12b6f40dc4eef8e5d2343ef1a8b781b6fc0dabb12ddd574c1ab2a5d1"
+PINNED_SOURCE_DIGEST = "f48e9940679918ecfbf7a83cee7c475c9b49ca441141eae91843234975751a69"
 
 #: The ONE release of the official ``atif`` SDK the pair above was reviewed
 #: against, as every manifest that depends on the SDK requires it. The SDK

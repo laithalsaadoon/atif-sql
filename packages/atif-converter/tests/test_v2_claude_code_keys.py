@@ -323,6 +323,24 @@ class TestAStepKeepsTheNumberItsRecordsHave:
         assert MEMBER_RECORDED_TIME in _ours(holder)
         assert _ours(holder)[STEP_SESSION_STEP_ID] == 2
 
+    def test_a_second_message_on_a_sibling_path_keeps_the_number_of_the_step_it_joins(
+        self, tmp_path: Path
+    ) -> None:
+        """The first message goes to a retry's trajectory; the second is left between the two results."""
+        log = Log()
+        log.user("r_no", 4, [tool_result("toolu_no", "refused")])
+        for uuid in ("a2", "a1"):
+            loose = log.assistant(
+                uuid, 5, [text("Pushed.")], message_id="unused", stop=None, parent="r_no"
+            )
+            del loose["message"]["id"]
+        log.user("r_ok", 3, [tool_result("toolu_ok", "done")], parent="a2")
+        steps = _steps(Session(main=log.records), tmp_path)
+        (holder,) = steps[SESSION_ID]
+        assert holder["event_ids"] == ["r_no", "a1", "r_ok"]
+        assert _ours(holder)[STEP_SESSION_STEP_ID] == 1
+        assert _ours(holder)[STEP_PRIMARY_UUID] == "a2"
+
     def test_of_two_records_with_one_uuid_the_numbered_one_is_written(self, tmp_path: Path) -> None:
         """A side file is written before the main file's inline sidechain; the main file is read first."""
         main = Log()

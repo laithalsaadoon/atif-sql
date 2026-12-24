@@ -34,7 +34,7 @@ Nothing else is numbered: a tool result joins its call's step, and a record
 with no ``message`` (a compaction boundary, an API error) is no step of that
 list. The emitter writes steps the list does not have (an API error, a
 compaction boundary with no summary, a result that names neither a call nor a
-tool, the calls only a record with a repeated ``uuid`` declares); those state
+tool, the calls and results only a record with a repeated ``uuid`` holds); those state
 no number, which is how a reader tells them from the numbered steps.
 
 Pure functions over parsed records: no I/O.

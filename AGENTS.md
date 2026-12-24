@@ -1078,8 +1078,8 @@ project's own, `extensions`.
   `compaction` set, not a user or agent one, and a Codex compaction is one
   step whichever record holds it. A step the v1 conversion made none of (an
   API error, a compaction record with no summary, a result that names
-  neither a call nor a tool, the calls only a Claude Code record with a
-  repeated `uuid` declares, a Codex `compacted` or `error` record, a Codex
+  neither a call nor a tool, the calls and results only a Claude Code record
+  with a repeated `uuid` holds, a Codex `compacted` or `error` record, a Codex
   response with no item a step is made of or that is only calls no output
   answers) is a row of `atif_steps` and of no step-level view, and states no
   number. Every other step with text or a call states one, taken after

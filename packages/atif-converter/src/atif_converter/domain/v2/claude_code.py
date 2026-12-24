@@ -332,6 +332,8 @@ class _Walk:
     #: while it is still the last event written, and the members its step states.
     loose_text: str | None = None
     loose_members: dict[str, Any] = field(default_factory=dict[str, Any])
+    #: The step keys of the record that opened the step ``loose_members`` are of.
+    loose_key: StepKey | None = None
     status: str | None = None
 
     @property
@@ -873,15 +875,19 @@ class _Emitter:
             # Kept with the response's members, so its later events state them again.
             if message_id is not None:
                 kept = walk.members.get(message_id, {})
+                key = self._keys.of_response(message_id, record)
             else:
                 # A record that joins the step before it states that step's keys again.
                 kept = walk.loose_members if joins else {}
                 walk.loose_members = kept
+                if not joins:
+                    walk.loose_key = self._keys.of_response(None, record)
+                key = walk.loose_key
             fresh = self._recorded(placement, when) if MEMBER_RECORDED_TIME not in kept else {}
+            # Every event of the step notes its keys, whichever of them states them.
+            stated = self._key_members(key, event_id)
             if STEP_SESSION_STEP_ID not in kept:
-                fresh.update(
-                    self._key_members(self._keys.of_response(message_id, record), event_id)
-                )
+                fresh.update(stated)
             kept.update(fresh)
             self._add_members(step, fresh if message_id is not None else kept)
         else:

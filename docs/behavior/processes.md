@@ -129,7 +129,7 @@ behind the converter port. The Claude Code steps come first, then what differs f
    trajectory of its own, tied to the call that spawned it. A session none of whose records
    makes a step or an action raises `EmptySessionError`:
    `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:245-261`,
-   `packages/atif-converter/src/atif_converter/domain/v2/claude_code.py:1341`.
+   `packages/atif-converter/src/atif_converter/domain/v2/claude_code.py:1347`.
 4. Count the same records into the census, and derive the `edges.jsonl` lines and the
    `session_events.jsonl` lines from them:
    `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:262-266`,
