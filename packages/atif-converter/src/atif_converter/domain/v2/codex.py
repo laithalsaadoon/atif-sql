@@ -729,6 +729,8 @@ class _Emitter:
         self.event_keys: dict[str, StepKey] = {}
         #: Action id -> the step keys of its call's record, else of the output that answers it.
         self.action_keys: dict[str, StepKey] = {}
+        #: A script's own call -> the script's action id.
+        self._script_of: dict[str, str] = {}
         self._keys = keys
         self._plan = plan
         self._blobs = blobs
@@ -782,6 +784,19 @@ class _Emitter:
         key = self._step_keys.get(position)
         if key is not None:
             self.action_keys.setdefault(str(action["action_id"]), key)
+
+    def action_step_keys(self) -> dict[str, StepKey]:
+        """Each action's step keys once every record is read: a script's own call has its script's.
+
+        A script can be numbered by the output that answers it, which is
+        written after the calls the script made, and its call is of the
+        script's step whichever step its event lands on.
+        """
+        keys = dict(self.action_keys)
+        for action_id, script in self._script_of.items():
+            if script in self.action_keys:
+                keys.setdefault(action_id, self.action_keys[script])
+        return keys
 
     def _stamp(self, value: Any) -> str:
         """``value`` as this record's time: never earlier than the record before it.
@@ -1237,9 +1252,7 @@ class _Emitter:
         outcome = item_outcome(item)
         content = nested_result_content(item)
         action_id = self._plan.action_ids[position]
-        if parent in self.action_keys:
-            # A script's call is of the script's step, whichever step its event lands on.
-            self.action_keys.setdefault(action_id, self.action_keys[parent])
+        self._script_of[action_id] = parent
         end = _from_ms(payload.get("completed_at_ms")) or self._now
         start = _from_ms(payload.get("started_at_ms")) or end
         first, last = _moment(start), _moment(end)
@@ -1573,7 +1586,7 @@ def codex_events(
         converted=frozenset(emitter.converted),
         content_events=emitter.content_events,
         step_keys=emitter.event_keys,
-        action_step_keys=emitter.action_keys,
+        action_step_keys=emitter.action_step_keys(),
     )
 
 

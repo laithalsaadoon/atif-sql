@@ -1902,6 +1902,40 @@ class TestAStepKeepsTheNumberItsRecordsHave:
         assert numbers(holders) == [ours(script)["session_step_id"]]
         assert conversion.findings == ()
 
+    def test_a_scripts_call_is_of_the_scripts_step_when_the_scripts_output_numbers_it(
+        self, tmp_path: Path
+    ) -> None:
+        """The script's ``call_id`` is used again before its output, so the output numbers the script."""
+        rollout = Rollout(usage_records=False)
+        rollout.start_turn()
+        rollout.user("Check the build.")
+        rollout.script(SCRIPT, "call_script")
+        rollout.message("developer", "<permissions>sandboxed</permissions>")
+        rollout.call("exec_command", {"cmd": "make"}, "call_script")
+        rollout.message("developer", "<permissions>sandboxed</permissions>")
+        rollout.command_item("exec-0001", "make test", 0, "ok\n")
+        rollout.output("call_script", "Script completed\nOutput:\nok\n", custom=True)
+        rollout.close("unused", usage_block(900, 30))
+        rollout.assistant("It builds.")
+        rollout.close("unused", usage_block(1100, 9))
+        rollout.complete()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        assert doc.action("exec-0001")["parent_action_id"] == "call_script"
+
+        def holder(action_id: str) -> dict[str, Any]:
+            return next(
+                step
+                for step in agent_steps(doc)
+                if any(action["action_id"] == action_id for action in step.get("actions", []))
+            )
+
+        assert "output" in doc.action("call_script")
+        number = ours(holder("call_script"))["session_step_id"]
+        assert number is not None
+        assert ours(holder("exec-0001"))["session_step_id"] == number
+        assert conversion.findings == ()
+
     def test_a_response_of_calls_no_output_answers_states_no_number(self, tmp_path: Path) -> None:
         """The numbered list has no step for it, so it is a step of the document alone."""
         rollout = Rollout()
