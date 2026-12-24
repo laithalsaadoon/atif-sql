@@ -181,8 +181,8 @@ def _one_script() -> _Rollout:
     rollout.mcp("exec-m1", "store", "db_query", {"sql": "SELECT 1"}, text='[{"1":1}]')
     rollout.mcp(
         "exec-m2",
-        "gateway",
-        "web-retrieval_read_url",
+        "fetch",
+        "read_url",
         {"url": "https://example.com/missing"},
         text="Upstream HTTP error: 404 Not Found",
         is_error=True,
@@ -215,7 +215,7 @@ class TestNestedCalls:
             },
             {
                 "tool_call_id": "exec-m2",
-                "function_name": "mcp__gateway__web-retrieval_read_url",
+                "function_name": "mcp__fetch__read_url",
                 "arguments": {"url": "https://example.com/missing"},
                 "extra": {"nested_in": "call_exec", "via": "exec", "duration_ms": 1000.5},
             },
