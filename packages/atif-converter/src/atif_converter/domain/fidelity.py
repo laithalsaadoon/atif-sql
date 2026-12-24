@@ -76,11 +76,11 @@ class RecordType(Enum):
     #: The name of the agent a session runs as (``agentSetting``), written when
     #: the CLI is started as a named agent (``claude --agent <name>``).
     AGENT_SETTING = "agent-setting"
-    #: A tool call the CLI started: the call's id, the tool's name and input,
-    #: the prompt and the row it follows. Seen in sessions a host starts as a
-    #: named agent. The released binary holds the name from Claude Code
-    #: 2.1.349; which releases write the record is not established. Not read
-    #: (:attr:`FidelityGap.CALL_STARTED_RECORDS_UNREAD`).
+    #: A tool call the CLI started: the call's id, the tool's name and input, the prompt
+    #: and the row it follows. First met in sessions a host starts as a named agent; a
+    #: recording keeps one for a call that writes a file. The released binary holds the
+    #: name from Claude Code 2.1.349; which release first writes it is not established.
+    #: Not read (:attr:`FidelityGap.CALL_STARTED_RECORDS_UNREAD`).
     CALL_STARTED = "call-started"
     OTHER = "other"
 

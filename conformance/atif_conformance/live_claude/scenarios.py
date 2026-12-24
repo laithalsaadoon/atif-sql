@@ -35,8 +35,8 @@ each later one resuming it. ``files`` are written into the project directory
 before the first prompt. ``allowed_tools`` are the tools the CLI may run
 without asking.
 
-Two optional keys are for a scenario that exists to make a release write one
-name. ``"agent"`` starts the CLI as a named agent (``--agent``), which a
+Two optional keys are for a scenario that makes a release write one name.
+``"agent"`` starts the CLI as a named agent (``--agent``), which a
 scenario defines itself with a file under ``.claude/agents/`` in ``files``.
 ``"session_must_hold"`` lists what the session file has to hold once the
 prompts have run, as ``{"record_types": [...], "attachment_types": [...]}``:

@@ -102,8 +102,14 @@ class TestCommittedScenarios:
         keyword = _BY_NAME["ultrathink"]
         assert "ultrathink" in keyword.prompts[0].split(": ", 1)[1], "outside the marker too"
         assert keyword.must_hold_attachment_types == ("ultrathink_effort",)
-        others = [s for s in _SCENARIOS if s.name not in {"named-agent", "ultrathink"}]
-        assert all(scenario.agent is None for scenario in others)
+        # A call that writes a file is the one kind of call a recording keeps a
+        # ``call-started`` record for.
+        assert tools("write-file") == ["Write"]
+        assert _BY_NAME["write-file"].must_hold_record_types == ("call-started",)
+        assert all(s.agent is None for s in _SCENARIOS if s.name != "named-agent")
+        others = [
+            s for s in _SCENARIOS if s.name not in {"named-agent", "ultrathink", "write-file"}
+        ]
         assert not any(
             scenario.must_hold_record_types or scenario.must_hold_attachment_types
             for scenario in others

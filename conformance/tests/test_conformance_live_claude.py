@@ -38,6 +38,7 @@ from atif_conformance.live_claude.recorder import (
     model_ran_as,
     names_written,
     prompt_command,
+    record,
 )
 from atif_conformance.live_claude.scenarios import SCENARIO_DIRECTORY, load_scenarios
 from atif_conformance.live_claude.standin import Exchange, Kind
@@ -168,11 +169,15 @@ class TestRecording:
         found = recorded.found
         blocks: list[dict[str, Any]] = []
         write_kinds: list[str] = []
+        started: list[tuple[str, str]] = []
         for file in found.files:
             for line in file.path.read_text("utf-8").splitlines():
                 record = json.loads(line)
                 if "toolResultWriteKind" in record:
                     write_kinds.append(record["toolResultWriteKind"])
+                if record["type"] == "call-started":
+                    started.append((record["name"], record["toolUseId"]))
+                    continue
                 if "message" not in record:
                     # What the named-agent and the keyword scenarios add to a session.
                     assert record["type"] in {"agent-setting", "attachment"}
@@ -183,6 +188,12 @@ class TestRecording:
         assert kinds == {"text", "thinking", "tool_use", "tool_result"}
         # The write-file scenario's one Write call makes a file, and its result record says so.
         assert write_kinds == ["create"]
+        # That call is the one the CLI leaves a ``call-started`` record for.
+        written = [
+            block for block in blocks if block["type"] == "tool_use" and block["name"] == "Write"
+        ]
+        assert started == [("Write", block["id"]) for block in written]
+        assert len(started) == 1
         assert {block["name"] for block in blocks if block["type"] == "tool_use"} == {
             "Read",
             "Write",
@@ -541,6 +552,37 @@ class TestNotRun:
             (f"{SCENARIO_DIRECTORY}/08-named-agent.json", "session_must_hold"),
             ("conformance/atif_conformance/live_claude/recorder.py", "prompt_command"),
         ]
+
+    def test_a_cli_that_stops_writing_the_record_of_a_call_that_writes_a_file(
+        self, tmp_path: Path
+    ) -> None:
+        options = _options(tmp_path, mode="no-call-started")
+        outcome = _not_run(live_claude.SOURCE.collect(options))
+        assert outcome.reason.startswith(
+            "scenario write-file: the session the CLI wrote holds no record type `call-started`"
+        )
+        assert [(fix.file, fix.where) for fix in outcome.fix_here] == [
+            (f"{SCENARIO_DIRECTORY}/11-write-file.json", "session_must_hold"),
+            ("conformance/atif_conformance/live_claude/recorder.py", "prompt_command"),
+        ]
+
+    def test_a_call_never_made_is_reported_before_the_record_it_would_leave(
+        self, tmp_path: Path
+    ) -> None:
+        """A release that never calls ``Write`` wrote no record for the call either.
+
+        The turn the CLI left out is what the row names, and not the missing record.
+        """
+        fake = write_fake_claude(tmp_path / "bin", mode="skips-tools")
+        tree = Tree(tmp_path / "work")
+        tree.create()
+        written = [scenario for scenario in _SCENARIOS if scenario.name == "write-file"]
+        with pytest.raises(RecordingError) as raised:
+            record(str(fake), written, tree)
+        assert raised.value.reason.startswith(
+            "scenario write-file: the CLI never asked for turn(s) 2 of the script "
+            "`conformance scenario write-file` (2 turn(s))"
+        )
 
     def test_what_a_session_must_hold_is_read_off_its_records(self, tmp_path: Path) -> None:
         session = tmp_path / "s.jsonl"
