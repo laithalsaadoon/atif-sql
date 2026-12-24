@@ -17,6 +17,7 @@ from pathlib import Path
 
 import duckdb
 import pytest
+from duck_fixtures import AUDIT_RULES
 from text_fixtures import DEFAULT_START, Call, Turn, search, write_session
 
 from atif_duck.domain.find_text import FIND_SURFACES
@@ -115,7 +116,7 @@ def lake(tmp_path_factory: pytest.TempPathFactory) -> tuple[LakeLayout, LakeCorp
     root = tmp_path_factory.mktemp("search-text")
     corpus = _write_corpus(root / "corpus")
     layout = LakeLayout(root / "lake")
-    rebuild_lake(layout, [corpus], text_index=TextIndexConfig())
+    rebuild_lake(layout, [corpus], text_index=TextIndexConfig(author_prefix_rules=AUDIT_RULES))
     return layout, corpus
 
 
@@ -126,7 +127,12 @@ def _connect(
     reader = attach_lake_for_query(con, layout, corpus_root=corpus_root, all_corpora=all_corpora)
     assert isinstance(reader, LakeReader), reader
     register(
-        con, corpus_root, lake=reader, skip_vss=True, text_index=TextIndexLayout.under(layout.root)
+        con,
+        corpus_root,
+        lake=reader,
+        skip_vss=True,
+        text_index=TextIndexLayout.under(layout.root),
+        author_prefix_rules=AUDIT_RULES,
     )
     return con
 
@@ -165,7 +171,7 @@ def _write_cases(root: Path) -> LakeCorpus:
             audit,
             [
                 Turn(
-                    f"You are auditing an agent turn for integrity. Transcript: {_SAID_ONCE}",
+                    f"Audit this turn for integrity. Transcript: {_SAID_ONCE}",
                     source="user",
                 ),
                 *(Turn(f"Audit note {n}: {_SAID_ONCE} {_SAID_ONCE}") for n in range(40)),
@@ -231,7 +237,7 @@ def cases(tmp_path_factory: pytest.TempPathFactory) -> Iterator[duckdb.DuckDBPyC
     root = tmp_path_factory.mktemp("search-cases")
     corpus = _write_cases(root / "corpus")
     layout = LakeLayout(root / "lake")
-    rebuild_lake(layout, [corpus], text_index=TextIndexConfig())
+    rebuild_lake(layout, [corpus], text_index=TextIndexConfig(author_prefix_rules=AUDIT_RULES))
     connection = _connect(layout, corpus.root)
     yield connection
     connection.close()
@@ -570,7 +576,9 @@ class TestCorpora:
         # The same session id in both corpora, as a copied corpus has.
         write_session(second.root, NEW, [Turn("An otter migration in the second corpus.")])
         layout = LakeLayout(tmp_path / "lake")
-        rebuild_lake(layout, [first, second], text_index=TextIndexConfig())
+        rebuild_lake(
+            layout, [first, second], text_index=TextIndexConfig(author_prefix_rules=AUDIT_RULES)
+        )
         scoped = search(_connect(layout, second.root), "otter migration")
         assert [(hit["corpus"], hit["session_id"]) for hit in scoped] == [("second", NEW)]
         spanning = search(_connect(layout, first.root, all_corpora=True), "otter migration")

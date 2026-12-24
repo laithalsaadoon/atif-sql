@@ -381,27 +381,25 @@ def test_a_turn_audit_is_left_out_and_stamped_without_a_call(root: Path) -> None
     write_session(
         root,
         AUDIT,
-        [("user", "You are auditing an agent turn. Decide."), ("agent", '{"ok": true}')],
+        [("user", "Audit this turn. Decide."), ("agent", '{"ok": true}')],
         day=23,
     )
     settings = _settings(root, review_route="steps")
     provider = FakeProvider()
     assert _review(settings, provider) == 1
     assert {row["session_id"] for row in _rows(settings, "reviews")} == {JOB}
-    assert all("auditing an agent turn" not in prompt for _, prompt in provider.calls)
+    assert all("Audit this turn" not in prompt for _, prompt in provider.calls)
     # Stamped, so the next run doesn't load it again to learn its kind.
     assert load_as_map(settings.layout().state_db_path, PIPELINE).keys() == {JOB, AUDIT}
 
     kept = _settings(root, review_route="steps", review_skip_kinds="")
-    write_session(
-        root, AUDIT, [("user", "You are auditing an agent turn. Go."), ("agent", "x")], 24
-    )
+    write_session(root, AUDIT, [("user", "Audit this turn. Go."), ("agent", "x")], 24)
     _review(kept, provider)
     assert AUDIT in {row["session_id"] for row in _rows(kept, "reviews")}
 
 
 def test_the_session_cap_is_spent_on_sessions_a_review_reads(root: Path) -> None:
-    write_session(root, AUDIT, [("user", "You are auditing an agent turn."), ("agent", "x")], 23)
+    write_session(root, AUDIT, [("user", "Audit this turn."), ("agent", "x")], 23)
     settings = _settings(root, review_route="steps", llm_max_sessions_per_run=1)
     # The audit is newer, so it's walked first; it doesn't use up the cap.
     assert _review(settings, FakeProvider()) == 1

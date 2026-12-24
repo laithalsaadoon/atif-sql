@@ -1021,6 +1021,14 @@ def shared_lakes_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return tmp_path_factory.mktemp("shared-lakes")
 
 
+#: The opening of the audit prompt these tests' installation names, and the rule
+#: that names it (what ``ATIF_SQL_AUTHOR_PREFIX_RULES`` holds): no built-in
+#: rule gives ``audit_prompt``, so a session is a ``turn_audit`` only under a
+#: configured one.
+AUDIT_PROMPT = "Audit this turn"
+AUDIT_RULES: tuple[tuple[str, str], ...] = (("audit_prompt", AUDIT_PROMPT),)
+
+
 def register_via(
     con: Any, corpus_root: Path, read_path: str, *, lakes_dir: Path | None = None, **kwargs: Any
 ) -> Any:

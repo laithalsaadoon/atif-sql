@@ -32,12 +32,14 @@ from loguru import logger
 from atif_duck.domain.authorship import (
     INTERRUPT_PREDICATE_SQL,
     SESSION_KIND_CASE_SQL,
-    STEP_AUTHOR_CASE_SQL,
     USER_STEP_AUTHOR_SQL,
+    step_author_case_sql,
 )
 from atif_duck.domain.sql_literal import SqlFragment
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     import duckdb
 
 #: Leading ``{"ok": true`` / ``{"ok": false`` on an audit verdict, allowing a
@@ -115,11 +117,15 @@ def session_outcomes_select(steps: SqlFragment) -> SqlFragment:
     )
 
 
-def register_authorship(con: duckdb.DuckDBPyConnection) -> None:
+def register_authorship(
+    con: duckdb.DuckDBPyConnection, author_prefix_rules: Sequence[tuple[str, str]] = ()
+) -> None:
     """Create ``step_author``, its three views, then ``session_briefs``.
 
     In order: ``step_author``, ``user_steps``, ``human_turns``,
-    ``session_outcomes``, ``session_briefs``.
+    ``session_outcomes``, ``session_briefs``. ``author_prefix_rules`` is the
+    installation's own rules (``ATIF_SQL_AUTHOR_PREFIX_RULES``), which the
+    macro tries before the built-in table.
 
     Raises
     ------
@@ -127,7 +133,10 @@ def register_authorship(con: duckdb.DuckDBPyConnection) -> None:
         If any DDL fails (register-or-fail-loud).
     """
     try:
-        con.execute(f"CREATE OR REPLACE MACRO step_author(src, msg) AS ({STEP_AUTHOR_CASE_SQL});")
+        con.execute(
+            "CREATE OR REPLACE MACRO step_author(src, msg) AS "
+            f"({step_author_case_sql(author_prefix_rules)});"
+        )
 
         # Every user-role step, sidechain included (flagged), with its author.
         # The text rules decide first; what the converter recorded about the

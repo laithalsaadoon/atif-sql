@@ -34,6 +34,7 @@ from typing import Any
 
 import duckdb
 import pytest
+from duck_fixtures import AUDIT_RULES
 from test_vss import write_lance_rows
 from text_fixtures import DEFAULT_START, Call, Turn, write_session
 
@@ -146,9 +147,7 @@ def _write_corpus(root: Path) -> tuple[LakeCorpus, Path]:
         root,
         AUDIT,
         [
-            Turn(
-                f"You are auditing an agent turn for integrity. Transcript: {_SAID}", source="user"
-            ),
+            Turn(f"Audit this turn for integrity. Transcript: {_SAID}", source="user"),
             Turn('{"ok": true}'),
         ],
         start=DEFAULT_START + timedelta(days=3),
@@ -223,6 +222,7 @@ def _connect(
         lance_uri=store,
         lance_uris=stores,
         text_index=TextIndexLayout.under(layout.root),
+        author_prefix_rules=AUDIT_RULES,
     )
     return con
 
@@ -232,7 +232,7 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> tuple[LakeLayout, LakeCor
     root = tmp_path_factory.mktemp("hybrid")
     corpus, store = _write_corpus(root / "corpus")
     layout = LakeLayout(root / "lake")
-    rebuild_lake(layout, [corpus], text_index=TextIndexConfig())
+    rebuild_lake(layout, [corpus], text_index=TextIndexConfig(author_prefix_rules=AUDIT_RULES))
     return layout, corpus, store
 
 
@@ -607,7 +607,7 @@ def test_a_step_from_a_session_the_index_has_not_taken_is_not_counted_as_holding
     """What the lexical arm could not look at is taken one place behind its dense rank."""
     corpus, store = _write_corpus(tmp_path / "corpus")
     layout = LakeLayout(tmp_path / "lake")
-    rebuild_lake(layout, [corpus], text_index=TextIndexConfig())
+    rebuild_lake(layout, [corpus], text_index=TextIndexConfig(author_prefix_rules=AUDIT_RULES))
     text_dir = TextIndexLayout.under(layout.root).text_dir
     writer = duckdb.connect()
     writer.execute("LOAD lance")
@@ -645,7 +645,9 @@ def test_every_corpus_names_each_hits_corpus_in_both_arms(tmp_path: Path) -> Non
     )
     second = LakeCorpus(root=second_root, agent="claude-code")
     layout = LakeLayout(tmp_path / "lake")
-    rebuild_lake(layout, [first, second], text_index=TextIndexConfig())
+    rebuild_lake(
+        layout, [first, second], text_index=TextIndexConfig(author_prefix_rules=AUDIT_RULES)
+    )
     con = _connect(layout, first.root, None, all_corpora=True, stores=[first_store, second_store])
     hits = hybrid(con, "cache", CACHING, 30)
     by_corpus = {hit["corpus"] for hit in hits}

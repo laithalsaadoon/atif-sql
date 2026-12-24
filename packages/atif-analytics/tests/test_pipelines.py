@@ -313,7 +313,7 @@ def _add_non_interactive_sessions(settings: AnalyticsSettings) -> None:
         settings.corpus_root,
         AUDIT_SID,
         [
-            ("user", "You are auditing an agent turn for integrity. Transcript follows."),
+            ("user", "Audit this turn for integrity. Transcript follows."),
             ("agent", '{"ok": true}'),
         ],
         day=25,
@@ -360,7 +360,7 @@ def test_turn_audits_and_one_shot_jobs_are_never_billed(
     )
     prompts = [p for _, p in provider.calls]
     assert len(prompts) == 2
-    assert not any("auditing an agent turn" in p or "nightly report" in p for p in prompts)
+    assert not any("Audit this turn" in p or "nightly report" in p for p in prompts)
     pipeline = "classify" if run_stage is classify_sessions else "conflicts"
     stamped = set(load_as_map(ports["state_db"], pipeline))
     assert {AUDIT_SID, ONE_SHOT_SID} <= stamped

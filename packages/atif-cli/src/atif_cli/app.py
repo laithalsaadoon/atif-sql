@@ -2430,6 +2430,7 @@ def query(
                     text_index=text_index_layout() if reads_text_index else None,
                     stage_workers=_stage_workers(),
                     stage_worker_setup=worker_log_setup,
+                    author_prefix_rules=_author_prefix_rules(),
                     stage_dir=spill_dir / "stage",
                 )
                 _harden_query_connection(
@@ -2755,6 +2756,13 @@ def _stage_workers() -> int:
     return LakeSettings().lake_stage_workers
 
 
+def _author_prefix_rules() -> tuple[tuple[str, str], ...]:
+    """The installation's own author rules (``ATIF_SQL_AUTHOR_PREFIX_RULES``), for a registration."""
+    from atif_duck.infrastructure.lake_settings import LakeSettings
+
+    return LakeSettings().author_prefix_rules
+
+
 def _sessions_named(corpus_root: Path, session: str | None) -> list[str] | None:
     """The session directories whose name starts with ``session``; ``None`` for the whole corpus."""
     if session is None:
@@ -2885,6 +2893,7 @@ def registered_connection(
                         stage_workers=_stage_workers(),
                         stage_worker_setup=worker_log_setup,
                         stage_dir=spill_dir / "stage",
+                        author_prefix_rules=_author_prefix_rules(),
                     )
                 else:
                     sources = register(
@@ -2897,6 +2906,7 @@ def registered_connection(
                         stage_workers=_stage_workers(),
                         stage_worker_setup=worker_log_setup,
                         stage_dir=spill_dir / "stage",
+                        author_prefix_rules=_author_prefix_rules(),
                     )
             except REGISTRATION_ERRORS as exc:
                 err = _per_session_memory_hint(classify_registration_error(exc), exc, lake_reader)
@@ -3240,6 +3250,7 @@ def _analyze_source(corpus_root: Path, *, lake: bool) -> Any:
             memory_limit_bytes=query_memory_limit_bytes(),
             stage_workers=lake_settings.lake_stage_workers,
             stage_worker_setup=worker_log_setup,
+            author_rules=lake_settings.author_prefix_rules,
         )
         if isinstance(opened, LakeSessionSource):
             return opened
@@ -3251,6 +3262,7 @@ def _analyze_source(corpus_root: Path, *, lake: bool) -> Any:
         memory_limit_bytes=query_memory_limit_bytes(),
         stage_workers=lake_settings.lake_stage_workers,
         stage_worker_setup=worker_log_setup,
+        author_rules=lake_settings.author_prefix_rules,
     )
 
 
@@ -3979,6 +3991,7 @@ def search(
                 lake=lake_reader,
                 lance_uris=stores,
                 text_index=text_index,
+                author_prefix_rules=_author_prefix_rules(),
             )
         except REGISTRATION_ERRORS as exc:
             err = classify_registration_error(exc)

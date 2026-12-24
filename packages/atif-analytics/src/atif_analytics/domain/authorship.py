@@ -18,7 +18,12 @@ rendered transcript's role labels, and the session-kind gate every pipeline
 applies before it spends anything.
 
 Matching is a prefix test over the message with leading whitespace
-stripped; first rule wins; an empty message is ``harness``.
+stripped; first rule wins; an empty message is ``harness``. The table holds
+the openings Claude Code and Codex write themselves. An installation names
+the openings its own tooling writes in ``ATIF_SQL_AUTHOR_PREFIX_RULES``, and
+those rules are tried first (:func:`prefix_rules`): no built-in rule gives
+``audit_prompt``, so a session is a ``turn_audit`` only where a configured
+rule says which opening an audit prompt has.
 :func:`step_author` sees only source and text, like the SQL macro.
 :func:`user_step_author` is the whole decision for a user step, the one
 atif-duck's ``user_steps.author`` makes: a step flagged
@@ -39,7 +44,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Sequence
 
 AUTHOR_VALUES: tuple[str, ...] = (
     "human",
@@ -52,13 +57,10 @@ AUTHOR_VALUES: tuple[str, ...] = (
 #: Characters stripped from the left of a message before matching.
 AUTHOR_STRIP_CHARS: str = " \t\r\n"
 
-#: ``(author, prefix)``, first match wins. Every prefix was read off real
-#: Claude Code and Codex corpora in September 2026 as a most-common opening of
-#: user-role steps; the comment beside each says what writes it.
+#: ``(author, prefix)``, first match wins. Each prefix is the opening of a
+#: text Claude Code or Codex writes in the user role; the comment beside each
+#: says what writes it. Rules an installation configures come before these.
 AUTHOR_PREFIX_RULES: tuple[tuple[str, str], ...] = (
-    # An automated review session: a hook that audits another agent's turn
-    # opens a fresh session whose whole content is its prompt and a verdict.
-    ("audit_prompt", "You are auditing an agent turn"),
     # Claude Code Stop / SubagentStop hooks that blocked the agent's stop.
     ("stop_hook", "Stop hook feedback"),
     ("stop_hook", "SubagentStop hook feedback"),
@@ -143,18 +145,26 @@ HUMAN_META_PREFIXES: tuple[str, ...] = (
 SessionKind = Literal["interactive", "one_shot_job", "turn_audit"]
 
 
-def step_author(source: str, message: str | None) -> str | None:
+def prefix_rules(configured: Sequence[tuple[str, str]] = ()) -> tuple[tuple[str, str], ...]:
+    """The rules in force, first match wins: the configured ones, then the built-in table."""
+    return (*configured, *AUTHOR_PREFIX_RULES)
+
+
+def step_author(
+    source: str, message: str | None, configured: Sequence[tuple[str, str]] = ()
+) -> str | None:
     """The author label for one step; ``None`` when ``source`` is not ``user``.
 
     ``source`` is the ATIF ``Step.source`` (``user`` / ``agent`` /
-    ``system``). Mirrors atif-duck's ``step_author(src, msg)`` macro.
+    ``system``). Mirrors atif-duck's ``step_author(src, msg)`` macro, and
+    ``configured`` is the installation's own rules, as the macro takes them.
     """
     if source != "user":
         return None
     text = (message or "").lstrip(AUTHOR_STRIP_CHARS)
     if not text:
         return "harness"
-    for author, prefix in AUTHOR_PREFIX_RULES:
+    for author, prefix in prefix_rules(configured):
         if text.startswith(prefix):
             return author
     return "human"
@@ -166,6 +176,7 @@ def user_step_author(
     is_compact_summary: bool = False,
     origin: str | None = None,
     is_meta: bool = False,
+    configured: Sequence[tuple[str, str]] = (),
 ) -> str:
     """The author label for one USER step, from its text and what its record said.
 
@@ -179,7 +190,7 @@ def user_step_author(
     """
     if is_compact_summary:
         return "harness"
-    text_author = step_author("user", message)
+    text_author = step_author("user", message, configured)
     if text_author is not None and text_author != "human":
         return text_author
     if origin is not None and origin != HUMAN_ORIGIN:
@@ -232,6 +243,7 @@ __all__ = [
     "SessionKind",
     "is_interrupt",
     "kind_of",
+    "prefix_rules",
     "session_kind",
     "step_author",
     "user_step_author",

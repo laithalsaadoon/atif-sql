@@ -127,7 +127,10 @@ what a human typed. It reads only `steps`, so it registers on every corpus
 - `step_author(src, msg)` returns `human`, `stop_hook`,
   `task_notification`, `harness`, or `audit_prompt`, and NULL for a step
   that isn't a user step. It's a prefix match after stripping leading
-  space, tab, CR and LF; the first rule that matches wins.
+  space, tab, CR and LF; the first rule that matches wins. The built-in
+  rules are the openings Claude Code and Codex write; the rules in
+  `ATIF_SQL_AUTHOR_PREFIX_RULES` come first, and only one of those gives
+  `audit_prompt`.
 - `user_steps` has one row per user step, sidechains included:
   `session_id`, `step_id`, `ts`, `uuid`, `is_sidechain`,
   `is_compact_summary`, `author`, `message`, `origin`, `is_meta`. A

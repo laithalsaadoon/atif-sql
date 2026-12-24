@@ -91,10 +91,10 @@ def test_find_and_sessions_leave_the_same_sessions_out(
         for line in run_json(capsys, sessions, corpus_root=listing_corpus)["sessions"]
     }
     assert AUDIT.session_id not in listed
-    found = run_json(capsys, find, "auditing", corpus_root=listing_corpus, since="all")
+    found = run_json(capsys, find, "integrity", corpus_root=listing_corpus, since="all")
     assert found["hits"] == []
     assert found["query"]["excluded_kinds"] == ["turn_audit"]
-    asked = run_json(capsys, find, "auditing", corpus_root=listing_corpus, since="all", kind="all")
+    asked = run_json(capsys, find, "integrity", corpus_root=listing_corpus, since="all", kind="all")
     assert {hit["session_id"] for hit in asked["hits"]} == {AUDIT.session_id}
     everything = run_json(capsys, sessions, corpus_root=listing_corpus, kind="all")
     assert AUDIT.session_id in {line["session_id"] for line in everything["sessions"]}

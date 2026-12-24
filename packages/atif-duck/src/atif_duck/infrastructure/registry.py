@@ -2233,6 +2233,7 @@ def register(
     stage_workers: int = 1,
     stage_worker_setup: Callable[[], None] | None = None,
     stage_dir: Path | None = None,
+    author_prefix_rules: Sequence[tuple[str, str]] = (),
 ) -> RawSources:
     """Register raw readers, views, VSS, and macros over ``corpus_root``, in order.
 
@@ -2305,6 +2306,10 @@ def register(
         Without a lake: how many processes stage a corpus large enough to
         repay a pool, what each runs first, and the directory the sessions
         are staged under (:func:`register_raw`).
+    author_prefix_rules
+        The installation's own author rules (``ATIF_SQL_AUTHOR_PREFIX_RULES``),
+        which ``step_author`` tries before the built-in table
+        (:func:`~atif_duck.infrastructure.authorship.register_authorship`).
 
     Raises
     ------
@@ -2346,7 +2351,7 @@ def register(
             expected_dim=expected_dim,
         )
     register_macros(con, pricing=pricing, skip_vss=skip_vss)
-    register_authorship(con)
+    register_authorship(con, author_prefix_rules)
     register_find_text(con)
     registered = register_analytics(con, *analytics_roots(corpus_root, lake))
     register_analytics_macros(con, registered)

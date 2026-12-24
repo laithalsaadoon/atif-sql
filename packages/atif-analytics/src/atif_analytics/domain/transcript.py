@@ -62,7 +62,7 @@ from typing import TYPE_CHECKING
 from atif_analytics.domain.authorship import SessionKind, kind_of, user_step_author
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Sequence
 
 #: Default per-``tool_use`` args preview length.
 TOOL_INPUT_PREVIEW_CHARS: int = 400
@@ -229,6 +229,7 @@ def step_event(
     tool_call_ids: Iterable[str | None] = (),
     origin: object = None,
     is_meta: bool = False,
+    author_prefix_rules: Sequence[tuple[str, str]] = (),
 ) -> StepEvent:
     """Project one ATIF step's values into a :class:`StepEvent`: the rules both sources share.
 
@@ -247,7 +248,9 @@ def step_event(
     * the author label is derived in :class:`StepEvent` from the role, the
       text and the step's marks. ``origin`` is kept when it is a string (the
       lake's column and the converter's ``extra.origin``); any other value
-      names no origin.
+      names no origin. With ``author_prefix_rules`` (the installation's own
+      rules, ``ATIF_SQL_AUTHOR_PREFIX_RULES``) a user step is labelled here,
+      under those rules first.
     * ``agent_id`` is kept when it is a non-empty string, and ``tool_call_ids``
       (one per call, in call order) spell an absent id as ``""``.
     """
@@ -269,6 +272,18 @@ def step_event(
         results.append((str(call_id or ""), content_str or ""))
         result_errors.append(bool(is_error))
         has_error = has_error or is_error
+    kept_origin = origin if isinstance(origin, str) else None
+    author = (
+        user_step_author(
+            text or "",
+            is_compact_summary=is_compact_summary,
+            origin=kept_origin,
+            is_meta=is_meta,
+            configured=author_prefix_rules,
+        )
+        if author_prefix_rules and raw_source == "user"
+        else None
+    )
     return StepEvent(
         ts=format_step_ts(ts),
         role="assistant" if raw_source == "agent" else (raw_source or "unknown"),
@@ -279,10 +294,11 @@ def step_event(
         has_error_result=has_error,
         tool_calls=calls,
         tool_results=results,
+        author=author,
         agent_id=agent_id if isinstance(agent_id, str) and agent_id else None,
         tool_call_ids=[str(call_id or "") for call_id in tool_call_ids],
         tool_result_errors=result_errors,
-        origin=origin if isinstance(origin, str) else None,
+        origin=kept_origin,
         is_meta=is_meta,
     )
 

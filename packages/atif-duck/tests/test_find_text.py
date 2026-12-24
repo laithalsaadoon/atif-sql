@@ -20,7 +20,7 @@ from typing import Any
 
 import duckdb
 import pytest
-from duck_fixtures import READ_PATHS, register_via
+from duck_fixtures import AUDIT_RULES, READ_PATHS, register_via
 
 from atif_duck.domain.authorship import SESSION_KIND_CASE_SQL
 from atif_duck.domain.catalog import DESCRIPTIONS
@@ -178,7 +178,7 @@ def build_find_corpus(root: Path) -> Path:
                 1,
                 day,
                 "user",
-                "You are auditing an agent turn for integrity. Transcript: "
+                "Audit this turn for integrity. Transcript: "
                 "fix the Docker build timeout on the runner.",
             ),
             _step(2, day, "agent", '{"ok": true}'),
@@ -208,7 +208,7 @@ def con(
 ) -> duckdb.DuckDBPyConnection:
     root = build_find_corpus(tmp_path_factory.mktemp("find-text"))
     connection = duckdb.connect()
-    register_via(connection, root, str(request.param))
+    register_via(connection, root, str(request.param), author_prefix_rules=AUDIT_RULES)
     return connection
 
 

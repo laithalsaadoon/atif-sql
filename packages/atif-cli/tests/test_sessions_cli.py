@@ -93,6 +93,26 @@ class TestListing:
         assert _ids(audits) == [AUDIT.session_id]
         assert audits["filters"]["excluded_kinds"] == []
 
+    def test_with_no_rule_configured_an_audit_prompt_is_a_job(
+        self,
+        listing_corpus: Path,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """No built-in rule knows how an audit prompt opens: unset, that session is a job.
+
+        ``ATIF_SQL_AUTHOR_PREFIX_RULES`` is what names the opening, and this
+        package's tests run with it set.
+        """
+        monkeypatch.delenv("ATIF_SQL_AUTHOR_PREFIX_RULES")
+        payload = run_json(capsys, sessions, corpus_root=listing_corpus)
+        kinds = {line["session_id"]: line["kind"] for line in payload["sessions"]}
+        assert kinds[AUDIT.session_id] == "one_shot_job"
+        assert (
+            run_json(capsys, sessions, corpus_root=listing_corpus, kind="turn_audit")["sessions"]
+            == []
+        )
+
     def test_a_line_carries_start_kind_steps_cost_cwd_and_ref(
         self, listing_corpus: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
