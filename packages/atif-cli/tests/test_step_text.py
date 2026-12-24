@@ -225,10 +225,11 @@ SEVERAL: Final[list[tuple[str, str]]] = [
 FIXTURES: Final[list[tuple[str, str]]] = [
     *((CLAUDE, name) for name in claude.FIXTURES),
     *((CODEX, name) for name in codex.ROLLOUTS),
+    *((CODEX, name) for name in several.REPEATED_USAGE),
 ]
 _SESSIONS: Final[dict[str, dict[str, Any]]] = {
     CLAUDE: {**claude.FIXTURES, **several.SESSIONS},
-    CODEX: {**codex.ROLLOUTS, **several.ROLLOUTS},
+    CODEX: {**codex.ROLLOUTS, **several.ROLLOUTS, **several.REPEATED_USAGE},
 }
 
 

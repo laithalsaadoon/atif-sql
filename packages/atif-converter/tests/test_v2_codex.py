@@ -1265,6 +1265,87 @@ class TestTokens:
         assert second["metrics"]["input_tokens"] == 40
         assert ours(second) == {"response_without_items": True}
 
+    @pytest.mark.parametrize("place", ["after_its_record", "after_its_event", "after_the_output"])
+    @pytest.mark.parametrize("again", [usage_block(1000, 50), usage_block(1000, 55)])
+    def test_a_usage_record_written_again_for_an_ended_response_ends_nothing(
+        self, tmp_path: Path, place: str, again: dict[str, int]
+    ) -> None:
+        """One ``response_id`` in two records, no item between them: the response is one step, counted once."""
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Run the tests.")
+        rollout.assistant("Running them now.", phase="commentary")
+        rollout.call("exec_command", {"cmd": "make test"}, "call_test")
+        rollout.respond("resp_1", usage_block(1000, 50))
+        repeat = {"response_id": "resp_1", "turn_id": "turn-1", "usage": dict(again)}
+        if place == "after_its_record":
+            rollout.add("token_usage_record", repeat)
+        rollout.token_count()
+        if place == "after_its_event":
+            rollout.add("token_usage_record", repeat)
+        rollout.output("call_test", "Process exited with code 0\nOutput:\nok\n")
+        if place == "after_the_output":
+            rollout.add("token_usage_record", repeat)
+        rollout.assistant("All tests pass.")
+        rollout.close("resp_2", usage_block(1100, 10))
+        rollout.complete()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        first, second = agent_steps(doc)
+        assert step_text(first) == "Running them now."
+        assert [action["action_id"] for action in first["actions"]] == ["call_test"]
+        assert ours(first)["session_step_id"] == 2
+        assert "response_without_items" not in ours(first)
+        assert (
+            first["metrics"]
+            | {
+                "response_id": "resp_1",
+                "input_tokens": 1000,
+                "output_tokens": 50,
+            }
+            == (first["metrics"])
+        )
+        assert (step_text(second), ours(second)["session_step_id"]) == ("All tests pass.", 3)
+        totals = doc.root["final_metrics"]
+        assert (totals["total_input_tokens"], totals["total_output_tokens"]) == (2100, 60)
+        assert totals["total_llm_calls"] == 2
+        assert conversion.findings == ()
+
+    def test_a_usage_record_that_repeats_a_response_id_after_new_items_ends_their_call(
+        self, tmp_path: Path
+    ) -> None:
+        """The second call is a step of its own with its usage, and the id names the first alone."""
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Run the tests.")
+        rollout.assistant("Running them now.", phase="commentary")
+        rollout.call("exec_command", {"cmd": "make test"}, "call_test")
+        rollout.close("resp_1", usage_block(1000, 50, cached=900))
+        rollout.output("call_test", "Process exited with code 0\nOutput:\nok\n")
+        rollout.assistant("All tests pass.")
+        rollout.close("resp_1", usage_block(400, 10, cache_write=None))
+        rollout.complete()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        first, second = agent_steps(doc)
+        assert (step_text(first), ours(first)["session_step_id"]) == ("Running them now.", 2)
+        assert (first["metrics"]["response_id"], first["metrics"]["input_tokens"]) == (
+            "resp_1",
+            1000,
+        )
+        assert (step_text(second), ours(second)["session_step_id"]) == ("All tests pass.", 3)
+        assert (second["metrics"]["input_tokens"], second["metrics"]["output_tokens"]) == (400, 10)
+        assert "response_id" not in second["metrics"]
+        assert (first["metrics"]["cache_read_tokens"], second["metrics"]["cache_read_tokens"]) == (
+            900,
+            0,
+        )
+        totals = doc.root["final_metrics"]
+        assert (totals["total_input_tokens"], totals["total_output_tokens"]) == (1400, 60)
+        assert totals["total_llm_calls"] == 2
+        assert conversion.findings == ()
+        assert conversion.is_clean
+
     @pytest.mark.parametrize("item", ["tool_search_call", "local_shell_call"])
     def test_a_token_count_with_no_modeled_item_is_a_step_of_its_own(
         self, tmp_path: Path, item: str

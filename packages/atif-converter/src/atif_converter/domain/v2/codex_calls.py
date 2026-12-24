@@ -12,7 +12,12 @@ provider's ``response_id`` and is written when the response ends, after the
 items of that response. Every reasoning item, assistant message and tool call
 since the previous call ended gets that id, so the consolidator puts them in
 one step however the records interleave. A rollout without those records
-gets no response id: nothing is invented.
+gets no response id: nothing is invented. A response id names one response.
+A record that states the id of a response an earlier record ended is that
+response's record written again when no item waits, and it ends nothing: the
+first record's usage stands. With items waiting it ends their call like any
+other record and states no response id for it, so the consolidator keeps the
+two calls apart.
 
 **Where a model call ends, and its usage.** A call ends at its
 ``token_usage_record``, or, where no record ends it, at the first
@@ -383,6 +388,8 @@ class _Planner:
         self._awaiting_event: list[int] = []
         #: The usage the last ``token_usage_record`` stated, or what replaced it.
         self._record_usage: Any = None
+        #: The response ids the closings so far carry.
+        self._closed_ids: set[str] = set()
 
     def _unique(self, wanted: str) -> str:
         """``wanted``, or ``wanted#<n>`` for the first *n* from 2 that names no action yet.
@@ -508,6 +515,7 @@ class _Planner:
         )
         self.plan.closings[position] = closing
         if response_id is not None:
+            self._closed_ids.add(response_id)
             for pending in self._pending:
                 self.plan.response_ids[pending] = response_id
             for action_id in self._pending_actions:
@@ -519,8 +527,13 @@ class _Planner:
     def usage_record(self, position: int, payload: dict[str, Any]) -> None:
         if not isinstance(payload.get("usage"), dict):
             return
+        response_id = _text(payload.get("response_id"))
+        if response_id in self._closed_ids:
+            if not self._pending:
+                return
+            response_id = None
         self._record_usage = payload.get("usage")
-        closing = self._close(position, _text(payload.get("response_id")), self._record_usage)
+        closing = self._close(position, response_id, self._record_usage)
         self._record_closed = (position, closing)
         self._awaiting_event.append(position)
 

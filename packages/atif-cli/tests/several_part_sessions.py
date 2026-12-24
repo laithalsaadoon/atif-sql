@@ -18,6 +18,10 @@ by hand with the converter's own fixture builders
 * a Claude Code transcript in which one ``message.id`` is on two sibling
   paths, so the response is one numbered step and two steps of the document.
 
+Beside them, Codex rollouts that write the ``token_usage_record`` of one
+response twice (:data:`REPEATED_USAGE`): the response is one numbered step and
+one step of the document, wherever the second record sits.
+
 Not a test module: the tests that hold these shapes import it.
 """
 
@@ -99,6 +103,45 @@ def usage_at_the_end_of_a_turn() -> list[dict[str, Any]]:
     return rollout.records
 
 
+def _usage_record_again(place: str) -> list[dict[str, Any]]:
+    """A call's response whose ``token_usage_record`` is written a second time at ``place``."""
+    rollout = codex.Rollout()
+    rollout.start_turn()
+    rollout.user("Question 1.")
+    rollout.assistant("Looking into question 1.", phase="commentary")
+    rollout.call("exec_command", {"cmd": "make target1"}, "call_1")
+    usage = codex.usage_block(1000, 40)
+    rollout.respond("resp_1", usage)
+    again = {"response_id": "resp_1", "turn_id": codex.TURN, "usage": dict(usage)}
+    if place == "record":
+        rollout.add("token_usage_record", again)
+    rollout.token_count()
+    if place == "event":
+        rollout.add("token_usage_record", again)
+    rollout.output("call_1", "Process exited with code 0\nOutput:\nok\n")
+    if place == "output":
+        rollout.add("token_usage_record", again)
+    rollout.assistant(FIRST_ANSWER)
+    rollout.close("resp_2", codex.usage_block(1300, 12))
+    rollout.complete()
+    return rollout.records
+
+
+def usage_record_again_after_the_record() -> list[dict[str, Any]]:
+    """The second record directly follows the first."""
+    return _usage_record_again("record")
+
+
+def usage_record_again_after_the_event() -> list[dict[str, Any]]:
+    """The second record follows the response's ``token_count`` event."""
+    return _usage_record_again("event")
+
+
+def usage_record_again_after_the_output() -> list[dict[str, Any]]:
+    """The second record follows the output of the response's call."""
+    return _usage_record_again("output")
+
+
 def response_on_two_paths() -> Any:
     """A response whose ``message.id`` is on two sibling paths of a Claude Code transcript."""
     log = claude.Log()
@@ -115,6 +158,13 @@ ROLLOUTS: Final = {
     "no_usage": no_usage,
     "usage_on_one_turn": usage_on_one_turn,
     "usage_at_the_end_of_a_turn": usage_at_the_end_of_a_turn,
+}
+
+#: Each Codex rollout here that states one response's usage record twice, by name.
+REPEATED_USAGE: Final = {
+    "usage_record_again_after_the_record": usage_record_again_after_the_record,
+    "usage_record_again_after_the_event": usage_record_again_after_the_event,
+    "usage_record_again_after_the_output": usage_record_again_after_the_output,
 }
 
 #: Each Claude Code session here, by name.
