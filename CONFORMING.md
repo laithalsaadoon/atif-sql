@@ -637,9 +637,8 @@ and for harbor "the newest release" means the newest one at least 72 hours old. 
 window has passed. The one exception is a release that an `exclude-newer-package` entry
 for harbor in the root `pyproject.toml` admits, up to the instant the entry states: the
 legs resolve under that entry too, and the `upstream-release` row names it, with
-`--harbor-version` and without. harbor 0.31.0 is admitted that way, by the maintainer's
-decision, until the window reaches it. Adding such an entry is the maintainer's call and
-never a way to clear a `not-run` row.
+`--harbor-version` and without. Adding such an entry is the maintainer's call and never a
+way to clear a `not-run` row.
 
 uv reads such an entry as harbor's cutoff in place of the window. Until the window reaches
 the instant it states (72 hours after it), that only admits more. Left in place after that,

@@ -132,12 +132,6 @@ resolution = "highest"
 # in the next `uv lock --upgrade` once that release is 72 hours old. No square bracket may
 # appear in this comment: the Semgrep rule reads the table as everything up to the next one.
 exclude-newer = "72 hours"
-# harbor 0.31.0's two files were uploaded between 2026-12-21T22:50:10Z and 22:50:12Z, the sdist
-# last. The maintainer decided to admit harbor alone up to that instant, so nothing published
-# later comes in, harbor's nightly builds included. Delete this exemption, and the sentences
-# that name it in CONTRIBUTING.md and CONFORMING.md, in the next `uv lock --upgrade` after
-# 2026-12-24T22:50:12Z, when the 72-hour window reaches the release.
-exclude-newer-package = { harbor = "2026-12-21T22:50:12Z" }
 python-preference = "only-managed"
 python-downloads = "automatic"
 compile-bytecode = true

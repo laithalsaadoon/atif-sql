@@ -531,8 +531,7 @@ Other rules live in ruff rather than import-linter:
 runs in the pre-commit hook and as `mise run lock:check`, and a stale lock is a
 failure. Two rules decide which releases can come in. `[tool.uv] exclude-newer = "72 hours"`
 keeps the resolver from seeing a release until it is 72 hours old, unless an
-`exclude-newer-package` line beside it admits one package up to a stated instant (harbor
-0.31.0 has one, with the time after which it is deleted), and the
+`exclude-newer-package` line beside it admits one package up to a stated instant, and the
 `dependency diff review` job fails a pull request that adds a dependency under a GPL, AGPL, or
 SSPL license. `mise run upgrade` re-resolves every dependency to its newest allowed version
 (`uv lock --upgrade`, then a sync), and `mise run tools:bump` does the same for the tools
