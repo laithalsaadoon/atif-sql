@@ -684,7 +684,7 @@ a dev dependency, for the identity test only.
   (`packages/atif-converter/src/atif_converter/infrastructure/source_archive.py:81`).
 - `packages/atif-converter/src/atif_converter/domain/schema_version.py`: `CONVERTER_SCHEMA_VERSION`,
   the value a session's `meta.json` records and a different running value makes stale
-  (`packages/atif-converter/src/atif_converter/domain/schema_version.py:392`).
+  (`packages/atif-converter/src/atif_converter/domain/schema_version.py:394`).
 - `packages/atif-converter/src/atif_converter/application/convert_and_audit.py`: the use
   case (`packages/atif-converter/src/atif_converter/application/convert_and_audit.py:284`) and its
   refusal on any mid-window mutation (`:263`).

@@ -636,14 +636,26 @@ def _is_subagent(meta: dict[str, Any]) -> bool:
     return _obj(meta.get("source")).get("subagent") is not None or source == "subagent"
 
 
-def _lineage(meta: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    """``(the lineage members of the trajectory patch, the members kept under the namespace)``."""
+def _other_thread(value: Any, session_id: str) -> str | None:
+    """``value`` as the id of a thread that is not this rollout's own, else ``None``."""
+    thread = _text(value)
+    return None if thread == session_id else thread
+
+
+def _lineage(meta: dict[str, Any], session_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """``(the lineage members of the trajectory patch, the members kept under the namespace)``.
+
+    A rollout that names itself as its parent or as the thread it was forked
+    from has no parent: a trajectory's lineage holds no cycle.
+    """
     source = meta.get("source")
     subagent = _obj(source).get("subagent")
     spawn = _obj(_obj(subagent).get("thread_spawn"))
     is_subagent = _is_subagent(meta)
-    forked_from = _text(meta.get("forked_from_id"))
-    parent = _text(spawn.get("parent_thread_id")) or _text(meta.get("parent_thread_id"))
+    forked_from = _other_thread(meta.get("forked_from_id"), session_id)
+    parent = _other_thread(spawn.get("parent_thread_id"), session_id) or _other_thread(
+        meta.get("parent_thread_id"), session_id
+    )
 
     ours: dict[str, Any] = {key: _text(meta.get(key)) for key in _META_MEMBERS}
     for key in _SPAWN_MEMBERS:
@@ -914,7 +926,7 @@ class _Emitter:
     ) -> None:
         self._now = self._stamp(first_time)
         self._provider = _text(meta.get("model_provider"))
-        lineage, ours = _lineage(meta)
+        lineage, ours = _lineage(meta, self.session_id)
         self._trajectory_ours = without_none({**ours, **counts})
         self._environment = without_none({"cwd": _text(meta.get("cwd")), "vcs": _vcs(meta)})
         extra = {
@@ -1444,6 +1456,8 @@ def _copied_prefix(
     """The records a person's fork copied from its parent thread, if its rollout holds them."""
     forked_from, own_id = _text(meta.get("forked_from_id")), _text(meta.get("id"))
     if meta_position is None or forked_from is None or own_id is None or _is_subagent(meta):
+        return None
+    if forked_from == own_id:
         return None
     holds_another_thread = False
     for position in range(meta_position + 1, len(records)):

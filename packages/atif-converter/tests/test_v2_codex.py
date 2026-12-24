@@ -1918,6 +1918,29 @@ class TestAStepKeepsTheNumberItsRecordsHave:
         assert numbers(doc.root_steps) == [1, None]
         assert conversion.findings == ()
 
+    @pytest.mark.parametrize(
+        "meta",
+        [
+            {"forked_from_id": SESSION_ID},
+            {"source": {"subagent": {"thread_spawn": {"parent_thread_id": SESSION_ID}}}},
+        ],
+        ids=["forked-from-itself", "spawned-by-itself"],
+    )
+    def test_a_rollout_that_names_itself_as_its_parent_has_no_parent(
+        self, tmp_path: Path, meta: dict[str, Any]
+    ) -> None:
+        rollout = Rollout(SESSION_ID, usage_records=True, ordinals=True, **meta)
+        rollout.start_turn()
+        rollout.user("Hello.")
+        rollout.assistant("Hi.")
+        rollout.close("resp_1", usage_block(100, 5))
+        rollout.complete()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        assert "parent_trajectory_id" not in doc.root
+        assert conversion.findings == ()
+        assert conversion.errors == ()
+
 
 class TestRefusals:
     def test_a_rollout_with_no_step_is_empty(self, tmp_path: Path) -> None:

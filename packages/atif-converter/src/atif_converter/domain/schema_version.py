@@ -343,7 +343,9 @@ History:
   ``copied_record_count``. The copy is told from the fork's own records by
   the ``thread_settings_applied`` event that names the fork: a fork's
   rollout with no such event has its copied records read as the fork's own
-  steps and counted in its totals, as ATIF v1 read them. Text that holds
+  steps and counted in its totals, as ATIF v1 read them. A rollout that
+  names itself as its parent or as the thread it was forked from has no
+  parent. Text that holds
   ``NaN``, ``Infinity`` or a number too large for a float is kept as text.
 
   Codex images kept outside the rollout: a rollout line that carries a

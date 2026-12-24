@@ -59,7 +59,7 @@ Sources, in dispatch order:
   pure map to ATIF v2 events at
   `packages/atif-converter/src/atif_converter/domain/v2/claude_code.py:1341`. For
   Codex, `packages/atif-converter/src/atif_converter/application/emit_codex.py:124` over
-  `packages/atif-converter/src/atif_converter/domain/v2/codex.py:1497`, with a compressed
+  `packages/atif-converter/src/atif_converter/domain/v2/codex.py:1511`, with a compressed
   rollout decoded at `packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:329`.
   Both end in `build_documents`
   (`packages/atif-converter/src/atif_converter/application/v2_conversion.py:217`), where the

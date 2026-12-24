@@ -181,7 +181,7 @@ differ:
 3. The map writes the sub-agent's lineage from its `session_meta` record onto the root
    trajectory: `parent_trajectory_id` with `parent_reason: "subagent"`, and the agent's id,
    nickname, path, and spawn depth under the extension namespace
-   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:642-661`). The
+   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:652-673`). The
    `subagents` view lists the session under its parent
    (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1369-1376`).
 4. `--no-subagents` is accepted and has no effect, since a rollout has no side files to leave out:
