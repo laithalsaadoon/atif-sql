@@ -14,6 +14,7 @@ run's working directory.
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 import tempfile
 import time
@@ -48,8 +49,10 @@ from atif_conformance.model import Point, Status
 from atif_conformance.registry import LEGS
 from atif_conformance.report import EXIT_DRIFT, EXIT_NOT_RUN, EXIT_PASS, Report
 from atif_conformance.runner import run
+from atif_converter.application import v2_conversion
 from atif_converter.domain.agents import AgentSource
 from atif_converter.domain.atif import Trajectory
+from atif_converter.domain.v2 import SCHEMA_VERSION
 from atif_duck.domain.examples import ARG_EXEMPLARS, ExampleQuery
 from atif_duck.infrastructure import authorship
 from atif_duck.infrastructure.lake import LakeMismatch, VerifyReport
@@ -140,17 +143,19 @@ class TestCleanTree:
     ) -> None:
         accepted = typing.get_args(Trajectory.model_fields["schema_version"].annotation)
         for row in by_check(clean_run.report).values():
-            assert row.version in accepted
+            # A session's stored document is the ATIF v2 one the emitters stamp.
+            assert row.version == SCHEMA_VERSION
+            assert row.version not in accepted
         for row in by_check(clean_run.report, None).values():
             # The reference implementation writes the newest version its models accept.
             assert row.version == accepted[-1]
 
     def test_the_sidecar_of_a_subagent_reaches_the_corpus(self, clean_run: CleanRun) -> None:
         # The Claude Code fixture has a subagent with a `.meta.json` sidecar; the stored
-        # trajectory equals the converter's only when the side directory was linked whole.
+        # document equals the converter's only when the side directory was linked whole.
         materialize = by_check(clean_run.report)["materialize"]
         assert (
-            "claude-code: 3 of 3 session(s) are in a temporary corpus, each stored trajectory "
+            "claude-code: 8 of 8 session(s) are in a temporary corpus, each stored document "
             "equal to the converter's output"
         ) in materialize.evidence
 
@@ -187,7 +192,7 @@ class TestCleanTree:
     def test_the_offline_run_of_every_leg_exits_zero(self, tmp_path: Path) -> None:
         # What a pull request runs (`mise run conformance:offline`): no row is left not-run.
         report = run(make_options(tmp_path, offline=True))
-        assert report.legs == ("shapes", "convert", "engine")
+        assert report.legs == ("shapes", "convert", "oracle", "engine")
         assert {row.status for row in report.results} == {Status.PASS}
         assert report.exit_code == EXIT_PASS
 
@@ -354,10 +359,17 @@ class TestExamples:
         )
         for name in ("message_embeddings", "semantic_search", "tool_rank", "find_text"):
             assert f"`{name}`" in by_agent["claude-code"]
-        for name in ("todo_events", "task_creations", "skill_invocations", "images"):
+        # Every document the converter writes ends in a top-level extension record, the loss
+        # report, so that spine view holds rows for either agent.
+        assert "`atif_extensions`" not in "\n".join(row.evidence)
+        for name in ("todo_events", "task_creations", "skill_invocations"):
             assert f"`{name}`" not in by_agent["claude-code"]
             # A Codex rollout holds none of those tool calls, and the row says so.
             assert f"`{name}`" in by_agent["codex"]
+        # Both agents' fixtures hold a picture: one Codex rollout keeps a stand-in for an
+        # image stored outside it, which is an image to the view.
+        assert "`images`" not in by_agent["claude-code"]
+        assert "`images`" not in by_agent["codex"]
 
     def test_an_example_left_out_for_looking_back_from_today_does_look_back(self) -> None:
         examples = {
@@ -416,11 +428,13 @@ class TestInvariants:
                 "steps",
                 "session_id = ? AND step_id = 1",
                 "steps: 5 in the trajectory, 4",
-                "step_columns",
+                "STEP_COLUMNS",
             ),
-            ("tool_calls", "session_id = ?", "tool calls: ", "CALL_COLUMNS"),
-            ("tool_results", "session_id = ?", "tool results: ", "RESULT_COLUMNS"),
-            ("sessions", "session_id = ?", "the `sessions` view has no row", "register_views"),
+            # A tool call and its result are one row of the spine's `actions`.
+            ("actions", "session_id = ?", "tool calls: ", "TOOL_CALL_COLUMNS"),
+            ("actions", "session_id = ?", "tool results: ", "TOOL_RESULT_COLUMNS"),
+            # The `sessions` view reads a session's row from its root trajectory.
+            ("trajectories", "session_id = ?", "the `sessions` view has no row", "register_views"),
         ],
     )
     def test_a_row_dropped_from_the_lake_is_drift_naming_the_session_and_the_mapping(
@@ -451,26 +465,26 @@ class TestInvariants:
             for line in row.evidence
         ), row.evidence
         assert symbol in [fix.where for fix in row.fix_here]
-        assert all(fix.file.startswith(f"{_DUCK}/infrastructure/") for fix in row.fix_here)
+        assert all(fix.file.startswith(f"{_DUCK}/") for fix in row.fix_here)
 
     @pytest.mark.parametrize(
         ("view", "column", "expression", "fact", "symbol"),
         [
-            ("steps", "message", "CAST(NULL AS VARCHAR)", "steps with a message: ", "step_columns"),
-            ("steps", "message", "reverse(message)", "message digest: ", "step_columns"),
+            ("steps", "message", "CAST(NULL AS VARCHAR)", "steps with a message: ", "STEP_COLUMNS"),
+            ("steps", "message", "reverse(message)", "message digest: ", "STEP_COLUMNS"),
             (
                 "tool_calls",
                 "tool_name",
                 "CAST(NULL AS VARCHAR)",
                 "tool calls with a name: ",
-                "CALL_COLUMNS",
+                "TOOL_CALL_COLUMNS",
             ),
             (
                 "tool_results",
                 "content",
                 "CAST(NULL AS JSON)",
                 "tool results with content: ",
-                "RESULT_COLUMNS",
+                "TOOL_RESULT_COLUMNS",
             ),
         ],
     )
@@ -506,6 +520,51 @@ class TestInvariants:
         assert symbol in [fix.where for fix in row.fix_here]
         assert report.exit_code == EXIT_DRIFT
 
+    def test_an_action_id_two_trajectories_share_names_two_calls_on_both_sides(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The views name a call by an id of its own across the session, and so does the
+        # tool's reading of the document: an action id two trajectories hold is qualified by
+        # its trajectory on both sides, and the call id digests agree.
+        consolidate = v2_conversion.consolidate_events
+        shared = "toolu_01"
+
+        def shares_an_id(events_document: bytes, *, create_time: str | None = None) -> Any:
+            """Consolidates, then gives the subagent's answer a call under an id the root has."""
+            records, noted = consolidate(events_document, create_time=create_time)
+            for record in records:
+                if record["type"] != "step" or not record["trajectory_id"].endswith("#sub-a1"):
+                    continue
+                step = record["step"]
+                if step["source"] == "agent":
+                    step["content"].append({"type": "action", "action_id": shared})
+                    step["actions"] = [
+                        {
+                            "action_id": shared,
+                            "type": "tool",
+                            "name": "Bash",
+                            "arguments": {"command": "pwd"},
+                            "errored": False,
+                            "output": [{"type": "text", "text": "a made-up directory"}],
+                        }
+                    ]
+            return records, noted
+
+        monkeypatch.setattr(v2_conversion, "consolidate_events", shares_an_id)
+        without_reference(monkeypatch)
+        report = run_engine(tmp_path, agents=(AgentSource.CLAUDE_CODE,))
+        assert _statuses(report) == dict.fromkeys(SESSION_CHECKS, Status.PASS), [
+            row.evidence for row in by_check(report).values()
+        ]
+        converted = tmp_path / "converted" / "fixtures" / "claude-code" / "0000" / "trajectory.json"
+        steps = json.loads(converted.read_text(encoding="utf-8"))["steps"]
+        ids = [call["tool_call_id"] for step in steps for call in step.get("tool_calls", [])]
+        session_id = Path(CLAUDE_SESSION).stem
+        assert [call_id for call_id in ids if call_id.endswith(shared)] == [
+            f"{session_id}:{shared}",
+            f"{session_id}#sub-a1:{shared}",
+        ]
+
 
 class TestLake:
     def test_a_load_that_raises_is_drift_and_the_later_checks_do_not_run(
@@ -532,9 +591,10 @@ class TestLake:
                 'cast value to numerical: "many"'
             ),
         )
-        assert [fix.file for fix in row.fix_here] == [
-            f"{_DUCK}/infrastructure/columnar.py",
-            f"{_DUCK}/domain/lake.py",
+        assert [(fix.file, fix.where) for fix in row.fix_here] == [
+            (f"{_DUCK}/infrastructure/atif_documents.py", "records_from_bytes"),
+            (f"{_DUCK}/domain/spine_rows.py", "build_rows"),
+            (f"{_DUCK}/domain/lake.py", "LAKE_TABLES"),
         ]
         assert by_check(report)["invariants"].evidence[0].startswith("codex: no lake to read: ")
 
@@ -710,27 +770,38 @@ class TestMaterialize:
         assert "the adapter refused this session" in line
         assert row.fix_here[0].file == "packages/atif-cli/src/atif_cli/converter_adapter.py"
         assert _statuses(report)["invariants"] is Status.PASS
-        assert by_check(report)["invariants"].evidence[0].startswith("codex: 3 session(s): ")
+        assert by_check(report)["invariants"].evidence[0].startswith("codex: 9 session(s): ")
 
-    def test_a_stored_trajectory_that_is_not_the_converters_is_drift_naming_what_differs(
+    def test_a_stored_document_that_is_not_the_converters_is_drift_naming_what_differs(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         class Rewrites(RealConverter):
+            """Changes a member no check reads: the id of the events the last step was made from."""
+
             @override
             def convert(self, session_jsonl: Path, *, archive_dir: Path | None = None) -> Any:
                 output = super().convert(session_jsonl, archive_dir=archive_dir)
-                output.trajectory_dict["notes"] = "changed on the way into the corpus"
-                return output
+                records = [json.loads(line) for line in output.trajectory_document.splitlines()]
+                last_step = [record for record in records if record["type"] == "step"][-1]
+                last_step["step"]["event_ids"] = ["changed-on-the-way-into-the-corpus"]
+                document = "".join(json.dumps(record) + "\n" for record in records)
+                return dataclasses.replace(output, trajectory_document=document.encode())
 
         monkeypatch.setattr(corpus_module, "RealConverter", Rewrites)
         without_reference(monkeypatch)
-        row = by_check(run_engine(tmp_path))["materialize"]
+        report = run_engine(tmp_path)
+        row = by_check(report)["materialize"]
         assert row.status is Status.DRIFT
-        assert len(row.evidence) == 4
+        assert len(row.evidence) == 10
+        # The rollout's document has a meta, a session and a trajectory record, then five steps.
         assert row.evidence[0] == (
-            f"codex: {_CODEX_SESSION_FILE}: the stored trajectory is not the converter's "
-            "output; they differ under `notes`"
+            f"codex: {_CODEX_SESSION_FILE}: the stored document is not the converter's "
+            "output; they differ in record 8 (`step`) under `step.event_ids`"
         )
+        assert "changed-on-the-way-into-the-corpus" not in "\n".join(row.evidence)
+        # The flat reading of both documents is the same, so the facts still agree: only a
+        # comparison of the documents themselves sees the change.
+        assert _statuses(report)["invariants"] is Status.PASS
 
     def test_a_set_where_nothing_converts_is_not_run_on_every_check(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

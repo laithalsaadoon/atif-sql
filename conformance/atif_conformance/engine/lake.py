@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING
 
 import duckdb
 
-from atif_conformance.evidence import raised
+from atif_conformance.evidence import quoted, raised
 from atif_duck.infrastructure.lake import (
     DuckLakeSessionSink,
     LakeCorpus,
@@ -50,9 +50,10 @@ from atif_duck.infrastructure.text_index import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
-    from atif_duck.infrastructure.lake import VerifyReport
+    from atif_duck.infrastructure.lake import RefusedSession, VerifyReport
     from atif_duck.infrastructure.text_index import TextIndexOutcome
 
 #: How the writers build the text index here: the settings' defaults.
@@ -161,11 +162,21 @@ def _differences(stage: str, report: VerifyReport) -> list[str]:
     return lines
 
 
+def _refused(stage: str, refused: Sequence[RefusedSession]) -> str:
+    """Sessions a writer left out of the lake, as the load's error: the first one and a count."""
+    first = refused[0]
+    more = f" and {len(refused) - 1} more" if len(refused) > 1 else ""
+    return f"{stage} refused session {first.session_id}{more}: {quoted(first.reason)}"
+
+
 def load_lake(corpus_root: Path, agent: str, layout: LakeLayout, *, install: bool) -> LakeLoad:
     """Rebuild ``layout`` from ``corpus_root``, replace every session through the sink, verify both.
 
     Nothing is raised for a load that failed: a writer that raised on a
-    document is the finding, and it comes back as ``error``.
+    document is the finding, and it comes back as ``error``. So does a writer
+    that left a session out: the lake's writers skip a session whose document
+    they cannot load and carry on, and over sessions the converter wrote a
+    skipped one is the same finding as a writer that stopped.
     """
     unavailable = ducklake_unavailable(install=install)
     if unavailable is not None:
@@ -177,11 +188,15 @@ def load_lake(corpus_root: Path, agent: str, layout: LakeLayout, *, install: boo
     passages = 0
     try:
         rebuilt = rebuild_lake(layout, [corpus], text_index=text_index)
+        if rebuilt.refused:
+            return LakeLoad(layout, error=_refused("the rebuild", rebuilt.refused))
         differences = _differences("the rebuild", verify_lake(layout, [corpus]))
         if text_index is not None:
             differences += _text_differences("the rebuild", layout, corpus, rebuilt.text_index)
         sink = DuckLakeSessionSink(layout, text_index=text_index)
         sink.sync_sessions(corpus_root=corpus_root, agent=agent, session_ids=session_ids)
+        if sink.refused:
+            return LakeLoad(layout, error=_refused("the sink's replace", sink.refused))
         differences += _differences("the sink's replace", verify_lake(layout, [corpus]))
         if text_index is not None:
             differences += _text_differences(

@@ -199,37 +199,72 @@ def write_artifact_text(path: Path, text: str) -> None:
     path.write_bytes(data)
 
 
-def to_legacy_layout(corpus_root: Path, session_id: str, *, parquet: bool = True) -> Path:
-    """Rewrite one materialized session into the layout materialize wrote before compression.
+def to_legacy_layout(
+    corpus_root: Path, session_id: str, *, parquet: bool = True, plain: bool = True
+) -> Path:
+    """Rewrite one materialized session into what an earlier version of materialize stored for it.
 
-    Decompresses ``trajectory.json.zst``, ``edges.jsonl.zst`` and
-    ``session_events.jsonl.zst`` into their plain names (keeping each file's
-    mtime) and, with ``parquet``, writes the five per-session parquet files
-    through the columnar producer and stamps ``meta.columnar_schema``, which
-    is exactly what a default materialize pass wrote then. Returns the
-    session directory.
+    That version stored the session as an ATIF v1 trajectory: the session's
+    ``trajectory.atif.jsonl.zst`` is replaced by ``trajectory.json``, written
+    by the converter's ATIF v1 use case from the session's own source archive
+    (and given the replaced file's mtime). With ``plain`` the three JSON
+    artifacts are stored uncompressed, as they were before compression; with
+    ``plain=False`` they keep the ``.zst`` spelling, which is what ``corpus
+    slim`` leaves of such a session. With ``parquet`` the five per-session
+    parquet files of that layout are present and ``meta.columnar_schema`` is
+    stamped. No reader opens those files any more, so only
+    ``session_events.parquet`` is real parquet; the other four hold
+    placeholder bytes. Returns the session directory.
     """
+    import shutil
+    import tempfile
+
     import zstandard
 
-    from atif_duck.domain.columnar import COLUMNAR_SCHEMA_VERSION, META_COLUMNAR_KEY
+    from atif_converter.application.convert_and_audit import convert_and_audit
+    from atif_corpus.infrastructure.source_archive import restore_session_sources
+    from atif_duck.domain.columnar import (
+        COLUMNAR_FILENAMES,
+        COLUMNAR_SCHEMA_VERSION,
+        META_COLUMNAR_KEY,
+        SESSION_EVENTS_PARQUET,
+    )
     from atif_duck.infrastructure.columnar import ColumnarArtifactProducer
 
     session_dir = corpus_root / "sessions" / session_id
-    for name in ("trajectory.json", "edges.jsonl", "session_events.jsonl"):
-        compressed = session_dir / f"{name}.zst"
-        st = compressed.stat()
-        with (
-            compressed.open("rb") as handle,
-            zstandard.ZstdDecompressor().stream_reader(handle) as reader,
-        ):
-            (session_dir / name).write_bytes(reader.readall())
-        os.utime(session_dir / name, ns=(st.st_atime_ns, st.st_mtime_ns))
-        compressed.unlink()
+    document = session_dir / "trajectory.atif.jsonl.zst"
+    st = document.stat()
+    restored = Path(tempfile.mkdtemp(prefix="legacy-source-"))
+    try:
+        result, _ = convert_and_audit(restore_session_sources(session_dir, restored))
+    finally:
+        shutil.rmtree(restored, ignore_errors=True)
+    trajectory = json.dumps(result.trajectory, separators=(",", ":"), default=str) + "\n"
+    document.unlink()
+    compressor = zstandard.ZstdCompressor(write_content_size=True)
+    (session_dir / "trajectory.json.zst").write_bytes(compressor.compress(trajectory.encode()))
+    os.utime(session_dir / "trajectory.json.zst", ns=(st.st_atime_ns, st.st_mtime_ns))
+    if plain:
+        for name in ("trajectory.json", "edges.jsonl", "session_events.jsonl"):
+            compressed = session_dir / f"{name}.zst"
+            stored = compressed.stat()
+            with (
+                compressed.open("rb") as handle,
+                zstandard.ZstdDecompressor().stream_reader(handle) as reader,
+            ):
+                (session_dir / name).write_bytes(reader.readall())
+            os.utime(session_dir / name, ns=(stored.st_atime_ns, stored.st_mtime_ns))
+            compressed.unlink()
     if parquet:
-        trajectory = json.loads((session_dir / "trajectory.json").read_text())
-        ColumnarArtifactProducer().produce(
-            session_dir, session_id=session_id, trajectory=trajectory
+        events = session_dir / ("session_events.jsonl" if plain else "session_events.jsonl.zst")
+        ColumnarArtifactProducer().produce_events(
+            session_dir, session_id=session_id, events_path=events
         )
+        for name in COLUMNAR_FILENAMES:
+            if name != SESSION_EVENTS_PARQUET:
+                (session_dir / name).write_bytes(
+                    b"an old layout's parquet file, which nothing reads"
+                )
         meta_path = session_dir / "meta.json"
         meta = json.loads(meta_path.read_text())
         meta[META_COLUMNAR_KEY] = COLUMNAR_SCHEMA_VERSION

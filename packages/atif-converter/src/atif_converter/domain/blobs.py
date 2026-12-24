@@ -22,12 +22,12 @@ converter and the audit share (one read, see
 :mod:`atif_converter.infrastructure.raw_records`), so every artifact agrees
 about it.
 
-WHICH SHAPES. Measured over the local transcripts on 2026-09-27, three Claude
-Code shapes carry base64 and each is handled:
+WHICH SHAPES. Three shapes of a Claude Code transcript carry base64, and
+each is handled:
 
 * a ``tool_result`` block's content item
   ``{"type": "image"|"document", "source": {"type": "base64", ...}}``
-  (``Read`` results, 10,798 of them);
+  (``Read`` results);
 * the same block shape directly in a user message's content (pasted images
   and PDFs);
 * ``toolUseResult.file.base64`` on the ``Read`` record, the harness's own copy

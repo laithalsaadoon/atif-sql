@@ -23,6 +23,7 @@ from typing import Any, NamedTuple
 
 import duckdb
 import pytest
+from cli_fixtures import to_legacy_layout
 
 from atif_cli.app import materialize
 from atif_cli.lake import rebuild
@@ -90,7 +91,9 @@ SPECS: tuple[Spec, ...] = (STEERED_EARLY, JOB_EARLY, AUDIT, JOB_LATE, STEERED_LA
 #: Sessions for the paging tests: three that start at the same instant, one a
 #: day either side of them, and two whose records carry no timestamp. The ids
 #: are the only thing that orders the three, and the only thing that orders
-#: the two.
+#: the two: ATIF v2 requires a time on every step, so the converter stamps an
+#: undated record at the epoch, and the listing sorts a session with no start
+#: time at the epoch too. ``tied_corpus`` stores one of the two each way.
 TIE_DAY = "2026-04-02"
 TIED: tuple[Spec, ...] = tuple(
     Spec(f"b{n}000000-0000-4000-8000-00000000000{n}", TIE_DAY, "/work/api", "claude-test-1", (ask,))
@@ -115,6 +118,14 @@ UNDATED: tuple[Spec, ...] = tuple(
     for n, ask in ((6, "Archive the old logs."), (7, "Rotate the keys."))
 )
 
+#: The start the listing shows for a session whose records carry no timestamp.
+EPOCH_START = "1970-01-01 00:00:00"
+#: The undated session ``tied_corpus`` stores as an earlier version did, an
+#: ATIF v1 trajectory whose steps have no timestamp: it has no start time.
+#: Its id is the greater of the two, so it is listed before the one stamped
+#: at the epoch only because a missing start sorts as the epoch.
+UNDATED_WITH_NO_START = UNDATED[1]
+
 #: The order the listing shows them in: newest first, equal starts by id
 #: descending, and the undated sessions after every dated one.
 TIED_NEWEST_FIRST: tuple[str, ...] = tuple(
@@ -135,8 +146,8 @@ STORY_LATE = (
 def write_session(source_root: Path, spec: Spec) -> Path:
     """One convertible transcript: each ask answered by one assistant message.
 
-    A spec with no ``day`` writes records with no ``timestamp``, so the
-    session has no start time.
+    A spec with no ``day`` writes records with no ``timestamp``: the
+    converter stamps each of its steps at the epoch.
     """
     project_dir = source_root / "-work-proj"
     project_dir.mkdir(parents=True, exist_ok=True)
@@ -265,7 +276,11 @@ def bare_corpus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture(scope="module")
 def tied_corpus(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """The paging sessions materialized with no lake, once a module; read-only."""
+    """The paging sessions materialized with no lake, once a module; read-only.
+
+    ``UNDATED_WITH_NO_START`` is then rewritten into the ATIF v1 trajectory an
+    earlier version stored for it, whose steps have no timestamp.
+    """
     base = tmp_path_factory.mktemp("tied")
     source = base / "src" / "projects"
     for spec in (*TIED, BEFORE_TIE, AFTER_TIE, *UNDATED):
@@ -276,6 +291,7 @@ def tied_corpus(tmp_path_factory: pytest.TempPathFactory) -> Path:
             patch.delenv(var, raising=False)
         with contextlib.redirect_stdout(io.StringIO()):
             materialize(source_root=source, corpus_root=corpus, fmt="json")  # type: ignore[arg-type]
+    to_legacy_layout(corpus, UNDATED_WITH_NO_START.session_id, parquet=False, plain=False)
     return corpus
 
 

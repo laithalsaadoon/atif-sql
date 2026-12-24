@@ -23,6 +23,10 @@ from atif_corpus.domain.ports import ArchivedSource, ConversionOutput, EmptySour
 if TYPE_CHECKING:
     from pathlib import Path
 
+#: The extension namespace the fake writes its marks under, on the one
+#: trajectory of the document it fabricates.
+FAKE_NAMESPACE = "io.github.laithalsaadoon.atif-sql.fake"
+
 
 def _archive_sources(session_jsonl: Path, archive_dir: Path) -> tuple[ArchivedSource, ...]:
     """Write a zstd copy of the main file and every file under its side dir.
@@ -93,8 +97,10 @@ class FakeConverter:
 
     ``empty_sessions`` raises :class:`~atif_corpus.domain.ports.EmptySourceError`
     for the named sessions, the port's "nothing to convert" verdict.
-    ``output_tag`` stamps ``converter_tag`` into every trajectory so a test can
-    read back which converter build wrote a session. Handed an
+    ``output_tag`` stamps ``converter_tag`` into every trajectory (under
+    :data:`FAKE_NAMESPACE` of its ``extensions``) so a test can read back
+    which converter build wrote a session. ``sdk_version`` is handed back as
+    the output's ``sdk_version``. Handed an
     ``archive_dir``, the fake writes a real zstd archive of the session's files.
     """
 
@@ -107,15 +113,18 @@ class FakeConverter:
         delay_seconds: float = 0.0,
         simulated_seconds: float = 0.0,
         output_tag: str | None = None,
+        sdk_version: str | None = None,
     ) -> None:
         #: Session ids whose conversion should raise.
         self.fail_sessions = fail_sessions
         #: Session ids whose conversion raises :class:`EmptySourceError`.
         self.empty_sessions = empty_sessions
-        #: Stamped into the trajectory as ``converter_tag``, so a test can see
+        #: Stamped into the trajectory's extensions as ``converter_tag``, so a test can see
         #: which converter wrote the artifacts on disk (a version bump's re-run).
         self.output_tag = output_tag
-        #: Stamp ``os.getpid()`` into the trajectory as ``worker_pid``.
+        #: The SDK release this converter says made its documents, or ``None`` for none.
+        self.sdk_version = sdk_version
+        #: Stamp ``os.getpid()`` into the trajectory's extensions as ``worker_pid``.
         self.record_pid = record_pid
         #: Seconds each conversion sleeps before returning.
         self.delay_seconds = delay_seconds
@@ -139,15 +148,29 @@ class FakeConverter:
         if self.simulated_seconds:
             global _simulated_now  # noqa: PLW0603 — the clock is per process by design
             _simulated_now += self.simulated_seconds
-        trajectory: dict[str, Any] = {
-            "schema_version": "ATIF-v1.7",
-            "session_id": session_id,
-            "steps": [],
-        }
+        ours: dict[str, Any] = {}
         if self.record_pid:
-            trajectory["worker_pid"] = os.getpid()
+            ours["worker_pid"] = os.getpid()
         if self.output_tag is not None:
-            trajectory["converter_tag"] = self.output_tag
+            ours["converter_tag"] = self.output_tag
+        trajectory: dict[str, Any] = {"agent": {"name": "fake"}}
+        if ours:
+            trajectory["extensions"] = {FAKE_NAMESPACE: ours}
+        records: list[dict[str, Any]] = [
+            {
+                "type": "meta",
+                "meta": {"schema_version": "ATIF-v2.0", "document_type": "trajectories"},
+            },
+            {
+                "type": "trajectory",
+                "session_id": session_id,
+                "trajectory_id": session_id,
+                "trajectory": trajectory,
+            },
+        ]
+        document = "".join(
+            json.dumps(record, separators=(",", ":")) + "\n" for record in records
+        ).encode("utf-8")
         loss_report: dict[str, Any] = {
             "records_converted": 0,
             "records_dropped": 0,
@@ -165,10 +188,11 @@ class FakeConverter:
             "tool_use_ids": [],
         }
         return ConversionOutput(
-            trajectory_dict=trajectory,
+            trajectory_document=document,
             loss_report_dict=loss_report,
             edges_lines=[json.dumps(edge, separators=(",", ":"))],
             source_archive=(
                 () if archive_dir is None else _archive_sources(session_jsonl, archive_dir)
             ),
+            sdk_version=self.sdk_version,
         )

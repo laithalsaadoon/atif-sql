@@ -68,7 +68,7 @@ def record_id(record: dict[str, Any], line_number: int) -> str:
     """A stable id for one rollout record: its own, else a synthetic one.
 
     Preference order, and each rung exists because the one above it is absent
-    on real rollouts (measured 2026-09-11 over 78 local rollouts): the
+    on real rollouts: the
     payload's own ``id``, then the record's per-file ``ordinal``, then the
     1-based ``line_number``. The synthetic forms carry the record type so a
     reader can see at a glance that Codex did not assign the id.
@@ -155,7 +155,7 @@ def build_codex_edges(records: list[tuple[dict[str, Any], str]]) -> list[dict[st
         edge = codex_edge_from_record(record, source_file, line_numbers[source_file])
         # UNIQUENESS GUARD. `messages` is a uuid-keyed view, so two edges
         # sharing a uuid would silently double a record. No duplicate payload
-        # id appears across the 74 local rollouts measured 2026-09-11, but the
+        # id has been seen in a rollout, but the
         # ids come from a source this workspace does not control, so a repeat
         # falls back to the synthetic form rather than shadowing the first.
         if str(edge["uuid"]) in used_ids:

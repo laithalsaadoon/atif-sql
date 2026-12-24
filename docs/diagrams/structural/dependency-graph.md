@@ -3,18 +3,18 @@
 Which package imports which, which third-party distributions each one declares, and what reaches
 the network at run time. Internal nodes are
 the uv workspace members declared by `[tool.uv.workspace] members = ["packages/*"]`
-(`pyproject.toml:110-111`); external nodes are first-order distributions taken from a member's own
+(`pyproject.toml:119-120`); external nodes are first-order distributions taken from a member's own
 `[project.dependencies]`, never from the installed transitive closure. The last section lists
 what reaches the network: the requests to a model host or to a hosted embedding provider, each
 with the command that makes it and where it goes, and three downloads, which carry no session
 text.
 
-The internal direction is enforced rather than conventional. `pyproject.toml:571` declares
-`[tool.importlinter]` over every root package (`:572`), and `mise run lint:imports`
+The internal direction is enforced rather than conventional. `pyproject.toml:585` declares
+`[tool.importlinter]` over every root package (`:586`), and `mise run lint:imports`
 (`mise.toml:172`) is one of the gates `mise run check` depends on (`mise.toml:249-269`). Some of
-those contracts fix the shape drawn here: the `independence` contract at `pyproject.toml:623-626`
+those contracts fix the shape drawn here: the `independence` contract at `pyproject.toml:637-640`
 forbids any import edge among atif_converter, atif_corpus, atif_duck, atif_models, and atif_embed, and
-the `forbidden` contract at `:628-632` allows atif_analytics to import atif_models and nothing else
+the `forbidden` contract at `:642-646` allows atif_analytics to import atif_models and nothing else
 among the members.
 
 ```mermaid The dependency graph: atif-cli depends on atif-analytics, atif-converter, atif-corpus, atif-duck, and atif-embed, and atif-analytics depends on atif-models; each third-party distribution is drawn once, from the member whose files import it most.
@@ -68,9 +68,10 @@ grepping every `*.py` under `packages/*/src` for a `from X` or `import X` line a
 
 | elided node | importing module | declared at | import site |
 | --- | --- | --- | --- |
-| pytz | none | `packages/atif-duck/pyproject.toml:33` | no import site; DuckDB's own client imports it to materialize TIMESTAMPTZ, per the comment at `:30-32` |
-| `zstandard` | atif-corpus most often; atif-analytics, atif-converter, atif-duck, and atif-embed too | `packages/atif-corpus/pyproject.toml:22` | `packages/atif-corpus/src/atif_corpus/infrastructure/source_archive.py:38` |
-| `imagesize` | atif-converter | `packages/atif-converter/pyproject.toml:30` | `packages/atif-converter/src/atif_converter/domain/blobs.py:69` |
+| pytz | none | `packages/atif-duck/pyproject.toml:40` | no import site; DuckDB's own client imports it to materialize TIMESTAMPTZ, per the comment at `:37-39` |
+| `zstandard` | atif-corpus most often; atif-analytics, atif-converter, and atif-duck too | `packages/atif-corpus/pyproject.toml:22` | `packages/atif-corpus/src/atif_corpus/infrastructure/source_archive.py:38` |
+| `atif` | atif-converter and atif-duck, one module each | `packages/atif-converter/pyproject.toml:28` | `packages/atif-converter/src/atif_converter/infrastructure/atif_sdk.py:83`, `packages/atif-duck/src/atif_duck/infrastructure/atif_documents.py:95` |
+| `imagesize` | atif-converter | `packages/atif-converter/pyproject.toml:35` | `packages/atif-converter/src/atif_converter/domain/blobs.py:69` |
 
 Three kinds of dependency are off the diagram by its own rule, because no `[project.dependencies]`
 list names them as a requirement of their own:
@@ -78,7 +79,7 @@ list names them as a requirement of their own:
 - **The two extras.** `local` (`huggingface-hub`, `numpy`, `onnxruntime`, and `tokenizers`) and
   `cohere` (`pydantic-ai-slim[cohere]`, which installs the Cohere SDK) are optional, declared for
   atif-embed and repeated on the published distribution
-  (`packages/atif-embed/pyproject.toml:36-52`, `pyproject.toml:62-71`). The `local` libraries
+  (`packages/atif-embed/pyproject.toml:33-49`, `pyproject.toml:63-72`). The `local` libraries
   run EmbeddingGemma 2 on this machine and are imported by name inside the Gemma adapter only
   (`packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:23-27`). The Cohere SDK is the
   client of the `cohere-api` embedding provider and is imported where that client is built
@@ -99,8 +100,8 @@ list names them as a requirement of their own:
   `packages/atif-models/src/atif_models/infrastructure/readiness.py:239` and
   `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:26-27`.
 - **Two DuckDB extensions.** The lake is read and written through DuckDB's `ducklake` extension
-  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:124`) and the embeddings store through
-  its `lance` extension (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:233`,
+  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:130`) and the embeddings store through
+  its `lance` extension (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:210`,
   `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:30`). Neither is a Python
   distribution. DuckDB downloads each one into its own extension directory the first time a
   command installs it, and no member's manifest declares them.
@@ -112,12 +113,12 @@ from a file under the source member's `src/`.
 
 | edge | contract that permits it |
 | --- | --- |
-| atif-cli to atif-analytics | atif-cli is the composition root; it is in neither restrictive contract's restricted set (`pyproject.toml:626`, `:631`) |
+| atif-cli to atif-analytics | atif-cli is the composition root; it is in neither restrictive contract's restricted set (`pyproject.toml:640`, `:645`) |
 | atif-cli to atif-converter | the same; declared `packages/atif-cli/pyproject.toml:33` |
 | atif-cli to atif-corpus | the same; declared `packages/atif-cli/pyproject.toml:34` |
 | atif-cli to atif-duck | the same; declared `packages/atif-cli/pyproject.toml:35` |
 | atif-cli to atif-embed | the same; declared `packages/atif-cli/pyproject.toml:36` |
-| atif-analytics to atif-models | the `forbidden` contract's single permitted edge (`pyproject.toml:628-632`); declared `packages/atif-analytics/pyproject.toml:23` |
+| atif-analytics to atif-models | the `forbidden` contract's single permitted edge (`pyproject.toml:642-646`); declared `packages/atif-analytics/pyproject.toml:23` |
 
 Absences carry meaning too. atif-cli imports atif_models in no source file even though it composes
 everything else; it reaches the model registry through atif-analytics, and its
@@ -127,15 +128,15 @@ atif-models. They hand work to each other in two ways that need no import. One i
 corpus, the analytics Parquet, and the Lance store are each written by one member and read by
 another. The other is a port that one member declares and atif-cli fills with an adapter over a
 sibling, as an in-process call. atif-corpus hands published sessions to atif-duck's lake writer
-through `SessionSink` (`packages/atif-cli/src/atif_cli/app.py:1141-1150`), atif-embed reads the
-lake's steps through `LakeStepsPort` (`packages/atif-cli/src/atif_cli/embed_lake.py:70`), and
+through `SessionSink` (`packages/atif-cli/src/atif_cli/app.py:1200-1209`), atif-embed reads the
+lake's steps through `LakeStepsPort` (`packages/atif-cli/src/atif_cli/embed_lake.py:73`), and
 atif-analytics reads the lake's sessions through `SessionSource`
-(`packages/atif-cli/src/atif_cli/lake_sessions.py:95`). Adding an import edge between any two of
+(`packages/atif-cli/src/atif_cli/lake_sessions.py:286`). Adding an import edge between any two of
 them fails the `lint:imports` gate of `mise run check`.
 
 The inter-member dependencies are pinned with `==` to the one version the whole workspace
 carries, rather than bare (`packages/atif-cli/pyproject.toml:32-36`), and the release tooling
-rewrites every pin on each version bump (`pyproject.toml:555-560`). The reason is that
+rewrites every pin on each version bump (`pyproject.toml:569-574`). The reason is that
 `[tool.uv.sources]` at `packages/atif-cli/pyproject.toml:60-65` is a local source an
 external installer never sees; a bare name would ship as a `Requires-Dist` resolved from the public
 PyPI namespace.
@@ -147,23 +148,23 @@ on import-site count, then on the member's own src line count, descending.
 
 | external node | edge drawn from | declared at | import site |
 | --- | --- | --- | --- |
-| loguru | atif-converter | `packages/atif-converter/pyproject.toml:24` | `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:93` |
+| loguru | atif-converter | `packages/atif-converter/pyproject.toml:29` | `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:93` |
 | polars | atif-analytics | `packages/atif-analytics/pyproject.toml:25` | `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:43` |
 | pydantic | atif-converter | `packages/atif-converter/pyproject.toml:23` | `packages/atif-converter/src/atif_converter/domain/atif/trajectory.py:10` |
-| duckdb | atif-duck | `packages/atif-duck/pyproject.toml:20` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:132` |
+| duckdb | atif-duck | `packages/atif-duck/pyproject.toml:26` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:129` |
 | pydantic-settings | atif-analytics | `packages/atif-analytics/pyproject.toml:28` | `packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:22` |
 | tenacity | atif-embed | `packages/atif-embed/pyproject.toml:30` | `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:36` |
-| pyarrow | atif-duck | `packages/atif-duck/pyproject.toml:29` | `packages/atif-duck/src/atif_duck/infrastructure/columnar.py:287` |
+| pyarrow | atif-duck | `packages/atif-duck/pyproject.toml:36` | `packages/atif-duck/src/atif_duck/infrastructure/columnar.py:96` |
 | anyio | atif-models | `packages/atif-models/pyproject.toml:19` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:114` |
-| cyclopts | atif-cli | `packages/atif-cli/pyproject.toml:37` | `packages/atif-cli/src/atif_cli/app.py:80` |
+| cyclopts | atif-cli | `packages/atif-cli/pyproject.toml:37` | `packages/atif-cli/src/atif_cli/app.py:85` |
 | boto3 | atif-embed | `packages/atif-embed/pyproject.toml:20` | `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:136` |
 | pydantic-ai-slim | atif-models | `packages/atif-models/pyproject.toml:32` | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:117` |
 
 What the drawn edge deliberately compresses:
 
 - **loguru is universal.** Every member declares it (`packages/atif-analytics/pyproject.toml:24`,
-  `packages/atif-cli/pyproject.toml:43`, `packages/atif-converter/pyproject.toml:24`,
-  `packages/atif-corpus/pyproject.toml:19`, `packages/atif-duck/pyproject.toml:21`,
+  `packages/atif-cli/pyproject.toml:43`, `packages/atif-converter/pyproject.toml:29`,
+  `packages/atif-corpus/pyproject.toml:19`, `packages/atif-duck/pyproject.toml:27`,
   `packages/atif-embed/pyproject.toml:22`, `packages/atif-models/pyproject.toml:25`), and the edge is
   drawn from atif-converter only because more of the importing files are its than any other
   member's. The edge label states
@@ -191,7 +192,7 @@ What the drawn edge deliberately compresses:
   (`packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:2`), and the Codex one
   from 0.22.0, brought to 0.28.0
   (`packages/atif-converter/src/atif_converter/domain/codex_conversion.py:2-3`). An `ast` guard keeps
-  `harbor` and `litellm` out of every `src/` tree (`packages/atif-converter/tests/test_dev_only_imports_guard.py`), and
+  `harbor`, `litellm` and `sqlglot` out of every `src/` tree (`packages/atif-converter/tests/test_dev_only_imports_guard.py`), and
   harbor's private converters are reachable from the parity oracle in the tests only
   (`packages/atif-converter/tests/harbor_oracle.py:43`).
 
@@ -199,15 +200,15 @@ What the drawn edge deliberately compresses:
 
 The diagram's external nodes are what a member asks for, and that is a strictly smaller set than what
 `uv sync` installs. The gap includes a web stack this system never runs: harbor, a dev-group
-dependency (`pyproject.toml:150`), lists `fastapi`, `supabase`, and `uvicorn` in its own dependency
+dependency (`pyproject.toml:159`), lists `fastapi`, `supabase`, and `uvicorn` in its own dependency
 block, and `uv sync` installs the dev group by default. No member declares any of them, and
 `grep -rnE "^[[:space:]]*(from|import) +(fastapi|uvicorn|starlette|supabase)(\.| |$)" --include='*.py' packages/`
 returns no matches across every source and test file. atif-sql exposes no HTTP surface; it is one
-console script, `atif-sql = "atif_cli.app:main"` (`pyproject.toml:74`), over a set of
+console script, `atif-sql = "atif_cli.app:main"` (`pyproject.toml:75`), over a set of
 libraries.
 
 Every storage engine in the graph is embedded, so no server node belongs here either: duckdb runs
-in-process (`packages/atif-duck/pyproject.toml:20`), the lake is a DuckLake whose catalog is a
+in-process (`packages/atif-duck/pyproject.toml:26`), the lake is a DuckLake whose catalog is a
 DuckDB file beside its Parquet files
 (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:13-15`), the vector store is local Lance
 files that atif-embed writes through DuckDB's lance extension
@@ -223,8 +224,8 @@ session text.
 | --- | --- | --- |
 | Chat requests to a model host | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1290`, the one place the adapter sends a request, on the client `build_model` builds at `:914` | `analyze --no-dry-run`, for each stage it runs. A prompt holds text rendered from the session |
 | Embedding requests to a hosted embedding provider | `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:136` for the `cohere` provider, and `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:746` for `openai`, `google`, and `cohere-api` | A real `embed` run with text to embed, and a `search` in `hybrid` or `dense` mode, when the corpus's provider is one of those four. `embed` sends step text and `search` sends the query. Under `gemma` neither sends a request |
-| The `ducklake` extension, from DuckDB's extension repository | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:310-318` | `lake rebuild`, when the extension is missing (`packages/atif-cli/src/atif_cli/lake.py:165`) |
-| The `lance` extension, from the same repository, 93 MB to download and 317 MB on disk on Linux x86_64 | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1684-1692` (the size is stated at `:1675`) and `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:67` | A real `embed` run, a real `embed --prune-orphans`, or `embed --install-extension` (`packages/atif-cli/src/atif_cli/app.py:3320`, `:3386`, `:3281-3283`) |
+| The `ducklake` extension, from DuckDB's extension repository | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:355-363` | `lake rebuild`, when the extension is missing (`packages/atif-cli/src/atif_cli/lake.py:256`) |
+| The `lance` extension, from the same repository, 93 MB to download and 317 MB on disk on Linux x86_64 | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1559-1567` (the size is stated at `:1550`) and `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:67` | A real `embed` run, a real `embed --prune-orphans`, or `embed --install-extension` (`packages/atif-cli/src/atif_cli/app.py:3492`, `:3557`, `:3452-3454`) |
 | The EmbeddingGemma 2 model, 207 MB or 1,117 MB by variant, from Hugging Face | `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:240-245`, at a pinned revision | The first `embed`, or `search` in `hybrid` or `dense` mode, under the `gemma` provider (`:29-35`) |
 
 The host of a chat request is `ATIF_SQL_LLM_HOST`, `bedrock` when unset
@@ -308,11 +309,11 @@ start, stay off for the process
 
 No reading command asks for an install. `query` and the retrieval commands switch DuckDB's
 extension auto-install and auto-load off before anything registers
-(`packages/atif-cli/src/atif_cli/app.py:495-496`, called at `:2362` and `:2734`). `search` opens
-its own connection and does not apply those settings (`:3791`). All of them, `search` included,
+(`packages/atif-cli/src/atif_cli/app.py:516-517`, called at `:2411` and `:2866`). `search` opens
+its own connection and does not apply those settings (`:3962`). All of them, `search` included,
 load `ducklake` and `lance` only after checking that the extension is already installed
-(`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1111-1112`,
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1669-1680`). The anthropic
+(`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1426-1427`,
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1544-1555`). The anthropic
 distribution adds no edge of its own: it is installed by an extra of the `pydantic-ai-slim`
 requirement, as `openai` and `google-genai` are, and the legend lists the three.
 

@@ -7,7 +7,7 @@ Two findings of the MicroVM review, pinned at the registry layer:
 * The eager ``read_json`` readers reserve about twice their
   ``maximum_object_size`` per thread. At the old 1 GiB constant that was
   2 GiB a thread, so ``SET threads=4; SET memory_limit='6GB'`` (a 4 vCPU,
-  8 GiB guest) failed to register a 131 MB corpus with an out-of-memory
+  8 GiB guest) failed to register a modest corpus with an out-of-memory
   error, and so did 16 threads under 25 GB. The bound is now sized from the
   largest file a one-document reader will open, and from the longest line a
   newline-delimited reader will meet.
@@ -33,7 +33,6 @@ from atif_duck.infrastructure.registry import (
     _OBJECT_SIZE_CAP,
     _OBJECT_SIZE_FLOOR,
     _line_size_bound,
-    _object_size_bound,
     install_lance_extension,
     lance_extension_installed,
     load_lance_extension,
@@ -55,73 +54,13 @@ class TestRegistrationUnderHostLimits:
         try:
             con.execute(f"SET threads={threads}; SET memory_limit='{memory}'")
             sources = register(con, corpus_root)
-            assert set(sources.json_session_ids) == set(SESSION_IDS)
+            assert set(sources.staged_session_ids) == set(SESSION_IDS)
             assert con.execute("SELECT count(*) FROM sessions").fetchone() == (2,)
             messages = con.execute("SELECT count(*) FROM messages").fetchone()
             assert messages is not None
             assert int(messages[0]) > 0
         finally:
             con.close()
-
-
-class TestObjectSizeBound:
-    def test_no_files_gives_duckdbs_default(self) -> None:
-        assert _object_size_bound([]) == _OBJECT_SIZE_FLOOR == 16 * MIB
-
-    def test_small_files_stay_at_the_floor(self, tmp_path: Path) -> None:
-        small = tmp_path / "edges.jsonl"
-        small.write_bytes(b"x" * 1000)
-        assert _object_size_bound([small]) == _OBJECT_SIZE_FLOOR
-
-    def test_a_large_file_gets_a_quarter_plus_one_mib_of_headroom(self, tmp_path: Path) -> None:
-        big = tmp_path / "trajectory.json"
-        with big.open("wb") as handle:
-            handle.truncate(200 * MIB)  # sparse: no bytes written
-        assert _object_size_bound([big]) == 200 * MIB + 50 * MIB + MIB
-
-    def test_the_largest_file_wins(self, tmp_path: Path) -> None:
-        paths = []
-        for i, size in enumerate((40 * MIB, 120 * MIB, 80 * MIB)):
-            path = tmp_path / f"{i}.json"
-            with path.open("wb") as handle:
-                handle.truncate(size)
-            paths.append(path)
-        assert _object_size_bound(paths) == 120 * MIB + 30 * MIB + MIB
-
-    def test_capped_at_one_gib(self, tmp_path: Path) -> None:
-        huge = tmp_path / "huge.json"
-        with huge.open("wb") as handle:
-            handle.truncate(2 * 1024**3)
-        assert _object_size_bound([huge]) == _OBJECT_SIZE_CAP == 1024**3
-
-    def test_a_vanished_path_counts_as_zero(self, tmp_path: Path) -> None:
-        assert _object_size_bound([tmp_path / "gone.json"]) == _OBJECT_SIZE_FLOOR
-
-    def test_the_bound_reaches_every_eager_reader(
-        self, corpus_root: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The DDL carries the sized bound, not the old constant: by file, or by line."""
-        seen: dict[str, list[int]] = {"_object_size_bound": [], "_line_size_bound": []}
-        for name, calls in seen.items():
-            real = getattr(registry_mod, name)
-
-            def spy(paths: Any, real: Any = real, calls: list[int] = calls) -> int:
-                bound = real(paths)
-                calls.append(bound)
-                return bound
-
-            monkeypatch.setattr(registry_mod, name, spy)
-        con = duckdb.connect()
-        try:
-            register(con, corpus_root)
-        finally:
-            con.close()
-        assert seen == {
-            # trajectory.json: one document per file
-            "_object_size_bound": [_OBJECT_SIZE_FLOOR],
-            # session_events.jsonl and edges.jsonl: one object per line
-            "_line_size_bound": [_OBJECT_SIZE_FLOOR, _OBJECT_SIZE_FLOOR],
-        }
 
 
 def _short_lines(path: Path, total_bytes: int, *, line_bytes: int = 999) -> Path:
@@ -136,7 +75,6 @@ class TestLineSizeBound:
 
     def test_a_large_file_of_short_lines_stays_at_the_floor(self, tmp_path: Path) -> None:
         path = _short_lines(tmp_path / "edges.jsonl", 40 * MIB)
-        assert _object_size_bound([path]) == path.stat().st_size * 5 // 4 + MIB
         assert _line_size_bound([path]) == _OBJECT_SIZE_FLOOR
 
     def test_a_long_line_gets_a_quarter_plus_one_mib_of_headroom(self, tmp_path: Path) -> None:
@@ -186,6 +124,28 @@ class TestLineSizeBound:
     def test_no_files_and_vanished_paths_give_duckdbs_default(self, tmp_path: Path) -> None:
         assert _line_size_bound([]) == _OBJECT_SIZE_FLOOR
         assert _line_size_bound([tmp_path / "gone.jsonl"]) == _OBJECT_SIZE_FLOOR
+
+
+class TestTheBoundReachesTheReader:
+    def test_the_edges_reader_takes_the_sized_bound(
+        self, corpus_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The one newline-delimited reader a registration still runs is sized by its longest line."""
+        calls: list[int] = []
+        real = registry_mod._line_size_bound
+
+        def spy(paths: Any) -> int:
+            bound = real(paths)
+            calls.append(bound)
+            return bound
+
+        monkeypatch.setattr(registry_mod, "_line_size_bound", spy)
+        con = duckdb.connect()
+        try:
+            register(con, corpus_root)
+        finally:
+            con.close()
+        assert calls == [_OBJECT_SIZE_FLOOR]
 
 
 class _Recording:

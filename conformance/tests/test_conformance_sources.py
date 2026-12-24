@@ -32,9 +32,9 @@ def test_the_fixtures_source_hands_over_both_agents(tmp_path: Path) -> None:
     claude = _set(fixtures.CLAUDE_CODE.collect(options))
     codex = _set(fixtures.CODEX.collect(options))
     assert (claude.agent, claude.source) == (AgentSource.CLAUDE_CODE, "fixtures")
-    assert len(claude.sessions) == 3
-    assert len(claude.files) == 4, "three sessions and one subagent side file"
-    assert (codex.agent, len(codex.sessions), len(codex.files)) == (AgentSource.CODEX, 4, 4)
+    assert len(claude.sessions) == 8
+    assert len(claude.files) == 12, "eight sessions and four subagent side files"
+    assert (codex.agent, len(codex.sessions), len(codex.files)) == (AgentSource.CODEX, 10, 10)
     assert claude.description.endswith("under conformance/fixtures/claude-code/projects")
     assert fixtures.CLAUDE_CODE.offline
     assert fixtures.CODEX.offline
@@ -44,7 +44,12 @@ def test_a_side_file_belongs_to_its_session_and_is_not_one(tmp_path: Path) -> No
     root = copy_claude_fixtures(tmp_path / "projects")
     found = _set(session_set_from_root(AgentSource.CLAUDE_CODE, "local", root))
     side = [transcript.path for transcript in found.files if transcript.path not in found.sessions]
-    assert [path.name for path in side] == ["agent-a1.jsonl"]
+    assert [path.name for path in side] == [
+        "agent-a1.jsonl",
+        "agent-b1.jsonl",
+        "agent-c1.jsonl",
+        "agent-f1.jsonl",
+    ]
     assert all(len(path.relative_to(root).parts) == 2 for path in found.sessions)
 
 
@@ -79,19 +84,25 @@ def test_newest_keeps_the_most_recent_sessions_and_only_their_side_files(tmp_pat
     found = _set(session_set_from_root(AgentSource.CLAUDE_CODE, "local", root, newest=1))
     assert found.sessions == (newer,)
     assert [transcript.path for transcript in found.files] == [newer]
-    assert "the 1 newest of 3" in found.description
+    assert "the 1 newest of 8" in found.description
 
 
 def test_every_codex_rollout_is_a_session(tmp_path: Path) -> None:
     root = copy_codex_fixtures(tmp_path / "sessions")
     write_records(root / "2026" / "01" / "01" / "notes.jsonl", [{"type": "not a rollout"}])
     found = _set(session_set_from_root(AgentSource.CODEX, "local", root))
-    assert len(found.sessions) == 4
+    assert len(found.sessions) == 10
     assert all(path.name.startswith("rollout-") for path in found.sessions)
     assert [path.name.endswith(".jsonl.zst") for path in found.sessions] == [
         False,
         False,
         True,
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
         False,
     ]
 

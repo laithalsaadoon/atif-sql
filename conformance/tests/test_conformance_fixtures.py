@@ -57,7 +57,7 @@ def test_the_fixtures_are_stamped_with_the_verified_cli_versions() -> None:
         for record in read_records(path)
         if record["type"] == "session_meta"
     }
-    assert len(list(CODEX_FIXTURES.rglob(CODEX_ROLLOUT_GLOB))) == 4
+    assert len(list(CODEX_FIXTURES.rglob(CODEX_ROLLOUT_GLOB))) == 10
     assert claude == {shapes.for_agent(AgentSource.CLAUDE_CODE).verified_through}
     assert codex == {shapes.for_agent(AgentSource.CODEX).verified_through}
 

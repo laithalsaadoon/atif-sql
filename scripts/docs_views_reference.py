@@ -74,8 +74,8 @@ START_HERE: tuple[tuple[str, tuple[str, ...], str], ...] = (
         "Tool calls: what the agent ran and what came back",
         ("tool_calls", "tool_results", "tool_rank"),
         (
-            "Join `tool_calls` to `tool_results` on `tool_use_id`. `tool_rank` counts calls "
-            "per tool."
+            "Join `tool_calls` to `tool_results` on `session_id` and `tool_use_id`. `tool_rank` "
+            "counts calls per tool."
         ),
     ),
     (
@@ -245,6 +245,27 @@ def _kind(name: str) -> str:
     return "table" if name in TABLE_MACRO_NAMES else "scalar"
 
 
+#: A nested type longer than this many characters is printed by its outer shape alone. A
+#: Markdown table is padded to its widest cell wherever the page is rendered again, so one cell
+#: of 3,000 characters costs that many in every row of its table.
+LONG_TYPE_CHARS = 40
+
+_STRUCT_PREFIX = "STRUCT("
+_LIST_SUFFIX = "[]"
+
+
+def display_type(column_type: str) -> str:
+    """``column_type`` as a column table prints it: a long ``STRUCT`` by its outer shape."""
+    if len(column_type) <= LONG_TYPE_CHARS or not column_type.startswith(_STRUCT_PREFIX):
+        return column_type
+    rest = column_type
+    depth = 0
+    while rest.endswith(_LIST_SUFFIX):
+        rest = rest.removesuffix(_LIST_SUFFIX)
+        depth += 1
+    return f"{_STRUCT_PREFIX}...){_LIST_SUFFIX * depth}"
+
+
 def _fence(sql: str) -> list[str]:
     return ["```sql", sql, "```", ""]
 
@@ -286,7 +307,7 @@ def render() -> str:
         raise ValueError(msg)
     counts = {
         requires: sum(1 for name in views if object_requires(name) == requires)
-        for requires in ("core", "analytics", "vss")
+        for requires in ("core", "analytics", "vss", "lake")
     }
 
     out: list[str] = [
@@ -304,7 +325,8 @@ def render() -> str:
         "The same facts come from the command line. `atif-sql schema` prints the columns and the",
         "signatures, and `atif-sql examples` prints the statements with a longer description of",
         "each object. Neither opens a corpus. `atif-sql describe VIEW` shows a view's row count",
-        "and two sample rows from your own corpus.",
+        "and two sample rows from your own corpus. A nested type too long for a table cell is",
+        "printed here as `STRUCT(...)`, and `atif-sql schema` prints it whole.",
         "",
         "## Where to start",
         "",
@@ -351,6 +373,12 @@ def render() -> str:
             " `search_text` does. Without embeddings the call runs and every hit comes from the"
             " lexical ranking alone (`arms` says so). |"
         ),
+        (
+            f"| `lake` | {counts['lake']} | Always. The views are the tables of the ATIF v2"
+            " spine, and they hold rows when the query reads the lake, which"
+            " `atif-sql lake rebuild` builds. Free. | The view is empty: without a lake, or"
+            " under `--no-lake`, a query returns no rows and exits `0`. |"
+        ),
         "",
         "## Views",
         "",
@@ -371,7 +399,7 @@ def render() -> str:
             "",
             "| Column | Type |",
             "| --- | --- |",
-            *(f"| `{column}` | `{column_type}` |" for column, column_type in columns),
+            *(f"| `{column}` | `{display_type(column_type)}` |" for column, column_type in columns),
             "",
             *_fence(_example_sql(examples, name)),
         ]

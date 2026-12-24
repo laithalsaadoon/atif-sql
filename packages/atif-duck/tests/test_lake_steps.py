@@ -13,23 +13,28 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import pytest
-from duck_fixtures import SESSION_IDS, build_corpus
+from duck_fixtures import SESSION_IDS, build_corpus, write_document_records
 from loguru import logger
+from spine_fixtures import META_RECORD, step_record, trajectory_record
 from test_vss import DIM, MODEL, _write_lance, write_lance_rows
 
+from atif_duck.domain.compat import PRIMARY_UUID_SQL
 from atif_duck.domain.embedding_guard import EmbeddingProviderMismatch
 from atif_duck.infrastructure.lake import (
     DuckLakeSessionSink,
     LakeCorpus,
     LakeLayout,
+    LakeReader,
     LakeUnavailable,
+    attach_lake_for_query,
     compact_lake,
     rebuild_lake,
 )
-from atif_duck.infrastructure.lake_steps import LakeSteps, open_lake_steps
+from atif_duck.infrastructure.lake_steps import LakeSteps, open_lake_steps, staged_step_texts
 from atif_duck.infrastructure.registry import register, register_vss_stores
 
 MIN_CHARS = 32
@@ -80,6 +85,68 @@ def _rewrite_first_step(corpus: Path, session_id: str, text: str) -> None:
         parquet.unlink()
 
 
+def _document_session(session_id: str) -> list[dict[str, Any]]:
+    """A document whose producer numbers its event ids from one, in the root and in a subagent."""
+    return [
+        META_RECORD,
+        trajectory_record(session_id, "root"),
+        step_record(
+            session_id,
+            "root",
+            1,
+            "user",
+            f"a question of {session_id}, long enough to embed",
+            event_ids=["ev-1"],
+        ),
+        step_record(
+            session_id,
+            "root",
+            2,
+            text=f"an answer of {session_id}, long enough to embed",
+            event_ids=["ev-2"],
+        ),
+        trajectory_record(session_id, "sub", parent_trajectory_id="root", parent_reason="subagent"),
+        step_record(
+            session_id,
+            "sub",
+            1,
+            "user",
+            f"a task of {session_id} for its subagent, long enough to embed",
+            event_ids=["ev-1"],
+        ),
+    ]
+
+
+class TestDocumentSessions:
+    """Sessions stored from documents keep their producers' ids, which may repeat across sessions."""
+
+    def test_no_two_steps_of_a_corpus_share_an_embedding_key(self, tmp_path: Path) -> None:
+        root = tmp_path / "ingest"
+        for session_id in ("session-a", "session-b"):
+            write_document_records(root, session_id, _document_session(session_id))
+        lake = LakeLayout(tmp_path / "lake")
+        rebuild_lake(lake, [LakeCorpus(root=root, agent="atif")])
+        with _open(lake, root) as steps:
+            rows = list(steps.step_texts(min_chars=MIN_CHARS, since_snapshot=None))
+            keys = steps.step_keys()
+        uuids = [uuid for uuid, _ in rows]
+        assert len(uuids) == 6
+        assert len(set(uuids)) == 6
+        assert keys == set(uuids)
+        # A vector is joined back to its step on ``source_uuids[0]``: the same key, once.
+        con = duckdb.connect()
+        reader = attach_lake_for_query(con, lake, corpus_root=root, all_corpora=False)
+        assert isinstance(reader, LakeReader), reader
+        register(con, root, lake=reader, skip_vss=True)
+        assert rows == [
+            (str(uuid), str(message))
+            for uuid, message in con.execute(_ORACLE_SQL, [MIN_CHARS]).fetchall()
+        ]
+        con.close()
+        # With no lake the same rows are read from the stored documents.
+        assert list(staged_step_texts(root, min_chars=MIN_CHARS)) == rows
+
+
 class TestReads:
     def test_a_full_read_is_the_steps_views_rows_in_order(
         self, layout: LakeLayout, corpus: Path
@@ -119,8 +186,7 @@ class TestReads:
             session_uuids = {
                 str(row[0])
                 for row in steps.con.execute(
-                    "SELECT json_extract_string(source_uuids, '$[0]') FROM atif_lake.steps "
-                    "WHERE session_id = ?",
+                    f"SELECT {PRIMARY_UUID_SQL} FROM atif_lake.steps WHERE session_id = ?",
                     [SESSION_IDS[0]],
                 ).fetchall()
             }

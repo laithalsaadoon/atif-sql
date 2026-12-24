@@ -8,12 +8,17 @@ Those five may never import each other, so every cross-package seam (the
 ConverterPort adapter, the clock, version pins, the DuckDB connection) is
 wired here, per docs/CONTRACT.md §CLI.
 
-The seventeen registered commands: nine ``@app.command`` functions, five
+The nineteen registered commands: nine ``@app.command`` functions, seven
 commands that live in their own modules (``read``, ``find``, ``sessions``,
-``describe``, ``guide``), and the ``cron``, ``lake`` and ``corpus`` sub-apps:
+``describe``, ``guide``, ``ingest``, ``export``), and the ``cron``, ``lake``
+and ``corpus`` sub-apps:
 
 * ``convert``      one-shot convert+audit for a single session JSONL
+* ``export``       one session of the corpus as an ATIF v2 or v1 document
+  (:mod:`atif_cli.export`)
 * ``materialize``  sync the materialized corpus (RealConverter behind the port)
+* ``ingest``       store ATIF documents from any producer and load them into the lake
+  (:mod:`atif_cli.ingest`)
 * ``status``       corpus freshness — read-only, fast
 * ``query``        SQL over the atif-duck views/macros with classified errors
 * ``analyze``      run the analytics pipelines; ``--no-dry-run`` CALLS THE MODEL HOST, spends money
@@ -83,8 +88,10 @@ from atif_cli.corpus import corpus_app
 from atif_cli.cron import cron_app
 from atif_cli.describe import describe as describe_command
 from atif_cli.errors import EMBED_COST, EMBED_HINT, EXIT_CODES, ClassifiedError
+from atif_cli.export import ExportForm, export
 from atif_cli.find import find
 from atif_cli.guide import guide
+from atif_cli.ingest import ingest
 from atif_cli.lake import lake_app
 from atif_cli.output import (
     MIN_CELL_CHARS,
@@ -105,7 +112,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from atif_corpus.application.materialize import MaterializationReport
-    from atif_duck.infrastructure.lake import LakeCorpus
+    from atif_duck.infrastructure.lake import LakeCorpus, RefusedSession
     from atif_duck.infrastructure.text_index import TextIndexOutcome
     from atif_embed.domain.errors import DomainError as EmbedDomainError
     from atif_embed.infrastructure.settings import EmbedSettings
@@ -164,6 +171,10 @@ app.command(sessions_command, name="sessions")
 app.command(describe_command, name="describe")
 # `guide` prints a constant: its module imports the stdlib only.
 app.command(guide)
+# `ingest` lives in its own module, lean at import: the ATIF SDK, duckdb and
+# the corpus writer are imported inside its body.
+app.command(ingest)
+app.command(export)
 
 
 # ---------------------------------------------------------------------------
@@ -223,11 +234,11 @@ _QUERY_MEMORY_TARGET_BYTES = 8 * 1024**3
 #: host with less available than this fails to register whatever the cap says.
 _QUERY_MEMORY_MIN_BYTES = 512 * 1024**2
 
-#: Cap budgeted per DuckDB thread when deriving the thread count. The JSON
-#: readers reserve about twice their ``maximum_object_size`` per thread, and
-#: that bound is now sized from the largest file present (the largest
-#: trajectory.json seen is 436 MB), so 2 GiB a thread keeps a corpus on the
-#: JSON path registering under the cap.
+#: Cap budgeted per DuckDB thread when deriving the thread count. A
+#: ``read_json`` reader reserves about twice its ``maximum_object_size`` per
+#: thread, and that bound is sized from the longest line of the files it
+#: reads (a session's edges), so 2 GiB a thread keeps a registration under
+#: the cap.
 _QUERY_BYTES_PER_THREAD = 2 * 1024**3
 
 
@@ -358,6 +369,16 @@ def parse_size(text: str) -> int:
 def query_memory_limit_bytes() -> int:
     """The host- and cgroup-derived DuckDB cap; the ``lake`` commands open their writers under it."""
     return _query_memory_limit_bytes()
+
+
+def now_iso() -> str:
+    """The wall clock as an ISO-8601 UTC instant, for a command in its own module."""
+    return _now_iso()
+
+
+def version_of(distribution: str) -> str:
+    """The installed version of ``distribution``, for a command in its own module."""
+    return _version_of(distribution)
 
 
 def _query_threads(memory_limit_bytes: int) -> int:
@@ -629,14 +650,13 @@ _QUERY_UNLOCKED_CONFIGS: tuple[str, ...] = ("TimeZone",)
 def _lazy_read_paths(*corpus_roots: Path) -> list[Path]:
     """Analytics parquets a registered view reads LAZILY, at caller-query time.
 
-    ``register_raw`` materializes the JSON session artifacts into TEMP
+    Without a lake ``register_raw`` loads the sessions it stages into TEMP
     TABLEs, and ``register_vss`` holds the Lance store open through an
     ATTACH, so both survive the sandbox with no allowlist entry. The
     analytics views are ``read_parquet`` over files on disk, bound but not
     read until the caller selects from them — those paths are the ones that
-    must stay reachable. The other lazily-read set, the per-session columnar
-    parquets, is reported by ``register`` itself (``RawSources.lazy_read_paths``)
-    because only the registry knows which sessions it bound that way.
+    must stay reachable. The other lazily-read set, the lake's data files,
+    is reported by ``register`` itself (``RawSources.lazy_read_paths``).
     """
     return sorted(
         p for root in corpus_roots for p in (root / "analytics").rglob("*.parquet") if p.is_file()
@@ -677,10 +697,10 @@ def _harden_query_connection(
       refuses COPY before it gets here.)
     * ``allowed_paths`` holds the individual files the views read lazily:
       the analytics parquets from :func:`_lazy_read_paths` and the
-      per-session columnar parquets in ``columnar_paths`` (what
-      ``register`` bound this connection to). A file grant lets
+      files in ``columnar_paths`` (the lake's data files, where
+      ``register`` bound this connection to a lake). A file grant lets
       ``read_parquet`` open that exact path. Nothing else under the corpus
-      is named, so ``read_text`` of a ``trajectory.json`` is refused. DuckDB
+      is named, so ``read_text`` of a session's stored document is refused. DuckDB
       has no read-only grant, on 1.5.5 or 2.0.0 (measured: a ``read_parquet`` relation
       bound before ``enable_external_access=false`` is refused at query time
       without a grant, and ``duckdb_settings()`` lists no write switch), so
@@ -758,6 +778,11 @@ def _corpus_settings(
     return settings
 
 
+def corpus_settings(agent: str | None, corpus_root: Path | None) -> Any:
+    """The corpus settings a command in its own module resolves ``--agent`` and ``--corpus-root`` with."""
+    return _corpus_settings(None, corpus_root, agent)
+
+
 def _env_agent() -> str:
     """The ``ATIF_SQL_AGENT`` setting, or the default spelling.
 
@@ -804,25 +829,33 @@ def convert(
     *,
     agent: str | None = None,
     include_subagents: Annotated[bool, cyclopts.Parameter(negative="--no-subagents")] = True,
+    to: ExportForm = ExportForm.ATIF,
     trajectory_out: Path | None = None,
 ) -> None:
     """Convert one agent transcript (Claude Code session or Codex rollout) to ATIF.
 
-    Prints the trajectory as JSON, then a second JSON document,
-    ``{"loss_report": ..., "validation_errors": [...]}``: what the conversion
-    could not carry into ATIF, and anything the ATIF validator refused. With
-    ``--trajectory-out`` the trajectory goes to that file, ``edges.jsonl`` is
-    written beside it, and stdout carries the two paths and the report. Nothing
-    is written to a corpus, and no model is called.
+    Prints the session as one ATIF v2 trajectories document, and nothing else
+    on standard output, so the output is a file ``atif validate`` reads.
+    ``--to atif-events`` prints the ATIF v2 events document it was
+    consolidated from, and ``--to atif-v1`` one ATIF v1 trajectory written
+    from it by the official ``atif`` SDK (standard error names each kind of
+    thing ATIF v1 has no place for, with its count; whether a call failed,
+    its exit code and whether it was interrupted are kept in the ``extra``
+    of its result). The loss report, what the conversion could not carry
+    into ATIF, is an ``extension`` record of both v2 documents. With
+    ``--trajectory-out`` the document goes to that file, ``edges.jsonl`` is
+    written beside it, and stdout carries the two paths and a JSON document,
+    ``{"loss_report": ..., "validation_errors": [...]}``. Nothing is written
+    to a corpus, and no model is called.
 
     ## Exit codes
 
-    - 0: converted, and the trajectory is valid ATIF
+    - 0: converted, and the document is valid ATIF
     - 2 ``empty_session``: the transcript holds nothing to convert
     - 64 ``invalid_input``: the path is not a transcript the converter reads, or
       ``--agent`` names no agent
-    - 65 ``validation_error``: the trajectory was printed, and the ATIF
-      validator refused it
+    - 65 ``validation_error``: the document was written, and the ATIF
+      validator reported an error for it (standard error lists each one)
     - 70 ``runtime_error``: the conversion failed
 
     Parameters
@@ -842,25 +875,33 @@ def convert(
         Convert the ``<session>/subagents/**.jsonl`` side files along with the
         main transcript. Claude Code only: a Codex rollout has no side files, so
         the flag is accepted and ignored for it.
+    to
+        The form to write: ``atif`` (the default, the ATIF v2 trajectories
+        document the corpus stores), ``atif-events`` or ``atif-v1``.
     trajectory_out
-        Write the trajectory JSON to this file, and ``edges.jsonl`` beside it,
-        in place of printing the trajectory.
+        Write the document to this file, and ``edges.jsonl`` beside it, in
+        place of printing the document.
     """
-    from atif_converter.application.convert_and_audit import convert_and_audit
-    from atif_converter.application.convert_codex import convert_codex_and_audit
+    from atif_cli.export import print_notes, render, write_document
+    from atif_converter.application.emit_claude_code import emit_claude_code_v2
+    from atif_converter.application.emit_codex import emit_codex_v2
     from atif_converter.domain.agents import AgentSource
     from atif_converter.domain.errors import (
         DomainError,
         EmptySessionError,
         InvalidSessionInput,
     )
+    from atif_converter.infrastructure.atif_sdk import SEVERITY_ERROR
 
     resolved_agent = _resolve_agent(agent or _env_agent(), AgentSource)
     try:
         if resolved_agent is AgentSource.CODEX:
-            result, report = convert_codex_and_audit(session_jsonl)
+            conversion, report = emit_codex_v2(session_jsonl)
         else:
-            result, report = convert_and_audit(session_jsonl, include_subagents=include_subagents)
+            conversion, report = emit_claude_code_v2(
+                session_jsonl, include_subagents=include_subagents
+            )
+        document, notes = render(conversion, to)
     except InvalidSessionInput as exc:
         print(f"error: {exc}", file=sys.stderr)
         raise SystemExit(EXIT_CODES["invalid_input"]) from exc
@@ -871,26 +912,18 @@ def convert(
         print(f"error: {exc}", file=sys.stderr)
         raise SystemExit(EXIT_CODES["runtime_error"]) from exc
 
+    errors = [str(finding) for finding in conversion.findings if finding.severity == SEVERITY_ERROR]
+    write_document(document, trajectory_out)
     if trajectory_out is not None:
-        trajectory_out.parent.mkdir(parents=True, exist_ok=True)
-        trajectory_out.write_text(json.dumps(result.trajectory, indent=2, default=str) + "\n")
         edges_out = trajectory_out.parent / "edges.jsonl"
-        edges_out.write_text("".join(f"{line}\n" for line in result.edges_lines))
+        edges_out.write_text("".join(f"{line}\n" for line in conversion.edges_lines))
         print(f"trajectory: {trajectory_out}")
-        print(f"edges: {edges_out} ({len(result.edges_lines)} lines)")
-    else:
-        print(json.dumps(result.trajectory, indent=2, default=str))
-
-    print(
-        json.dumps(
-            {
-                "loss_report": report.to_json(),
-                "validation_errors": list(result.validation_errors),
-            },
-            indent=2,
-        )
-    )
-    if result.validation_errors:
+        print(f"edges: {edges_out} ({len(conversion.edges_lines)} lines)")
+        print(json.dumps({"loss_report": report.to_json(), "validation_errors": errors}, indent=2))
+    print_notes(notes)
+    for finding in conversion.findings:
+        print(f"atif validate: {finding}", file=sys.stderr)
+    if errors:
         raise SystemExit(EXIT_CODES["validation_error"])
 
 
@@ -903,6 +936,7 @@ def _print_report(
     report: MaterializationReport,
     fmt: OutputFormat,
     text_index: TextIndexOutcome | None = None,
+    lake_refused: Sequence[RefusedSession] = (),
 ) -> None:
     """Emit a MaterializationReport: human lines on TTY, JSON otherwise.
 
@@ -921,11 +955,22 @@ def _print_report(
     which are recorded rather than failed; ``from_archive`` counts
     source-removed sessions re-converted from their raw source archive.
 
+    ``findings`` counts the sessions written this pass whose stored document
+    the ATIF validator noted something about without refusing it; each is a
+    line on stderr, and its ``meta.json`` records the rules under
+    ``atif_findings``. A document the validator refuses is a failure.
+
     ``text_index`` is what the pass left the text index as (``None`` when it
     was not attempted: ``--no-lake``, or no lake yet). An index left behind
     is a line on stderr, like a pending lake write: the pass itself is fine,
     and the next one catches the index up.
+
+    ``lake_refused`` is the sessions the lake write left out because their
+    stored document cannot be loaded. They are not pending: the lake holds
+    every other session, and handing a refused one over again would refuse it
+    again. Each is a line on stderr and an entry of ``lake_refused_sessions``.
     """
+    from atif_cli.lake import print_refused, refused_payload
     from atif_cli.text_index import outcome_line, outcome_payload
 
     payload = {
@@ -941,6 +986,8 @@ def _print_report(
         "retained": report.retained_count,
         "from_archive": report.archive_count,
         "from_archive_session_ids": list(report.archive_session_ids),
+        "findings": len(report.finding_session_ids),
+        "finding_session_ids": list(report.finding_session_ids),
         "unreadable": report.unreadable_count,
         "unreadable_session_ids": list(report.unreadable_session_ids),
         "rejected": report.rejected_count,
@@ -954,6 +1001,8 @@ def _print_report(
         "lake_pending_session_ids": list(report.sink_pending_session_ids),
         "lake_error": report.sink_error,
         "lake_seconds": round(report.sink_seconds, 3),
+        "lake_refused": len(lake_refused),
+        "lake_refused_sessions": refused_payload(lake_refused),
         "text_index": outcome_payload(text_index),
     }
     if resolve_format(fmt) is OutputFormat.TABLE:
@@ -980,12 +1029,19 @@ def _print_report(
                 f"{report.sink_error}",
                 file=sys.stderr,
             )
+        print_refused(lake_refused, label="LAKE REFUSED")
         if text_index is not None and text_index.error is not None:
             print(f"  TEXT INDEX {text_index.summary()}", file=sys.stderr)
         elif text_index is not None:
             print(outcome_line(text_index))
         for failure in report.failures:
             print(f"  FAILED {failure.session_id}: {failure.error}", file=sys.stderr)
+        for session_id in report.finding_session_ids:
+            print(
+                f"  FINDINGS {session_id}: stored, and the ATIF validator noted something "
+                "(see atif_findings in its meta.json)",
+                file=sys.stderr,
+            )
         for session_id in report.unreadable_session_ids:
             print(f"  UNREADABLE {session_id}", file=sys.stderr)
         for session_name in report.rejected_session_ids:
@@ -999,10 +1055,11 @@ def worker_log_setup() -> None:
 
     A spawned worker is a new interpreter that never runs :func:`main`, so it
     starts with loguru's default DEBUG sink: without this every debug line
-    emitted in a worker lands on the CLI's stderr. Both pools take it as their
-    initializer: materialize's convert pool, and the pool the lake loader
-    stages parquet on (``lake rebuild``, ``lake verify``, ``corpus slim``, and
-    materialize's lake sync). Reads :data:`LOG_LEVEL_ENV` the way ``main``
+    emitted in a worker lands on the CLI's stderr. Every pool takes it as its
+    initializer: materialize's convert pool, and the pool sessions are staged
+    on, by the lake loader (``lake rebuild``, ``lake verify``, ``corpus slim``,
+    materialize's lake sync) and by a command that reads a corpus with no
+    lake. Reads :data:`LOG_LEVEL_ENV` the way ``main``
     does, because the environment is what a spawned child inherits.
     Module-level so the executor can pickle it.
     """
@@ -1035,20 +1092,22 @@ def materialize(
     """Convert new and changed sessions into the corpus, and update the lake.
 
     One pass finds the transcripts that changed since the last pass and are no
-    longer being written to, converts each to ATIF, and writes its artifacts
-    under ``<corpus>/sessions/<id>/``: ``trajectory.json.zst``,
-    ``edges.jsonl.zst`` and ``session_events.jsonl.zst`` (zstd),
-    ``loss_report.json``, ``meta.json`` and a compressed copy of the source
-    files. It then replaces those sessions' rows in the lake, which is what
+    longer being written to, converts each to ATIF v2, and writes its artifacts
+    under ``<corpus>/sessions/<id>/``: ``trajectory.atif.jsonl.zst`` (the
+    session as one ATIF v2 trajectories document), ``edges.jsonl.zst`` and
+    ``session_events.jsonl.zst`` (zstd), ``loss_report.json``, ``meta.json``
+    and a compressed copy of the source files. It then replaces those sessions' rows in the lake, which is what
     ``query`` and the other reading commands read, and their passages in the
     text index under the lake, which is what ``search`` ranks. A session whose
     transcript has disappeared keeps its artifacts. No model is called.
 
     The report counts what the pass did: ``materialized``, ``up_to_date``,
-    ``skipped_live`` (still being written), ``failed`` (each with its error),
-    ``empty``, ``removed`` and ``retained`` (source gone, artifacts kept),
-    ``from_archive``, ``unreadable``, ``rejected``, and ``lake_synced`` and
-    ``lake_pending``. ``text_index`` says what the pass left the text index as:
+    ``skipped_live`` (still being written), ``failed`` (each with its error;
+    a session whose document the ATIF validator refuses is one), ``empty``,
+    ``removed`` and ``retained`` (source gone, artifacts kept),
+    ``from_archive``, ``findings`` (stored, with a validator warning recorded
+    in its ``meta.json``), ``unreadable``, ``rejected``, and ``lake_synced``
+    and ``lake_pending``. ``text_index`` says what the pass left the text index as:
     ``current``, ``behind`` (a write to it failed; the pass is unaffected and
     the next one catches the index up), ``extension_missing`` (DuckDB's lance
     extension is not installed, so there is no index; ``atif-sql lake rebuild``
@@ -1218,7 +1277,7 @@ def materialize(
         if sink is not None
         else None
     )
-    _print_report(report, fmt, text_outcome)
+    _print_report(report, fmt, text_outcome, tuple(sink.refused) if sink is not None else ())
 
 
 # ---------------------------------------------------------------------------
@@ -1708,11 +1767,8 @@ def status(
       archive. ``empty`` counts transcripts with nothing to convert.
     - ``layout``: how many sessions are still stored in the old layout (plain
       ``trajectory.json``, ``edges.jsonl`` and ``session_events.jsonl``, or
-      per-session parquet files) and how many bytes that is. ``atif-sql corpus
-      slim`` converts them.
-    - ``query path``: how ``query`` reads this corpus when it can't use the
-      lake: ``columnar`` when every complete session still carries its parquet,
-      ``json`` when none does, ``mixed`` in between.
+      per-session parquet files that nothing reads) and how many bytes that
+      is. ``atif-sql corpus slim`` converts them.
     - ``vector search``: whether ``search`` and the ``semantic_search`` macro
       can reach an embeddings store: ``ready``, ``no_store`` (nothing is
       embedded yet; ``atif-sql embed --help`` says what a run costs),
@@ -1824,7 +1880,6 @@ def status(
     from atif_corpus.domain.layout import CorpusLayout
     from atif_corpus.domain.source_layout import layout_for
     from atif_duck.domain.columnar import COLUMNAR_SCHEMA_VERSION
-    from atif_duck.infrastructure.columnar import columnar_coverage
 
     settings = _corpus_settings(source_root, corpus_root, agent)
     layout = CorpusLayout(corpus_root=settings.corpus_root)
@@ -1861,7 +1916,6 @@ def status(
         "generation_stale": len(preview.generation_stale_session_ids),
         "from_archive": len(preview.archive_session_ids),
     }
-    coverage = columnar_coverage(settings.corpus_root)
     storage = storage_layout(settings.corpus_root)
     vector = _vector_surface(settings.corpus_root, fmt)
     lake_block = _lake_surface(settings.corpus_root)
@@ -1890,11 +1944,6 @@ def status(
             f"{len(preview.empty_session_ids)} empty"
         )
         print(f"layout:       {storage.summary}")
-        print(
-            f"query path:   {coverage.query_path} without the lake  "
-            f"({coverage.columnar_sessions} of {coverage.total_sessions} complete sessions "
-            "still carry per-session parquet)"
-        )
         print(f"vector search: {vector['vector_search']}  ({vector['note']})")
         print(f"lake:         {lake_block['state']}  ({lake_block['note']})")
         print(f"text search:  {text_block['text_search']}  ({text_block['note']})")
@@ -1916,9 +1965,6 @@ def status(
                 "empty_sessions": len(preview.empty_session_ids),
                 "converter_schema": CONVERTER_SCHEMA_VERSION,
                 "columnar_schema": COLUMNAR_SCHEMA_VERSION,
-                "columnar_sessions": coverage.columnar_sessions,
-                "json_sessions": coverage.json_sessions,
-                "query_path": coverage.query_path,
                 "layout": storage.as_dict(),
                 "embed_provider": vector["embed_provider"],
                 "embed_provider_installed": vector["embed_provider_installed"],
@@ -2248,6 +2294,9 @@ def query(
     - 65 ``catalog_error``: an unknown view, macro or column (``atif-sql
       schema`` lists them)
     - 65 ``embedding_mismatch``: the store was written by another provider
+    - 65 ``sessions_refused``: the rows were printed, and without a lake at
+      least one stored session could not be read and is in none of them
+      (standard error names each)
     - 70 ``sandbox_refused``: a statement kind the sandbox never runs, or a
       statement that reaches Lance data by a name outside the catalog
     - 70 ``runtime_error``: everything else, such as an unmaterialized corpus or
@@ -2379,6 +2428,9 @@ def query(
                     # gate below refuses SQL built at run time, so no
                     # statement can call it any other way.
                     text_index=text_index_layout() if reads_text_index else None,
+                    stage_workers=_stage_workers(),
+                    stage_worker_setup=worker_log_setup,
+                    stage_dir=spill_dir / "stage",
                 )
                 _harden_query_connection(
                     con,
@@ -2427,6 +2479,8 @@ def query(
                 err = _per_session_memory_hint(classify_registration_error(exc), exc, lake_reader)
                 emit_error(err, fmt)
                 raise SystemExit(err.exit_code) from exc
+            # The rows are printed; without a lake they can be short by a session.
+            fail_if_sessions_refused("query", sources.unstaged_session_ids, fmt)
         finally:
             con.close()
 
@@ -2434,8 +2488,8 @@ def query(
 #: The hint a query that ran out of memory on the per-session path carries.
 PER_SESSION_MEMORY_HINT = (
     "this query read the per-session files because no usable lake holds the corpus, "
-    "and that path holds every document it reads in memory; the lake answers it in "
-    "bounded memory: run `atif-sql lake rebuild` (or `atif-sql materialize`), or raise "
+    "and that path holds the rows of every session it stages in memory; the lake answers "
+    "it in bounded memory: run `atif-sql lake rebuild` (or `atif-sql materialize`), or raise "
     f"{QUERY_MEMORY_LIMIT_ENV}"
 )
 
@@ -2445,9 +2499,9 @@ def _per_session_memory_hint(
 ) -> ClassifiedError:
     """Point an out-of-memory error on the per-session path at the lake.
 
-    The per-session reader loads each trajectory whole through DuckDB's JSON
-    reader, so a full scan of a large corpus can exceed the query cap where
-    the lake, reading typed parquet, doesn't.
+    The per-session path loads the rows of every session it stages into the
+    connection, so a large corpus can exceed the query cap where the lake,
+    reading typed parquet, doesn't.
     """
     import dataclasses
 
@@ -2560,6 +2614,10 @@ def _attach_query_lake(
 ) -> Any:
     """Attach the lake for ``query``, or warn once and return ``None`` for the per-session path.
 
+    The per-session path stages every session it reads from its stored
+    document before the first row comes back, so the warning says what makes
+    that fast.
+
     With ``all_corpora`` there is no per-session equivalent, so an unusable
     lake exits 78 instead. A corpus whose last pass left sessions pending
     for the lake still reads the lake, after a warning naming how many.
@@ -2588,7 +2646,10 @@ def _attach_query_lake(
             emit_error(err, fmt)
             raise SystemExit(err.exit_code)
         logger.warning(
-            "{}: {}; reading the per-session artifacts instead", command, attached.reason
+            "{}: {}; reading each session from its stored document instead, which a lake "
+            "makes fast",
+            command,
+            attached.reason,
         )
         return None
     if attached.corpus is not None:
@@ -2637,6 +2698,40 @@ def _named_corpus_root(
     raise SystemExit(err.exit_code)
 
 
+#: How many session ids a refused-sessions error lists.
+_LISTED_REFUSED = 5
+
+
+def fail_if_sessions_refused(command: str, refused: Sequence[str], fmt: OutputFormat) -> None:
+    """Say which stored sessions a read without the lake left out, and exit as the lake does for them.
+
+    Without a lake a command stages each session from its stored document.
+    One whose document cannot be staged is in no relation of the connection,
+    so a count is short by it and a read of it finds nothing. ``lake rebuild``
+    names such a session and exits ``sessions_refused``; so does a command
+    that read the per-session files, after it has printed what it could
+    read. Returns when ``refused`` is empty.
+    """
+    if not refused:
+        return
+    listed = ", ".join(refused[:_LISTED_REFUSED])
+    more = len(refused) - _LISTED_REFUSED
+    err = ClassifiedError(
+        kind="sessions_refused",
+        exit_code=EXIT_CODES["sessions_refused"],
+        message=(
+            f"{command} read the per-session files, and {len(refused)} stored session(s) "
+            f"could not be read and are in no row of the result: {listed}"
+            + (f", and {more} more" if more > 0 else "")
+        ),
+        hint="each one's reason is in a WARNING line on standard error; `atif-sql lake "
+        "rebuild` lists them too, and `atif-sql materialize --force` converts a session "
+        "again from its source",
+    )
+    emit_error(err, fmt)
+    raise SystemExit(err.exit_code)
+
+
 @dataclass(frozen=True, slots=True)
 class RegisteredConnection:
     """A DuckDB connection with the catalog registered, and the corpus it reads."""
@@ -2647,6 +2742,31 @@ class RegisteredConnection:
     corpus: str | None
     #: Whether the views read the lake (``False``: the per-session artifacts).
     from_lake: bool = False
+    #: The stored sessions the connection could not stage and holds no row of.
+    #: Empty over a lake. The command hands them to
+    #: :func:`fail_if_sessions_refused` once it has printed its output.
+    refused_session_ids: tuple[str, ...] = ()
+
+
+def _stage_workers() -> int:
+    """How many processes stage a corpus's sessions for a command that reads no lake."""
+    from atif_duck.infrastructure.lake_settings import LakeSettings
+
+    return LakeSettings().lake_stage_workers
+
+
+def _sessions_named(corpus_root: Path, session: str | None) -> list[str] | None:
+    """The session directories whose name starts with ``session``; ``None`` for the whole corpus."""
+    if session is None:
+        return None
+    sessions_dir = corpus_root / "sessions"
+    if not sessions_dir.is_dir():
+        return []
+    return sorted(
+        entry.name
+        for entry in sessions_dir.iterdir()
+        if entry.is_dir() and entry.name.startswith(session)
+    )
 
 
 @contextmanager
@@ -2661,6 +2781,7 @@ def registered_connection(
     vss: bool = False,
     corpus: str | None = None,
     text_index: bool = False,
+    session: str | None = None,
 ) -> Generator[RegisteredConnection]:
     """Open a sized connection over the corpus for a command that runs its own SQL.
 
@@ -2682,12 +2803,23 @@ def registered_connection(
     ``text_index`` binds ``search_text`` over the lake's text index. Off by
     default for the same reason as ``vss``: it loads the lance extension.
 
+    ``session`` is the one session the command reads, as the caller was given
+    it (an id or a prefix of one). Without a lake the catalog is then bound
+    over the sessions whose id starts with it and no other, so a command that
+    names its session doesn't stage the corpus to read it.
+
     Every failure before the connection is handed over exits with its
     classified code; errors raised by the caller's own statements pass
     through for the caller to classify. The codes: 64 for
     ``--all-corpora`` with ``--no-lake`` or a malformed resource override, 77
     as root, 78 for ``--all-corpora`` without a usable lake, and the
     registration codes ``query`` uses.
+
+    Without a lake, a stored session whose document cannot be staged is in no
+    relation of the connection. That is never silent. A command that named
+    its session exits 65 ``sessions_refused`` here, before anything is
+    printed. Any other command gets the ids on the connection it is handed
+    and passes them to :func:`fail_if_sessions_refused` after its output.
     """
     _refuse_root(command, fmt)
     if all_corpora and not lake:
@@ -2737,9 +2869,10 @@ def registered_connection(
                     if lake
                     else None
                 )
+                staged = None if lake_reader is not None else _sessions_named(root, session)
                 if vss:
                     binding = _vector_binding(fmt, root, all_corpora=all_corpora)
-                    register(
+                    sources = register(
                         con,
                         root,
                         lance_uri=binding.store,
@@ -2748,17 +2881,37 @@ def registered_connection(
                         lake=lake_reader,
                         lance_uris=_bound_stores(lake_reader, binding, command),
                         text_index=text,
+                        session_ids=staged,
+                        stage_workers=_stage_workers(),
+                        stage_worker_setup=worker_log_setup,
+                        stage_dir=spill_dir / "stage",
                     )
                 else:
-                    register(con, root, skip_vss=True, lake=lake_reader, text_index=text)
+                    sources = register(
+                        con,
+                        root,
+                        skip_vss=True,
+                        lake=lake_reader,
+                        text_index=text,
+                        session_ids=staged,
+                        stage_workers=_stage_workers(),
+                        stage_worker_setup=worker_log_setup,
+                        stage_dir=spill_dir / "stage",
+                    )
             except REGISTRATION_ERRORS as exc:
                 err = _per_session_memory_hint(classify_registration_error(exc), exc, lake_reader)
                 emit_error(err, fmt)
                 raise SystemExit(err.exit_code) from exc
+            refused = sources.unstaged_session_ids
+            if session is not None:
+                # The session the command was asked for is one of them: there is
+                # nothing to print, and "no such session" would be untrue.
+                fail_if_sessions_refused(command, refused, fmt)
             yield RegisteredConnection(
                 con=con,
                 corpus=None if all_corpora else root.name,
                 from_lake=lake_reader is not None,
+                refused_session_ids=refused,
             )
         finally:
             con.close()
@@ -2954,7 +3107,7 @@ def analyze(
         # credential would fail every call of its stages.
         _require_ready_hosts(settings, stages, fmt)
 
-    source = _analyze_lake_source(settings.corpus_root) if lake else None
+    source = _analyze_source(settings.corpus_root, lake=lake)
     try:
         summary = run_analyze(
             settings,
@@ -2983,9 +3136,10 @@ def analyze(
         emit_error(err, fmt)
         raise SystemExit(err.exit_code) from exc
     finally:
-        if source is not None:
-            source.close()
-    if source is not None:
+        source.close()
+    if hasattr(source, "from_files"):
+        # The lake's source: how many sessions it staged from their files
+        # instead, and whether a lake read failed mid-run.
         summary["sessions_read_from_files"] = len(source.from_files)
         summary["lake_read_failed"] = source.failed
     # Who receives each stage's calls, and which model: a dry run's reader sees
@@ -3064,23 +3218,40 @@ def _credential_gap(host: Any) -> str:
     return f"{' or '.join(host.missing)} is not set"
 
 
-def _analyze_lake_source(corpus_root: Path) -> Any:
-    """The lake's session source for ``corpus_root``, or ``None`` (after a warning) to read the files."""
+def _analyze_source(corpus_root: Path, *, lake: bool) -> Any:
+    """The session source ``analyze`` reads ``corpus_root`` through.
+
+    The lake's when ``lake`` is set and the lake holds the corpus. Otherwise
+    (``--no-lake``, or after a warning that says why the lake cannot serve
+    it) the one that stages each session from its stored document. Both read
+    through atif-duck: atif-analytics parses no stored document itself.
+    """
     from loguru import logger
 
-    from atif_cli.lake_sessions import LakeSessionSource
+    from atif_cli.lake_sessions import LakeSessionSource, StagedSessionSource
     from atif_duck.infrastructure.lake import LakeLayout
     from atif_duck.infrastructure.lake_settings import LakeSettings
 
-    opened = LakeSessionSource.open(
-        LakeLayout(LakeSettings().lake_root),
+    lake_settings = LakeSettings()
+    if lake:
+        opened = LakeSessionSource.open(
+            LakeLayout(lake_settings.lake_root),
+            corpus_root,
+            memory_limit_bytes=query_memory_limit_bytes(),
+            stage_workers=lake_settings.lake_stage_workers,
+            stage_worker_setup=worker_log_setup,
+        )
+        if isinstance(opened, LakeSessionSource):
+            return opened
+        logger.warning(
+            "analyze: {}; reading each session from its stored document instead", opened.reason
+        )
+    return StagedSessionSource.open(
         corpus_root,
         memory_limit_bytes=query_memory_limit_bytes(),
+        stage_workers=lake_settings.lake_stage_workers,
+        stage_worker_setup=worker_log_setup,
     )
-    if not isinstance(opened, LakeSessionSource):
-        logger.warning("analyze: {}; reading the per-session artifacts instead", opened.reason)
-        return None
-    return opened
 
 
 # ---------------------------------------------------------------------------
@@ -3287,9 +3458,10 @@ def embed(
 
     import asyncio
 
+    from atif_cli.embed_lake import lake_steps_port, staged_step_texts
     from atif_embed.application.embed import run_backfill
     from atif_embed.domain.errors import DomainError
-    from atif_embed.infrastructure.corpus_text_rows import DuckDbTextRows
+    from atif_embed.infrastructure.corpus_text_rows import CorpusTextRows
     from atif_embed.infrastructure.providers import ensure_provider_installed
 
     dry_run = bool(dry_run)
@@ -3318,9 +3490,8 @@ def embed(
             emit_error(err, fmt)
             raise SystemExit(err.exit_code) from exc
         _install_lance_extension(fmt, quiet=True)
-    text_rows: Any = DuckDbTextRows()
+    text_rows: Any = CorpusTextRows(staged_step_texts)
     if lake:
-        from atif_cli.embed_lake import lake_steps_port
         from atif_embed.infrastructure.lake_text_rows import LAKE_WATERMARK_FILE, LakeTextRows
 
         text_rows = LakeTextRows(
@@ -3799,7 +3970,7 @@ def search(
                 else None
             )
             stores = _embedding_stores(lake_reader, embed_settings, "search")
-            register(
+            sources = register(
                 con,
                 settings.corpus_root,
                 lance_uri=lance_uri,
@@ -3906,6 +4077,7 @@ def search(
             raise SystemExit(err.exit_code) from exc
         ranking = ranking_text(mode, provider=embed_settings.embed_provider, floor=floor)
         emit_hits(request, columns, rows, fmt, ranking=ranking, pool=pool)
+        fail_if_sessions_refused("search", sources.unstaged_session_ids, fmt)
     finally:
         con.close()
 
@@ -4458,6 +4630,7 @@ __all__ = [
     "convert",
     "embed",
     "examples",
+    "fail_if_sessions_refused",
     "find",
     "main",
     "materialize",

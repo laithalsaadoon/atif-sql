@@ -6,9 +6,7 @@ DuckDB won't prepare an ``ATTACH``, and the extension's DDL takes its options
 and defaults as literals, so ``lance_store`` escapes the store path it
 attaches, the storage version it creates a table at, and the sentinel a
 migrated column defaults to with this. The uuids it deletes never enter
-statement text: they reach the ``MERGE`` as a registered Arrow table. The
-DuckDB reader in ``corpus_text_rows`` doesn't need it either: its trajectory
-paths reach ``read_json`` as a bound list parameter. Escaping is a
+statement text: they reach the ``MERGE`` as a registered Arrow table. Escaping is a
 correctness requirement of each statement, and it lives in ``domain`` so a
 second caller would share ONE implementation instead of carrying a copy.
 

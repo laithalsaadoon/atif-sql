@@ -25,7 +25,7 @@ from corpus_fixtures import (
     SESSION_A,
     SESSION_B,
     STALE_NS,
-    read_artifact_text,
+    read_artifact_bytes,
     write_session,
 )
 
@@ -51,7 +51,7 @@ class RecordingProducer:
     ) -> None:
         self.extras = dict(extras) if extras is not None else {"columnar_schema": 1}
         self.fail_sessions = fail_sessions
-        #: (session_dir, session_id, step count) per call, in call order.
+        #: (session_dir, session_id, record count) per call, in call order.
         self.calls: list[tuple[Path, str, int]] = []
 
     def produce(
@@ -59,17 +59,17 @@ class RecordingProducer:
         session_dir: Path,
         *,
         session_id: str,
-        trajectory: Mapping[str, Any],
+        document: bytes,
     ) -> Mapping[str, Any]:
         # The contract the fake asserts on every call: staged dir, JSON
         # artifacts already there, meta.json not yet.
         assert ".staging" in session_dir.parts
-        assert (session_dir / "trajectory.json.zst").is_file()
+        assert (session_dir / "trajectory.atif.jsonl.zst").is_file()
         assert (session_dir / "edges.jsonl.zst").is_file()
         assert (session_dir / "loss_report.json").is_file()
         assert not (session_dir / "meta.json").exists()
-        assert json.loads(read_artifact_text(session_dir / "trajectory.json.zst")) == trajectory
-        self.calls.append((session_dir, session_id, len(trajectory["steps"])))
+        assert read_artifact_bytes(session_dir / "trajectory.atif.jsonl.zst") == document
+        self.calls.append((session_dir, session_id, len(document.splitlines())))
         (session_dir / "extra.parquet").write_text(session_id)
         if session_id in self.fail_sessions:
             msg = f"scripted producer failure for {session_id}"
@@ -117,7 +117,7 @@ class TestProducerRuns:
         # The contract keys are untouched by the merge.
         assert meta["session_id"] == SESSION_A
         assert meta["agent"] == "claude-code"
-        assert [(sid, n) for _, sid, n in producer.calls] == [(SESSION_A, 0)]
+        assert [(sid, n) for _, sid, n in producer.calls] == [(SESSION_A, 2)]
         # Nothing staged is left behind under the readers' tree.
         assert sorted(p.name for p in layout.sessions_dir.iterdir()) == [SESSION_A]
 

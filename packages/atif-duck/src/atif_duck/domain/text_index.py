@@ -58,7 +58,7 @@ from typing import TYPE_CHECKING, Any
 
 from atif_duck.domain.authorship import session_kinds_select
 from atif_duck.domain.find_text import ARGUMENTS_TEXT_SQL, FIND_SURFACES, RESULT_TEXT_SQL
-from atif_duck.domain.lake import CORPORA_TABLE, LAKE_ALIAS, SESSION_KEY
+from atif_duck.domain.lake import CORPORA_TABLE, LAKE_ALIAS, LAKE_COMPAT_SOURCE, SESSION_KEY
 from atif_duck.domain.raw_readers import CORPUS_COLUMN
 from atif_duck.domain.sql_literal import SqlFragment, sql_literal
 
@@ -508,11 +508,11 @@ def _texts_sql(scope: str) -> str:
     return (
         f"SELECT {CORPUS_COLUMN}, {SESSION_KEY}, step_id, ts, source, "  # noqa: S608  # nosec B608 - module constants only
         f"{sql_literal(message)} AS surface, CAST(NULL AS VARCHAR) AS tool_name, message AS body "
-        f"FROM {LAKE_ALIAS}.steps WHERE {CORPUS_COLUMN} = ?{scope} "
+        f"FROM {LAKE_COMPAT_SOURCE['steps']} WHERE {CORPUS_COLUMN} = ?{scope} "
         f"UNION ALL "
         f"SELECT {CORPUS_COLUMN}, {SESSION_KEY}, step_id, ts, 'agent', "
         f"{sql_literal(arguments)}, tool_name, {ARGUMENTS_TEXT_SQL} "
-        f"FROM {LAKE_ALIAS}.tool_calls WHERE {CORPUS_COLUMN} = ?{scope} "
+        f"FROM {LAKE_COMPAT_SOURCE['tool_calls']} WHERE {CORPUS_COLUMN} = ?{scope} "
         f"UNION ALL "
         f"SELECT {CORPUS_COLUMN}, {SESSION_KEY}, step_id, ts, 'agent', "
         f"{sql_literal(results)}, CAST(NULL AS VARCHAR), "
@@ -520,18 +520,18 @@ def _texts_sql(scope: str) -> str:
         f"ELSE left(body, CAST(? AS BIGINT)) || {sql_literal(RESULT_GAP)} "
         f"|| right(body, CAST(? AS BIGINT)) END "
         f"FROM (SELECT {CORPUS_COLUMN}, {SESSION_KEY}, step_id, ts, {RESULT_TEXT_SQL} AS body "
-        f"FROM {LAKE_ALIAS}.tool_results WHERE {CORPUS_COLUMN} = ?{scope})"
+        f"FROM {LAKE_COMPAT_SOURCE['tool_results']} WHERE {CORPUS_COLUMN} = ?{scope})"
     )
 
 
 #: ``(session_id, kind)`` for one corpus's sessions (param: corpus), and the
 #: same for the sessions of :data:`SYNC_SESSIONS_TABLE`.
 _CORPUS_KINDS_SQL: SqlFragment = session_kinds_select(
-    SqlFragment(f"(SELECT * FROM {LAKE_ALIAS}.steps WHERE {CORPUS_COLUMN} = ?)")  # noqa: S608  # nosec B608 - module constants only
+    SqlFragment(f"(SELECT * FROM {LAKE_COMPAT_SOURCE['steps']} WHERE {CORPUS_COLUMN} = ?)")  # noqa: S608  # nosec B608 - module constants only
 )
 _SESSION_KINDS_SQL: SqlFragment = session_kinds_select(
     SqlFragment(
-        f"(SELECT * FROM {LAKE_ALIAS}.steps WHERE {CORPUS_COLUMN} = ?{_IN_SYNC_SESSIONS})"  # noqa: S608  # nosec B608 - module constants only
+        f"(SELECT * FROM {LAKE_COMPAT_SOURCE['steps']} WHERE {CORPUS_COLUMN} = ?{_IN_SYNC_SESSIONS})"  # noqa: S608  # nosec B608 - module constants only
     )
 )
 

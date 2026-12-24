@@ -3,8 +3,9 @@
 The v2 analytics pipelines over the materialized ATIF corpus:
 
 * **LLM pipelines** — `classify`, `conflicts`, `friction`, `perceived` —
-  read the materialized corpus (`trajectory.json` steps + `edges.jsonl`,
-  each stored compressed or plain),
+  read the materialized corpus (each session's steps through the
+  `SessionSource` atif-cli hands in, `edges.jsonl` and
+  `session_events.jsonl` stored compressed or plain),
   render session transcripts under the documented caps, and classify through
   `atif_models.domain.ports.LlmStructuredProvider` (structured outputs from
   the host `ATIF_SQL_LLM_HOST` names: Amazon Bedrock by default, or OpenAI's,

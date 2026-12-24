@@ -36,7 +36,7 @@ EXIT_CODES: dict[str, int] = {
     "invalid_input": 64,  # malformed user-supplied flags / paths
     "parse_error": 64,  # malformed SQL
     "catalog_error": 65,  # unknown view/macro/column
-    "validation_error": 65,  # convert: trajectory failed TrajectoryValidator
+    "validation_error": 65,  # convert: the ATIF validator reported an error
     "embedding_mismatch": 65,  # query/search: Lance store written by another provider
     "runtime_error": 70,  # everything else duckdb (or the adapter) raises
     "sandbox_refused": 70,  # query: a statement kind the sandbox never runs (COPY, EXPORT,
@@ -65,6 +65,11 @@ EXIT_CODES: dict[str, int] = {
     # its one session's, queued for retry, and never this exit.
     "lake_mismatch": 65,  # lake verify: a session's lake rows differ from its artifacts
     # (EX_DATAERR). `atif-sql lake rebuild` reloads every corpus from its artifacts.
+    "sessions_refused": 65,  # lake rebuild / ingest: the lake was written, and at least one
+    # session was left out of it because its stored document cannot be loaded (EX_DATAERR).
+    # Every other session is in the lake; the output names each refused one with the reason.
+    # Also a command that read the per-session files (no lake): at least one stored session
+    # could not be staged and is in no row of what the command printed.
     "lake_unavailable": 78,  # lake verify/compact: no lake, a stale one, or no ducklake
     # extension; an operator runs `atif-sql lake rebuild` (EX_CONFIG, like terminal_state).
     "ambiguous_session": 64,  # read: the given prefix starts more than one session id;

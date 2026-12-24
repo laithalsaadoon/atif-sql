@@ -13,6 +13,7 @@ from embed_fixtures import (
     EXPECTED_EMBEDDABLE_UUIDS,
     LONG_USER_TEXT,
     FakeEmbedder,
+    fixture_text_rows,
     rewrite_step_text,
     truncate_newest_manifest,
 )
@@ -21,7 +22,6 @@ from atif_embed.application.embed import discover_unembedded, run_backfill
 from atif_embed.domain.errors import EmbeddingProviderMismatch, EmbeddingStoreUnreadable
 from atif_embed.domain.text_stamp import MAX_EMBEDDABLE_CHARS, PendingText, text_hash
 from atif_embed.infrastructure import lance_store
-from atif_embed.infrastructure.corpus_text_rows import DuckDbTextRows
 from atif_embed.infrastructure.lance_store import LanceVectorStore
 from atif_embed.infrastructure.settings import EmbedSettings
 
@@ -67,10 +67,11 @@ class TestDiscover:
                 embedder=embedder,
                 store=store,
                 limit=2,
+                text_rows=fixture_text_rows(),
             )
         )
         pending = list(
-            discover_unembedded(corpus_root, text_rows=DuckDbTextRows(), store=store, limit=None)
+            discover_unembedded(corpus_root, text_rows=fixture_text_rows(), store=store, limit=None)
         )
         assert [p.uuid for p in pending] == EXPECTED_EMBEDDABLE_UUIDS[2:]
 
@@ -86,6 +87,7 @@ class TestRunBackfill:
                 settings=settings,
                 embedder=embedder,
                 store=store,
+                text_rows=fixture_text_rows(),
             )
         )
         assert written == len(EXPECTED_EMBEDDABLE_UUIDS)
@@ -101,11 +103,13 @@ class TestRunBackfill:
                 settings=settings,
                 embedder=FakeEmbedder(dim=DIM),
                 store=store,
+                text_rows=fixture_text_rows(),
             )
         )
         stored = store.get_embedded_hashes()
         current = {
-            p.uuid: p.text_hash for p in DuckDbTextRows().iter_unembedded(corpus_root, embedded={})
+            p.uuid: p.text_hash
+            for p in fixture_text_rows().iter_unembedded(corpus_root, embedded={})
         }
         assert stored == current
 
@@ -114,10 +118,22 @@ class TestRunBackfill:
     ) -> None:
         embedder = FakeEmbedder(dim=DIM)
         first = asyncio.run(
-            run_backfill(corpus_root=corpus_root, settings=settings, embedder=embedder, store=store)
+            run_backfill(
+                corpus_root=corpus_root,
+                settings=settings,
+                embedder=embedder,
+                store=store,
+                text_rows=fixture_text_rows(),
+            )
         )
         second = asyncio.run(
-            run_backfill(corpus_root=corpus_root, settings=settings, embedder=embedder, store=store)
+            run_backfill(
+                corpus_root=corpus_root,
+                settings=settings,
+                embedder=embedder,
+                store=store,
+                text_rows=fixture_text_rows(),
+            )
         )
         assert first == len(EXPECTED_EMBEDDABLE_UUIDS)
         assert second == 0  # everything already embedded
@@ -133,6 +149,7 @@ class TestRunBackfill:
                 embedder=embedder,
                 store=store,
                 limit=3,
+                text_rows=fixture_text_rows(),
             )
         )
         assert written == 3
@@ -147,6 +164,7 @@ class TestRunBackfill:
                 settings=settings,
                 store=store,
                 dry_run=True,
+                text_rows=fixture_text_rows(),
             )
         )
         assert isinstance(plan, dict)
@@ -154,6 +172,25 @@ class TestRunBackfill:
         assert plan["candidates"] == len(EXPECTED_EMBEDDABLE_UUIDS)
         assert plan["dry_run"] is True
         assert plan["model"] == "global.cohere.embed-v4:0"
+        assert store.get_embedded_hashes() == {}
+
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_a_run_handed_no_text_rows_is_refused(
+        self, corpus_root: Path, store: LanceVectorStore, settings: EmbedSettings, dry_run: bool
+    ) -> None:
+        """The use case has no reader of its own: the caller hands one over."""
+        embedder = FakeEmbedder(dim=DIM)
+        with pytest.raises(ValueError, match="needs a TextRowsPort"):
+            asyncio.run(
+                run_backfill(
+                    corpus_root=corpus_root,
+                    settings=settings,
+                    embedder=embedder,
+                    store=store,
+                    dry_run=dry_run,
+                )
+            )
+        assert embedder.document_calls == []
         assert store.get_embedded_hashes() == {}
 
     def test_write_guard_fires_on_provider_switch(
@@ -167,6 +204,7 @@ class TestRunBackfill:
                 embedder=FakeEmbedder(model_id="fake-model:1", dim=DIM),
                 store=store,
                 limit=1,
+                text_rows=fixture_text_rows(),
             )
         )
         with pytest.raises(EmbeddingProviderMismatch):
@@ -176,6 +214,7 @@ class TestRunBackfill:
                     settings=settings,
                     embedder=FakeEmbedder(model_id="other-model:2", dim=DIM),
                     store=store,
+                    text_rows=fixture_text_rows(),
                 )
             )
 
@@ -191,6 +230,7 @@ class TestUnreadableStore:
                 embedder=FakeEmbedder(dim=DIM),
                 store=store,
                 limit=2,
+                text_rows=fixture_text_rows(),
             )
         )
         store.close()
@@ -210,6 +250,7 @@ class TestUnreadableStore:
                     settings=settings,
                     embedder=embedder,
                     store=LanceVectorStore(uri, dim=DIM),
+                    text_rows=fixture_text_rows(),
                 )
             )
         assert info.value.terminal is True
@@ -226,6 +267,7 @@ class TestUnreadableStore:
                     settings=settings,
                     store=LanceVectorStore(uri, dim=DIM),
                     dry_run=True,
+                    text_rows=fixture_text_rows(),
                 )
             )
 
@@ -244,6 +286,7 @@ class TestReconversionStaleness:
                 settings=settings,
                 embedder=FakeEmbedder(dim=DIM),
                 store=store,
+                text_rows=fixture_text_rows(),
             )
         )
 
@@ -259,6 +302,7 @@ class TestReconversionStaleness:
                 settings=settings,
                 embedder=FakeEmbedder(dim=DIM),
                 store=store,
+                text_rows=fixture_text_rows(),
             )
         )
         assert written == 1
@@ -278,6 +322,7 @@ class TestReconversionStaleness:
                 settings=settings,
                 embedder=FakeEmbedder(dim=DIM),
                 store=store,
+                text_rows=fixture_text_rows(),
             )
         )
         assert lance_store.count_rows(uri) == before
@@ -290,7 +335,13 @@ class TestReconversionStaleness:
         rewrite_step_text(corpus_root, "ua-1", new_text)
         embedder = FakeEmbedder(dim=DIM)
         asyncio.run(
-            run_backfill(corpus_root=corpus_root, settings=settings, embedder=embedder, store=store)
+            run_backfill(
+                corpus_root=corpus_root,
+                settings=settings,
+                embedder=embedder,
+                store=store,
+                text_rows=fixture_text_rows(),
+            )
         )
         vectors = _stored(settings.resolve_lance_uri(corpus_root), "embedding")
         expected = embedder._vector(new_text)
@@ -303,7 +354,13 @@ class TestReconversionStaleness:
         rewrite_step_text(corpus_root, "ua-1", LONG_USER_TEXT + " Corrected.")
         embedder = FakeEmbedder(dim=DIM)
         asyncio.run(
-            run_backfill(corpus_root=corpus_root, settings=settings, embedder=embedder, store=store)
+            run_backfill(
+                corpus_root=corpus_root,
+                settings=settings,
+                embedder=embedder,
+                store=store,
+                text_rows=fixture_text_rows(),
+            )
         )
         assert [len(call) for call in embedder.document_calls] == [1]
 
@@ -331,7 +388,7 @@ class TestPreStampOnlineMigration:
         self._seed_legacy(corpus_root, settings)
         store = LanceVectorStore(settings.resolve_lance_uri(corpus_root), dim=DIM)
         pending = list(
-            discover_unembedded(corpus_root, text_rows=DuckDbTextRows(), store=store, limit=None)
+            discover_unembedded(corpus_root, text_rows=fixture_text_rows(), store=store, limit=None)
         )
         assert [p.uuid for p in pending] == EXPECTED_EMBEDDABLE_UUIDS
         assert all(p.replaces_existing for p in pending)
@@ -347,13 +404,15 @@ class TestPreStampOnlineMigration:
                 settings=settings,
                 embedder=FakeEmbedder(dim=DIM),
                 store=store,
+                text_rows=fixture_text_rows(),
             )
         )
         assert written == len(EXPECTED_EMBEDDABLE_UUIDS)
         # Replaced, not duplicated: one row per uuid, all with real hashes.
         assert lance_store.count_rows(uri) == len(EXPECTED_EMBEDDABLE_UUIDS)
         current = {
-            p.uuid: p.text_hash for p in DuckDbTextRows().iter_unembedded(corpus_root, embedded={})
+            p.uuid: p.text_hash
+            for p in fixture_text_rows().iter_unembedded(corpus_root, embedded={})
         }
         assert store.get_embedded_hashes() == current
 
@@ -370,6 +429,7 @@ class TestPreStampOnlineMigration:
                 embedder=FakeEmbedder(dim=DIM),
                 store=store,
                 limit=2,
+                text_rows=fixture_text_rows(),
             )
         )
         assert lance_store.count_rows(uri) == len(EXPECTED_EMBEDDABLE_UUIDS)
@@ -388,6 +448,7 @@ class TestPreStampOnlineMigration:
                 settings=settings,
                 embedder=FakeEmbedder(dim=DIM),
                 store=store,
+                text_rows=fixture_text_rows(),
             )
         )
         second = asyncio.run(
@@ -396,6 +457,7 @@ class TestPreStampOnlineMigration:
                 settings=settings,
                 embedder=FakeEmbedder(dim=DIM),
                 store=store,
+                text_rows=fixture_text_rows(),
             )
         )
         assert second == 0
@@ -406,6 +468,7 @@ class TestPreStampOnlineMigration:
                 settings=settings,
                 embedder=FakeEmbedder(dim=DIM),
                 store=store,
+                text_rows=fixture_text_rows(),
             )
         )
         assert third == 1
@@ -423,6 +486,7 @@ class TestTruncationStamp:
                 settings=settings,
                 embedder=FakeEmbedder(dim=DIM),
                 store=store,
+                text_rows=fixture_text_rows(),
             )
         )
         flags = _stored_flags(settings.resolve_lance_uri(corpus_root))
@@ -438,6 +502,7 @@ class TestTruncationStamp:
                 settings=settings,
                 embedder=FakeEmbedder(dim=DIM),
                 store=store,
+                text_rows=fixture_text_rows(),
             )
         )
         assert not any(_stored_flags(settings.resolve_lance_uri(corpus_root)).values())
@@ -459,7 +524,13 @@ class TestTruncationStamp:
 
         embedder = Shortening(dim=DIM, fail_texts={LONG_AGENT_TEXT})
         asyncio.run(
-            run_backfill(corpus_root=corpus_root, settings=settings, embedder=embedder, store=store)
+            run_backfill(
+                corpus_root=corpus_root,
+                settings=settings,
+                embedder=embedder,
+                store=store,
+                text_rows=fixture_text_rows(),
+            )
         )
         flags = _stored_flags(settings.resolve_lance_uri(corpus_root))
         assert flags == {
@@ -477,7 +548,13 @@ class TestBoundedLossInsideAChunk:
 
         embedder = FakeEmbedder(dim=DIM, fail_texts={LONG_AGENT_TEXT})
         written = asyncio.run(
-            run_backfill(corpus_root=corpus_root, settings=settings, embedder=embedder, store=store)
+            run_backfill(
+                corpus_root=corpus_root,
+                settings=settings,
+                embedder=embedder,
+                store=store,
+                text_rows=fixture_text_rows(),
+            )
         )
         assert written == len(EXPECTED_EMBEDDABLE_UUIDS) - 1
         stored = set(store.get_embedded_hashes())
@@ -495,6 +572,7 @@ class TestBoundedLossInsideAChunk:
                 settings=settings,
                 embedder=FakeEmbedder(dim=DIM, fail_texts={LONG_AGENT_TEXT}),
                 store=store,
+                text_rows=fixture_text_rows(),
             )
         )
         written = asyncio.run(
@@ -503,6 +581,7 @@ class TestBoundedLossInsideAChunk:
                 settings=settings,
                 embedder=FakeEmbedder(dim=DIM),
                 store=store,
+                text_rows=fixture_text_rows(),
             )
         )
         assert written == 1
@@ -511,13 +590,14 @@ class TestBoundedLossInsideAChunk:
     def test_all_rows_failing_writes_nothing_and_does_not_raise(
         self, corpus_root: Path, store: LanceVectorStore, settings: EmbedSettings
     ) -> None:
-        texts = {p.text for p in DuckDbTextRows().iter_unembedded(corpus_root, embedded={})}
+        texts = {p.text for p in fixture_text_rows().iter_unembedded(corpus_root, embedded={})}
         written = asyncio.run(
             run_backfill(
                 corpus_root=corpus_root,
                 settings=settings,
                 embedder=FakeEmbedder(dim=DIM, fail_texts=texts),
                 store=store,
+                text_rows=fixture_text_rows(),
             )
         )
         assert written == 0
@@ -623,6 +703,7 @@ class TestStreamingDiscovery:
                 settings=small,
                 embedder=FakeEmbedder(dim=DIM),
                 store=store,
+                text_rows=fixture_text_rows(),
             )
         )
         assert written == len(EXPECTED_EMBEDDABLE_UUIDS)

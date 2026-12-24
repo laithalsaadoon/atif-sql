@@ -40,6 +40,7 @@ classifiers = [
 # adding it here fails that test rather than shipping an ImportError.
 dependencies = [
     "anyio>=4.11.0",
+    "atif[pydantic]==2.0.0",
     "boto3>=1.42.91",
     "cyclopts>=5.1.1",
     "duckdb>=2.0.0,<3",
@@ -72,6 +73,14 @@ local = [
 
 [project.scripts]
 atif-sql = "atif_cli.app:main"
+
+# The two converters as adapters of the official `atif` SDK, so `atif convert --from
+# atif-sql-claude-code` runs this distribution's emitter. Neither name equals a built-in
+# format (`claude-code`, `codex`) or starts with one and a dash, which is how the SDK matches
+# a plugin to a built-in name.
+[project.entry-points."atif.adapters"]
+atif-sql-claude-code = "atif_converter.application.atif_adapters:ClaudeCodeSessionAdapter"
+atif-sql-codex = "atif_converter.application.atif_adapters:CodexRolloutAdapter"
 
 [project.urls]
 Homepage = "https://github.com/laithalsaadoon/atif-sql"
@@ -164,6 +173,11 @@ dev = [
     "pytest>=9.0.3",
     "pytest-cov>=7.1.0",
     "ruff>=0.15.11",
+    # The generator of the lake's DuckDB DDL (scripts/generate_spine_ddl.py) transpiles the
+    # vendored ATIF warehouse projection with it, and the drift test runs the same call. Never a
+    # runtime import: test_dev_only_imports_guard.py fails on one. Held below the next major
+    # because a new pretty-printer changes the generated text.
+    "sqlglot>=30.41.0,<31",
     "ty>=1.2.0",
 ]
 # The Atheris fuzz harnesses under fuzz/ (`mise run fuzz`), outside the default groups so
@@ -564,9 +578,9 @@ version_files = [
 # independence contract: atif-converter / atif-corpus / atif-duck /
 # atif-models / atif-embed may never import each other. Only atif-cli
 # composes them (atif-analytics additionally composes atif-models — see the
-# forbidden contract below). atif-embed reads the corpus through its own
-# TextRowsPort duckdb adapter over the CONTRACT corpus layout (read_json
-# directly), never through atif-duck.
+# forbidden contract below). atif-embed parses no stored document and never
+# imports atif-duck: its TextRowsPort adapters take their step texts from a
+# reader atif-cli hands them, which reads through atif-duck.
 # ---------------------------------------------------------------------------
 [tool.importlinter]
 root_packages = ["atif_converter", "atif_corpus", "atif_duck", "atif_models", "atif_analytics", "atif_embed", "atif_cli"]

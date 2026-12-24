@@ -34,9 +34,11 @@ from typing import Any
 
 import pydantic
 import pytest
-from conformance_helpers import REPO_ROOT, make_options
+from conformance_helpers import CODEX_FIXTURES, REPO_ROOT, make_options
 
+from atif_conformance import conversion as conversion_module
 from atif_conformance.allowlist import load_known_shapes
+from atif_conformance.evidence import WITHHELD
 from atif_conformance.isolated import (
     RETURNCODE_NOT_STARTED,
     RETURNCODE_TIMED_OUT,
@@ -61,7 +63,7 @@ from atif_conformance.model import Leg, LegContext, Point, Result, SessionSet, S
 from atif_conformance.pins import PINS_FILE, load_pins
 from atif_conformance.report import EXIT_NOT_RUN, EXIT_PASS
 from atif_conformance.runner import run, selected_legs, selected_sources
-from atif_converter.domain import atif as vendored, claude_code_conversion, codex_conversion
+from atif_converter.domain import atif as vendored, claude_code_conversion, codex_conversion, v2
 from atif_converter.domain.agents import AgentSource
 from atif_converter.domain.atif.trajectory_validator import TrajectoryValidator
 
@@ -214,7 +216,7 @@ class TestAnUpstreamThatIsTheVendoredCopy:
         assert named.calls[0][0] == REPO_ROOT / PROBE_SCRIPT
         assert len(named.calls) == len(newest.calls) == 1, "one environment per run"
 
-    def test_the_trajectories_it_hands_over_are_the_converters_output_in_the_scratch_dir(
+    def test_the_trajectories_it_hands_over_are_the_converters_atif_v1_output_in_the_scratch_dir(
         self, tmp_path: Path
     ) -> None:
         upstream = _Upstream()
@@ -222,15 +224,24 @@ class TestAnUpstreamThatIsTheVendoredCopy:
         atif_rows(context, isolated=upstream)
         list_file = Path(upstream.calls[0][1][1])
         listed = json.loads(list_file.read_text(encoding="utf-8"))
-        converted = [
-            str(entry.trajectory_path)
+        # A harbor release's validator reads ATIF v1, so it is handed what the ATIF v1 use
+        # case writes for each session, and never the flat reading of the ATIF v2 document.
+        conversions = [
+            entry
             for session_set in context.session_sets
             for entry in context.conversions(session_set)
         ]
-        assert listed == converted
-        assert len(listed) == 7
+        assert listed == [str(entry.v1_trajectory_path) for entry in conversions]
+        assert not {str(entry.trajectory_path) for entry in conversions} & set(listed)
+        assert len(listed) == 18
         assert list_file.is_relative_to(tmp_path / "work")
         assert all(Path(path).is_relative_to(tmp_path / "work") for path in listed)
+        for path in listed:
+            stamp = json.loads(Path(path).read_text(encoding="utf-8"))["schema_version"]
+            assert stamp in {
+                claude_code_conversion.SCHEMA_VERSION,
+                codex_conversion._SCHEMA_VERSION,
+            }
 
     def test_the_newest_release_row_says_the_cooldown_it_was_resolved_under(
         self, tmp_path: Path
@@ -689,6 +700,8 @@ class TestSpecVersion:
             (f"{_DOMAIN}/codex_conversion.py", "_SCHEMA_VERSION"),
         ]
         assert "decide whether the converter moves" in row.fix_here[1].change
+        # The ATIF v2 stamp is not of a major version those models hold, so it is not asked to move.
+        assert f"{_DOMAIN}/v2/__init__.py" not in [fix.file for fix in row.fix_here]
 
     def test_a_version_the_converter_stamps_that_upstream_dropped_is_drift_naming_the_stamp(
         self, tmp_path: Path
@@ -721,37 +734,66 @@ class TestSpecVersion:
         assert f"harbor {_RECORDED}'s schema does not enumerate" in row.evidence[0]
         assert _checks(rows)["json-schema"].status is Status.DRIFT
 
-    def test_a_major_version_listed_as_not_yet_held_passes_and_is_named_in_the_row(
+    def test_the_major_versions_a_release_offers_are_the_ones_the_converters_stamp(
         self, tmp_path: Path
     ) -> None:
-        assert set(atif.ATIF_MAJORS_NOT_YET_HELD) == {"2"}
+        """Nothing is listed as not yet held: the release offers 1 and 2, and both are stamped."""
+        assert atif.ATIF_MAJORS_NOT_YET_HELD == {}
         row = _checks(atif_rows(_context(tmp_path), isolated=_Upstream()))["spec-version"]
         assert row.status is Status.PASS
+        # The row names each stamp it read: the two of the ATIF v1 use cases, which the
+        # release's models accept, and the ATIF v2 emitters', which those models cannot
+        # accept or reject and whose major version the release offers.
+        accepted = (
+            (claude_code_conversion.SCHEMA_VERSION, "SCHEMA_VERSION", "claude_code_conversion.py"),
+            (codex_conversion._SCHEMA_VERSION, "_SCHEMA_VERSION", "codex_conversion.py"),
+        )
+        beyond = f"`{v2.SCHEMA_VERSION}` (`SCHEMA_VERSION` in `{_DOMAIN}/v2/__init__.py`)"
+        assert row.evidence[1].startswith(f"harbor {_RECORDED}'s models accept what the converter")
+        for stamp, constant, file in accepted:
+            assert f"`{stamp}` (`{constant}` in `{_DOMAIN}/{file}`)" in row.evidence[1]
+        assert beyond not in row.evidence[1]
+        assert row.evidence[2].startswith(f"the converter also stamps {beyond}, of a major version")
         assert row.evidence[-1] == (
-            f"harbor {_RECORDED} also writes ATIF major version(s) `2` with the `atif` SDK "
-            "2.0.0; from their own logs for `claude-code`, `codex`. Nothing here reads or "
-            "writes it yet: `ATIF_MAJORS_NOT_YET_HELD` in "
-            "`conformance/atif_conformance/legs/atif.py` says what was read, and CONFORMING.md "
-            "that atif-sql follows it"
+            f"harbor {_RECORDED} offers to write ATIF major version(s) `1`, `2`"
+        )
+
+    def test_no_major_version_listed_as_not_yet_held_is_one_the_converters_stamp(self) -> None:
+        # An entry is deleted with the change that writes its version: one left behind would
+        # say in every passing row that nothing here writes a version the converters stamp.
+        stamped = {
+            str(assigned_literals(REPO_ROOT / file)[constant])
+            .removeprefix("ATIF-v")
+            .partition(".")[0]
+            for file, constant in CONVERTER_STAMPS
+        }
+        assert stamped == {"1", "2"}
+        assert not set(atif.ATIF_MAJORS_NOT_YET_HELD) & stamped
+
+    def test_a_major_version_listed_as_not_yet_held_passes_and_is_named_in_the_row(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A third major version a release starts to offer, once it was read and listed."""
+
+        def offer_a_third(document: dict[str, Any]) -> None:
+            document["atif_majors"]["offered"] = ["1", "2", "3"]
+            document["atif_majors"]["native"]["codex"] = ["1", "2", "3"]
+
+        monkeypatch.setitem(atif.ATIF_MAJORS_NOT_YET_HELD, "3", "what was read of it")
+        rows = atif_rows(_context(tmp_path), isolated=_Upstream(edit=offer_a_third))
+        row = _checks(rows)["spec-version"]
+        assert row.status is Status.PASS
+        assert row.evidence[-1] == (
+            f"harbor {_RECORDED} also writes ATIF major version(s) `3` with the `atif` SDK "
+            "2.0.0; from their own logs for `codex`. Nothing here writes it yet: "
+            "`ATIF_MAJORS_NOT_YET_HELD` in `conformance/atif_conformance/legs/atif.py` says what "
+            "was read, and CONFORMING.md that atif-sql follows it"
         )
 
     def test_a_major_version_nobody_read_is_drift_naming_the_list(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Major version 2 with no entry in the list, and a third one a release starts to offer."""
-        monkeypatch.setattr(atif, "ATIF_MAJORS_NOT_YET_HELD", {})
-        row = _checks(atif_rows(_context(tmp_path), isolated=_Upstream()))["spec-version"]
-        _assert_drift_names_a_real_file(row)
-        assert row.evidence == (
-            (
-                f"harbor {_RECORDED} writes ATIF major version(s) `2` (`JobConfig.atif_versions`, "
-                "with the `atif` SDK 2.0.0), which nothing here reads, writes or lists as read"
-            ),
-        )
-        assert [(fix.file, fix.where) for fix in row.fix_here] == [
-            ("conformance/atif_conformance/legs/atif.py", "ATIF_MAJORS_NOT_YET_HELD")
-        ]
-        monkeypatch.undo()
+        """A third major version a release starts to offer, and major version 2 were it not stamped."""
 
         def offer_a_third(document: dict[str, Any]) -> None:
             document["atif_majors"]["offered"] = ["1", "2", "3"]
@@ -759,7 +801,30 @@ class TestSpecVersion:
         rows = atif_rows(_context(tmp_path / "third"), isolated=_Upstream(edit=offer_a_third))
         row = _checks(rows)["spec-version"]
         _assert_drift_names_a_real_file(row)
-        assert "writes ATIF major version(s) `3` " in row.evidence[0]
+        assert row.evidence == (
+            (
+                f"harbor {_RECORDED} writes ATIF major version(s) `3` (`JobConfig.atif_versions`, "
+                "with the `atif` SDK 2.0.0), which nothing here reads, writes or lists as read"
+            ),
+        )
+        assert [(fix.file, fix.where) for fix in row.fix_here] == [
+            ("conformance/atif_conformance/legs/atif.py", "ATIF_MAJORS_NOT_YET_HELD")
+        ]
+        # Major version 2 passes above because the ATIF v2 emitters stamp it. Without that
+        # stamp the same release is drift at the same place.
+        v1_only = tuple(entry for entry in CONVERTER_STAMPS if "/v2/" not in entry[0])
+        assert len(v1_only) == len(CONVERTER_STAMPS) - 1
+        monkeypatch.setattr(atif, "CONVERTER_STAMPS", v1_only)
+        row = _checks(atif_rows(_context(tmp_path / "second"), isolated=_Upstream()))[
+            "spec-version"
+        ]
+        _assert_drift_names_a_real_file(row)
+        assert row.evidence == (
+            (
+                f"harbor {_RECORDED} writes ATIF major version(s) `2` (`JobConfig.atif_versions`, "
+                "with the `atif` SDK 2.0.0), which nothing here reads, writes or lists as read"
+            ),
+        )
 
     def test_a_release_that_stops_writing_the_converters_major_version_is_drift(
         self, tmp_path: Path
@@ -828,13 +893,15 @@ class TestSpecVersion:
 
     def test_the_stamps_the_leg_reads_are_the_ones_the_converters_write(self) -> None:
         read = {
-            constant: assigned_literals(REPO_ROOT / file)[constant]
+            file: assigned_literals(REPO_ROOT / file)[constant]
             for file, constant in CONVERTER_STAMPS
         }
         assert read == {
-            "SCHEMA_VERSION": claude_code_conversion.SCHEMA_VERSION,
-            "_SCHEMA_VERSION": codex_conversion._SCHEMA_VERSION,
+            f"{_DOMAIN}/claude_code_conversion.py": claude_code_conversion.SCHEMA_VERSION,
+            f"{_DOMAIN}/codex_conversion.py": codex_conversion._SCHEMA_VERSION,
+            f"{_DOMAIN}/v2/__init__.py": v2.SCHEMA_VERSION,
         }
+        assert v2.SCHEMA_VERSION == "ATIF-v2.0"
         assert assigned_literals(_VENDORED / "__init__.py")["UPSTREAM_VERSION"] == _RECORDED
 
     def test_versions_are_read_through_a_reference_and_from_a_single_value(self) -> None:
@@ -850,13 +917,13 @@ class TestSpecVersion:
 
 
 def _break_first_trajectory(context: LegContext, agent: AgentSource) -> Path:
-    """Remove a required field from the first trajectory the converter wrote for ``agent``."""
+    """Remove a required field from the first ATIF v1 trajectory the converter wrote for ``agent``."""
     session_set = next(entry for entry in context.session_sets if entry.agent is agent)
     conversion = context.conversions(session_set)[0]
-    assert conversion.trajectory_path is not None
-    document = json.loads(conversion.trajectory_path.read_text(encoding="utf-8"))
+    assert conversion.v1_trajectory_path is not None
+    document = json.loads(conversion.v1_trajectory_path.read_text(encoding="utf-8"))
     del document["agent"]
-    conversion.trajectory_path.write_text(json.dumps(document), encoding="utf-8")
+    conversion.v1_trajectory_path.write_text(json.dumps(document), encoding="utf-8")
     return conversion.session
 
 
@@ -871,8 +938,8 @@ class TestValidateOutput:
         _assert_drift_names_a_real_file(row)
         assert row.source == "fixtures"
         assert row.evidence == (
-            f"claude-code: harbor {_RECORDED}'s validator accepts all 3 trajectory(ies)",
-            f"codex: harbor {_RECORDED}'s validator rejects 1 of 4 trajectory(ies)",
+            f"claude-code: harbor {_RECORDED}'s validator accepts all 8 trajectory(ies)",
+            f"codex: harbor {_RECORDED}'s validator rejects 1 of 10 trajectory(ies)",
             (
                 f"codex: {context.shown(session)}: 1 error(s), first: trajectory.agent: required "
                 "field is missing"
@@ -881,6 +948,65 @@ class TestValidateOutput:
         assert _files(row) == [f"{_DOMAIN}/codex_conversion.py", f"{_DOMAIN}/codex_enrichment.py"]
         others = {check: status for check, status in _statuses(rows).items() if check != row.check}
         assert set(others.values()) == {Status.PASS}
+
+    def test_a_fixture_the_v1_use_case_raises_on_is_drift_naming_the_session_and_the_use_case(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A session with no ATIF v1 trajectory is not one the validator passed."""
+        context = _context(tmp_path)
+        codex = next(entry for entry in context.session_sets if entry.agent is AgentSource.CODEX)
+        first = codex.sessions[0]
+        use_case = conversion_module.convert_codex_and_audit
+
+        def raise_on_the_first(session: Path) -> Any:
+            if session == first:
+                message = "a record of a shape the v1 conversion never handled"
+                raise KeyError(message)
+            return use_case(session)
+
+        monkeypatch.setattr(conversion_module, "convert_codex_and_audit", raise_on_the_first)
+        rows = atif_rows(context, isolated=_Upstream())
+        row = _checks(rows)["validate-output"]
+        _assert_drift_names_a_real_file(row)
+        assert row.evidence == (
+            f"claude-code: harbor {_RECORDED}'s validator accepts all 8 trajectory(ies)",
+            (
+                "codex: the ATIF v1 use case raised on 1 of 10 session(s) the ATIF v2 conversion "
+                "got through, so no trajectory of theirs was validated"
+            ),
+            (
+                f"codex: {context.shown(first)}: the ATIF v1 use case raised KeyError: "
+                "'a record of a shape the v1 conversion never handled'"
+            ),
+        )
+        assert [(fix.file, fix.where) for fix in row.fix_here] == [
+            (
+                "packages/atif-converter/src/atif_converter/application/convert_codex.py",
+                "convert_codex_and_audit",
+            )
+        ]
+
+    def test_every_session_of_a_set_raising_is_drift_and_not_a_set_with_nothing_to_validate(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def crash(_session: Path) -> None:
+            message = "a record of a shape the v1 conversion never handled"
+            raise KeyError(message)
+
+        monkeypatch.setattr(conversion_module, "convert_and_audit", crash)
+        rows = atif_rows(
+            _context(tmp_path, agents=(AgentSource.CLAUDE_CODE,)), isolated=_Upstream()
+        )
+        row = _checks(rows)["validate-output"]
+        assert row.status is Status.DRIFT
+        assert row.evidence[0] == (
+            "claude-code: the ATIF v1 use case raised on 8 of 8 session(s) the ATIF v2 "
+            "conversion got through, so no trajectory of theirs was validated"
+        )
+        assert not any("the convert leg says why" in line for line in row.evidence)
+        assert _files(row) == [
+            "packages/atif-converter/src/atif_converter/application/convert_and_audit.py"
+        ]
 
     def test_a_validator_that_raises_is_drift_and_a_missing_verdict_is_not_run(
         self, tmp_path: Path
@@ -920,11 +1046,53 @@ class TestValidateOutput:
         assert (row.status, row.source) == (Status.NOT_RUN, "fixtures")
         assert "AttributeError: TrajectoryValidator" in row.evidence[0]
 
+    def test_over_a_developers_own_sessions_the_validators_message_is_withheld(
+        self, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "sessions"
+        shutil.copytree(CODEX_FIXTURES, root)
+        options = make_options(
+            tmp_path / "work",
+            agents=(AgentSource.CODEX,),
+            sources=("local",),
+            legs=("atif",),
+            codex_dir=root,
+            newest=0,
+        )
+        outcomes = [source.collect(options) for source in selected_sources(options)]
+        session_sets = tuple(outcome for outcome in outcomes if isinstance(outcome, SessionSet))
+        context = LegContext(
+            options=options,
+            session_sets=session_sets,
+            known_shapes=load_known_shapes(),
+            pins=load_pins(REPO_ROOT),
+        )
+        session = _break_first_trajectory(context, AgentSource.CODEX)
+
+        def raise_on_the_last(document: dict[str, Any]) -> None:
+            document["validations"][-1] = {
+                "path": document["validations"][-1]["path"],
+                "valid": None,
+                "errors": [],
+                "raised": "TypeError: the value a session held",
+            }
+
+        rows = atif_rows(context, isolated=_Upstream(edit=raise_on_the_last))
+        row = _checks(rows)["validate-output"]
+        assert (row.status, row.source) == (Status.DRIFT, "local")
+        assert f"codex: {context.shown(session)}: 1 error(s) {WITHHELD}" in row.evidence
+        assert any(
+            line.endswith(f"the validator raised TypeError {WITHHELD}") for line in row.evidence
+        )
+        said = "\n".join(row.evidence)
+        assert "required field is missing" not in said
+        assert "the value a session held" not in said
+
     def test_one_agent_alone_has_one_line(self, tmp_path: Path) -> None:
         context = _context(tmp_path, agents=(AgentSource.CLAUDE_CODE,))
         row = _checks(atif_rows(context, isolated=_Upstream()))["validate-output"]
         assert row.evidence == (
-            f"claude-code: harbor {_RECORDED}'s validator accepts all 3 trajectory(ies)",
+            f"claude-code: harbor {_RECORDED}'s validator accepts all 8 trajectory(ies)",
         )
 
 
@@ -963,10 +1131,12 @@ class TestTheProbeAgainstTheLockedHarbor:
         assert _statuses(report.results) == _ALL_PASS, [row.to_json() for row in report.results]
         assert report.exit_code == EXIT_PASS
         assert {row.version for row in report.results} == {_RECORDED}
-        # The real release answered the question about major versions: the row names the one
-        # it writes beside the converters' own.
+        # The real release answered the question about major versions: the row names the two
+        # it offers to write, and both are ones the converters stamp.
         spec = _checks(report.results)["spec-version"]
-        assert f"harbor {_RECORDED} also writes ATIF major version(s) `2`" in spec.evidence[-1]
+        assert spec.evidence[-1] == (
+            f"harbor {_RECORDED} offers to write ATIF major version(s) `1`, `2`"
+        )
 
     def test_the_real_validator_rejects_a_planted_invalid_trajectory(self, tmp_path: Path) -> None:
         pytest.importorskip("harbor")

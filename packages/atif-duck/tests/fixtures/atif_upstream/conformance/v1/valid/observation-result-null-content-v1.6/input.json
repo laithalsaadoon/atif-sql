@@ -1,0 +1,22 @@
+{
+  "schema_version": "ATIF-v1.6",
+  "session_id": "v1-sess-null-obs",
+  "agent": {
+    "name": "test-agent",
+    "version": "1.0.0"
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "source": "agent",
+      "message": "Done.",
+      "observation": {
+        "results": [
+          {
+            "content": null
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -16,7 +16,7 @@ parsed. The parsed records are handed to the converter AND to the audit
 (census, edges, enrichment), so the three artifacts cannot describe different
 bytes: they come from one list. Before this pass existed the converter and the
 audit each parsed the files and the snapshot hashed them separately, three
-hash passes and two parses of a 135 MB session.
+hash passes and two parses of every session, the largest ones included.
 
 SIDECARS. Claude Code writes one ``agent-<id>.meta.json`` beside each subagent
 transcript, recording the subagent's type, its description and the
@@ -473,7 +473,7 @@ def _new_digest() -> _Digest:
     sha256 rather than blake2b: the digest is never persisted or compared
     across hosts, so only its speed matters, and sha256 has hardware
     instructions on current x86 (SHA-NI) and arm64 (SHA2) while blake2b does
-    not. Measured on the 76 MB benchmark session: 1.6 GB/s against 0.9 GB/s.
+    not. On those instructions sha256 runs well ahead of blake2b on one core.
     """
     return hashlib.sha256()
 

@@ -21,8 +21,8 @@ class TranscriptCaps:
     ``session_text_tool_result_bodies`` is off by default: each tool result
     renders as a one-line size stub, so what a tool returned (file contents,
     command output, API responses) stays on disk and never reaches the model.
-    Results made up 88-91% of rendered transcript characters across three
-    corpora measured 2026-10-12, and leaving them out changed no judged-valid
+    Results make up most of a rendered transcript's characters, and
+    leaving them out of the prompt changed no judged-valid
     conflict or perceived-error row in the prompt eval. When bodies are on,
     the per-tool-result clip bounds arbitrarily large Bash / file-read
     outputs. The total cap keeps an assembled session under the model

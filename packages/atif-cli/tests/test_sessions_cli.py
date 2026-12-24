@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from listing_fixtures import (
     AUDIT,
+    EPOCH_START,
     JOB_EARLY,
     JOB_LATE,
     LONG_ASK,
@@ -26,6 +27,7 @@ from listing_fixtures import (
     TIED,
     TIED_NEWEST_FIRST,
     UNDATED,
+    UNDATED_WITH_NO_START,
     run_error,
     run_json,
 )
@@ -359,7 +361,14 @@ class TestPagingTies:
             for line in run_json(capsys, sessions, corpus_root=tied_corpus, lake=False)["sessions"]
         }
         assert {lines[spec.session_id]["started_at"] for spec in TIED} == {f"{TIE_DAY} 10:00:10"}
-        assert [lines[spec.session_id]["started_at"] for spec in UNDATED] == [None, None]
+        # The converter stamps an undated record at the epoch; a session an
+        # earlier version stored with no step timestamp has no start time.
+        # The listing sorts the two at the same instant.
+        assert {spec.session_id: lines[spec.session_id]["started_at"] for spec in UNDATED} == {
+            UNDATED[0].session_id: EPOCH_START,
+            UNDATED_WITH_NO_START.session_id: None,
+        }
+        assert UNDATED_WITH_NO_START.session_id > UNDATED[0].session_id
 
     @pytest.mark.parametrize("flags", [{"kind": "all"}, {}, {"kind": "one_shot_job"}])
     def test_a_page_of_one_walks_every_session_once_in_order(

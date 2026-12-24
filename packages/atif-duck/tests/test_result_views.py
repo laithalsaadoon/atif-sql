@@ -2,9 +2,9 @@
 
 """The typed tool-outcome columns, the ``images`` view and the ``subagents`` view.
 
-Each test runs twice, once over the JSON artifacts and once over the columnar
-parquets, because the two readers must answer the same rows (the equivalence
-suite in ``test_columnar.py`` checks that wholesale; these pin the values).
+Each test runs over both read paths, the per-session one and the lake, because
+the two must answer the same rows (``test_compat_views.py`` checks that
+wholesale; these pin the values).
 """
 
 from __future__ import annotations
@@ -14,23 +14,14 @@ from pathlib import Path
 import duckdb
 import pytest
 from duck_fixtures import PASTED_SHA, READ_SHA, SESSION_IDS, register_via
-from test_columnar import add_columnar
-
-from atif_duck.infrastructure.registry import register
 
 
-@pytest.fixture(params=["json", "columnar", "lake"])
+@pytest.fixture(params=["per-session", "lake"])
 def con(
     request: pytest.FixtureRequest, corpus_root: Path, shared_lakes_dir: Path
 ) -> duckdb.DuckDBPyConnection:
-    if request.param in {"columnar", "lake"}:
-        add_columnar(corpus_root, session_ids=tuple(SESSION_IDS))
     connection = duckdb.connect(":memory:")
-    if request.param == "lake":
-        register_via(connection, corpus_root, "lake", lakes_dir=shared_lakes_dir)
-        return connection
-    sources = register(connection, corpus_root)
-    assert bool(sources.columnar_session_ids) == (request.param == "columnar")
+    register_via(connection, corpus_root, str(request.param), lakes_dir=shared_lakes_dir)
     return connection
 
 

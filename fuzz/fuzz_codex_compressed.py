@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Atheris harness: arbitrary bytes as a zstd-compressed Codex rollout, through ``convert_codex_and_audit``.
+"""Atheris harness: arbitrary bytes as a zstd-compressed Codex rollout, through both Codex use cases.
 
     uv run --group fuzz python fuzz/fuzz_codex_compressed.py [libFuzzer flags] [CORPUS_DIR ...]
 

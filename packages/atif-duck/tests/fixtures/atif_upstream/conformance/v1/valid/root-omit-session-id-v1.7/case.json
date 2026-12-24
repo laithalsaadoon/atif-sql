@@ -1,0 +1,3 @@
+{
+  "description": "Standalone ATIF-v1.7 root trajectory omitting optional session_id while setting trajectory_id."
+}

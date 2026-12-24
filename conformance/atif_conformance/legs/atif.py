@@ -35,7 +35,9 @@ It builds one throwaway environment holding that release
   release that stops writing the converters' major version is drift.
 * ``validate-output``: that release's validator accepts every trajectory
   the converter writes. One row per session source, with a line per agent,
-  so a row is still identified by its check, point and source.
+  so a row is still identified by its check, point and source. Over a
+  developer's own sessions a rejection is counted and the validator's
+  message is withheld, because the message names the value it refused.
 
 Nothing is installed into the workspace environment and ``uv.lock`` is not
 touched. uv resolves the isolated environment under the repository's own
@@ -62,18 +64,19 @@ from itertools import islice
 from typing import TYPE_CHECKING, Any, Final
 
 from atif_conformance.allowlist import version_key
+from atif_conformance.evidence import WITHHELD
 from atif_conformance.isolated import (
     RETURNCODE_NOT_STARTED,
     RETURNCODE_TIMED_OUT,
     IsolatedRun,
     run_isolated,
 )
-from atif_conformance.model import FixHere, Leg, Point, Result, Status
+from atif_conformance.model import REAL_SESSIONS_SOURCE, FixHere, Leg, Point, Result, Status
 from atif_conformance.pins import PINS_FILE
 from atif_converter.domain.agents import AgentSource
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Sequence
+    from collections.abc import Callable, Collection, Iterable, Sequence
     from pathlib import Path
 
     from atif_conformance.model import LegContext, SessionSet
@@ -108,32 +111,24 @@ _UPSTREAM_IMPORT: Final = "harbor.models.trajectories"
 #: The names the vendored ``__init__`` adds to upstream's exports.
 _PROVENANCE_NAMES: Final = frozenset({"UPSTREAM_DISTRIBUTION", "UPSTREAM_VERSION"})
 
-#: Where each converter stamps ``schema_version``: the file and the module constant.
+#: Where each converter stamps ``schema_version``: the file and the module constant. The
+#: first two are the ATIF v1 use cases', whose stamps a harbor release's models must
+#: accept. The last is the ATIF v2 emitters', which is what the corpus stores: its major
+#: version is one atif-sql writes, and the release's own v1 models say nothing of it.
 CONVERTER_STAMPS: Final[tuple[tuple[str, str], ...]] = (
     (f"{_DOMAIN}/claude_code_conversion.py", "SCHEMA_VERSION"),
     (f"{_DOMAIN}/codex_conversion.py", "_SCHEMA_VERSION"),
+    (f"{_DOMAIN}/v2/__init__.py", "SCHEMA_VERSION"),
 )
 
-#: ATIF major versions a harbor release writes that nothing at this commit reads or writes
-#: yet, each with what was read before it was listed. The converters, the vendored models
-#: and the lake hold the major version the converters stamp. A major version a release
-#: offers that is neither that one nor listed here is a ``spec-version`` drift row; a listed
-#: one is named in the row's evidence on every run, so the distance stays in every report
-#: until the entry is deleted with the change that reads and writes that version. Major
-#: version 2 is one atif-sql follows, by the maintainer's decision: CONFORMING.md ("An ATIF
-#: model change").
-ATIF_MAJORS_NOT_YET_HELD: Final[dict[str, str]] = {
-    "2": (
-        "harbor 0.30.0 and 0.31.0, read in the installed releases: each requires the `atif` "
-        "SDK (`atif[pydantic]>=2.0,<2.1`, another package with models of its own) and, with "
-        "`atif_versions` unset, a trial of an agent that has an SDK adapter and syncs its "
-        "session logs (Claude Code and Codex among them) writes `trajectory.atif.jsonl` and "
-        "`trajectory.atif-e.jsonl` beside the ATIF v1 `trajectory.json`, which it still "
-        "writes. `harbor.models.trajectories` and the validator are unchanged and hold "
-        "ATIF-v1.0 to ATIF-v1.8. atif-sql converts sessions itself and reads no file harbor "
-        "writes, so nothing it stores changes until it reads and writes ATIF v2 itself"
-    ),
-}
+#: ATIF major versions a harbor release writes that nothing here writes yet, each with what
+#: was read before it was listed. A major version a release offers that the converters do
+#: not stamp and that is not listed here is a ``spec-version`` drift row; a listed one is
+#: named in the row's evidence on every run, so the distance stays in every report until
+#: the entry is deleted with the change that writes that version. Empty: the converters
+#: write ATIF v1 (the v1 use cases) and ATIF v2 (the emitters, what the corpus stores),
+#: which are the two a harbor release writes.
+ATIF_MAJORS_NOT_YET_HELD: Final[dict[str, str]] = {}
 
 _ORACLE_FILE: Final = "packages/atif-converter/tests/harbor_oracle.py"
 _RUNBOOK: Final = "CONFORMING.md"
@@ -142,6 +137,19 @@ _RUNBOOK: Final = "CONFORMING.md"
 _CONVERSION_MODULES: Final[dict[AgentSource, tuple[str, str]]] = {
     AgentSource.CLAUDE_CODE: (f"{_DOMAIN}/claude_code_conversion.py", f"{_DOMAIN}/enrichment.py"),
     AgentSource.CODEX: (f"{_DOMAIN}/codex_conversion.py", f"{_DOMAIN}/codex_enrichment.py"),
+}
+
+#: The ATIF v1 use case of each agent: what writes the trajectory a harbor release's
+#: validator is handed. ``materialize`` does not call it; the corpus stores ATIF v2.
+_V1_USE_CASES: Final[dict[AgentSource, tuple[str, str]]] = {
+    AgentSource.CLAUDE_CODE: (
+        "packages/atif-converter/src/atif_converter/application/convert_and_audit.py",
+        "convert_and_audit",
+    ),
+    AgentSource.CODEX: (
+        "packages/atif-converter/src/atif_converter/application/convert_codex.py",
+        "convert_codex_and_audit",
+    ),
 }
 
 #: The checks that read no session, after ``upstream-release``, in report order.
@@ -979,7 +987,8 @@ def _major_note(majors: AtifMajors, release: str) -> list[str]:
     return [
         (
             f"harbor {release} also writes ATIF major version(s) {_listed(listed)}{sdk}{whose}. "
-            "Nothing here reads or writes it yet: `ATIF_MAJORS_NOT_YET_HELD` in "
+            "Nothing here writes it yet: "
+            "`ATIF_MAJORS_NOT_YET_HELD` in "
             f"`{_THIS_FILE}` says what was read, and {_RUNBOOK} that atif-sql follows it"
         )
     ]
@@ -993,6 +1002,7 @@ def _spec_drift(
     stamps: Sequence[tuple[str, str, str]],
     rejected: Sequence[tuple[str, str, str]],
     majors: AtifMajors,
+    model_majors: Collection[int],
 ) -> Result:
     shown_dir = context.shown(vendored_dir)
     fixes: list[FixHere] = []
@@ -1010,9 +1020,11 @@ def _spec_drift(
         "which fields a reader may expect"
     )
     if model_lines or rejected:
+        # Only a stamp of a major version the release's models hold is asked to move.
         fixes.extend(
             FixHere(file, constant, stamp_again if (file, constant, stamp) in rejected else decide)
             for file, constant, stamp in stamps
+            if _spec_key(stamp)[0] in model_majors
         )
     held = _stamped_majors(stamps)
     fixes.extend(_major_fixes(majors, held))
@@ -1027,6 +1039,11 @@ def _spec_drift(
         (*model_lines, *stamp_lines, *_major_drift(majors, held, release)),
         (*fixes, *(_release_fixes(shown_dir, release) if model_lines or rejected else ())),
     )
+
+
+def _stamped(stamps: Sequence[tuple[str, str, str]]) -> str:
+    """The stamps of a list, each with the constant and the file that hold it."""
+    return ", ".join(f"`{stamp}` (`{constant}` in `{file}`)" for file, constant, stamp in stamps)
 
 
 def _spec_row(
@@ -1047,10 +1064,19 @@ def _spec_row(
     theirs_accepted, theirs_default = theirs
     model_lines = _model_version_differences(ours, theirs, release)
     stamps, unread = _converter_stamps(context)
-    rejected = [entry for entry in stamps if entry[2] not in theirs_accepted]
+    # A stamp is held to the release's models when it is of a major version those
+    # models hold: the ATIF v2 stamp is not one a v1 model could accept or reject.
+    model_majors = {_spec_key(version)[0] for version in theirs_accepted}
+    rejected = [
+        entry
+        for entry in stamps
+        if _spec_key(entry[2])[0] in model_majors and entry[2] not in theirs_accepted
+    ]
     major_lines = [] if unread else _major_drift(majors, _stamped_majors(stamps), release)
     if model_lines or rejected or major_lines:
-        return _spec_drift(context, vendored_dir, release, model_lines, stamps, rejected, majors)
+        return _spec_drift(
+            context, vendored_dir, release, model_lines, stamps, rejected, majors, model_majors
+        )
     if unread:
         reason = f"could not read the version the converter stamps: {', '.join(unread)}"
         fix = FixHere(_THIS_FILE, "CONVERTER_STAMPS", "name the constant that holds the stamp")
@@ -1059,11 +1085,21 @@ def _spec_row(
         f"harbor {release} and the vendored models accept the same versions, "
         f"{_span(theirs_accepted)}, and both write `{theirs_default}` by default"
     )
-    stamped = ", ".join(f"`{stamp}` (`{constant}` in `{file}`)" for file, constant, stamp in stamps)
-    accepts = f"harbor {release} accepts what the converter stamps: {stamped}"
-    return _row(
-        release, "spec-version", Status.PASS, (same, accepts, *_major_note(majors, release))
-    )
+    held_to_models = [entry for entry in stamps if _spec_key(entry[2])[0] in model_majors]
+    beyond_models = [entry for entry in stamps if entry not in held_to_models]
+    lines = [same]
+    if held_to_models:
+        lines.append(
+            f"harbor {release}'s models accept what the converter stamps: "
+            f"{_stamped(held_to_models)}"
+        )
+    if beyond_models:
+        lines.append(
+            f"the converter also stamps {_stamped(beyond_models)}, of a major version harbor "
+            f"{release}'s models do not enumerate: the release's `JobConfig.atif_versions` is "
+            "what that stamp is held to"
+        )
+    return _row(release, "spec-version", Status.PASS, (*lines, *_major_note(majors, release)))
 
 
 # --------------------------------------------------------------------------- the converter's output
@@ -1078,40 +1114,109 @@ class _SetOutcome:
     fix_here: tuple[FixHere, ...] = ()
 
 
+def _said(error: str, *, withheld: bool) -> str:
+    """An error the probe reported as ``Type: message``: the whole of it, or its type alone."""
+    if not withheld:
+        return _short(error, _ERROR_LIMIT)
+    kind, colon, _message = error.partition(":")
+    return f"{kind.strip()} {WITHHELD}" if colon else WITHHELD
+
+
+@dataclass(frozen=True, slots=True)
+class _SetVerdicts:
+    """What became of one set's sessions on the way to the release's validator."""
+
+    #: Sessions whose ATIF v1 trajectory the validator was handed.
+    converted: int
+    #: The trajectories the validator rejected, or raised on.
+    rejected: tuple[str, ...]
+    #: The trajectories with no verdict.
+    unseen: tuple[str, ...]
+    #: The sessions the ATIF v2 conversion got through and the ATIF v1 use case raised on.
+    raised: tuple[str, ...]
+
+
 def _verdict_lines(
     context: LegContext, session_set: SessionSet, verdicts: dict[str, Verdict]
-) -> tuple[int, list[str], list[str]]:
-    """How many trajectories a set has, the ones rejected, and the ones with no verdict."""
+) -> _SetVerdicts:
+    """How many trajectories a set has, the ones rejected, the ones unseen, the ones never written."""
     agent = session_set.agent.value
     rejected: list[str] = []
     unseen: list[str] = []
+    raised: list[str] = []
     converted = 0
+    # A validator's message names the value it refused, and so does the error of a read or
+    # of a validator that raised. Over a developer's own sessions only its type is kept.
+    withheld = context.withholds_errors(session_set)
     for entry in context.conversions(session_set):
-        if entry.trajectory_path is None:
+        where = f"{agent}: {context.shown(entry.session)}"
+        if entry.v1_trajectory_path is None:
+            # A session the ATIF v2 conversion did not get through is the convert leg's.
+            # One it did get through has no ATIF v1 trajectory because the v1 use case raised.
+            if entry.trajectory_path is not None:
+                error = (
+                    f"{entry.v1_error_type} {WITHHELD}"
+                    if withheld
+                    else _short(entry.v1_error or "no reason given", _ERROR_LIMIT)
+                )
+                raised.append(f"{where}: the ATIF v1 use case raised {error}")
             continue
         converted += 1
-        verdict = verdicts.get(str(entry.trajectory_path))
-        where = f"{agent}: {context.shown(entry.session)}"
+        verdict = verdicts.get(str(entry.v1_trajectory_path))
         if verdict is None:
             unseen.append(f"{where}: the probe returned no verdict")
         elif verdict.raised is not None:
-            raised = _short(verdict.raised, _ERROR_LIMIT)
-            rejected.append(f"{where}: the validator raised {raised}")
+            said = _said(verdict.raised, withheld=withheld)
+            rejected.append(f"{where}: the validator raised {said}")
         elif verdict.valid is None:
-            reason = _short(verdict.unread or "no reason given", _ERROR_LIMIT)
+            reason = _said(verdict.unread or "no reason given", withheld=withheld)
             unseen.append(f"{where}: the probe could not read the trajectory: {reason}")
         elif not verdict.valid:
-            first = _short(verdict.errors[0], _ERROR_LIMIT) if verdict.errors else "no message"
-            rejected.append(f"{where}: {len(verdict.errors)} error(s), first: {first}")
-    return converted, rejected, unseen
+            count = f"{where}: {len(verdict.errors)} error(s)"
+            if withheld:
+                rejected.append(f"{count} {WITHHELD}")
+            else:
+                first = _short(verdict.errors[0], _ERROR_LIMIT) if verdict.errors else "no message"
+                rejected.append(f"{count}, first: {first}")
+    return _SetVerdicts(converted, tuple(rejected), tuple(unseen), tuple(raised))
 
 
 def _validate_set(
     context: LegContext, session_set: SessionSet, verdicts: dict[str, Verdict], release: str
 ) -> _SetOutcome:
+    """One set under the release's validator.
+
+    A session the ATIF v1 use case raised on was never handed to the
+    validator. In the fixtures and in a recording that is drift, named with
+    the use case to fix: every one of those sessions is one the use case is
+    held to. In a developer's own sessions it is a session that was not
+    looked at, since nothing the corpus stores comes from that use case.
+    """
     agent = session_set.agent.value
-    converted, rejected, unseen = _verdict_lines(context, session_set, verdicts)
-    if not converted:
+    found = _verdict_lines(context, session_set, verdicts)
+    converted, rejected, unseen = found.converted, found.rejected, found.unseen
+    own_sessions = session_set.source == REAL_SESSIONS_SOURCE
+    evidence: list[str] = []
+    fixes: list[FixHere] = []
+    if found.raised:
+        through = converted + len(found.raised)
+        evidence.append(
+            f"{agent}: the ATIF v1 use case raised on {len(found.raised)} of {through} "
+            "session(s) the ATIF v2 conversion got through, so no trajectory of theirs was "
+            "validated"
+        )
+        evidence.extend(_clipped(found.raised))
+        if not own_sessions:
+            use_case, symbol = _V1_USE_CASES[session_set.agent]
+            fixes.append(
+                FixHere(
+                    use_case,
+                    symbol,
+                    "make the ATIF v1 use case get through the session the error names; "
+                    "`materialize` does not call it, and this row holds it until it is removed",
+                )
+            )
+    if not converted and not found.raised:
         nothing = (
             f"{agent}: no trajectory to validate: none of the "
             f"{len(session_set.sessions)} session(s) converted (the convert leg says why)"
@@ -1119,23 +1224,30 @@ def _validate_set(
         return _SetOutcome(Status.NOT_RUN, (nothing,))
     if rejected:
         conversion, enrichment = _CONVERSION_MODULES[session_set.agent]
-        count = (
+        evidence.append(
             f"{agent}: harbor {release}'s validator rejects {len(rejected)} of {converted} "
             "trajectory(ies)"
         )
-        fixes = (
-            FixHere(
-                conversion,
-                None,
-                f"emit what harbor {release}'s validator asks for; when the vendored validator "
-                "accepts the same trajectory, the models moved, so re-vendor first (the "
-                "`vendored-models` row)",
-            ),
-            FixHere(enrichment, None, "or here, when the field the message names is one this adds"),
+        evidence.extend((*_clipped(rejected), *_clipped(unseen)))
+        fixes.extend(
+            (
+                FixHere(
+                    conversion,
+                    None,
+                    f"emit what harbor {release}'s validator asks for; when the vendored "
+                    "validator accepts the same trajectory, the models moved, so re-vendor "
+                    "first (the `vendored-models` row)",
+                ),
+                FixHere(
+                    enrichment, None, "or here, when the field the message names is one this adds"
+                ),
+            )
         )
-        return _SetOutcome(Status.DRIFT, (count, *_clipped(rejected), *_clipped(unseen)), fixes)
-    if unseen:
-        return _SetOutcome(Status.NOT_RUN, _clipped(unseen))
+        return _SetOutcome(Status.DRIFT, tuple(evidence), tuple(fixes))
+    if found.raised and not own_sessions:
+        return _SetOutcome(Status.DRIFT, (*evidence, *_clipped(unseen)), tuple(fixes))
+    if unseen or found.raised:
+        return _SetOutcome(Status.NOT_RUN, (*evidence, *_clipped(unseen)))
     accepts = f"{agent}: harbor {release}'s validator accepts all {converted} trajectory(ies)"
     return _SetOutcome(Status.PASS, (accepts,))
 
@@ -1247,11 +1359,15 @@ def atif_rows(
     stand-in for the environment.
     """
     tree = vendored_dir if vendored_dir is not None else context.options.repo_root / VENDORED_DIR
+    # The ATIF v1 trajectory of each session: a harbor release's validator
+    # reads ATIF v1, and the converter's v1 use case still writes it. The
+    # ATIF v2 document the corpus stores is held by the convert leg, to the
+    # official SDK's validator.
     trajectories = [
-        entry.trajectory_path
+        entry.v1_trajectory_path
         for session_set in context.session_sets
         for entry in context.conversions(session_set)
-        if entry.trajectory_path is not None
+        if entry.v1_trajectory_path is not None
     ]
     answer = ask_upstream(context, trajectories, isolated or run_isolated)
     if isinstance(answer, Unavailable):

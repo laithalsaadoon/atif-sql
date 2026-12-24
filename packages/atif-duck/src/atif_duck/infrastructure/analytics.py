@@ -442,7 +442,8 @@ def register_analytics_macros(
                        sc.detected_at
                   FROM session_conflicts sc
                   JOIN messages m
-                    ON m.uuid = sc.turn_b_uuid
+                    ON m.session_id = sc.session_id
+                   AND m.uuid = sc.turn_b_uuid
                  WHERE since_days IS NULL
                     OR m.ts >= current_timestamp - (since_days * INTERVAL 1 DAY)
                  ORDER BY m.ts DESC
@@ -468,7 +469,8 @@ def register_analytics_macros(
                        avg(pe.confidence)         AS avg_confidence
                   FROM perceived_errors pe
                   JOIN messages m
-                    ON m.uuid = pe.turn_uuid
+                    ON m.session_id = pe.session_id
+                   AND m.uuid = pe.turn_uuid
                  WHERE since_days IS NULL
                     OR m.ts >= current_timestamp - (since_days * INTERVAL 1 DAY)
                  GROUP BY pe.signal
@@ -492,7 +494,8 @@ def register_analytics_macros(
                            count(*) FILTER (WHERE pe.severity = 'minor')    AS n_minor
                       FROM perceived_errors pe
                       JOIN messages m
-                        ON m.uuid = pe.turn_uuid
+                        ON m.session_id = pe.session_id
+                       AND m.uuid = pe.turn_uuid
                      WHERE since_days IS NULL
                         OR m.ts >= current_timestamp - (since_days * INTERVAL 1 DAY)
                      GROUP BY pe.session_id

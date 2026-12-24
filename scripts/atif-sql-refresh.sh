@@ -302,12 +302,12 @@ esac
 # (any systemd size, e.g. 16G); `off` runs uncapped. With no reachable user
 # manager the lane runs uncapped and logs that it did.
 #
-# Budgets are measured peaks plus headroom (2026-09-25, 236k-embedding primary
-# corpus). materialize is
+# Budgets are peaks seen on a large corpus plus headroom (2026-09-25).
+# materialize is
 # set by its embed piggyback, not by materialize: DuckDB sizes memory_limit to
-# 80% of the scope's MemoryMax, and reading the corpus's 907 MB session needs
+# 80% of the scope's MemoryMax, and reading a corpus's largest session can need
 # a limit between 16 and 20 GiB — MemoryMax=20G failed with OutOfMemory, 24G
-# passed. llm parses that same session in ~1.8 GB. Lower materialize only
+# passed. llm parses that same session in a small fraction of that. Lower materialize only
 # after the embed pass stops re-reading unchanged sessions.
 #
 # compact gets an EXPLICIT DuckDB budget as well as the scope: `lake compact

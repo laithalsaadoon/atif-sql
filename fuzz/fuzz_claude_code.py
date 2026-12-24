@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Atheris harness: arbitrary bytes as a Claude Code session, through ``convert_and_audit``.
+"""Atheris harness: arbitrary bytes as a Claude Code session, through ``emit_claude_code_v2`` and ``convert_and_audit``.
 
     uv run --group fuzz python fuzz/fuzz_claude_code.py [libFuzzer flags] [CORPUS_DIR ...]
 

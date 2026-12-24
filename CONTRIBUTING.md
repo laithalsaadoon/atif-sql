@@ -114,6 +114,12 @@ reports as moved.
 `live-links` job in `docs.yml` runs it after every deploy and every Monday, and fails on any
 internal link that does not answer 200.
 
+The two bundles an agent loads whole, `llms-full.txt` and `llms-small.txt`, carry every table
+without the padding that aligns its columns: `site/src/lib/llms-tables.ts` takes it out after the
+build, because a table padded to its widest cell costs that width in every row.
+`site/tests/llms-bundles.test.ts` holds `llms-small.txt` under a ceiling in bytes. When it fails,
+shorten what tipped it or decide whether a page belongs in the bundle. Don't raise the number.
+
 ### Where each page's text lives
 
 The site publishes three kinds of text, and each is edited in a different place. Every authored
@@ -178,13 +184,21 @@ Three rules keep the README and the site together:
 The two transcript converters read files nobody here wrote, so both are fuzzed with
 [Atheris](https://github.com/google/atheris). `fuzz/transcript_targets.py` holds the targets: each
 writes one input to disk as a Claude Code session, a Codex rollout, or a zstd-compressed Codex
-rollout (`codex_compressed`, whose input is the `.jsonl.zst` file's bytes) and runs the use case
-materialize runs (`convert_and_audit`, `convert_codex_and_audit`). The compressed target runs
+rollout (`codex_compressed`, whose input is the `.jsonl.zst` file's bytes) and runs both use cases
+that read it. The first is the ATIF v2 one materialize runs (`emit_claude_code_v2`,
+`emit_codex_v2`), called as the corpus adapter calls it, with the source archive writer. The
+second is the ATIF v1 one (`convert_and_audit`, `convert_codex_and_audit`), which the package
+still exports and the conformance tool still runs. The compressed target runs
 with the reader's decode bounds lowered (8 MiB, 1 MiB a line, 20,000 lines, 100,000 JSON values),
 so that an input of fuzzing size can land on either side of each one; the hostile inputs under
 `fuzz/regressions/codex_compressed/` hold the shipped bounds. A `DomainError` is the
-converter's documented rejection of bad input; any other exception is a finding, and so is a
-successful conversion whose artifacts the corpus writer could not store.
+converter's documented rejection of bad input, and so is an ATIF v2 document the validator of
+the SDK has an ERROR for, which the corpus adapter refuses to store. Any other exception is a
+finding, and
+so is a successful conversion whose artifacts the corpus could not store: a document line that is
+not a strict JSON object, a record that names another session, a stored document the validator
+refuses when it reads it again, a loss report whose counts do not sum to its census, or an
+archived source file that is not the bytes that were converted.
 
 | Task | Command | What fails you |
 | --- | --- | --- |
@@ -212,7 +226,8 @@ standards, not a fix to your branch. Raise it in the pull request instead.
 
 atif-sql sits between three things that other projects define and move without telling this
 repository. They are the session files of Claude Code, the rollouts of Codex, and ATIF (the
-spec, and the models and validator vendored from harbor). A record type the converter has never seen is dropped
+spec, the models and validator vendored from harbor, and the `atif` SDK whose adapters write
+ATIF v2). A record type the converter has never seen is dropped
 without an error, so a format change shows up as a converter that reads less, not as a
 failure. The conformance tool runs sessions through the whole chain and reports, for each
 point of it, what no longer holds and the file to fix:
@@ -233,8 +248,9 @@ release: which task to run, how to read each row, and where each kind of fix goe
 | --- | --- |
 | `conformance` | every session source for both agents through every leg |
 | `conformance:offline` | the committed fixtures through the legs that need no network: what a pull request runs |
-| `conformance:claude-code`, `conformance:codex` | one agent's sessions through the `shapes`, `convert` and `engine` legs: the task for a new release of that CLI |
+| `conformance:claude-code`, `conformance:codex` | one agent's sessions through the `shapes`, `convert`, `oracle`, and `engine` legs: the task for a new release of that CLI |
 | `conformance:atif` | the `atif` leg: the task for a new harbor release |
+| `conformance:oracle` | the `oracle` leg over the fixtures: the task for a new `atif` SDK release (`--atif-version X`) |
 | `conformance:engine` | the `engine` leg over the fixtures |
 | `conformance:upstream` | the release watch, described below |
 | `conformance:test` | the tool's tests and the release watch's tests |
@@ -268,17 +284,31 @@ sidecar file of a subagent. A renamed member there is a new key, and without tho
 For Claude Code it also lists every file under a session's side directory by form and holds
 the forms to the `side_files` section (the `side-files` row), because a release can add a
 file there without changing a record: 2.1.339 and later write `subagents/model-calls/calls.jsonl.record`.
-`convert` puts each session through the converter, the vendored ATIF validator, and the price
-table, and then asks whether the trajectory still carries what the session held (the
+`convert` puts each session through the converter (the v2 use cases that `materialize` runs), the
+validator of the official `atif` SDK as `atif validate --strict` runs it, and the price
+table, and then asks whether the document still carries what the session held (the
 `values` row): over any source that no kind of value is missing from the whole set, and
-over a recording that each session carries every value its scenario scripted. `atif` installs a harbor release into a throwaway environment (`uv run --isolated`,
+over a recording that each session carries every value its scenario scripted. `oracle`
+converts each session twice, with this repository's ATIF v2 emitters and with the
+`claude-code` and `codex` adapters the `atif` SDK ships, and compares what the two documents state:
+the trajectories and their links, the steps by source and start time, the actions by id and
+name, the kind of each canonical overlay, exit codes, approvals, the four token counts, the
+compaction steps, and the SDK validator's findings about each. Every difference is held to
+`conformance/oracle_differences.json`, where an entry says the official adapter is wrong
+(with the SDK file and line), that this repository's output carries more (with the
+field), or that neither is wrong and the emitter decided (with what that gives up). A value
+only this repository's output states is accepted when it is the one the raw log states. A
+difference no entry accepts is drift, and over the fixtures so is an entry no session
+shows. The SDK release is the one `uv.lock` pins, run with the dev environment's
+interpreter and no network, or the one `--atif-version` names, built in a throwaway
+environment. `atif` installs a harbor release into a throwaway environment (`uv run --isolated`,
 so the workspace and `uv.lock` stay as they are) and holds the vendored model and validator
 files, the `Trajectory` JSON Schema, the accepted spec versions, the ATIF major versions the
-release writes, and the converter's output
+release writes, and the ATIF v1 trajectory the converter's v1 use case writes for each session
 to it: the newest release `uv` resolves, or the one `--harbor-version` names. `engine` runs
 the path after conversion in a temporary corpus and lake: the `materialize` use case, `lake
 rebuild` and `lake verify`, every catalog view and macro, every derived example query (the row
-names the ones that returned no row), and a comparison of each trajectory with its rows, in
+names the ones that returned no row), and a comparison of each stored document with its rows, in
 counts and in values: every message, model name, tool name, call id, and text result is
 compared as a digest, so a column that reads the wrong member is seen and no session text
 reaches the report. It then does the same for trajectories written
@@ -287,7 +317,7 @@ only to what the converter happens to write. The analytics views are outside it:
 the output of the analyze pipelines, which no session produces.
 
 The isolated environment resolves under this repository's `[tool.uv] exclude-newer = "72 hours"`
-rule and any `exclude-newer-package` entry beside it, so a harbor release less than 72 hours
+rule and any `exclude-newer-package` entry beside it, so a harbor or `atif` release less than 72 hours
 old that no such entry admits cannot be installed, and its rows are `not-run` and say so.
 An entry left in place after the window has reached its instant keeps every later harbor
 release out, and the `upstream-release` row says to delete it.
@@ -311,7 +341,9 @@ writes the same rows as JSON.
 
 Evidence holds names, counts, digests, and paths. The one thing that can quote a session is
 an error message, so over the `local` source the report gives an error's type and withholds
-its message; `--quote-errors` prints it.
+its message; `--quote-errors` prints it. An oracle row names a difference by its field and a
+few words from a closed vocabulary, and over the `local` source it leaves out the id of the
+record the difference sits on.
 
 A full run reads your own sessions, drives an installed Claude Code and Codex, and reaches
 the network, so it stays out of `check`. Its tests run under `check`, and one of them is the offline run over
@@ -335,8 +367,11 @@ that is newer than its pin.
 | Claude Code | the `npm` registry document of `@anthropic-ai/claude-code`, up to its `latest` dist-tag | the `## X.Y.Z` sections of `CHANGELOG.md` in `anthropics/claude-code` | none |
 | Codex | GitHub releases of `openai/codex` tagged `rust-vX.Y.Z` | each release body | the enums `ResponseItem` and `RolloutItemWire` at the newest tag |
 | harbor | GitHub releases of `harbor-framework/harbor` | each release body | none |
+| atif | the PyPI document of `atif`: final versions with a file that is not yanked | the body of the GitHub release of `harbor-framework/atif` tagged `python-vX.Y.Z` | none |
 
-A release GitHub marks `draft` or `prerelease` is skipped. The Claude Code pin follows
+A release GitHub marks `draft` or `prerelease` is skipped, and so is a PyPI version that is
+not a final `X.Y.Z` or that was yanked; the report names a yanked one. A PyPI version with
+no GitHub release tagged for it is listed with no notes found and links to its PyPI page. The Claude Code pin follows
 `latest` because that is the build a plain install delivers, so it is the first one whose
 session files a maintainer can produce and check. The `next` dist-tag runs ahead of it and
 `stable` trails it; the report shows where both stand without counting them.
@@ -369,7 +404,8 @@ upstream that has a pending release. It has read access only, and no step is han
 token. For Claude Code and Codex it installs the release from `npm` into a temporary prefix
 (lifecycle scripts off) and runs `mise run conformance:claude-code --source live` or
 `mise run conformance:codex --source live` against that binary; for harbor it runs
-`mise run conformance:atif` and `mise run conformance:engine` with `--harbor-version`. It
+`mise run conformance:atif` and `mise run conformance:engine` with `--harbor-version`; for
+the `atif` SDK it runs `mise run conformance:oracle` with `--atif-version`. It
 tests up to three releases per upstream in a run: when more are pending it takes the oldest
 two, where a change first shows, and the newest, which is the one the pin moves to, and
 names the ones in between as not run. `issues` is the only job that can write, and it reads
@@ -407,6 +443,12 @@ upstream ([CONFORMING.md](CONFORMING.md) walks through it), then edit
 - **harbor.** Follow the harbor bump described later in this file, then set `version`, `tag`
   and `verified_on`. A test holds the harbor pin equal to `UPSTREAM_VERSION`, and another
   holds each pin equal to the matching `verified_through`.
+- **atif.** Run `mise run conformance:oracle --atif-version X` and fix or classify each
+  drift row as CONFORMING.md describes. Then move the SDK: write `atif[pydantic]==X` in the
+  three manifests that require it and in `PINNED_SDK_REQUIREMENT`, and run `uv lock`. Set
+  `atif_version` in `conformance/oracle_differences.json` once each cited SDK line is read at
+  that release, and set `version` and `verified_on`. Tests hold the manifests, the lock, the
+  classification file and the pin to each other.
 
 `mise run conformance:upstream` runs the same check from a laptop; it needs the network, so it
 stays out of `check`. Set `GITHUB_TOKEN` or `GH_TOKEN` when the 60 requests an hour that
@@ -543,11 +585,24 @@ fails until they agree: an enum member in `domain/fidelity.py` or `domain/codex_
 an entry with its disposition in `conformance/known_shapes.json`, and a converter schema
 bump, because the loss report's counts change. `AGENTS.md` ("Conformance") has the steps.
 
+**A fixture, or an id in an example.** Name a session by an id no agent could have written: a
+UUID whose three middle groups are each one digit four times or one digit and three zeros,
+such as `00000000-0000-4000-8000-000000000001` for a Claude Code session and
+`00000000-0000-7000-8000-000000000001` for a Codex one. Both agents name sessions with random
+UUIDs, so an id copied from your own session directory reads like one typed for a test, and
+publishing it says which sessions are yours. Write a fixture's prompts, paths, and tool output
+by hand too, in the shape the agent writes, and never trim them from a real session.
+`packages/atif-cli/tests/test_synthetic_ids.py` reads every file git would commit, compressed
+ones decompressed, and fails on a UUID of any other shape. Version 5 UUIDs pass, because
+neither agent mints them, and so do the few ids the worked example already uses, which that
+file lists.
+
 ## harbor and litellm are test oracles, not dependencies
 
 Neither is installed with atif-sql. Both sit in the root `[dependency-groups] dev`,
 and `packages/atif-converter/tests/test_dev_only_imports_guard.py` fails if any
-member's `src/` imports either one, or `atif`, the ATIF SDK harbor installs with it.
+member's `src/` imports either one. The `atif` SDK that harbor installs with it is another
+matter: atif-sql depends on it at run time (the next section).
 
 **The ATIF models are vendored.** The data classes from `harbor.models.trajectories`
 (RFC 0001) and `harbor.utils.trajectory_validator` live in
@@ -612,6 +667,73 @@ materialize, so read the diff as a pricing change. A bare Claude id the table ga
 (`claude-opus-5-6`, not `us.anthropic.claude-opus-5-6`) also needs its row in atif-duck's
 `DEFAULT_PRICING` and in the oracle of `packages/atif-duck/tests/test_duck_views.py`, or
 `packages/atif-cli/tests/test_price_tables_agree.py` fails.
+
+## The ATIF SDK is a dependency, and `sqlglot` is a dev tool
+
+The converter writes every ATIF document through the official `atif` SDK, and every reader loads
+one through it (`atif[pydantic]==2.0.0`): format detection, the
+consolidation of an events document, the v1 upgrade and downgrade, validation and the built-in
+canonical action normalizer belong to the SDK. Don't write a second copy of any of them here.
+Two modules import it, inside function bodies: `atif_converter/infrastructure/atif_sdk.py` and
+`atif_duck/infrastructure/atif_documents.py`. `packages/atif-cli/tests/test_lean_import.py` fails
+when starting the CLI imports it, and `packages/atif-converter/tests/test_atif_adapters.py` fails
+when a second module of the converter does.
+
+The requirement is one release on purpose: the `atif` pin of `.github/conformance-pins.json`,
+the release the conformance oracle was run against. The SDK consolidates every document, types
+the calls its table knows, validates the result and stamps its release into the canonical
+overlays it makes, so its release is part of what decides the stored bytes, and a range would
+hand a fresh install a release the oracle never saw. The three manifests that require the SDK
+(the root's, atif-converter's and atif-duck's) say the same `==`, and
+`packages/atif-converter/tests/test_converter_schema_version.py` holds them to each other, to
+the pin and to the installed SDK, beside `CONVERTER_SCHEMA_VERSION` and the source digest.
+Moving it is the last step of the `atif` pin's checklist, after the release watch ran the oracle
+against the new release and its drift was fixed or classified, and it is reviewed like a code
+change, with the same question (can a stored byte change?) and the same answer (bump the schema
+version). A new release re-converts nothing by itself: `meta.json` records the release each
+session was stored with (`atif_sdk_version`). harbor, a dev-only oracle, requires
+`atif[pydantic]>=2.0,<2.1`, so the pin stays inside that range until a harbor release widens it.
+
+**One loader, and no other reader of a stored document.** `materialize` stores a session as one
+ATIF v2 trajectories document, and every read path (the lake load, a query with no lake, `read`,
+`analyze`, `embed`) loads it through `atif_duck.infrastructure.lake._stage_session`. Don't add a
+second reader of `trajectory.atif.jsonl` or of an ATIF v1 `trajectory.json`: a package that
+needs a session's rows takes a relation or a port that atif-cli hands it. What ATIF v2 has no
+typed field for is written under `extensions["io.github.laithalsaadoon.atif-sql"]`; the member
+names live in `atif_converter.domain.v2`, are twinned in `atif_duck.domain.atif_sql_extension`,
+and `packages/atif-cli/tests/test_extension_names_twin_pin.py` holds the two together. A new
+member needs both, a row in the table at the top of `atif_duck.domain.compat`, and a
+`CONVERTER_SCHEMA_VERSION` bump.
+
+`sqlglot` sits in the root `[dependency-groups] dev` beside harbor and litellm, and
+`packages/atif-converter/tests/test_dev_only_imports_guard.py` fails on a `src/` import of it. Its one user is `scripts/generate_spine_ddl.py`.
+
+**The lake's ATIF v2 tables are generated.** Three files in `atif_duck/domain/atif_v2/` are one
+thing: `warehouse.sql` (upstream's file byte for byte, with its commit, URL and sha256 in the
+package's `__init__`), `warehouse.duckdb.sql` and `spine_columns.json` (what the script writes
+from it). To take a newer upstream file, replace `warehouse.sql`, move the three constants, and
+run:
+
+```bash
+uv run python scripts/generate_spine_ddl.py          # rewrite the two generated files
+uv run python scripts/generate_spine_ddl.py --check  # exit 1 when they are stale
+```
+
+`packages/atif-duck/tests/test_spine_ddl.py` fails on an edited vendored file, on a stale generated
+one, and on DDL that DuckDB won't run. A changed column changes the lake's schema digest, so
+`LAKE_SCHEMA_VERSION` and the digest pinned in `packages/atif-duck/tests/test_lake.py` move with
+it, and the next `materialize` rebuilds an existing lake.
+
+**Upstream's conformance documents are vendored test inputs.**
+`packages/atif-duck/tests/fixtures/atif_upstream/` holds the documents of
+`harbor-framework/atif` (Apache-2.0) at the commit `UPSTREAM.json` names, each with its sha256,
+beside upstream's `LICENSE`. The loader tests read them, and the no-drop test
+(`packages/atif-duck/tests/test_spine_no_drop.py`) holds that every value in them reaches a lake
+table, the `meta` record's members included. Two things a document holds are not kept, and the
+test leaves both out on purpose: the `meta` record's `manifest`, a preview of the file's own
+records that goes stale when a stored document is upserted, and a record of an unknown type,
+which the `atif` reader removes before the loader sees the document. Refresh the documents as a
+set, from one upstream commit, and rewrite the manifest with them.
 
 ## Never spend money in a test
 

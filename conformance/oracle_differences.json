@@ -1,0 +1,980 @@
+{
+  "schema": 1,
+  "atif_version": "2.0.0",
+  "entries": [
+    {
+      "id": "claude-code/cost",
+      "agent": "claude-code",
+      "class": "ours-carries-more",
+      "field": "`step.metrics.cost_usd` with `cost_source: \"estimated\"`, priced from the price table for the step's model. The official adapter writes a cost only from a record's `costUSD`, which a session file does not carry.",
+      "matchers": [
+        {
+          "check": "oracle-tokens",
+          "field": "cost_usd",
+          "when": {
+            "ours": "set",
+            "theirs": "unset"
+          }
+        }
+      ]
+    },
+    {
+      "id": "claude-code/parent-action-id",
+      "agent": "claude-code",
+      "class": "ours-carries-more",
+      "field": "`trajectory.parent_action_id` of a subagent trajectory: the `Agent` call that spawned it, from the sidecar's `toolUseId` or the spawn result's `toolUseResult.agentId`. The SDK derives `parent_step_id` from it. The official adapter writes `parent_trajectory_id` and `parent_reason` only.",
+      "matchers": [
+        {
+          "check": "oracle-trajectories",
+          "field": "parent_action_id",
+          "when": {
+            "ours": "logged",
+            "theirs": "unset",
+            "parent_reason": "subagent"
+          }
+        }
+      ]
+    },
+    {
+      "id": "claude-code/approval",
+      "agent": "claude-code",
+      "class": "ours-carries-more",
+      "field": "`action.approval` from the tool result record's `permissionDecision` (`decision`, `source`, `reasonType`). The official adapter reads no `permissionDecision` and writes an approval only for a result whose text is a user interruption.",
+      "matchers": [
+        {
+          "check": "oracle-action-fields",
+          "field": "approval",
+          "when": {
+            "ours": "logged",
+            "theirs": "unset"
+          }
+        }
+      ]
+    },
+    {
+      "id": "claude-code/untyped-call-kind",
+      "agent": "claude-code",
+      "class": "ours-carries-more",
+      "field": "`action.canonical` on a call the SDK's rule table leaves untyped (a to-do or task tool, a plan, a structured output, an agent wait): the catalog's `extension` kind under atif-sql's namespace, with the fields the views read, naming the rule table and version that made it. The official adapter leaves such a call without an overlay.",
+      "matchers": [
+        {
+          "check": "oracle-action-fields",
+          "field": "canonical.type",
+          "when": {
+            "ours": "extension",
+            "theirs": "none"
+          }
+        }
+      ]
+    },
+    {
+      "id": "claude-code/meta-step",
+      "agent": "claude-code",
+      "class": "ours-carries-more",
+      "field": "a `user` step for a user record marked `isMeta: true` (a reminder or a queued message the harness wrote into the conversation), with `is_meta` and `origin` under the step's extensions. The official adapter skips every `isMeta` record.",
+      "matchers": [
+        {
+          "check": "oracle-steps",
+          "field": "step",
+          "when": {
+            "side": "ours-only",
+            "ours": "1",
+            "source": "user",
+            "record": "user-meta"
+          }
+        }
+      ]
+    },
+    {
+      "id": "claude-code/interruption-step",
+      "agent": "claude-code",
+      "class": "ours-carries-more",
+      "field": "the harness's interruption notice (`[Request interrupted by user]`, `[Request interrupted by user for tool use]`) as a `user` step of its own, beside the `cancelled` stop reason on the agent step it interrupted. The official adapter folds the record into that agent step as its stop reason and writes no step for it.",
+      "matchers": [
+        {
+          "check": "oracle-steps",
+          "field": "source",
+          "when": {
+            "ours": "user",
+            "theirs": "agent",
+            "record": "user-interruption"
+          }
+        },
+        {
+          "check": "oracle-steps",
+          "field": "step",
+          "when": {
+            "side": "ours-more",
+            "ours": "2",
+            "source": "user",
+            "record": "user-interruption"
+          }
+        }
+      ]
+    },
+    {
+      "id": "claude-code/rejected-call-errored",
+      "agent": "claude-code",
+      "class": "ours-decides",
+      "decision": {
+        "ours": "`action.errored: true` on a call the user refused at the permission prompt, beside the `rejected` approval. The result block says `is_error: true`, and the emitter keeps the flag as the log states it, so the compatibility column `is_error` reads what the raw result reads.",
+        "official": "Writes `errored: false` on a result whose text starts with one of the harness's refusal or interruption notices, and keeps the `rejected` approval only: a call that never ran is not written as a tool error.",
+        "sdk": [
+          "atif/adapters/claude_code/steps.py:62-65",
+          "atif/adapters/claude_code/norm.py:76-84"
+        ],
+        "gives_up": "The line the official output draws between a call that ran and failed and a call that was refused: here both read `errored: true`, and only `approval.decision` tells them apart."
+      },
+      "matchers": [
+        {
+          "check": "oracle-action-fields",
+          "field": "errored",
+          "when": {
+            "ours": "true",
+            "theirs": "false",
+            "decision": "rejected",
+            "call": "tool",
+            "log": "error"
+          }
+        }
+      ]
+    },
+    {
+      "id": "claude-code/subagent-without-transcript",
+      "agent": "claude-code",
+      "class": "ours-carries-more",
+      "field": "a subagent trajectory with no steps for a spawned agent whose transcript file is absent. The spawn result names the agent (`toolUseResult.agentId`), so the spawning call's `canonical.subagent.trajectory_id` has a trajectory to name. The official adapter converts files, and there is none to convert.",
+      "matchers": [
+        {
+          "check": "oracle-trajectories",
+          "field": "trajectory",
+          "when": {
+            "side": "ours-only",
+            "parent_reason": "subagent",
+            "record": "no-transcript"
+          }
+        }
+      ]
+    },
+    {
+      "id": "claude-code/synthetic-response",
+      "agent": "claude-code",
+      "class": "theirs-wrong",
+      "evidence": {
+        "official": "A record the harness wrote itself under the model `<synthetic>` (for example `No response requested.` after an interruption) is written as a model call: its all-zero `usage` becomes step metrics with a `response_id`, so the step counts toward `total_llm_calls` though no request was made. The adapter drops the `<synthetic>` model name and keeps the metrics.",
+        "sdk": [
+          "atif/adapters/claude_code/events.py:62",
+          "atif/adapters/claude_code/norm.py:263-281"
+        ],
+        "raw": "The assistant record's `message.model` is `<synthetic>`, its `message.id` is not a provider's response id, and every count of its `message.usage` is 0."
+      },
+      "matchers": [
+        {
+          "check": "oracle-tokens",
+          "field": "response_id",
+          "when": {
+            "ours": "unset",
+            "theirs": "set",
+            "condition": "assistant-synthetic"
+          }
+        }
+      ]
+    },
+    {
+      "id": "claude-code/compaction-two-steps",
+      "agent": "claude-code",
+      "class": "theirs-wrong",
+      "evidence": {
+        "official": "One compaction becomes two `system` steps with `compaction`: one for the `compact_boundary` record and one for the `isCompactSummary` user record that follows it. The adapter writes the boundary record's `content`, a notice that the conversation was compacted, as that step's `compaction.summary`, and the consolidator joins a boundary with the summary event that follows it only while the boundary has no summary (rule R3/R4 of the format's stream consolidation), so the summary stays a step of its own. Claude Code stamps the summary record before the boundary record it follows in the file, so that second step starts before the first and the validator reports `chronology-inversion` on it. As one step the two records have one start time, the earlier of the two, and neither precedes the other.",
+        "sdk": [
+          "atif/adapters/claude_code/events.py:252-271",
+          "atif/adapters/claude_code/steps.py:285-302",
+          "atif/consolidation.py:1048-1061",
+          "atif/validation.py:3130-3140"
+        ],
+        "raw": "A `system` record with `subtype: compact_boundary` whose `content` is the notice, followed in file order by a `user` record with `isCompactSummary: true` whose `parentUuid` is the boundary and whose `timestamp` is earlier than the boundary's."
+      },
+      "matchers": [
+        {
+          "check": "oracle-compaction",
+          "field": "steps",
+          "when": {
+            "ours": "1",
+            "theirs": "2"
+          }
+        },
+        {
+          "check": "oracle-strict",
+          "field": "finding",
+          "when": {
+            "side": "theirs",
+            "severity": "WARNING",
+            "rule": "chronology-inversion",
+            "step": "compaction"
+          }
+        },
+        {
+          "check": "oracle-steps",
+          "field": "start_time",
+          "when": {
+            "ours": "earlier",
+            "recorded": "absent",
+            "record": "compact-boundary"
+          }
+        }
+      ]
+    },
+    {
+      "id": "claude-code/copied-history",
+      "agent": "claude-code",
+      "class": "theirs-wrong",
+      "evidence": {
+        "official": "Each transcript file is converted alone, so the records a forked subagent's transcript copies from its parent (the same `uuid`, `message.id` and `tool_use` ids) are converted again as the fork's own: those steps, their actions and their tokens are in the session once per file that holds them.",
+        "sdk": [
+          "atif/adapters/claude_code/translator.py:301-338"
+        ],
+        "raw": "The fork's `agent-<id>.jsonl` starts with records whose `uuid` values are those of its parent's transcript, and its sidecar says `isFork: true`."
+      },
+      "matchers": [
+        {
+          "check": "oracle-steps",
+          "field": "step",
+          "when": {
+            "side": "theirs-more",
+            "ours": "1",
+            "source": "user",
+            "record": "copied"
+          }
+        },
+        {
+          "check": "oracle-steps",
+          "field": "step",
+          "when": {
+            "side": "theirs-more",
+            "ours": "1",
+            "source": "agent",
+            "record": "copied"
+          }
+        },
+        {
+          "check": "oracle-actions",
+          "field": "action",
+          "when": {
+            "side": "theirs-more",
+            "ours": "1",
+            "record": "copied"
+          }
+        }
+      ]
+    },
+    {
+      "id": "claude-code/nested-parent",
+      "agent": "claude-code",
+      "class": "theirs-wrong",
+      "evidence": {
+        "official": "A subagent's `parent_trajectory_id` is always the session's root trajectory, because the parent is read from the transcript's `sessionId`. A subagent that another subagent spawned is attached to the root, not to the trajectory whose transcript holds the spawning call.",
+        "sdk": [
+          "atif/adapters/claude_code/norm.py:197-203",
+          "atif/adapters/claude_code/translator.py:323"
+        ],
+        "raw": "The spawning `Agent` call (the `tool_use` id the child's sidecar names as `toolUseId`, or the call whose result carries the child's `agentId`) is in another subagent's transcript, and the child's sidecar has `parentAgentId` and `spawnDepth: 2`."
+      },
+      "matchers": [
+        {
+          "check": "oracle-trajectories",
+          "field": "parent_trajectory_id",
+          "when": {
+            "relation": "differs",
+            "parent_reason": "subagent",
+            "parent": "child"
+          }
+        }
+      ]
+    },
+    {
+      "id": "claude-code/line-separator",
+      "agent": "claude-code",
+      "class": "theirs-wrong",
+      "evidence": {
+        "official": "The transcript is split with `str.splitlines()`, which also breaks at U+2028, U+2029 and U+0085. JSON allows all three unescaped inside a string, so a record whose line holds one is cut in two, neither half parses, and the record is dropped with its step, its tool calls and its tokens. A later result for a dropped call becomes an action named `tool_output`, in a step that starts at the result's time and not at the call's.",
+        "sdk": [
+          "atif/adapters/_common/_helpers.py:248"
+        ],
+        "raw": "One line of the JSONL file holds U+2028, U+2029 or U+0085 inside a JSON string (a prompt, or a `Write` call's `content`), and `json.loads` of the whole line succeeds."
+      },
+      "matchers": [
+        {
+          "check": "oracle-steps",
+          "field": "step",
+          "when": {
+            "side": "ours-only",
+            "ours": "1",
+            "source": "user",
+            "record": "line-separator"
+          }
+        },
+        {
+          "check": "oracle-steps",
+          "field": "step",
+          "when": {
+            "side": "ours-only",
+            "ours": "1",
+            "source": "agent",
+            "record": "line-separator"
+          }
+        },
+        {
+          "check": "oracle-actions",
+          "field": "name",
+          "when": {
+            "theirs": "tool_output",
+            "record": "line-separator"
+          }
+        },
+        {
+          "check": "oracle-tokens",
+          "field": "input_tokens",
+          "when": {
+            "relation": "ours-more",
+            "ours": "logged",
+            "theirs": "unset",
+            "condition": "line-separator"
+          }
+        },
+        {
+          "check": "oracle-tokens",
+          "field": "output_tokens",
+          "when": {
+            "relation": "ours-more",
+            "ours": "logged",
+            "theirs": "unset",
+            "condition": "line-separator"
+          }
+        },
+        {
+          "check": "oracle-tokens",
+          "field": "cache_read_tokens",
+          "when": {
+            "relation": "ours-more",
+            "ours": "logged",
+            "theirs": "unset",
+            "condition": "line-separator"
+          }
+        },
+        {
+          "check": "oracle-tokens",
+          "field": "cache_write_tokens",
+          "when": {
+            "relation": "ours-more",
+            "ours": "logged",
+            "theirs": "unset",
+            "condition": "line-separator"
+          }
+        },
+        {
+          "check": "oracle-tokens",
+          "field": "response_id",
+          "when": {
+            "ours": "logged",
+            "theirs": "unset",
+            "condition": "line-separator"
+          }
+        },
+        {
+          "check": "oracle-steps",
+          "field": "start_time",
+          "when": {
+            "ours": "earlier",
+            "recorded": "absent",
+            "record": "line-separator"
+          }
+        }
+      ]
+    },
+    {
+      "id": "claude-code/repeated-result",
+      "agent": "claude-code",
+      "class": "ours-decides",
+      "decision": {
+        "ours": "Every call is one action with one result. The first `tool_result` for a `tool_use_id` is the action's output, whichever transcript holds it, and a later one is dropped and counted in the loss report as `duplicate_tool_result`. The later one is a result written twice, or the placeholder a fork's transcript holds for the call that started the fork, and appended to the action it would read as one output the tool never returned.",
+        "official": "Writes every `tool_result` as an update of its action. The consolidator appends the output of each update (rule R2 of the format's stream consolidation), so the later record is in the action's `event_ids` and its text is in the action's output.",
+        "sdk": [
+          "atif/adapters/claude_code/steps.py:44-70",
+          "atif/consolidation.py:981-983"
+        ],
+        "gives_up": "The later result's text, its time and its record id: the trajectories document holds none of the three. The loss report counts the record."
+      },
+      "matchers": [
+        {
+          "check": "oracle-steps",
+          "field": "step",
+          "when": {
+            "side": "theirs-only",
+            "ours": "0",
+            "source": "agent",
+            "record": "tool-result-repeat"
+          }
+        }
+      ]
+    },
+    {
+      "id": "claude-code/backward-clock",
+      "agent": "claude-code",
+      "class": "ours-decides",
+      "decision": {
+        "ours": "A step never starts before the step it follows in its trajectory. A record stamped earlier than the record before it (the machine's clock was set back) is written with the earlier step's time, so the document passes `atif validate --strict`, and the record's own time is kept beside it as `recorded_time` under the step's atif-sql extension.",
+        "official": "Copies the record's `timestamp` to the step's `start_time` as it is, so the step starts before the previous one and the validator reports `chronology-inversion`, a WARNING: step start times should not decrease. The format has no rule that forbids it.",
+        "sdk": [
+          "atif/adapters/claude_code/steps.py:289-292",
+          "atif/validation.py:1395-1396",
+          "atif/validation.py:3130-3140"
+        ],
+        "gives_up": "`start_time` as the time the record states: a reader of `start_time` alone sees the restated time, and a duration measured from it is not the record's. The record's own time is in the stored document as the step's `recorded_time`."
+      },
+      "matchers": [
+        {
+          "check": "oracle-strict",
+          "field": "finding",
+          "when": {
+            "side": "theirs",
+            "severity": "WARNING",
+            "rule": "chronology-inversion",
+            "step": "user"
+          }
+        },
+        {
+          "check": "oracle-steps",
+          "field": "start_time",
+          "when": {
+            "ours": "later",
+            "recorded": "kept",
+            "record": "user"
+          }
+        }
+      ]
+    },
+    {
+      "id": "claude-code/command-markup-as-user",
+      "agent": "claude-code",
+      "class": "ours-decides",
+      "decision": {
+        "ours": "The user records Claude Code writes for a command a person ran (a slash command's `<command-name>`, `<command-message>` and `<command-args>`, and what it printed in `<local-command-stdout>`) are `user` steps: the record's `type` and its `message.role` say `user`, and the ATIF v1 conversion of this release writes them so, which keeps `steps.source` of a session converted again as it reads. The lake's authorship rules name both as the harness's (`user_steps.author` is `harness`), and `human_turns` holds neither. Such a step keeps its place in the session: one stamped before the step it follows states that step's time, with its record's own as `recorded_time`.",
+        "official": "Writes a user record whose text starts with one of seven command prefixes as a `system` step, and copies the record's `timestamp` to the step's `start_time`. After a typed `/compact`, Claude Code stamps the command's record before the `compact_boundary` record that precedes it in the transcript, so that `system` step starts before the step it follows and the validator reports `chronology-inversion`, a WARNING. The format has no rule for the `source` of a record the harness writes in the user's role, and none that forbids a start time that decreases.",
+        "sdk": [
+          "atif/adapters/claude_code/norm.py:40-48",
+          "atif/adapters/claude_code/steps.py:288-292",
+          "atif/validation.py:1395-1396",
+          "atif/validation.py:3130-3140"
+        ],
+        "gives_up": "`source` as the mark of who wrote a step: a reader of `source` alone counts a command a person ran, and what it printed, as `user` steps beside the prompts a person typed. The authorship views tell them apart: `user_steps.author` is `harness` for both, and `human_turns` leaves both out."
+      },
+      "matchers": [
+        {
+          "check": "oracle-steps",
+          "field": "source",
+          "when": {
+            "ours": "user",
+            "theirs": "system",
+            "record": "user-command"
+          }
+        },
+        {
+          "check": "oracle-strict",
+          "field": "finding",
+          "when": {
+            "side": "theirs",
+            "severity": "WARNING",
+            "rule": "chronology-inversion",
+            "step": "system"
+          }
+        }
+      ]
+    },
+    {
+      "id": "codex/cost",
+      "agent": "codex",
+      "class": "ours-carries-more",
+      "field": "`step.metrics.cost_usd` with `cost_source: \"estimated\"`, priced per model call from the price table. The official adapter writes no cost.",
+      "matchers": [
+        {
+          "check": "oracle-tokens",
+          "field": "cost_usd",
+          "when": {
+            "ours": "set",
+            "theirs": "unset"
+          }
+        }
+      ]
+    },
+    {
+      "id": "codex/response-id",
+      "agent": "codex",
+      "class": "ours-carries-more",
+      "field": "`step.metrics.response_id`, from `token_usage_record.response_id`, which also decides which items are one step. The official adapter sets no response id.",
+      "matchers": [
+        {
+          "check": "oracle-tokens",
+          "field": "response_id",
+          "when": {
+            "ours": "logged",
+            "theirs": "unset",
+            "condition": "-"
+          }
+        },
+        {
+          "check": "oracle-tokens",
+          "field": "response_id",
+          "when": {
+            "ours": "logged",
+            "theirs": "unset",
+            "condition": "repeated-call-id"
+          }
+        },
+        {
+          "check": "oracle-tokens",
+          "field": "response_id",
+          "when": {
+            "ours": "logged",
+            "theirs": "unset",
+            "condition": "line-separator"
+          }
+        }
+      ]
+    },
+    {
+      "id": "codex/cache-write-tokens",
+      "agent": "codex",
+      "class": "ours-carries-more",
+      "field": "`step.metrics.cache_write_tokens`, from the usage block's `cache_write_input_tokens`. The official adapter reads no such key.",
+      "matchers": [
+        {
+          "check": "oracle-tokens",
+          "field": "cache_write_tokens",
+          "when": {
+            "relation": "ours-more",
+            "ours": "logged",
+            "theirs": "unset",
+            "condition": "-"
+          }
+        }
+      ]
+    },
+    {
+      "id": "codex/nested-actions",
+      "agent": "codex",
+      "class": "ours-carries-more",
+      "field": "one child action (`parent_action_id`) for each command and MCP call a code-mode `exec` script ran, from the `item_completed` events inside it, with its output, `errored` and exit code. The official adapter has no handler for those events.",
+      "matchers": [
+        {
+          "check": "oracle-actions",
+          "field": "action",
+          "when": {
+            "side": "ours-only",
+            "ours": "1",
+            "record": "nested"
+          }
+        }
+      ]
+    },
+    {
+      "id": "codex/script-outcome",
+      "agent": "codex",
+      "class": "ours-carries-more",
+      "field": "`canonical.script_exec.exit_code` and `errored` on a code-mode `exec` call, from the commands the script ran.",
+      "matchers": [
+        {
+          "check": "oracle-action-fields",
+          "field": "exit_code",
+          "when": {
+            "ours": "set",
+            "theirs": "unset",
+            "canonical": "script_exec"
+          }
+        },
+        {
+          "check": "oracle-action-fields",
+          "field": "errored",
+          "when": {
+            "ours": "true",
+            "theirs": "false",
+            "decision": "none",
+            "call": "script",
+            "log": "error"
+          }
+        }
+      ]
+    },
+    {
+      "id": "codex/exec-as-shell-command",
+      "agent": "codex",
+      "class": "theirs-wrong",
+      "evidence": {
+        "official": "A code-mode `exec` call, whose input is JavaScript source, is typed `shell_command`: the canonical rule table maps the tool name `exec` to a shell, and the overlay it writes has no command.",
+        "sdk": [
+          "atif/adapters/_common/canonical_rules.py:25",
+          "atif/adapters/codex/steps.py:160"
+        ],
+        "raw": "A `response_item` of type `custom_tool_call` with `name: \"exec\"`, `namespace: \"functions\"` and the script as `input`; the commands it ran are `item_completed` events of type `CommandExecution`."
+      },
+      "matchers": [
+        {
+          "check": "oracle-action-fields",
+          "field": "canonical.type",
+          "when": {
+            "ours": "script_exec",
+            "theirs": "shell_command"
+          }
+        }
+      ]
+    },
+    {
+      "id": "codex/subagent-lineage",
+      "agent": "codex",
+      "class": "theirs-wrong",
+      "evidence": {
+        "official": "A sub-agent's rollout is never `parent_reason: \"subagent\"`, because `session_meta.source.subagent` is not read. A rollout that also carries `forked_from_id` becomes a `fork`, and one without it becomes a root trajectory with no parent.",
+        "sdk": [
+          "atif/adapters/codex/events.py:62-63",
+          "atif/adapters/codex/events.py:157-159"
+        ],
+        "raw": "`session_meta.source` is an object with `subagent.thread_spawn.parent_thread_id` (beside `depth`, `agent_path` and `agent_nickname`)."
+      },
+      "matchers": [
+        {
+          "check": "oracle-trajectories",
+          "field": "parent_reason",
+          "when": {
+            "ours": "subagent",
+            "theirs": "fork"
+          }
+        },
+        {
+          "check": "oracle-trajectories",
+          "field": "parent_reason",
+          "when": {
+            "ours": "subagent",
+            "theirs": "root"
+          }
+        },
+        {
+          "check": "oracle-trajectories",
+          "field": "parent_trajectory_id",
+          "when": {
+            "relation": "ours-only",
+            "parent_reason": "subagent",
+            "parent": "absent"
+          }
+        }
+      ]
+    },
+    {
+      "id": "codex/inherited-records",
+      "agent": "codex",
+      "class": "theirs-wrong",
+      "evidence": {
+        "official": "The copy of the parent's history that opens a sub-agent's rollout is converted as the sub-agent's own turns, steps and calls: `session_meta.subagent_history_start_ordinal` is not read.",
+        "sdk": [
+          "atif/adapters/codex/events.py:51-77"
+        ],
+        "raw": "`session_meta.subagent_history_start_ordinal` gives the ordinal at which the rollout's own records start; the records before it carry lower `ordinal` values and repeat the parent's messages and calls."
+      },
+      "matchers": [
+        {
+          "check": "oracle-steps",
+          "field": "step",
+          "when": {
+            "side": "theirs-only",
+            "ours": "0",
+            "source": "user",
+            "record": "inherited"
+          }
+        },
+        {
+          "check": "oracle-steps",
+          "field": "step",
+          "when": {
+            "side": "theirs-only",
+            "ours": "0",
+            "source": "system",
+            "record": "inherited"
+          }
+        },
+        {
+          "check": "oracle-steps",
+          "field": "step",
+          "when": {
+            "side": "theirs-only",
+            "ours": "0",
+            "source": "agent",
+            "record": "inherited"
+          }
+        },
+        {
+          "check": "oracle-actions",
+          "field": "action",
+          "when": {
+            "side": "theirs-only",
+            "ours": "0",
+            "record": "inherited"
+          }
+        }
+      ]
+    },
+    {
+      "id": "codex/one-action-per-call-id",
+      "agent": "codex",
+      "class": "theirs-wrong",
+      "evidence": {
+        "official": "A call made on a `call_id` that an earlier call of the rollout used is merged into the first action as an update: the raw id is the `action_id`, and the consolidator treats an action event with a known id as an update. The second call is missing, its output is appended to the first call's, and its step's metrics replace the first step's.",
+        "sdk": [
+          "atif/adapters/codex/steps.py:148-186",
+          "atif/consolidation.py:1249-1270"
+        ],
+        "raw": "Two `function_call` items carry the same `call_id`, each followed by its own `function_call_output` and its own usage."
+      },
+      "matchers": [
+        {
+          "check": "oracle-actions",
+          "field": "action",
+          "when": {
+            "side": "ours-only",
+            "ours": "1",
+            "record": "repeated-call-id"
+          }
+        },
+        {
+          "check": "oracle-steps",
+          "field": "step",
+          "when": {
+            "side": "ours-only",
+            "ours": "1",
+            "source": "agent",
+            "record": "repeated-call-id"
+          }
+        },
+        {
+          "check": "oracle-tokens",
+          "field": "input_tokens",
+          "when": {
+            "relation": "theirs-more",
+            "ours": "logged",
+            "theirs": "set",
+            "condition": "repeated-call-id"
+          }
+        },
+        {
+          "check": "oracle-tokens",
+          "field": "cache_read_tokens",
+          "when": {
+            "relation": "theirs-more",
+            "ours": "logged",
+            "theirs": "set",
+            "condition": "repeated-call-id"
+          }
+        }
+      ]
+    },
+    {
+      "id": "codex/injected-context-as-user",
+      "agent": "codex",
+      "class": "theirs-wrong",
+      "evidence": {
+        "official": "A `role: user` message the harness wrote into the conversation is a `user` step unless its text starts with one of four known prefixes: the adapter reads no `content_item_kinds`, and its prefixes leave out most of the fragments the harness writes, `<turn_aborted>` among them.",
+        "sdk": [
+          "atif/adapters/codex/norm.py:47-52",
+          "atif/adapters/codex/steps.py:51-56"
+        ],
+        "raw": "The message's `internal_chat_message_metadata_passthrough.content_item_kinds` holds no `user.*` kind (for example `goal.internal_context`); or the message has no labels and every text block of it is one whole fragment the Codex harness writes, such as `<turn_aborted>...</turn_aborted>` (the tags Codex's own `CONTEXTUAL_USER_FRAGMENT_MATCHERS` recognize, and the `# AGENTS.md instructions` block)."
+      },
+      "matchers": [
+        {
+          "check": "oracle-steps",
+          "field": "source",
+          "when": {
+            "ours": "system",
+            "theirs": "user",
+            "record": "message-context"
+          }
+        },
+        {
+          "check": "oracle-steps",
+          "field": "source",
+          "when": {
+            "ours": "system",
+            "theirs": "user",
+            "record": "message-harness-context"
+          }
+        }
+      ]
+    },
+    {
+      "id": "codex/empty-assistant-message",
+      "agent": "codex",
+      "class": "theirs-wrong",
+      "evidence": {
+        "official": "An assistant message with no text makes no step, so the usage of the model call behind it has no step of its own: the metrics-only event that follows attaches to the previous agent step, or is not counted when there is none.",
+        "sdk": [
+          "atif/adapters/codex/steps.py:48-50",
+          "atif/adapters/codex/events.py:244",
+          "atif/consolidation.py:1349-1376"
+        ],
+        "raw": "A `response_item` message with `role: assistant` and an empty `content`, followed by a `token_usage_record` and a `token_count` with usage above zero."
+      },
+      "matchers": [
+        {
+          "check": "oracle-steps",
+          "field": "step",
+          "when": {
+            "side": "ours-only",
+            "ours": "1",
+            "source": "agent",
+            "record": "message-assistant-empty"
+          }
+        }
+      ]
+    },
+    {
+      "id": "codex/exclusive-input-tokens",
+      "agent": "codex",
+      "class": "theirs-wrong",
+      "evidence": {
+        "official": "`input_tokens` is the larger of the block's `input_tokens` and `cached_input_tokens`, and `cache_write_input_tokens` is never read. On a provider whose `input_tokens` leaves the cache tokens out, a call's input loses its cache writes and its uncached input.",
+        "sdk": [
+          "atif/adapters/codex/envelope.py:108-119",
+          "atif/adapters/codex/events.py:231-233"
+        ],
+        "raw": "The usage block's `total_tokens` equals `input_tokens + cached_input_tokens + cache_write_input_tokens + output_tokens`, and its `input_tokens` is smaller than its cache tokens."
+      },
+      "matchers": [
+        {
+          "check": "oracle-tokens",
+          "field": "input_tokens",
+          "when": {
+            "relation": "ours-more",
+            "ours": "logged",
+            "theirs": "set",
+            "condition": "usage-exclusive"
+          }
+        },
+        {
+          "check": "oracle-tokens",
+          "field": "cache_write_tokens",
+          "when": {
+            "relation": "ours-more",
+            "ours": "logged",
+            "theirs": "unset",
+            "condition": "usage-exclusive"
+          }
+        },
+        {
+          "check": "oracle-tokens",
+          "field": "response_id",
+          "when": {
+            "ours": "logged",
+            "theirs": "unset",
+            "condition": "usage-exclusive"
+          }
+        }
+      ]
+    },
+    {
+      "id": "codex/response-without-items",
+      "agent": "codex",
+      "class": "theirs-wrong",
+      "evidence": {
+        "official": "A `token_count` event is written as a step event that holds metrics only, for the consolidator to join to the agent step before it (rule R9). A response none of whose items is a step (a tool search, a local shell call) has no agent step, so its usage is joined to an earlier response's step or, where there is none, dropped, and the session's token totals fall short of the rollout's own `total_token_usage`.",
+        "sdk": [
+          "atif/adapters/codex/events.py:189-199",
+          "atif/consolidation.py:1349-1376"
+        ],
+        "raw": "In a rollout that states usage in `token_count` events only, a `token_count` states a `last_token_usage` and no record between it and the `token_count` before it is an item a step is made of."
+      },
+      "matchers": [
+        {
+          "check": "oracle-steps",
+          "field": "step",
+          "when": {
+            "side": "ours-only",
+            "ours": "1",
+            "source": "agent",
+            "record": "usage"
+          }
+        }
+      ]
+    },
+    {
+      "id": "codex/reasoning-outside-output",
+      "agent": "codex",
+      "class": "theirs-wrong",
+      "evidence": {
+        "official": "`output_tokens` is the larger of the block's `output_tokens` and `reasoning_output_tokens`. On a block that counts its reasoning tokens outside `output_tokens`, a call's output loses the tokens of its visible answer.",
+        "sdk": [
+          "atif/adapters/codex/envelope.py:108-119",
+          "atif/adapters/_common/normalize.py:147-151"
+        ],
+        "raw": "The usage block's `output_tokens` is smaller than its `reasoning_output_tokens`, so it cannot hold them; or the block's `total_tokens` equals its input plus `output_tokens + reasoning_output_tokens`."
+      },
+      "matchers": [
+        {
+          "check": "oracle-tokens",
+          "field": "output_tokens",
+          "when": {
+            "relation": "ours-more",
+            "ours": "logged",
+            "theirs": "set",
+            "condition": "usage-reasoning-outside"
+          }
+        }
+      ]
+    },
+    {
+      "id": "codex/line-separator",
+      "agent": "codex",
+      "class": "theirs-wrong",
+      "evidence": {
+        "official": "The rollout is split with `str.splitlines()`, which also breaks at U+2028, U+2029 and U+0085. JSON allows all three unescaped inside a string, so a record whose line holds one is cut in two, neither half parses, and the record is dropped: a prompt makes no `user` step, and the output of a dropped call, with no call to answer, becomes an action named `tool_output`.",
+        "sdk": [
+          "atif/adapters/_common/_helpers.py:248",
+          "atif/adapters/codex/norm.py:171"
+        ],
+        "raw": "One line of the rollout holds U+2028, U+2029 or U+0085 inside a JSON string (a prompt, or a call's `arguments`), and `json.loads` of the whole line succeeds."
+      },
+      "matchers": [
+        {
+          "check": "oracle-steps",
+          "field": "step",
+          "when": {
+            "side": "ours-only",
+            "ours": "1",
+            "source": "user",
+            "record": "line-separator"
+          }
+        },
+        {
+          "check": "oracle-actions",
+          "field": "name",
+          "when": {
+            "theirs": "tool_output",
+            "record": "line-separator"
+          }
+        }
+      ]
+    },
+    {
+      "id": "codex/compressed-rollout",
+      "agent": "codex",
+      "class": "ours-carries-more",
+      "field": "a rollout as Codex stores it compressed (`rollout-*.jsonl.zst`, the plain file's bytes as zstd frames), read as it is stored. The official adapter reads JSONL text and says nothing of another form: handed the stored file it finds no record and raises `UnsupportedFormatError`, so a caller decompresses the file first, as this comparison does.",
+      "matchers": [
+        {
+          "check": "oracle-adapter",
+          "field": "convert",
+          "when": {
+            "error": "UnsupportedFormatError",
+            "form": "compressed"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -15,6 +15,21 @@ converted output). harbor is a dev dependency only; the tests pin harbor 0.31.0
 behavior and hold the vendored models to it, so they are the drift alarm for a
 harbor bump.
 
+There are two use cases per agent. The ATIF v2 ones,
+`atif_converter.application.emit_claude_code.emit_claude_code_v2` and
+`atif_converter.application.emit_codex.emit_codex_v2`, map the raw records to
+the events of one ATIF v2 events document, have the official `atif` SDK
+consolidate it into the trajectories document and validate it, and return
+`(V2Conversion, LossReport)`. `atif-sql materialize` stores that trajectories
+document and `atif-sql convert` prints it. What ATIF v2 has no typed field for
+goes under `extensions["io.github.laithalsaadoon.atif-sql"]` (the names are
+in `atif_converter.domain.v2`), and the loss report is also an `extension`
+record of the document. The ATIF v1 ones, `convert_and_audit` and
+`convert_codex_and_audit`, write one ATIF v1 trajectory on the vendored
+models; they are tested against harbor, and neither command calls them. Both
+kinds read a session the same way and return the same `edges.jsonl` and
+`session_events.jsonl` lines and blobs.
+
 ## Census scope
 
 `LossReport.record_counts` (and therefore `records_total` / `records_dropped`)
@@ -82,7 +97,7 @@ that describe bytes the session no longer holds.
 
 Per file that's two opens, one parse and two hash passes. The previous flow
 (fingerprint, converter read, re-check, audit parse, re-check) opened each
-file five times, parsed it twice and hashed it three times; on the 76 MB
-benchmark session with its 59 MB of side files the use case went from 1.55 s
-to 1.01 s in-process. `tests/test_snapshot_and_drift.py::TestSinglePass` pins
+file five times, parsed it twice and hashed it three times, and a long
+session with large side files paid for each extra pass in wall time.
+`tests/test_snapshot_and_drift.py::TestSinglePass` pins
 the counts for both agents.

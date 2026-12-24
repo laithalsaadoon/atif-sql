@@ -2,8 +2,9 @@
 
 """The session port: the shared step projection, and how the reader drives a source.
 
-The lake adapter itself lives in atif-cli (``tests/test_analyze_lake.py``
-proves it reads what the files hold); these pin the half that lives here.
+The adapters themselves live in atif-cli, whose tests prove what they read;
+these pin the half that lives here, over the tests' own adapter of the port
+(``FixtureSessionSource``).
 """
 
 from __future__ import annotations
@@ -16,10 +17,10 @@ from pathlib import Path
 from typing import override
 
 import pytest
-from analytics_fixtures import SESSION_IDS, write_session
+from analytics_fixtures import SESSION_IDS, FixtureSessionSource, write_session
 
 from atif_analytics.domain.transcript import StepEvent, format_step_ts, step_event
-from atif_analytics.infrastructure.corpus_reader import CorpusReader, TrajectoryFileSource
+from atif_analytics.infrastructure.corpus_reader import CorpusReader, MissingSessionSourceError
 
 
 class TestTheSharedProjection:
@@ -115,8 +116,20 @@ class TestTheSharedProjection:
         assert (event.role, event.uuid, event.is_sidechain) == ("unknown", None, True)
 
 
-def test_the_file_source_reads_the_typed_error_flag(tmp_path: Path) -> None:
-    """A Codex result carries only ``extra.is_error``; harbor's metadata flag is Claude Code's."""
+def test_a_reader_built_without_a_source_is_refused(
+    corpus_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The package has no source of its own: whoever builds a reader hands one over."""
+    monkeypatch.undo()  # drop the fixture source every other test's reader falls back to
+    with pytest.raises(MissingSessionSourceError, match="pass a SessionSource"):
+        CorpusReader(corpus_root)
+    assert (
+        CorpusReader(corpus_root, source=FixtureSessionSource(corpus_root)).source_name == "files"
+    )
+
+
+def test_the_fixture_source_reads_both_error_flags(tmp_path: Path) -> None:
+    """The fixture sessions carry either flag: the typed ``extra.is_error`` or the raw metadata one."""
     write_session(tmp_path, "cccccccc-3333-3333-3333-333333333333", [("user", "go")], day=22)
     path = tmp_path / "sessions" / "cccccccc-3333-3333-3333-333333333333" / "trajectory.json"
     doc = json.loads(path.read_text())
@@ -152,12 +165,12 @@ def test_the_file_source_reads_the_typed_error_flag(tmp_path: Path) -> None:
         }
     )
     path.write_text(json.dumps(doc))
-    steps = TrajectoryFileSource(tmp_path).load_steps([path.parent.name])[path.parent.name]
+    steps = FixtureSessionSource(tmp_path).load_steps([path.parent.name])[path.parent.name]
     assert [s.has_error_result for s in steps] == [False, True, True]
 
 
-class _CountingSource(TrajectoryFileSource):
-    """The file source posing as a batching one, recording every call."""
+class _CountingSource(FixtureSessionSource):
+    """The fixture source posing as a batching one, recording every call."""
 
     name = "counting"
     turns_are_complete = False
@@ -180,7 +193,7 @@ class _CountingSource(TrajectoryFileSource):
     def load_turns(self, session_ids: Sequence[str]) -> dict[str, list[StepEvent]]:
         self.turn_calls.append(list(session_ids))
         self.loaded.extend(session_ids)
-        return TrajectoryFileSource.load_steps(self, session_ids)
+        return FixtureSessionSource.load_steps(self, session_ids)
 
     @override
     def load_steps(self, session_ids: Sequence[str]) -> dict[str, list[StepEvent]]:
@@ -210,7 +223,9 @@ def test_a_batching_source_is_read_ahead_in_walk_order(
     assert source.step_calls == []
 
 
-def test_the_file_source_is_never_read_ahead(corpus_root: Path, five_sessions: list[str]) -> None:
+def test_a_source_whose_turns_are_complete_is_never_read_ahead(
+    corpus_root: Path, five_sessions: list[str]
+) -> None:
     source = _CountingSource(corpus_root, turns_batch=1, steps_batch=1)
     source.turns_are_complete = True
     reader = CorpusReader(corpus_root, source=source)
@@ -236,7 +251,7 @@ def test_session_texts_loads_one_source_batch_at_a_time(
 def test_read_ahead_leaves_out_what_the_source_would_read_alone(
     corpus_root: Path, five_sessions: list[str]
 ) -> None:
-    """A session the lake source reads from its files costs a full parse; only a gate's ask pays it."""
+    """A session a source would load on its own costs a full load; only a gate's ask pays it."""
     source = _CountingSource(corpus_root, turns_batch=3, steps_batch=1)
     source.unbatchable = {five_sessions[1]}
     reader = CorpusReader(corpus_root, source=source)

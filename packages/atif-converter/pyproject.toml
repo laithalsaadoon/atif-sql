@@ -21,6 +21,11 @@ dependencies = [
     # root's [dependency-groups] dev), kept for the parity oracle and the
     # pricing identity test.
     "pydantic>=2.13.2",
+    # The official ATIF SDK (https://github.com/harbor-framework/atif, Apache-2.0). The
+    # converter writes ATIF v2 events and the SDK consolidates and validates them; the two
+    # converters are also registered as SDK adapters (the root pyproject's entry points).
+    # One release, the one the conformance oracle verified; the `atif` pin moves it. Lazy import.
+    "atif[pydantic]==2.0.0",
     "loguru>=0.7.3",
     "zstandard>=0.25.0",
     # Width and height of an inline image, read from its header in memory when

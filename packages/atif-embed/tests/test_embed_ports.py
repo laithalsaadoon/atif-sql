@@ -22,12 +22,15 @@ Two assertions per port, because they fail on different mistakes:
 
 Nothing here reaches the network. Constructing each adapter is cheap and lazy:
 an embedder holds settings and builds no client and loads no model, the store
-binds a path until first use, and the text reader is stateless.
+binds a path until first use, and the text reader holds the callable it is
+handed and calls it only when its rows are pulled.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, get_protocol_members, is_protocol
+
+from embed_fixtures import fixture_step_texts
 
 from atif_embed.domain.ports import (
     EmbeddingProvider,
@@ -36,7 +39,7 @@ from atif_embed.domain.ports import (
     VectorStorePort,
 )
 from atif_embed.infrastructure.cohere_bedrock import CohereBedrockEmbedder
-from atif_embed.infrastructure.corpus_text_rows import DuckDbTextRows
+from atif_embed.infrastructure.corpus_text_rows import CorpusTextRows
 from atif_embed.infrastructure.gemma_local import EmbeddingGemmaLocalEmbedder
 from atif_embed.infrastructure.lance_store import LanceVectorStore
 from atif_embed.infrastructure.pydantic_ai_embedder import PydanticAiEmbedder
@@ -101,7 +104,7 @@ def test_lance_store_satisfies_vector_store_port(tmp_path: Path) -> None:
         assert hasattr(store, member), f"LanceVectorStore is missing {member}"
 
 
-def test_duckdb_text_rows_satisfies_text_rows_port() -> None:
-    rows: TextRowsPort = DuckDbTextRows()
+def test_corpus_text_rows_satisfies_text_rows_port() -> None:
+    rows: TextRowsPort = CorpusTextRows(fixture_step_texts)
     for member in _protocol_members(TextRowsPort):
-        assert hasattr(rows, member), f"DuckDbTextRows is missing {member}"
+        assert hasattr(rows, member), f"CorpusTextRows is missing {member}"

@@ -152,8 +152,8 @@ class TestLifecycleThroughTheRealConverter:
         _materialize(source_root, corpus_root, capsys)
         (source_root / "-tmp-proj" / f"{SESSION_A}.jsonl").unlink()
         _materialize(source_root, corpus_root, capsys)
-        trajectory_before = read_artifact_bytes(
-            corpus_root / "sessions" / SESSION_A / "trajectory.json.zst"
+        document_before = read_artifact_bytes(
+            corpus_root / "sessions" / SESSION_A / "trajectory.atif.jsonl.zst"
         )
 
         monkeypatch.setattr(schema_version_module, "CONVERTER_SCHEMA_VERSION", 99)
@@ -166,11 +166,11 @@ class TestLifecycleThroughTheRealConverter:
         for session_id in (SESSION_A, SESSION_B):
             assert _meta(corpus_root, session_id)["converter_schema"] == 99
         # Converted from the restored archive by the real converter: same input,
-        # same converter code, so the same trajectory bytes.
-        trajectory_after = read_artifact_bytes(
-            corpus_root / "sessions" / SESSION_A / "trajectory.json.zst"
+        # same converter code, so the same document bytes.
+        document_after = read_artifact_bytes(
+            corpus_root / "sessions" / SESSION_A / "trajectory.atif.jsonl.zst"
         )
-        assert trajectory_after == trajectory_before
+        assert document_after == document_before
         assert _meta(corpus_root, SESSION_A)["source_present"] is False
         assert _materialize(source_root, corpus_root, capsys)["materialized"] == 0
 
@@ -183,7 +183,7 @@ class TestAdapterSeams:
             msg = f"no convertible events in {path}"
             raise EmptySessionError(msg)
 
-        monkeypatch.setattr("atif_cli.converter_adapter.convert_and_audit", _empty)
+        monkeypatch.setattr("atif_cli.converter_adapter.emit_claude_code_v2", _empty)
         with pytest.raises(EmptySourceError, match="no convertible events"):
             RealConverter().convert(Path("x.jsonl"))
 

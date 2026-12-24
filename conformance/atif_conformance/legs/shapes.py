@@ -91,6 +91,13 @@ _ADD_MEMBER: Final = (
     "and bump CONVERTER_SCHEMA_VERSION"
 )
 
+_SYSTEM_SUBTYPE_CHANGE: Final = (
+    "add the subtype only if it should become a session_events row (disposition captured); "
+    "one that should be a step of its own (disposition converted) is written by "
+    f"{_DOMAIN}/v2/claude_code.py and counted by `_STEP_SUBTYPES` in "
+    "packages/atif-converter/src/atif_converter/application/emit_claude_code.py"
+)
+
 #: Where the converter decides what happens to a name of each allowlist
 #: section: the file, the symbol, and what adding the name there does. A
 #: section missing here has no single symbol; its row names the allowlist
@@ -109,7 +116,7 @@ _CODE_SITES: Final[dict[tuple[AgentSource, str], tuple[str, str, str]]] = {
     (AgentSource.CLAUDE_CODE, "system_subtypes"): (
         f"{_DOMAIN}/session_events.py",
         "CLAUDE_SYSTEM_SUBTYPES",
-        "add the subtype only if it should become a session_events row (disposition captured)",
+        _SYSTEM_SUBTYPE_CHANGE,
     ),
     (AgentSource.CLAUDE_CODE, "attachment_types"): (
         f"{_DOMAIN}/session_events.py",
@@ -153,14 +160,19 @@ _SIDE_FILE_READERS: Final = (
     ),
 )
 
-#: Where the Claude Code conversion reads the kind of a user record's ``origin``.
-_ORIGIN_READER: Final = (f"{_DOMAIN}/enrichment.py", "_origin_kind")
+#: Where the kind of a user record's ``origin`` is read. The Claude Code emitter
+#: writes the ``origin`` object to the step as the record has it, and the lake
+#: reads the kind out of it to name the step's author.
+_ORIGIN_READER: Final = (
+    "packages/atif-duck/src/atif_duck/domain/authorship.py",
+    "ORIGIN_AUTHOR_RULES",
+)
 
-#: The module that turns each agent's records into a trajectory: where a value of another
-#: kind than the conversion reads has to be handled.
+#: The module that turns each agent's records into the events of the ATIF v2 document the
+#: corpus stores: where a value of another kind than the conversion reads has to be handled.
 _CONVERSION_MODULES: Final[dict[AgentSource, str]] = {
-    AgentSource.CLAUDE_CODE: f"{_DOMAIN}/claude_code_conversion.py",
-    AgentSource.CODEX: f"{_DOMAIN}/codex_conversion.py",
+    AgentSource.CLAUDE_CODE: f"{_DOMAIN}/v2/claude_code.py",
+    AgentSource.CODEX: f"{_DOMAIN}/v2/codex.py",
 }
 
 #: Names and keys the inventory records for a value of the wrong kind, not for a name a

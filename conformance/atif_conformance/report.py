@@ -36,7 +36,12 @@ EXIT_DRIFT: Final = 1
 EXIT_USAGE: Final = 2
 EXIT_NOT_RUN: Final = 3
 
-_PIN_TITLES: Final = {"claude-code": "Claude Code", "codex": "Codex", "harbor": "harbor"}
+_PIN_TITLES: Final = {
+    "claude-code": "Claude Code",
+    "codex": "Codex",
+    "harbor": "harbor",
+    "atif": "atif",
+}
 
 
 def _now() -> str:

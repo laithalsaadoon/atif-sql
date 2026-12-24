@@ -86,7 +86,9 @@ Three more rules decide what a pass converts:
   it) or ``columnar_schema`` (when the caller expects one) than this pass would
   stamp is stale even though no source byte moved. ``converter_version`` is the
   release version and is provenance only, so a release that changes no output
-  re-converts nothing. A caller that passes no ``converter_schema`` gets
+  re-converts nothing, and so is ``atif_sdk_version``, the release of the
+  ``atif`` SDK the converter says it used: a patch release of the SDK
+  re-converts nothing either. A caller that passes no ``converter_schema`` gets
   ``converter_version`` compared instead. A source-removed session that is
   stale this way, and has an archive, is re-converted from its restored
   archive; the archive itself carries over.
@@ -138,7 +140,7 @@ from atif_corpus.domain.layout import (
     META_FILENAME,
     SESSION_EVENTS_FILENAME,
     SOURCE_ARCHIVE_DIRNAME,
-    TRAJECTORY_FILENAME,
+    TRAJECTORY_DOCUMENT_FILENAME,
     CorpusLayout,
     stored_filename,
 )
@@ -154,8 +156,8 @@ from atif_corpus.domain.source_layout import CLAUDE_CODE_LAYOUT, SourceLayout
 from atif_corpus.infrastructure.atomic import (
     replace_dir_atomic,
     write_blob_atomic,
+    write_bytes_zstd_atomic,
     write_json_atomic,
-    write_json_zstd_atomic,
     write_text_zstd_atomic,
 )
 from atif_corpus.infrastructure.scanner import scan_sources
@@ -277,6 +279,11 @@ class MaterializationReport:
     #: Source-removed sessions re-converted from their raw source archive this
     #: pass because their recorded generation was stale (or ``force``).
     archive_session_ids: tuple[str, ...] = ()
+    #: Sessions written this pass whose stored document the ATIF validator had
+    #: something to say about, short of refusing it. Each one's ``meta.json``
+    #: records the rules (``atif_findings``). A document the validator refuses
+    #: is a failure instead.
+    finding_session_ids: tuple[str, ...] = ()
     #: Sessions the session sink took this pass (0 without a sink).
     sink_synced_count: int = 0
     #: Sessions the sink still owes after this pass: its first failing batch
@@ -342,6 +349,19 @@ def read_sink_pending(path: Path) -> tuple[str, ...]:
     return tuple(str(sid) for sid in ids if isinstance(sid, str))
 
 
+def write_sink_pending(path: Path, session_ids: Sequence[str]) -> None:
+    """Record ``session_ids`` as owed to the session sink; with none, remove the file.
+
+    The file is ``{"session_ids": [...]}``, written atomically. Its absence
+    and an empty list mean the same thing, so an empty list leaves no file.
+    """
+    if session_ids:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json_atomic(path, {"session_ids": list(session_ids)}, indent=2)
+    else:
+        path.unlink(missing_ok=True)
+
+
 def _ordered_unique(*groups: Sequence[str]) -> list[str]:
     seen: set[str] = set()
     out: list[str] = []
@@ -375,12 +395,7 @@ class _SinkLedger:
         self._write(grown)
 
     def _write(self, session_ids: Sequence[str]) -> None:
-        path = self.layout.sink_pending_path
-        if session_ids:
-            self.layout.corpus_root.mkdir(parents=True, exist_ok=True)
-            write_json_atomic(path, {"session_ids": list(session_ids)}, indent=2)
-        else:
-            path.unlink(missing_ok=True)
+        write_sink_pending(self.layout.sink_pending_path, session_ids)
 
     def sync(
         self, published: Sequence[str], *, agent: str, batch_size: int
@@ -475,7 +490,21 @@ def read_empty_sessions(path: Path) -> dict[str, dict[str, Any]]:
     }
 
 
-#: The keys ``meta.json`` always carries (or may carry, for the last three),
+#: The ``meta.json`` key under which a session records what the ATIF
+#: validator noted about its stored document without refusing it:
+#: ``{rule id: how many}``. Absent for a document the validator has nothing
+#: to say about, which is every document but a rare one.
+META_FINDINGS_KEY = "atif_findings"
+
+#: The ``meta.json`` key under which a session records the release of the
+#: official ``atif`` SDK its stored document was consolidated and validated
+#: with. Provenance, like ``converter_version``: it is never compared, so a
+#: new release of the SDK re-converts nothing. The SDK's release moves only
+#: with the converter's requirement on it, which is reviewed with
+#: ``converter_schema``.
+META_SDK_VERSION_KEY = "atif_sdk_version"
+
+#: The keys ``meta.json`` always carries (or may carry, for the last four),
 #: owned by this use case. An artifact producer may add keys but never these:
 #: a producer that could overwrite ``session_id`` or ``agent`` could silently
 #: relabel a session, so a collision is an error.
@@ -492,6 +521,8 @@ _META_CONTRACT_KEYS: frozenset[str] = frozenset(
         "source_present",
         "source_removed_at",
         META_SOURCE_ARCHIVE_KEY,
+        META_FINDINGS_KEY,
+        META_SDK_VERSION_KEY,
     }
 )
 
@@ -505,7 +536,7 @@ def _produce_extra_artifacts(
     producer: ArtifactProducer | None,
     staging: Path,
     session_id: str,
-    trajectory: dict[str, Any],
+    document: bytes,
 ) -> tuple[dict[str, Any], float]:
     """Run the optional producer in ``staging``; return (meta extras, seconds).
 
@@ -516,7 +547,7 @@ def _produce_extra_artifacts(
     if producer is None:
         return {}, 0.0
     started = time.perf_counter()
-    extras = dict(producer.produce(staging, session_id=session_id, trajectory=trajectory))
+    extras = dict(producer.produce(staging, session_id=session_id, document=document))
     elapsed = time.perf_counter() - started
     collisions = sorted(_META_CONTRACT_KEYS & extras.keys())
     if collisions:
@@ -622,8 +653,11 @@ def _write_session(
     agent: str,
     artifact_producer: ArtifactProducer | None = None,
     convert_clock: Callable[[], float] = time.perf_counter,
-) -> tuple[float, float]:
-    """Convert one session and write its artifacts; returns (convert, artifact) seconds.
+) -> tuple[float, float, int]:
+    """Convert one session and write its artifacts.
+
+    Returns the seconds the conversion took, the seconds the producer took,
+    and how many findings the converter reported for the document it stored.
 
     All artifacts are written into a staging dir under
     ``<corpus_root>/.staging/`` (outside every reader glob), then the whole
@@ -634,15 +668,19 @@ def _write_session(
     INSIDE the swap window leaves the session dir missing rather than torn,
     and :func:`_unmaterialized_session_ids` replans it next pass. Within
     staging the write order stays source archive (written by the converter
-    while it verifies its input) → trajectory → loss_report → edges →
+    while it verifies its input) → trajectory document → loss_report → edges →
     session_events → (producer's extra artifacts) → meta, ``meta.json`` last as
     belt-and-braces (atif-duck gates its readers on meta presence), and each
     artifact is fsynced before its rename so the ordering holds across power
-    loss too. The trajectory, edges and session events are stored
-    zstd-compressed (``<name>.zst``, see
-    :data:`~atif_corpus.domain.layout.COMPRESSED_ARTIFACT_FILENAMES`). The
-    producer sees the staged trajectory already on disk and the same dict in
-    memory; whatever it writes rides the same swap.
+    loss too. The document, the edges and the session events are stored
+    zstd-compressed (``<name>.zst``,
+    :func:`~atif_corpus.domain.layout.stored_filename`). The document is the
+    converter's bytes, stored as they are: the session as one ATIF v2
+    trajectories document (``trajectory.atif.jsonl``). The swap replaces the
+    whole directory, so the ATIF v1 ``trajectory.json`` an earlier version
+    stored for the session goes with it. The producer sees the staged
+    document already on disk and the same bytes in memory; whatever it writes
+    rides the same swap.
     The session's attachments go to the shared blob store (outside the
     staging dir, see :func:`_store_blobs`) before any of that, so every blob
     a published session references is already on disk.
@@ -689,8 +727,8 @@ def _write_session(
                 shutil.rmtree(archive_dir, ignore_errors=True)
                 archive_meta = {}
         _store_blobs(layout, output.blobs)
-        write_json_zstd_atomic(
-            staging / stored_filename(TRAJECTORY_FILENAME), output.trajectory_dict, compact=True
+        write_bytes_zstd_atomic(
+            staging / stored_filename(TRAJECTORY_DOCUMENT_FILENAME), output.trajectory_document
         )
         write_json_atomic(staging / LOSS_REPORT_FILENAME, output.loss_report_dict)
         write_text_zstd_atomic(
@@ -702,8 +740,11 @@ def _write_session(
             "".join(f"{line}\n" for line in output.events_lines),
         )
         extras, artifact_elapsed = _produce_extra_artifacts(
-            artifact_producer, staging, job.session_id, output.trajectory_dict
+            artifact_producer, staging, job.session_id, output.trajectory_document
         )
+        findings: dict[str, int] = {}
+        for rule in output.findings:
+            findings[rule] = findings.get(rule, 0) + 1
         write_json_atomic(
             staging / META_FILENAME,
             {
@@ -713,6 +754,9 @@ def _write_session(
                 "harbor_version": harbor_version,
                 "converter_version": converter_version,
                 **({} if converter_schema is None else {_CONVERTER_SCHEMA_KEY: converter_schema}),
+                **(
+                    {} if output.sdk_version is None else {META_SDK_VERSION_KEY: output.sdk_version}
+                ),
                 "materialized_at": materialized_at,
                 # WHICH agent wrote the transcript this artifact set came from.
                 # A corpus root holds one agent's sessions by construction (the
@@ -727,6 +771,7 @@ def _write_session(
                     if key in job.source_meta
                 },
                 **archive_meta,
+                **({META_FINDINGS_KEY: dict(sorted(findings.items()))} if findings else {}),
                 **extras,
             },
         )
@@ -737,7 +782,7 @@ def _write_session(
         raise
     finally:
         shutil.rmtree(restore_root, ignore_errors=True)
-    return convert_elapsed, artifact_elapsed
+    return convert_elapsed, artifact_elapsed, len(output.findings)
 
 
 @dataclass(frozen=True, slots=True)
@@ -758,6 +803,8 @@ class _SessionOutcome:
     artifact_seconds: float = 0.0
     #: The converter raised :class:`EmptySourceError`: nothing to convert.
     empty: bool = False
+    #: How many findings the converter reported for the document it stored.
+    findings: int = 0
 
 
 def _attempt_session(
@@ -775,7 +822,7 @@ def _attempt_session(
 ) -> _SessionOutcome:
     """Run :func:`_write_session` and fold any exception into the outcome."""
     try:
-        elapsed, produced = _write_session(
+        elapsed, produced, findings = _write_session(
             layout,
             job,
             converter,
@@ -802,6 +849,7 @@ def _attempt_session(
         convert_seconds=elapsed,
         error=None,
         artifact_seconds=produced,
+        findings=findings,
     )
 
 
@@ -1142,7 +1190,7 @@ def _sessions_under_unlistable_dirs(
 
 #: How many existing session dirs to open looking for the corpus's agent. One
 #: is normally enough; a handful covers a corpus whose first dirs are mid-swap
-#: or unreadable, and the cap keeps the probe O(1) on a 3,700-session corpus.
+#: or unreadable, and the cap keeps the probe O(1) however large the corpus.
 _AGENT_PROBE_LIMIT = 8
 
 
@@ -1735,6 +1783,7 @@ def materialize(
     empty: list[str] = []
     failures: list[MaterializationFailure] = []
     archived_ok: list[str] = []
+    with_findings: list[str] = []
     convert_seconds = 0.0
     artifact_seconds = 0.0
     for session, outcome in zip(plan.to_materialize, live_outcomes, strict=True):
@@ -1751,6 +1800,8 @@ def materialize(
             convert_seconds += outcome.convert_seconds
             artifact_seconds += outcome.artifact_seconds
             succeeded.append(session)
+            if outcome.findings:
+                with_findings.append(session.session_id)
     for job, outcome in zip(archive_jobs, archive_outcomes, strict=True):
         if outcome.error is not None or outcome.empty:
             error = outcome.error or "EmptySourceError: the restored archive held nothing"
@@ -1764,6 +1815,8 @@ def materialize(
             convert_seconds += outcome.convert_seconds
             artifact_seconds += outcome.artifact_seconds
             archived_ok.append(job.session_id)
+            if outcome.findings:
+                with_findings.append(job.session_id)
 
     # Published this pass, in plan order: live sessions that wrote artifacts,
     # then archive re-conversions, then sessions newly marked source-removed
@@ -1807,6 +1860,7 @@ def materialize(
         empty_session_ids=tuple(empty),
         retained_count=len(retained),
         archive_session_ids=tuple(archived_ok),
+        finding_session_ids=tuple(with_findings),
         sink_synced_count=sink_synced,
         sink_pending_session_ids=sink_pending,
         sink_error=sink_error,

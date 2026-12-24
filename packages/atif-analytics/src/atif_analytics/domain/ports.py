@@ -2,12 +2,13 @@
 
 """The port the pipelines read session data through.
 
-Two adapters satisfy it. :class:`~atif_analytics.infrastructure.corpus_reader.TrajectoryFileSource`
-parses each session directory's ``trajectory.json`` and ``edges.jsonl``, and is
-the default. The lake adapter lives in atif-cli, because atif-analytics may not
-import atif-duck: it reads the same sessions from the DuckLake every corpus is
-loaded into, and falls back to the file adapter per session when the lake does
-not hold a session's current artifacts.
+The adapters live in atif-cli, because atif-analytics may not import
+atif-duck and parses no stored ATIF document itself. One reads a session's
+rows from the DuckLake every corpus is loaded into; the other stages a
+session from its stored document through atif-duck's loader, and is what the
+first falls back to, per session, when the lake does not hold a session's
+current artifacts. Both take a session's bounds and sidecars from the helpers
+in :mod:`atif_analytics.infrastructure.corpus_reader`.
 
 Both adapters hand back :class:`~atif_analytics.domain.transcript.StepEvent`
 rows built by :func:`~atif_analytics.domain.transcript.step_event`, so the
@@ -15,7 +16,7 @@ projection rules (role names, the first source uuid, the error flag, the
 timestamp spelling, and the author label from
 :mod:`atif_analytics.domain.authorship`) are written once. What a source may
 choose is how it batches: reading one session from the lake costs about as
-much as reading sixty-four, while parsing a trajectory costs per session.
+much as reading sixty-four, while staging a session costs per session.
 
 :class:`~atif_analytics.infrastructure.corpus_reader.CorpusReader` wraps a
 source with the window filter, the newest-first order, the bounded memos and
@@ -33,7 +34,7 @@ if TYPE_CHECKING:
     from atif_analytics.domain.narration import SubagentRef, TaskNotice
     from atif_analytics.domain.transcript import StepEvent
 
-#: ``{session_id: (last_record_ts, trajectory_mtime)}``: the two bounds the
+#: ``{session_id: (last_record_ts, document_mtime)}``: the two bounds the
 #: checkpoint compares (either one advancing re-admits a session).
 SessionBounds = dict[str, tuple["datetime | None", "datetime | None"]]
 
@@ -49,8 +50,8 @@ class SessionSource(Protocol):
     #: The same for :meth:`load_steps`, which carries the tool payloads.
     steps_batch_size: int
     #: True when :meth:`load_turns` already returns everything
-    #: :meth:`load_steps` does (a trajectory parse yields the payloads anyway),
-    #: so the reader keeps one memo and loads each session once.
+    #: :meth:`load_steps` does, so the reader keeps one memo and loads each
+    #: session once.
     turns_are_complete: bool
 
     def session_bounds(self) -> SessionBounds:

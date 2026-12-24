@@ -6,8 +6,8 @@
 ``<name>.zst``; this module does the filesystem half. DuckDB's JSON readers
 decompress a ``.zst`` file on their own (the compression is detected per file
 from its extension), so a SQL reader only needs the right path. The Python
-readers (the columnar producer's events input, the lake loader's trajectory
-decode) go through :func:`read_bytes` and :func:`iter_lines`.
+readers (the events producer's input, the loader's read of a stored
+document) go through :func:`read_bytes` and :func:`iter_lines`.
 
 A zstd frame written by atif-sql records its decompressed size in the frame
 header, which :func:`decoded_size` reads (18 bytes, no decompression): DuckDB's

@@ -36,12 +36,12 @@ Three variables decide it, and they aren't interchangeable.
   agent's default (`packages/atif-corpus/src/atif_corpus/infrastructure/settings.py:110-130`).
 - `ATIF_SQL_CORPUS_BASE` names the directory that holds every corpus. Only `lake rebuild` and
   `corpus slim` read it, to find corpora when no `--corpus-root` is given
-  (`packages/atif-cli/src/atif_cli/lake.py:69-87`). It doesn't move where `materialize` writes.
+  (`packages/atif-cli/src/atif_cli/lake.py:80-98`). It doesn't move where `materialize` writes.
 
 Don't pin `ATIF_SQL_CORPUS_ROOT` when you keep both agents' history. A pinned root is one corpus,
 and one corpus holds one agent. With it set, `--agent codex` and `ATIF_SQL_AGENT=codex` still
 resolve to the pinned corpus: `materialize --agent codex` exits `78` because that corpus holds
-Claude Code sessions (`packages/atif-cli/src/atif_cli/app.py:1185-1198`), the reading commands
+Claude Code sessions (`packages/atif-cli/src/atif_cli/app.py:1244-1257`), the reading commands
 answer from the Claude Code corpus, and the scheduled refresh skips its Codex pass
 (`scripts/atif-sql-refresh.sh:977-981`). Leave it unset and each agent takes its own default, or
 pass `--corpus-root` on the one call that needs another corpus.
@@ -62,7 +62,7 @@ Fields of `CorpusSettings`, `packages/atif-corpus/src/atif_corpus/infrastructure
 
 Fields of `LakeSettings`, `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:36-66`.
 The defaults for the batch sizes, the workers and the lock are at
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:133-148`.
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:149-164`.
 
 | Variable | Default | What it controls | Read by |
 | --- | --- | --- | --- |
@@ -284,7 +284,7 @@ stages that read transcripts.
 ## The command line
 
 Read by the CLI from the process environment
-(`packages/atif-cli/src/atif_cli/app.py:199-213`, `packages/atif-cli/src/atif_cli/app.py:4249-4259`).
+(`packages/atif-cli/src/atif_cli/app.py:210-224`, `packages/atif-cli/src/atif_cli/app.py:4421-4431`).
 
 | Variable | Default | What it controls | Read by |
 | --- | --- | --- | --- |
@@ -330,7 +330,7 @@ crontab. These are the exceptions:
 - **A ceiling set in the crontab doesn't bound the `llm` lane.** `ATIF_SQL_LLM_MAX_SESSIONS_PER_RUN`
   and `ATIF_SQL_LLM_MAX_COST_USD_PER_RUN` change nothing there. The script passes
   `--max-sessions 1000000 --max-cost-usd 1000000` (`scripts/atif-sql-refresh.sh:949`), and a flag
-  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:2939-2942`). The script has no
+  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:3092-3095`). The script has no
   setting for either number. To bound the lane, change the two numbers on that line in your copy of
   the script, or leave the `llm` line out of the crontab and schedule `analyze` yourself with the
   ceiling on the line. The [`cron`](cli.md#cron) section shows such a line.
@@ -414,7 +414,7 @@ so `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`, `AWS_ENDPOINT_URL`, a profile's `endpoint
 
 ## Exit codes
 
-One table serves every command: `EXIT_CODES` at `packages/atif-cli/src/atif_cli/errors.py:30-79`.
+One table serves every command: `EXIT_CODES` at `packages/atif-cli/src/atif_cli/errors.py:30-84`.
 A number is a contract: a kind can be added, and a number is never reassigned. On a terminal an
 error prints as `[kind] message` and a `hint:` line. On a pipe, or with `--format json`, it prints
 on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
@@ -430,9 +430,10 @@ on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
 | `64` | `parse_error` | `query` was given SQL that doesn't parse. | Correct the statement. |
 | `64` | `ambiguous_session` | A session id prefix starts more than one id. The message lists them. | Give more of the id. |
 | `65` | `catalog_error` | A view, macro or column the corpus doesn't have. | Run `atif-sql schema` for the names. For an `analytics` view, run `atif-sql analyze --no-dry-run` first. The `vss` view never gives this error: it is empty until `embed` has run. |
-| `65` | `validation_error` | `convert` produced a trajectory that fails ATIF validation. | Report it. The `validation_errors` list on stdout names what failed. |
+| `65` | `validation_error` | `convert` wrote a document the ATIF validator reports an error for; `ingest` refused at least one document; or `export` could not make the form asked for (`--to atif-events` for a session with no source archive, or a stored document the SDK cannot read). | For `convert`, report it: the `atif validate:` lines on stderr name what failed. For `ingest` and `export`, read the message, which names the file or the session and the reason. |
 | `65` | `embedding_mismatch` | The embeddings store was written by another provider or model. | Set the provider, the model and the width back to what wrote the store, or delete the store and embed again. |
 | `65` | `lake_mismatch` | `lake verify` or `corpus slim` found a session whose lake rows differ from its files. | Run `atif-sql materialize` to retry pending lake writes, then `atif-sql lake rebuild` if it persists. |
+| `65` | `sessions_refused` | `lake rebuild` or `ingest` wrote the lake and left at least one session out of it, because its stored document can't be loaded. Every other session is in the lake. Also a reading command that read the per-session files (`--no-lake`, or no lake holds the corpus): it printed what it read, and at least one stored session is in none of it. | Read the reason the output gives for each session. A document another tool wrote has to be written again by that tool; `atif-sql lake verify` reports the session until its document loads. |
 | `65` | `session_not_found` | No session id in the corpus starts with the text given. | Run `atif-sql sessions` for the ids, and check `--agent`. |
 | `65` | `step_not_found` | `read --around` or `read --uuid` names no step of the session. | Read the session without the flag to see its step range. |
 | `70` | `runtime_error` | DuckDB, the embedding provider (the local model or a hosted one that couldn't be reached or ran out of quota), or a file operation failed. | Retry. For a query that ran out of memory, run `atif-sql lake rebuild` or raise `ATIF_SQL_QUERY_MEMORY_LIMIT`. |
@@ -470,13 +471,13 @@ on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
 
 One exit comes from cyclopts and not from a command: a usage error it refuses, such as an unknown
 option, prints the cyclopts error panel and exits `64`
-(`packages/atif-cli/src/atif_cli/app.py:4439-4443`). A setting that fails validation exits `64` too, as `invalid_input` on one line
+(`packages/atif-cli/src/atif_cli/app.py:4611-4615`). A setting that fails validation exits `64` too, as `invalid_input` on one line
 that names the variable and the values it takes, such as `ATIF_SQL_AGENT=claude` or an unknown
-`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:4320-4374`, `:4444-4449`). The line gives the length of the value it
+`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:4492-4546`, `:4616-4621`). The line gives the length of the value it
 refused in place of the value, because a variable can hold a secret by mistake and the refresh
 script appends stderr to a log file. The exception is a value that is one of the words the
 setting lists as its choices, such as `anthropic` for `ATIF_SQL_LLM_FAMILY`: it is public, and
-the line keeps it (`:4284-4311`). Exit `1` is an uncaught Python exception with a traceback,
+the line keeps it (`:4456-4483`). Exit `1` is an uncaught Python exception with a traceback,
 and a defect to report.
 
 ## See also

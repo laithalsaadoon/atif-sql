@@ -70,6 +70,9 @@ _COUNT_WORDS: dict[int, str] = {
     15: "fifteen",
     16: "sixteen",
     17: "seventeen",
+    18: "eighteen",
+    19: "nineteen",
+    20: "twenty",
 }
 
 
@@ -124,9 +127,11 @@ class TestConvert:
     def test_convert_writes_edges_next_to_trajectory_out(
         self, synthetic_session: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        out = tmp_path / "out" / "trajectory.json"
+        out = tmp_path / "out" / "trajectory.atif.jsonl"
         convert(synthetic_session, trajectory_out=out)
-        assert out.exists()
+        first = json.loads(out.read_text().splitlines()[0])
+        assert first["type"] == "meta"
+        assert first["meta"]["document_type"] == "trajectories"
         edges = out.parent / "edges.jsonl"
         assert edges.exists()
         lines = edges.read_text().splitlines()
@@ -136,6 +141,65 @@ class TestConvert:
         captured = capsys.readouterr()
         assert str(out) in captured.out
         assert "loss_report" in captured.out
+
+    @staticmethod
+    def _convert_with_findings(
+        monkeypatch: pytest.MonkeyPatch, session: Path, *findings: Any, **flags: Any
+    ) -> int:
+        """Run ``convert`` over the real conversion of ``session`` plus ``findings``; the exit code."""
+        import dataclasses
+
+        from atif_converter.application import emit_claude_code
+
+        real = emit_claude_code.emit_claude_code_v2
+
+        def emit(path: Path, **kwargs: Any) -> Any:
+            conversion, report = real(path, **kwargs)
+            return dataclasses.replace(conversion, findings=tuple(findings)), report
+
+        monkeypatch.setattr(emit_claude_code, "emit_claude_code_v2", emit)
+        try:
+            convert(session, **flags)
+        except SystemExit as stop:
+            return int(stop.code or 0)
+        return 0
+
+    def test_a_validator_warning_is_a_line_on_stderr_and_the_document_is_all_of_stdout(
+        self,
+        synthetic_session: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        from atif_converter.infrastructure.atif_sdk import SEVERITY_WARNING, SdkFinding
+
+        warned = SdkFinding(SEVERITY_WARNING, "chronology-inversion", "step 2 starts early")
+        assert self._convert_with_findings(monkeypatch, synthetic_session, warned) == 0
+        captured = capsys.readouterr()
+        assert captured.err == f"atif validate: {warned}\n"
+        records = [json.loads(line) for line in captured.out.splitlines()]
+        assert records[0]["type"] == "meta"
+        assert {record["type"] for record in records} >= {"session", "trajectory", "step"}
+
+    def test_a_validator_error_exits_65_after_the_document_is_written(
+        self,
+        synthetic_session: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        from atif_converter.infrastructure.atif_sdk import SEVERITY_ERROR, SdkFinding
+
+        refused = SdkFinding(SEVERITY_ERROR, "unknown-field", "step 3: bad shape")
+        out = tmp_path / "out" / "trajectory.atif.jsonl"
+        code = self._convert_with_findings(
+            monkeypatch, synthetic_session, refused, trajectory_out=out
+        )
+        assert code == EXIT_CODES["validation_error"]
+        captured = capsys.readouterr()
+        assert json.loads(out.read_text().splitlines()[0])["type"] == "meta"
+        report = json.loads(captured.out[captured.out.index("{") :])
+        assert report["validation_errors"] == [str(refused)]
+        assert f"atif validate: {refused}" in captured.err
 
 
 class TestSchema:
@@ -527,6 +591,26 @@ class TestMaterializeReportOutput:
         captured = capsys.readouterr()
         assert "unreadable: 1" in captured.out
         assert "UNREADABLE sess-a" in captured.err
+
+    def test_the_sessions_the_lake_write_refused_are_counted_and_named(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A session left out of the lake is in the JSON and on a terminal's standard error."""
+        from atif_cli.app import _print_report
+        from atif_duck.infrastructure.lake import RefusedSession
+
+        refused = (RefusedSession(corpus="claude", session_id="sess-a", reason="no steps"),)
+        _print_report(self._report(), OutputFormat.JSON, None, refused)
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["lake_refused"] == 1
+        assert payload["lake_refused_sessions"] == [
+            {"corpus": "claude", "session_id": "sess-a", "reason": "no steps"}
+        ]
+        _print_report(self._report(), OutputFormat.TABLE, None, refused)
+        assert "LAKE REFUSED claude/sess-a: no steps" in capsys.readouterr().err
+        _print_report(self._report(), OutputFormat.JSON)
+        clean = json.loads(capsys.readouterr().out)
+        assert (clean["lake_refused"], clean["lake_refused_sessions"]) == (0, [])
 
     def test_a_clean_pass_reports_zero_unreadable(self, capsys: pytest.CaptureFixture[str]) -> None:
         from atif_cli.app import _print_report

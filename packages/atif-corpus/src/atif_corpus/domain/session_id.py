@@ -13,7 +13,7 @@ The rule is deliberately narrow: an ASCII letter or digit first, then letters,
 digits, ``.``, ``_`` and ``-``, at most 255 characters (the longest name most
 filesystems accept). Every id both supported agents produce passes: Claude
 Code names a session with a version 4 UUID, Codex with a version 7 UUID
-(``019e9e38-39a6-7170-86fb-46e6f1cb1931``). Quotes, whitespace, path
+(``01000000-0000-7000-8000-000000000000``). Quotes, whitespace, path
 separators, ``;``, ``$``, ``?`` and anything outside ASCII fail.
 
 DELIBERATE TWIN of :mod:`atif_duck.domain.session_id`, the same way

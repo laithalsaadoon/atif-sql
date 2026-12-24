@@ -29,15 +29,15 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Iterable
     from pathlib import Path
 
 #: Compact separators for trajectory.json, fixed by CONTRACT.md.
 COMPACT_SEPARATORS: tuple[str, str] = (",", ":")
 
-#: zstd level for the compressed artifacts. The library default: on the
-#: copied corpora it stores the JSON artifacts at about a tenth of their size
-#: at a few hundred MB/s on one core, and the level is part of what makes a
+#: zstd level for the compressed artifacts. The library default: it stores
+#: the JSON artifacts at a small fraction of their size, quickly enough on
+#: one core to sit in a conversion, and the level is part of what makes a
 #: pool worker and ``--workers 1`` write the same bytes, so it is pinned here
 #: rather than left to the library.
 ZSTD_LEVEL: int = 3
@@ -103,13 +103,6 @@ def write_json_atomic(
     fsync_dir(path.parent)
 
 
-def _json_chunks(obj: Any, *, compact: bool) -> Iterator[str]:
-    """``obj`` serialized in pieces, exactly as :func:`write_json_atomic` serializes it."""
-    encoder = json.JSONEncoder(separators=COMPACT_SEPARATORS if compact else None)
-    yield from encoder.iterencode(obj)
-    yield "\n"
-
-
 def _zstd_compressor() -> Any:
     import zstandard
 
@@ -139,27 +132,14 @@ def _write_zstd_chunks(path: Path, chunks: Callable[[], Iterable[bytes]], size: 
     fsync_dir(path.parent)
 
 
-def write_json_zstd_atomic(path: Path, obj: Any, *, compact: bool = False) -> None:
-    """Write what :func:`write_json_atomic` would write, zstd-compressed, to ``path``.
-
-    Serializes twice: once to count the bytes (the frame header carries the
-    content size, which readers size their JSON parser from) and once into
-    the compressor, so no serialized copy of a large document is ever held in
-    memory. Decompressed, the file is byte for byte the plain artifact.
-    """
-
-    def chunks() -> Iterator[bytes]:
-        for piece in _json_chunks(obj, compact=compact):
-            yield piece.encode("utf-8")
-
-    size = sum(len(chunk) for chunk in chunks())
-    _write_zstd_chunks(path, chunks, size)
+def write_bytes_zstd_atomic(path: Path, data: bytes) -> None:
+    """Write ``data`` zstd-compressed to ``path`` atomically and durably, one frame that records its size."""
+    _write_zstd_chunks(path, lambda: (data,), len(data))
 
 
 def write_text_zstd_atomic(path: Path, text: str) -> None:
     """Write ``text`` zstd-compressed to ``path`` atomically and durably (see :func:`write_text_atomic`)."""
-    data = text.encode("utf-8")
-    _write_zstd_chunks(path, lambda: (data,), len(data))
+    write_bytes_zstd_atomic(path, text.encode("utf-8"))
 
 
 def replace_dir_atomic(tmp_dir: Path, dst_dir: Path) -> None:

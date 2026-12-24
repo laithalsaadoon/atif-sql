@@ -40,12 +40,14 @@ every cut: ``truncated``, each step's ``truncated`` and full ``chars``,
 Repeated results
 ----------------
 Claude Code records a Bash result twice: as the result the model saw and as
-a structured copy with the command's ``stdout``. The converter keeps both
-in the one stored text, the result first and the copy after it as a
-``[stdout]`` block, so a reader of the stored text meets the output twice.
-The text format prints it once (:func:`collapse_stdout_repeat`) and counts
-only what it prints against the character budget. JSON carries the stored
-text unchanged and marks the result ``stdout_repeat``.
+a structured copy with the command's ``stdout``. A session stored as an ATIF
+v2 document holds the result alone. A session an earlier version stored as an
+ATIF v1 trajectory holds both in the one stored text, the result first and
+the copy after it as a ``[stdout]`` block, so a reader of that text meets the
+output twice. The text format prints it once
+(:func:`collapse_stdout_repeat`) and counts only what it prints against the
+character budget. JSON carries the stored text unchanged and marks the
+result ``stdout_repeat``.
 
 The pure parts (references, the budget, rendering) import nothing heavy, so
 registering the command keeps ``atif_cli.app`` on its lean import path;
@@ -607,6 +609,42 @@ STEP_BY_UUID_SQL = """
      LIMIT 1
 """
 
+#: The step that holds the call whose result the record with the given uuid
+#: is (params: session id, session id, uuid). An ATIF v2 document names a tool
+#: result's record on the action, not on the step, so ``source_uuids`` does
+#: not list it; ``tool_use_id`` is the action's id, alone or after its
+#: trajectory's id.
+STEP_BY_RESULT_UUID_SQL = """
+    SELECT c.step_id
+      FROM atif_actions a
+      JOIN tool_calls c
+        ON c.session_id = ?
+       AND c.tool_use_id IN (a.action_id, a.trajectory_id || ':' || a.action_id)
+     WHERE a.lake_session_id = ?
+       AND list_contains(a.event_ids, ?)
+     ORDER BY c.step_id
+     LIMIT 1
+"""
+
+#: The step that holds a call the raw record with the given uuid names (params:
+#: session id, uuid). A record that repeats a tool result made neither a step
+#: nor an action of its own, so no ``event_ids`` list holds its uuid; the edge
+#: of the record still names the call it answered.
+STEP_BY_RECORD_CALL_SQL = """
+    SELECT c.step_id
+      FROM v_raw_edges e
+      JOIN atif_actions a
+        ON a.lake_session_id = e.session_id_path
+       AND list_contains(CAST(e.tool_use_ids AS VARCHAR[]), a.action_id)
+      JOIN tool_calls c
+        ON c.session_id = a.lake_session_id
+       AND c.tool_use_id IN (a.action_id, a.trajectory_id || ':' || a.action_id)
+     WHERE e.session_id_path = ?
+       AND e.uuid = ?
+     ORDER BY c.step_id
+     LIMIT 1
+"""
+
 #: The window itself (params: session id, first step, last step).
 WINDOW_SQL = """
     SELECT step_id, ts, source, uuid, is_sidechain, agent_id, message, tool_calls, tool_results
@@ -748,7 +786,9 @@ def read(
     ## A Bash result prints once
 
     Claude Code records a Bash result twice, as the result the model saw and as
-    a structured copy of the command's output, and the stored text holds both:
+    a structured copy of the command's output. A session stored as an ATIF v2
+    document holds the result alone, and it prints as stored. A session an
+    earlier version stored as an ATIF v1 trajectory holds both in one text:
     the result, then the copy as a ``[stdout]`` block. Text leaves that block
     out when the result already holds its text (the result is that text, or
     starts with it and goes on, as it does when the command also wrote to
@@ -784,6 +824,8 @@ def read(
       reference, or a reference to a corpus that isn't available
     - 64 ``ambiguous_session``: the prefix starts more than one session id
     - 65 ``session_not_found``: no session id starts with the text given
+    - 65 ``sessions_refused``: without a lake, the session is stored and its
+      document could not be read
     - 65 ``step_not_found``: ``--around`` or ``--uuid`` names no step of the
       session
     - 70 ``runtime_error``: a DuckDB error
@@ -880,6 +922,7 @@ def read(
         lake=lake,
         fmt=error_fmt,
         corpus=corpus,
+        session=target,
     ) as catalog:
         con = catalog.con
         try:
@@ -890,6 +933,12 @@ def read(
             anchor = around
             if uuid is not None:
                 row = con.execute(STEP_BY_UUID_SQL, [session_id, uuid]).fetchone()
+                if row is None:
+                    row = con.execute(
+                        STEP_BY_RESULT_UUID_SQL, [session_id, session_id, uuid]
+                    ).fetchone()
+                if row is None:
+                    row = con.execute(STEP_BY_RECORD_CALL_SQL, [session_id, uuid]).fetchone()
                 if row is None:
                     _fail(
                         "step_not_found",

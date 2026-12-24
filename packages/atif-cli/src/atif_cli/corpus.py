@@ -2,13 +2,15 @@
 
 """The ``atif-sql corpus`` subcommand group: ``slim``, and the storage-layout report ``status`` prints.
 
-materialize stores each session's ``trajectory.json``, ``edges.jsonl`` and
-``session_events.jsonl`` zstd-compressed and no longer writes the five
-per-session parquet files: the lake holds the queryable rows, and it loads a
-session from its compressed trajectory. A corpus written before that keeps its
-plain files and its parquet, and keeps working, until ``corpus slim`` converts
-it. Nothing converts a corpus on its own: deploying this version leaves every
-existing artifact as it is.
+materialize stores each session's ATIF document, ``edges.jsonl`` and
+``session_events.jsonl`` zstd-compressed and writes no per-session parquet:
+the lake holds the queryable rows, and every reader loads a session from its
+stored document. A corpus an earlier version wrote holds plain files and five
+parquet files per session, and keeps working, until ``corpus slim`` compresses
+the one and removes the other. Nothing rewrites a corpus on its own: deploying
+this version leaves every existing artifact as it is. ``corpus slim`` does not
+convert a session again either: a session stored as an ATIF v1 trajectory
+stays one, compressed, until materialize converts it.
 
 ``corpus slim`` per corpus, in this order:
 
@@ -16,16 +18,16 @@ existing artifact as it is.
    (:func:`atif_corpus.infrastructure.compress_artifacts.compress_in_place`:
    the compressed copy is read back and compared before the plain file goes,
    and it keeps the plain file's mtime);
-2. if any session still has parquet, verify the lake against the corpus read
-   WITHOUT the parquet (``verify_lake(use_session_parquet=False)``, the corpus
-   as it will be once they're gone);
+2. if any session still has parquet, verify the lake against the corpus
+   (``verify_lake`` stages every session from its stored document and never
+   reads the parquet, so it sees the corpus as it will be once they're gone);
 3. only when that verify is clean, delete the parquet files.
 
 A corpus the lake doesn't hold, or whose sessions differ from their lake rows
 (a pending lake write, say), keeps its parquet; the report says why and the
 command exits 65 or 78 after finishing every corpus. ``meta.json`` is never
 rewritten: the lake's ``session_meta`` rows stay equal to it, and a session
-whose parquet is gone is read from its trajectory whatever its meta says.
+is read from its stored document whatever its meta says.
 
 Dry run by default: step 1 compresses into a byte counter instead of a file,
 so the report's numbers are exact, and steps 2 and 3 are only described.
@@ -79,6 +81,9 @@ class SessionLayout:
     plain: tuple[Path, ...]
     #: Per-session parquet files present.
     parquet: tuple[Path, ...]
+    #: The session is stored as the ATIF v1 trajectory an earlier version
+    #: wrote, with no ATIF v2 document beside it.
+    stored_as_v1: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +96,16 @@ class StorageLayout:
     def legacy_sessions(self) -> int:
         """Sessions holding a plain artifact or a parquet file."""
         return sum(1 for s in self.sessions if s.plain or s.parquet)
+
+    @property
+    def v1_sessions(self) -> int:
+        """Sessions still stored as an ATIF v1 trajectory.
+
+        ``materialize`` converts such a session again, to the ATIF v2 document,
+        when its source or its source archive is there. One with neither stays
+        as it is and is read through the loader's v1 path.
+        """
+        return sum(1 for s in self.sessions if s.stored_as_v1)
 
     @property
     def plain_bytes(self) -> int:
@@ -106,12 +121,13 @@ class StorageLayout:
     def summary(self) -> str:
         """One line for ``atif-sql status``."""
         total = len(self.sessions)
+        v1 = f"; {self.v1_sessions} stored as an ATIF v1 trajectory" if self.v1_sessions else ""
         if not self.legacy_sessions:
-            return f"compressed ({total} complete sessions)"
+            return f"compressed ({total} complete sessions){v1}"
         return (
             f"{self.legacy_sessions} of {total} complete sessions in the old layout "
             f"({self.plain_bytes:,} bytes of plain JSON, {self.parquet_bytes:,} bytes of "
-            "per-session parquet); `atif-sql corpus slim` converts them"
+            f"per-session parquet); `atif-sql corpus slim` converts them{v1}"
         )
 
     def as_dict(self) -> dict[str, Any]:
@@ -119,6 +135,7 @@ class StorageLayout:
         return {
             "sessions": len(self.sessions),
             "legacy_sessions": self.legacy_sessions,
+            "v1_sessions": self.v1_sessions,
             "plain_bytes": self.plain_bytes,
             "parquet_bytes": self.parquet_bytes,
         }
@@ -127,8 +144,10 @@ class StorageLayout:
 def storage_layout(corpus_root: Path) -> StorageLayout:
     """Scan ``corpus_root``'s complete sessions for old-layout files (stat calls only)."""
     from atif_corpus.infrastructure.compress_artifacts import plain_artifacts
+    from atif_duck.domain.artifacts import TRAJECTORY_ATIF_JSONL, TRAJECTORY_JSON
     from atif_duck.domain.columnar import columnar_paths
     from atif_duck.infrastructure.lake import corpus_session_ids
+    from atif_duck.infrastructure.stored_artifacts import stored_artifact
 
     sessions_dir = corpus_root / "sessions"
     rows: list[SessionLayout] = []
@@ -140,6 +159,10 @@ def storage_layout(corpus_root: Path) -> StorageLayout:
                 session_dir=session_dir,
                 plain=tuple(plain_artifacts(session_dir)),
                 parquet=tuple(p for p in columnar_paths(session_dir) if p.is_file()),
+                stored_as_v1=(
+                    stored_artifact(session_dir, TRAJECTORY_ATIF_JSONL) is None
+                    and stored_artifact(session_dir, TRAJECTORY_JSON) is not None
+                ),
             )
         )
     return StorageLayout(sessions=tuple(rows))
@@ -279,7 +302,6 @@ def _slim_corpus(
             layout,
             [corpus],
             memory_limit_bytes=memory_limit_bytes,
-            use_session_parquet=False,
             batch_size=batch_size,
             stage_workers=stage_workers,
             stage_worker_setup=stage_worker_setup,

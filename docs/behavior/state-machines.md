@@ -27,7 +27,7 @@ directory exists, and what its `meta.json` (or the empty-session record) says ab
 and the source. The classification is the `if / elif / else` at
 `packages/atif-corpus/src/atif_corpus/domain/sessions.py:268-273`, and the outcome states are the
 counters and id tuples of `MaterializationReport`
-(`packages/atif-corpus/src/atif_corpus/application/materialize.py:221-288`).
+(`packages/atif-corpus/src/atif_corpus/application/materialize.py:223-295`).
 
 ```mermaid Corpus session materialization: a scanned session is skipped while it is still being written, converted once it is quiet, and then current until its source or the converter changes; a failed session is retried, an unreadable or rejected one is parked, and a session whose source disappears is kept and marked.
 stateDiagram-v2
@@ -62,53 +62,59 @@ stateDiagram-v2
 - `failures --> to_materialize` is the retry, and it works only because `_advance_watermark` retains
   the failed session's entries. Staleness is "recorded set differs from scanned set", so the retained
   entry *is* the retry signal; dropping it would classify the session `up_to_date` forever
-  (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1328-1335`).
+  (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1376-1383`).
 - `up_to_date --> to_materialize: _unmaterialized_session_ids` is the crash-recovery edge. It is
   reachable exactly one way: a pass killed inside the directory swap, after the previous generation
   was renamed aside and before the new one landed. The watermark records source mtimes only and cannot
-  express a missing artifact directory, so the directory check is what force-replans it (`:1026-1032`).
+  express a missing artifact directory, so the directory check is what force-replans it (`:1074-1080`).
+- `failures` also holds a session whose converted document the ATIF validator refuses: the adapter
+  raises, nothing of that conversion is stored, and the copy an earlier pass stored stays. A
+  document stored with a validator warning is `up_to_date`; the pass lists it in
+  `finding_session_ids` and its `meta.json` records the rules under `atif_findings`
+  (`packages/atif-corpus/src/atif_corpus/application/materialize.py:282-286`,
+  `packages/atif-cli/src/atif_cli/converter_adapter.py:150-152`).
 - `empty_session_ids` isn't a failure state. A converter that raises `EmptySourceError` found a
   well-formed transcript with nothing to convert, so its watermark entries advance and
   `empty_sessions.json` records the generation it was checked under
-  (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1746-1749`, `:1364-1388`). The
+  (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1795-1798`, `:1412-1436`). The
   next pass counts it `up_to_date` until its source or the converter schema moves.
 - `unreadable_session_ids` is a parking state, and a session can starve in it. A transient
   stat failure clears next pass; a permanent one (a side-file left at mode 000) leaves the session
   never materialized, never `up_to_date`, never `skipped_live`, and deliberately never marked source-removed, which
-  is why the report carries the ids at all (`:254-262`).
+  is why the report carries the ids at all (`:256-264`).
 - `rejected_session_ids` is the other parking state, and nothing leaves it. The scan declines a
   transcript whose session id fails the boundary a corpus path must pass
   (`packages/atif-corpus/src/atif_corpus/infrastructure/scanner.py:335-347`), so the session is never
   materialized, never counted current, and never marked source-removed, and a corpus directory an
   older version wrote under that name is left for the operator
-  (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1199-1205`). The report carries
-  the ids so the skip is visible (`:263-268`).
+  (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1247-1253`). The report carries
+  the ids so the skip is visible (`:265-270`).
 - No state here deletes a session. `removed_session_ids` lists the sessions whose source vanished this
   pass: `_retain_sourceless_sessions` keeps the corpus session directory and rewrites its `meta.json`
   once with `source_present: false` and `source_removed_at`
-  (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1259-1264`), because the agent expires
+  (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1307-1312`), because the agent expires
   old transcripts and the corpus holds the only copy left (`:46-49`). Later passes count the session in
   `retained_count`. `_advance_watermark` drops its entries, so a source that comes back reads as stale
-  and converts again from the live file (`:1337-1340`). A retained session whose recorded generation
-  is stale re-converts from its raw source archive, when it has one, and stays marked (`:1274-1311`).
-  A session whose sources merely could not be read is never marked source-removed (`:1206-1212`), and
+  and converts again from the live file (`:1385-1388`). A retained session whose recorded generation
+  is stale re-converts from its raw source archive, when it has one, and stays marked (`:1322-1359`).
+  A session whose sources merely could not be read is never marked source-removed (`:1254-1260`), and
   a scan that found zero sessions over a non-empty corpus raises `SuspiciousEmptyScanError` instead of
-  marking every session (`:1665-1671`).
-- Transition sites: `scan_sources` at `:1626`; `QuiescencePolicy` at `:1703`; `_write_session` at `:778`;
-  `MaterializationFailure` at `:1744`; `_retain_sourceless_sessions` (it keeps and marks, never deletes); `_advance_watermark` at
-  `:1782`.
+  marking every session (`:1713-1719`).
+- Transition sites: `scan_sources` at `:1674`; `QuiescencePolicy` at `:1751`; `_write_session` at `:825`;
+  `MaterializationFailure` at `:1793`; `_retain_sourceless_sessions` (it keeps and marks, never deletes); `_advance_watermark` at
+  `:1835`.
 
 A session that reaches `up_to_date` through `_write_session`, or `removed_session_ids`, has been
 published to the corpus. Whether the lake holds its rows yet is the next machine.
 
-Defined at: `packages/atif-corpus/src/atif_corpus/application/materialize.py:1501`
+Defined at: `packages/atif-corpus/src/atif_corpus/application/materialize.py:1549`
 
 ## Lake write of a published session
 
 Materialize hands every session it publishes to the lake through the `SessionSink` port, and keeps
 a ledger of what the sink still owes in `<corpus>/sink_pending.json`. The state of a session is
 whether its id is in that file. The outcome names are the report's fields
-(`packages/atif-corpus/src/atif_corpus/application/materialize.py:280-284`).
+(`packages/atif-corpus/src/atif_corpus/application/materialize.py:287-291`).
 
 ```mermaid The lake write of a published session: recorded as pending before it is published, synced when the sink takes its batch, still pending when the sink raises, and pending again the next time a pass publishes it.
 stateDiagram-v2
@@ -119,32 +125,32 @@ stateDiagram-v2
 ```
 
 - A session enters the file before anything publishes it. `intend` runs before the first
-  source-removed mark and before the first swap (`:1693`, `:1716`), so a pass stopped between a
+  source-removed mark and before the first swap (`:1741`, `:1764`), so a pass stopped between a
   swap and the sink still leaves the session recorded.
 - `sync` hands the sink the sessions this pass published plus the ones an earlier pass left, in
-  plan order and in batches, after the swaps and in the parent process (`:385-398`, `:1773`). A
+  plan order and in batches, after the swaps and in the parent process (`:400-413`, `:1826`). A
   batch the sink takes leaves the file.
 - `sink_error` is the retry state. The first batch that raises stays pending with every batch
   after it, the file is rewritten to hold exactly those, and the pass itself does not fail
-  (`:403-422`). The next pass reads the file and hands them over again even when their sources
-  did not change (`:362-364`, `:396`).
-- With `--no-lake` no sink is injected and the ledger does nothing (`:369`, `:394`). With a sink
+  (`:418-437`). The next pass reads the file and hands them over again even when their sources
+  did not change (`:382-384`, `:411`).
+- With `--no-lake` no sink is injected and the ledger does nothing (`:389`, `:409`). With a sink
   and no lake on disk, the sink returns normally, so the session leaves the file; `lake rebuild`
   loads every session when it creates the lake
-  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:963-965`).
+  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1272-1274`).
 - Readers see the state. `query` warns how many sessions of the corpus are pending and reads the
-  lake's older rows for them (`packages/atif-cli/src/atif_cli/app.py:2594-2602`), `status` counts
-  them (`:1624`), and a real `embed --prune-orphans` refuses while any are pending, because their
-  vectors would look orphaned (`:3368-3380`).
+  lake's older rows for them (`packages/atif-cli/src/atif_cli/app.py:2655-2663`), `status` counts
+  them (`:1683`), and a real `embed --prune-orphans` refuses while any are pending, because their
+  vectors would look orphaned (`:3539-3551`).
 
-Defined at: `packages/atif-corpus/src/atif_corpus/application/materialize.py:356`
+Defined at: `packages/atif-corpus/src/atif_corpus/application/materialize.py:376`
 
 ## The lake
 
 The lake is one directory for every corpus. Its state is whether the directory exists, whether
 the three values recorded in its `lake_info` table match the running code, and whether it holds
 the corpus a command asks for. The state names are the ones `status` prints
-(`packages/atif-cli/src/atif_cli/app.py:1605-1614`).
+(`packages/atif-cli/src/atif_cli/app.py:1664-1673`).
 
 ```mermaid The lake as one corpus sees it: absent until lake rebuild creates it, ready while its recorded schema matches the code, stale after a code change until the next write rebuilds it, and missing a corpus it does not hold until the first sync loads that corpus.
 stateDiagram-v2
@@ -158,36 +164,36 @@ stateDiagram-v2
 ```
 
 - `absent` is the state before `lake rebuild` has ever run, and only that command leaves it
-  (`packages/atif-cli/src/atif_cli/lake.py:91`). While the lake is absent the materialize sink
-  returns without writing (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:963-965`) and
-  every reader takes the per-session files (`:1109-1110`).
+  (`packages/atif-cli/src/atif_cli/lake.py:167`). While the lake is absent the materialize sink
+  returns without writing (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1272-1274`) and
+  every reader stages each session from its stored document (`:1424-1425`).
 - `ready --> stale` takes no write. The lake records its schema version, a digest of its table
   definitions, and the columnar schema version it was loaded under, and any of the three differing
-  from the running code makes it stale (`packages/atif-duck/src/atif_duck/domain/lake.py:379-391`).
+  from the running code makes it stale (`packages/atif-duck/src/atif_duck/domain/lake.py:403-415`).
   A code upgrade is what moves them.
 - `stale --> ready` is the writer's job. The first sink call that finds the lake stale rebuilds it
   from every corpus it held plus the one being synced
-  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:969-984`, `:1033-1041`). A reader falls
-  back to the per-session files in the meantime and says why (`:1121-1122`).
+  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1278-1294`, `:1348-1356`). A reader stages
+  each session from its stored document in the meantime and says why (`:1436-1437`).
 - `corpus_missing` has no incoming edge. It is the state of a corpus materialized after the lake
-  was built from others. Its first sink call loads the whole corpus (`:992-993`, `:1042-1044`), and
-  until then a reader of that corpus falls back (`:1124-1126`). `status` prints the same name
+  was built from others. Its first sink call loads the whole corpus (`:1152-1153`, `:1357-1359`), and
+  until then a reader of that corpus falls back (`:1439-1441`). `status` prints the same name
   when the lake holds a corpus of that name from another root. That case does not leave by
   `_load_corpus`: the sink raises `LakeCorpusConflictError`, the sessions stay pending, and
-  `lake rebuild` with the intended roots is the way out (`:1045-1050`,
-  `packages/atif-cli/src/atif_cli/app.py:1611-1612`).
+  `lake rebuild` with the intended roots is the way out (`:1360-1365`,
+  `packages/atif-cli/src/atif_cli/app.py:1670-1671`).
 - `ready --> ready` is every ordinary write: one sync batch is one transaction followed by a fresh
-  published catalog copy (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:995-1002`), and `lake compact` merges, expires, and publishes under the
-  same lock (`:1437-1462`).
+  published catalog copy (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1312-1317`), and `lake compact` merges, expires, and publishes under the
+  same lock (`:1757-1782`).
 - A rebuild builds the new lake beside the old one and renames it into place, so a reader sees
   the whole old lake or the whole new one, or for the instant between the two renames none, and
-  then reads the per-session files
-  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:841-854`, `:900-903`).
+  then stages each session from its stored document
+  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1129-1142`, `:1190-1193`).
 - `status` also prints `extension_missing`. That describes the host, not the lake: the `ducklake`
   extension is not installed, so nothing can attach it
-  (`packages/atif-cli/src/atif_cli/app.py:1607-1608`).
+  (`packages/atif-cli/src/atif_cli/app.py:1666-1667`).
 
-Defined at: `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1033`
+Defined at: `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1348`
 
 ## Embed store schema version
 

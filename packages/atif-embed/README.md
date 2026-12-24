@@ -143,9 +143,10 @@ atif_embed/
                          variable, checked first
     lance_extension.py   load (and on a real run, install) DuckDB's lance extension
     lance_store.py       Lance embeddings table, written as DuckDB SQL
-    corpus_text_rows.py  DuckDbTextRows — TextRowsPort over the contract corpus
+    corpus_text_rows.py  CorpusTextRows — TextRowsPort over the step texts a
+                         reader the caller hands it yields (no lake)
     lake_text_rows.py    LakeTextRows — TextRowsPort over LakeStepsPort, with
-                         the lake watermark; falls back to DuckDbTextRows
+                         the lake watermark; falls back to the reader it is given
     settings.py          EmbedSettings (env prefix ATIF_SQL_)
   application/
     embed.py             run_backfill / discover_unembedded / embed_query
@@ -161,24 +162,25 @@ text rows — a surface atif-duck's `steps` view already computes.
 
 Resolution (the ConverterPort precedent from atif-corpus): the use case
 depends on a domain port, `TextRowsPort.iter_unembedded(corpus_root,
-embedded, limit)`, and atif-embed ships its OWN DuckDB implementation
-(`DuckDbTextRows`) that reads the CONTRACT corpus layout directly —
-`read_json` over each session's stored trajectory (`trajectory.json.zst`, or
-the plain `trajectory.json` of an older corpus, batched by decompressed size) with the
-meta.json torn-set gate — rather than importing `atif_duck.register`. The
-two packages are coupled through docs/CONTRACT.md's artifact shapes, not
-through code.
+embedded, limit)`, and atif-embed parses no stored ATIF document itself. A
+session's steps are read in one place, atif-duck's loader, so a step's text
+and key are the same whoever asks. `CorpusTextRows(step_texts)` takes its
+`(uuid, text)` rows from a reader the composition root hands it and adds what
+is this package's: which of those rows still need embedding. atif-cli passes
+`atif_cli.embed_lake.staged_step_texts`, which stages each session from its
+stored document through atif-duck, 64 sessions per statement. `run_backfill`
+raises `ValueError` when it is handed no `text_rows`.
 
 ## Discovery from the lake
 
-Reading every trajectory on every run costs minutes on a large corpus to find
+Staging every session on every run costs minutes on a large corpus to find
 a handful of new rows, and the lake's `steps` table already holds each step's
 flattened `message` and `source_uuids`. `LakeStepsPort` is the seam: atif-cli
 implements it over atif-duck's `infrastructure.lake_steps`, and
 `LakeTextRows` reads through it:
 
-- Rows come back in the per-session reader's order (session id, then step
-  id), keyed the same way, so the row set and every stored vector are
+- Rows come back in the order of the reader with no lake (session id, then
+  step id), keyed the same way, so the row set and every stored vector are
   unchanged. `PendingSelection` applies the same rules to both sources.
 - `lake_watermark.json`, inside the store directory, records the lake
   position of the last run that read to the end and embedded every row
@@ -188,23 +190,23 @@ implements it over atif-duck's `infrastructure.lake_steps`, and
   order, so the first-wins rule lands where a full read would.
 - A missing or foreign watermark, a rebuilt lake, expired snapshots, a
   changed floor, or a store row count that moved outside a run each force a
-  full lake read. No usable lake means the per-session reader.
+  full lake read. No usable lake means the reader with no lake.
 - `prune_orphans` counts, and on request deletes, stored rows whose uuid is
   no lake step's primary uuid.
 
 ## Selection + keying semantics (CONTRACT-V2 §VSS)
 
-- The embeddable unit is a step's flattened text (`str | ContentPart[]`;
-  the ARRAY branch joins part texts with blank lines, mirroring harbor's
-  bundling and atif-duck's `steps` view).
+- The embeddable unit is a step's text, its text parts joined (the `message`
+  column of atif-duck's `steps` view).
 - Main chain AND sidechain steps are included.
 - Only texts of >= 32 characters qualify.
 - **uuid keying:** each row is keyed by the step's PRIMARY raw-record uuid —
-  the FIRST `extra.source_uuids` entry. Harbor bundles all events sharing an
-  assistant `message.id` into one step, so a step maps to 1..n raw uuids;
-  the first entry is the bundle's head record, which joins back to the
+  the first raw record uuid the step kept (its first event id in an ATIF v2
+  document, the first `extra.source_uuids` entry in an ATIF v1 trajectory).
+  One step holds every record of one model response, so a step maps to 1..n
+  raw uuids; the first is the head record, which joins back to the
   `messages` view (edges.jsonl) for snippets/session filters. Steps without
-  `source_uuids` are skipped: they cannot be keyed against the raw-record
+  one are skipped: they cannot be keyed against the raw-record
   surface. Consequence: non-head uuids of a bundle have no vector of their
   own; queries against their content resolve to the head record's vector.
 
@@ -288,58 +290,9 @@ flag.
 An `embed --all` over a large corpus is a multi-hour, billed run, so nothing
 already paid for is thrown away:
 
-- discovery splits the trajectory files into batches of at most 4 MB of total
-  decompressed trajectory bytes and runs ONE DuckDB statement per batch.
-  DuckDB materializes a result set fully inside `execute()`, so paging a
-  single all-paths query off `fetchmany` bounds nothing; the split is what
-  bounds it. Bytes, rather than a file count, is the axis because residency tracks the bytes one
-  statement reads while wall time tracks the statement COUNT; batching by
-  bytes bounds both. Peak resident text is therefore
-  `max(4 MB budget, largest single session)`, so a corpus holding one huge
-  session cannot be brought below that session.
-
-  Measured against the last committed version of this adapter, which used a
-  single all-paths query (peak RSS via `ru_maxrss`, consuming
-  `iter_unembedded` in 256-row chunks and dropping them, 3 runs each).
-  Numbers are before -> after:
-
-  | shape | memory | wall |
-  |---|---|---|
-  | real corpus, 5,436 sessions / 225,426 rows | 24,689-25,886 MB -> 2,727-2,748 MB | 72-94 s -> 199-223 s |
-  | 32 fat sessions x 100 steps x 50K chars | 1,829-1,961 MB -> 181-183 MB | 2.5-2.8 s -> 4.5-4.6 s |
-  | 8,000 sessions x 3 steps x 200 chars | 264-271 MB -> 174-178 MB | 2.2-2.4 s -> 2.3-2.8 s |
-  | 2,000 sessions x 3 steps x 200 chars | 126-127 MB -> 128-129 MB | 0.7 s -> 0.6-0.8 s |
-
-  So the memory win is ~9x on the real corpus and ~10x on fat-session shapes,
-  and it is roughly nothing on many-small-session shapes — those already fit.
-  The wall cost is the honest tradeoff: about 2.6x on the real corpus, 1.7x on
-  the fat shape, and none at the small end. Which mode wins by shape: batching
-  wins wherever any single session is large (the fat shape and the real corpus,
-  where peak drops by an order of magnitude), and is a wash on corpora of
-  uniformly small sessions, where it costs nothing and buys little. Note the
-  real corpus's peak (2.7 GB) sits far above the 4 MB budget because its
-  largest single trajectory.json is 436 MB; the budget cannot bound below one
-  session, and that session is the floor.
-
-  The wall cost above is amortized against billed provider calls only on a real
-  `embed` run. `--dry-run` calls no provider, so it has nothing to
-  amortize against, and it goes through this same discovery. `--dry-run`
-  peak RSS / wall against the same single-query baseline, 3 runs each:
-
-  | shape | memory | wall |
-  |---|---|---|
-  | real corpus, 5,436 sessions | 24,827-28,257 MB -> 2,750-2,766 MB | 61-64 s -> 176-182 s |
-  | 32 fat sessions x 100 steps x 50K chars | 1,793-1,884 MB -> 199-200 MB | 2.8-3.2 s -> 3.9-4.0 s |
-  | 8,000 sessions x 3 steps x 200 chars | 286-300 MB -> 195-203 MB | 3.6-3.9 s -> 2.2-2.4 s |
-
-  So on the synthetic shapes dry-run is now cheaper on memory everywhere and
-  on wall time at the 8,000-session end. On the real corpus it is still about
-  2.8-3x slower in wall time while using ~10x less memory, and that is the
-  honest state: parsing 7.4 GB of trajectory JSON is the floor, and a dry run
-  has to parse it to know what is pending. A count that skipped the
-  text egress was measured and REJECTED — it was faster on an empty store
-  (2.0 s vs 2.1 s on the 8,000-session shape) but far slower on a populated one
-  (17.1 s vs 2.4 s), which is the state an operator actually re-runs against;
+- discovery with no lake stages 64 sessions per statement and yields their
+  rows a page at a time, so what is held at once is one batch of sessions; a
+  consumer that stops early (`--limit`) stops the reads too;
 - chunk checkpoints commit `max(batch_size * 4, 256)` rows at a time;
 - a batch that exhausts its retry budget returns `None` slots instead of
   aborting the chunk — its sibling batches' vectors are written, and the next

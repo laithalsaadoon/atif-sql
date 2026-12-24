@@ -7,7 +7,12 @@ Codex stored zstd-compressed).
 Instead of SQL views over raw JSONL, this stack converts sessions to ATIF
 (Harbor's Agent Trajectory Interchange Format), materializes a corpus of ATIF
 documents, and layers DuckDB views on top. One corpus holds one agent, and
-`sessions.agent` names it.
+`sessions.agent` names it. The lake those views read is an ATIF v2 lake: its
+base tables are the four of ATIF's warehouse projection, and it also takes
+ATIF documents that another tool wrote (`atif-sql ingest`). The converter
+writes ATIF v2: each session is stored as one ATIF v2 trajectories document,
+which the official `atif` SDK consolidates from the events the converter maps
+the raw records to, and every reader loads it through the same SDK.
 
 ## Workspace layout
 
@@ -15,8 +20,25 @@ uv WORKSPACE (the root is the one published `atif-sql` distribution, whose
 wheel bundles every member; members under `packages/*`):
 
 - `packages/atif-converter`: converts Claude Code and Codex transcripts to
-  ATIF (ported from harbor's converters, on the ATIF models vendored in
-  `atif_converter.domain.atif`); owns the fidelity policy per agent (the known Claude Code
+  ATIF v2. `domain.v2` maps each raw record to the events of an ATIF v2 events
+  document (`claude_code` and `codex`, pure functions, each with a table of
+  raw field to v2 field in its docstring), the use cases
+  `application.emit_claude_code.emit_claude_code_v2` and
+  `application.emit_codex.emit_codex_v2` read a session once and hand the
+  events to the SDK, and `infrastructure.atif_sdk` is the one module that
+  calls the SDK: it consolidates the events into the trajectories document,
+  types the calls the SDK's table leaves untyped
+  (`domain.v2.canonical_gap`, a twin of atif-duck's table), validates the
+  result and writes ATIF v1 from it on request. `application.atif_adapters`
+  registers the two converters as adapters of the SDK (`atif convert --from
+  atif-sql-claude-code`), and what they write is the document the corpus
+  stores. What ATIF v2 has no typed
+  field for goes under `extensions["io.github.laithalsaadoon.atif-sql"]` on
+  the object it describes. The ATIF v1 conversion the package began as
+  (ported from harbor's converters, on the ATIF models vendored in
+  `atif_converter.domain.atif`) is still there and still tested against
+  harbor; materialize no longer runs it. The package owns the fidelity policy
+  per agent (the known Claude Code
   gaps in `atif_converter.domain.fidelity`, the Codex ones in
   `atif_converter.domain.codex_fidelity`, whose values are namespaced
   `codex_*` so one `gaps_observed` array carries both). `domain.agents`
@@ -31,13 +53,21 @@ wheel bundles every member; members under `packages/*`):
   `ArtifactProducer` port that lets a composition root add per-session files
   to the same atomic swap (atif-cli wires none), and the `SessionSink` port that hands
   every published session to a store kept beside the corpus (atif-duck's
-  DuckLake writer). Per-agent discovery lives in
+  DuckLake writer). What a conversion hands over (`domain.ports.ConversionOutput`)
+  is the session's ATIF v2 trajectories document as bytes, which the writer
+  stores as they are, and the rule id of each warning the ATIF validator had
+  for it, which the writer counts into `meta.json` (`atif_findings`).
+  Per-agent discovery lives in
   `domain.source_layout` (`transcript_depth` 1 for Claude Code, 3 for
   Codex's `<YYYY>/<MM>/<DD>` nesting), and `domain.agents` is an AST-pinned
   twin of the converter's enum, because the two packages may not import each
   other. `domain.session_id` is the boundary a transcript's id must pass
   before it becomes a corpus path (rejected ids are reported, never
-  written); atif-duck carries the twin. Layered: `application` >
+  written); atif-duck carries the twin. `application.ingest` is the writer
+  behind `atif-sql ingest`: it stores a session that arrived as an ATIF v2
+  document (`trajectory.atif.jsonl.zst` and `meta.json`, swapped in as one
+  directory) and stamps `meta.agent` as `atif`, which is what makes
+  materialize refuse a pass aimed at that corpus. Layered: `application` >
   `infrastructure` > `domain`.
 - `packages/atif-duck`: DuckDB views + macros over the materialized corpus:
   core views and macros plus the analytics views and macros, all declared in
@@ -48,11 +78,12 @@ wheel bundles every member; members under `packages/*`):
   a text that reads as a person's; both feed the `user_steps` / `human_turns` /
   `session_outcomes` views); atif-analytics carries an AST-pinned twin of the
   tables, and every reader treats only `author = 'human'` as the user
-  speaking. Also the
-  `ColumnarArtifactProducer`, which types one session's trajectory into
-  parquet in bounded memory (the lake loader stages each session through it),
-  and the registry, which reads a session's own parquet when an old-layout
-  session still has current ones and its stored trajectory otherwise. And the
+  speaking. Also the one loader every read path stages a session through
+  (`infrastructure.lake._stage_session`: the stored document becomes spine
+  rows, and `ColumnarArtifactProducer` types the session's
+  `session_events.jsonl` beside them), and the registry, which binds the
+  staged rows: lazily for the lake's loader, and loaded into TEMP tables for
+  a connection that reads no lake. And the
   DuckLake every corpus is queried through (`domain.lake` declares the tables,
   `infrastructure.lake` writes, reads, verifies and compacts it; see
   "Storage" below), with the text index `search` ranks: `domain.text_index`
@@ -63,7 +94,19 @@ wheel bundles every member; members under `packages/*`):
   fuses that ranking with the cosine one (pure and property-tested, with its
   constants and what they cost in one place), and
   `infrastructure.hybrid_search` registers `hybrid_search`, the same rule as
-  SQL over `search_text` and `message_embeddings`. Split into `infrastructure` and
+  SQL over `search_text` and `message_embeddings`. The ATIF v2 side is eight
+  modules. `domain.atif_v2` holds upstream's `warehouse.sql` byte for byte
+  and the DuckDB DDL generated from it; `domain.spine` turns that into the
+  five spine tables and their column types as trees; `domain.spine_rows`
+  builds a session's rows from v2 records and sets aside every key no table
+  has a column for; `domain.compat` is the four relations every view reads,
+  as `SELECT`s over the spine; `domain.atif_sql_extension` names the members
+  the converter writes under its extension namespace, which those `SELECT`s
+  read; `domain.v1_bridge` and
+  `infrastructure.atif_documents` are the v1 ingestion path and the one place
+  the official `atif` SDK is called; `domain.canonical_gap` is atif-sql's own
+  rule table for the canonical kind of a tool call ("The ATIF v2 spine"
+  below). Split into `infrastructure` and
   `domain` by convention:
   no import-linter contract holds the direction, as one does for the five
   packages this list calls layered.
@@ -187,10 +230,12 @@ wheel bundles every member; members under `packages/*`):
   model elsewhere. `host:name` reaches another vendor with a second
   credential. Review skips turn audits, and runs
   only under `atif-sql analyze --review`. Session data comes through the
-  `SessionSource` port (`domain.ports`): the default reads each session's
-  `trajectory.json` and `edges.jsonl`, and atif-cli plugs in the lake's
-  (`atif_cli.lake_sessions`). Both build steps through
+  `SessionSource` port (`domain.ports`), and the package parses no stored
+  document itself: atif-cli hands over the source (`atif_cli.lake_sessions`),
+  the lake's rows where the lake holds a session and rows atif-duck stages
+  from the session's stored document otherwise. Both build steps through
   `domain.transcript.step_event`, so the projection rules are written once.
+  A `CorpusReader` built with no source is refused.
   No pipeline judges how a session ended, and there is no trajectory,
   cluster, terms or community pipeline: outcome is the deterministic
   `session_outcomes` view in atif-duck. `application.analyze.check_analyze_hosts`
@@ -258,16 +303,27 @@ wheel bundles every member; members under `packages/*`):
   its key variable is set, before it downloads or writes anything, and exits
   78 with what to do when one is missing. Discovery reads the lake's `steps`
   through the `LakeStepsPort` port (atif-cli implements it over atif-duck's
-  `infrastructure.lake_steps`), and falls back to the per-session reader.
+  `infrastructure.lake_steps`), and with no usable lake reads the rows
+  atif-duck stages from each session's stored document, which atif-cli hands
+  to `infrastructure.corpus_text_rows.CorpusTextRows`. The package parses no
+  stored document itself.
   Layered: `application` > `infrastructure` > `domain`.
 - `packages/atif-cli`: cyclopts CLI composing the rest into commands
-  (`convert`, `materialize`, `status`, `query`, `analyze`, `embed`,
-  `search`, `find`, `read`, `sessions`, `describe`, `examples`, `schema`,
-  `guide`, `cron`, `lake`, `corpus`). `convert <file>` is the one-shot path: it
-  converts one transcript (`--agent codex` for a rollout, `--no-subagents`
-  to leave a Claude Code session's side files out) and prints the
-  trajectory JSON, or writes it and `edges.jsonl` where `--trajectory-out`
-  says. `read`, `find`, `sessions` and `describe` live
+  (`convert`, `materialize`, `ingest`, `export`, `status`, `query`, `analyze`,
+  `embed`, `search`, `find`, `read`, `sessions`, `describe`, `examples`,
+  `schema`, `guide`, `cron`, `lake`, `corpus`). `convert <file>` is the
+  one-shot path: it converts one transcript (`--agent codex` for a rollout,
+  `--no-subagents` to leave a Claude Code session's side files out) and
+  prints the ATIF v2 trajectories document, or writes it and `edges.jsonl`
+  where `--trajectory-out` says. `export <session>` (`atif_cli.export`)
+  writes one session of the corpus: the stored document under `--to atif`,
+  the events document converted again from the session's source archive
+  under `--to atif-events`, and one ATIF v1 trajectory the SDK writes from
+  the stored document under `--to atif-v1`; `convert` takes the same `--to`. `ingest <paths>` (`atif_cli.ingest`) stores ATIF documents from any
+  producer in the ingest corpus (`ingest` under `ATIF_SQL_CORPUS_BASE`), one
+  ATIF v2 trajectories document a session, upserted on `session_id`, and
+  hands the sessions that changed to the lake through the sink materialize
+  uses. `read`, `find`, `sessions` and `describe` live
   in their own modules (`atif_cli.read`, `atif_cli.find`, `atif_cli.sessions`,
   `atif_cli.describe`) and open the catalog through
   `atif_cli.app.registered_connection`: the connection `query` prepares,
@@ -290,16 +346,31 @@ Rules of the road:
   packages (a `forbidden` contract pins its other edges shut).
 - Inter-package deps: declare in the member's `[project.dependencies]` AND
   `[tool.uv.sources] <pkg> = { workspace = true }`.
-- harbor and litellm are DEV dependencies only (`[dependency-groups] dev`);
-  `src/` imports nothing from either, and
+- The official `atif` SDK (`atif[pydantic]==2.0.0`, one release: the `atif`
+  pin of `.github/conformance-pins.json`, which the conformance oracle
+  verified and whose checklist moves it) is a RUNTIME dependency of
+  atif-converter and atif-duck.
+  It consolidates the events the converter writes into the document the
+  corpus stores, and it reads every document a session is loaded from:
+  format detection, the v1 upgrade and downgrade, the consolidation of an
+  events document, validation, and the built-in canonical action table are
+  its, and nothing here writes a second copy of one. Two modules import it,
+  each inside its functions: `atif_converter.infrastructure.atif_sdk` and
+  `atif_duck.infrastructure.atif_documents`. The lean-import test forbids it
+  on `import atif_cli.app`.
+- harbor, litellm and `sqlglot` are DEV dependencies only (`[dependency-groups] dev`);
+  `src/` imports nothing from any of them, and
   `packages/atif-converter/tests/test_dev_only_imports_guard.py` fails on any
-  import, in any member. The ATIF data classes and the validator are harbor
+  import, in any member. `scripts/generate_spine_ddl.py` translates upstream's
+  warehouse projection with `sqlglot`. The ATIF data classes and the validator are harbor
   0.31.0's, vendored under Apache-2.0 in `atif_converter.domain.atif` (each
   file byte for byte upstream apart from its header and import path; ruff and
-  ty skip the directory so it stays that way). The raw-JSONL → `Trajectory`
-  conversion is ours (`atif_converter.domain.claude_code_conversion`,
+  ty skip the directory so it stays that way). The raw-JSONL → ATIF v1
+  `Trajectory` conversion is ours (`atif_converter.domain.claude_code_conversion`,
   `domain.codex_conversion`, ported from harbor and held to parity with
-  0.31.0). harbor 0.28.0 and later also nest a Codex child thread's trajectory in its
+  0.31.0). It is what `convert_and_audit` and `convert_codex_and_audit` run;
+  the corpus stores what the ATIF v2 emitters write, and no command runs the
+  v1 use cases. harbor 0.28.0 and later also nest a Codex child thread's trajectory in its
   parent's when given both rollouts; here one rollout stays one session.
   A forked Codex sub-agent's rollout opens with a copy of its parent's turns
   (the records below `session_meta.subagent_history_start_ordinal`), and the
@@ -365,6 +436,27 @@ Rules of the road:
   a `ConversionError` for that one session. The bounds are for the compressed form only, and a
   plain file is read as it always was. A new form goes through all of those
   readers, not one.
+- A Codex rollout can name images it doesn't hold. Codex 0.180.0 has a
+  `rollout_image_blobs` feature, which that release marks as under development
+  and leaves off by default (`codex-rs/rollout/src/images.rs` and
+  `image_envelope.rs` upstream). With it on, an inline image of a record goes
+  to `rollout-images/images_1.sqlite` under the Codex home, the record keeps a
+  small stand-in picture that reads "Image unavailable", and the rollout line
+  gains a top-level `images` list: one object per stored image, with a JSON
+  pointer to the member, a digest of the bytes, the data URL prefix, and the
+  dimensions. No reader here opens that store. The converter counts the
+  objects of the list on the rollout's own records
+  (`codex_fidelity.stored_image_count`, which the census and the ATIF v2
+  emitter both call), the loss report names
+  `codex_images_stored_outside_rollout`, and the trajectory's
+  `stored_image_count`, under the atif-sql extension namespace, is the number
+  (`atif_trajectories.extensions` in the lake; no view has a column for it).
+  The ATIF v1 use case reports neither. The image a step or a tool result
+  carries for such a member, and the blob behind it, is the stand-in, so the
+  `images` view lists a picture the session never held. The `08-image-store`
+  scenario makes a release write the list, a fixture
+  (`conformance/fixtures/codex/sessions/2026/01/10/`) holds two such lines,
+  and the `values` row holds the trajectory's count to the tool's own.
 - The refresh schedule spends unattended. `atif-sql cron install` prints
   three crontab lines for `scripts/atif-sql-refresh.sh` and writes nothing;
   `cron status` reads the lanes' locks and log. The `materialize` lane (every
@@ -388,7 +480,7 @@ Rules of the road:
 - SQL text is constants only. No corpus path may be spliced into a statement:
   `read_json(?)` takes globs and file lists as bound parameters, parquet file
   lists go through `con.read_parquet(files).create_view(...)`, and the
-  statements DuckDB won't prepare (`ATTACH`, the producer's session row) go
+  statements DuckDB won't prepare (`ATTACH`, a `COPY` to a staged file) go
   through `sql_literal`. Helpers that build SQL take and return `SqlFragment`
   (`atif_duck.domain.sql_literal`). Every site that still interpolates
   carries `# nosec B608 - <what it interpolates>`, after `# noqa: S608`
@@ -396,8 +488,8 @@ Rules of the road:
   the first marker, Bandit only the second; never blanket-skip B608 in
   `[tool.bandit]`), and `packages/atif-duck/tests/test_sql_text_boundaries.py`
   runs an AST audit over `registry.py`, `columnar.py`, `analytics.py`,
-  `authorship.py`, `lake.py`, `lake_sessions.py` (both layers of each), `lake_steps.py` and atif-embed's
-  `corpus_text_rows.py` that fails on any placeholder that isn't a constant, a
+  `authorship.py`, `lake.py`, `lake_sessions.py` (both layers of each) and `lake_steps.py`
+  that fails on any placeholder that isn't a constant, a
   projection call, or `sql_literal(...)`. A statement built per table is a
   module-level constant (a dict comprehension over the table specs), which the
   audit reads like any other constant. Session ids are the
@@ -447,8 +539,7 @@ Rules of the road:
   decision by hand. atif-duck's `COLUMNAR_SCHEMA_VERSION` doesn't make a
   session stale, because materialize writes no per-session parquet: a bump
   changes the lake's recorded identity, so the next materialize rebuilds the
-  lake, and an old-layout session whose `meta.columnar_schema` no longer
-  matches is read from its trajectory.
+  lake.
 - Planning reads the watermark a fixed number of times per pass, never once
   per session. `build_plan` finds each session's recorded entries through
   `domain.sessions.WatermarkIndex` (the paths sorted, one binary search per
@@ -488,34 +579,53 @@ truth. Beside them sits one DuckLake that holds every corpus, at
 `ATIF_SQL_LAKE_ROOT` (default `~/.atif-sql/lake/`), and the lake is the one
 copy of the queryable rows:
 
-- Per-session artifacts: materialize writes `trajectory.json.zst` (the ATIF
-  document, the interchange copy and what the lake loads from),
-  `edges.jsonl.zst`, `session_events.jsonl.zst`, a plain `loss_report.json`
-  and `meta.json`, and the raw source archive under `source/`. Each `.zst` is
-  one zstd frame whose content size is in its header; decompressed, it's byte
-  for byte the plain file an old-layout session holds
-  (`atif_corpus.infrastructure.atomic.write_json_zstd_atomic`, which
-  serializes twice so a large document is never held as one string). The
-  names live in `atif_corpus.domain.layout` and are twinned in
-  `atif_duck.domain.artifacts`, `atif_analytics.infrastructure.corpus_reader`
-  and `atif_embed.infrastructure.corpus_text_rows`, pinned by
+- Per-session artifacts: materialize writes `trajectory.atif.jsonl.zst` (the
+  session as one ATIF v2 trajectories document: the interchange copy, and
+  what every reader loads), `edges.jsonl.zst`, `session_events.jsonl.zst`, a
+  plain `loss_report.json` and `meta.json`, and the raw source archive under
+  `source/`. The document carries the loss report too, as an `extension`
+  record under `io.github.laithalsaadoon.atif-sql.loss_report`, so a copy of
+  the document alone says what the conversion kept. The ATIF v2 events
+  document it was consolidated from is not stored: it's a function of the
+  source archive, and `atif-sql export <session> --to atif-events` makes it
+  again. `meta.json` records `atif_findings`, the validator warnings the
+  document was stored with (rule and count), `atif_sdk_version`, the release
+  of the `atif` SDK that consolidated and validated it (provenance: a patch
+  release re-converts nothing), and `harbor_version`, which
+  names the harbor release the vendored ATIF v1 models match and says nothing
+  about the stored document. Each `.zst` is one zstd frame whose content size
+  is in its header (`atif_corpus.infrastructure.atomic`). The names live in
+  `atif_corpus.domain.layout` and are twinned in `atif_duck.domain.artifacts`
+  and `atif_analytics.infrastructure.corpus_reader`, pinned by
   `packages/atif-cli/tests/test_artifact_names_twin_pin.py`. Every reader
-  resolves a session's stored file per session, compressed first
-  (`stored_names`), so an old-layout corpus (plain JSON plus five
-  per-session parquet files) keeps working unchanged. Path columns
-  (`sessions.trajectory_path`, the edges reader's `edges_path`) name the
-  logical `trajectory.json` / `edges.jsonl` either way, so a lake row doesn't
-  change when a session is compressed.
-- `atif-sql corpus slim` converts an old-layout corpus, and nothing else does:
-  deploying a new version never rewrites or deletes an artifact. It's a dry
+  resolves a session's stored file per session, the v2 document before an
+  ATIF v1 `trajectory.json` and compressed before plain (`stored_names`), so
+  a session an earlier version stored (an ATIF v1 trajectory, compressed, or
+  plain JSON plus five per-session parquet files) keeps working unchanged
+  until it's converted again. Path columns (`sessions.trajectory_path`, the
+  edges reader's `edges_path`) name the logical `trajectory.atif.jsonl` (or
+  `trajectory.json`) and `edges.jsonl` whichever spelling is on disk, so a
+  lake row doesn't change when a session is compressed.
+- The validator decides what is stored. materialize runs the validator of
+  the official `atif` SDK, as `atif validate --strict` runs it, over every
+  document before it writes one. An ERROR refuses the session: it's counted under
+  `failed` with the rule in its message, and its last good copy stays. A
+  WARNING is stored, recorded in `meta.json` and reported under `findings`
+  with the session ids, so a rule a later SDK adds can't stop every new
+  session from landing and is never silent either.
+- `atif-sql corpus slim` compresses an old-layout corpus, and nothing else
+  does: deploying a new version never rewrites or deletes an artifact, and
+  slim never converts one (a session moves to the v2 document when
+  materialize converts it again, which a `CONVERTER_SCHEMA_VERSION` bump
+  does for every session whose source or archive is still there). It's a dry
   run unless `--no-dry-run`, and the dry run compresses into a byte counter,
   so its report is exact. For real, it compresses each plain artifact in place
   (`atif_corpus.infrastructure.compress_artifacts`: the copy is read back and
   compared with the plain file before the plain file is removed, and it keeps
   the plain file's mtime, because analyze bounds each session by its
-  trajectory's mtime), then runs `lake verify` for that corpus reading every
-  session from its trajectory and ignoring the parquet
-  (`use_session_parquet=False`), and deletes the parquet only when that comes
+  stored document's mtime), then runs `lake verify` for that corpus, which stages
+  every session from its stored document and never reads the parquet, and
+  deletes the parquet only when that comes
   back clean. A corpus the lake doesn't hold or that differs keeps its
   parquet, and slim exits 78 or 65 once every corpus is done. It never
   rewrites `meta.json`, so the lake's `session_meta` rows stay equal to it.
@@ -529,21 +639,26 @@ copy of the queryable rows:
   The first write from DuckDB 2.0 (a materialize sync or `lake compact`)
   rewrites that file in storage version 69, and `lake rebuild` on 2.0 writes
   a new one; DuckDB 1.5 can't open either, no attach option prevents it, and
-  reads leave the file as it is. An atif-sql on DuckDB 1.5 then reads the
-  per-session files instead and its lake writes fail, so every process that
+  reads leave the file as it is. An atif-sql on DuckDB 1.5 then reads each
+  session from its stored document instead and its lake writes fail, so every process that
   opens the lake moves to 2.0 before a 2.0 writer runs. A lake made by 1.5
   stays a DuckLake 1.0 catalog (nothing passes `AUTOMATIC_MIGRATION`), and a
   lake rebuilt on 2.0 is a 1.1 catalog.
-- Tables: one per artifact kind (`sessions`, `steps`, `tool_calls`,
-  `tool_results`, `session_events`, `edges`, `loss_reports`, `session_meta`),
-  each the registry's raw reader shape (`atif_duck.domain.raw_readers`, which
-  derives from the catalog and the columnar schema) with `corpus`, `agent` and
+- Tables: the ATIF v2 spine (`sessions`, `trajectories`, `steps`, `actions`,
+  `extensions`; "The ATIF v2 spine" below), then one table for each artifact
+  a trajectory does not hold (`session_events`, `edges`, `loss_reports`,
+  `session_meta`), each the registry's raw reader shape
+  (`atif_duck.domain.raw_readers`). Every table has `corpus`, `agent` and
   `session_id` in front. A source column that collides with an identity name is
-  stored as `src_<name>`. Nothing is declared twice: `domain.lake` builds every
-  table and statement from those shapes.
-- Partitioning: `agent`, `corpus`, then year and month of the row's time
-  (`ts`, or the first step's time for `sessions`). `loss_reports` and
-  `session_meta` have no time column and stop at `agent`, `corpus`. The
+  stored as `src_<name>` (a trajectory's own `session_id` and `agent`).
+  Nothing is declared twice: `domain.lake` builds every table and statement
+  from those shapes. The relations the views read (sessions, steps, tool
+  calls, tool results) are not tables: they are `SELECT`s over the spine
+  (`atif_duck.domain.compat`).
+- Partitioning: `agent`, `corpus`, and for `steps`, `actions`,
+  `session_events` and `edges` the year and month of the row's time
+  (`lake_ts`, the owning step's start in UTC, for the two spine tables). The
+  tables with a row or a few a session stop at `agent`, `corpus`. The
   module docstring says why.
 - Schema identity: the lake records `LAKE_SCHEMA_VERSION`, a digest of the
   table definitions and the `COLUMNAR_SCHEMA_VERSION` it was loaded under.
@@ -565,16 +680,62 @@ copy of the queryable rows:
   not. A failed lake write never fails the pass. With no lake, the sink does
   nothing, so `atif-sql lake rebuild` is what turns it on. A corpus the lake
   doesn't hold yet is loaded whole on first sync.
-- Loading a batch (sync, first load, rebuild, and verify's reading of the
-  artifacts): a session with current parquet of its own (an old-layout
-  session) is read from it. Every other session is staged: its stored
-  trajectory is decoded in Python and typed by the `ColumnarArtifactProducer`
-  into five parquet files under `<lake root>.load-<pid>/<id>/`, which the
-  registry reads (`register_raw(stage_columnar=...)`), and the batch deletes
-  them when it's done. DuckDB's own JSON reader can't be the load path: on the
-  largest sessions it needs more than the writer's whole memory cap. The
-  staged rows are the ones the JSON reader yields (the columnar parity tests,
-  and `test_compressed_layout.py::TestStagedLoad`). `ATIF_SQL_LAKE_STAGE_WORKERS`
+- One loader (`infrastructure.lake._stage_session`). Every read of a
+  session's steps, calls and results goes through it: a lake load (sync,
+  first load, rebuild, and verify's reading of the artifacts) and a
+  registration with no lake alike. A session stored as an ATIF v2 document
+  (`trajectory.atif.jsonl`) is read as it is. A session an earlier version
+  stored as an ATIF v1 trajectory goes through the v1 ingestion path
+  (`infrastructure.atif_documents.records_from_v1`). Either way the
+  session's spine rows are built in Python and typed by DuckDB into five
+  parquet files (`infrastructure.spine_stage`), a row group of a few
+  megabytes at a time, beside `session_events.parquet`, the one typed file
+  that comes from a sidecar and not from the document. The registry binds
+  the staged files as the raw spine relations
+  (`register_raw(stage_columnar=...)`), and the four relations the views
+  read are the compatibility `SELECT`s over them. Nothing else reads a
+  stored document: there is no DuckDB JSON reader over trajectories (on the
+  largest sessions it needs more than the writer's whole memory cap) and no
+  reader of the old layout's parquet. A lake load stages a batch under
+  `<lake root>.load-<pid>/<id>/` and deletes the files when the batch is
+  done.
+- The per-session path (no lake, a stale one, a corpus the lake doesn't
+  hold, or `--no-lake`): `register_raw` stages the sessions itself, under
+  the caller's `stage_dir` (the query's spill directory) or a temporary
+  directory, loads the staged rows into temporary tables and removes the
+  files before it returns, so a registration leaves nothing on disk. From
+  16 sessions up it stages on the same process pool the lake load uses
+  (`stage_workers`). A command that names its sessions (`read <session>`,
+  `find --session`) hands the ids over (`session_ids=`) and only those are
+  staged. A whole-corpus query stages every session on each run, so it's
+  slow on a large corpus: the warning it prints says a lake makes it fast,
+  and `--no-lake` (asked for, so not warned about) forces this path. A
+  session the loader refuses is left out and named in
+  `RawSources.unstaged_session_ids`. The views return the same rows on both
+  paths: `packages/atif-cli/tests/test_converter_documents.py` holds every
+  view and relation equal, with and without a lake, over the converter's
+  fixtures and over sessions Hypothesis generates, and
+  `test_compat_views.py::TestExactness` holds a session an earlier version
+  stored to the rows the removed DuckDB reader returned for it
+  (`tests/fixtures/v1_reader_rows.json`).
+- A session that can't be loaded: staging one session runs inside one guard,
+  from reading its document to writing its parquet. A failure the document
+  causes (the SDK refuses it, its text can't be written, the row builder
+  can't place it, a column can't type a value) REFUSES that session. It is
+  left out of every lake table, `session_meta` included, its old rows go
+  with its batch, and every other session loads. `rebuild`, the sink and
+  `verify` carry the refused sessions in their reports as `RefusedSession`
+  (corpus, session id, reason). `lake rebuild` and `ingest` print them and
+  exit 65 `sessions_refused`, `materialize` prints `lake_refused` and stays
+  0, and `lake verify` counts a refused session as a difference, so a lake
+  that lacks a session never verifies clean. A stale lake is rebuilt once,
+  around them. A failure that is the machine's (no memory, no disk, a file
+  that can't be read) raises `SessionStagingError` with the session's id and
+  stops the load, because refusing would refuse every session after it and
+  swap in an empty lake. What is read outside staging still fails its batch:
+  a session's `edges.jsonl`, `loss_report.json` and `meta.json` are read by
+  DuckDB for the whole batch, and a value one of them can't type stops the
+  load. `ATIF_SQL_LAKE_STAGE_WORKERS`
   stages a batch on a spawn-context process pool; the files, and so the
   inserted rows, don't depend on it. A dead process's `.load-<pid>` is swept
   like `.rebuild-<pid>`.
@@ -582,15 +743,12 @@ copy of the queryable rows:
   `catalog.reader.duckdb` READ_ONLY before the sandbox locks the connection,
   then binds the raw relations as views over the lake tables, scoped to the
   requested corpus (`--all-corpora` spans every corpus, and `sessions.corpus`
-  tells them apart). Its file grants name each live data and delete file, never
+  tells them apart): the spine relations over the spine tables, and the four
+  relations the views read as `SELECT`s over those. Its file grants name each live data and delete file, never
   the data directory: with the directory granted, a caller's
   `ducklake_cleanup_old_files` deletes files. With no lake, a stale one, or a
-  corpus the lake doesn't hold, query prints one warning and reads the
-  per-session artifacts as before (`--no-lake` forces that). That fallback
-  parses every trajectory on each run and holds each one in memory, so it's
-  slow on a large corpus, and a full scan of `tool_calls` or `tool_results`
-  there can run out of query memory. That error's hint points at `lake
-  rebuild`. `search` reads the same way, and reads its ranking from the text
+  corpus the lake doesn't hold, query prints one warning and takes the
+  per-session path. `search` reads the same way, and reads its ranking from the text
   index on either path. Each corpus keeps its own embeddings store in its directory,
   and under `--all-corpora` `message_embeddings` is the union of every
   corpus's store (one store for all when `ATIF_SQL_LANCE_URI` pins it). The
@@ -600,39 +758,47 @@ copy of the queryable rows:
   held by two corpora (a copied corpus) matches both corpora's analytics
   rows there.
 - Embed discovery: `atif-sql embed` reads the steps to embed from the lake's
-  `steps` table (primary uuid = `source_uuids[0]`, text = `message`, the
-  store's existing key and text), in the per-session reader's order, so the
+  `steps` table (primary uuid = the first raw record uuid the step kept, which
+  is `source_uuids[0]` in the `steps` view and the step's first `event_ids`
+  entry; text = `message`, the
+  store's existing key and text), a session at a time in step order, so the
   row set and every stored vector stay as they were. Only rows whose uuid a
   lake snapshot inserted or deleted since the last complete run are read:
   `lake_watermark.json` inside the store directory records that run's lake
   position (the corpus's `registered_at` as the lineage, plus the snapshot
   id), the text floor, and the store's row count. A rebuilt lake, expired
   snapshots, a changed floor or a store count that moved outside a run all
-  force a full lake read; no usable lake falls back to the per-session
-  reader. The watermark only moves after a run that read to the end (not to
+  force a full lake read; no usable lake reads every session's steps through
+  the loader (`atif_duck.infrastructure.lake_steps.staged_step_texts`, a
+  batch of sessions at a time). The watermark only moves after a run that read to the end (not to
   a `--limit`) and embedded every row. `embed --prune-orphans` counts stored
   rows whose uuid is no lake step's (dry run unless `--no-dry-run`; the real
   run is refused while sessions are pending a lake write).
-- Analytics: `analyze` reads session data from the lake when the lake holds
-  the corpus (`--no-lake` reads the files). A session is read from the lake
-  only when its `session_meta` row carries the `materialized_at` and
-  `source_mtime_ns` its `meta.json` carries now; any other session (not
-  loaded, left behind by a failed or skipped lake write) is read from its
-  files, so a lagging lake never hands a pipeline an older transcript. Session
-  enumeration and the stored trajectory's mtime bound come from the session
-  directories either way, so the checkpoint sees the same bounds (`corpus
-  slim` keeps each file's mtime for this reason). A lake
-  read that fails mid-run (a rebuild swapped the lake out, or compact removed
-  a file the open attach still names) warns once, and the rest of the run
-  reads files. The reader drops a memoized session whenever its bounds move
+- Analytics: `analyze` reads session data through a `SessionSource` that
+  atif-cli hands it, and atif-analytics holds no trajectory reader of its
+  own. With a lake that holds the corpus the source is the lake
+  (`LakeSessionSource`); with none, or under `--no-lake`, it is
+  `StagedSessionSource`, which stages a few sessions at a time through the
+  loader and reads the same statements over the staged rows. A session is
+  read from the lake only when its `session_meta` row carries the
+  `materialized_at` and `source_mtime_ns` its `meta.json` carries now; any
+  other session (not loaded, left behind by a failed or skipped lake write)
+  is read from its stored document, so a lagging lake never hands a pipeline
+  an older transcript. Session enumeration and the stored document's mtime
+  bound come from the session directories either way, so the checkpoint sees
+  the same bounds (`corpus slim` keeps each file's mtime for this reason). A
+  lake read that fails mid-run (a rebuild swapped the lake out, or compact
+  removed a file the open attach still names) warns once, and the rest of
+  the run reads stored documents. The reader drops a memoized session whenever its bounds move
   between stages. The outputs stay parquet under `analytics/`, not lake tables: they're a few
   small shard directories per corpus that one process appends to, so the lake
   would add a second writer to lock against materialize and a pending ledger
   for a failed sync, and buy no fewer files.
-- Row order and layout: a step's tool calls and results have no ordinal, so
-  their order is insertion order (`rowid`), and the writer inserts the
-  step-level tables (`SOURCE_ORDERED_TABLES`) on one thread, since a parallel
-  partitioned insert interleaves rows. Files are written in small row groups
+- Row order and layout: an action carries its place in its step
+  (`action_index`), and the writer still inserts the two step-level spine
+  tables (`SOURCE_ORDERED_TABLES`) on one thread, since a parallel
+  partitioned insert interleaves rows and a session's rows should sit
+  together. Files are written in small row groups
   (`LAKE_ROW_GROUP_SIZE`), so reading one session touches only the groups
   holding it rather than a month of a corpus. Both are part of the schema
   digest, so a lake written otherwise is stale and the next materialize
@@ -707,6 +873,269 @@ copy of the queryable rows:
   one decoded trajectory at a time, outside that cap. `query` sizes its own cap
   from the cgroup v2 `memory.max` (the tightest one up the cgroup tree) when
   it's lower than what `/proc/meminfo` reports.
+
+### The ATIF v2 spine
+
+The lake's base is the four tables of ATIF v2's warehouse projection,
+`sessions`, `trajectories`, `steps` and `actions`, and a fifth of this
+project's own, `extensions`.
+
+- Where the DDL comes from. `atif_duck/domain/atif_v2/warehouse.sql` is
+  upstream's file byte for byte (harbor-framework/atif, Apache-2.0), with its
+  source URL, commit and sha256 in the package's `__init__`. It is GoogleSQL
+  and does not run on DuckDB, so `scripts/generate_spine_ddl.py` translates
+  it with `sqlglot` into `warehouse.duckdb.sql` and writes each table's columns,
+  as DuckDB reports them, to `spine_columns.json`. Every timestamp column is
+  a `TIMESTAMPTZ`: an ATIF reader accepts any RFC 3339 offset, and DuckDB's
+  plain `TIMESTAMP` drops one. Both generated files are committed.
+  `packages/atif-duck/tests/test_spine_ddl.py` fails when the vendored file's
+  digest moves, when a regenerate differs from what is committed, and when
+  the DDL does not run on the installed DuckDB. Never edit any of the three
+  by hand: replace the vendored file, move the constants, and run
+  `uv run python scripts/generate_spine_ddl.py`.
+- Names. On the query surface the tables are the views `atif_sessions`,
+  `atif_trajectories`, `atif_steps`, `atif_actions` and `atif_extensions`:
+  upstream's columns in upstream's order, then `corpus` and
+  `lake_session_id`. Upstream's own names can't be used there, because
+  `sessions` and `steps` are views every existing query reads. The views bind
+  on both read paths and hold rows only when the query reads the lake
+  (`requires: lake` in `schema` and `examples`).
+- The lake's own columns are all named `lake_*`, so a column a later ATIF
+  minor adds can't collide with one: `lake_step_id` (the step's number across
+  the session, which is `step_id` in the `steps` view, because a v2 `step_id`
+  restarts in every trajectory), `lake_ts` (the owning step's start in UTC),
+  `lake_depth`, `lake_session_root`, `lake_document_path`, and four that make
+  a session out of trajectories. `lake_step_key` and `lake_action_key` are a
+  step's and an action's key: ATIF v2 makes an `event_id`
+  and an `action_id` unique inside one trajectory only, so the key is the id
+  where the session's own steps hold it once and `<trajectory_id>:<id>`
+  otherwise (and for a copied step; a step with no event id is
+  `<trajectory_id>:step-<n>`). A colon in the trajectory id is written
+  `%3A`, so no two keys of a session are equal. An action key is unique in
+  its session and no further, so a join on `tool_use_id` carries
+  `session_id`. A step key is unique in its corpus, because the embedding
+  store keys a vector by it alone: a session `atif-sql ingest` stored keeps
+  its producer's ids, which another session may repeat, so each of its step
+  keys starts with the session's directory name and a colon.
+  `lake_parent_action_key` is the key of the
+  action that spawned a trajectory. `lake_subagent_id` is the nearest
+  trajectory, a step's own or an ancestor, whose `parent_reason` is
+  `subagent`. `lake_spawn_depth` counts the trajectories spawned as
+  subagents on the way up from a trajectory, itself included, and
+  `lake_parent_subagent_id` is the second of them: the `subagents` view's
+  `spawn_depth` and `parent_agent_id` for a trajectory whose producer states
+  neither under this project's extension namespace, read from lineage and
+  never from `trajectory_depth`. `lake_parts` is set on a step its document
+  writes as several steps that state one session number: the whole step's
+  text, event ids and token counts, on the first of them, and NULL on every
+  other step. A trajectory upgraded from ATIF v1 keeps every id as it is:
+  those are the ids its session is embedded and narrated under. Each column
+  is derived at load from the same document.
+- `lake_step_id` is stable for a session the converter wrote, which states
+  each step's number. For an ingested session it is assigned at load, 1, 2, 3
+  and on over the trajectories in the order their records were first read and
+  each one's steps in `step_id` order: it orders a session root first and not
+  by time, and when a trajectory that was read earlier gains a step, every
+  later trajectory's numbers shift. A printed `atif://...#from-to` reference
+  to an ingested session can go stale when the session is ingested again.
+- The lake's spine tables carry upstream's columns, types and order, and not
+  its `NOT NULL` constraints (`trajectory_id`, `step_id`, `source`,
+  `action_id`, `name`, `agent`, `schema_version`): a reader accepts documents
+  the strict schema rejects, and the drift tests compare types and order
+  only.
+- What a document holds is kept, with two stated exceptions. `domain.spine_rows`
+  walks every record beside its table's column types. A key the table has a column or a struct field for
+  goes there, `step.actions[]` becomes `actions` rows with `step_id` and
+  `action_index`, a top-level `extension` record becomes an `extensions` row
+  keyed by its namespace, and a key with no place (a field a later ATIF minor
+  added) becomes an `extensions` row under
+  `io.github.laithalsaadoon.atif-sql.unmapped` that names the record, the
+  path and the value. DuckDB's typed JSON reader skips a key the declared
+  struct lacks without an error, which is why the walk comes first.
+  The `meta` record's members other than `schema_version`, `document_type`
+  and `manifest` are one `extensions` row under
+  `io.github.laithalsaadoon.atif-sql.meta`. The two exceptions: the `meta`
+  record's `manifest` isn't kept, because it's a preview of the file's own
+  records and a stored document is upserted record by record, which would
+  leave it stale; and a record of an unknown type isn't kept, because the
+  `atif` reader removes it before the row builder sees the document.
+  `packages/atif-duck/tests/test_spine_no_drop.py` reads the staged tables
+  back and compares every non-null leaf, the `meta` record's included, over
+  upstream's documents and over documents Hypothesis builds from the column
+  types, and shows the check failing when the router, or the meta row, is
+  taken away.
+- The SDK carries the reader's duties: a document is recognized by its first
+  line and never by its name, a record of an unknown type is skipped, steps
+  may be interleaved across trajectories, and an integer may arrive as a
+  decimal string. The lake's loader reads a corpus's own documents under
+  raised bounds, 128 MiB a line (the specification's floor is 16 MiB) and
+  8 GiB a document. `atif-sql ingest` reads a file from elsewhere under the
+  default bounds of the SDK unless `--raise-limits` is given, stops reading one byte
+  past the bound, and reads back each session's document through the
+  loader's reader before it stores it, so the corpus never holds a document
+  the loader refuses. Sessions are upserted on `session_id`, trajectories on
+  `trajectory_id`, steps on `(trajectory_id, step_id)`. The session key holds
+  no producer: two tools that both write `sess-1` are one session, and where
+  two files of one run hold the same trajectory the later path wins.
+- The v1 ingestion path (`domain.v1_bridge`,
+  `infrastructure.atif_documents.records_from_v1`). `upgrade_v1` is lossless
+  and knows nothing of what the converter keeps in `extra`, so two passes sit
+  around it. Before: the inlined steps of each declared subagent become an
+  embedded v1.7 `subagent_trajectories` entry, under the trajectory that
+  holds the call that spawned it, so the SDK emits child trajectories with
+  their lineage. After: `is_error` reaches `Action.errored`, `exit_code` the
+  canonical overlay, `stop_reason` and `source_uuids` the step's
+  `stop_reason` and `event_ids`, `is_compact_summary` a `compaction`, a
+  nested Codex call its `parent_action_id`, and the working directory and
+  branch `environments`. Nothing leaves the v1 extension. A step keeps the
+  number it had in the flat list (`extensions[...].session_step_id`), so an
+  `atif://` reference and a stored narration still name the same steps. The
+  converter writes v2, and the path stays: a session an earlier version
+  stored takes it, and so does a third party's v1 file.
+- The compatibility relations (`domain.compat`). `v_raw_trajectories`,
+  `v_raw_steps`, `v_raw_tool_calls` and `v_raw_tool_results` are `SELECT`s
+  over the spine, and every view that reads them is unchanged. A column has
+  three sources, read in this order. The member the SDK kept under
+  `com.harborframework.v1`, so a session stored as an ATIF v1 trajectory
+  reads back exactly as it did. Then the typed v2 field. Then, for what ATIF
+  v2 has no typed field for, the member the converter writes under
+  `extensions["io.github.laithalsaadoon.atif-sql"]` on the step, the action,
+  the trajectory or the session: `is_meta`, `origin`, `images`,
+  `interrupted`, `exit_code`, the `agent_id`, `agent_type`, `description`,
+  `link_source`, `spawn_depth` and `parent_agent_id` of a subagent, and the
+  session's `reported_cost_usd`. The module's docstring has the table. The
+  member names are the converter's (`atif_converter.domain.v2`), twinned in
+  `atif_duck.domain.atif_sql_extension` because the two packages may not
+  import each other, and
+  `packages/atif-cli/tests/test_extension_names_twin_pin.py` holds the two
+  together and reads each one back from a document the converter wrote. A
+  document from another tool has none of those members, so those columns are
+  NULL (or false) for it, and `llm_call_count` is 1 for an agent step that
+  states none. What a v2 document derives:
+  `tool_use_id` is `lake_action_key`, and the embedding key, which is also
+  the first entry of `source_uuids`, is `lake_step_key`;
+  `is_sidechain` and `agent_id` follow lineage (`lake_subagent_id`), so a
+  `continuation`, `fork`, `retry` or `rewind` child carries on its parent's
+  thread and isn't a subagent, a subagent is named by the `agent_id` its
+  trajectory states (else its trajectory id), and a session's root is never
+  one (a Codex sub-agent's own session is listed under its parent in
+  `subagents`, and its steps aren't sidechain); `step_id` numbers a
+  session's steps in the order they started when the document states no
+  session-wide number, so a step appended later never renumbers an earlier
+  one; a step a self-contained child copied from its
+  parent (`original_trajectory_id` set) is in `atif_steps` and not in
+  `steps`, `tool_calls` or `tool_results`, so it's counted once;
+  `sessions.total_cost_usd` is the session record's total, else the
+  trajectories' totals summed (NULL when one has none) less the copied
+  steps' cost, and where a copied step has metrics and states no cost, the
+  native steps' cost summed (NULL when one of those states none either); an action with `error` set and no `errored` flag is a failed
+  result, and one with an `end_time` and no output is a result with NULL
+  `content` (the call returned nothing), while a call with none of an
+  output, a flag, an error or an end time has no `tool_results` row; a `data` output part keeps its payload in `content`. A discarded
+  `retry` or `rewind` branch stays in `steps`: the views don't tell an
+  abandoned branch from the one that was kept.
+  `packages/atif-duck/tests/test_compat_views.py` pins by name and type the
+  columns that programs outside this repository select (`CONSUMER_COLUMNS`):
+  change one and that test fails first. It holds on both read paths, over
+  sessions stored either way.
+- Canonical kinds (`domain.canonical_gap`). `todo_events`, `task_creations`,
+  `task_updates`, `skill_invocations` and `subagent_spawns` select a call by
+  `canonical.type`, so a Codex plan (`update_plan`) is a to-do and a Codex
+  `spawn_agent` is a spawn. No view falls back to a tool's name: every
+  session is loaded through the SDK, so every call has been through the
+  overlay. The one name left is `mcp__tasks__task_create` and
+  `mcp__tasks__task_update` in `task_creations` and `task_updates`, which
+  the SDK's table types as `mcp_tool` like any other MCP call. The
+  overlay comes from the SDK's `BuiltinActionNormalizer`, then from
+  atif-sql's rules for the calls it leaves untyped. One rule runs before the
+  SDK's table, for a trajectory whose agent is Codex and no other: a Codex
+  code-mode `exec` is a `script_exec`, not a `shell_command`, and its nested
+  `exec_command` calls are child actions, so a command is counted once.
+  Another producer's `exec` gets what the SDK's table says. The catalog's
+  example mappings for `multi` name code-mode action batches, so
+  `script_exec` departs from the catalog's example on purpose: `multi` would
+  hold the nested calls a second time, and they're rows of their own, linked
+  by `parent_action_id`. Every overlay the loader adds names the table
+  that made it in `canonical.extensions`, and an overlay a producer wrote is
+  never replaced. The stamp names the table that typed the call: the v1
+  ingestion path's second pass then copies a recorded `exit_code` into a
+  `shell_command` or `script_exec` overlay, so an overlay stamped as the
+  SDK table's can hold an exit code that table didn't write. Bump
+  `NORMALIZER_VERSION` with any change to a rule.
+- A session stored as a v2 document and one an earlier version stored as an
+  ATIF v1 trajectory differ in these rows, each because the v2 document says
+  more exactly what the log said. A compaction is a `system` step with
+  `compaction` set, not a user or agent one, and a Codex compaction is one
+  step whichever record holds it. A step the v1 conversion made none of (an
+  API error, a compaction record with no summary, a result that names
+  neither a call nor a tool, a Codex `compacted` or `error` record, a Codex
+  response with no item a step is made of) is a row of `atif_steps` and of
+  no step-level view, and states no number. Each step states the number and
+  the record the ATIF v1 conversion of this release keys it by, so a session
+  converted again keeps its `step_id`, `source_uuids[0]`, embedding keys and
+  `tool_use_id` wherever both conversions make the step, and the step reads
+  the same text. Where a model call ends inside what the v1 conversion read
+  as one step (a Codex turn none of whose responses a usage record or a
+  `token_count` event ends, a Claude Code response on two sibling paths),
+  the document holds that step as several steps that state one number. The
+  step-level relations read them as the one step: the first is the row, its
+  `message` is every part's text joined by a blank line in session order,
+  its `source_uuids` lists every part's records, each of its token columns
+  is the sum over the parts that state it, and `ts`, `model_name` and
+  `llm_call_count` are the first part's, so the step is counted once
+  (`lake_parts` holds the whole step on the first part's row; `atif_steps`
+  keeps each part as written). A step the emitters
+  do not make leaves its number unused: a stored reference to it finds
+  nothing, and the embedding store's row for it is an orphan, which `search`
+  never returns (it joins a hit to its step) and which stays until
+  `atif-sql embed --prune-orphans --no-dry-run` deletes it; an ordinary
+  `embed` run removes none. A session last converted by an earlier release
+  whose step rules differed (a Codex session stored by 0.8.0 or earlier is
+  the known case) can read other step numbers, as after any conversion by a
+  newer converter: a step's primary uuid is kept, so `read --uuid` still
+  finds it, and an `atif://<corpus>/<session>#<from>-<to>` reference made
+  before the upgrade should be checked. Four more
+  things are not kept: the record id of a second result for an answered
+  call, or of a fork's copy of one, is in no step; a Codex `call_id` used
+  twice names its first call; `read --uuid` for a record that holds a result
+  and text answers with the text's step; and the steps a Codex fork copied
+  from its parent thread are rows of `atif_steps` only, while the fork's own
+  steps keep their numbers. One difference of text stays: the
+  `[image sha256:...]` line the v1 conversion ended a prompt's text with is
+  not text, and the image is the step's `images` entry.
+  `packages/atif-cli/tests/test_key_stability.py`
+  holds this over every fixture session, with one table of what differs, and
+  `packages/atif-cli/tests/test_step_text.py` holds that no text a stored
+  document states for a numbered step is missing from `steps.message`.
+  A Claude Code record marked `isMeta` is a step and keeps `is_meta`.
+  A tool result's `content` is the result's own content: the `[stdout]`,
+  `[stderr]`, `[exit_code]`, `[interrupted]`, `[is_image]`, `[metadata]` and
+  `[error]` blocks the v1 conversion appended are gone, so a search of
+  `content` for one of those markers matches nothing
+  (`exit_code`, `interrupted` and `is_error` carry those facts), and so is
+  the image placeholder in a message (the image is a typed part, and
+  `images` names its blob). A result with no call is a `tool_output` action, and a call the log
+  holds no result for has no `tool_results` row. `steps.source_uuids` lists
+  the records the step itself was built from: a tool result's record is
+  named on its call (`atif_actions.event_ids`), and `read --uuid` looks
+  there too, and then in the record's edge, which names the call a record
+  that repeats a result answered.
+  A `<synthetic>` response names no model and counts no model call. A step
+  stamped earlier than the step before it states that step's time and keeps
+  its record's own as `recorded_time` under the step's atif-sql extension; a
+  record before the first dated one takes that record's time, and only a
+  session with no dated record reads `1970-01-01T00:00:00Z`, because ATIF v2
+  requires an event time. An unlabeled Codex `role: user` message is a
+  `system` step only when every text block of it is one whole fragment the
+  harness writes, told the way Codex's own source tells it; a prompt that is
+  an element of the person's own is a `user` step. A Codex usage block that
+  counts its reasoning tokens outside `output_tokens` has them added, and in
+  a rollout with `token_count` events only a response with no item a step is
+  made of is a step that carries its usage. A Codex call id used twice in a
+  session is `<id>#2` the second time. `sessions.trajectory_path` ends in
+  `trajectory.atif.jsonl`. A lake written before this converter schema has
+  another schema digest, so the next `materialize` rebuilds it, and a join
+  of `tool_calls` to `tool_results` is on `(session_id, tool_use_id)`.
 
 ## Agent query workflow
 
@@ -975,8 +1404,9 @@ parameter name, `TABLE_MACRO_NAMES` membership if the DDL is `AS TABLE`, a
 
 ## Conformance
 
-Claude Code's session format, Codex's rollout format and ATIF (the spec, and
-the models and validator vendored from harbor) each change without notice
+Claude Code's session format, Codex's rollout format and ATIF (the spec, the
+models and validator vendored from harbor, and the `atif` SDK whose adapters
+write ATIF v2) each change without notice
 here, and an unknown record type converts without an error: the census counts
 it as `other` and the converter drops it. `conformance/` holds the
 development tool that runs sessions through the whole chain (convert, ATIF
@@ -1092,33 +1522,71 @@ how to read each row, and where each kind of fix goes.
   2.1.354); a release picks by plan and provider, and the other defaults
   reach the row only through `local` sessions.
 - The legs. `shapes` holds the sessions to the allowlist. `convert` runs the
-  converter, the vendored validator, and the price table, and its `values`
-  row checks that the trajectories carry what the sessions held
-  (`atif_conformance/values.py`): over any source no kind of value is missing
+  converter (the v2 use cases `materialize` runs), the validator of the
+  official `atif` SDK as `atif validate --strict` runs it, and the price table, and
+  its `values` row checks that the documents carry what the sessions held,
+  read as one flat list of steps (`atif_conformance/conversion.py`,
+  `atif_conformance/values.py`): over any source no kind of value is missing
   from the whole set, and over a recording each session carries every value
   its scenario scripted. For a Codex sub-agent rollout that states where its
   own history starts, the row also holds the trajectory's user and system
   steps to the rollout's own prompts, counted by the tool's own reader
-  (`scan.own_history`). `atif` holds the vendored models and validator, and
-  the converter's output, to a harbor release installed in a throwaway
-  environment. `engine` loads the trajectories into a temporary corpus and
-  lake, binds every catalog view and macro, runs the derived examples and
-  says which returned no row, compares each trajectory with its rows in
+  (`scan.own_history`). `oracle` converts each session twice, with the
+  ATIF v2 emitters and with the `claude-code` and `codex` adapters the
+  `atif` SDK ships, and holds every difference between the two documents to
+  the classification file (next bullet). `atif` holds the vendored ATIF v1 models and
+  validator, and the ATIF v1 trajectory the converter's v1 use case writes
+  for each session, to a harbor release installed in a throwaway
+  environment. `engine` materializes the sessions into a temporary corpus
+  and lake the way `materialize` does, binds every catalog view and macro,
+  runs the derived examples and says which returned no row, compares each
+  stored document with its rows in
   counts and in values (every message, model name, tool name, call id, and
   text result, as digests), and does the same for trajectories written by
   harbor's own models. The Claude Code fixtures call every tool a view reads
   by name, so over them an example that returns no row is `not-run`: a new
   view over a tool's input needs a fixture session that calls the tool.
+- The oracle's classification, `conformance/oracle_differences.json`. The
+  official adapters are the oracle of the ATIF v2 emitters, and this file is
+  the one list of differences from them that are accepted. An entry has an
+  id (`<agent>/<name>`), a class, and a list under `matchers`. `theirs-wrong` means the
+  official adapter misstates the log, and the entry carries evidence fit for
+  an upstream issue: what the adapter does, its place in the SDK as a file
+  with a line at the release `atif_version` names, plus what the raw log says.
+  `ours-carries-more` means the emitter keeps something the official
+  adapter doesn't write, and the entry names the field. `ours-decides` means
+  neither output is wrong and the emitter decided something the format leaves
+  open, and the entry says what it writes and why, what the adapter writes,
+  and what the emitter's reading gives up. A difference where
+  the emitter is wrong is fixed and never listed. A matcher names a check,
+  a field, and a value for every fact a difference on that field carries
+  (`SIGNATURES` in `atif_conformance/oracle/classification.py`), and matches
+  only a difference with exactly those: it has no pattern syntax. The file
+  is held in both directions, as the allowlist is: a difference no matcher
+  accepts is drift, and over the fixtures a matcher that matched nothing is
+  drift too, so every entry needs a fixture session that shows it. Where
+  this side states a value the official output does not, the matcher holds
+  it to the log: the oracle reads the raw records itself (`oracle/raw.py`)
+  and takes nothing from either converter, and its rule for a Codex harness
+  fragment and its reading of a Codex usage block are copies of the
+  emitter's that tests hold to the emitter's. The
+  converter's oracle tests (`test_v2_claude_code_oracle.py`,
+  `test_v2_codex_oracle.py`) read the same file. Over the `local` source an
+  oracle row prints fields, entry ids, and counts, and never the id of a
+  record.
 - The release watch. `.github/workflows/conformance.yml` runs
   `scripts/conformance_release_watch.py` daily. It compares the releases
-  pinned in `.github/conformance-pins.json` with the ones Claude Code, Codex
-  and harbor have published, and fails when a Codex wire enum writes a name
+  pinned in `.github/conformance-pins.json` with the ones Claude Code, Codex,
+  harbor, and the `atif` SDK have published (the `npm` registry, GitHub
+  releases, and PyPI for `atif`), and fails when a Codex wire enum writes a name
   the allowlist doesn't list. For each release newer than its pin it then
   runs the tool against that release (the `live` source for Claude Code and Codex,
-  the `atif` and `engine` legs for harbor) and puts the drift rows, with
+  the `atif` and `engine` legs for harbor, the `oracle` leg for the `atif`
+  SDK) and puts the drift rows, with
   their `fix_here` lines, in that upstream's issue. A test holds each pin
-  equal to the matching `verified_through`, so the two move in one pull
-  request. On a pull request the workflow runs `mise run conformance:test`
+  equal to the matching `verified_through`, and the `atif` pin equal to the
+  installed SDK and to the classification file's `atif_version`, so they move
+  in one pull request. On a pull request the workflow runs `mise run conformance:test`
   and `mise run conformance:offline`, and only exit 0 passes.
 
 `conformance/tests/test_conformance_known_shapes.py` holds the allowlist and

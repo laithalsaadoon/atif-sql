@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 
-"""atif-embed's ``LakeStepsPort``, implemented over atif-duck's lake.
+"""atif-embed's step readers, implemented over atif-duck.
 
 atif-embed and atif-duck may not import each other, so the composition root
-joins them: :class:`DuckLakeSteps` opens the corpus's steps through
+joins them. :class:`DuckLakeSteps` is atif-embed's ``LakeStepsPort``: it opens
+the corpus's steps through
 :func:`atif_duck.infrastructure.lake_steps.open_lake_steps` and hands them to
-atif-embed in the port's own types. Imported only inside command bodies, so
-the fast paths never load DuckDB.
+atif-embed in the port's own types. :func:`staged_step_texts` is what
+atif-embed reads when no lake holds the corpus: the same rows, staged from
+each session's stored document by the lake's own loader. Imported only inside
+command bodies, so the fast paths never load DuckDB.
 """
 
 from __future__ import annotations
@@ -98,4 +101,24 @@ def lake_steps_port() -> DuckLakeSteps:
     )
 
 
-__all__ = ["DuckLakeSteps", "lake_steps_port"]
+def staged_step_texts(corpus_root: Path, min_chars: int) -> Iterator[tuple[str, str]]:
+    """``(uuid, text)`` for every embeddable step of ``corpus_root``, staged with no lake.
+
+    atif-embed's ``CorpusTextRows`` takes this as its reader. The connection
+    is capped like ``query``'s, and a corpus large enough is staged on the
+    lake loader's process pool.
+    """
+    from atif_cli.app import query_memory_limit_bytes, worker_log_setup
+    from atif_duck.infrastructure.lake_settings import LakeSettings
+    from atif_duck.infrastructure.lake_steps import staged_step_texts as read
+
+    return read(
+        corpus_root,
+        min_chars=min_chars,
+        memory_limit_bytes=query_memory_limit_bytes(),
+        stage_workers=LakeSettings().lake_stage_workers,
+        stage_worker_setup=worker_log_setup,
+    )
+
+
+__all__ = ["DuckLakeSteps", "lake_steps_port", "staged_step_texts"]

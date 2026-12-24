@@ -21,6 +21,8 @@ two CI tests in ``tests/test_duck_views.py``:
 
 from __future__ import annotations
 
+from atif_duck.domain.spine import SPINE_TABLE_NAMES, SPINE_TABLES, SPINE_VIEW_NAMES
+
 # Business-level views emitted by ``atif_duck.infrastructure.registry``.
 # The raw readers (``v_raw_trajectories``, ``v_raw_edges``,
 # ``v_raw_loss_reports``, ``v_raw_meta``) are deliberately absent: they
@@ -50,6 +52,22 @@ VIEW_NAMES: tuple[str, ...] = (
     "user_steps",
     "human_turns",
     "session_outcomes",
+    # The ATIF v2 spine, the lake's base tables: ``atif_sessions``,
+    # ``atif_trajectories``, ``atif_steps``, ``atif_actions``,
+    # ``atif_extensions``. Their columns are not written here: they come from
+    # the DDL generated from upstream's warehouse projection.
+    *SPINE_VIEW_NAMES,
+)
+
+#: The column a spine view ends with: the lake's own key for the session,
+#: which is ``session_id`` in every other view. A v2 document may leave its
+#: ``session_id`` out, so the spine's own ``session_id`` column can be NULL.
+SPINE_SESSION_KEY_COLUMN: str = "lake_session_id"
+
+#: The two columns every spine view carries after upstream's.
+SPINE_VIEW_TRAILING_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("corpus", "VARCHAR"),
+    (SPINE_SESSION_KEY_COLUMN, "VARCHAR"),
 )
 
 # Hand-maintained column schema for every view in :data:`VIEW_NAMES`.
@@ -319,6 +337,13 @@ VIEW_SCHEMA: dict[str, tuple[tuple[str, str], ...]] = {
         ("interrupts", "BIGINT"),
         ("reviewer_blocks", "BIGINT"),
     ),
+    **{
+        SPINE_TABLES[name].view: (
+            *SPINE_TABLES[name].document_columns,
+            *SPINE_VIEW_TRAILING_COLUMNS,
+        )
+        for name in SPINE_TABLE_NAMES
+    },
 }
 
 # The core macros: the ones ``register_macros`` creates over the
@@ -644,6 +669,37 @@ TABLE_MACRO_NAMES: frozenset[str] = frozenset(
 # ---------------------------------------------------------------------------
 
 DESCRIPTIONS: dict[str, str] = {
+    # -- the ATIF v2 spine --------------------------------------------------
+    "atif_sessions": (
+        "ATIF v2 spine: one row per session record a document carried (a standalone "
+        "run has none). The lake's base table, in the columns of ATIF's warehouse "
+        "projection; rows only when the query reads the lake."
+    ),
+    "atif_trajectories": (
+        "ATIF v2 spine: one row per trajectory: a root run, a subagent, a fork, a "
+        "retry. parent_trajectory_id, parent_reason and trajectory_depth are the "
+        "lineage; agent and environments are structs. Rows only when the query reads "
+        "the lake."
+    ),
+    "atif_steps": (
+        "ATIF v2 spine: one row per step, keyed (trajectory_id, step_id). step_id "
+        "restarts in every trajectory; the steps view numbers a session's steps as "
+        "one sequence. content is the list of typed parts and content_text their "
+        "text joined. Rows only when the query reads the lake."
+    ),
+    "atif_actions": (
+        "ATIF v2 spine: one row per action (a tool call with its output), keyed "
+        "(trajectory_id, action_id), action_index its place in the step. "
+        "canonical.type names the kind of call across agents (shell_command, "
+        "file_read, subagent, ...), and action_id is tool_calls.tool_use_id. Rows "
+        "only when the query reads the lake."
+    ),
+    "atif_extensions": (
+        "One row per top-level extension record of an ATIF v2 document, keyed by "
+        "namespace, plus one per value the typed spine tables have no column for "
+        "(namespace io.github.laithalsaadoon.atif-sql.unmapped). Rows only when the "
+        "query reads the lake."
+    ),
     # -- core views ---------------------------------------------------------
     "sessions": (
         "One row per materialized session: which agent wrote it, timing, step "
@@ -661,7 +717,8 @@ DESCRIPTIONS: dict[str, str] = {
     "messages": "Raw-record identity from edges.jsonl: uuid, parent_uuid, type, timestamp.",
     "tool_calls": "One row per tool call: tool_name plus JSON tool_input.",
     "tool_results": (
-        "One row per tool result; join tool_calls USING (tool_use_id). is_error is "
+        "One row per tool result; join tool_calls USING (session_id, tool_use_id): a "
+        "call id names one call of its session, not of the corpus. is_error is "
         "the flag the agent recorded, exit_code the process exit code where the "
         "transcript states one (Claude Code states it only for a failed Bash call), "
         "interrupted is Bash's interrupted flag; NULL means not stated. Inline images "
@@ -680,7 +737,7 @@ DESCRIPTIONS: dict[str, str] = {
     "subagents": (
         "One row per subagent a session spawned: its type, description, and the "
         "Task/Agent call that spawned it (parent_tool_call_id joins tool_calls."
-        "tool_use_id; link_source says whether the agent-*.meta.json sidecar or the "
+        "tool_use_id within the session; link_source says whether the agent-*.meta.json sidecar or the "
         "call's own result supplied it), plus the span and count of its steps. A "
         "Codex sub-agent is a session of its own: its row has the session that "
         "spawned it in session_id (the direct parent, which for a nested sub-agent "
@@ -710,7 +767,8 @@ DESCRIPTIONS: dict[str, str] = {
         "(subtype is the item type; payload.item holds the item). payload is the "
         "record body, cut to 8 KB (payload_bytes = original size, "
         "payload_truncated says whether it was cut). ts is NULL for cost-state and "
-        "mode rows; order by seq. parent_uuid joins steps.source_uuids."
+        "mode rows; order by seq. parent_uuid joins steps.source_uuids, or "
+        "atif_actions.event_ids when its record is a tool result's."
     ),
     "message_embeddings": "Step embeddings from the Lance store: uuid, model, dim, vector.",
     "user_steps": (
