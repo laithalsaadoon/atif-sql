@@ -11,9 +11,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from atif_duck.domain.authorship import configured_prefix_rules
 from atif_duck.domain.text_index import DEFAULT_RESULT_CHARS
 from atif_duck.infrastructure.lake import (
     DEFAULT_LOAD_BATCH_SIZE,
@@ -64,6 +65,19 @@ class LakeSettings(BaseSettings):
     #: its opening and its ending. ``0`` indexes whole results. A change
     #: rebuilds the index on the next materialize.
     text_index_result_chars: int = Field(default=DEFAULT_RESULT_CHARS, ge=0)
+    #: Openings of user-role text this installation's own tooling writes, each
+    #: with the author it is (``ATIF_SQL_AUTHOR_PREFIX_RULES``): a JSON array
+    #: of ``[author, prefix]`` pairs, tried before the built-in table. A rule
+    #: for ``audit_prompt`` is what makes a session a ``turn_audit``. A
+    #: change rebuilds the text index on the next materialize.
+    author_prefix_rules: tuple[tuple[str, str], ...] = ()
+
+    @field_validator("author_prefix_rules")
+    @classmethod
+    def _check_author_prefix_rules(
+        cls, value: tuple[tuple[str, str], ...]
+    ) -> tuple[tuple[str, str], ...]:
+        return configured_prefix_rules(value)
 
 
 __all__ = ["LakeSettings"]

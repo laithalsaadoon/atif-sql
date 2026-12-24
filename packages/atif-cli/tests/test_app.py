@@ -1402,14 +1402,14 @@ class TestQueryResources:
         threads: int,
         memory: str,
     ) -> None:
-        """Finding 1 of the MicroVM review, as the review reproduced it on a workstation.
+        """A small guest's limits, set on every connection the way a sandbox sets them.
 
         ``SET threads=N; SET memory_limit=...`` on every connection before the
-        CLI touches it (the review's shim), plus the same values through the
+        CLI touches it (a shim over ``duckdb.connect``), plus the same values through the
         env so the CLI applies them too. Before the fix the edges reader
         reserved 2 GiB a thread and every query exited 70 out of memory once
-        the glob matched two or more files (measured on main: one file
-        registers, two do not); the readers are now sized from the files.
+        the glob matched two or more files (one file
+        registered, two did not); the readers are now sized from the files.
         """
         import duckdb
 

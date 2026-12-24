@@ -108,7 +108,7 @@ class ModelCard:
     measured prompt length into tokens. The constants below hold each
     family's figure. A Claude family's tokenizer makes more tokens of
     the same text than GPT-6's, so the same transcript counts as more
-    input tokens for a Claude model. Gemini's is not measured.
+    input tokens for a Claude model. Gemini's is set by rule.
     """
 
     family: Family
@@ -141,11 +141,11 @@ class ModelSpec(ModelCard):
 #: GPT-6's long-context step: over 272K input tokens, 2x input and 1.5x output.
 _GPT6_LONG_CONTEXT = 272_000
 
-#: Measured tokenizer densities (see :class:`ModelCard`).
+#: Tokenizer densities, in characters per token (see :class:`ModelCard`).
 _GPT6_CHARS_PER_TOKEN = 3.3
 _CLAUDE55_CHARS_PER_TOKEN = 2.2
-#: An assumption, not a measurement: no Gemini call has been made from this
-#: project. It sits on the conservative side of GPT-6's measured 3.3, so a
+#: Set by rule: no Gemini call has been made from this
+#: project. It sits on the conservative side of GPT-6's figure, so a
 #: dry-run plan estimates more input tokens, and a higher cost, than GPT-6
 #: would for the same transcript.
 _GEMINI_CHARS_PER_TOKEN = 3.0
@@ -294,7 +294,7 @@ _CARDS: tuple[ModelCard, ...] = (
     # Adaptive thinking is always on in both, and the API's default effort
     # is ``medium``; every call here names its effort, so the card's
     # ``high`` is what the host receives. Their tokenizer density is the
-    # family's measured figure, not one measured on these models.
+    # family's figure, not one set for these models.
     #
     # On Amazon Bedrock, Opus 5.6 answers only an account whose data
     # retention mode is ``aws_review`` or one approved for zero data
@@ -330,7 +330,7 @@ _CARDS: tuple[ModelCard, ...] = (
     # at platform.claude.com/docs/en/about-claude/models/overview,
     # /about-claude/pricing, /build-with-claude/effort and
     # /build-with-claude/structured-outputs. Its tokenizer density is the
-    # family's measured figure, not one measured on this model: the pricing
+    # family's figure, not one set for this model: the pricing
     # page puts every Claude model from 4.7 on under one tokenizer.
     ModelCard(
         family="anthropic",

@@ -35,7 +35,10 @@ SQL_MARKER = re.compile(
 )
 
 #: Calls whose RESULT is SQL-safe whatever the argument was.
-SANITIZERS = frozenset({"sql_literal", "int", "float"})
+#: ``step_author_case_sql`` takes the author rules an installation configures
+#: and writes each author and prefix through ``sql_literal``; its own body is
+#: audited where it is defined, and ``test_authorship.py`` plants a quote.
+SANITIZERS = frozenset({"sql_literal", "int", "float", "step_author_case_sql"})
 
 #: Calls that produce SQL text from their (trusted) arguments.
 #: ``session_outcomes_select`` is the authorship module's query builder, which

@@ -781,7 +781,7 @@ class TestHostAnswers:
         anyio.run(lambda: provider.classify_structured(system="系統", prompt=prompt, schema=Triage))
         assert provider.usage.summary()["input_tokens"] >= len(prompt) + len("系統")
 
-    def test_the_estimate_is_never_below_the_models_measured_density(self):
+    def test_the_estimate_is_never_below_the_models_own_density(self):
         """Claude's 2.2 characters per token is denser than three bytes per token."""
         reply = anthropic_reply() | {"usage": {"input_tokens": 0, "output_tokens": 0}}
         provider = wire_provider("anthropic:claude-haiku-5-5", Wire((200, reply)))

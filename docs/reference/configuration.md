@@ -11,7 +11,7 @@ file, and that line wins over the default.
 
 - **A `.env` file in the working directory is read.** The five settings classes each set
   `env_file=".env"` (`packages/atif-corpus/src/atif_corpus/infrastructure/settings.py:93`,
-  `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:39`,
+  `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:40`,
   `packages/atif-embed/src/atif_embed/infrastructure/settings.py:140`,
   `packages/atif-models/src/atif_models/infrastructure/settings.py:50`,
   `packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:73`). A project whose
@@ -60,7 +60,7 @@ Fields of `CorpusSettings`, `packages/atif-corpus/src/atif_corpus/infrastructure
 
 ## The lake
 
-Fields of `LakeSettings`, `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:36-66`.
+Fields of `LakeSettings`, `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:37-80`.
 The defaults for the batch sizes, the workers and the lock are at
 `packages/atif-duck/src/atif_duck/infrastructure/lake.py:150-165`.
 
@@ -74,6 +74,7 @@ The defaults for the batch sizes, the workers and the lock are at
 | `ATIF_SQL_LAKE_LOCK_TIMEOUT_SECONDS` | `600` | Seconds a lake writer waits for another writer before it gives up. | `materialize`, `lake rebuild`, `lake compact` |
 | `ATIF_SQL_LAKE_EXPIRE_DAYS` | `30` | Age in days past which `lake compact` expires a snapshot. `--expire-older-than-days` overrides it. | `lake compact` |
 | `ATIF_SQL_TEXT_INDEX_RESULT_CHARS` | `2000` | The most characters of one tool result that the text index reads, the index `search` ranks. The note under the table has the rest. | `materialize`, `lake rebuild`, `lake compact`, `lake verify`, `status`, `lake status`, `search` |
+| `ATIF_SQL_AUTHOR_PREFIX_RULES` | No rules | Openings of user-role text that your own tooling writes, each with the author it is, as a JSON array of `[author, prefix]` pairs. The note under the table has the rest. | `query`, `find`, `sessions`, `search`, `analyze`, and the commands that write the text index |
 
 **`ATIF_SQL_TEXT_INDEX_RESULT_CHARS`.** A longer result is indexed by its opening (three quarters of
 the cap, less the line break that joins the two) and its ending (one quarter): 1,499 and 500
@@ -83,6 +84,26 @@ next `materialize` rebuilds it. Set it where every command that writes the lake 
 the crontab and the shell together: a pass that reads another value rebuilds the whole index.
 Messages and tool arguments are always indexed whole, apart from a run of letters and digits longer
 than 255 characters, which the index drops.
+
+**`ATIF_SQL_AUTHOR_PREFIX_RULES`.** `step_author` decides who wrote a user-role step by how its text
+opens. The built-in table holds the openings Claude Code and Codex write themselves: hook feedback,
+task notifications, command wrappers, context injections. Text that your own tooling puts in the
+user role is in no table until you name it here. The usual case is a hook that starts a second
+session to audit a turn: name the opening of its prompt, and each such session becomes a
+`turn_audit`, the kind `find`, `sessions` and `search` leave out by default and `analyze` reviews
+as an audit.
+
+```sh
+export ATIF_SQL_AUTHOR_PREFIX_RULES='[["audit_prompt", "Audit the turn below"]]'
+```
+
+Each pair is an author (`human`, `stop_hook`, `task_notification`, `harness` or `audit_prompt`) and
+the text a message opens with once its leading whitespace is stripped. Your rules are tried in the
+order written, before the built-in ones. No built-in rule gives `audit_prompt`, so with no such
+rule here no session is a `turn_audit`. A value that is not an array of such pairs is refused before
+any session is read. The text index records the rules it was built with, so a change makes it
+`behind` and the next `materialize` rebuilds it; set the variable where every command reads it, the
+crontab and the shell together.
 
 ## Embeddings
 
@@ -284,7 +305,7 @@ stages that read transcripts.
 ## The command line
 
 Read by the CLI from the process environment
-(`packages/atif-cli/src/atif_cli/app.py:210-224`, `packages/atif-cli/src/atif_cli/app.py:4421-4431`).
+(`packages/atif-cli/src/atif_cli/app.py:210-224`, `packages/atif-cli/src/atif_cli/app.py:4434-4444`).
 
 | Variable | Default | What it controls | Read by |
 | --- | --- | --- | --- |
@@ -330,7 +351,7 @@ crontab. These are the exceptions:
 - **A ceiling set in the crontab doesn't bound the `llm` lane.** `ATIF_SQL_LLM_MAX_SESSIONS_PER_RUN`
   and `ATIF_SQL_LLM_MAX_COST_USD_PER_RUN` change nothing there. The script passes
   `--max-sessions 1000000 --max-cost-usd 1000000` (`scripts/atif-sql-refresh.sh:949`), and a flag
-  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:3092-3095`). The script has no
+  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:3102-3105`). The script has no
   setting for either number. To bound the lane, change the two numbers on that line in your copy of
   the script, or leave the `llm` line out of the crontab and schedule `analyze` yourself with the
   ceiling on the line. The [`cron`](cli.md#cron) section shows such a line.
@@ -471,13 +492,13 @@ on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
 
 One exit comes from cyclopts and not from a command: a usage error it refuses, such as an unknown
 option, prints the cyclopts error panel and exits `64`
-(`packages/atif-cli/src/atif_cli/app.py:4611-4615`). A setting that fails validation exits `64` too, as `invalid_input` on one line
+(`packages/atif-cli/src/atif_cli/app.py:4624-4628`). A setting that fails validation exits `64` too, as `invalid_input` on one line
 that names the variable and the values it takes, such as `ATIF_SQL_AGENT=claude` or an unknown
-`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:4492-4546`, `:4616-4621`). The line gives the length of the value it
+`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:4505-4559`, `:4629-4634`). The line gives the length of the value it
 refused in place of the value, because a variable can hold a secret by mistake and the refresh
 script appends stderr to a log file. The exception is a value that is one of the words the
 setting lists as its choices, such as `anthropic` for `ATIF_SQL_LLM_FAMILY`: it is public, and
-the line keeps it (`:4456-4483`). Exit `1` is an uncaught Python exception with a traceback,
+the line keeps it (`:4469-4496`). Exit `1` is an uncaught Python exception with a traceback,
 and a defect to report.
 
 ## See also

@@ -350,7 +350,7 @@ def _codex_records_with_images_and_failures() -> list[dict[str, Any]]:
     )
     extra: list[dict[str, Any]] = [
         {
-            "timestamp": "2026-09-11T17:27:02.310Z",
+            "timestamp": "2026-09-11T12:00:02.310Z",
             "type": "response_item",
             "payload": {
                 "type": "function_call",
@@ -360,7 +360,7 @@ def _codex_records_with_images_and_failures() -> list[dict[str, Any]]:
             },
         },
         {
-            "timestamp": "2026-09-11T17:27:02.320Z",
+            "timestamp": "2026-09-11T12:00:02.320Z",
             "type": "response_item",
             "payload": {
                 "type": "function_call_output",
@@ -369,7 +369,7 @@ def _codex_records_with_images_and_failures() -> list[dict[str, Any]]:
             },
         },
         {
-            "timestamp": "2026-09-11T17:27:02.330Z",
+            "timestamp": "2026-09-11T12:00:02.330Z",
             "type": "response_item",
             "payload": {
                 "type": "function_call",
@@ -379,7 +379,7 @@ def _codex_records_with_images_and_failures() -> list[dict[str, Any]]:
             },
         },
         {
-            "timestamp": "2026-09-11T17:27:02.340Z",
+            "timestamp": "2026-09-11T12:00:02.340Z",
             "type": "response_item",
             "payload": {
                 "type": "function_call_output",
@@ -388,7 +388,7 @@ def _codex_records_with_images_and_failures() -> list[dict[str, Any]]:
             },
         },
         {
-            "timestamp": "2026-09-11T17:27:02.350Z",
+            "timestamp": "2026-09-11T12:00:02.350Z",
             "type": "event_msg",
             "payload": {
                 "type": "item_completed",
@@ -440,7 +440,7 @@ class TestCodex:
 # Codex code mode: one ``exec`` script, many nested tool calls
 # ---------------------------------------------------------------------------
 
-_TS = "2026-09-11T17:27:02.{:03d}Z"
+_TS = "2026-09-11T12:00:02.{:03d}Z"
 
 
 class _Rollout:

@@ -103,7 +103,7 @@ KEPT: list[dict[str, Any]] = [
         "08",
         "compact_boundary",
         content="Conversation compacted",
-        compactMetadata={"trigger": "auto", "preTokens": 467728},
+        compactMetadata={"trigger": "auto", "preTokens": 400000},
     ),
     _system(
         "s-4",

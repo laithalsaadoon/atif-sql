@@ -72,11 +72,8 @@ from atif_duck.domain.text_index import (
     DEFAULT_RESULT_CHARS,
     DELETE_CORPUS_SQL,
     DELETE_SESSIONS_SQL,
-    EXPECTED_HASH_SQL,
     INDEX_NAME,
     INDEX_OPTIONS_SQL,
-    INSERT_CORPUS_SQL,
-    INSERT_SESSIONS_SQL,
     LAKE_CORPORA_SQL,
     PASSAGES_DATASET,
     SET_SYNC_SESSIONS_SQL,
@@ -92,7 +89,10 @@ from atif_duck.domain.text_index import (
     SyncPlan,
     TextIndexIdentity,
     TextIndexState,
+    expected_hash_sql,
     identity_matches,
+    insert_corpus_sql,
+    insert_sessions_sql,
     parse_state,
     passage_params,
     plan_sync,
@@ -177,9 +177,15 @@ class TextIndexLayout:
 
 @dataclass(frozen=True, slots=True)
 class TextIndexConfig:
-    """How a writer builds passages (``ATIF_SQL_TEXT_INDEX_RESULT_CHARS``)."""
+    """How a writer builds passages.
+
+    ``ATIF_SQL_TEXT_INDEX_RESULT_CHARS`` and ``ATIF_SQL_AUTHOR_PREFIX_RULES``:
+    the rules decide each passage's ``kind``, so a change of either rebuilds
+    the index.
+    """
 
     result_chars: int = DEFAULT_RESULT_CHARS
+    author_prefix_rules: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -398,7 +404,9 @@ class _Work:
 
 
 def _load_corpus(con: duckdb.DuckDBPyConnection, corpus: str, config: TextIndexConfig) -> None:
-    con.execute(INSERT_CORPUS_SQL, passage_params(corpus, config.result_chars)).fetchall()
+    con.execute(
+        insert_corpus_sql(config.author_prefix_rules), passage_params(corpus, config.result_chars)
+    ).fetchall()
 
 
 def _sweep_staging(layout: TextIndexLayout) -> None:
@@ -449,7 +457,7 @@ def _state(
     position: _LakePosition, config: TextIndexConfig, counts: dict[str, int]
 ) -> TextIndexState:
     return TextIndexState(
-        identity=TextIndexIdentity.current(config.result_chars),
+        identity=TextIndexIdentity.current(config.result_chars, config.author_prefix_rules),
         snapshot_id=position.snapshot_id,
         corpora=dict(position.corpora),
         passages={name: counts.get(name, 0) for name in sorted(position.corpora)},
@@ -487,7 +495,10 @@ def _apply(
             continue
         con.execute(SET_SYNC_SESSIONS_SQL, [ids])
         con.execute(DELETE_SESSIONS_SQL, [corpus]).fetchall()
-        con.execute(INSERT_SESSIONS_SQL, passage_params(corpus, config.result_chars)).fetchall()
+        con.execute(
+            insert_sessions_sql(config.author_prefix_rules),
+            passage_params(corpus, config.result_chars),
+        ).fetchall()
         work.sessions += len(ids)
         work.wrote = True
     if work.wrote:
@@ -541,6 +552,7 @@ def sync_text_index_locked(
             plan = plan_sync(
                 state,
                 result_chars=config.result_chars,
+                author_prefix_rules=config.author_prefix_rules,
                 lake_corpora=position.corpora,
                 snapshot_id=position.snapshot_id,
                 oldest_snapshot_id=position.oldest_snapshot_id,
@@ -711,6 +723,7 @@ def _lag(state: TextIndexState, position: _LakePosition, config: TextIndexConfig
     plan = plan_sync(
         state,
         result_chars=config.result_chars,
+        author_prefix_rules=config.author_prefix_rules,
         lake_corpora=position.corpora,
         snapshot_id=position.snapshot_id,
         oldest_snapshot_id=position.oldest_snapshot_id,
@@ -737,7 +750,7 @@ def text_index_lag(
     state = read_state(TextIndexLayout.under(lake_root))
     if state is None:
         return None
-    if not identity_matches(state, config.result_chars):
+    if not identity_matches(state, config.result_chars, config.author_prefix_rules):
         return _OTHER_SETTINGS
     return _lag(state, _read_position(con), config)
 
@@ -751,7 +764,7 @@ def _judge(
     """``(state, note, lake snapshot)`` for a dataset that exists and can be loaded."""
     import duckdb
 
-    if not identity_matches(state, config.result_chars):
+    if not identity_matches(state, config.result_chars, config.author_prefix_rules):
         return STATE_BEHIND, _OTHER_SETTINGS, None
     try:
         position = _attach_lake(con, lake)
@@ -877,7 +890,9 @@ def verify_text_index(
         _attach_text(con, layout.text_dir)
         for corpus in sorted(corpora if corpora is not None else position.corpora):
             expected = _session_hashes(
-                con, EXPECTED_HASH_SQL, passage_params(corpus, config.result_chars)
+                con,
+                expected_hash_sql(config.author_prefix_rules),
+                passage_params(corpus, config.result_chars),
             )
             stored = _session_hashes(con, STORED_HASH_SQL, [corpus])
             for session_id in sorted(set(expected) | set(stored)):

@@ -162,7 +162,7 @@ def test_steps_token_columns_including_cache_creation(
         "llm_call_count FROM steps WHERE session_id = ? AND step_id = 5",
         [SESSION_IDS[0]],
     ).fetchone()
-    assert row == (63073, 396, 60118, 2953, 1)
+    assert row == (63002, 350, 60000, 3000, 1)
 
 
 def test_steps_sidechain_and_compact_flags(con: duckdb.DuckDBPyConnection) -> None:
@@ -343,7 +343,7 @@ def test_skill_invocations_both_shapes(con: duckdb.DuckDBPyConnection) -> None:
     ).fetchall()
     assert rows == [
         ("slash_command", "foo", "--fast now"),
-        ("tool", "personal-plugins:erpaval", "implement the duck views"),
+        ("tool", "example-plugin:build", "implement the duck views"),
     ]
 
 
@@ -352,8 +352,8 @@ def test_skill_usage_builtin_heuristic(con: duckdb.DuckDBPyConnection) -> None:
         "SELECT skill_id, skill_name, plugin, is_builtin FROM skill_usage ORDER BY skill_id"
     ).fetchall()
     assert rows == [
+        ("example-plugin:build", "build", "example-plugin", False),
         ("foo", "foo", None, True),
-        ("personal-plugins:erpaval", "erpaval", "personal-plugins", False),
     ]
 
 
@@ -474,13 +474,13 @@ def test_cost_estimate_positive_and_prefix_matched(
     assert user_steps is not None
     assert user_steps[0] == 1
     # Session 1 is all claude-opus-4-6 at (5.0, 25.0). Its four agent steps sum
-    # to 97,953 uncached input and 1,244 completion tokens, so the estimate is
-    # (97953 * 5.0 + 1244 * 25.0) / 1e6. Asserted EXACTLY, not merely positive:
+    # to 98,006 uncached input and 1,170 completion tokens, so the estimate is
+    # (98006 * 5.0 + 1170 * 25.0) / 1e6. Asserted EXACTLY, not merely positive:
     # a positivity check passes at any rate, so a 20x error on the one model
     # every cost test exercises would go unseen.
     opus = con.execute("SELECT est_cost_usd FROM cost_estimate(?)", [SESSION_IDS[0]]).fetchone()
     assert opus is not None
-    assert opus[0] == pytest.approx(0.520865)
+    assert opus[0] == pytest.approx(0.51928)
 
 
 def test_cost_estimate_reports_unpriced_steps(corpus_root: Path) -> None:
@@ -717,10 +717,10 @@ def test_subagent_fanout_counts_spawns(con: duckdb.DuckDBPyConnection) -> None:
 
 def test_skill_rank_and_source_mix(con: duckdb.DuckDBPyConnection) -> None:
     rank = con.execute("SELECT skill_id, n FROM skill_rank(36500)").fetchall()
-    assert set(rank) == {("foo", 1), ("personal-plugins:erpaval", 1)}
+    assert set(rank) == {("foo", 1), ("example-plugin:build", 1)}
     # skill_source_mix excludes builtins — only the plugin skill remains.
     mix = con.execute("SELECT skill_id, n_tool, n_slash FROM skill_source_mix(36500)").fetchall()
-    assert mix == [("personal-plugins:erpaval", 1, 0)]
+    assert mix == [("example-plugin:build", 1, 0)]
 
 
 # ---------------------------------------------------------------------------

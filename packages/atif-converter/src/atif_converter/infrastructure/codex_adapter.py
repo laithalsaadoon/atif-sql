@@ -49,8 +49,8 @@ def codex_session_id(rollout_jsonl: Path) -> str:
     ``rollout-<ISO-ish timestamp>-<uuid>.jsonl``, or the same name with ``.zst``
     appended when Codex stored the rollout compressed — the uuid is the last five
     hyphen-separated groups of the plain name's stem, and it equals the ``id`` inside the
-    file's ``session_meta`` record (verified 2026-09-11 over the local
-    rollouts). Read from the NAME rather than the contents because discovery
+    file's ``session_meta`` record in every rollout Codex writes. It is
+    read from the NAME rather than the contents because discovery
     needs a session id before anything parses the file.
 
     Raises

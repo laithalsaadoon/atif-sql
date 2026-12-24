@@ -212,7 +212,7 @@ class TestViewsBind:
     def test_a_view_whose_ddl_names_a_missing_column_is_drift_naming_the_view(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        def broken(connection: duckdb.DuckDBPyConnection) -> None:
+        def broken(connection: duckdb.DuckDBPyConnection, *_rules: object) -> None:
             connection.execute(
                 "CREATE OR REPLACE VIEW user_steps AS SELECT no_such_column FROM steps"
             )
@@ -242,7 +242,7 @@ class TestViewsBind:
     ) -> None:
         real = authorship.register_authorship
 
-        def narrowed(connection: duckdb.DuckDBPyConnection) -> None:
+        def narrowed(connection: duckdb.DuckDBPyConnection, *_rules: object) -> None:
             real(connection)
             connection.execute(
                 "CREATE OR REPLACE VIEW session_outcomes AS SELECT session_id FROM sessions"
@@ -261,7 +261,7 @@ class TestViewsBind:
     ) -> None:
         real = authorship.register_authorship
 
-        def narrowed(connection: duckdb.DuckDBPyConnection) -> None:
+        def narrowed(connection: duckdb.DuckDBPyConnection, *_rules: object) -> None:
             real(connection)
             connection.execute("CREATE OR REPLACE VIEW sessions AS SELECT session_id FROM steps")
 

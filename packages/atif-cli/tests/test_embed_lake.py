@@ -663,7 +663,7 @@ class TestSearchOverTheLake:
                     None,
                     audit,
                     "2026-08-22T00:03:00Z",
-                    "You are auditing an agent turn for integrity. Transcript: a long question",
+                    "Audit this turn for integrity. Transcript: a long question",
                 ),
                 _assistant(
                     "d-a1",

@@ -373,9 +373,9 @@ class TestPreTextHashStore:
 
     ``get_embedded_hashes`` maps every pre-stamp row to a sentinel that can
     never equal a real blake2b digest, so the discovery anti-join re-picks
-    every row as stale and the store heals itself incrementally — the
-    2026-08-24 destroy-and-rebuild (~3.4M vectors of Cohere spend and a
-    search outage across both production corpora) is the behavior this class
+    every row as stale and the store heals itself incrementally. A
+    destroy-and-rebuild, which pays to embed every vector again and leaves
+    search empty until it finishes, is the behavior this class
     forbids.
     """
 

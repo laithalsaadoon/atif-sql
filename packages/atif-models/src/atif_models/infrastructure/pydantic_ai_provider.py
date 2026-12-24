@@ -1483,7 +1483,7 @@ class PydanticAiStructuredProvider:
         the cost ceiling and the usage line. A host can leave out all of its
         usage, or the input alone. What is known is the text that went out
         and the text that came back. Each is measured in UTF-8 bytes and
-        divided by the smaller of the model's measured characters per token
+        divided by the smaller of the model's characters per token
         and :data:`_ESTIMATE_BYTES_PER_TOKEN`: a character count would
         under-count kanji and kana, which run about a token each, some three
         times over. A side the host did report is kept as it is.

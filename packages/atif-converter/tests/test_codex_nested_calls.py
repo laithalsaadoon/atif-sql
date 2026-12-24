@@ -23,7 +23,7 @@ from atif_converter.application.convert_codex import convert_codex_and_audit
 from atif_converter.domain import result_signals
 from atif_converter.infrastructure.codex_converter import convert_codex_rollout
 
-_TS = "2026-09-11T17:27:02.{:03d}Z"
+_TS = "2026-09-11T12:00:02.{:03d}Z"
 
 
 class _Rollout:
@@ -181,8 +181,8 @@ def _one_script() -> _Rollout:
     rollout.mcp("exec-m1", "store", "db_query", {"sql": "SELECT 1"}, text='[{"1":1}]')
     rollout.mcp(
         "exec-m2",
-        "gateway",
-        "web-retrieval_read_url",
+        "fetch",
+        "read_url",
         {"url": "https://example.com/missing"},
         text="Upstream HTTP error: 404 Not Found",
         is_error=True,
@@ -215,7 +215,7 @@ class TestNestedCalls:
             },
             {
                 "tool_call_id": "exec-m2",
-                "function_name": "mcp__gateway__web-retrieval_read_url",
+                "function_name": "mcp__fetch__read_url",
                 "arguments": {"url": "https://example.com/missing"},
                 "extra": {"nested_in": "call_exec", "via": "exec", "duration_ms": 1000.5},
             },

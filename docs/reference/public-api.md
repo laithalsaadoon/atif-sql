@@ -478,7 +478,7 @@ searched for corpora, the two batch sizes, the staging workers, the writer lock 
 snapshot expiry, and how much of a tool result the text index reads.
 [Configuration](configuration.md#the-lake) lists each variable.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:36-66`
+`packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:37-67`
 
 ### `LlmSettings`
 
@@ -576,7 +576,7 @@ The console-script entry point behind the `atif-sql` command; it replaces loguru
 with WARNING-and-up (`ATIF_SQL_LOG_LEVEL` widens it) so routine reads keep stderr quiet, then hands
 off to the cyclopts app and turns a cyclopts usage error into exit `64`.
 
-`packages/atif-cli/src/atif_cli/app.py:4571-4621`
+`packages/atif-cli/src/atif_cli/app.py:4584-4634`
 
 ### `MaterializationReport`
 
@@ -679,7 +679,7 @@ its family, its size class, its name, USD-per-1M-token prices that may be `None`
 inference-profile id or the vendor's own id.
 Past `long_context_threshold` input tokens the vendor bills the whole request at `long_pricing_in`
 and `long_pricing_out`, and `None` means one rate across the window. `chars_per_token` is the
-family's characters per token on rendered transcripts, measured for GPT-6 and Claude 5.5 and an
+family's characters per token on rendered transcripts, set per family for GPT-6 and Claude 5.5 and an
 assumption for Gemini, which the dry-run plans use to turn a prompt length into tokens.
 
 `packages/atif-models/src/atif_models/domain/registry.py:81-138`
@@ -874,6 +874,7 @@ def register(
     stage_workers: int = 1,
     stage_worker_setup: Callable[[], None] | None = None,
     stage_dir: Path | None = None,
+    author_prefix_rules: Sequence[tuple[str, str]] = (),
 ) -> RawSources:
 ```
 
@@ -890,8 +891,11 @@ names, and loads their rows into TEMP tables (`register_raw` has the parameters)
 O(sessions) per connection, so a caller should reuse one connection per process, name the
 sessions a command needs, and read a whole corpus through the lake. With `lake`, a `LakeReader`,
 the raw relations are views over the lake's tables and nothing loads eagerly.
+`author_prefix_rules` is the installation's own author rules, what
+`ATIF_SQL_AUTHOR_PREFIX_RULES` holds: `step_author` tries them before its built-in table, and a
+session is a `turn_audit` only where one of them gives `audit_prompt`.
 
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2220-2358`
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2220-2363`
 
 ### `register_macros`
 

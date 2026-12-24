@@ -125,7 +125,13 @@ class _RowReader(Protocol):
     def tool_results(self, session_ids: Sequence[str]) -> list[tuple[Any, ...]]: ...
 
 
-def _turns(reader: _RowReader, in_lake: Sequence[str]) -> dict[str, list[StepEvent]]:
+#: The installation's own author rules (``ATIF_SQL_AUTHOR_PREFIX_RULES``).
+AuthorRules = tuple[tuple[str, str], ...]
+
+
+def _turns(
+    reader: _RowReader, in_lake: Sequence[str], author_rules: AuthorRules = ()
+) -> dict[str, list[StepEvent]]:
     """Each session's steps without tool payloads, error flags included, from a reader's rows."""
     errors = reader.error_steps(in_lake)
     grouped: dict[str, list[StepEvent]] = defaultdict(list)
@@ -154,12 +160,15 @@ def _turns(reader: _RowReader, in_lake: Sequence[str]) -> dict[str, list[StepEve
                 agent_id=agent_id,
                 origin=origin,
                 is_meta=bool(meta),
+                author_prefix_rules=author_rules,
             )
         )
     return {sid: grouped.get(sid, []) for sid in in_lake}
 
 
-def _steps(reader: _RowReader, in_lake: Sequence[str]) -> dict[str, list[StepEvent]]:
+def _steps(
+    reader: _RowReader, in_lake: Sequence[str], author_rules: AuthorRules = ()
+) -> dict[str, list[StepEvent]]:
     """Each session's steps with every tool call and result, in source order, from a reader's rows."""
     calls: dict[tuple[str, int], list[tuple[str | None, object]]] = defaultdict(list)
     call_ids: dict[tuple[str, int], list[str | None]] = defaultdict(list)
@@ -198,6 +207,7 @@ def _steps(reader: _RowReader, in_lake: Sequence[str]) -> dict[str, list[StepEve
                 tool_call_ids=call_ids.get(key, ()),
                 origin=origin,
                 is_meta=bool(meta),
+                author_prefix_rules=author_rules,
             )
         )
     return {sid: grouped.get(sid, []) for sid in in_lake}
@@ -218,9 +228,12 @@ class StagedSessionSource:
     steps_batch_size: int = STEPS_BATCH_SIZE
     turns_are_complete: bool = False
 
-    def __init__(self, reader: StagedSessionReader, corpus_root: Path) -> None:
+    def __init__(
+        self, reader: StagedSessionReader, corpus_root: Path, author_rules: AuthorRules = ()
+    ) -> None:
         self._reader = reader
         self._sessions_dir = corpus_root / "sessions"
+        self._author_rules = author_rules
 
     @classmethod
     def open(
@@ -230,6 +243,7 @@ class StagedSessionSource:
         memory_limit_bytes: int | None = None,
         stage_workers: int = 1,
         stage_worker_setup: Callable[[], None] | None = None,
+        author_rules: AuthorRules = (),
     ) -> StagedSessionSource:
         """A source over ``corpus_root``'s sessions; nothing is staged until a stage reads."""
         from atif_duck.infrastructure.lake_sessions import StagedSessionReader
@@ -240,7 +254,7 @@ class StagedSessionSource:
             stage_workers=stage_workers,
             stage_worker_setup=stage_worker_setup,
         )
-        return cls(reader, corpus_root)
+        return cls(reader, corpus_root, author_rules)
 
     def close(self) -> None:
         """Release the reader's connection."""
@@ -260,11 +274,11 @@ class StagedSessionSource:
 
     def load_turns(self, session_ids: Sequence[str]) -> dict[str, list[StepEvent]]:
         """Each session's steps without tool payloads, error flags included."""
-        return _turns(self._reader, list(session_ids))
+        return _turns(self._reader, list(session_ids), self._author_rules)
 
     def load_steps(self, session_ids: Sequence[str]) -> dict[str, list[StepEvent]]:
         """Each session's steps with every tool call and result, in source order."""
-        return _steps(self._reader, list(session_ids))
+        return _steps(self._reader, list(session_ids), self._author_rules)
 
     def subagents(self, session_id: str) -> list[SubagentRef]:
         """The session's declared subagents."""
@@ -292,11 +306,16 @@ class LakeSessionSource:
     turns_are_complete: bool = False
 
     def __init__(
-        self, reader: LakeSessionReader, corpus_root: Path, files: StagedSessionSource
+        self,
+        reader: LakeSessionReader,
+        corpus_root: Path,
+        files: StagedSessionSource,
+        author_rules: AuthorRules = (),
     ) -> None:
         self._reader = reader
         self._sessions_dir = corpus_root / "sessions"
         self._files = files
+        self._author_rules = author_rules
         self._current: set[str] | None = None
         #: Sessions the last enumeration found on disk but read from files.
         self.from_files: tuple[str, ...] = ()
@@ -312,6 +331,7 @@ class LakeSessionSource:
         memory_limit_bytes: int | None = None,
         stage_workers: int = 1,
         stage_worker_setup: Callable[[], None] | None = None,
+        author_rules: AuthorRules = (),
     ) -> LakeSessionSource | LakeUnavailable:
         """Attach the lake for ``corpus_root``, or return why it cannot serve it."""
         from atif_duck.infrastructure.lake_sessions import LakeSessionReader
@@ -324,8 +344,9 @@ class LakeSessionSource:
             memory_limit_bytes=memory_limit_bytes,
             stage_workers=stage_workers,
             stage_worker_setup=stage_worker_setup,
+            author_rules=author_rules,
         )
-        return cls(reader, corpus_root, files)
+        return cls(reader, corpus_root, files, author_rules)
 
     def close(self) -> None:
         """Release the lake connection and the staged reader's."""
@@ -395,7 +416,7 @@ class LakeSessionSource:
         """Each session's steps without tool payloads, error flags included."""
         in_lake, on_disk = self._split(session_ids)
         try:
-            from_lake = _turns(self._reader, in_lake)
+            from_lake = _turns(self._reader, in_lake, self._author_rules)
         except LakeReadError as exc:
             self._fail(exc)
             from_lake, on_disk = {}, list(session_ids)
@@ -407,7 +428,7 @@ class LakeSessionSource:
         """Each session's steps with every tool call and result, in source order."""
         in_lake, on_disk = self._split(session_ids)
         try:
-            from_lake = _steps(self._reader, in_lake)
+            from_lake = _steps(self._reader, in_lake, self._author_rules)
         except LakeReadError as exc:
             self._fail(exc)
             from_lake, on_disk = {}, list(session_ids)

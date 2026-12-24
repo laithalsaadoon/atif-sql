@@ -27,14 +27,38 @@ opening of another id included: every position is tried, so two ids that
 share characters are both read. A compressed file is read decompressed,
 because a zstd fuzz seed holds a whole rollout. The rule is the id's shape
 and the two lists, so the check needs nobody's sessions to run.
+
+The same pass holds the tree to four more shapes that say where a fixture came
+from, each one checkable with no private data at hand (:func:`environment_findings`):
+
+* a HOME DIRECTORY is a placeholder's: ``/home/<name>``, ``/Users/<name>`` and
+  the ``-home-<name>-`` form Claude Code gives a project directory name a user
+  from :data:`PLACEHOLDER_USERS`;
+* an AWS ACCOUNT in an ARN is one of the documented example ids;
+* no HOST is named the way EC2 names an instance by its private address;
+* no word is a PRIVATE NAME, where a maintainer has a list of them. The
+  names of one's own internal systems are not a thing to publish, as words or
+  as digests, so no list is in this repository: ``ATIF_PRIVATE_NAMES_FILE``
+  names a file outside it, one name a line, and the check holds the tree to
+  those names. Unset, the rule has no names and the other three still run.
+
+A compressed file the check cannot read to its end would pass it unread, so
+none is allowed to: a zstd or gzip file either decodes to its end, or it is
+listed in :data:`CUT_SHORT` as the opening bytes of a file that does (a seed
+cut inside a frame, which then holds nothing its source does not), or in
+:data:`PAST_THE_BOUND` as one that expands past what the check reads. A file
+in a compressed format the check does not decode fails.
 """
 
 from __future__ import annotations
 
+import os
 import random
 import re
 import subprocess
+import sys
 import uuid
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -86,12 +110,73 @@ _VERSION_AT = 14
 _VARIANT_AT = 19
 
 _ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+_GZIP_MAGIC = b"\x1f\x8b"
+
+#: How other compressed formats open (bzip2, xz, zip, 7z). The check decodes
+#: none of them, so a file that opens this way fails.
+_UNREAD_MAGICS = (b"BZh", b"\xfd7zXZ\x00", b"PK\x03\x04", b"7z\xbc\xaf\x27\x1c")
 
 #: The most decompressed bytes read from one file. Far more than any fixture
 #: holds, and a bound on what a hostile fuzz seed can cost this test.
 _MAX_DECODED_BYTES = 64 * 1024 * 1024
 #: Compressed bytes handed to a frame at a time, which bounds what one step can expand to.
 _FEED_BYTES = 256
+
+#: How far a compressed file was read: every frame to its end; up to a frame
+#: that ends before its end or is damaged; or up to the read bound.
+WHOLE = "whole"
+CUT = "cut"
+BOUND = "bound"
+
+#: Compressed files cut short on purpose, each beside the file it is the
+#: opening bytes of. The source decodes to its end and is read, so the cut
+#: copy holds nothing the source does not, and the check holds each pair to
+#: that: a longer file, the same opening bytes.
+CUT_SHORT: dict[str, str] = {
+    "fuzz/regressions/codex_compressed/frame-cut-short": (
+        "fuzz/corpus/codex_compressed/meta-context-messages"
+    ),
+}
+
+#: Compressed files that expand past :data:`_MAX_DECODED_BYTES` on purpose.
+#: The check reads each up to the bound.
+PAST_THE_BOUND: frozenset[str] = frozenset(
+    {"fuzz/regressions/codex_compressed/expands-far-past-its-size"}
+)
+
+
+#: The users a fixture's home directory may belong to: plainly nobody's.
+PLACEHOLDER_USERS = frozenset(
+    {"alice", "bob", "dev", "example", "me", "name", "runner", "someone", "u", "user", "you"}
+)
+
+#: A home directory, as a path and as the name Claude Code gives the project
+#: directory of a working directory under one (``-home-<name>-...``).
+_HOME_PATH = re.compile(
+    rb"(?:/home/|/Users/|[A-Za-z]:\\{1,2}Users\\{1,2})([A-Za-z0-9_][A-Za-z0-9._-]*)"
+)
+_HOME_IN_PROJECT_NAME = re.compile(rb"(?<![A-Za-z0-9])-(?:home|Users)-([A-Za-z0-9_]+)")
+
+#: The account ids AWS documents as examples.
+EXAMPLE_ACCOUNT_IDS = frozenset({"000000000000", "111122223333", "123456789012", "444455556666"})
+_ARN_ACCOUNT = re.compile(rb"arn:aws[a-z-]*:[A-Za-z0-9-]*:[A-Za-z0-9-]*:([0-9]{12}):")
+
+#: A host named by its private address, the way EC2 names an instance.
+_INSTANCE_HOST = re.compile(
+    rb"\bip-[0-9]{1,3}-[0-9]{1,3}-[0-9]{1,3}-[0-9]{1,3}\b|\b[A-Za-z0-9.-]+\.(?:ec2|compute)\.internal\b"
+)
+
+#: The variable that names a maintainer's list of names the tree must not
+#: hold: a file outside the repository, one name a line, ``#`` for a comment.
+#: The names of internal systems, plugins, model routes and domains go there.
+PRIVATE_NAMES_VARIABLE = "ATIF_PRIVATE_NAMES_FILE"
+
+#: A word: letters and digits joined by single hyphens, underscores or dots.
+_WORD = re.compile(rb"[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)*")
+#: The server part of a qualified MCP tool name, with the marks around it.
+_MCP_SERVER = re.compile(rb"mcp__[A-Za-z0-9-]+__")
+#: The most parts of one word tried as a run: a longer word is tried whole and by its runs up to this.
+_MAX_NAME_PARTS = 4
 
 
 @dataclass(frozen=True)
@@ -133,31 +218,50 @@ def is_synthetic(token: str) -> bool:
     return is_patterned(lowered) or lowered in WRITTEN_BY_HAND or lowered in NAME_BASED
 
 
-def decoded_zstd(data: bytes) -> bytes | None:
-    """What a zstd file decodes to, as far as it decodes, or None for any other file.
+@dataclass(frozen=True)
+class Decoded:
+    """What a compressed file gave up, and how far it was read."""
 
-    Each frame is decoded on its own and fed a little at a time, so a file that
-    is cut short or has other bytes after a frame (some fuzz seeds do, on
-    purpose) still gives up every frame before the damage, and a frame that
-    expands without end stops at the bound.
+    data: bytes
+    #: :data:`WHOLE`, :data:`CUT` or :data:`BOUND`.
+    state: str
+
+
+def _decoded_frames(data: bytes, magic: bytes) -> Decoded:
+    """Each frame (or gzip member) decoded on its own, fed a little at a time.
+
+    Bytes after the last frame that open no frame are left to the scan of the
+    file as stored.
     """
-    if not data.startswith(_ZSTD_MAGIC):
-        return None
-    decoded = bytearray()
+    read = bytearray()
     rest = data
-    while rest.startswith(_ZSTD_MAGIC) and len(decoded) < _MAX_DECODED_BYTES:
-        frame = zstandard.ZstdDecompressor().decompressobj()
+    while rest.startswith(magic):
+        frame = (
+            zstandard.ZstdDecompressor().decompressobj()
+            if magic == _ZSTD_MAGIC
+            else zlib.decompressobj(wbits=31)
+        )
         fed = 0
         try:
-            while not frame.eof and fed < len(rest) and len(decoded) < _MAX_DECODED_BYTES:
-                decoded += frame.decompress(rest[fed : fed + _FEED_BYTES])
+            while not frame.eof and fed < len(rest):
+                if len(read) >= _MAX_DECODED_BYTES:
+                    return Decoded(bytes(read), BOUND)
+                read += frame.decompress(rest[fed : fed + _FEED_BYTES])
                 fed += _FEED_BYTES
-        except zstandard.ZstdError:
-            break
+        except (zstandard.ZstdError, zlib.error):
+            return Decoded(bytes(read), CUT)
         if not frame.eof:
-            break
+            return Decoded(bytes(read), CUT)
         rest = frame.unused_data + rest[fed:]
-    return bytes(decoded)
+    return Decoded(bytes(read), WHOLE)
+
+
+def decoded(data: bytes) -> Decoded | None:
+    """What a zstd or gzip file decodes to and how far, or None for any other file."""
+    for magic in (_ZSTD_MAGIC, _GZIP_MAGIC):
+        if data.startswith(magic):
+            return _decoded_frames(data, magic)
+    return None
 
 
 def _ids(data: bytes) -> list[tuple[int, str]]:
@@ -166,6 +270,141 @@ def _ids(data: bytes) -> list[tuple[int, str]]:
         (data.count(b"\n", 0, match.start()) + 1, match.group(1).decode("ascii").lower())
         for match in _UUID_AT_ANY_POSITION.finditer(data)
     ]
+
+
+def private_names(path: str | None = None) -> frozenset[str]:
+    """The names in the file ``ATIF_PRIVATE_NAMES_FILE`` names, in lower case; none when it is unset.
+
+    A file that is named and cannot be read is an error: a list that is meant
+    to hold the tree and silently holds nothing would read as a pass.
+    """
+    named = os.environ.get(PRIVATE_NAMES_VARIABLE) if path is None else path
+    if not named:
+        return frozenset()
+    lines = Path(named).read_text(encoding="utf-8").splitlines()
+    return frozenset(
+        line.strip().lower() for line in lines if line.strip() and not line.lstrip().startswith("#")
+    )
+
+
+def _name_candidates(word: str) -> set[str]:
+    """The spellings of ``word`` held against the names.
+
+    The word itself in lower case, and with its underscores as hyphens; for a
+    dotted word, each of its endings of two or more labels (so a host under a
+    listed domain is found); and every run of up to four hyphen-joined parts
+    of a label (so ``x-a-b-y`` is tried as ``a-b``). Parts joined by
+    underscores are not tried apart: an identifier such as
+    ``supports_a_b_output`` is one name, not a mention of ``a-b``.
+    """
+    lowered = word.lower()
+    candidates = {lowered, lowered.replace("_", "-")}
+    labels = lowered.split(".")
+    candidates.update(".".join(labels[at:]) for at in range(len(labels) - 1))
+    for label in labels:
+        parts = label.split("-")
+        for size in range(1, min(len(parts), _MAX_NAME_PARTS) + 1):
+            candidates.update(
+                "-".join(parts[at : at + size]) for at in range(len(parts) - size + 1)
+            )
+    return candidates
+
+
+def _is_private(word: str, names: frozenset[str]) -> bool:
+    spellings = {word.lower()} if word.startswith("mcp__") else _name_candidates(word)
+    return not names.isdisjoint(spellings)
+
+
+@dataclass(frozen=True)
+class EnvironmentFinding:
+    """A home directory, account, host or name that says where a fixture came from."""
+
+    path: str
+    #: 1-based, in the file as stored or in what it decompresses to; 0 for the path itself.
+    line: int
+    rule: str
+    text: str
+
+    def describe(self) -> str:
+        """What was found and where, for a failure message."""
+        where = f"{self.path} (in the path)" if self.line == IN_PATH else f"{self.path}:{self.line}"
+        return f"{where}: {self.rule}: {self.text}"
+
+
+def _environment_findings_in_text(
+    path: str,
+    data: bytes,
+    names: frozenset[str],
+    seen: dict[str, bool],
+    *,
+    in_path: bool = False,
+) -> list[EnvironmentFinding]:
+    def line_of(start: int) -> int:
+        return IN_PATH if in_path else data.count(b"\n", 0, start) + 1
+
+    found: list[EnvironmentFinding] = []
+    for pattern in (_HOME_PATH, _HOME_IN_PROJECT_NAME):
+        for match in pattern.finditer(data):
+            user = match.group(1).decode("ascii").lower()
+            if user not in PLACEHOLDER_USERS:
+                text = match.group().decode("ascii")
+                found.append(
+                    EnvironmentFinding(path, line_of(match.start()), "home directory", text)
+                )
+    for match in _ARN_ACCOUNT.finditer(data):
+        account = match.group(1).decode("ascii")
+        if account not in EXAMPLE_ACCOUNT_IDS:
+            found.append(EnvironmentFinding(path, line_of(match.start()), "account id", account))
+    found += [
+        EnvironmentFinding(path, line_of(match.start()), "instance host", match.group().decode())
+        for match in _INSTANCE_HOST.finditer(data)
+    ]
+    words = set(_WORD.findall(data)) | set(_MCP_SERVER.findall(data)) if names else set[bytes]()
+    private: set[bytes] = set()
+    for raw in words:
+        word = raw.decode("ascii")
+        known = seen.get(word)
+        if known is None:
+            known = seen[word] = _is_private(word, names)
+        if known:
+            private.add(raw)
+    if private:
+        found += [
+            EnvironmentFinding(path, line_of(match.start()), "private name", match.group().decode())
+            for pattern in (_WORD, _MCP_SERVER)
+            for match in pattern.finditer(data)
+            if match.group() in private
+        ]
+    return found
+
+
+def environment_findings_in(
+    path: str,
+    data: bytes,
+    names: frozenset[str] = frozenset(),
+    seen: dict[str, bool] | None = None,
+) -> list[EnvironmentFinding]:
+    """The home directories, accounts, hosts and listed names in one file's path and content."""
+    seen = {} if seen is None else seen
+    found = _environment_findings_in_text(
+        path, path.encode("utf-8", "surrogateescape"), names, seen, in_path=True
+    )
+    found += _environment_findings_in_text(path, data, names, seen)
+    read = decoded(data)
+    if read is not None:
+        found += _environment_findings_in_text(path, read.data, names, seen)
+    return found
+
+
+def environment_findings(
+    root: Path, names: frozenset[str] = frozenset()
+) -> list[EnvironmentFinding]:
+    """Every home directory, account and host under ``root``, and every word in ``names``."""
+    seen: dict[str, bool] = {}
+    found: list[EnvironmentFinding] = []
+    for name in committable_files(root):
+        found += environment_findings_in(name, (root / name).read_bytes(), names, seen)
+    return found
 
 
 def findings_in(path: str, data: bytes) -> list[Finding]:
@@ -180,11 +419,11 @@ def findings_in(path: str, data: bytes) -> list[Finding]:
         for line, token in _ids(data)
         if not is_synthetic(token)
     ]
-    decoded = decoded_zstd(data)
-    if decoded is not None:
+    read = decoded(data)
+    if read is not None:
         found += [
             Finding(path, line, token, decompressed=True)
-            for line, token in _ids(decoded)
+            for line, token in _ids(read.data)
             if not is_synthetic(token)
         ]
     return found
@@ -209,6 +448,58 @@ def findings(root: Path) -> list[Finding]:
     for name in committable_files(root):
         found += findings_in(name, (root / name).read_bytes())
     return found
+
+
+def unread_compressed(
+    root: Path,
+    *,
+    cut_short: dict[str, str] | None = None,
+    past_the_bound: frozenset[str] | None = None,
+) -> list[str]:
+    """Why each compressed file under ``root`` that is not read to its end is not held.
+
+    Empty when every zstd and gzip file decodes to its end, is listed in
+    ``cut_short`` as the opening bytes of a longer file that does, or is listed
+    in ``past_the_bound`` and does reach the bound. A listed file that needs
+    no listing is a problem too, so the lists stay exact.
+    """
+    cut_short = CUT_SHORT if cut_short is None else cut_short
+    past_the_bound = PAST_THE_BOUND if past_the_bound is None else past_the_bound
+    problems: list[str] = []
+    states: dict[str, str] = {}
+    for name in committable_files(root):
+        data = (root / name).read_bytes()
+        if data.startswith(_UNREAD_MAGICS):
+            problems.append(f"{name}: compressed in a format this check does not decode")
+            continue
+        read = decoded(data)
+        if read is not None:
+            states[name] = read.state
+    for name, state in states.items():
+        source = cut_short.get(name)
+        if state == WHOLE:
+            if source is not None or name in past_the_bound:
+                problems.append(f"{name}: listed, and it decodes to its end; take it off the list")
+        elif state == BOUND:
+            if name not in past_the_bound:
+                problems.append(f"{name}: expands past the bound this check reads to")
+        elif source is None:
+            problems.append(
+                f"{name}: a frame ends before its end, so nothing reads what it holds; build it "
+                "as the opening bytes of a file that decodes to its end, and list the pair"
+            )
+        elif states.get(source) != WHOLE:
+            problems.append(f"{name}: listed as the opening of {source}, which does not decode")
+        else:
+            cut, whole = (root / name).read_bytes(), (root / source).read_bytes()
+            if not (len(cut) < len(whole) and whole.startswith(cut)):
+                problems.append(f"{name}: not the opening bytes of {source}")
+    problems += [
+        f"{name}: listed, and no compressed file of that name is in the tree"
+        for name in sorted(set(cut_short) | past_the_bound)
+        if name not in states
+    ]
+    return problems
 
 
 def _minted(rng: random.Random, version: int) -> str:
@@ -250,8 +541,27 @@ def test_the_check_reads_the_whole_tree() -> None:
         "packages/atif-cli/tests/test_synthetic_ids.py",
     ):
         assert expected in names, expected
-    seed = (ROOT / "fuzz/corpus/codex_compressed/rollout").read_bytes()
-    assert _ids(decoded_zstd(seed) or b""), "a compressed seed shows its session id decompressed"
+    seed = decoded((ROOT / "fuzz/corpus/codex_compressed/rollout").read_bytes())
+    assert seed is not None
+    assert _ids(seed.data), "a compressed seed shows its session id decompressed"
+
+
+def test_the_repository_names_no_private_system_home_account_or_host() -> None:
+    """With ``ATIF_PRIVATE_NAMES_FILE`` set, the tree is held to that list as well."""
+    found = environment_findings(ROOT, private_names())
+    assert not found, (
+        "these say where a fixture came from. Use a placeholder user (/home/alice), a "
+        "documented example account, a made-up host, and a neutral name for a server, "
+        "a skill or a provider:\n" + "\n".join(f.describe() for f in found)
+    )
+
+
+def test_every_compressed_file_is_read_to_its_end_or_listed_with_what_holds_it() -> None:
+    problems = unread_compressed(ROOT)
+    assert not problems, (
+        "a compressed file the check cannot read to its end would pass it unread:\n"
+        + "\n".join(problems)
+    )
 
 
 def test_every_listed_id_is_in_the_tree_and_needs_its_line() -> None:
@@ -424,3 +734,228 @@ def test_a_new_file_is_read_before_it_is_staged_and_an_ignored_one_is_not(tmp_pa
     (root / "scratch" / "notes.txt").write_text(planted)
     (root / "new_fixture.json").write_text(f'{{"session_id": "{planted}"}}\n')
     assert [found.path for found in findings(root)] == ["new_fixture.json"]
+
+
+# ---------------------------------------------------------------------------
+# Compressed files that do not decode to their end
+# ---------------------------------------------------------------------------
+
+
+def _frame(text: str) -> bytes:
+    return zstandard.ZstdCompressor().compress(text.encode())
+
+
+def _records(kind: str, count: int = 40) -> str:
+    return "".join(f'{{"type": "{kind}", "n": {n}}}\n' for n in range(count))
+
+
+def test_a_frame_cut_short_fails_until_it_is_the_opening_of_a_file_that_decodes(
+    tmp_path: Path,
+) -> None:
+    root = _repository(tmp_path)
+    whole = _frame(_records("turn_context"))
+    (root / "seed").write_bytes(whole)
+    (root / "cut").write_bytes(whole[: len(whole) // 2])
+    assert decoded(whole[: len(whole) // 2]) == Decoded(b"", CUT)
+    (problem,) = unread_compressed(root, cut_short={}, past_the_bound=frozenset())
+    assert problem.startswith("cut: a frame ends before its end")
+    assert unread_compressed(root, cut_short={"cut": "seed"}, past_the_bound=frozenset()) == []
+
+
+def test_a_listed_cut_file_must_be_the_opening_bytes_of_its_source(tmp_path: Path) -> None:
+    root = _repository(tmp_path)
+    whole = _frame(_records("turn_context"))
+    other = _frame(_records("event_msg"))
+    (root / "seed").write_bytes(whole)
+    (root / "cut").write_bytes(other[: len(other) // 2])
+    (root / "cut-of-a-cut").write_bytes(whole[: len(whole) // 3])
+    (root / "half").write_bytes(whole[: len(whole) // 2])
+    listed = {"cut": "seed", "cut-of-a-cut": "half", "half": "seed"}
+    assert unread_compressed(root, cut_short=listed, past_the_bound=frozenset()) == [
+        "cut: not the opening bytes of seed",
+        "cut-of-a-cut: listed as the opening of half, which does not decode",
+    ]
+
+
+def test_a_gzip_member_cut_short_fails(tmp_path: Path) -> None:
+    root = _repository(tmp_path)
+    member = zlib.compressobj(wbits=31)
+    packed = member.compress(_records("turn_context").encode()) + member.flush()
+    (root / "notes.gz").write_bytes(packed)
+    (root / "cut.gz").write_bytes(packed[: len(packed) // 2])
+    problems = unread_compressed(root, cut_short={}, past_the_bound=frozenset())
+    assert [problem.split(":")[0] for problem in problems] == ["cut.gz"]
+
+
+def test_a_minted_id_inside_a_gzip_file_fails(tmp_path: Path) -> None:
+    root = _repository(tmp_path)
+    planted = _minted(random.Random(10), 4)  # noqa: S311 - as above
+    member = zlib.compressobj(wbits=31)
+    (root / "log.gz").write_bytes(member.compress(f"{planted}\n".encode()) + member.flush())
+    assert Finding("log.gz", 1, planted, decompressed=True) in findings(root)
+
+
+def test_a_file_past_the_bound_or_in_another_format_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _repository(tmp_path)
+    monkeypatch.setattr(sys.modules[__name__], "_MAX_DECODED_BYTES", 4096)
+    (root / "grows").write_bytes(_frame("0" * 100_000) + _frame("1" * 100_000))
+    (root / "archive.xz").write_bytes(b"\xfd7zXZ\x00" + b"\x00" * 16)
+    assert unread_compressed(root, cut_short={}, past_the_bound=frozenset()) == [
+        "archive.xz: compressed in a format this check does not decode",
+        "grows: expands past the bound this check reads to",
+    ]
+    assert unread_compressed(root, cut_short={}, past_the_bound=frozenset({"grows"})) == [
+        "archive.xz: compressed in a format this check does not decode"
+    ]
+
+
+def test_a_listing_nothing_needs_is_a_problem(tmp_path: Path) -> None:
+    """The lists are exact: a file that decodes, or that is gone, is not listed."""
+    root = _repository(tmp_path)
+    (root / "seed").write_bytes(_frame(_records("turn_context")))
+    assert unread_compressed(
+        root, cut_short={"seed": "seed", "gone": "seed"}, past_the_bound=frozenset()
+    ) == [
+        "seed: listed, and it decodes to its end; take it off the list",
+        "gone: listed, and no compressed file of that name is in the tree",
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Homes, accounts, hosts and private names
+# ---------------------------------------------------------------------------
+
+#: A made-up name and a made-up MCP server, standing in for a maintainer's list.
+_PLANTED_NAME = "made-up-internal-tool"
+_PLANTED_NAMES = frozenset({_PLANTED_NAME, "mcp__made-up-server__"})
+
+
+def _rules(found: list[EnvironmentFinding]) -> list[tuple[str, int, str, str]]:
+    return [(finding.path, finding.line, finding.rule, finding.text) for finding in found]
+
+
+#: A login that is no placeholder, and the home shapes it makes. Built here
+#: and not written out, so this file holds none of the shapes it refuses.
+_LOGIN = "j" + "smith"
+_HOME = f"/home/{_LOGIN}"
+_MAC_HOME = f"/Users/{_LOGIN}"
+_PROJECT_NAME = f"-home-{_LOGIN}"
+
+
+def test_a_real_looking_home_directory_fails_and_a_placeholders_passes(tmp_path: Path) -> None:
+    root = _repository(tmp_path)
+    (root / "fixture.json").write_text(
+        f'{{"cwd": "/home/alice/proj"}}\n{{"cwd": "{_HOME}/proj"}}\n{{"cwd": "{_MAC_HOME}"}}\n'
+    )
+    (root / "layout.py").write_text(
+        f'PROJECT = "{_PROJECT_NAME}-proj"\nOTHER = "-home-dev-example"\n'
+    )
+    (root / "prose.md").write_text(
+        "Work from-home-office days and $ROOT/home/.cache are no home.\n"
+    )
+    assert _rules(environment_findings(root, frozenset())) == [
+        ("fixture.json", 2, "home directory", _HOME),
+        ("fixture.json", 3, "home directory", _MAC_HOME),
+        ("layout.py", 1, "home directory", _PROJECT_NAME),
+    ]
+
+
+def test_a_home_directory_in_a_file_name_fails(tmp_path: Path) -> None:
+    root = _repository(tmp_path)
+    name = f"projects/{_PROJECT_NAME}-proj/session.jsonl"
+    (root / name).parent.mkdir(parents=True)
+    (root / name).write_text("{}\n")
+    assert _rules(environment_findings(root, frozenset())) == [
+        (name, IN_PATH, "home directory", _PROJECT_NAME)
+    ]
+
+
+def test_an_account_that_is_no_documented_example_fails(tmp_path: Path) -> None:
+    root = _repository(tmp_path)
+    account = "".join(str((7 * n + 3) % 10) for n in range(12))
+    (root / "policy.json").write_text(
+        f'"arn:aws:bedrock:us-east-1:111122223333:project/default"\n'
+        f'"arn:aws:iam::{account}:role/reader"\n'
+        f"a commit named {account} is no account\n"
+    )
+    assert _rules(environment_findings(root, frozenset())) == [
+        ("policy.json", 2, "account id", account)
+    ]
+
+
+def test_a_host_named_by_its_private_address_fails(tmp_path: Path) -> None:
+    root = _repository(tmp_path)
+    host = "ip-" + "-".join(str(octet) for octet in (10, 0, 12, 34))
+    (root / "log.txt").write_text(
+        f"host {host} answered\nhost {host}.ec2.internal answered\n"
+        "https://aws-proxy.internal:8443 is a made-up host\n"
+    )
+    assert [(f.line, f.rule) for f in environment_findings(root, frozenset())] == [
+        (1, "instance host"),
+        (2, "instance host"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        '{{"skill": "{name}:build"}}',
+        '{{"model": "{name}/gpt-example"}}',
+        "see ~/{name}/notes",
+        "MADE_UP_INTERNAL_TOOL=1",
+        "prefix-{name}-suffix",
+        "https://wiki.{name}/page",
+    ],
+)
+def test_a_listed_name_fails_however_it_is_joined(written: str, tmp_path: Path) -> None:
+    root = _repository(tmp_path)
+    (root / "fixture.txt").write_text("a clean line\n" + written.format(name=_PLANTED_NAME) + "\n")
+    found = environment_findings(root, _PLANTED_NAMES)
+    assert [(f.path, f.line, f.rule) for f in found] == [("fixture.txt", 2, "private name")]
+    assert environment_findings(root, frozenset()) == []
+
+
+def test_a_listed_mcp_server_fails_and_the_word_alone_passes(tmp_path: Path) -> None:
+    root = _repository(tmp_path)
+    (root / "calls.json").write_text(
+        '{"function_name": "mcp__made-up-server__read_url"}\n'
+        '{"function_name": "mcp__fetch__read_url"}\n'
+        "a made-up-server is only a word here, and so is supports_made_up_internal_tool_output\n"
+    )
+    assert _rules(environment_findings(root, _PLANTED_NAMES)) == [
+        ("calls.json", 1, "private name", "mcp__made-up-server__")
+    ]
+
+
+def test_a_listed_name_inside_a_compressed_seed_or_a_path_fails(tmp_path: Path) -> None:
+    root = _repository(tmp_path)
+    (root / "seed").write_bytes(_frame(f'{{"skill": "{_PLANTED_NAME}:build"}}\n'))
+    (root / _PLANTED_NAME).mkdir()
+    (root / _PLANTED_NAME / "notes.txt").write_text("nothing\n")
+    found = environment_findings(root, _PLANTED_NAMES)
+    assert {(f.path, f.line) for f in found} == {
+        (f"{_PLANTED_NAME}/notes.txt", IN_PATH),
+        ("seed", 1),
+    }
+
+
+def test_the_list_is_a_file_outside_the_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One name a line, comments and blank lines aside; unset, no name is held."""
+    monkeypatch.delenv(PRIVATE_NAMES_VARIABLE, raising=False)
+    assert private_names() == frozenset()
+    listed = tmp_path / "names.txt"
+    listed.write_text(f"# ours\n\n  {_PLANTED_NAME.upper()}  \nmcp__made-up-server__\n")
+    monkeypatch.setenv(PRIVATE_NAMES_VARIABLE, str(listed))
+    assert private_names() == _PLANTED_NAMES
+    root = _repository(tmp_path / "tree")
+    (root / "fixture.json").write_text(f'{{"skill": "{_PLANTED_NAME}:build"}}\n')
+    assert _rules(environment_findings(root, private_names())) == [
+        ("fixture.json", 1, "private name", _PLANTED_NAME)
+    ]
+    monkeypatch.setenv(PRIVATE_NAMES_VARIABLE, str(tmp_path / "gone.txt"))
+    with pytest.raises(OSError, match="gone"):
+        private_names()

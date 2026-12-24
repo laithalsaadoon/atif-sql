@@ -68,7 +68,7 @@ AUDIT = Spec(
     "2026-03-03",
     "/work/api",
     "claude-test-1",
-    ("You are auditing an agent turn for integrity. Transcript: ...",),
+    ("Audit this turn for integrity. Transcript: ...",),
 )
 JOB_LATE = Spec(
     "a4000000-0000-4000-8000-000000000004",

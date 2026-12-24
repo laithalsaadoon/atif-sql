@@ -273,4 +273,4 @@ Nothing was ever released under either shape, so no installed version changes.
 ### Perf
 
 - **converter**: read each session once for the converter and the audit (#9)
-- 4.0x on the five-task panel via a certified frontier climb (#7)
+- faster conversion and materialize: a process pool, pricing without litellm, typed columnar artifacts (#7)

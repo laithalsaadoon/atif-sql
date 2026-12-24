@@ -131,7 +131,7 @@ sibling, as an in-process call. atif-corpus hands published sessions to atif-duc
 through `SessionSink` (`packages/atif-cli/src/atif_cli/app.py:1200-1209`), atif-embed reads the
 lake's steps through `LakeStepsPort` (`packages/atif-cli/src/atif_cli/embed_lake.py:73`), and
 atif-analytics reads the lake's sessions through `SessionSource`
-(`packages/atif-cli/src/atif_cli/lake_sessions.py:286`). Adding an import edge between any two of
+(`packages/atif-cli/src/atif_cli/lake_sessions.py:300`). Adding an import edge between any two of
 them fails the `lint:imports` gate of `mise run check`.
 
 The inter-member dependencies are pinned with `==` to the one version the whole workspace
@@ -225,7 +225,7 @@ session text.
 | Chat requests to a model host | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1290`, the one place the adapter sends a request, on the client `build_model` builds at `:914` | `analyze --no-dry-run`, for each stage it runs. A prompt holds text rendered from the session |
 | Embedding requests to a hosted embedding provider | `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:136` for the `cohere` provider, and `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:746` for `openai`, `google`, and `cohere-api` | A real `embed` run with text to embed, and a `search` in `hybrid` or `dense` mode, when the corpus's provider is one of those four. `embed` sends step text and `search` sends the query. Under `gemma` neither sends a request |
 | The `ducklake` extension, from DuckDB's extension repository | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:367-375` | `lake rebuild`, when the extension is missing (`packages/atif-cli/src/atif_cli/lake.py:257`) |
-| The `lance` extension, from the same repository, 93 MB to download and 317 MB on disk on Linux x86_64 | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1563-1571` (the size is stated at `:1554`) and `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:67` | A real `embed` run, a real `embed --prune-orphans`, or `embed --install-extension` (`packages/atif-cli/src/atif_cli/app.py:3492`, `:3557`, `:3452-3454`) |
+| The `lance` extension, from the same repository, 93 MB to download and 317 MB on disk on Linux x86_64 | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1563-1571` (the size is stated at `:1554`) and `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:67` | A real `embed` run, a real `embed --prune-orphans`, or `embed --install-extension` (`packages/atif-cli/src/atif_cli/app.py:3504`, `:3569`, `:3464-3466`) |
 | The EmbeddingGemma 2 model, 207 MB or 1,117 MB by variant, from Hugging Face | `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:240-245`, at a pinned revision | The first `embed`, or `search` in `hybrid` or `dense` mode, under the `gemma` provider (`:29-35`) |
 
 The host of a chat request is `ATIF_SQL_LLM_HOST`, `bedrock` when unset
@@ -305,12 +305,12 @@ start, stay off for the process
 (`packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:170-176`).
 
 `lake rebuild` also downloads the `lance` extension when it is missing, for the text index
-(`packages/atif-duck/src/atif_duck/infrastructure/text_index.py:266-280`).
+(`packages/atif-duck/src/atif_duck/infrastructure/text_index.py:272-286`).
 
 No reading command asks for an install. `query` and the retrieval commands switch DuckDB's
 extension auto-install and auto-load off before anything registers
-(`packages/atif-cli/src/atif_cli/app.py:516-517`, called at `:2411` and `:2866`). `search` opens
-its own connection and does not apply those settings (`:3962`). All of them, `search` included,
+(`packages/atif-cli/src/atif_cli/app.py:516-517`, called at `:2411` and `:2874`). `search` opens
+its own connection and does not apply those settings (`:3974`). All of them, `search` included,
 load `ducklake` and `lance` only after checking that the extension is already installed
 (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1542-1543`,
 `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1548-1559`). The anthropic

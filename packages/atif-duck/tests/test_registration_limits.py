@@ -2,7 +2,7 @@
 
 """Registration fits the host, and never reaches the network.
 
-Two findings of the MicroVM review, pinned at the registry layer:
+Two limits a small guest runs into, pinned at the registry layer:
 
 * The eager ``read_json`` readers reserve about twice their
   ``maximum_object_size`` per thread. At the old 1 GiB constant that was

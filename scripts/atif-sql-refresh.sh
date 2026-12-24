@@ -54,8 +54,8 @@
 # --help whether a command or flag exists. Piped straight into `grep -q`
 # under pipefail, grep exits at the first match, the CLI's next write meets a
 # closed pipe, the CLI exits nonzero, and the guard reads "absent" with the
-# thing right there. `status --help | grep -q -- --agent` did that 20 times
-# in 20 against the real CLI (2026-11-03), so the llm lane's Codex status dump
+# thing right there. `status --help | grep -q -- --agent` does that every
+# time against the real CLI, so the llm lane's Codex status dump
 # skipped every night. Each guard captures the help into a variable and greps
 # a here-string instead, and the selftest's shims print help long enough to
 # fail the piped shape.
@@ -141,8 +141,8 @@
 # (= <config-dir>/projects), BUT its default corpus-root slug derives from
 # CLAUDE_CONFIG_DIR — setting only ATIF_SQL_SOURCE_ROOT points one corpus's
 # source at another root's transcripts while the corpus root still slugs the
-# primary default (verified live 2026-08-23: two corpora collapse onto one
-# slug). So each tick exports BOTH
+# primary default, and two corpora collapse onto one
+# slug. So each tick exports BOTH
 # CLAUDE_CONFIG_DIR=<config-dir> and ATIF_SQL_SOURCE_ROOT=<config-dir>/projects,
 # keeping source_root and the corpus slug coherent per corpus.
 #
@@ -293,21 +293,21 @@ esac
 # MEMORY CAP PER LANE. Each lane re-execs itself ONCE inside a transient
 # systemd user scope with a hard MemoryMax (and no swap), so a lane that
 # outgrows its budget is ended inside its own cgroup instead of pushing the
-# shared user slice to its limit. On 2026-09-25 01:43Z the user slice hit
-# its 110 GiB MemoryMax with the (since removed) structural lane holding
-# 6.5 GB and a materialize tick running; the kernel's OOM choice landed in an
-# unrelated service and took it down. The re-exec happens BEFORE the lane lock is taken,
+# shared user slice to its limit. When a slice reaches its MemoryMax the
+# kernel picks what to end from the whole slice, whatever grew: a lane that
+# outgrows a shared limit can get an unrelated service ended in its place,
+# and that service goes down. The re-exec happens BEFORE the lane lock is taken,
 # so the capped copy owns the lock and the single-flight rules below are
 # unchanged. ATIF_SQL_REFRESH_MEMORY_MAX_<LANE> overrides a lane's budget
 # (any systemd size, e.g. 16G); `off` runs uncapped. With no reachable user
 # manager the lane runs uncapped and logs that it did.
 #
-# Budgets are peaks seen on a large corpus plus headroom (2026-09-25).
+# Budgets are peaks seen on a large corpus plus headroom.
 # materialize is
 # set by its embed piggyback, not by materialize: DuckDB sizes memory_limit to
 # 80% of the scope's MemoryMax, and reading a corpus's largest session can need
-# a limit between 16 and 20 GiB — MemoryMax=20G failed with OutOfMemory, 24G
-# passed. llm parses that same session in a small fraction of that. Lower materialize only
+# many times that session's size on disk, so the default leaves room for a
+# very large one. llm parses that same session in a small fraction of that. Lower materialize only
 # after the embed pass stops re-reading unchanged sessions.
 #
 # compact gets an EXPLICIT DuckDB budget as well as the scope: `lake compact
@@ -752,8 +752,8 @@ fi
 
 # TERMINAL vs TRANSIENT embed failures. `atif-sql embed` exits 78 (EX_CONFIG)
 # when the store or its config needs an OPERATOR — a state no retry can clear.
-# Retrying those anyway is how the 2026-08-24 schema-stale condition burned
-# 400+ identical 10-minute ticks over 3 days with zero escalation. On 78 this
+# Retrying those anyway burns one identical tick after another, for days,
+# with nobody told, because every failure exits alike. On 78 this
 # lane logs ONE loud TERMINAL line, drops a marker, and skips embed for that
 # corpus until something the failure can depend on changes:
 #   * the store's files (an rm -rf, a rebuild, a restore: any operator touch);

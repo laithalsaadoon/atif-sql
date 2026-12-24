@@ -21,14 +21,14 @@
    "is_meta"
   ],
   "rows": [
-   "('01000000-0000-7000-8000-000000000000', 1, datetime.datetime(2026, 9, 11, 17, 27, 1, 500000), 'user', None, 'read marker.txt', False, False, None, None, None, None, None, '[\"msg_user_1\"]', None, None, None, False)",
-   "('01000000-0000-7000-8000-000000000000', 2, datetime.datetime(2026, 9, 11, 17, 27, 2, 300000), 'agent', 'bedrock-native/global.openai.gpt-6-astra', '', False, False, 1000, 40, 0, 900, 1, '[\"fc_1\",\"response_item:L10\",\"msg_agent_empty\"]', None, None, None, False)",
-   "('01000000-0000-7000-8000-000000000000', 3, datetime.datetime(2026, 9, 11, 17, 27, 3), 'agent', 'bedrock-native/global.openai.gpt-6-astra', 'marker-ok', False, False, 1100, 8, 1000, 0, 1, '[\"msg_agent_final\"]', None, None, None, False)",
+   "('01000000-0000-7000-8000-000000000000', 1, datetime.datetime(2026, 9, 11, 12, 0, 1, 500000), 'user', None, 'read marker.txt', False, False, None, None, None, None, None, '[\"msg_user_1\"]', None, None, None, False)",
+   "('01000000-0000-7000-8000-000000000000', 2, datetime.datetime(2026, 9, 11, 12, 0, 2, 300000), 'agent', 'relay/global.openai.gpt-6-astra', '', False, False, 1000, 40, 0, 900, 1, '[\"fc_1\",\"response_item:L10\",\"msg_agent_empty\"]', None, None, None, False)",
+   "('01000000-0000-7000-8000-000000000000', 3, datetime.datetime(2026, 9, 11, 12, 0, 3), 'agent', 'relay/global.openai.gpt-6-astra', 'marker-ok', False, False, 1100, 8, 1000, 0, 1, '[\"msg_agent_final\"]', None, None, None, False)",
    "('11111111-1111-1111-1111-111111111111', 1, datetime.datetime(2026, 8, 20, 10, 0), 'user', None, '<command-message>foo is running</command-message><command-name>/foo</command-name><command-args>--fast now</command-args>', False, False, None, None, None, None, None, '[\"u-1\"]', None, None, None, False)",
-   "('11111111-1111-1111-1111-111111111111', 2, datetime.datetime(2026, 8, 20, 10, 0, 10), 'agent', 'claude-opus-4-6', 'Planning the work.', False, False, 60120, 325, 0, 60118, 1, '[\"a-1\",\"a-2\"]', None, None, None, False)",
+   "('11111111-1111-1111-1111-111111111111', 2, datetime.datetime(2026, 8, 20, 10, 0, 10), 'agent', 'claude-opus-4-6', 'Planning the work.', False, False, 60002, 300, 0, 60000, 1, '[\"a-1\",\"a-2\"]', None, None, None, False)",
    "('11111111-1111-1111-1111-111111111111', 3, datetime.datetime(2026, 8, 20, 10, 0, 20), 'user', None, 'Find every caller of frobnicate().', True, False, None, None, None, None, None, '[\"su-1\"]', 'agent-r1', None, None, False)",
-   "('11111111-1111-1111-1111-111111111111', 4, datetime.datetime(2026, 8, 20, 10, 0, 30), 'agent', 'claude-opus-4-6', 'Two callers: main.py and cli.py.', True, False, 33878, 403, 0, 33876, 1, '[\"sa-1\"]', 'agent-r1', None, None, False)",
-   "('11111111-1111-1111-1111-111111111111', 5, datetime.datetime(2026, 8, 20, 10, 1), 'agent', 'claude-opus-4-6', 'Invoking the review skill and tracking a task.', False, False, 63073, 396, 60118, 2953, 1, '[\"a-3\"]', None, None, None, False)",
+   "('11111111-1111-1111-1111-111111111111', 4, datetime.datetime(2026, 8, 20, 10, 0, 30), 'agent', 'claude-opus-4-6', 'Two callers: main.py and cli.py.', True, False, 34002, 400, 0, 34000, 1, '[\"sa-1\"]', 'agent-r1', None, None, False)",
+   "('11111111-1111-1111-1111-111111111111', 5, datetime.datetime(2026, 8, 20, 10, 1), 'agent', 'claude-opus-4-6', 'Invoking the review skill and tracking a task.', False, False, 63002, 350, 60000, 3000, 1, '[\"a-3\"]', None, None, None, False)",
    "('11111111-1111-1111-1111-111111111111', 6, datetime.datetime(2026, 8, 20, 10, 2), 'agent', 'claude-opus-4-6', 'Closing the task.', False, False, 64000, 120, 63000, 900, 1, '[\"a-4\"]', None, None, None, False)",
    "('11111111-1111-1111-1111-111111111111', 7, datetime.datetime(2026, 8, 20, 10, 3), 'user', None, 'Session summary part one.\\n\\nPart two.', False, True, None, None, None, None, None, '[\"u-2\"]', None, None, None, False)",
    "('22222222-2222-2222-2222-222222222222', 1, datetime.datetime(2026, 8, 21, 9, 0), 'user', None, 'Tidy the docs.\\n\\n[image sha256:cd11111111111111111111111111111111111111111111111111111111111111 image/png 90 bytes]', False, False, None, None, None, None, None, '[\"u2-1\"]', None, '[{\"sha256\":\"cd11111111111111111111111111111111111111111111111111111111111111\",\"media_type\":\"image/png\",\"bytes\":90,\"width\":5,\"height\":4,\"extension\":\"png\"}]', None, False)",
@@ -45,10 +45,10 @@
    "tool_input"
   ],
   "rows": [
-   "('01000000-0000-7000-8000-000000000000', 2, datetime.datetime(2026, 9, 11, 17, 27, 2, 300000), 'exec_command', 'call_1', '{\"cmd\":\"cat marker.txt\"}')",
+   "('01000000-0000-7000-8000-000000000000', 2, datetime.datetime(2026, 9, 11, 12, 0, 2, 300000), 'exec_command', 'call_1', '{\"cmd\":\"cat marker.txt\"}')",
    "('11111111-1111-1111-1111-111111111111', 2, datetime.datetime(2026, 8, 20, 10, 0, 10), 'Task', 'toolu_02', '{\"subagent_type\":\"general-purpose\",\"description\":\"Research the API\",\"prompt\":\"Find every caller of frobnicate().\"}')",
    "('11111111-1111-1111-1111-111111111111', 2, datetime.datetime(2026, 8, 20, 10, 0, 10), 'TodoWrite', 'toolu_01', '{\"todos\":[{\"content\":\"Task A\",\"status\":\"pending\",\"activeForm\":\"Doing Task A\"},{\"content\":\"Task B\",\"status\":\"pending\",\"activeForm\":\"Doing Task B\"}]}')",
-   "('11111111-1111-1111-1111-111111111111', 5, datetime.datetime(2026, 8, 20, 10, 1), 'Skill', 'toolu_03', '{\"skill\":\"personal-plugins:erpaval\",\"args\":\"implement the duck views\"}')",
+   "('11111111-1111-1111-1111-111111111111', 5, datetime.datetime(2026, 8, 20, 10, 1), 'Skill', 'toolu_03', '{\"skill\":\"example-plugin:build\",\"args\":\"implement the duck views\"}')",
    "('11111111-1111-1111-1111-111111111111', 5, datetime.datetime(2026, 8, 20, 10, 1), 'TaskCreate', 'toolu_04', '{\"subject\":\"Ship duck views\",\"description\":\"Bind the DuckDB view surface\",\"activeForm\":\"Shipping duck views\"}')",
    "('11111111-1111-1111-1111-111111111111', 5, datetime.datetime(2026, 8, 20, 10, 1), 'TaskCreate', 'toolu_07', '{\"subject\":\"Wire the CLI\",\"description\":\"Expose the surface\",\"activeForm\":\"Wiring the CLI\"}')",
    "('11111111-1111-1111-1111-111111111111', 5, datetime.datetime(2026, 8, 20, 10, 1), 'TaskCreate', 'toolu_08', '{\"subject\":\"Write the docs\",\"description\":\"Document the surface\",\"activeForm\":\"Writing the docs\"}')",
@@ -70,7 +70,7 @@
    "images"
   ],
   "rows": [
-   "('01000000-0000-7000-8000-000000000000', 2, datetime.datetime(2026, 9, 11, 17, 27, 2, 300000), 'call_1', '\"marker-ok\"', None, None, None, None)",
+   "('01000000-0000-7000-8000-000000000000', 2, datetime.datetime(2026, 9, 11, 12, 0, 2, 300000), 'call_1', '\"marker-ok\"', None, None, None, None)",
    "('11111111-1111-1111-1111-111111111111', 2, datetime.datetime(2026, 8, 20, 10, 0, 10), 'toolu_01', '\"Todos have been modified successfully\"', None, None, None, None)",
    "('11111111-1111-1111-1111-111111111111', 2, datetime.datetime(2026, 8, 20, 10, 0, 10), 'toolu_02', '\"Agent started\"', False, None, None, None)",
    "('11111111-1111-1111-1111-111111111111', 5, datetime.datetime(2026, 8, 20, 10, 1), 'toolu_03', '\"Skill loaded\"', None, None, None, None)",
@@ -93,8 +93,8 @@
    "session_id_path"
   ],
   "rows": [
-   "('ATIF-v1.7', '01000000-0000-7000-8000-000000000000', None, {'name': 'codex', 'version': '0.154.0', 'model_name': 'bedrock-native/global.openai.gpt-6-astra', 'extra': '{\"originator\":\"codex-tui\",\"cwd\":\"/home/alice/proj\",\"git\":{\"branch\":\"feature/x\",\"commit_hash\":\"abc1234\"}}'}, {'total_prompt_tokens': 2100, 'total_completion_tokens': 48, 'total_cached_tokens': 1000, 'total_cost_usd': 0.0256, 'total_steps': 3, 'extra': '{\"total_cache_write_input_tokens\":900}'}, '{\"cache_creation_total\":900,\"codex_compaction_count\":1}', '01000000-0000-7000-8000-000000000000')",
-   "('ATIF-v1.7', '11111111-1111-1111-1111-111111111111', None, {'name': 'claude-code', 'version': '2.1.218', 'model_name': 'claude-opus-4-6', 'extra': '{\"cwds\":[\"/home/alice/proj\"],\"git_branches\":[\"main\"]}'}, {'total_prompt_tokens': 221071, 'total_completion_tokens': 1244, 'total_cached_tokens': 123118, 'total_cost_usd': 1.79, 'total_steps': 7, 'extra': '{\"total_cache_creation_input_tokens\":97847,\"reported_cost_usd\":0.4125,\"reported_cost_source\":\"claude_code_cost_state\"}'}, '{\"cache_creation_total\":97847,\"subagents\":[{\"agent_id\":\"agent-r1\",\"agent_type\":\"general-purpose\",\"parent_tool_call_id\":\"toolu_02\",\"spawn_depth\":1,\"link_source\":\"meta\"}]}', '11111111-1111-1111-1111-111111111111')",
+   "('ATIF-v1.7', '01000000-0000-7000-8000-000000000000', None, {'name': 'codex', 'version': '0.154.0', 'model_name': 'relay/global.openai.gpt-6-astra', 'extra': '{\"originator\":\"codex-tui\",\"cwd\":\"/home/alice/proj\",\"git\":{\"branch\":\"feature/x\",\"commit_hash\":\"abc1234\"}}'}, {'total_prompt_tokens': 2100, 'total_completion_tokens': 48, 'total_cached_tokens': 1000, 'total_cost_usd': 0.0256, 'total_steps': 3, 'extra': '{\"total_cache_write_input_tokens\":900}'}, '{\"cache_creation_total\":900,\"codex_compaction_count\":1}', '01000000-0000-7000-8000-000000000000')",
+   "('ATIF-v1.7', '11111111-1111-1111-1111-111111111111', None, {'name': 'claude-code', 'version': '2.1.218', 'model_name': 'claude-opus-4-6', 'extra': '{\"cwds\":[\"/home/alice/proj\"],\"git_branches\":[\"main\"]}'}, {'total_prompt_tokens': 221006, 'total_completion_tokens': 1170, 'total_cached_tokens': 123000, 'total_cost_usd': 1.79, 'total_steps': 7, 'extra': '{\"total_cache_creation_input_tokens\":97900,\"reported_cost_usd\":0.4125,\"reported_cost_source\":\"claude_code_cost_state\"}'}, '{\"cache_creation_total\":97900,\"subagents\":[{\"agent_id\":\"agent-r1\",\"agent_type\":\"general-purpose\",\"parent_tool_call_id\":\"toolu_02\",\"spawn_depth\":1,\"link_source\":\"meta\"}]}', '11111111-1111-1111-1111-111111111111')",
    "('ATIF-v1.7', '22222222-2222-2222-2222-222222222222', None, {'name': 'claude-code', 'version': '2.1.218', 'model_name': 'claude-haiku-4-5-20251001', 'extra': '{\"cwds\":[\"/home/alice/other\"],\"git_branches\":[\"dev\"]}'}, {'total_prompt_tokens': 1000, 'total_completion_tokens': 200, 'total_cached_tokens': 300, 'total_cost_usd': 0.0016, 'total_steps': 2, 'extra': None}, None, '22222222-2222-2222-2222-222222222222')"
   ]
  }

@@ -77,6 +77,12 @@ if TYPE_CHECKING:
     from atif_analytics.domain.narration import SubagentRef, TaskNotice
     from atif_analytics.domain.ports import SessionBounds
 
+#: The opening of the audit prompt these tests' installation names, and the rule
+#: that names it (what ``ATIF_SQL_AUTHOR_PREFIX_RULES`` holds). No built-in
+#: rule gives ``audit_prompt``; the source below reads every session under this one.
+AUDIT_PROMPT = "Audit this turn"
+AUDIT_RULES: tuple[tuple[str, str], ...] = (("audit_prompt", AUDIT_PROMPT),)
+
 SESSION_IDS = [
     "aaaaaaaa-1111-1111-1111-111111111111",
     "bbbbbbbb-2222-2222-2222-222222222222",
@@ -385,6 +391,7 @@ def parse_trajectory_step(step: dict[str, Any]) -> StepEvent:
         tool_call_ids=[call.get("tool_call_id") for call in raw_calls],
         origin=extra.get("origin"),
         is_meta=bool(extra.get("is_meta") or False),
+        author_prefix_rules=AUDIT_RULES,
     )
 
 

@@ -15,8 +15,8 @@ means every session, which is how the full-corpus run before a release goes.
 
 Each session is SNAPSHOTTED before either converter reads it: the newest
 sessions are usually live, and a transcript appended between harbor's read and
-ours reads as a divergence that neither converter caused (seen 2026-09-25:
-``total_steps: harbor=7880 ours=7881``). The snapshot keeps the
+ours reads as a divergence that neither converter caused (one side counts a
+step the other never saw). The snapshot keeps the
 ``<slug>/<stem>.jsonl`` + ``<slug>/<stem>/`` layout both converters discover
 side-files by, and trims every file to its last complete line.
 """

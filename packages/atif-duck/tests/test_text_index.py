@@ -19,6 +19,7 @@ from typing import Any
 
 import duckdb
 import pytest
+from duck_fixtures import AUDIT_RULES
 from text_fixtures import DEFAULT_START, Call, Turn, stored_passages, write_session
 
 from atif_duck.domain import text_index as domain
@@ -61,7 +62,7 @@ from atif_duck.infrastructure.text_index import (
     verify_text_index,
 )
 
-CONFIG = TextIndexConfig()
+CONFIG = TextIndexConfig(author_prefix_rules=AUDIT_RULES)
 
 SESSION_A = "aaaaaaaa-0000-4000-8000-000000000001"
 SESSION_B = "bbbbbbbb-0000-4000-8000-000000000002"
@@ -158,7 +159,7 @@ def _expected_passages(
     con = duckdb.connect()
     reader = attach_lake_for_query(con, layout, corpus_root=corpus.root, all_corpora=False)
     assert isinstance(reader, LakeReader)
-    register(con, corpus.root, lake=reader, skip_vss=True)
+    register(con, corpus.root, lake=reader, skip_vss=True, author_prefix_rules=AUDIT_RULES)
     message, arguments, results = FIND_SURFACES
     # The kind the catalog's view gives each session; none is the empty string.
     kinds: dict[str, str] = dict(
@@ -259,9 +260,7 @@ class TestTheWriterFollowsTheRule:
             corpus_root,
             SESSION_B,
             [
-                Turn(
-                    "You are auditing an agent turn for integrity. Transcript: ...", source="user"
-                ),
+                Turn("Audit this turn for integrity. Transcript: ...", source="user"),
                 Turn('{"ok": true}'),
             ],
         )
@@ -275,7 +274,7 @@ class TestTheWriterFollowsTheRule:
             ],
         )
         corpus = LakeCorpus(root=corpus_root, agent="claude-code")
-        config = TextIndexConfig(result_chars=result_chars)
+        config = TextIndexConfig(result_chars=result_chars, author_prefix_rules=AUDIT_RULES)
         layout = _lake(tmp_path, corpus, config=config)
         stored = stored_passages(layout)
         assert stored == _expected_passages(layout, corpus, result_chars)
@@ -415,7 +414,11 @@ class TestAFailureNeverFailsTheLakeWrite:
         corpus = _corpus(tmp_path / "corpus")
         layout = _lake(tmp_path, corpus)
         before = read_state(TextIndexLayout.under(layout.root))
-        monkeypatch.setattr(infra, "INSERT_SESSIONS_SQL", "INSERT INTO no_such_table SELECT 1")
+
+        def broken(_rules: object) -> str:
+            return "INSERT INTO no_such_table SELECT 1"
+
+        monkeypatch.setattr(infra, "insert_sessions_sql", broken)
         write_session(corpus.root, SESSION_A, [Turn("The lake write about puffins lands.")])
         write_session(corpus.root, SESSION_B, [Turn("And one about petrels.")])
         sink = _sink(layout)
@@ -503,7 +506,7 @@ class TestWithoutTheExtension:
         lag = infra.text_index_lag(_attached(layout, corpus.root), layout.root, CONFIG)
         assert lag is not None
         assert "behind the lake" in lag
-        other = TextIndexConfig(result_chars=9)
+        other = TextIndexConfig(result_chars=9, author_prefix_rules=AUDIT_RULES)
         lag = infra.text_index_lag(_attached(layout, corpus.root), layout.root, other)
         assert lag is not None
         assert "other index settings" in lag
@@ -536,7 +539,7 @@ class TestStaleIdentity:
         layout = _lake(tmp_path, corpus)
         capped = [row for row in stored_passages(layout) if row[3] == "results"]
         assert [len(row[6]) for row in capped] == [2000]
-        whole = TextIndexConfig(result_chars=0)
+        whole = TextIndexConfig(result_chars=0, author_prefix_rules=AUDIT_RULES)
         assert text_index_status(layout, whole).state == STATE_BEHIND
         assert sync_text_index(layout, whole).rebuilt
         results = [row for row in stored_passages(layout) if row[3] == "results"]

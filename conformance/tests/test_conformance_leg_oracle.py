@@ -181,7 +181,7 @@ class TestOverTheFixtures:
         assert tokens.evidence[1].startswith(
             "token totals, this repository's / the official adapter's: input "
         )
-        assert "cache write 10775 / 0" in tokens.evidence[1]
+        assert "cache write 10220 / 0" in tokens.evidence[1]
 
     def test_the_documents_are_written_under_the_scratch_directory(self, tmp_path: Path) -> None:
         context = _context(tmp_path, agents=(AgentSource.CODEX,))

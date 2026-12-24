@@ -53,7 +53,8 @@ The v2 analytics pipelines over the materialized ATIF corpus:
   medium model elsewhere.
 * **Authorship** — `atif_analytics.domain.authorship` decides who wrote a
   user step (`human`, `stop_hook`, `task_notification`, `harness`,
-  `audit_prompt`). It's a twin of `atif_duck.domain.authorship`, pinned by
+  `audit_prompt`; the last only under a rule `ATIF_SQL_AUTHOR_PREFIX_RULES`
+  names). It's a twin of `atif_duck.domain.authorship`, pinned by
   `packages/atif-duck/tests/test_authorship_twin_pin.py`, because this
   package can't import atif-duck. The transcript renderer shows a
   machine-written user step under its author label (`[stop_hook ...]`,

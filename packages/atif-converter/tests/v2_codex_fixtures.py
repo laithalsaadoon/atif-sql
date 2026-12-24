@@ -534,11 +534,11 @@ def exclusive_input_tokens() -> list[dict[str, Any]]:
     rollout.start_turn()
     rollout.user("Read the file.")
     rollout.call("exec_command", {"cmd": "cat notes.txt"}, "call_read")
-    rollout.respond("resp_1", usage_block(2, 27, cache_write=10_574, exclusive=True))
+    rollout.respond("resp_1", usage_block(2, 30, cache_write=10_000, exclusive=True))
     rollout.output("call_read", "Process exited with code 0\nOutput:\nnotes\n")
     rollout.token_count()
     rollout.assistant("It holds notes.")
-    rollout.close("resp_2", usage_block(2, 12, cached=10_574, cache_write=81, exclusive=True))
+    rollout.close("resp_2", usage_block(2, 10, cached=10_000, cache_write=100, exclusive=True))
     rollout.complete()
     return rollout.records
 

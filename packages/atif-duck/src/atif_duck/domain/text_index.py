@@ -63,7 +63,7 @@ from atif_duck.domain.raw_readers import CORPUS_COLUMN
 from atif_duck.domain.sql_literal import SqlFragment, sql_literal
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
 #: Bump when a passage's meaning changes in a way the options below do not
 #: show (which texts are indexed, how one is rendered). A dataset recording
@@ -255,16 +255,24 @@ class TextIndexIdentity:
     passage_chars: int
     result_chars: int
     passage_overlap: int = 0
+    #: The installation's own author rules (``ATIF_SQL_AUTHOR_PREFIX_RULES``):
+    #: they decide each passage's ``kind``, so other rules make other passages.
+    author_prefix_rules: tuple[tuple[str, str], ...] = ()
 
     @classmethod
-    def current(cls, result_chars: int = DEFAULT_RESULT_CHARS) -> TextIndexIdentity:
-        """The identity this code writes under ``result_chars``."""
+    def current(
+        cls,
+        result_chars: int = DEFAULT_RESULT_CHARS,
+        author_prefix_rules: Sequence[tuple[str, str]] = (),
+    ) -> TextIndexIdentity:
+        """The identity this code writes under ``result_chars`` and the configured author rules."""
         return cls(
             version=TEXT_INDEX_VERSION,
             index_options=INDEX_OPTIONS,
             passage_chars=PASSAGE_CHARS,
             result_chars=result_chars,
             passage_overlap=PASSAGE_OVERLAP,
+            author_prefix_rules=tuple((author, prefix) for author, prefix in author_prefix_rules),
         )
 
 
@@ -283,8 +291,12 @@ class TextIndexState:
     updated_at: str = ""
 
     def as_dict(self) -> dict[str, Any]:
-        """JSON-ready form, keys sorted by the writer."""
-        return {
+        """JSON-ready form, keys sorted by the writer.
+
+        ``author_prefix_rules`` is written only when rules are configured, so
+        a dataset built with none has the state file it always had.
+        """
+        record: dict[str, Any] = {
             "text_index_version": self.identity.version,
             "index_options": dict(self.identity.index_options),
             "passage_chars": self.identity.passage_chars,
@@ -295,6 +307,11 @@ class TextIndexState:
             "passages": dict(self.passages),
             "updated_at": self.updated_at,
         }
+        if self.identity.author_prefix_rules:
+            record["author_prefix_rules"] = [
+                list(rule) for rule in self.identity.author_prefix_rules
+            ]
+        return record
 
 
 def _str_keyed(value: object) -> dict[str, Any] | None:
@@ -314,6 +331,23 @@ def _whole_number(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def _parse_author_rules(value: object) -> tuple[tuple[str, str], ...] | None:
+    """The ``author_prefix_rules`` a state file holds; ``()`` when it holds none."""
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        return None
+    rules: list[tuple[str, str]] = []
+    for rule in value:  # pyright: ignore[reportUnknownVariableType]
+        if not isinstance(rule, list) or len(rule) != 2:  # noqa: PLR2004  # pyright: ignore[reportUnknownArgumentType]
+            return None
+        author, prefix = rule  # pyright: ignore[reportUnknownVariableType]
+        if not isinstance(author, str) or not isinstance(prefix, str):
+            return None
+        rules.append((author, prefix))
+    return tuple(rules)
+
+
 def _parse_identity(record: dict[str, Any]) -> TextIndexIdentity | None:
     options = _str_keyed(record.get("index_options"))
     version = _whole_number(record.get("text_index_version"))
@@ -321,12 +355,15 @@ def _parse_identity(record: dict[str, Any]) -> TextIndexIdentity | None:
     result_chars = _whole_number(record.get("result_chars"))
     # Absent in a file written before windows overlapped: they did not.
     passage_overlap = _whole_number(record.get("passage_overlap", 0))
+    # Absent in a file written with no rule configured.
+    author_rules = _parse_author_rules(record.get("author_prefix_rules"))
     if (
         options is None
         or version is None
         or passage_chars is None
         or result_chars is None
         or passage_overlap is None
+        or author_rules is None
     ):
         return None
     pairs: list[tuple[str, str]] = []
@@ -340,6 +377,7 @@ def _parse_identity(record: dict[str, Any]) -> TextIndexIdentity | None:
         passage_chars=passage_chars,
         result_chars=result_chars,
         passage_overlap=passage_overlap,
+        author_prefix_rules=author_rules,
     )
 
 
@@ -377,9 +415,17 @@ def parse_state(payload: object) -> TextIndexState | None:
     )
 
 
-def identity_matches(state: TextIndexState, result_chars: int) -> bool:
-    """True when ``state``'s dataset was built the way this code builds one under ``result_chars``."""
-    expected = TextIndexIdentity.current(result_chars)
+def identity_matches(
+    state: TextIndexState,
+    result_chars: int,
+    author_prefix_rules: Sequence[tuple[str, str]] = (),
+) -> bool:
+    """True when ``state``'s dataset was built the way this code builds one now.
+
+    Now is ``result_chars`` and the configured author rules: a dataset built
+    under other rules gave its sessions other kinds.
+    """
+    expected = TextIndexIdentity.current(result_chars, author_prefix_rules)
     recorded = state.identity
     return (
         recorded.version == expected.version
@@ -387,6 +433,7 @@ def identity_matches(state: TextIndexState, result_chars: int) -> bool:
         and recorded.passage_chars == expected.passage_chars
         and recorded.passage_overlap == expected.passage_overlap
         and recorded.result_chars == expected.result_chars
+        and recorded.author_prefix_rules == expected.author_prefix_rules
     )
 
 
@@ -428,6 +475,7 @@ def plan_sync(
     snapshot_id: int,
     oldest_snapshot_id: int,
     dataset_present: bool,
+    author_prefix_rules: Sequence[tuple[str, str]] = (),
 ) -> SyncPlan:
     """Decide what a sync does, from the state file and the lake's position.
 
@@ -437,7 +485,11 @@ def plan_sync(
     two snapshots can only be read while every snapshot after the first is
     still there, so a state older than that reloads its corpora.
     """
-    if state is None or not dataset_present or not identity_matches(state, result_chars):
+    if (
+        state is None
+        or not dataset_present
+        or not identity_matches(state, result_chars, author_prefix_rules)
+    ):
         return SyncPlan(rebuild=True)
     drop = tuple(sorted(name for name in state.corpora if name not in lake_corpora))
     reload = sorted(
@@ -524,15 +576,13 @@ def _texts_sql(scope: str) -> str:
     )
 
 
-#: ``(session_id, kind)`` for one corpus's sessions (param: corpus), and the
-#: same for the sessions of :data:`SYNC_SESSIONS_TABLE`.
-_CORPUS_KINDS_SQL: SqlFragment = session_kinds_select(
-    SqlFragment(f"(SELECT * FROM {LAKE_COMPAT_SOURCE['steps']} WHERE {CORPUS_COLUMN} = ?)")  # noqa: S608  # nosec B608 - module constants only
+#: One corpus's steps (param: corpus), and those of the sessions of
+#: :data:`SYNC_SESSIONS_TABLE`: what a session's kind is worked out from.
+_CORPUS_STEPS: SqlFragment = SqlFragment(
+    f"(SELECT * FROM {LAKE_COMPAT_SOURCE['steps']} WHERE {CORPUS_COLUMN} = ?)"  # noqa: S608  # nosec B608 - module constants only
 )
-_SESSION_KINDS_SQL: SqlFragment = session_kinds_select(
-    SqlFragment(
-        f"(SELECT * FROM {LAKE_COMPAT_SOURCE['steps']} WHERE {CORPUS_COLUMN} = ?{_IN_SYNC_SESSIONS})"  # noqa: S608  # nosec B608 - module constants only
-    )
+_SESSION_STEPS: SqlFragment = SqlFragment(
+    f"(SELECT * FROM {LAKE_COMPAT_SOURCE['steps']} WHERE {CORPUS_COLUMN} = ?{_IN_SYNC_SESSIONS})"  # noqa: S608  # nosec B608 - module constants only
 )
 
 
@@ -557,23 +607,41 @@ def _passages_sql(scope: str, kinds: SqlFragment) -> str:
     )
 
 
-#: Every passage of one corpus (params: :func:`passage_params`).
-CORPUS_PASSAGES_SQL: SqlFragment = SqlFragment(_passages_sql("", _CORPUS_KINDS_SQL))
+def corpus_passages_sql(author_prefix_rules: Sequence[tuple[str, str]] = ()) -> SqlFragment:
+    """Every passage of one corpus (params: :func:`passage_params`).
 
-#: Every passage of the sessions in :data:`SYNC_SESSIONS_TABLE`, for one corpus.
-SESSION_PASSAGES_SQL: SqlFragment = SqlFragment(
-    _passages_sql(_IN_SYNC_SESSIONS, _SESSION_KINDS_SQL)
-)
+    ``author_prefix_rules`` is the installation's own rules, which decide
+    each session's kind beside the built-in table.
+    """
+    kinds = session_kinds_select(_CORPUS_STEPS, author_prefix_rules)
+    return SqlFragment(_passages_sql("", kinds))
 
-#: Append one corpus's passages (params: :func:`passage_params`).
-INSERT_CORPUS_SQL: SqlFragment = SqlFragment(
-    f"INSERT INTO {_PASSAGES} ({_COLUMN_NAMES}) {CORPUS_PASSAGES_SQL}"  # nosec B608 - module constants only
-)
 
-#: Append the passages of the sessions in :data:`SYNC_SESSIONS_TABLE`.
-INSERT_SESSIONS_SQL: SqlFragment = SqlFragment(
-    f"INSERT INTO {_PASSAGES} ({_COLUMN_NAMES}) {SESSION_PASSAGES_SQL}"  # nosec B608 - module constants only
-)
+def session_passages_sql(author_prefix_rules: Sequence[tuple[str, str]] = ()) -> SqlFragment:
+    """Every passage of the sessions in :data:`SYNC_SESSIONS_TABLE`, for one corpus."""
+    kinds = session_kinds_select(_SESSION_STEPS, author_prefix_rules)
+    return SqlFragment(_passages_sql(_IN_SYNC_SESSIONS, kinds))
+
+
+def insert_corpus_sql(author_prefix_rules: Sequence[tuple[str, str]] = ()) -> SqlFragment:
+    """Append one corpus's passages (params: :func:`passage_params`)."""
+    return SqlFragment(
+        f"INSERT INTO {_PASSAGES} ({_COLUMN_NAMES}) {corpus_passages_sql(author_prefix_rules)}"  # nosec B608 - module constants and validated rules as literals
+    )
+
+
+def insert_sessions_sql(author_prefix_rules: Sequence[tuple[str, str]] = ()) -> SqlFragment:
+    """Append the passages of the sessions in :data:`SYNC_SESSIONS_TABLE`."""
+    return SqlFragment(
+        f"INSERT INTO {_PASSAGES} ({_COLUMN_NAMES}) {session_passages_sql(author_prefix_rules)}"  # nosec B608 - module constants and validated rules as literals
+    )
+
+
+#: The four statements under the built-in rules alone.
+CORPUS_PASSAGES_SQL: SqlFragment = corpus_passages_sql()
+SESSION_PASSAGES_SQL: SqlFragment = session_passages_sql()
+INSERT_CORPUS_SQL: SqlFragment = insert_corpus_sql()
+INSERT_SESSIONS_SQL: SqlFragment = insert_sessions_sql()
 
 #: Fill :data:`SYNC_SESSIONS_TABLE` from a bound list of session ids (param: ids).
 SET_SYNC_SESSIONS_SQL: SqlFragment = SqlFragment(
@@ -618,12 +686,21 @@ LAKE_CORPORA_SQL: SqlFragment = SqlFragment(
 
 _HASHED: str = ", ".join(name for name, _ in PASSAGE_COLUMNS if name != CORPUS_COLUMN)
 
-#: Per session of one corpus: how many passages the lake's texts make, and an
-#: order-free hash of them (params: :func:`passage_params`).
-EXPECTED_HASH_SQL: SqlFragment = SqlFragment(
-    f"SELECT {SESSION_KEY}, count(*) AS n, sum(CAST(hash({_HASHED}) AS HUGEINT)) AS h "  # noqa: S608  # nosec B608 - module constants only
-    f"FROM ({CORPUS_PASSAGES_SQL}) GROUP BY 1"
-)
+
+def expected_hash_sql(author_prefix_rules: Sequence[tuple[str, str]] = ()) -> SqlFragment:
+    """Per session of one corpus: its passage count and an order-free hash of them.
+
+    What the lake's texts make under ``author_prefix_rules`` (params:
+    :func:`passage_params`).
+    """
+    return SqlFragment(
+        f"SELECT {SESSION_KEY}, count(*) AS n, sum(CAST(hash({_HASHED}) AS HUGEINT)) AS h "  # noqa: S608  # nosec B608 - module constants and validated rules as literals
+        f"FROM ({corpus_passages_sql(author_prefix_rules)}) GROUP BY 1"
+    )
+
+
+#: The same under the built-in rules alone.
+EXPECTED_HASH_SQL: SqlFragment = expected_hash_sql()
 
 #: The same over the dataset's rows for one corpus (param: corpus).
 STORED_HASH_SQL: SqlFragment = SqlFragment(

@@ -1232,7 +1232,7 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
         #   raw serializations (list-typed content blocks and bare VARCHAR
         #   content) without branching on the content type.
         # ``skill_id`` is the raw identifier, NOT a normalized name:
-        # ``erpaval`` and ``personal-plugins:erpaval`` are distinct rows, so a
+        # ``build`` and ``example-plugin:build`` are distinct rows, so a
         # per-skill aggregate has to decide for itself whether to fold them.
         cmd_name_re = SqlFragment("<command-name>/([A-Za-z0-9_:.-]+)</command-name>")
         args_re = SqlFragment("<command-args>([^<]*)</command-args>")
@@ -1273,7 +1273,7 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
         # Labels derive from the skill_id string alone — there is no skills
         # catalog in the corpus to join against. The heuristic: a skill_id
         # WITHOUT a ':' has no plugin namespace and is labelled builtin
-        # (`erpaval`, `review`, ...); a `plugin:skill` id splits into plugin +
+        # (`build`, `review`, ...); a `plugin:skill` id splits into plugin +
         # skill_name and is not builtin. ``is_builtin`` therefore OVER-marks a
         # user-local non-plugin skill as builtin. That is tolerable only
         # because the rank/mix macros use the flag to damp slash-only noise;
@@ -2045,7 +2045,7 @@ def register_macros(
         # ``query_vec`` must have the bound view's width.
         #
         # COSINE, not L2, throughout: stored document vectors are int8-cast
-        # and un-normalized (observed norms 1206-1419 on the live store) while
+        # and un-normalized (their norms are far above 1) while
         # ``embed_query`` returns unit-norm probes, so L2 ranks partly by
         # MAGNITUDE and puts lower-similarity rows above higher ones. ``sim``
         # and ``distance`` are the two halves of the SAME metric
@@ -2233,6 +2233,7 @@ def register(
     stage_workers: int = 1,
     stage_worker_setup: Callable[[], None] | None = None,
     stage_dir: Path | None = None,
+    author_prefix_rules: Sequence[tuple[str, str]] = (),
 ) -> RawSources:
     """Register raw readers, views, VSS, and macros over ``corpus_root``, in order.
 
@@ -2305,6 +2306,10 @@ def register(
         Without a lake: how many processes stage a corpus large enough to
         repay a pool, what each runs first, and the directory the sessions
         are staged under (:func:`register_raw`).
+    author_prefix_rules
+        The installation's own author rules (``ATIF_SQL_AUTHOR_PREFIX_RULES``),
+        which ``step_author`` tries before the built-in table
+        (:func:`~atif_duck.infrastructure.authorship.register_authorship`).
 
     Raises
     ------
@@ -2346,7 +2351,7 @@ def register(
             expected_dim=expected_dim,
         )
     register_macros(con, pricing=pricing, skip_vss=skip_vss)
-    register_authorship(con)
+    register_authorship(con, author_prefix_rules)
     register_find_text(con)
     registered = register_analytics(con, *analytics_roots(corpus_root, lake))
     register_analytics_macros(con, registered)
