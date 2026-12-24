@@ -541,8 +541,8 @@ def _refuse_root(command: str, fmt: OutputFormat) -> None:
     The corpus artifacts are written mode 0444, which is what stops a
     ``COPY ... TO`` at a granted parquet from succeeding at the filesystem.
     Root ignores file modes, so as uid 0 that protection is gone and caller
-    SQL could overwrite the corpus (measured: probe d2 of the MicroVM review
-    rewrote ``steps.parquet`` as a one-row file). The override exists for
+    SQL could overwrite the corpus (as uid 0 a ``COPY ... TO`` at a granted
+    file rewrites ``steps.parquet`` as a one-row file). The override exists for
     containers that have no other user; it logs a warning so the run is on
     record.
     """

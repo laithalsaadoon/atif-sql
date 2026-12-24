@@ -369,7 +369,7 @@ class TestBadDirectoryNamesRegisterNothing:
 
 
 class TestGlobShapedNamesDoNotMultiplyRows:
-    """Finding 7 of the MicroVM review, exactly as reproduced there.
+    """A session directory named like a glob, read as the plain name it is.
 
     Before the boundary a session dir named ``*`` or ``???`` landed inside
     the readers' path lists, DuckDB expanded it as a glob, and every other

@@ -306,8 +306,8 @@ esac
 # materialize is
 # set by its embed piggyback, not by materialize: DuckDB sizes memory_limit to
 # 80% of the scope's MemoryMax, and reading a corpus's largest session can need
-# a limit between 16 and 20 GiB — MemoryMax=20G failed with OutOfMemory, 24G
-# passed. llm parses that same session in a small fraction of that. Lower materialize only
+# many times that session's size on disk, so the default leaves room for a
+# very large one. llm parses that same session in a small fraction of that. Lower materialize only
 # after the embed pass stops re-reading unchanged sessions.
 #
 # compact gets an EXPLICIT DuckDB budget as well as the scope: `lake compact

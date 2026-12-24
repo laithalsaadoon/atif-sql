@@ -679,7 +679,7 @@ its family, its size class, its name, USD-per-1M-token prices that may be `None`
 inference-profile id or the vendor's own id.
 Past `long_context_threshold` input tokens the vendor bills the whole request at `long_pricing_in`
 and `long_pricing_out`, and `None` means one rate across the window. `chars_per_token` is the
-family's characters per token on rendered transcripts, measured for GPT-6 and Claude 5.5 and an
+family's characters per token on rendered transcripts, set per family for GPT-6 and Claude 5.5 and an
 assumption for Gemini, which the dry-run plans use to turn a prompt length into tokens.
 
 `packages/atif-models/src/atif_models/domain/registry.py:81-138`

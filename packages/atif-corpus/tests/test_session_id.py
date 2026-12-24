@@ -223,7 +223,7 @@ class TestMaterializeBoundary:
 
 
 class TestFilenamesThatOnceDestroyedTheCorpus:
-    """Findings 6 and 7 of the MicroVM review, exactly as reproduced there.
+    """File names that are not session ids, and what each once did to a corpus.
 
     A transcript named ``..jsonl`` has the stem ``.``; ``sessions_dir / "."``
     IS ``sessions_dir``, so the atomic swap once renamed the whole sessions

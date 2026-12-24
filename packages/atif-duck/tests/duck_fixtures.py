@@ -913,8 +913,8 @@ def write_codex_session(root: Path, trajectory: dict[str, Any] | None = None) ->
     return session_dir
 
 
-# ``register_vss`` no longer installs the lance extension (that download at
-# query time was finding 4 of the MicroVM review), so the suite installs it
+# ``register_vss`` no longer installs the lance extension (a reading command
+# must not start a download at query time), so the suite installs it
 # once up front. A no-op where it is already present; a one-time download on a
 # fresh runner, exactly what every register() call used to do implicitly.
 # A public name on purpose: ``conftest.py`` re-exports this module with

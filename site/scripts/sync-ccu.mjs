@@ -244,7 +244,7 @@ const orderOf = (treePath) => {
  * A YAML double-quoted scalar.
  *
  * Quoted unconditionally, so a title carrying a colon stays one scalar instead of reparsing as a
- * nested mapping: `AWS Lambda MicroVMs: measured platform behavior` is one from a real tree.
+ * nested mapping: `Storage: what the lake holds` is such a title.
  * Compared by code point rather than through a character class, because a control character written
  * into a regex is itself the kind of thing a linter rejects.
  */

@@ -801,7 +801,7 @@ HTTP transport (`packages/atif-models/tests/test_provider_wire.py:526`, `:532`, 
 - `packages/atif-models/src/atif_models/domain/registry.py`: `ModelCard`
   (`packages/atif-models/src/atif_models/domain/registry.py:82`), whose long-context threshold and
   rates price a request over the threshold at the long rates and whose `chars_per_token` is the
-  family's characters per token on rendered transcripts, measured for GPT-6 and Claude 5.5 and
+  family's characters per token on rendered transcripts, set per family for GPT-6 and Claude 5.5 and
   assumed for Gemini (`:144-151`); `ModelSpec`, which adds the host and the id that host takes
   to a card (`:129`); `resolve` (`:540`), `resolve_model` for a `name` or a `host:name` (`:510`),
   `is_long_context` (`:571`), and `estimate_cost` over per-1M-token rates, which bills the
