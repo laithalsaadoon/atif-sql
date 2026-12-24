@@ -28,6 +28,20 @@ share characters are both read. A compressed file is read decompressed,
 because a zstd fuzz seed holds a whole rollout. The rule is the id's shape
 and the two lists, so the check needs nobody's sessions to run.
 
+The same pass holds the tree to four more shapes that say where a fixture came
+from, each one checkable with no private data at hand (:func:`environment_findings`):
+
+* a HOME DIRECTORY is a placeholder's: ``/home/<name>``, ``/Users/<name>`` and
+  the ``-home-<name>-`` form Claude Code gives a project directory name a user
+  from :data:`PLACEHOLDER_USERS`;
+* an AWS ACCOUNT in an ARN is one of the documented example ids;
+* no HOST is named the way EC2 names an instance by its private address;
+* no word is a PRIVATE NAME, where a maintainer has a list of them. The
+  names of one's own internal systems are not a thing to publish, as words or
+  as digests, so no list is in this repository: ``ATIF_PRIVATE_NAMES_FILE``
+  names a file outside it, one name a line, and the check holds the tree to
+  those names. Unset, the rule has no names and the other three still run.
+
 A compressed file the check cannot read to its end would pass it unread, so
 none is allowed to: a zstd or gzip file either decodes to its end, or it is
 listed in :data:`CUT_SHORT` as the opening bytes of a file that does (a seed
@@ -38,6 +52,7 @@ in a compressed format the check does not decode fails.
 
 from __future__ import annotations
 
+import os
 import random
 import re
 import subprocess
@@ -128,6 +143,40 @@ CUT_SHORT: dict[str, str] = {
 PAST_THE_BOUND: frozenset[str] = frozenset(
     {"fuzz/regressions/codex_compressed/expands-far-past-its-size"}
 )
+
+
+#: The users a fixture's home directory may belong to: plainly nobody's.
+PLACEHOLDER_USERS = frozenset(
+    {"alice", "bob", "dev", "example", "me", "name", "runner", "someone", "u", "user", "you"}
+)
+
+#: A home directory, as a path and as the name Claude Code gives the project
+#: directory of a working directory under one (``-home-<name>-...``).
+_HOME_PATH = re.compile(
+    rb"(?:/home/|/Users/|[A-Za-z]:\\{1,2}Users\\{1,2})([A-Za-z0-9_][A-Za-z0-9._-]*)"
+)
+_HOME_IN_PROJECT_NAME = re.compile(rb"(?<![A-Za-z0-9])-(?:home|Users)-([A-Za-z0-9_]+)")
+
+#: The account ids AWS documents as examples.
+EXAMPLE_ACCOUNT_IDS = frozenset({"000000000000", "111122223333", "123456789012", "444455556666"})
+_ARN_ACCOUNT = re.compile(rb"arn:aws[a-z-]*:[A-Za-z0-9-]*:[A-Za-z0-9-]*:([0-9]{12}):")
+
+#: A host named by its private address, the way EC2 names an instance.
+_INSTANCE_HOST = re.compile(
+    rb"\bip-[0-9]{1,3}-[0-9]{1,3}-[0-9]{1,3}-[0-9]{1,3}\b|\b[A-Za-z0-9.-]+\.(?:ec2|compute)\.internal\b"
+)
+
+#: The variable that names a maintainer's list of names the tree must not
+#: hold: a file outside the repository, one name a line, ``#`` for a comment.
+#: The names of internal systems, plugins, model routes and domains go there.
+PRIVATE_NAMES_VARIABLE = "ATIF_PRIVATE_NAMES_FILE"
+
+#: A word: letters and digits joined by single hyphens, underscores or dots.
+_WORD = re.compile(rb"[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)*")
+#: The server part of a qualified MCP tool name, with the marks around it.
+_MCP_SERVER = re.compile(rb"mcp__[A-Za-z0-9-]+__")
+#: The most parts of one word tried as a run: a longer word is tried whole and by its runs up to this.
+_MAX_NAME_PARTS = 4
 
 
 @dataclass(frozen=True)
@@ -221,6 +270,141 @@ def _ids(data: bytes) -> list[tuple[int, str]]:
         (data.count(b"\n", 0, match.start()) + 1, match.group(1).decode("ascii").lower())
         for match in _UUID_AT_ANY_POSITION.finditer(data)
     ]
+
+
+def private_names(path: str | None = None) -> frozenset[str]:
+    """The names in the file ``ATIF_PRIVATE_NAMES_FILE`` names, in lower case; none when it is unset.
+
+    A file that is named and cannot be read is an error: a list that is meant
+    to hold the tree and silently holds nothing would read as a pass.
+    """
+    named = os.environ.get(PRIVATE_NAMES_VARIABLE) if path is None else path
+    if not named:
+        return frozenset()
+    lines = Path(named).read_text(encoding="utf-8").splitlines()
+    return frozenset(
+        line.strip().lower() for line in lines if line.strip() and not line.lstrip().startswith("#")
+    )
+
+
+def _name_candidates(word: str) -> set[str]:
+    """The spellings of ``word`` held against the names.
+
+    The word itself in lower case, and with its underscores as hyphens; for a
+    dotted word, each of its endings of two or more labels (so a host under a
+    listed domain is found); and every run of up to four hyphen-joined parts
+    of a label (so ``x-a-b-y`` is tried as ``a-b``). Parts joined by
+    underscores are not tried apart: an identifier such as
+    ``supports_a_b_output`` is one name, not a mention of ``a-b``.
+    """
+    lowered = word.lower()
+    candidates = {lowered, lowered.replace("_", "-")}
+    labels = lowered.split(".")
+    candidates.update(".".join(labels[at:]) for at in range(len(labels) - 1))
+    for label in labels:
+        parts = label.split("-")
+        for size in range(1, min(len(parts), _MAX_NAME_PARTS) + 1):
+            candidates.update(
+                "-".join(parts[at : at + size]) for at in range(len(parts) - size + 1)
+            )
+    return candidates
+
+
+def _is_private(word: str, names: frozenset[str]) -> bool:
+    spellings = {word.lower()} if word.startswith("mcp__") else _name_candidates(word)
+    return not names.isdisjoint(spellings)
+
+
+@dataclass(frozen=True)
+class EnvironmentFinding:
+    """A home directory, account, host or name that says where a fixture came from."""
+
+    path: str
+    #: 1-based, in the file as stored or in what it decompresses to; 0 for the path itself.
+    line: int
+    rule: str
+    text: str
+
+    def describe(self) -> str:
+        """What was found and where, for a failure message."""
+        where = f"{self.path} (in the path)" if self.line == IN_PATH else f"{self.path}:{self.line}"
+        return f"{where}: {self.rule}: {self.text}"
+
+
+def _environment_findings_in_text(
+    path: str,
+    data: bytes,
+    names: frozenset[str],
+    seen: dict[str, bool],
+    *,
+    in_path: bool = False,
+) -> list[EnvironmentFinding]:
+    def line_of(start: int) -> int:
+        return IN_PATH if in_path else data.count(b"\n", 0, start) + 1
+
+    found: list[EnvironmentFinding] = []
+    for pattern in (_HOME_PATH, _HOME_IN_PROJECT_NAME):
+        for match in pattern.finditer(data):
+            user = match.group(1).decode("ascii").lower()
+            if user not in PLACEHOLDER_USERS:
+                text = match.group().decode("ascii")
+                found.append(
+                    EnvironmentFinding(path, line_of(match.start()), "home directory", text)
+                )
+    for match in _ARN_ACCOUNT.finditer(data):
+        account = match.group(1).decode("ascii")
+        if account not in EXAMPLE_ACCOUNT_IDS:
+            found.append(EnvironmentFinding(path, line_of(match.start()), "account id", account))
+    found += [
+        EnvironmentFinding(path, line_of(match.start()), "instance host", match.group().decode())
+        for match in _INSTANCE_HOST.finditer(data)
+    ]
+    words = set(_WORD.findall(data)) | set(_MCP_SERVER.findall(data)) if names else set[bytes]()
+    private: set[bytes] = set()
+    for raw in words:
+        word = raw.decode("ascii")
+        known = seen.get(word)
+        if known is None:
+            known = seen[word] = _is_private(word, names)
+        if known:
+            private.add(raw)
+    if private:
+        found += [
+            EnvironmentFinding(path, line_of(match.start()), "private name", match.group().decode())
+            for pattern in (_WORD, _MCP_SERVER)
+            for match in pattern.finditer(data)
+            if match.group() in private
+        ]
+    return found
+
+
+def environment_findings_in(
+    path: str,
+    data: bytes,
+    names: frozenset[str] = frozenset(),
+    seen: dict[str, bool] | None = None,
+) -> list[EnvironmentFinding]:
+    """The home directories, accounts, hosts and listed names in one file's path and content."""
+    seen = {} if seen is None else seen
+    found = _environment_findings_in_text(
+        path, path.encode("utf-8", "surrogateescape"), names, seen, in_path=True
+    )
+    found += _environment_findings_in_text(path, data, names, seen)
+    read = decoded(data)
+    if read is not None:
+        found += _environment_findings_in_text(path, read.data, names, seen)
+    return found
+
+
+def environment_findings(
+    root: Path, names: frozenset[str] = frozenset()
+) -> list[EnvironmentFinding]:
+    """Every home directory, account and host under ``root``, and every word in ``names``."""
+    seen: dict[str, bool] = {}
+    found: list[EnvironmentFinding] = []
+    for name in committable_files(root):
+        found += environment_findings_in(name, (root / name).read_bytes(), names, seen)
+    return found
 
 
 def findings_in(path: str, data: bytes) -> list[Finding]:
@@ -360,6 +544,16 @@ def test_the_check_reads_the_whole_tree() -> None:
     seed = decoded((ROOT / "fuzz/corpus/codex_compressed/rollout").read_bytes())
     assert seed is not None
     assert _ids(seed.data), "a compressed seed shows its session id decompressed"
+
+
+def test_the_repository_names_no_private_system_home_account_or_host() -> None:
+    """With ``ATIF_PRIVATE_NAMES_FILE`` set, the tree is held to that list as well."""
+    found = environment_findings(ROOT, private_names())
+    assert not found, (
+        "these say where a fixture came from. Use a placeholder user (/home/alice), a "
+        "documented example account, a made-up host, and a neutral name for a server, "
+        "a skill or a provider:\n" + "\n".join(f.describe() for f in found)
+    )
 
 
 def test_every_compressed_file_is_read_to_its_end_or_listed_with_what_holds_it() -> None:
@@ -627,3 +821,141 @@ def test_a_listing_nothing_needs_is_a_problem(tmp_path: Path) -> None:
         "seed: listed, and it decodes to its end; take it off the list",
         "gone: listed, and no compressed file of that name is in the tree",
     ]
+
+
+# ---------------------------------------------------------------------------
+# Homes, accounts, hosts and private names
+# ---------------------------------------------------------------------------
+
+#: A made-up name and a made-up MCP server, standing in for a maintainer's list.
+_PLANTED_NAME = "made-up-internal-tool"
+_PLANTED_NAMES = frozenset({_PLANTED_NAME, "mcp__made-up-server__"})
+
+
+def _rules(found: list[EnvironmentFinding]) -> list[tuple[str, int, str, str]]:
+    return [(finding.path, finding.line, finding.rule, finding.text) for finding in found]
+
+
+#: A login that is no placeholder, and the home shapes it makes. Built here
+#: and not written out, so this file holds none of the shapes it refuses.
+_LOGIN = "j" + "smith"
+_HOME = f"/home/{_LOGIN}"
+_MAC_HOME = f"/Users/{_LOGIN}"
+_PROJECT_NAME = f"-home-{_LOGIN}"
+
+
+def test_a_real_looking_home_directory_fails_and_a_placeholders_passes(tmp_path: Path) -> None:
+    root = _repository(tmp_path)
+    (root / "fixture.json").write_text(
+        f'{{"cwd": "/home/alice/proj"}}\n{{"cwd": "{_HOME}/proj"}}\n{{"cwd": "{_MAC_HOME}"}}\n'
+    )
+    (root / "layout.py").write_text(
+        f'PROJECT = "{_PROJECT_NAME}-proj"\nOTHER = "-home-dev-example"\n'
+    )
+    (root / "prose.md").write_text(
+        "Work from-home-office days and $ROOT/home/.cache are no home.\n"
+    )
+    assert _rules(environment_findings(root, frozenset())) == [
+        ("fixture.json", 2, "home directory", _HOME),
+        ("fixture.json", 3, "home directory", _MAC_HOME),
+        ("layout.py", 1, "home directory", _PROJECT_NAME),
+    ]
+
+
+def test_a_home_directory_in_a_file_name_fails(tmp_path: Path) -> None:
+    root = _repository(tmp_path)
+    name = f"projects/{_PROJECT_NAME}-proj/session.jsonl"
+    (root / name).parent.mkdir(parents=True)
+    (root / name).write_text("{}\n")
+    assert _rules(environment_findings(root, frozenset())) == [
+        (name, IN_PATH, "home directory", _PROJECT_NAME)
+    ]
+
+
+def test_an_account_that_is_no_documented_example_fails(tmp_path: Path) -> None:
+    root = _repository(tmp_path)
+    account = "".join(str((7 * n + 3) % 10) for n in range(12))
+    (root / "policy.json").write_text(
+        f'"arn:aws:bedrock:us-east-1:111122223333:project/default"\n'
+        f'"arn:aws:iam::{account}:role/reader"\n'
+        f"a commit named {account} is no account\n"
+    )
+    assert _rules(environment_findings(root, frozenset())) == [
+        ("policy.json", 2, "account id", account)
+    ]
+
+
+def test_a_host_named_by_its_private_address_fails(tmp_path: Path) -> None:
+    root = _repository(tmp_path)
+    host = "ip-" + "-".join(str(octet) for octet in (10, 0, 12, 34))
+    (root / "log.txt").write_text(
+        f"host {host} answered\nhost {host}.ec2.internal answered\n"
+        "https://aws-proxy.internal:8443 is a made-up host\n"
+    )
+    assert [(f.line, f.rule) for f in environment_findings(root, frozenset())] == [
+        (1, "instance host"),
+        (2, "instance host"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        '{{"skill": "{name}:build"}}',
+        '{{"model": "{name}/gpt-example"}}',
+        "see ~/{name}/notes",
+        "MADE_UP_INTERNAL_TOOL=1",
+        "prefix-{name}-suffix",
+        "https://wiki.{name}/page",
+    ],
+)
+def test_a_listed_name_fails_however_it_is_joined(written: str, tmp_path: Path) -> None:
+    root = _repository(tmp_path)
+    (root / "fixture.txt").write_text("a clean line\n" + written.format(name=_PLANTED_NAME) + "\n")
+    found = environment_findings(root, _PLANTED_NAMES)
+    assert [(f.path, f.line, f.rule) for f in found] == [("fixture.txt", 2, "private name")]
+    assert environment_findings(root, frozenset()) == []
+
+
+def test_a_listed_mcp_server_fails_and_the_word_alone_passes(tmp_path: Path) -> None:
+    root = _repository(tmp_path)
+    (root / "calls.json").write_text(
+        '{"function_name": "mcp__made-up-server__read_url"}\n'
+        '{"function_name": "mcp__fetch__read_url"}\n'
+        "a made-up-server is only a word here, and so is supports_made_up_internal_tool_output\n"
+    )
+    assert _rules(environment_findings(root, _PLANTED_NAMES)) == [
+        ("calls.json", 1, "private name", "mcp__made-up-server__")
+    ]
+
+
+def test_a_listed_name_inside_a_compressed_seed_or_a_path_fails(tmp_path: Path) -> None:
+    root = _repository(tmp_path)
+    (root / "seed").write_bytes(_frame(f'{{"skill": "{_PLANTED_NAME}:build"}}\n'))
+    (root / _PLANTED_NAME).mkdir()
+    (root / _PLANTED_NAME / "notes.txt").write_text("nothing\n")
+    found = environment_findings(root, _PLANTED_NAMES)
+    assert {(f.path, f.line) for f in found} == {
+        (f"{_PLANTED_NAME}/notes.txt", IN_PATH),
+        ("seed", 1),
+    }
+
+
+def test_the_list_is_a_file_outside_the_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One name a line, comments and blank lines aside; unset, no name is held."""
+    monkeypatch.delenv(PRIVATE_NAMES_VARIABLE, raising=False)
+    assert private_names() == frozenset()
+    listed = tmp_path / "names.txt"
+    listed.write_text(f"# ours\n\n  {_PLANTED_NAME.upper()}  \nmcp__made-up-server__\n")
+    monkeypatch.setenv(PRIVATE_NAMES_VARIABLE, str(listed))
+    assert private_names() == _PLANTED_NAMES
+    root = _repository(tmp_path / "tree")
+    (root / "fixture.json").write_text(f'{{"skill": "{_PLANTED_NAME}:build"}}\n')
+    assert _rules(environment_findings(root, private_names())) == [
+        ("fixture.json", 1, "private name", _PLANTED_NAME)
+    ]
+    monkeypatch.setenv(PRIVATE_NAMES_VARIABLE, str(tmp_path / "gone.txt"))
+    with pytest.raises(OSError, match="gone"):
+        private_names()

@@ -590,12 +590,19 @@ UUID whose three middle groups are each one digit four times or one digit and th
 such as `00000000-0000-4000-8000-000000000001` for a Claude Code session and
 `00000000-0000-7000-8000-000000000001` for a Codex one. Both agents name sessions with random
 UUIDs, so an id copied from your own session directory reads like one typed for a test, and
-publishing it says which sessions are yours. Write a fixture's prompts, paths, and tool output
-by hand too, in the shape the agent writes, and never trim them from a real session.
-`packages/atif-cli/tests/test_synthetic_ids.py` reads every file git would commit, compressed
-ones decompressed, and fails on a UUID of any other shape. Version 5 UUIDs pass, because
-neither agent mints them, and so do the few ids the worked example already uses, which that
-file lists.
+publishing it says which sessions are yours. Write the rest of a fixture by hand too, in the
+shape the agent writes, and never trim it from a real session: prompts and tool output, token
+counts (round ones), timestamps (on the minute), a home directory of a placeholder user such as
+`/home/alice`, and neutral names for an MCP server, a skill or a model provider (`store`,
+`example-plugin:build`, `relay`). `packages/atif-cli/tests/test_synthetic_ids.py` reads every
+file git would commit, compressed ones decompressed, and fails on a UUID of any other shape
+that it does not list, on a compressed file it cannot read to its end, on a home directory of
+anyone but a placeholder, on an AWS account in an ARN that is not a documented example, on a
+host named by its private address. If you keep a list of names your tree must not hold (your
+own internal systems, plugins, domains), put it in a file outside the repository, one name a
+line, and set `ATIF_PRIVATE_NAMES_FILE` to its path: the same test then fails on any of them,
+however it is joined into a path, an id or a tool name. No such list is committed, as words or
+as digests.
 
 ## harbor and litellm are test oracles, not dependencies
 
