@@ -343,7 +343,7 @@ def test_skill_invocations_both_shapes(con: duckdb.DuckDBPyConnection) -> None:
     ).fetchall()
     assert rows == [
         ("slash_command", "foo", "--fast now"),
-        ("tool", "personal-plugins:erpaval", "implement the duck views"),
+        ("tool", "example-plugin:build", "implement the duck views"),
     ]
 
 
@@ -352,8 +352,8 @@ def test_skill_usage_builtin_heuristic(con: duckdb.DuckDBPyConnection) -> None:
         "SELECT skill_id, skill_name, plugin, is_builtin FROM skill_usage ORDER BY skill_id"
     ).fetchall()
     assert rows == [
+        ("example-plugin:build", "build", "example-plugin", False),
         ("foo", "foo", None, True),
-        ("personal-plugins:erpaval", "erpaval", "personal-plugins", False),
     ]
 
 
@@ -717,10 +717,10 @@ def test_subagent_fanout_counts_spawns(con: duckdb.DuckDBPyConnection) -> None:
 
 def test_skill_rank_and_source_mix(con: duckdb.DuckDBPyConnection) -> None:
     rank = con.execute("SELECT skill_id, n FROM skill_rank(36500)").fetchall()
-    assert set(rank) == {("foo", 1), ("personal-plugins:erpaval", 1)}
+    assert set(rank) == {("foo", 1), ("example-plugin:build", 1)}
     # skill_source_mix excludes builtins — only the plugin skill remains.
     mix = con.execute("SELECT skill_id, n_tool, n_slash FROM skill_source_mix(36500)").fetchall()
-    assert mix == [("personal-plugins:erpaval", 1, 0)]
+    assert mix == [("example-plugin:build", 1, 0)]
 
 
 # ---------------------------------------------------------------------------

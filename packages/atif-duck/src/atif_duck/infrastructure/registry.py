@@ -1232,7 +1232,7 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
         #   raw serializations (list-typed content blocks and bare VARCHAR
         #   content) without branching on the content type.
         # ``skill_id`` is the raw identifier, NOT a normalized name:
-        # ``erpaval`` and ``personal-plugins:erpaval`` are distinct rows, so a
+        # ``build`` and ``example-plugin:build`` are distinct rows, so a
         # per-skill aggregate has to decide for itself whether to fold them.
         cmd_name_re = SqlFragment("<command-name>/([A-Za-z0-9_:.-]+)</command-name>")
         args_re = SqlFragment("<command-args>([^<]*)</command-args>")
@@ -1273,7 +1273,7 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
         # Labels derive from the skill_id string alone — there is no skills
         # catalog in the corpus to join against. The heuristic: a skill_id
         # WITHOUT a ':' has no plugin namespace and is labelled builtin
-        # (`erpaval`, `review`, ...); a `plugin:skill` id splits into plugin +
+        # (`build`, `review`, ...); a `plugin:skill` id splits into plugin +
         # skill_name and is not builtin. ``is_builtin`` therefore OVER-marks a
         # user-local non-plugin skill as builtin. That is tolerable only
         # because the rank/mix macros use the flag to damp slash-only noise;

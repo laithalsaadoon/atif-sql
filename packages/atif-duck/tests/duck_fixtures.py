@@ -216,7 +216,7 @@ def _session_one() -> dict[str, Any]:
                         "tool_call_id": "toolu_03",
                         "function_name": "Skill",
                         "arguments": {
-                            "skill": "personal-plugins:erpaval",
+                            "skill": "example-plugin:build",
                             "args": "implement the duck views",
                         },
                     },
@@ -712,7 +712,7 @@ def codex_trajectory() -> dict[str, Any]:
         "agent": {
             "name": "codex",
             "version": "0.154.0",
-            "model_name": "bedrock-native/global.openai.gpt-6-astra",
+            "model_name": "relay/global.openai.gpt-6-astra",
             # Codex writes ONE cwd string and a git STRUCT; Claude Code writes
             # sets under different keys. The sessions view reads both shapes.
             "extra": {
@@ -734,7 +734,7 @@ def codex_trajectory() -> dict[str, Any]:
                 "timestamp": "2026-09-11T17:27:02.300Z",
                 "source": "agent",
                 "message": "",
-                "model_name": "bedrock-native/global.openai.gpt-6-astra",
+                "model_name": "relay/global.openai.gpt-6-astra",
                 "tool_calls": [
                     {
                         "tool_call_id": "call_1",
@@ -761,7 +761,7 @@ def codex_trajectory() -> dict[str, Any]:
                 "timestamp": "2026-09-11T17:27:03.000Z",
                 "source": "agent",
                 "message": "marker-ok",
-                "model_name": "bedrock-native/global.openai.gpt-6-astra",
+                "model_name": "relay/global.openai.gpt-6-astra",
                 "metrics": {
                     "prompt_tokens": 1_100,
                     "completion_tokens": 8,

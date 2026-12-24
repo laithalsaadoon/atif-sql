@@ -132,7 +132,7 @@ def test_arguments_stay_json_and_a_string_result_is_its_text(
         "WHERE call.tool_name = 'Skill'",
         [RICH],
     ).fetchone()
-    assert row == ("personal-plugins:erpaval",)
+    assert row == ("example-plugin:build",)
     contents = {result["tool_use_id"]: result["content"] for result in step["tool_results"]}
     assert contents["toolu_03"] == "Skill loaded"
     assert contents["toolu_07"] == '{"taskId":"42"}'

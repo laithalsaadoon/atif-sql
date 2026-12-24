@@ -50,7 +50,7 @@ def test_sessions_reports_the_producing_agent(codex_con: duckdb.DuckDBPyConnecti
     assert row is not None
     assert row[0] == "codex"
     assert row[1] == "0.154.0"
-    assert row[2] == "bedrock-native/global.openai.gpt-6-astra"
+    assert row[2] == "relay/global.openai.gpt-6-astra"
 
 
 def test_sessions_reads_codex_cwd_and_git_branch(codex_con: duckdb.DuckDBPyConnection) -> None:
@@ -149,7 +149,7 @@ def test_model_used_and_cost_estimate_still_bind(codex_con: duckdb.DuckDBPyConne
     register_macros(codex_con)
     model = codex_con.execute("SELECT model_used(?)", [CODEX_SESSION_ID]).fetchone()
     assert model is not None
-    assert model[0] == "bedrock-native/global.openai.gpt-6-astra"
+    assert model[0] == "relay/global.openai.gpt-6-astra"
     estimate = codex_con.execute(
         "SELECT est_cost_usd, priced_steps, unpriced_steps FROM cost_estimate(?)",
         [CODEX_SESSION_ID],
