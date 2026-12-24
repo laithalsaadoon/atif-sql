@@ -27,6 +27,13 @@ opening of another id included: every position is tried, so two ids that
 share characters are both read. A compressed file is read decompressed,
 because a zstd fuzz seed holds a whole rollout. The rule is the id's shape
 and the two lists, so the check needs nobody's sessions to run.
+
+A compressed file the check cannot read to its end would pass it unread, so
+none is allowed to: a zstd or gzip file either decodes to its end, or it is
+listed in :data:`CUT_SHORT` as the opening bytes of a file that does (a seed
+cut inside a frame, which then holds nothing its source does not), or in
+:data:`PAST_THE_BOUND` as one that expands past what the check reads. A file
+in a compressed format the check does not decode fails.
 """
 
 from __future__ import annotations
@@ -34,7 +41,9 @@ from __future__ import annotations
 import random
 import re
 import subprocess
+import sys
 import uuid
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -86,12 +95,39 @@ _VERSION_AT = 14
 _VARIANT_AT = 19
 
 _ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+_GZIP_MAGIC = b"\x1f\x8b"
+
+#: How other compressed formats open (bzip2, xz, zip, 7z). The check decodes
+#: none of them, so a file that opens this way fails.
+_UNREAD_MAGICS = (b"BZh", b"\xfd7zXZ\x00", b"PK\x03\x04", b"7z\xbc\xaf\x27\x1c")
 
 #: The most decompressed bytes read from one file. Far more than any fixture
 #: holds, and a bound on what a hostile fuzz seed can cost this test.
 _MAX_DECODED_BYTES = 64 * 1024 * 1024
 #: Compressed bytes handed to a frame at a time, which bounds what one step can expand to.
 _FEED_BYTES = 256
+
+#: How far a compressed file was read: every frame to its end; up to a frame
+#: that ends before its end or is damaged; or up to the read bound.
+WHOLE = "whole"
+CUT = "cut"
+BOUND = "bound"
+
+#: Compressed files cut short on purpose, each beside the file it is the
+#: opening bytes of. The source decodes to its end and is read, so the cut
+#: copy holds nothing the source does not, and the check holds each pair to
+#: that: a longer file, the same opening bytes.
+CUT_SHORT: dict[str, str] = {
+    "fuzz/regressions/codex_compressed/frame-cut-short": (
+        "fuzz/corpus/codex_compressed/meta-context-messages"
+    ),
+}
+
+#: Compressed files that expand past :data:`_MAX_DECODED_BYTES` on purpose.
+#: The check reads each up to the bound.
+PAST_THE_BOUND: frozenset[str] = frozenset(
+    {"fuzz/regressions/codex_compressed/expands-far-past-its-size"}
+)
 
 
 @dataclass(frozen=True)
@@ -133,31 +169,50 @@ def is_synthetic(token: str) -> bool:
     return is_patterned(lowered) or lowered in WRITTEN_BY_HAND or lowered in NAME_BASED
 
 
-def decoded_zstd(data: bytes) -> bytes | None:
-    """What a zstd file decodes to, as far as it decodes, or None for any other file.
+@dataclass(frozen=True)
+class Decoded:
+    """What a compressed file gave up, and how far it was read."""
 
-    Each frame is decoded on its own and fed a little at a time, so a file that
-    is cut short or has other bytes after a frame (some fuzz seeds do, on
-    purpose) still gives up every frame before the damage, and a frame that
-    expands without end stops at the bound.
+    data: bytes
+    #: :data:`WHOLE`, :data:`CUT` or :data:`BOUND`.
+    state: str
+
+
+def _decoded_frames(data: bytes, magic: bytes) -> Decoded:
+    """Each frame (or gzip member) decoded on its own, fed a little at a time.
+
+    Bytes after the last frame that open no frame are left to the scan of the
+    file as stored.
     """
-    if not data.startswith(_ZSTD_MAGIC):
-        return None
-    decoded = bytearray()
+    read = bytearray()
     rest = data
-    while rest.startswith(_ZSTD_MAGIC) and len(decoded) < _MAX_DECODED_BYTES:
-        frame = zstandard.ZstdDecompressor().decompressobj()
+    while rest.startswith(magic):
+        frame = (
+            zstandard.ZstdDecompressor().decompressobj()
+            if magic == _ZSTD_MAGIC
+            else zlib.decompressobj(wbits=31)
+        )
         fed = 0
         try:
-            while not frame.eof and fed < len(rest) and len(decoded) < _MAX_DECODED_BYTES:
-                decoded += frame.decompress(rest[fed : fed + _FEED_BYTES])
+            while not frame.eof and fed < len(rest):
+                if len(read) >= _MAX_DECODED_BYTES:
+                    return Decoded(bytes(read), BOUND)
+                read += frame.decompress(rest[fed : fed + _FEED_BYTES])
                 fed += _FEED_BYTES
-        except zstandard.ZstdError:
-            break
+        except (zstandard.ZstdError, zlib.error):
+            return Decoded(bytes(read), CUT)
         if not frame.eof:
-            break
+            return Decoded(bytes(read), CUT)
         rest = frame.unused_data + rest[fed:]
-    return bytes(decoded)
+    return Decoded(bytes(read), WHOLE)
+
+
+def decoded(data: bytes) -> Decoded | None:
+    """What a zstd or gzip file decodes to and how far, or None for any other file."""
+    for magic in (_ZSTD_MAGIC, _GZIP_MAGIC):
+        if data.startswith(magic):
+            return _decoded_frames(data, magic)
+    return None
 
 
 def _ids(data: bytes) -> list[tuple[int, str]]:
@@ -180,11 +235,11 @@ def findings_in(path: str, data: bytes) -> list[Finding]:
         for line, token in _ids(data)
         if not is_synthetic(token)
     ]
-    decoded = decoded_zstd(data)
-    if decoded is not None:
+    read = decoded(data)
+    if read is not None:
         found += [
             Finding(path, line, token, decompressed=True)
-            for line, token in _ids(decoded)
+            for line, token in _ids(read.data)
             if not is_synthetic(token)
         ]
     return found
@@ -209,6 +264,58 @@ def findings(root: Path) -> list[Finding]:
     for name in committable_files(root):
         found += findings_in(name, (root / name).read_bytes())
     return found
+
+
+def unread_compressed(
+    root: Path,
+    *,
+    cut_short: dict[str, str] | None = None,
+    past_the_bound: frozenset[str] | None = None,
+) -> list[str]:
+    """Why each compressed file under ``root`` that is not read to its end is not held.
+
+    Empty when every zstd and gzip file decodes to its end, is listed in
+    ``cut_short`` as the opening bytes of a longer file that does, or is listed
+    in ``past_the_bound`` and does reach the bound. A listed file that needs
+    no listing is a problem too, so the lists stay exact.
+    """
+    cut_short = CUT_SHORT if cut_short is None else cut_short
+    past_the_bound = PAST_THE_BOUND if past_the_bound is None else past_the_bound
+    problems: list[str] = []
+    states: dict[str, str] = {}
+    for name in committable_files(root):
+        data = (root / name).read_bytes()
+        if data.startswith(_UNREAD_MAGICS):
+            problems.append(f"{name}: compressed in a format this check does not decode")
+            continue
+        read = decoded(data)
+        if read is not None:
+            states[name] = read.state
+    for name, state in states.items():
+        source = cut_short.get(name)
+        if state == WHOLE:
+            if source is not None or name in past_the_bound:
+                problems.append(f"{name}: listed, and it decodes to its end; take it off the list")
+        elif state == BOUND:
+            if name not in past_the_bound:
+                problems.append(f"{name}: expands past the bound this check reads to")
+        elif source is None:
+            problems.append(
+                f"{name}: a frame ends before its end, so nothing reads what it holds; build it "
+                "as the opening bytes of a file that decodes to its end, and list the pair"
+            )
+        elif states.get(source) != WHOLE:
+            problems.append(f"{name}: listed as the opening of {source}, which does not decode")
+        else:
+            cut, whole = (root / name).read_bytes(), (root / source).read_bytes()
+            if not (len(cut) < len(whole) and whole.startswith(cut)):
+                problems.append(f"{name}: not the opening bytes of {source}")
+    problems += [
+        f"{name}: listed, and no compressed file of that name is in the tree"
+        for name in sorted(set(cut_short) | past_the_bound)
+        if name not in states
+    ]
+    return problems
 
 
 def _minted(rng: random.Random, version: int) -> str:
@@ -250,8 +357,17 @@ def test_the_check_reads_the_whole_tree() -> None:
         "packages/atif-cli/tests/test_synthetic_ids.py",
     ):
         assert expected in names, expected
-    seed = (ROOT / "fuzz/corpus/codex_compressed/rollout").read_bytes()
-    assert _ids(decoded_zstd(seed) or b""), "a compressed seed shows its session id decompressed"
+    seed = decoded((ROOT / "fuzz/corpus/codex_compressed/rollout").read_bytes())
+    assert seed is not None
+    assert _ids(seed.data), "a compressed seed shows its session id decompressed"
+
+
+def test_every_compressed_file_is_read_to_its_end_or_listed_with_what_holds_it() -> None:
+    problems = unread_compressed(ROOT)
+    assert not problems, (
+        "a compressed file the check cannot read to its end would pass it unread:\n"
+        + "\n".join(problems)
+    )
 
 
 def test_every_listed_id_is_in_the_tree_and_needs_its_line() -> None:
@@ -424,3 +540,90 @@ def test_a_new_file_is_read_before_it_is_staged_and_an_ignored_one_is_not(tmp_pa
     (root / "scratch" / "notes.txt").write_text(planted)
     (root / "new_fixture.json").write_text(f'{{"session_id": "{planted}"}}\n')
     assert [found.path for found in findings(root)] == ["new_fixture.json"]
+
+
+# ---------------------------------------------------------------------------
+# Compressed files that do not decode to their end
+# ---------------------------------------------------------------------------
+
+
+def _frame(text: str) -> bytes:
+    return zstandard.ZstdCompressor().compress(text.encode())
+
+
+def _records(kind: str, count: int = 40) -> str:
+    return "".join(f'{{"type": "{kind}", "n": {n}}}\n' for n in range(count))
+
+
+def test_a_frame_cut_short_fails_until_it_is_the_opening_of_a_file_that_decodes(
+    tmp_path: Path,
+) -> None:
+    root = _repository(tmp_path)
+    whole = _frame(_records("turn_context"))
+    (root / "seed").write_bytes(whole)
+    (root / "cut").write_bytes(whole[: len(whole) // 2])
+    assert decoded(whole[: len(whole) // 2]) == Decoded(b"", CUT)
+    (problem,) = unread_compressed(root, cut_short={}, past_the_bound=frozenset())
+    assert problem.startswith("cut: a frame ends before its end")
+    assert unread_compressed(root, cut_short={"cut": "seed"}, past_the_bound=frozenset()) == []
+
+
+def test_a_listed_cut_file_must_be_the_opening_bytes_of_its_source(tmp_path: Path) -> None:
+    root = _repository(tmp_path)
+    whole = _frame(_records("turn_context"))
+    other = _frame(_records("event_msg"))
+    (root / "seed").write_bytes(whole)
+    (root / "cut").write_bytes(other[: len(other) // 2])
+    (root / "cut-of-a-cut").write_bytes(whole[: len(whole) // 3])
+    (root / "half").write_bytes(whole[: len(whole) // 2])
+    listed = {"cut": "seed", "cut-of-a-cut": "half", "half": "seed"}
+    assert unread_compressed(root, cut_short=listed, past_the_bound=frozenset()) == [
+        "cut: not the opening bytes of seed",
+        "cut-of-a-cut: listed as the opening of half, which does not decode",
+    ]
+
+
+def test_a_gzip_member_cut_short_fails(tmp_path: Path) -> None:
+    root = _repository(tmp_path)
+    member = zlib.compressobj(wbits=31)
+    packed = member.compress(_records("turn_context").encode()) + member.flush()
+    (root / "notes.gz").write_bytes(packed)
+    (root / "cut.gz").write_bytes(packed[: len(packed) // 2])
+    problems = unread_compressed(root, cut_short={}, past_the_bound=frozenset())
+    assert [problem.split(":")[0] for problem in problems] == ["cut.gz"]
+
+
+def test_a_minted_id_inside_a_gzip_file_fails(tmp_path: Path) -> None:
+    root = _repository(tmp_path)
+    planted = _minted(random.Random(10), 4)  # noqa: S311 - as above
+    member = zlib.compressobj(wbits=31)
+    (root / "log.gz").write_bytes(member.compress(f"{planted}\n".encode()) + member.flush())
+    assert Finding("log.gz", 1, planted, decompressed=True) in findings(root)
+
+
+def test_a_file_past_the_bound_or_in_another_format_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _repository(tmp_path)
+    monkeypatch.setattr(sys.modules[__name__], "_MAX_DECODED_BYTES", 4096)
+    (root / "grows").write_bytes(_frame("0" * 100_000) + _frame("1" * 100_000))
+    (root / "archive.xz").write_bytes(b"\xfd7zXZ\x00" + b"\x00" * 16)
+    assert unread_compressed(root, cut_short={}, past_the_bound=frozenset()) == [
+        "archive.xz: compressed in a format this check does not decode",
+        "grows: expands past the bound this check reads to",
+    ]
+    assert unread_compressed(root, cut_short={}, past_the_bound=frozenset({"grows"})) == [
+        "archive.xz: compressed in a format this check does not decode"
+    ]
+
+
+def test_a_listing_nothing_needs_is_a_problem(tmp_path: Path) -> None:
+    """The lists are exact: a file that decodes, or that is gone, is not listed."""
+    root = _repository(tmp_path)
+    (root / "seed").write_bytes(_frame(_records("turn_context")))
+    assert unread_compressed(
+        root, cut_short={"seed": "seed", "gone": "seed"}, past_the_bound=frozenset()
+    ) == [
+        "seed: listed, and it decodes to its end; take it off the list",
+        "gone: listed, and no compressed file of that name is in the tree",
+    ]
