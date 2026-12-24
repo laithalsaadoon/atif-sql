@@ -341,6 +341,21 @@ class TestAStepKeepsTheNumberItsRecordsHave:
         assert _ours(holder)[STEP_SESSION_STEP_ID] == 1
         assert _ours(holder)[STEP_PRIMARY_UUID] == "a2"
 
+    def test_a_result_with_no_call_that_two_records_hold_is_one_numbered_step(
+        self, tmp_path: Path
+    ) -> None:
+        """The file's first record is the later one by its timestamp, which the numbered list reads second."""
+        log = Log()
+        log.user("u1", 1, "go")
+        named = {**tool_result("toolu_gone", "late"), "name": "Bash"}
+        log.user("r_late", 9, [named])
+        log.user("r_early", 2, [{**named, "content": "early"}])
+        steps = _steps(Session(main=log.records), tmp_path)[SESSION_ID]
+        (holder,) = [step for step in steps if step.get("actions")]
+        assert holder["event_ids"] == ["r_late"]
+        assert _ours(holder)[STEP_SESSION_STEP_ID] == 2
+        assert _numbers(steps) == [1, 2]
+
     def test_of_two_records_with_one_uuid_the_numbered_one_is_written(self, tmp_path: Path) -> None:
         """A side file is written before the main file's inline sidechain; the main file is read first."""
         main = Log()

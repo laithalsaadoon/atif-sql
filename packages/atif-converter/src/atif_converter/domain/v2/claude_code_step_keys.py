@@ -86,6 +86,8 @@ class StepKeys:
     )
     #: ``uuid`` -> the one record of the list that has it: the first that can be a step.
     holders: Mapping[str, int] = field(default_factory=dict[str, int])
+    #: A ``tool_use_id`` -> the step of the result that answers no call, whichever record holds it.
+    orphan_calls: Mapping[str, StepKey] = field(default_factory=dict[str, StepKey])
 
     def of_response(self, message_id: str | None, record: Record) -> StepKey | None:
         """The step of an assistant record: its response's, or its own when it names no response."""
@@ -98,8 +100,14 @@ class StepKeys:
         return self.records.get(id(record))
 
     def of_orphan(self, record: Record, call_id: str) -> StepKey | None:
-        """The step of a tool result whose call the session does not hold."""
-        return self.orphans.get((id(record), call_id))
+        """The step of a tool result whose call the session does not hold.
+
+        The numbered list has one step for such a call, made where it first
+        reads a result for it. Where two records hold one, the emitter can
+        write the other record's (it reads a file in file order, the list
+        in timestamp order), and that result is the same step.
+        """
+        return self.orphans.get((id(record), call_id)) or self.orphan_calls.get(call_id)
 
     def repeats(self, uuid: str, record: Record) -> bool | None:
         """Whether ``record`` repeats a ``uuid`` the list read from another record.
@@ -195,6 +203,7 @@ class _Walk:
     responses: dict[str, StepKey] = field(default_factory=dict[str, StepKey])
     records: dict[int, StepKey] = field(default_factory=dict[int, StepKey])
     orphans: dict[tuple[int, str], StepKey] = field(default_factory=dict[tuple[int, str], StepKey])
+    orphan_calls: dict[str, StepKey] = field(default_factory=dict[str, StepKey])
     count: int = 0
     pending: set[str] = field(default_factory=set[str])
     answered: set[str] = field(default_factory=set[str])
@@ -227,7 +236,8 @@ class _Walk:
                 self.pending.discard(call_id)
                 self.answered.add(call_id)
             elif call_id not in self.answered and (block.get("name") or block.get("tool_name")):
-                self.orphans[id(record), call_id] = self.next_key(first_result.get(call_id))
+                key = self.next_key(first_result.get(call_id))
+                self.orphans[id(record), call_id] = self.orphan_calls[call_id] = key
                 self.answered.add(call_id)
         if has_own_content(content):
             self.records[id(record)] = self.next_key(_text(record.get("uuid")))
@@ -265,7 +275,11 @@ def claude_code_step_keys(
         uuid: id(record) for record in records if (uuid := _text(record.get("uuid"))) is not None
     }
     return StepKeys(
-        responses=walk.responses, records=walk.records, orphans=walk.orphans, holders=holders
+        responses=walk.responses,
+        records=walk.records,
+        orphans=walk.orphans,
+        holders=holders,
+        orphan_calls=walk.orphan_calls,
     )
 
 
