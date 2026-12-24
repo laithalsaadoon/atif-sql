@@ -729,13 +729,23 @@ copy of the queryable rows:
   exit 65 `sessions_refused`, `materialize` prints `lake_refused` and stays
   0, and `lake verify` counts a refused session as a difference, so a lake
   that lacks a session never verifies clean. A stale lake is rebuilt once,
-  around them. A failure that is the machine's (no memory, no disk, a file
-  that can't be read) raises `SessionStagingError` with the session's id and
-  stops the load, because refusing would refuse every session after it and
-  swap in an empty lake. What is read outside staging still fails its batch:
-  a session's `edges.jsonl`, `loss_report.json` and `meta.json` are read by
-  DuckDB for the whole batch, and a value one of them can't type stops the
-  load. `ATIF_SQL_LAKE_STAGE_WORKERS`
+  around them. A failure that is the machine's (no memory, no disk) raises
+  `SessionStagingError` with the session's id and stops the load, because
+  refusing would refuse every session after it and swap in an empty lake.
+  A stored document the operating system won't let the loader read is
+  UNREAD, which is not a refusal: nothing is known against it. Only the
+  loader that holds rows for the session stops on it (the sink's sync of a
+  batch into a lake that holds the corpus: no row is deleted, and the next
+  pass hands the session over again). A caller that holds none (a rebuild
+  into a fresh lake, the first load of a corpus, `verify`, a registration
+  that reads no lake) leaves the session out, loads the rest, and reports
+  it as a `RefusedSession` with `unread` set, so the reading commands and
+  `lake rebuild` exit 65 `sessions_refused` and name it. A sink call that
+  wrote a fresh lake without a session it was handed raises afterwards, so
+  the session stays pending. What is read outside staging still fails its
+  batch: a session's `edges.jsonl`, `loss_report.json` and `meta.json` are
+  read by DuckDB for the whole batch, and a value one of them can't type
+  stops the load. `ATIF_SQL_LAKE_STAGE_WORKERS`
   stages a batch on a spawn-context process pool; the files, and so the
   inserted rows, don't depend on it. A dead process's `.load-<pid>` is swept
   like `.rebuild-<pid>`.

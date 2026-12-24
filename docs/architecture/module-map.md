@@ -141,13 +141,13 @@ is the one member permitted to import a sibling: atif-models and nothing else (`
 
 `register(con, corpus_root)` binds a DuckDB connection to one corpus and exposes the core views and
 macros (`packages/atif-duck/src/atif_duck/domain/catalog.py:32`,
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2216`). The raw relations under the
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2220`). The raw relations under the
 views are views over the lake's tables when the caller attached a lake. Otherwise `register_raw`
 stages the corpus's sessions from their stored documents, through the loader the lake is built
-with, and loads the staged rows into TEMP tables (`:2319-2331`). The rest registers over them in
+with, and loads the staged rows into TEMP tables (`:2323-2335`). The rest registers over them in
 one order: the views,
 the embeddings surface, the macros, the authorship surface, `find_text`, then the analytics views
-and macros (`:2332-2348`). Those names are not introspected
+and macros (`:2336-2352`). Those names are not introspected
 at runtime: a static catalog answers `atif-sql schema` in under 50 ms with no DuckDB bind, and two
 drift tests assert it column-for-column against `DESCRIBE` and signature-for-signature against the
 DDL (`packages/atif-duck/src/atif_duck/domain/catalog.py:3`). The analytics views and
@@ -158,10 +158,10 @@ macros register separately, each only when its backing parquet is populated, bec
 it carries no layers contract (`pyproject.toml:585`).
 
 - `packages/atif-duck/src/atif_duck/infrastructure/registry.py`: the raw readers
-  (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:499`), most of the core views
-  (`:855`) and macros (`:1891`), and the Lance attach path (`:1575`). The `subagents` view lists
-  a Codex sub-agent session under the session that spawned it (`:1326-1331`), and the `transcript`
-  table macro returns the rows `read` prints (`:2132`).
+  (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:500`), most of the core views
+  (`:859`) and macros (`:1895`), and the Lance attach path (`:1579`). The `subagents` view lists
+  a Codex sub-agent session under the session that spawned it (`:1330-1335`), and the `transcript`
+  table macro returns the rows `read` prints (`:2136`).
 - `packages/atif-duck/src/atif_duck/domain/raw_readers.py`: the raw relation names and
   column shapes the registry binds and the lake stores, so neither declares them twice.
 - `packages/atif-duck/src/atif_duck/domain/lake.py`: the lake's tables, partition specs and
@@ -172,11 +172,11 @@ it carries no layers contract (`pyproject.toml:585`).
   the query-side attach and fallback, and `rebuild_lake`, `verify_lake`, `lake_status` and
   `compact_lake`. It also holds the one loader, `_stage_session`: every read of a session's
   steps, calls and results, for the lake and for a registration that reads no lake, stages the
-  session through it (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:728`, `:845`).
+  session through it (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:756`, `:904`).
 - `packages/atif-duck/src/atif_duck/infrastructure/atif_documents.py`: the one place a stored
   document becomes ATIF v2 trajectory records, through the official `atif` SDK: a v2 document as
-  it is (`packages/atif-duck/src/atif_duck/infrastructure/atif_documents.py:492`), an ATIF v1
-  trajectory through the v1 ingestion path (`:330`).
+  it is (`packages/atif-duck/src/atif_duck/infrastructure/atif_documents.py:495`), an ATIF v1
+  trajectory through the v1 ingestion path (`:333`).
 - `packages/atif-duck/src/atif_duck/domain/spine.py`,
   `packages/atif-duck/src/atif_duck/domain/spine_rows.py` and
   `packages/atif-duck/src/atif_duck/infrastructure/spine_stage.py`: the five tables of the ATIF v2
@@ -304,7 +304,7 @@ datum isn't there. 70 is a runtime failure or a statement the sandbox refuses, 7
 root, and 78 is a state an operator has to fix. 2 marks an empty session or an empty embeddings
 store (`packages/atif-cli/src/atif_cli/errors.py:30-84`). The table lives in a pure
 taxonomy module, apart from the driver-dependent classifier
-(`packages/atif-cli/src/atif_cli/duck_errors.py:36`), so the lean path never imports duckdb.
+(`packages/atif-cli/src/atif_cli/duck_errors.py:52`), so the lean path never imports duckdb.
 
 - `packages/atif-cli/src/atif_cli/app.py`: the commands and every wiring decision
   between them (`packages/atif-cli/src/atif_cli/app.py:3`).
@@ -372,7 +372,7 @@ taxonomy module, apart from the driver-dependent classifier
   middle clip `read` and `describe` share with it.
 - `packages/atif-cli/src/atif_cli/duck_errors.py`: the duckdb exception classifier, plus a
   widened caught set for the registration path since `EmbeddingProviderMismatch` is not a
-  `duckdb.Error` (`packages/atif-cli/src/atif_cli/duck_errors.py:33`).
+  `duckdb.Error` (`packages/atif-cli/src/atif_cli/duck_errors.py:38-42`).
 - `packages/atif-cli/src/atif_cli/converter_adapter.py`: `RealConverter` adapts
   atif-converter's two ATIF v2 use cases, one per agent, to atif-corpus's port, the one place
   allowed to import both (`packages/atif-cli/src/atif_cli/converter_adapter.py:156`). It raises

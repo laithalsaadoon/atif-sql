@@ -50,11 +50,11 @@ The sections below aren't ranked; "Other contracts" at the end collects the smal
 
 **Consumers:**
 
-- `packages/atif-duck/src/atif_duck/infrastructure/registry.py:610-614`: builds the `meta.json`
+- `packages/atif-duck/src/atif_duck/infrastructure/registry.py:614-618`: builds the `meta.json`
   glob (and, further down, each session's stored-file list) and binds it as the one parameter of
   its `read_json` readers, spelling the names from its own constants at
   `packages/atif-duck/src/atif_duck/domain/artifacts.py:30-44`.
-- `packages/atif-duck/src/atif_duck/infrastructure/lake.py:667-706`: the one loader resolves a
+- `packages/atif-duck/src/atif_duck/infrastructure/lake.py:684-723`: the one loader resolves a
   session's stored document, the ATIF v2 document before an ATIF v1 trajectory, and its events
   sidecar. Every read of a session's steps, tool calls, and tool results goes through it.
 - `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:78-82`: declares
@@ -95,13 +95,13 @@ A session an older build stored holds an ATIF v1 `trajectory.json`, plain or `.z
 the document, and may hold plain `edges.jsonl` and `session_events.jsonl` plus five per-session
 parquet files until `atif-sql corpus slim` compresses the JSON and removes the parquet. Every
 reader accepts either spelling, and the loader reads a v1 trajectory through the v1 ingestion
-path (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:628-640`). The parquet files are a
+path (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:640-657`). The parquet files are a
 cache of what the views computed, never a source of truth. Nothing writes them and no reader
 opens them: the CLI passes no artifact producer
 (`packages/atif-cli/src/atif_cli/app.py:1231-1233`), and the loader
 runs atif-duck's `ColumnarArtifactProducer` to stage the `session_events` rows
 of each session it stages, beside the session's ATIF v2 spine rows
-(`packages/atif-duck/src/atif_duck/infrastructure/lake.py:702-706`). The old layout's file names
+(`packages/atif-duck/src/atif_duck/infrastructure/lake.py:719-723`). The old layout's file names
 and the schema version live in
 `packages/atif-duck/src/atif_duck/domain/columnar.py`; atif-corpus never learns them, and it merges
 whatever keys an `ArtifactProducer` returns into `meta.json`.
@@ -109,7 +109,7 @@ whatever keys an `ArtifactProducer` returns into `meta.json`.
 **Assumptions consumers make:**
 
 - **`meta.json` present means the session dir is complete.** Every reader implements the same
-  torn-set gate independently: `packages/atif-duck/src/atif_duck/infrastructure/registry.py:617-622` restricts the edges and loss readers to
+  torn-set gate independently: `packages/atif-duck/src/atif_duck/infrastructure/registry.py:621-626` restricts the edges and loss readers to
   dirs where `v_raw_meta` has a row (the list of stored documents is built from `v_raw_meta` too);
   `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:177-190` skips a dir with no `meta.json` and logs a warning. Nothing in the file layout expresses
   this: it's a write-ORDER promise made at
@@ -120,14 +120,14 @@ whatever keys an `ArtifactProducer` returns into `meta.json`.
   can't reach it (`packages/atif-corpus/src/atif_corpus/domain/layout.py:100-105`). A `SIGKILL` or power loss inside the swap leaves the session missing rather than torn.
 - **The document is read in Python, and `edges.jsonl` is newline-delimited.** No DuckDB JSON reader
   parses a session's document: the official `atif` SDK reads it
-  (`packages/atif-duck/src/atif_duck/infrastructure/atif_documents.py:492`). atif-duck reads
+  (`packages/atif-duck/src/atif_duck/infrastructure/atif_documents.py:495`). atif-duck reads
   `edges.jsonl` with `read_json`, and the bound for it follows its longest line
-  (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:228`).
+  (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:229`).
 - **A single document can be enormous.** The loader decodes one session's document at a time and
   has DuckDB type its rows in row groups of a few megabytes, with a `maximum_object_size` sized
   from the longest staged row
   (`packages/atif-duck/src/atif_duck/infrastructure/spine_stage.py:232-234`). The 1 GiB cap
-  (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:195-198`) bounds the line size of
+  (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:196-199`) bounds the line size of
   the edges reader.
 - **`source_mtime_ns` and every `watermark.json` value are epoch NANOSECONDS** from
   `os.stat().st_mtime_ns` (unit stated in the identifier and again at
@@ -239,7 +239,7 @@ MACRO_SIGNATURES: dict[str, tuple[str, ...]] = {
   only an example.** The three statements above pass their arguments in order, and no drift test
   compares a command's placeholder count with the signature; the commands' own tests are what
   fail.
-- **The raw readers are deliberately NOT in `VIEW_NAMES`** (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:139-140`), so a
+- **The raw readers are deliberately NOT in `VIEW_NAMES`** (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:140-141`), so a
   consumer enumerating `VIEW_NAMES` does not see `v_raw_trajectories` and friends.
 
 **Drift risk:** adding a view or macro without a `DESCRIPTIONS` entry, an `ARG_EXEMPLARS` entry for
@@ -317,7 +317,7 @@ forbidden_modules = ["atif_converter", "atif_corpus", "atif_duck", "atif_embed",
   test (`pyproject.toml:242`). The exceptions are module-scope imports in atif-cli
   modules that are themselves only ever imported inside a command body:
   `packages/atif-cli/src/atif_cli/converter_adapter.py:93-104`,
-  `packages/atif-cli/src/atif_cli/duck_errors.py:28`,
+  `packages/atif-cli/src/atif_cli/duck_errors.py:32`,
   `packages/atif-cli/src/atif_cli/lake_sessions.py:53-65`, and
   `packages/atif-cli/src/atif_cli/embed_lake.py:22`. A line-anchored grep of `src/` for another
   package's `^from atif_` finds only those four; the atif-cli and atif-analytics test suites do
@@ -541,7 +541,7 @@ EDGE_FIELDS: tuple[str, ...] = (
   two semantics, discriminated by the sibling `type` column.
 - **`edges.jsonl` is the only index of every raw record.** A stored ATIF v2 document carries the ids
   of the records its steps were built from (`event_ids`); `edges.jsonl` also indexes the records that
-  became no step (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:77-78`), which is why the `messages` view is
+  became no step (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:78-79`), which is why the `messages` view is
   reconstructed from edges rather than from steps.
 - **`records_total` in the loss report equals this file's line count.** Stated at
   `packages/atif-converter/src/atif_converter/domain/fidelity.py:197-201` and asserted by
@@ -775,14 +775,14 @@ the contract, not as a redundant smoke test), and
 
 ## Token semantics and the pricing table
 
-**Producer:** `packages/atif-duck/src/atif_duck/infrastructure/registry.py:79-81` (the semantics)
+**Producer:** `packages/atif-duck/src/atif_duck/infrastructure/registry.py:80-82` (the semantics)
 and `packages/atif-duck/src/atif_duck/domain/catalog.py:1014` (`DEFAULT_PRICING`)
 
 **Consumers:**
 
-- `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1977-1999`: the `cost_estimate`
+- `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1981-2003`: the `cost_estimate`
   macro, which consumes both.
-- `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1927`: `register_macros` resolves
+- `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1931`: `register_macros` resolves
   the pricing override against `DEFAULT_PRICING`.
 - `packages/atif-duck/src/atif_duck/domain/catalog.py:103-106`: the `steps` view schema publishes
   `prompt_tokens`, `completion_tokens`, `cached_tokens`, `cache_creation` to every SQL consumer.
@@ -808,34 +808,34 @@ DEFAULT_PRICING: dict[str, tuple[float, float]] = {
 **Assumptions consumers make:**
 
 - **`prompt_tokens` is a CUMULATIVE TOTAL, per step: non-cached + cache_read + cache_creation.**
-  Stated at `packages/atif-duck/src/atif_duck/infrastructure/registry.py:79-81` and read from the spine's `metrics.input_tokens` at `packages/atif-duck/src/atif_duck/domain/compat.py:296`. The
+  Stated at `packages/atif-duck/src/atif_duck/infrastructure/registry.py:80-82` and read from the spine's `metrics.input_tokens` at `packages/atif-duck/src/atif_duck/domain/compat.py:296`. The
   identifier does not say so, so a consumer summing `prompt_tokens + cached_tokens` double-counts
   every cache read.
 - **`cached_tokens` is the cache-READ subset of `prompt_tokens`**, not an additional quantity
   (`metrics.cache_read_tokens`, `packages/atif-duck/src/atif_duck/domain/compat.py:298-304`). `cost_estimate` therefore prices `prompt_tokens - cached_tokens` and
-  documents that identity at `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1950-1953`; cache reads are charged nothing.
+  documents that identity at `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1954-1957`; cache reads are charged nothing.
 - **`in_rate` / `out_rate` are USD per 1,000,000 tokens.** The unit appears in neither name: only
-  the comment at `packages/atif-duck/src/atif_duck/domain/catalog.py:997` and the `/ 1e6` at `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1984` carry it.
+  the comment at `packages/atif-duck/src/atif_duck/domain/catalog.py:997` and the `/ 1e6` at `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1988` carry it.
 - **`est_cost_usd` is USD and covers the PRICED steps only.** It is meaningful only when
-  `unpriced_steps = 0`, stated in each of these places: `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1960-1965`, `packages/atif-duck/src/atif_duck/domain/catalog.py:789-797`, and the
-  `LEFT JOIN` shape itself at `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1994`.
+  `unpriced_steps = 0`, stated in each of these places: `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1964-1969`, `packages/atif-duck/src/atif_duck/domain/catalog.py:789-797`, and the
+  `LEFT JOIN` shape itself at `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1998`.
 - **`unpriced_steps` counts only steps with a non-NULL `model_name`**, because user steps carry no
   model and cost nothing
-  (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1967-1970`). Counting them would put every conversation
+  (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1971-1974`). Counting them would put every conversation
   above zero and mask real pricing gaps. It also leaves out a step whose `model_name` is
   `<synthetic>`, the name Claude Code gives an API error or an interruption notice it wrote
   itself: no model was called, so no price is missing.
 - **Cache write and read multipliers are NOT modeled.** `packages/atif-duck/src/atif_duck/domain/catalog.py:1004-1006` states that the 1.25x
   / 2x / 0.1x tiers are out of scope, so `est_cost_usd` under-reports a cache-heavy session.
 - **A step's `model_name` matches a pricing row by exact name once a trailing `-YYYYMMDD` is stripped**
-  (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1995`), so `claude-haiku-4-5-20251001` prices as `claude-haiku-4-5`.
+  (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1999`), so `claude-haiku-4-5-20251001` prices as `claude-haiku-4-5`.
 
 **Drift risk:** `cached_tokens` exists in two coordinate spaces under one name: atif-duck's
 per-step cache-read count (`packages/atif-duck/src/atif_duck/domain/compat.py:298-304`) and atif-models' per-call
 `CallUsage.cached_tokens` (`packages/atif-models/src/atif_models/domain/ports.py:130`). Neither
 name states its scope, so a cross-plane join or a copied formula silently mixes them. Mitigation:
 attribute the field by module path, and read the producer docstring
-(`packages/atif-duck/src/atif_duck/infrastructure/registry.py:79-81` or
+(`packages/atif-duck/src/atif_duck/infrastructure/registry.py:80-82` or
 `packages/atif-models/src/atif_models/domain/ports.py:118-124`) before using either in arithmetic.
 
 ## The `EmbeddingProviderMismatch` guard, declared twice
@@ -849,10 +849,10 @@ attribute the field by module path, and read the producer docstring
 
 - `packages/atif-embed/src/atif_embed/application/embed.py:200-208`: the WRITE path calls
   `ensure_store_matches` before appending.
-- `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1687-1702`: the READ/bind path calls
+- `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1691-1706`: the READ/bind path calls
   it before binding `message_embeddings` (guard-before-bind).
-- `packages/atif-cli/src/atif_cli/duck_errors.py:28-33`: puts atif-duck's copy in
-  `REGISTRATION_ERRORS` and maps it to exit 65 at `packages/atif-cli/src/atif_cli/duck_errors.py:89-96`.
+- `packages/atif-cli/src/atif_cli/duck_errors.py:32-42`: puts atif-duck's copy in
+  `REGISTRATION_ERRORS` and maps it to exit 65 at `packages/atif-cli/src/atif_cli/duck_errors.py:114-121`.
 - `packages/atif-embed/tests/test_guard_twin_pin.py:92`: reads both twin modules as source text
   and requires the recovery hint to appear after the `raise` keyword.
 
@@ -1098,7 +1098,7 @@ rather than skipping a file that no longer contains the current version; the gua
   `agent.extra` from a rollout's `session_meta`
   (`packages/atif-converter/src/atif_converter/domain/codex_enrichment.py:145-153`), and the `subagents` view reads both keys by name to
   list a sub-agent session under the session that spawned it
-  (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1354-1376`). No symbol is shared.
+  (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1358-1380`). No symbol is shared.
 - **The compressed rollout name**: `rollout-<ts>-<uuid>.jsonl.zst` is known to the converter
   (`packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:77-79`,
   `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:62-81`), to discovery in atif-corpus
@@ -1109,7 +1109,7 @@ rather than skipping a file that no longer contains the current version; the gua
 - **The CLI exit-code taxonomy**: `EXIT_CODES` at
   `packages/atif-cli/src/atif_cli/errors.py:30-84`, consumed at many sites in
   `packages/atif-cli/src/atif_cli/app.py` and mapped from DuckDB exceptions at
-  `packages/atif-cli/src/atif_cli/duck_errors.py:36-78`. Code 78 matters most: it means
+  `packages/atif-cli/src/atif_cli/duck_errors.py:52-94`. Code 78 matters most: it means
   an operator must act, and unattended lanes suppress retries on it
   (`packages/atif-cli/src/atif_cli/errors.py:51-53`).
 - **`PendingText` and the text stamp**: `packages/atif-embed/src/atif_embed/domain/text_stamp.py:55`,
@@ -1165,7 +1165,7 @@ rather than skipping a file that no longer contains the current version; the gua
   (`packages/atif-corpus/src/atif_corpus/domain/ports.py:137`), which the CLI's `materialize`
   doesn't inject and no class under `src/` implements, and `SessionSink`
   (`packages/atif-corpus/src/atif_corpus/domain/ports.py:173`), which atif-duck's
-  `DuckLakeSessionSink` fits (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1219`) and
+  `DuckLakeSessionSink` fits (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1295`) and
   the CLI wires in at `packages/atif-cli/src/atif_cli/app.py:1201-1209`; atif-embed's `LakeStepsPort` and
   `LakeStepSnapshot` (`packages/atif-embed/src/atif_embed/domain/ports.py:221` and `:173`), which
   atif-cli's `DuckLakeSteps` fits (`packages/atif-cli/src/atif_cli/embed_lake.py:73`); and

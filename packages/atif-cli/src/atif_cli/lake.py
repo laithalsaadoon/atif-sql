@@ -199,12 +199,13 @@ def rebuild(
     index), or null with ``--no-text-index``.
 
     A session whose stored document cannot be loaded (the ATIF SDK refuses it,
-    or a value does not fit its column) never stops the rebuild. It is left out
-    of the lake, every other session is loaded, and the report names it:
-    ``refused`` counts such sessions and ``refused_sessions`` lists each one's
-    corpus, id and reason, which a terminal also gets on standard error. The
-    command then exits 65, so a rebuild that left a session out is told apart
-    from a clean one and from one that built nothing.
+    a value does not fit its column, or the operating system would not let the
+    loader read the file) never stops the rebuild. It is left out of the lake,
+    every other session is loaded, and the report names it: ``refused`` counts
+    such sessions and ``refused_sessions`` lists each one's corpus, id and
+    reason, which a terminal also gets on standard error. The command then
+    exits 65, so a rebuild that left a session out is told apart from a clean
+    one and from one that built nothing.
 
     ## Exit codes
 

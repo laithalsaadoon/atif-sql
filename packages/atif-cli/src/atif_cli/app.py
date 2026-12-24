@@ -965,10 +965,10 @@ def _print_report(
     is a line on stderr, like a pending lake write: the pass itself is fine,
     and the next one catches the index up.
 
-    ``lake_refused`` is the sessions the lake write left out because their
-    stored document cannot be loaded. They are not pending: the lake holds
-    every other session, and handing a refused one over again would refuse it
-    again. Each is a line on stderr and an entry of ``lake_refused_sessions``.
+    ``lake_refused`` is the sessions the lake write left out and does not
+    retry: the stored document cannot be loaded, or the rebuild of a stale
+    lake could not read one this pass did not hand over (one it did hand over
+    is pending). Each is a line on stderr and a ``lake_refused_sessions`` entry.
     """
     from atif_cli.lake import print_refused, refused_payload
     from atif_cli.text_index import outcome_line, outcome_payload

@@ -100,8 +100,8 @@ list names them as a requirement of their own:
   `packages/atif-models/src/atif_models/infrastructure/readiness.py:239` and
   `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:26-27`.
 - **Two DuckDB extensions.** The lake is read and written through DuckDB's `ducklake` extension
-  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:130`) and the embeddings store through
-  its `lance` extension (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:210`,
+  (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:131`) and the embeddings store through
+  its `lance` extension (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:211`,
   `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:30`). Neither is a Python
   distribution. DuckDB downloads each one into its own extension directory the first time a
   command installs it, and no member's manifest declares them.
@@ -151,7 +151,7 @@ on import-site count, then on the member's own src line count, descending.
 | loguru | atif-converter | `packages/atif-converter/pyproject.toml:29` | `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:93` |
 | polars | atif-analytics | `packages/atif-analytics/pyproject.toml:25` | `packages/atif-analytics/src/atif_analytics/application/use_cases/classify.py:43` |
 | pydantic | atif-converter | `packages/atif-converter/pyproject.toml:23` | `packages/atif-converter/src/atif_converter/domain/atif/trajectory.py:10` |
-| duckdb | atif-duck | `packages/atif-duck/pyproject.toml:26` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:129` |
+| duckdb | atif-duck | `packages/atif-duck/pyproject.toml:26` | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:130` |
 | pydantic-settings | atif-analytics | `packages/atif-analytics/pyproject.toml:28` | `packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:22` |
 | tenacity | atif-embed | `packages/atif-embed/pyproject.toml:30` | `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:36` |
 | pyarrow | atif-duck | `packages/atif-duck/pyproject.toml:36` | `packages/atif-duck/src/atif_duck/infrastructure/columnar.py:96` |
@@ -224,8 +224,8 @@ session text.
 | --- | --- | --- |
 | Chat requests to a model host | `packages/atif-models/src/atif_models/infrastructure/pydantic_ai_provider.py:1290`, the one place the adapter sends a request, on the client `build_model` builds at `:914` | `analyze --no-dry-run`, for each stage it runs. A prompt holds text rendered from the session |
 | Embedding requests to a hosted embedding provider | `packages/atif-embed/src/atif_embed/infrastructure/cohere_bedrock.py:136` for the `cohere` provider, and `packages/atif-embed/src/atif_embed/infrastructure/pydantic_ai_embedder.py:746` for `openai`, `google`, and `cohere-api` | A real `embed` run with text to embed, and a `search` in `hybrid` or `dense` mode, when the corpus's provider is one of those four. `embed` sends step text and `search` sends the query. Under `gemma` neither sends a request |
-| The `ducklake` extension, from DuckDB's extension repository | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:355-363` | `lake rebuild`, when the extension is missing (`packages/atif-cli/src/atif_cli/lake.py:256`) |
-| The `lance` extension, from the same repository, 93 MB to download and 317 MB on disk on Linux x86_64 | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1559-1567` (the size is stated at `:1550`) and `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:67` | A real `embed` run, a real `embed --prune-orphans`, or `embed --install-extension` (`packages/atif-cli/src/atif_cli/app.py:3492`, `:3557`, `:3452-3454`) |
+| The `ducklake` extension, from DuckDB's extension repository | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:367-375` | `lake rebuild`, when the extension is missing (`packages/atif-cli/src/atif_cli/lake.py:257`) |
+| The `lance` extension, from the same repository, 93 MB to download and 317 MB on disk on Linux x86_64 | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:1563-1571` (the size is stated at `:1554`) and `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:67` | A real `embed` run, a real `embed --prune-orphans`, or `embed --install-extension` (`packages/atif-cli/src/atif_cli/app.py:3492`, `:3557`, `:3452-3454`) |
 | The EmbeddingGemma 2 model, 207 MB or 1,117 MB by variant, from Hugging Face | `packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:240-245`, at a pinned revision | The first `embed`, or `search` in `hybrid` or `dense` mode, under the `gemma` provider (`:29-35`) |
 
 The host of a chat request is `ATIF_SQL_LLM_HOST`, `bedrock` when unset
@@ -312,8 +312,8 @@ extension auto-install and auto-load off before anything registers
 (`packages/atif-cli/src/atif_cli/app.py:516-517`, called at `:2411` and `:2866`). `search` opens
 its own connection and does not apply those settings (`:3962`). All of them, `search` included,
 load `ducklake` and `lance` only after checking that the extension is already installed
-(`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1426-1427`,
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1544-1555`). The anthropic
+(`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1542-1543`,
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1548-1559`). The anthropic
 distribution adds no edge of its own: it is installed by an extra of the `pydantic-ai-slim`
 requirement, as `openai` and `google-genai` are, and the legend lists the three.
 

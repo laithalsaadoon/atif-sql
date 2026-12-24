@@ -74,6 +74,7 @@ import contextlib
 import dataclasses
 import errno
 import fcntl
+import functools
 import gc
 import os
 import shutil
@@ -208,10 +209,12 @@ class LakeCorpusConflictError(LakeError):
 class SessionStagingError(LakeError):
     """Staging one session failed for a reason that is not the session's document.
 
-    The machine ran out of memory or disk, a file could not be read, or a
-    staging worker was killed. The message names the session, or the batch a
-    dead worker was staging; the batch is not loaded, because the next
-    session would fail the same way.
+    The machine ran out of memory or disk, a staging worker was killed, or
+    the operating system would not let the loader read the stored document
+    of a session the lake holds rows for. The message names the session, or
+    the batch a dead worker was staging. The batch is not loaded: the next
+    session would fail the same way, or the rows the lake holds would go for
+    a document nothing is known against.
     """
 
 
@@ -223,11 +226,20 @@ class RefusedSession:
     a column cannot type. The loader leaves it out of every lake table, loads
     the rest, and reports it here, so a single document never stops a
     rebuild or a sync, and never goes missing without a word.
+
+    :attr:`unread` marks the other kind: the operating system would not let
+    the loader read the document, and the caller held no rows for the
+    session (a rebuild into a fresh lake, the first load of a corpus, a
+    verify, a registration that reads no lake). Nothing is known against
+    such a document. It is left out and reported the same way, and the next
+    load that can read it takes it.
     """
 
     corpus: str
     session_id: str
     reason: str
+    #: The document was never read, so this says nothing about what it holds.
+    unread: bool = False
 
     def as_dict(self) -> dict[str, str]:
         """JSON-ready form."""
@@ -629,15 +641,20 @@ def _v1_records(trajectory_file: Path, session_id: str) -> Any:
     """A stored ATIF v1 trajectory as v2 records, through THE V1 INGESTION PATH.
 
     The decoded trajectory is handed straight to the reader and held nowhere
-    else, so the reader can let it go as soon as the SDK's model exists.
+    else, so the reader can let it go as soon as the SDK's model exists. A
+    read the operating system fails is ``DocumentUnreadableError``, as it is
+    for a stored ATIF v2 document.
     """
     import json
 
-    from atif_duck.infrastructure.atif_documents import records_from_v1
+    from atif_duck.infrastructure.atif_documents import DocumentUnreadableError, records_from_v1
 
-    return records_from_v1(
-        json.loads(read_bytes(trajectory_file)), fallback_trajectory_id=session_id
-    )
+    try:
+        stored = read_bytes(trajectory_file)
+    except OSError as exc:
+        msg = f"{trajectory_file.name}: {type(exc).__name__}: {exc}"
+        raise DocumentUnreadableError(msg) from exc
+    return records_from_v1(json.loads(stored), fallback_trajectory_id=session_id)
 
 
 def _stored_from_a_document(session_dir: Path) -> bool:
@@ -725,7 +742,20 @@ def _collector_paused() -> Generator[None]:
             gc.enable()
 
 
-def _stage_session(corpus_root: Path, stage_root: Path, session_id: str) -> str | None:
+class UnreadReason(str):
+    """Why a session was left out, when the reason is that its stored document was never read.
+
+    A reason like any other to a caller that prints it, and the mark
+    (:attr:`RefusedSession.unread`) that nothing is known against the
+    document. A ``str`` so it crosses a staging pool as every reason does.
+    """
+
+    __slots__ = ()
+
+
+def _stage_session(
+    corpus_root: Path, stage_root: Path, session_id: str, *, unread_stops: bool = False
+) -> str | None:
     """Stage one session under ``stage_root/<id>/`` from its stored document; say why if it cannot be.
 
     The session's spine rows, as five parquet files
@@ -742,25 +772,37 @@ def _stage_session(corpus_root: Path, stage_root: Path, session_id: str) -> str 
     (:func:`_collector_paused`).
 
     Module-level so a spawned pool worker can run it. Returns ``None`` when
-    the session is staged, and otherwise the reason it is REFUSED: the
-    session holds no stored document, the SDK does not read its document,
-    the document has text the SDK cannot write, the row builder cannot place
-    it, or a column cannot type a value. Each is a fact about what the corpus
-    holds, the same on every read. The caller leaves a refused session out of
-    the lake and reports it (:class:`RefusedSession`); it never loads half of
-    one. Every step of the work is inside the same ``try``, so no failure
-    leaves here without the session's id.
+    the session is staged, and otherwise the reason it is left out. It is
+    REFUSED when the session holds no stored document, the SDK does not read
+    its document, the document has text the SDK cannot write, the row builder
+    cannot place it, or a column cannot type a value. Each is a fact about
+    what the corpus holds, the same on every read. It is UNREAD (the reason
+    is an :class:`UnreadReason`) when the operating system would not let the
+    reader read the stored document (no permission, no free file descriptor,
+    an I/O error, a file removed after it was listed) and ``unread_stops`` is
+    off. The caller leaves either out of what it loads and reports it
+    (:class:`RefusedSession`); it never loads half of one. Every step of the
+    work is inside the same ``try``, so no failure leaves here without the
+    session's id.
+
+    ``unread_stops`` is what a failed read of the stored document means to
+    the caller. On, for the one caller that holds rows for the session (the
+    lake's sync of a batch into a lake that holds the corpus): the read
+    raises, because leaving the session out would delete the rows of a
+    document nothing is known against. Off, for a caller that holds none (a
+    rebuild into a fresh lake, the first load of a corpus, a verify, a
+    registration that reads no lake): there is nothing to protect, so the
+    session is left out, every other session is loaded, and the caller's
+    report names it.
 
     Raises
     ------
     SessionStagingError
         The failure is the machine's, not the document's: no memory, no
-        disk, a stored document the operating system would not let the
-        reader read (no permission, no free file descriptor, an I/O error, a
-        file removed after it was listed). Refusing the session would delete
-        the rows of a document nothing is known against, and would refuse
-        every session after it for the same reason, so the batch stops and
-        the lake keeps what it held.
+        disk, or, with ``unread_stops``, a stored document that could not be
+        read. Leaving the session out would leave out every session after it
+        for the same reason, or delete rows the lake holds, so the batch
+        stops and the lake keeps what it held.
     """
     import duckdb
 
@@ -771,10 +813,15 @@ def _stage_session(corpus_root: Path, stage_root: Path, session_id: str) -> str 
     try:
         with _collector_paused():
             _stage_files(corpus_root, target, session_id)
+    except DocumentUnreadableError as exc:
+        shutil.rmtree(target, ignore_errors=True)
+        if unread_stops:
+            msg = f"session {session_id}: {type(exc).__name__}: {' '.join(str(exc).split())}"
+            raise SessionStagingError(msg) from exc
+        return UnreadReason(f"the stored document could not be read: {_refusal_reason(exc)}")
     except (
         MemoryError,
         OSError,
-        DocumentUnreadableError,
         duckdb.IOException,
         duckdb.OutOfMemoryException,
         duckdb.FatalException,
@@ -796,6 +843,10 @@ class _Stager:
     corpus_root: Path
     stage_root: Path
     pool: Executor | None = None
+    #: Whether a stored document that cannot be read stops the batch
+    #: (:func:`_stage_session`): on for the caller that holds rows for the
+    #: sessions, off for every other, which gets the session in ``refused``.
+    unread_stops: bool = False
     refused: list[RefusedSession] = field(default_factory=list[RefusedSession])
 
     def __call__(self, session_ids: Sequence[str]) -> dict[str, Path]:
@@ -803,11 +854,12 @@ class _Stager:
         from concurrent.futures import BrokenExecutor
 
         ids = list(session_ids)
+        stage = functools.partial(_stage_session, unread_stops=self.unread_stops)
         if self.pool is not None and len(ids) > 1:
             try:
                 outcomes = list(
                     self.pool.map(
-                        _stage_session,
+                        stage,
                         [self.corpus_root] * len(ids),
                         [self.stage_root] * len(ids),
                         ids,
@@ -823,20 +875,27 @@ class _Stager:
                 )
                 raise SessionStagingError(msg) from exc
         else:
-            outcomes = [_stage_session(self.corpus_root, self.stage_root, sid) for sid in ids]
+            outcomes = [stage(self.corpus_root, self.stage_root, sid) for sid in ids]
         staged: dict[str, Path] = {}
         for session_id, reason in zip(ids, outcomes, strict=True):
             if reason is None:
                 staged[session_id] = self.stage_root / session_id
                 continue
+            unread = isinstance(reason, UnreadReason)
             logger.warning(
-                "lake: session {} of corpus {} is refused and left out: {}",
+                "lake: session {} of corpus {} is {} and left out: {}",
                 session_id,
                 self.corpus_root.name,
+                "unread" if unread else "refused",
                 reason,
             )
             self.refused.append(
-                RefusedSession(corpus=self.corpus_root.name, session_id=session_id, reason=reason)
+                RefusedSession(
+                    corpus=self.corpus_root.name,
+                    session_id=session_id,
+                    reason=str(reason),
+                    unread=unread,
+                )
             )
         return staged
 
@@ -871,7 +930,9 @@ def staged_for_registration(
 
 
 @contextlib.contextmanager
-def _staged_columnar(staging: Staging, corpus_root: Path) -> Generator[_Stager]:
+def _staged_columnar(
+    staging: Staging, corpus_root: Path, *, unread_stops: bool = False
+) -> Generator[_Stager]:
     """A ``stage_columnar`` callback for :func:`register_raw`, and the cleanup of what it staged.
 
     For each session the registry hands it, the callback decodes the stored
@@ -886,9 +947,16 @@ def _staged_columnar(staging: Staging, corpus_root: Path) -> Generator[_Stager]:
     up a chunk of small ones (each worker holds one document at a time); the
     files, and so the rows the batch inserts, are the same either way. A
     session that cannot be staged is left out and listed in the callback's
-    ``refused``. The files are deleted when the batch is done with them.
+    ``refused``; with ``unread_stops``, a stored document that cannot be read
+    raises instead (:func:`_stage_session`). The files are deleted when the
+    batch is done with them.
     """
-    stager = _Stager(corpus_root=corpus_root, stage_root=staging.root, pool=staging.pool)
+    stager = _Stager(
+        corpus_root=corpus_root,
+        stage_root=staging.root,
+        pool=staging.pool,
+        unread_stops=unread_stops,
+    )
     shutil.rmtree(staging.root, ignore_errors=True)
     try:
         yield stager
@@ -902,6 +970,7 @@ def _load_batch(
     session_ids: Sequence[str],
     *,
     staging: Staging,
+    holds_rows: bool,
     replace_corpus: bool = False,
     delete: bool = True,
     register_at: str | None = None,
@@ -911,6 +980,12 @@ def _load_batch(
     Returns the sessions of the batch that could not be staged. Their old
     rows are deleted with the rest of the batch's and nothing is inserted for
     them, so the lake never keeps rows of a document it can no longer load.
+
+    ``holds_rows`` says whether the lake may hold rows a reader sees for
+    these sessions. When it may, a stored document that cannot be read stops
+    the batch before anything is deleted (:func:`_stage_session`). When it
+    cannot (a fresh lake, a corpus the lake does not hold yet), the session
+    is left out and returned with the rest.
 
     ``delete=False`` skips the per-session DELETE for a batch the caller
     knows has no rows yet (a whole-corpus load after its first batch cleared
@@ -922,7 +997,7 @@ def _load_batch(
     write to one database only, and the lake is that one. Every session is
     read from files staged from its stored document (:func:`_staged_columnar`).
     """
-    with _staged_columnar(staging, corpus.root) as stage:
+    with _staged_columnar(staging, corpus.root, unread_stops=holds_rows) as stage:
         _insert_batch(
             con,
             corpus,
@@ -989,6 +1064,7 @@ def _load_corpus(
                     corpus,
                     batch,
                     staging=pooled,
+                    holds_rows=False,
                     replace_corpus=index == 0,
                     delete=False,
                     register_at=registered_at if index == len(batches) - 1 else None,
@@ -1266,6 +1342,13 @@ class DuckLakeSessionSink:
         handing the session over again would refuse it again. Raises on
         anything else; materialize then records the sessions as pending and
         retries them next pass.
+
+        A stored document that cannot be read is never taken for a refusal
+        of a session handed over here. Where the lake holds the corpus, the
+        batch stops before a row is deleted. Where this call rebuilds a stale
+        lake or loads the corpus for the first time, the lake is written and
+        published without the session, and the call then raises, so the
+        session stays owed and the next pass hands it over again.
         """
         if not session_ids:
             return
@@ -1289,8 +1372,12 @@ class DuckLakeSessionSink:
                     text_index=self.text_index,
                 )
                 self.text_outcome = rebuilt.text_index
-                self._record_refused(corpus.name, None, rebuilt.refused)
+                owed = _handed_unread(corpus, session_ids, rebuilt.refused)
+                self._record_refused(
+                    corpus.name, None, [kept for kept in rebuilt.refused if kept not in owed]
+                )
                 self.writes += 1
+                _raise_for_unread(corpus, owed)
                 return
             with _writer_connection(self.memory_limit_bytes) as con:
                 _attach(con, self.layout.catalog_path, self.layout.data_dir, read_only=False)
@@ -1310,13 +1397,17 @@ class DuckLakeSessionSink:
                     if len(ids) <= self.stage_workers:
                         staging = Staging(staging.root)
                     with _stage_pool(staging) as pooled:
-                        left_out = _load_batch(con, corpus, ids, staging=pooled)
+                        left_out = _load_batch(con, corpus, ids, staging=pooled, holds_rows=True)
                     handled = ids
                 _detach(con)
-            self._record_refused(corpus.name, handled, left_out)
+            owed = _handed_unread(corpus, session_ids, left_out)
+            self._record_refused(
+                corpus.name, handled, [kept for kept in left_out if kept not in owed]
+            )
             _publish_reader_catalog(self.layout)
             self.writes += 1
             self._sync_text_index()
+            _raise_for_unread(corpus, owed)
 
     def _sync_text_index(self) -> None:
         """Bring the text index up to the batch just published. Never raises.
@@ -1364,6 +1455,31 @@ class DuckLakeSessionSink:
             )
             raise LakeCorpusConflictError(msg)
         return "sync", known
+
+
+def _handed_unread(
+    corpus: LakeCorpus, session_ids: Sequence[str], left_out: Sequence[RefusedSession]
+) -> list[RefusedSession]:
+    """The sessions of ``session_ids`` a load left out of ``corpus`` because their document was unread."""
+    handed = set(session_ids)
+    return [
+        session
+        for session in left_out
+        if session.unread and session.corpus == corpus.name and session.session_id in handed
+    ]
+
+
+def _raise_for_unread(corpus: LakeCorpus, owed: Sequence[RefusedSession]) -> None:
+    """Fail the sync that wrote the lake without ``owed``, so the caller keeps them owed to it."""
+    if not owed:
+        return
+    first = owed[0]
+    more = f" (and {len(owed) - 1} more)" if len(owed) > 1 else ""
+    msg = (
+        f"session {first.session_id}{more}: {first.reason}; corpus {corpus.name} was loaded "
+        "without it, and it stays owed to the lake"
+    )
+    raise SessionStagingError(msg)
 
 
 # ---------------------------------------------------------------------------

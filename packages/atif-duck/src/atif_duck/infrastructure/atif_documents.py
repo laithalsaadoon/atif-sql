@@ -169,7 +169,10 @@ class DocumentUnreadableError(DocumentRefusedError):
     it. To a caller that reads one file for a person it is a refusal like any
     other. A loader that holds rows for the session must not take it for one:
     the rows describe a document that may be as good as it was, and the read
-    can succeed the next time (the lake's loader stops its batch).
+    can succeed the next time (the lake's sync stops its batch). A loader
+    that holds no rows for the session leaves it out, loads the rest, and
+    reports it as unread (a rebuild into a fresh lake, a verify, a
+    registration that reads no lake).
     """
 
 
