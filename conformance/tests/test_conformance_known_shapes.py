@@ -258,7 +258,7 @@ class TestFileContract:
         assert {"pointer", "digest"} <= nested["line.images[]"]
 
     def test_the_keys_the_pinned_claude_code_release_writes_are_listed(self) -> None:
-        # The pin says 2.1.357 is verified, so what 2.1.357 writes has to be in the list.
+        # The pin says 2.1.358 is verified, so what 2.1.358 writes has to be in the list.
         top = _CLAUDE.keys["top_level_keys"]
         for scope in ("assistant", "attachment", "user"):
             assert "toolLimits" in top[scope], scope
@@ -273,9 +273,10 @@ class TestFileContract:
     def test_what_a_session_started_as_a_named_agent_holds_is_listed(self) -> None:
         """The names a release writes when a host starts it as a named agent.
 
-        A recording writes ``agent-setting`` (the named-agent scenario) and
-        ``ultrathink_effort`` (the keyword scenario); the other three are in
-        the fixtures only. None of them is read into a trajectory.
+        A recording writes ``agent-setting`` (the named-agent scenario),
+        ``ultrathink_effort`` (the keyword scenario) and ``call-started`` (the
+        write-file scenario); the two keys are in the fixtures only. None of
+        them is read into a trajectory.
         """
         assert _CLAUDE.names["record_types"]["agent-setting"] == "dropped"
         assert _CLAUDE.names["record_types"]["call-started"] == "dropped"

@@ -518,7 +518,6 @@ def _record_scenario(
             f"under {tree.projects}"
         )
         raise RecordingError(message, fix_here)
-    check_session_holds(scenario, written[0])
     return written[0]
 
 
@@ -541,13 +540,13 @@ def record(
     if real_model:
         environment = real_model_environment(tree)
         model = None if environment.get("ANTHROPIC_MODEL") else MODEL
-        sessions = [
-            (
-                scenario,
-                _record_scenario(binary, scenario, tree, environment, model=model, timeout=timeout),
+        sessions: list[tuple[Scenario, Path]] = []
+        for scenario in placed:
+            session = _record_scenario(
+                binary, scenario, tree, environment, model=model, timeout=timeout
             )
-            for scenario in placed
-        ]
+            check_session_holds(scenario, session)
+            sessions.append((scenario, session))
         return Recording(names, (), tuple(sessions))
     sessions = []
     release_models: list[tuple[str, str]] = []
@@ -558,7 +557,10 @@ def record(
             session = _record_scenario(
                 binary, scenario, tree, environment, model=MODEL, timeout=timeout
             )
+            # The script first: a release that never made the call a scenario scripts wrote no
+            # record for it either, and the turn it left out is the thing to report.
             check_scripts(scenario, standin.exchanges)
+            check_session_holds(scenario, session)
             if scenario.release_default_model:
                 release_models.append((scenario.name, model_ran_as(scenario, standin.exchanges)))
             sessions.append((scenario, session))

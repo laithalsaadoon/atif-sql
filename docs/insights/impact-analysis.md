@@ -266,7 +266,7 @@ surfaces above exist as duplicated strings and Protocols instead of imports.
 
 ## The lake's table shapes
 
-Defined at: `packages/atif-duck/src/atif_duck/domain/lake.py:235` (`LAKE_TABLES`), specified by `docs/CONTRACT.md:456-466`
+Defined at: `packages/atif-duck/src/atif_duck/domain/lake.py:235` (`LAKE_TABLES`), specified by `docs/CONTRACT.md:458-468`
 
 Every corpus is queried through one DuckLake, and its nine tables are not declared by hand. Five
 are the ATIF v2 spine: `sessions`, `trajectories`, `steps` and `actions` take their columns from
@@ -319,7 +319,7 @@ driving the CLI reads, so the dict is the surface, not the individual numbers, a
 | `ClassifiedError.to_payload()`: the JSON error envelope on non-TTY stderr | indirect | likely | `packages/atif-cli/src/atif_cli/errors.py:120-128` |
 | `test_app.py`: asserts against the dict, never against a literal, except where the number itself is the claim | test | yes | `packages/atif-cli/tests/test_app.py:42` and `packages/atif-cli/tests/test_app.py:1659` |
 | `test_cron.py`, `test_integration.py`, `test_vss_commands.py`: more suites keyed off the dict | test | yes | `packages/atif-cli/tests/test_cron.py:45`, `packages/atif-cli/tests/test_integration.py:147`, `packages/atif-cli/tests/test_vss_commands.py:31` |
-| `docs/CONTRACT.md:574-724` §CLI: the documented command surface these codes are raised from | config | likely | `docs/CONTRACT.md:574-724` |
+| `docs/CONTRACT.md:576-726` §CLI: the documented command surface these codes are raised from | config | likely | `docs/CONTRACT.md:576-726` |
 
 ### Blast-radius notes
 

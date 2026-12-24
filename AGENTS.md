@@ -1489,18 +1489,20 @@ how to read each row, and where each kind of fix goes.
   `call-started` records (a tool call the CLI started; the released binary
   holds the name from 2.1.349) and, on assistant records, `wireToolInputs`
   (a second copy of the record's tool inputs, keyed by call id) and
-  `staysIfReplyIsCut`. Which releases write the three, and what makes one
+  `staysIfReplyIsCut`. A recording keeps a `call-started` record for a call
+  that writes a file. Which releases write the two keys, and what makes one
   write them, isn't established. None is read into a
   trajectory: a tool call's stored arguments are the `tool_use` block's.
   The loss report says `call_started_records_unread` for a session that
   holds a `call-started` record, and `wire_tool_inputs_unread` where a copy
   under `wireToolInputs` isn't the same JSON value as the block's input, or has no
   `tool_use` block of its id in the same record to compare with; which of the two ran
-  isn't established. The `named-agent` scenario records `agent-setting` and
-  the `ultrathink` scenario the `ultrathink_effort` attachment. A scenario
-  that exists for one name lists it under `session_must_hold`, so a release
-  that stops writing the name fails the recording instead of passing it. No
-  recording writes the other three names, so a hand-written fixture holds
+  isn't established. The `named-agent` scenario records `agent-setting`,
+  the `ultrathink` scenario the `ultrathink_effort` attachment, and the
+  `write-file` scenario a `call-started` record. A scenario
+  that holds a name's one recording lists it under `session_must_hold`, so a
+  release that stops writing the name fails the recording instead of passing
+  it. No recording writes the two keys, so a hand-written fixture holds
   them, and CONFORMING.md ("What the tool does not check") says what each
   costs.
 - The tool, `conformance/atif_conformance`. A session source
