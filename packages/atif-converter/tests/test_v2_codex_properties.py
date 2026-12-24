@@ -25,7 +25,10 @@ For every one of them:
 * where every response has a ``token_usage_record`` and a ``token_count``
   event, the session's totals are the running total of its last event
   however far each event trails its record: directly after it, after the
-  next response's items, or after later responses' records.
+  next response's items, or after later responses' records;
+* where each event is written directly after a usage record and can state
+  counts its own record does not, every response still keeps its own usage
+  and is counted once.
 
 And for records of any JSON shape under the record types and payload types
 Codex uses, the emitter either converts or refuses with one of the
@@ -419,6 +422,64 @@ def test_session_totals_are_the_last_running_total_however_far_an_event_trails_i
         assert totals.get(total, 0) == running.get(raw, 0)
     responses = sum(1 for record in records if record["type"] == "token_usage_record")
     assert totals["total_llm_calls"] == responses
+
+
+@st.composite
+def events_with_counts_of_their_own(draw: st.DrawFn) -> tuple[list[dict[str, Any]], list[int]]:
+    """One turn of responses whose events trail later records and can state other counts.
+
+    Every response has a usage record. Its event is written directly after a
+    usage record, its own or a later response's, in the order of the
+    responses. An event states its record's counts, or it states reasoning
+    tokens as well, which no record here states. Returned with the input
+    tokens of each response, in order.
+    """
+    rollout = Rollout(usage_records=False)
+    rollout.start_turn()
+    rollout.user("Go.")
+    inputs = draw(st.lists(st.integers(1, 5000), min_size=1, max_size=5, unique=True))
+    waiting: list[dict[str, int]] = []
+    running: dict[str, int] = {}
+    for index, input_tokens in enumerate(inputs):
+        call_id = f"call_{index}"
+        rollout.call("exec_command", {"cmd": "ls"}, call_id)
+        usage = usage_block(input_tokens, 10)
+        rollout.add("token_usage_record", {"response_id": f"resp_{index}", "usage": dict(usage)})
+        reasoning = draw(st.integers(0, 9))
+        waiting.append({**usage, "reasoning_output_tokens": reasoning} if reasoning else usage)
+        last = index == len(inputs) - 1
+        for _ in range(len(waiting) if last else draw(st.integers(0, len(waiting)))):
+            stated = waiting.pop(0)
+            running = {name: running.get(name, 0) + count for name, count in stated.items()}
+            rollout.event(
+                "token_count",
+                info={"total_token_usage": dict(running), "last_token_usage": dict(stated)},
+            )
+        rollout.output(call_id, "Process exited with code 0\nOutput:\na\n")
+    rollout.complete()
+    return rollout.records, inputs
+
+
+@settings(max_examples=200, deadline=None, derandomize=True)
+@given(events_with_counts_of_their_own())
+def test_an_event_with_counts_of_its_own_is_the_oldest_waiting_records(
+    generated: tuple[list[dict[str, Any]], list[int]],
+) -> None:
+    records, inputs = generated
+    running = _last_running_total(records)
+    converted = _convert(records)
+    assert converted is not None
+    document, findings = converted
+    assert findings == ()
+    metered = [step["metrics"] for step in document.root_steps if "metrics" in step]
+    assert [(metrics["response_id"], metrics["input_tokens"]) for metrics in metered] == [
+        (f"resp_{index}", input_tokens) for index, input_tokens in enumerate(inputs)
+    ]
+    (session,) = [record["session"] for record in document.records if record["type"] == "session"]
+    totals = session["final_metrics"]
+    for raw, total in (*RUNNING_TOTALS, ("reasoning_output_tokens", "total_reasoning_tokens")):
+        assert totals.get(total, 0) == running.get(raw, 0)
+    assert totals["total_llm_calls"] == len(inputs)
 
 
 JSON_VALUES = st.recursive(

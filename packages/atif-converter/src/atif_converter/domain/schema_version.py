@@ -312,7 +312,10 @@ History:
   repeated ``token_count`` closes no call. Nor does the ``token_count`` of
   a response a ``token_usage_record`` ended, however far it trails that
   record: it is the event of the oldest record still waiting for one that
-  states the same counts. A ``token_usage_record`` that states the
+  states the same counts, or, where it states the counts of no waiting
+  record and no item of a later response was written, the event of the
+  oldest record still waiting, whose usage it then states. A
+  ``token_usage_record`` that states the
   ``response_id`` of a response an earlier record ended ends nothing when
   no item was written since (the first record's usage stands, and the
   response is one numbered step); after new items it ends their call, which

@@ -1447,6 +1447,47 @@ class TestTokens:
         assert totals["total_llm_calls"] == 2
         assert conversion.findings == ()
 
+    def test_token_counts_that_trail_two_records_with_other_counts_are_each_their_own_calls(
+        self, tmp_path: Path
+    ) -> None:
+        """Both events state reasoning tokens their records leave out: the first is the first record's."""
+        first, second = usage_block(1000, 50), usage_block(1100, 10)
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("List the files.")
+        rollout.call("exec_command", {"cmd": "ls"}, "call_list")
+        rollout.respond("resp_1", first)
+        rollout.output("call_list", "Process exited with code 0\nOutput:\na\n")
+        rollout.assistant("One file.")
+        rollout.respond("resp_2", second)
+        first_event = {**first, "reasoning_output_tokens": 7}
+        second_event = {**second, "reasoning_output_tokens": 3}
+        running = {name: count + second_event[name] for name, count in first_event.items()}
+        rollout.event(
+            "token_count",
+            info={"total_token_usage": dict(first_event), "last_token_usage": first_event},
+        )
+        rollout.event(
+            "token_count", info={"total_token_usage": running, "last_token_usage": second_event}
+        )
+        rollout.complete()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        assert [
+            (
+                step["metrics"]["response_id"],
+                step["metrics"]["input_tokens"],
+                step["metrics"]["output_tokens"],
+                step["metrics"]["reasoning_tokens"],
+            )
+            for step in agent_steps(doc)
+        ] == [("resp_1", 1000, 50, 7), ("resp_2", 1100, 10, 3)]
+        totals = doc.root["final_metrics"]
+        assert (totals["total_input_tokens"], totals["total_output_tokens"]) == (2100, 60)
+        assert totals["total_reasoning_tokens"] == 10
+        assert totals["total_llm_calls"] == 2
+        assert conversion.findings == ()
+
     @pytest.mark.parametrize("left_out", ["cache_write_input_tokens", "total_tokens"])
     def test_a_late_token_count_that_spells_out_a_member_its_record_leaves_out_ends_nothing(
         self, tmp_path: Path, left_out: str
