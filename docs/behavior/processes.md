@@ -129,7 +129,7 @@ behind the converter port. The Claude Code steps come first, then what differs f
    trajectory of its own, tied to the call that spawned it. A session none of whose records
    makes a step or an action raises `EmptySessionError`:
    `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:245-261`,
-   `packages/atif-converter/src/atif_converter/domain/v2/claude_code.py:1302`.
+   `packages/atif-converter/src/atif_converter/domain/v2/claude_code.py:1341`.
 4. Count the same records into the census, and derive the `edges.jsonl` lines and the
    `session_events.jsonl` lines from them:
    `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:262-266`,
@@ -142,9 +142,10 @@ behind the converter port. The Claude Code steps come first, then what differs f
    `packages/atif-converter/src/atif_converter/infrastructure/census.py:61`,
    `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:146-188`, `:271`.
 6. Serialize the events, have the official `atif` SDK consolidate them into the trajectories
-   document, place exit codes on the canonical overlays that hold one, and ask the SDK
-   validator about the result, as `atif validate --strict` does:
-   `packages/atif-converter/src/atif_converter/application/v2_conversion.py:153-176`.
+   document, place exit codes on the canonical overlays that hold one, give a step that came
+   out with no session number the number its records have, and ask the SDK validator about
+   the result, as `atif validate --strict` does:
+   `packages/atif-converter/src/atif_converter/application/v2_conversion.py:217-249`.
 7. Re-check each fingerprint's stat and digest. Any movement since the
    read raises `SourceMutatedDuringConversion` rather than publishing
    artifacts that describe bytes the session no longer holds:
@@ -180,7 +181,7 @@ differ:
 3. The map writes the sub-agent's lineage from its `session_meta` record onto the root
    trajectory: `parent_trajectory_id` with `parent_reason: "subagent"`, and the agent's id,
    nickname, path, and spawn depth under the extension namespace
-   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:627-646`). The
+   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:642-661`). The
    `subagents` view lists the session under its parent
    (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1369-1376`).
 4. `--no-subagents` is accepted and has no effect, since a rollout has no side files to leave out:

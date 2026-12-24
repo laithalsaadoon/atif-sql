@@ -1068,9 +1068,14 @@ project's own, `extensions`.
   `compaction` set, not a user or agent one, and a Codex compaction is one
   step whichever record holds it. A step the v1 conversion made none of (an
   API error, a compaction record with no summary, a result that names
-  neither a call nor a tool, a Codex `compacted` or `error` record, a Codex
-  response with no item a step is made of) is a row of `atif_steps` and of
-  no step-level view, and states no number. Each step states the number and
+  neither a call nor a tool, the calls only a Claude Code record with a
+  repeated `uuid` declares, a Codex `compacted` or `error` record, a Codex
+  response with no item a step is made of or that is only calls no output
+  answers) is a row of `atif_steps` and of no step-level view, and states no
+  number. Every other step with text or a call states one, taken after
+  consolidation from the records the step is made of where its last event
+  states none, and `packages/atif-cli/tests/test_step_text.py` and the fuzz
+  targets fail on a step that does not. Each step states the number and
   the record the ATIF v1 conversion of this release keys it by, so a session
   converted again keeps its `step_id`, `source_uuids[0]`, embedding keys and
   `tool_use_id` wherever both conversions make the step, and the step reads

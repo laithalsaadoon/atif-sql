@@ -21,6 +21,7 @@ from v2_claude_code_fixtures import (
     Log,
     Session,
     at,
+    subagent_path,
     text,
     tool_result,
     tool_use,
@@ -269,3 +270,87 @@ class TestSmallerRules:
         )
         steps = _steps(Session(main=log.records), tmp_path)[SESSION_ID]
         assert steps[1]["actions"][0]["arguments"] == {"timeout": "NaN", "limit": "Infinity"}
+
+
+class TestAStepKeepsTheNumberItsRecordsHave:
+    """The step-level relations read numbered steps, so a step with text or a call states its number."""
+
+    def test_a_side_file_record_of_a_main_response_states_that_responses_number(
+        self, tmp_path: Path
+    ) -> None:
+        """The record is a copy; the call only it declares is a part of the response's step."""
+        log = Log()
+        log.user("u1", 1, "look at both files")
+        log.assistant("a1", 2, [text("Reading.")], message_id="msg_1", stop=None)
+        side = Log(last="a1")
+        side.assistant("a4", 3, [tool_use("toolu_b", "Read")], message_id="msg_1", stop="tool_use")
+        session = Session(main=log.records, side={subagent_path("w1"): side.records})
+        steps = _steps(session, tmp_path)
+        assert _numbers(steps[SESSION_ID]) == [1, 2]
+        (copy,) = next(found for name, found in steps.items() if name != SESSION_ID)
+        assert [action["action_id"] for action in copy["actions"]] == ["toolu_b"]
+        assert copy["event_ids"] == ["a4#copy"]
+        assert _ours(copy) == {STEP_SESSION_STEP_ID: 2, STEP_PRIMARY_UUID: "a1"}
+
+    def test_a_record_that_can_be_no_step_does_not_take_a_uuid_from_a_later_one(
+        self, tmp_path: Path
+    ) -> None:
+        log = Log()
+        log.user("u1", 1, "go")
+        empty = log.assistant("a1", 2, [text("unused")], message_id="unused")
+        del empty["message"]
+        log.assistant("a1", 3, [text("working")], message_id="msg_1", parent="u1")
+        assert claude_code_step_keys(log.records).responses == {"msg_1": StepKey(2, "a1")}
+        steps = _steps(Session(main=log.records), tmp_path)[SESSION_ID]
+        assert [step["source"] for step in steps] == ["user", "agent"]
+        assert steps[1]["content"] == [{"type": "text", "text": "working"}]
+        assert _numbers(steps) == [1, 2]
+
+    def test_a_message_between_two_results_with_no_call_keeps_its_number(
+        self, tmp_path: Path
+    ) -> None:
+        """Three records with no response id are one step; its last event states no number."""
+        log = Log()
+        log.user("u1", 1, "edit and push")
+        log.user("r_no", 4, [tool_result("toolu_no", "refused")])
+        loose = log.assistant("a2", 5, [text("Pushed.")], message_id="unused", stop=None)
+        del loose["message"]["id"]
+        log.user("r_ok", 3, [tool_result("toolu_ok", "done")])
+        steps = _steps(Session(main=log.records), tmp_path)[SESSION_ID]
+        (holder,) = [step for step in steps if step["source"] == "agent"]
+        assert holder["event_ids"] == ["r_no", "a2", "r_ok"]
+        assert [action["action_id"] for action in holder["actions"]] == ["toolu_no", "toolu_ok"]
+        assert MEMBER_RECORDED_TIME in _ours(holder)
+        assert _ours(holder)[STEP_SESSION_STEP_ID] == 2
+
+    def test_of_two_records_with_one_uuid_the_numbered_one_is_written(self, tmp_path: Path) -> None:
+        """A side file is written before the main file's inline sidechain; the main file is read first."""
+        main = Log()
+        main.user("u1", 1, "survey the repo")
+        inline = Log(agent_id="w1", last="s_u1")
+        main.add(inline.assistant("s_a1", 4, [tool_use("toolu_ls")], message_id="msg_s1"))
+        side = Log(agent_id="w1")
+        side.user("s_u1", 3, "survey the repo")
+        again = side.assistant("s_a1", 2, [text("Surveying.")], message_id="unused", stop=None)
+        del again["message"]["id"]
+        session = Session(main=main.records, side={subagent_path("w1"): side.records})
+        steps = [step for found in _steps(session, tmp_path).values() for step in found]
+        assert "Surveying." not in json.dumps(steps)
+        (holder,) = [step for step in steps if step.get("actions")]
+        assert [action["action_id"] for action in holder["actions"]] == ["toolu_ls"]
+        assert holder["event_ids"] == ["s_a1"]
+        assert sorted(_numbers(steps)) == [1, 2, 3]
+
+    def test_the_calls_only_a_repeated_record_declares_state_no_number(
+        self, tmp_path: Path
+    ) -> None:
+        """The numbered list reads a ``uuid`` once, so it has no step for the second record's call."""
+        log = Log()
+        log.user("u1", 1, "go")
+        log.assistant("a1", 2, [text("one")], message_id="msg_1")
+        log.assistant("a1", 3, [tool_use("toolu_x")], message_id="msg_9", stop="tool_use")
+        steps = _steps(Session(main=log.records), tmp_path)[SESSION_ID]
+        (copy,) = [step for step in steps if step.get("actions")]
+        assert copy["event_ids"] == ["a1#copy"]
+        assert STEP_SESSION_STEP_ID not in _ours(copy)
+        assert _numbers(steps) == [1, 2, None]

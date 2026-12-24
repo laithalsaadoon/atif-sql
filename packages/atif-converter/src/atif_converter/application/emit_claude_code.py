@@ -270,7 +270,7 @@ def emit_claude_code_v2(
 
     events = [*emission.events, _report_record(emission, report)]
     events_bytes, trajectories_bytes, findings = build_documents(
-        events, create_time=emission.last_timestamp
+        events, create_time=emission.last_timestamp, step_keys=emission.step_keys
     )
     _refuse_if_mutated(snapshot, archive)
     conversion = V2Conversion(

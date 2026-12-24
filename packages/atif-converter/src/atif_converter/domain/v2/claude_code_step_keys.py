@@ -16,8 +16,11 @@ step, under :data:`~atif_converter.domain.v2.STEP_SESSION_STEP_ID` and
 The rule. The session is read as one transcript: the main file's records,
 then each side file's in the order of its flat name, every ``uuid`` once (the
 first record that has it), sorted by ``timestamp`` as text with ties in read
-order. Walking that list, a step is numbered from 1 where one of these is
-first met:
+order. Only a ``user`` or ``assistant`` record with a ``message`` can be a
+step, and only such a record takes a ``uuid``: one that can be no step and
+shares its ``uuid`` with a later record does not cost that record its step,
+which the emitter writes. Walking that list, a step is numbered from 1 where
+one of these is first met:
 
 * a response: the first assistant record of a ``message.id``. Its primary
   record is that record. An assistant record with no ``message.id`` is a
@@ -31,8 +34,8 @@ Nothing else is numbered: a tool result joins its call's step, and a record
 with no ``message`` (a compaction boundary, an API error) is no step of that
 list. The emitter writes steps the list does not have (an API error, a
 compaction boundary with no summary, a result that names neither a call nor a
-tool); those state no number, which is how a reader tells them from the
-numbered steps.
+tool, the calls only a record with a repeated ``uuid`` declares); those state
+no number, which is how a reader tells them from the numbered steps.
 
 Pure functions over parsed records: no I/O.
 """
@@ -51,6 +54,9 @@ type Record = dict[str, Any]
 
 #: The directory part a side file's flat name leaves out.
 _SUBAGENTS_DIR = "subagents"
+#: The record types a step of the numbered list is made of. A tuple: a record's
+#: ``type`` can be any JSON value, and membership here compares without hashing it.
+_STEP_RECORD_TYPES = ("user", "assistant")
 
 
 class StepKey(NamedTuple):
@@ -78,6 +84,8 @@ class StepKeys:
     orphans: Mapping[tuple[int, str], StepKey] = field(
         default_factory=dict[tuple[int, str], StepKey]
     )
+    #: ``uuid`` -> the one record of the list that has it: the first that can be a step.
+    holders: Mapping[str, int] = field(default_factory=dict[str, int])
 
     def of_response(self, message_id: str | None, record: Record) -> StepKey | None:
         """The step of an assistant record: its response's, or its own when it names no response."""
@@ -92,6 +100,14 @@ class StepKeys:
     def of_orphan(self, record: Record, call_id: str) -> StepKey | None:
         """The step of a tool result whose call the session does not hold."""
         return self.orphans.get((id(record), call_id))
+
+    def repeats(self, uuid: str, record: Record) -> bool | None:
+        """Whether ``record`` repeats a ``uuid`` the list read from another record.
+
+        ``None`` when no record that can be a step has the ``uuid``.
+        """
+        holder = self.holders.get(uuid)
+        return None if holder is None else holder != id(record)
 
 
 def flat_side_name(source_file: str) -> str:
@@ -115,14 +131,16 @@ def _text(value: object) -> str | None:
 def _in_reading_order(
     main: Sequence[Any], side: Sequence[tuple[str, Sequence[Any]]]
 ) -> list[Record]:
-    """The session's records as one list: each ``uuid`` once, sorted by timestamp text."""
+    """The records that can be steps as one list: each ``uuid`` once, sorted by timestamp text."""
     seen: set[str] = set()
     records: list[Record] = []
     files = [main, *(records for _name, records in sorted(side, key=lambda item: item[0]))]
     for file_records in files:
         for record in file_records:
             entry = json_object(record)
-            if entry is None:
+            if entry is None or entry.get("type") not in _STEP_RECORD_TYPES:
+                continue
+            if json_object(entry.get("message")) is None:
                 continue
             uuid = _text(entry.get("uuid"))
             if uuid is not None:
@@ -243,7 +261,12 @@ def claude_code_step_keys(
             walk.assistant(record, message)
         elif record.get("type") == "user":
             walk.user(record, message, first_result)
-    return StepKeys(responses=walk.responses, records=walk.records, orphans=walk.orphans)
+    holders = {
+        uuid: id(record) for record in records if (uuid := _text(record.get("uuid"))) is not None
+    }
+    return StepKeys(
+        responses=walk.responses, records=walk.records, orphans=walk.orphans, holders=holders
+    )
 
 
 __all__ = ["StepKey", "StepKeys", "claude_code_step_keys", "flat_side_name", "has_own_content"]

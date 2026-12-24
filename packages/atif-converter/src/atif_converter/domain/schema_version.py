@@ -272,10 +272,20 @@ History:
   ``atif://<corpus>/<session>#<from>-<to>`` reference made before the
   upgrade should be checked. A step the ATIF v1
   conversion made none of (an API error, a compaction record with no
-  summary, a result that names neither a call nor a tool, a Codex
+  summary, a result that names neither a call nor a tool, the calls only a
+  Claude Code record with a repeated ``uuid`` declares, a Codex
   ``compacted`` or ``error`` record, a Codex response with no item a step is
-  made of) states no number: it is a row of ``atif_steps`` and of no
-  step-level view. Also not kept: the record id of a second result for an
+  made of, a Codex response that is only calls no output answers) states no
+  number: it is a row of ``atif_steps`` and of no step-level view. Every
+  other step that holds text or a call states its number, whichever events
+  the consolidator makes the step of: a step that comes out of the
+  consolidation with none takes the number and the primary record of the
+  first of its events, else of its calls, whose record the numbered list
+  has. So an output that answers no call is a numbered step, a response
+  keeps its number when usage with no items or a record with no number is
+  written onto its step, a Codex call whose ``call_id`` is used again
+  before its output is in the step of that output, and a script's own call
+  is of the script's step. Also not kept: the record id of a second result for an
   answered call, or of a fork's copy of one, is in no step; a Codex
   ``call_id`` used twice names its first call; ``read --uuid`` for a record
   that holds a result and text answers with the text's step; and the steps
@@ -298,6 +308,13 @@ History:
   ``tool_results.content`` for one of those markers matches nothing in a
   session converted again, and ``tool_results.is_error``, ``exit_code`` and
   ``interrupted`` and the ``images`` relation carry what the markers said.
+
+  Claude Code: of two ``user`` or ``assistant`` records with one ``uuid``,
+  the one written is the one the numbered list reads (the main transcript
+  first, then each side file), whichever trajectory is written first, and a
+  record that can be no step takes no ``uuid`` from a later one. A copy
+  that declares a call no other record declares states its response's
+  number.
 
   Codex: an unlabeled ``role: user`` message is a ``system`` step only when
   every text block of it is one whole fragment the harness writes, told the

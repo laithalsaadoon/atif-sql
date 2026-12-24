@@ -1774,6 +1774,151 @@ class TestSidecars:
         assert len(v2.events_lines) == 2
 
 
+def numbers(steps: list[dict[str, Any]]) -> list[int | None]:
+    """The session number each step states, ``None`` for a step that states none."""
+    return [ours(step).get("session_step_id") for step in steps]
+
+
+class TestAStepKeepsTheNumberItsRecordsHave:
+    """The consolidator places each event; a step it makes states the number of the records in it.
+
+    The step-level relations read the steps that state a number, so each of
+    these shapes, where an event lands on a step the emitter did not open
+    for it, would cost a step its rows.
+    """
+
+    def test_an_output_with_no_call_opens_a_numbered_step(self, tmp_path: Path) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Go.")
+        rollout.output("call_lost", "Process exited with code 3\nOutput:\nboom\n")
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        (opened,) = agent_steps(doc)
+        assert [action["action_id"] for action in opened["actions"]] == ["call_lost"]
+        assert numbers(doc.root_steps) == [1, 2]
+        assert "primary_uuid" not in ours(opened)
+        assert conversion.findings == ()
+
+    def test_usage_with_no_items_after_an_output_with_no_call_leaves_its_step_numbered(
+        self, tmp_path: Path
+    ) -> None:
+        rollout = Rollout(usage_records=False)
+        rollout.start_turn()
+        rollout.user("Go.")
+        rollout.output("call_lost", "Process exited with code 0\nOutput:\nok\n")
+        rollout.close("unused", usage_block(600, 5))
+        rollout.assistant("Done.")
+        rollout.close("unused", usage_block(700, 8))
+        rollout.complete()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        holder = next(step for step in agent_steps(doc) if step.get("actions"))
+        assert [action["action_id"] for action in holder["actions"]] == ["call_lost"]
+        assert ours(holder)["session_step_id"] == 2
+        assert doc.root["final_metrics"]["total_input_tokens"] == 1300
+        assert conversion.findings == ()
+
+    def test_usage_with_no_items_after_a_turn_that_never_ended_leaves_the_open_step_numbered(
+        self, tmp_path: Path
+    ) -> None:
+        rollout = Rollout(usage_records=False)
+        rollout.start_turn()
+        rollout.user("Start.")
+        rollout.assistant("Working on it.", phase=None)
+        rollout.start_turn("turn-2")
+        rollout.close("unused", usage_block(600, 5))
+        rollout.complete("turn-2")
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        (answer,) = [step for step in agent_steps(doc) if step_text(step)]
+        assert (step_text(answer), ours(answer)["session_step_id"]) == ("Working on it.", 2)
+        assert doc.root["final_metrics"]["total_input_tokens"] == 600
+        assert conversion.findings == ()
+
+    def test_a_record_with_no_number_after_a_turn_that_never_ended_leaves_the_open_step_numbered(
+        self, tmp_path: Path
+    ) -> None:
+        rollout = Rollout(usage_records=False)
+        rollout.start_turn()
+        rollout.user("Start.")
+        rollout.assistant("Working on it.", phase=None)
+        rollout.start_turn("turn-2")
+        rollout.reasoning(summary="Thinking it over.")
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        (answer,) = [step for step in agent_steps(doc) if step_text(step)]
+        assert (step_text(answer), ours(answer)["session_step_id"]) == ("Working on it.", 2)
+        assert conversion.findings == ()
+
+    def test_a_call_whose_id_is_used_again_before_its_output_is_in_that_outputs_step(
+        self, tmp_path: Path
+    ) -> None:
+        """The numbered list places the output with the newer call; the output answers the older."""
+        rollout = Rollout(usage_records=False)
+        rollout.start_turn()
+        rollout.user("List twice.")
+        rollout.call("exec_command", {"cmd": "ls"}, "call_a")
+        rollout.close("unused", usage_block(300, 5))
+        rollout.call("exec_command", {"cmd": "ls -a"}, "call_a")
+        rollout.output("call_a", "Process exited with code 0\nOutput:\na\n")
+        rollout.close("unused", usage_block(301, 5))
+        rollout.assistant("Done.")
+        rollout.close("unused", usage_block(310, 4))
+        rollout.complete()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        older, newer, answer = agent_steps(doc)
+        assert [action["action_id"] for action in older["actions"]] == ["call_a"]
+        assert "output" in older["actions"][0]
+        assert [action["action_id"] for action in newer["actions"]] == ["call_a#2"]
+        assert numbers([older, newer, answer]) == [2, 2, 3]
+        assert conversion.findings == ()
+
+    def test_a_scripts_call_written_after_a_system_message_is_of_the_scripts_step(
+        self, tmp_path: Path
+    ) -> None:
+        rollout = Rollout(usage_records=False)
+        rollout.start_turn()
+        rollout.user("Check the build.")
+        rollout.script(SCRIPT, "call_script")
+        rollout.message("developer", "<permissions>sandboxed</permissions>")
+        rollout.command_item("exec-0001", "make test", 0, "ok\n")
+        rollout.output("call_script", "Script completed\nOutput:\nok\n", custom=True)
+        rollout.close("unused", usage_block(900, 30))
+        rollout.assistant("It builds.")
+        rollout.close("unused", usage_block(1100, 9))
+        rollout.complete()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        script = next(step for step in agent_steps(doc) if step.get("actions"))
+        nested = doc.action("exec-0001")
+        assert nested["parent_action_id"] == "call_script"
+        holders = [
+            step
+            for step in agent_steps(doc)
+            if any(action["action_id"] == "exec-0001" for action in step.get("actions", []))
+        ]
+        assert numbers(holders) == [ours(script)["session_step_id"]]
+        assert conversion.findings == ()
+
+    def test_a_response_of_calls_no_output_answers_states_no_number(self, tmp_path: Path) -> None:
+        """The numbered list has no step for it, so it is a step of the document alone."""
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Deploy it.")
+        rollout.reasoning()
+        rollout.call("exec_command", {"cmd": "make deploy"}, "call_deploy")
+        rollout.close("resp_1", usage_block(600, 5))
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        (unanswered,) = agent_steps(doc)
+        assert [action["action_id"] for action in unanswered["actions"]] == ["call_deploy"]
+        assert "output" not in unanswered["actions"][0]
+        assert numbers(doc.root_steps) == [1, None]
+        assert conversion.findings == ()
+
+
 class TestRefusals:
     def test_a_rollout_with_no_step_is_empty(self, tmp_path: Path) -> None:
         with pytest.raises(EmptySessionError):

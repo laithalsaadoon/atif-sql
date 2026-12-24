@@ -34,6 +34,11 @@ that carries the least ``call_id`` among them; else the request's first
 assistant message or web search. A record is the primary of one step only:
 where an earlier step has it, the later step states none.
 
+The result names a step by each record that is a member of it, and by the
+output record that placed a call: where a ``call_id`` is used twice before
+its first output, that output places the newer call, so the output's record
+is the one that says which step holds the result.
+
 Pure functions over parsed records: no I/O.
 """
 
@@ -62,6 +67,8 @@ class _Member:
     #: A message that is not the assistant's: a step of its own.
     alone: bool = False
     call_id: str | None = None
+    #: The position of the output record that placed a call.
+    output: int | None = None
 
 
 @dataclass(slots=True)
@@ -107,6 +114,8 @@ def _members(records: Sequence[Any], own: Sequence[bool]) -> list[_Member]:
             output_seen = True
         elif kind in _OUTPUTS:
             call = pending.pop(named, None) if named is not None else None
+            if call is not None:
+                call.output = position
             placed.append(call or _Member(position, request, call_id=named))
     return placed
 
@@ -134,7 +143,9 @@ def _steps(members: Sequence[_Member]) -> list[_Step]:
 def codex_step_keys(
     records: Sequence[Any], own: Sequence[bool], keys: Sequence[str]
 ) -> dict[int, StepKey]:
-    """Each member record's position -> its step's number and primary record (module docstring).
+    """Each member record's position, and each placing output's -> its step's number and primary record.
+
+    The module docstring has the rule.
 
     ``own`` flags the rollout's own records (an inherited prefix is not
     read), and ``keys`` is each record's id, parallel to ``records``.
@@ -176,6 +187,8 @@ def codex_step_keys(
         key = StepKey(number, primary)
         for member in step.members:
             result.setdefault(member.position, key)
+            if member.output is not None:
+                result.setdefault(member.output, key)
     return result
 
 

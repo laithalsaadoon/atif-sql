@@ -63,7 +63,7 @@ print a schedule and read a log. [Processes](../behavior/processes.md) has the s
    same records, writes the loss report into the document as an `extension` record, and refuses
    the result if any source moved since the read
    (`packages/atif-converter/src/atif_converter/application/emit_claude_code.py:217`,
-   `packages/atif-converter/src/atif_converter/application/v2_conversion.py:153`). The side files
+   `packages/atif-converter/src/atif_converter/application/v2_conversion.py:217`). The side files
    of a subagent are read with the session, and each subagent is a trajectory of its own in the
    document, tied to the call that spawned it.
 8. For Codex, `emit_codex_v2` reads the one rollout it is given, plain or zstd-compressed
@@ -74,7 +74,7 @@ print a schedule and read a log. [Processes](../behavior/processes.md) has the s
    edges and the record counts cover the whole file
    (`packages/atif-converter/src/atif_converter/application/emit_codex.py:156-168`). The child stays a session of its
    own, and its root trajectory names its parent in `parent_trajectory_id`
-   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:631-640`). The fingerprint
+   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:646-655`). The fingerprint
    and the source archive are of the file as stored, so of the compressed bytes for a compressed
    rollout.
 9. The artifacts are written under `.staging/`: `trajectory.atif.jsonl.zst` (the document, stored

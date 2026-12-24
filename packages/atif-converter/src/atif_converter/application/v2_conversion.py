@@ -7,8 +7,9 @@ An emitter (:mod:`atif_converter.domain.v2.claude_code`,
 records of an events document. :func:`build_documents` is what happens next,
 the same for both agents: the events are serialized, the SDK consolidates them
 into the trajectories document, exit codes and working directories reach the
-canonical overlays that have a place for one, and the SDK's validator is
-asked about the result.
+canonical overlays that have a place for one, a step that came out of the
+consolidation without the session number its records have is given it, and
+the SDK's validator is asked about the result.
 
 The step holds a whole session several times over while it runs (the events,
 their bytes, the SDK's models, the records, their bytes), every object of it
@@ -28,7 +29,13 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from atif_converter.domain.blobs import Blob
-from atif_converter.domain.v2 import ACTION_EXIT_CODE, EXTENSION_NAMESPACE
+from atif_converter.domain.v2 import (
+    ACTION_EXIT_CODE,
+    EXTENSION_NAMESPACE,
+    STEP_PRIMARY_UUID,
+    STEP_SESSION_STEP_ID,
+)
+from atif_converter.domain.v2.claude_code_step_keys import StepKey
 from atif_converter.domain.v2.events import events_document
 from atif_converter.infrastructure.atif_sdk import (
     SEVERITY_ERROR,
@@ -134,6 +141,63 @@ def _place_working_directories(records: list[dict[str, Any]]) -> None:
                 payload.setdefault("cwd", cwd)
 
 
+def _member_key(
+    step: dict[str, Any], event_keys: Mapping[str, StepKey], action_keys: Mapping[str, StepKey]
+) -> StepKey | None:
+    """The keys of the first event of ``step`` whose record has them, else of its first such action."""
+    listed: Any = step.get("event_ids")
+    for event_id in listed if isinstance(listed, list) else ():
+        if event_id in event_keys:
+            return event_keys[event_id]
+    actions: Any = step.get("actions")
+    for action in actions if isinstance(actions, list) else ():
+        action_id: Any = action.get("action_id") if isinstance(action, dict) else None
+        if isinstance(action_id, str) and action_id in action_keys:
+            return action_keys[action_id]
+    return None
+
+
+def _place_step_keys(
+    records: list[dict[str, Any]],
+    event_keys: Mapping[str, StepKey],
+    action_keys: Mapping[str, StepKey],
+) -> None:
+    """Give each step that states no session number the one its records have.
+
+    The consolidator decides which events make a step, and a step's
+    namespace is the last one an event of it stated. So a step can come out
+    with no number although a numbered record is in it: an event that states
+    none landed on it last, its numbered record wrote an action event alone
+    (an output that answers no call), or the record that numbers its call is
+    the output that answers it, which is no event of the step. The
+    step-level relations read the steps that state a number, so such a step
+    takes the keys of the first of its events whose record has them, else of
+    the first of its actions that has them: the number, and the primary
+    record where it is not the step's first event, which a reader takes
+    anyway. ``event_keys`` is by event id and ``action_keys`` by action id.
+    """
+    if not event_keys and not action_keys:
+        return
+    for record in records:
+        step = record.get("step") if record.get("type") == "step" else None
+        if not isinstance(step, dict):
+            continue
+        extensions: Any = step.get("extensions")
+        ours: Any = extensions.get(EXTENSION_NAMESPACE) if isinstance(extensions, dict) else None
+        if isinstance(ours, dict) and STEP_SESSION_STEP_ID in ours:
+            continue
+        key = _member_key(step, event_keys, action_keys)
+        if key is None:
+            continue
+        listed: Any = step.get("event_ids")
+        first_event = listed[0] if isinstance(listed, list) and listed else None
+        members: dict[str, Any] = {STEP_SESSION_STEP_ID: key.number}
+        if key.primary is not None and key.primary != first_event:
+            members[STEP_PRIMARY_UUID] = key.primary
+        namespaces: dict[str, Any] = step.setdefault("extensions", {})
+        namespaces[EXTENSION_NAMESPACE] = {**(namespaces.get(EXTENSION_NAMESPACE) or {}), **members}
+
+
 @contextmanager
 def collector_paused() -> Generator[None]:
     """Pause the cyclic garbage collector for the block, and leave it as it was found.
@@ -151,13 +215,21 @@ def collector_paused() -> Generator[None]:
 
 
 def build_documents(
-    events: Iterable[Mapping[str, Any]], *, create_time: str | None = None
+    events: Iterable[Mapping[str, Any]],
+    *,
+    create_time: str | None = None,
+    step_keys: Mapping[str, StepKey] | None = None,
+    action_step_keys: Mapping[str, StepKey] | None = None,
 ) -> tuple[bytes, bytes, tuple[SdkFinding, ...]]:
     """``(events document, trajectories document, findings)`` for the records an emitter yields.
 
     ``events`` starts with the ``meta`` record. ``findings`` holds what the
     consolidator noted at WARNING or above, then what the validator fails the
-    trajectories document on under ``--strict``.
+    trajectories document on under ``--strict``. ``step_keys`` is, by event
+    id, the session number and primary record of the step each event's
+    record belongs to, and ``action_step_keys`` the same by action id, for
+    an emitter whose events can land on a step other than the one it opened
+    for them (:func:`_place_step_keys`).
 
     Raises
     ------
@@ -169,6 +241,7 @@ def build_documents(
         records, noted = consolidate_events(events_bytes, create_time=create_time)
         _place_exit_codes(records)
         _place_working_directories(records)
+        _place_step_keys(records, step_keys or {}, action_step_keys or {})
         trajectories_bytes = events_document(records)
         del records
         strict = strict_findings(trajectories_bytes)
