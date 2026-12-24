@@ -267,10 +267,10 @@ class TestWhatEachSideSays:
 
     def test_input_tokens_that_exclude_the_cache(self, tmp_path: Path) -> None:
         ours, theirs = both(tmp_path, "exclusive_input_tokens")
-        assert ours["input_tokens"] == 21_233
-        assert theirs["input_tokens"] == 10_576
-        assert ours["output_tokens"] == theirs["output_tokens"] == 39
-        assert (ours["cache_write_tokens"], theirs["cache_write_tokens"]) == (10_655, 0)
+        assert ours["input_tokens"] == 20_104
+        assert theirs["input_tokens"] == 10_002
+        assert ours["output_tokens"] == theirs["output_tokens"] == 40
+        assert (ours["cache_write_tokens"], theirs["cache_write_tokens"]) == (10_100, 0)
 
     def test_the_call_behind_an_empty_message_is_counted_here(self, tmp_path: Path) -> None:
         ours, theirs = both(tmp_path, "injected_context_and_empty_message")

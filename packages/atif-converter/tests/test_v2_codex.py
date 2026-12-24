@@ -1060,27 +1060,27 @@ class TestTokens:
         doc = document(tmp_path, "exclusive_input_tokens")
         first, second = (step["metrics"] for step in doc.root_steps if step["source"] == "agent")
         assert (first["input_tokens"], first["cache_read_tokens"], first["cache_write_tokens"]) == (
-            10_576,
+            10_002,
             0,
-            10_574,
+            10_000,
         )
         assert (
             second["input_tokens"],
             second["cache_read_tokens"],
             second["cache_write_tokens"],
         ) == (
-            10_657,
-            10_574,
-            81,
+            10_102,
+            10_000,
+            100,
         )
-        assert ours(first) == {"total_tokens": 10_603, "reported_input_tokens": 2}
+        assert ours(first) == {"total_tokens": 10_032, "reported_input_tokens": 2}
 
     def test_the_session_total_is_the_sum_of_its_calls(self, tmp_path: Path) -> None:
         totals = document(tmp_path, "exclusive_input_tokens").root["final_metrics"]
-        assert totals["total_input_tokens"] == 10_576 + 10_657
-        assert totals["total_cache_read_tokens"] == 10_574
-        assert totals["total_cache_write_tokens"] == 10_655
-        assert totals["total_output_tokens"] == 39
+        assert totals["total_input_tokens"] == 10_002 + 10_102
+        assert totals["total_cache_read_tokens"] == 10_000
+        assert totals["total_cache_write_tokens"] == 10_100
+        assert totals["total_output_tokens"] == 40
         assert totals["total_input_tokens"] >= (
             totals["total_cache_read_tokens"] + totals["total_cache_write_tokens"]
         )
@@ -1091,7 +1091,7 @@ class TestTokens:
         rollout.start_turn()
         rollout.user("Read the file.")
         rollout.call("exec_command", {"cmd": "cat notes.txt"}, "call_read")
-        rollout.close("resp_1", usage_block(10_576, 27, cache_write=10_574))
+        rollout.close("resp_1", usage_block(10_002, 30, cache_write=10_000))
         inclusive = Document(convert(tmp_path / "i", rollout.records)[0].trajectories_document)
         assert exclusive["cost_usd"] == inclusive.root_steps[1]["metrics"]["cost_usd"]
 
@@ -1099,7 +1099,7 @@ class TestTokens:
         ("usage", "input_tokens", "reported"),
         [
             (usage_block(1200, 40, cached=1000, cache_write=150), 1200, None),
-            (usage_block(2, 27, cache_write=10_574, exclusive=True), 10_576, 2),
+            (usage_block(2, 30, cache_write=10_000, exclusive=True), 10_002, 2),
             (usage_block(9000, 5, cached=4000, exclusive=True), 13_000, 9000),
             ({"input_tokens": 3, "cached_input_tokens": 500, "output_tokens": 1}, 503, 3),
             ({"input_tokens": 700, "output_tokens": 9, "total_tokens": 99_999}, 700, None),

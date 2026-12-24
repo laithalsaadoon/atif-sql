@@ -253,8 +253,8 @@ class TestExactness:
         """
         trajectory = codex_trajectory()
         metered = [step for step in trajectory["steps"] if step.get("metrics")]
-        metered[0]["metrics"].update(prompt_tokens=2, cached_tokens=10_574)
-        trajectory["final_metrics"].update(total_prompt_tokens=1_102, total_cached_tokens=11_574)
+        metered[0]["metrics"].update(prompt_tokens=2, cached_tokens=10_000)
+        trajectory["final_metrics"].update(total_prompt_tokens=1_102, total_cached_tokens=11_000)
         root = tmp_path / "corpus"
         write_codex_session(root, trajectory)
         connection = duckdb.connect(":memory:")
@@ -262,11 +262,11 @@ class TestExactness:
         cached = connection.execute(
             f"SELECT cached_tokens FROM {RAW_STEPS} WHERE prompt_tokens = 2"
         ).fetchall()
-        assert cached == [(10_574,)]
+        assert cached == [(10_000,)]
         (totals,) = connection.execute(
             f"SELECT final_metrics.total_cached_tokens FROM {RAW_TRAJECTORIES}"
         ).fetchall()
-        assert totals == (11_574,)
+        assert totals == (11_000,)
 
     def test_the_frozen_rows_cover_every_column_but_the_path(self) -> None:
         for relation, columns in RAW_COMPAT_COLUMNS.items():
