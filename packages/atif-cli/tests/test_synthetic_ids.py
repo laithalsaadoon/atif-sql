@@ -22,10 +22,11 @@ by its path. A UUID-shaped token passes when one of these holds:
 
 Any other id fails with its file and line, or with its file alone when the id
 is in the path. An id is found wherever its 36 characters sit, whatever is
-written against either end of it (``sessions%2F<id>``, ``<id>e2e``). A
-compressed file is read decompressed, because a zstd fuzz seed holds a whole
-rollout. The rule is the id's shape and the two lists, so the check needs
-nobody's sessions to run.
+written against either end of it (``sessions%2F<id>``, ``<id>e2e``), the
+opening of another id included: every position is tried, so two ids that
+share characters are both read. A compressed file is read decompressed,
+because a zstd fuzz seed holds a whole rollout. The rule is the id's shape
+and the two lists, so the check needs nobody's sessions to run.
 """
 
 from __future__ import annotations
@@ -70,6 +71,12 @@ NAME_BASED = frozenset((ROOT / NAME_BASED_LIST).read_text(encoding="ascii").spli
 #: or an escape written against either end of it. The eight digits before the
 #: first hyphen open the id whatever precedes them.
 _UUID = re.compile(rb"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
+
+#: The same shape, matched at every position and consuming nothing, so an id
+#: that starts inside another match is still found: ``<28 characters of a
+#: patterned id><a minted id>`` reads as one patterned id to a scan that
+#: resumes after each match.
+_UUID_AT_ANY_POSITION = re.compile(rb"(?=(" + _UUID.pattern + rb"))")
 
 #: One middle group of a patterned id: a digit four times, or a digit and three zeros.
 _PATTERNED_GROUP = re.compile(r"([0-9a-f])(?:\1{3}|000)")
@@ -156,8 +163,8 @@ def decoded_zstd(data: bytes) -> bytes | None:
 def _ids(data: bytes) -> list[tuple[int, str]]:
     """Every UUID-shaped token in ``data`` with its 1-based line."""
     return [
-        (data.count(b"\n", 0, match.start()) + 1, match.group().decode("ascii").lower())
-        for match in _UUID.finditer(data)
+        (data.count(b"\n", 0, match.start()) + 1, match.group(1).decode("ascii").lower())
+        for match in _UUID_AT_ANY_POSITION.finditer(data)
     ]
 
 
@@ -369,10 +376,11 @@ def test_a_minted_id_in_a_file_or_directory_name_fails(tmp_path: Path) -> None:
         "cid{id}",
         "{id}e2e",
         "0123456789abcdef{id}fedcba9876543210",
+        "00000000-0000-7000-8000-0000{id}",
     ],
 )
 def test_a_minted_id_with_text_written_against_it_fails(written: str, tmp_path: Path) -> None:
-    """Hex digits, an escape or a word against either end of an id do not hide it."""
+    """Hex digits, an escape, a word or the head of a patterned id against an id do not hide it."""
     root = _repository(tmp_path)
     planted = _minted(random.Random(9), 7)  # noqa: S311 - as above
     (root / "notes.txt").write_text(written.format(id=planted) + "\n")
