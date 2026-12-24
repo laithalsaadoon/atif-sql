@@ -272,10 +272,20 @@ History:
   ``atif://<corpus>/<session>#<from>-<to>`` reference made before the
   upgrade should be checked. A step the ATIF v1
   conversion made none of (an API error, a compaction record with no
-  summary, a result that names neither a call nor a tool, a Codex
+  summary, a result that names neither a call nor a tool, the calls and
+  results only a Claude Code record with a repeated ``uuid`` holds, a Codex
   ``compacted`` or ``error`` record, a Codex response with no item a step is
-  made of) states no number: it is a row of ``atif_steps`` and of no
-  step-level view. Also not kept: the record id of a second result for an
+  made of, a Codex response that is only calls no output answers) states no
+  number: it is a row of ``atif_steps`` and of no step-level view. Every
+  other step that holds text or a call states its number, whichever events
+  the consolidator makes the step of: a step that comes out of the
+  consolidation with none takes the number and the primary record of the
+  first of its events, else of its calls, whose record the numbered list
+  has. So an output that answers no call is a numbered step, a response
+  keeps its number when usage with no items or a record with no number is
+  written onto its step, a Codex call whose ``call_id`` is used again
+  before its output is in the step of that output, and a script's own call
+  is of the script's step. Also not kept: the record id of a second result for an
   answered call, or of a fork's copy of one, is in no step; a Codex
   ``call_id`` used twice names its first call; ``read --uuid`` for a record
   that holds a result and text answers with the text's step; and the steps
@@ -299,6 +309,13 @@ History:
   session converted again, and ``tool_results.is_error``, ``exit_code`` and
   ``interrupted`` and the ``images`` relation carry what the markers said.
 
+  Claude Code: of two ``user`` or ``assistant`` records with one ``uuid``,
+  the one written is the one the numbered list reads (the main transcript
+  first, then each side file), whichever trajectory is written first, and a
+  record that can be no step takes no ``uuid`` from a later one. A copy
+  that declares a call no other record declares states its response's
+  number.
+
   Codex: an unlabeled ``role: user`` message is a ``system`` step only when
   every text block of it is one whole fragment the harness writes, told the
   way Codex's own test for a contextual message tells it; a prompt that is
@@ -312,14 +329,23 @@ History:
   repeated ``token_count`` closes no call. Nor does the ``token_count`` of
   a response a ``token_usage_record`` ended, however far it trails that
   record: it is the event of the oldest record still waiting for one that
-  states the same counts. No cost is read from a
+  states the same counts, or, where it states the counts of no waiting
+  record and no item of a later response was written, the event of the
+  oldest record still waiting, whose usage it then states. A
+  ``token_usage_record`` that states the
+  ``response_id`` of a response an earlier record ended ends nothing when
+  no item was written since (the first record's usage stands, and the
+  response is one numbered step); after new items it ends their call, which
+  states no response id. No cost is read from a
   ``token_count``: every Codex cost is ``estimated``. A fork's copied
   records are steps marked ``original_trajectory_id``, the session's totals
   count the fork's own steps, and the trajectory states
   ``copied_record_count``. The copy is told from the fork's own records by
   the ``thread_settings_applied`` event that names the fork: a fork's
   rollout with no such event has its copied records read as the fork's own
-  steps and counted in its totals, as ATIF v1 read them. Text that holds
+  steps and counted in its totals, as ATIF v1 read them. A rollout that
+  names itself as its parent or as the thread it was forked from has no
+  parent. Text that holds
   ``NaN``, ``Infinity`` or a number too large for a float is kept as text.
 
   Codex images kept outside the rollout: a rollout line that carries a

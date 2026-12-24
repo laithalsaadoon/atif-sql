@@ -12,7 +12,12 @@ provider's ``response_id`` and is written when the response ends, after the
 items of that response. Every reasoning item, assistant message and tool call
 since the previous call ended gets that id, so the consolidator puts them in
 one step however the records interleave. A rollout without those records
-gets no response id: nothing is invented.
+gets no response id: nothing is invented. A response id names one response.
+A record that states the id of a response an earlier record ended is that
+response's record written again when no item waits, and it ends nothing: the
+first record's usage stands. With items waiting it ends their call like any
+other record and states no response id for it, so the consolidator keeps the
+two calls apart.
 
 **Where a model call ends, and its usage.** A call ends at its
 ``token_usage_record``, or, where no record ends it, at the first
@@ -23,9 +28,11 @@ writes one event for each response, in the order of the responses, and an
 event can arrive after the next response began or after its record. So an
 event is the event of the oldest record still waiting for one that states
 the same counts, whichever members each of the two blocks spells out, and
-it ends nothing. A ``token_count`` that directly follows a record with
-other counts states that call's usage in place of the record's, so the
-step's metrics are written once. Until a rollout's first ``token_usage_record``, a
+it ends nothing. A ``token_count`` that states the counts of no waiting
+record, written before any item of a later response, is the event of the
+oldest record still waiting and states that call's usage in place of the
+record's, so each step's metrics are written once and each response is
+counted once. Until a rollout's first ``token_usage_record``, a
 ``token_count`` whose total moved while no item waits is a response none
 of whose items the emitter models (a ``tool_search_call``, say): it ends a
 call without items, so the tokens it states are counted. A record that is
@@ -376,13 +383,15 @@ class _Planner:
         self._pending_actions: list[str] = []
         self._action_response: dict[str, str] = {}
         self._previous_total: Any = None
-        #: The last call a ``token_usage_record`` closed and where, while no call is open after it.
-        self._record_closed: tuple[int, Closing] | None = None
+        #: Whether a ``token_usage_record`` closed a call and no model output was written since.
+        self._after_record = False
         #: The calls of this turn that a ``token_usage_record`` closed and whose
         #: ``token_count`` event has not arrived, oldest first, by where each closed.
         self._awaiting_event: list[int] = []
         #: The usage the last ``token_usage_record`` stated, or what replaced it.
         self._record_usage: Any = None
+        #: The response ids the closings so far carry.
+        self._closed_ids: set[str] = set()
 
     def _unique(self, wanted: str) -> str:
         """``wanted``, or ``wanted#<n>`` for the first *n* from 2 that names no action yet.
@@ -402,7 +411,7 @@ class _Planner:
     # --- response items -----------------------------------------------------
     def model_output(self, position: int) -> None:
         self._pending.append(position)
-        self._record_closed = None
+        self._after_record = False
 
     def call(self, position: int, payload: dict[str, Any]) -> None:
         raw_id = _text(payload.get("call_id"))
@@ -485,7 +494,7 @@ class _Planner:
         """
         self._pending = []
         self._pending_actions = []
-        self._record_closed = None
+        self._after_record = False
         self._awaiting_event = []
         self._open_scripts.clear()
 
@@ -508,6 +517,7 @@ class _Planner:
         )
         self.plan.closings[position] = closing
         if response_id is not None:
+            self._closed_ids.add(response_id)
             for pending in self._pending:
                 self.plan.response_ids[pending] = response_id
             for action_id in self._pending_actions:
@@ -519,9 +529,14 @@ class _Planner:
     def usage_record(self, position: int, payload: dict[str, Any]) -> None:
         if not isinstance(payload.get("usage"), dict):
             return
+        response_id = _text(payload.get("response_id"))
+        if response_id in self._closed_ids:
+            if not self._pending:
+                return
+            response_id = None
         self._record_usage = payload.get("usage")
-        closing = self._close(position, _text(payload.get("response_id")), self._record_usage)
-        self._record_closed = (position, closing)
+        self._close(position, response_id, self._record_usage)
+        self._after_record = True
         self._awaiting_event.append(position)
 
     def _event_of_record(self, usage: dict[str, Any]) -> bool:
@@ -529,7 +544,9 @@ class _Planner:
 
         The oldest waiting record with the same counts is the event's own, and
         no event of an older record comes after it. With no such record, an
-        event that directly follows a record states that call with other counts.
+        event written while no model output follows the last record states the
+        oldest waiting record's call with other counts: events come in the
+        order of the responses.
         """
         for index, closed_at in enumerate(self._awaiting_event):
             closed = self.plan.closings[closed_at]
@@ -537,10 +554,10 @@ class _Planner:
                 del self._awaiting_event[: index + 1]
                 break
         else:
-            if self._record_closed is None:
+            if not self._after_record or not self._awaiting_event:
                 return False
-            closed_at, closed = self._record_closed
-            self._awaiting_event = []
+            closed_at = self._awaiting_event.pop(0)
+            closed = self.plan.closings[closed_at]
         if closed.usage != usage and _counts_tokens(usage):
             self.plan.closings[closed_at] = replace(closed, usage=usage)
             if not self._awaiting_event:
@@ -557,8 +574,6 @@ class _Planner:
         if repeat or not isinstance(usage, dict) or not usage:
             return
         if self._event_of_record(usage):
-            if not self._awaiting_event:
-                self._record_closed = None
             return
         if self._pending:
             if not _same_counts(usage, self._record_usage):

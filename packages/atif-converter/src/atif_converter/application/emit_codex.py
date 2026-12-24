@@ -192,7 +192,10 @@ def emit_codex_v2(
     )
     try:
         events_document, trajectories_document, findings = build_documents(
-            (*events.records, loss_record), create_time=events.create_time
+            (*events.records, loss_record),
+            create_time=events.create_time,
+            step_keys=events.step_keys,
+            action_step_keys=events.action_step_keys,
         )
     except ConsolidationError as exc:
         msg = f"conversion failed for {rollout_jsonl}"

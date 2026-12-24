@@ -182,6 +182,16 @@ a line's top-level ``images`` list          ``trajectory.extensions[ns].stored_i
 ``ns`` is :data:`~atif_converter.domain.v2.EXTENSION_NAMESPACE`. The
 consolidator replaces a namespace's object whenever a later event of the same
 step or action carries one, so each event repeats what the earlier ones said.
+It also decides which events make a step, and a rollout can be written so
+that an event lands on a step the emitter did not open for it (an agent
+record after a turn that never ended, usage with no items after an output
+that answers no call). A step's session number must survive that, because
+the step-level relations read the steps that state one: the emitter returns
+the step keys of each event's record and of each action's
+(:attr:`CodexEvents.step_keys`, :attr:`CodexEvents.action_step_keys`), and a
+consolidated step that states no number takes the keys of the first of its
+events that has them, else of the first of its actions
+(:func:`~atif_converter.application.v2_conversion.build_documents`).
 
 Not carried: a tool call's unparsed argument text beside its parsed
 ``arguments`` (the same content), a compaction's ``replacement_history``, a
@@ -200,8 +210,8 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final
 
@@ -419,6 +429,11 @@ class CodexEvents:
     converted: frozenset[int]
     #: How many events are a step's content or declare an action.
     content_events: int
+    #: Event id -> the session number and primary record of the step its record
+    #: belongs to (:mod:`.codex_step_keys`), for the events of a record that has them.
+    step_keys: Mapping[str, StepKey] = field(default_factory=dict[str, StepKey])
+    #: Action id -> the same, by the call's record or else the output record that answers it.
+    action_step_keys: Mapping[str, StepKey] = field(default_factory=dict[str, StepKey])
 
 
 def _obj(value: Any) -> dict[str, Any]:
@@ -621,14 +636,26 @@ def _is_subagent(meta: dict[str, Any]) -> bool:
     return _obj(meta.get("source")).get("subagent") is not None or source == "subagent"
 
 
-def _lineage(meta: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    """``(the lineage members of the trajectory patch, the members kept under the namespace)``."""
+def _other_thread(value: Any, session_id: str) -> str | None:
+    """``value`` as the id of a thread that is not this rollout's own, else ``None``."""
+    thread = _text(value)
+    return None if thread == session_id else thread
+
+
+def _lineage(meta: dict[str, Any], session_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """``(the lineage members of the trajectory patch, the members kept under the namespace)``.
+
+    A rollout that names itself as its parent or as the thread it was forked
+    from has no parent: a trajectory's lineage holds no cycle.
+    """
     source = meta.get("source")
     subagent = _obj(source).get("subagent")
     spawn = _obj(_obj(subagent).get("thread_spawn"))
     is_subagent = _is_subagent(meta)
-    forked_from = _text(meta.get("forked_from_id"))
-    parent = _text(spawn.get("parent_thread_id")) or _text(meta.get("parent_thread_id"))
+    forked_from = _other_thread(meta.get("forked_from_id"), session_id)
+    parent = _other_thread(spawn.get("parent_thread_id"), session_id) or _other_thread(
+        meta.get("parent_thread_id"), session_id
+    )
 
     ours: dict[str, Any] = {key: _text(meta.get(key)) for key in _META_MEMBERS}
     for key in _SPAWN_MEMBERS:
@@ -698,6 +725,12 @@ class _Emitter:
         self.events: list[dict[str, Any]] = []
         self.converted: set[int] = set()
         self.content_events = 0
+        #: Event id -> the step keys of its record, for the records that have them.
+        self.event_keys: dict[str, StepKey] = {}
+        #: Action id -> the step keys of its call's record, else of the output that answers it.
+        self.action_keys: dict[str, StepKey] = {}
+        #: A script's own call -> the script's action id.
+        self._script_of: dict[str, str] = {}
         self._keys = keys
         self._plan = plan
         self._blobs = blobs
@@ -737,6 +770,33 @@ class _Emitter:
         used = self._uses.get(key, 0)
         self._uses[key] = used + 1
         return key if used == 0 else sub_event_id(key, used)
+
+    def _record_event_id(self, position: int) -> str:
+        """The id of the next event of the record at ``position``, noted with the record's step keys."""
+        event_id = self._event_id(self._keys[position])
+        key = self._step_keys.get(position)
+        if key is not None:
+            self.event_keys[event_id] = key
+        return event_id
+
+    def _note_action(self, position: int, action: dict[str, Any]) -> None:
+        """Note the step keys of the record at ``position`` for the action it declares or updates."""
+        key = self._step_keys.get(position)
+        if key is not None:
+            self.action_keys.setdefault(str(action["action_id"]), key)
+
+    def action_step_keys(self) -> dict[str, StepKey]:
+        """Each action's step keys once every record is read: a script's own call has its script's.
+
+        A script can be numbered by the output that answers it, which is
+        written after the calls the script made, and its call is of the
+        script's step whichever step its event lands on.
+        """
+        keys = dict(self.action_keys)
+        for action_id, script in self._script_of.items():
+            if script in self.action_keys:
+                keys.setdefault(action_id, self.action_keys[script])
+        return keys
 
     def _stamp(self, value: Any) -> str:
         """``value`` as this record's time: never earlier than the record before it.
@@ -792,7 +852,7 @@ class _Emitter:
                 "original_trajectory_id": self._copied.source,
                 "original_trajectory_reason": REASON_FORK,
             }
-        event_id = self._event_id(self._keys[position])
+        event_id = self._record_event_id(position)
         self.events.append(
             step_event(
                 session_id=self.session_id,
@@ -812,7 +872,8 @@ class _Emitter:
     def _action(
         self, position: int, action: dict[str, Any], *, response_id: str | None = None
     ) -> None:
-        event_id = self._event_id(self._keys[position])
+        event_id = self._record_event_id(position)
+        self._note_action(position, action)
         self.events.append(
             action_event(
                 session_id=self.session_id,
@@ -880,7 +941,7 @@ class _Emitter:
     ) -> None:
         self._now = self._stamp(first_time)
         self._provider = _text(meta.get("model_provider"))
-        lineage, ours = _lineage(meta)
+        lineage, ours = _lineage(meta, self.session_id)
         self._trajectory_ours = without_none({**ours, **counts})
         self._environment = without_none({"cwd": _text(meta.get("cwd")), "vcs": _vcs(meta)})
         extra = {
@@ -1076,6 +1137,7 @@ class _Emitter:
         action_id = str(action["action_id"])
         self._action_ours[action_id] = without_none(ours)
         action["extensions"] = namespaced(EXTENSION_NAMESPACE, self._action_ours[action_id])
+        self._note_action(position, action)
         self._agent_step(
             position, [{"type": "action", "action_id": action_id}], {}, [without_none(action)]
         )
@@ -1190,6 +1252,7 @@ class _Emitter:
         outcome = item_outcome(item)
         content = nested_result_content(item)
         action_id = self._plan.action_ids[position]
+        self._script_of[action_id] = parent
         end = _from_ms(payload.get("completed_at_ms")) or self._now
         start = _from_ms(payload.get("started_at_ms")) or end
         first, last = _moment(start), _moment(end)
@@ -1407,6 +1470,8 @@ def _copied_prefix(
     forked_from, own_id = _text(meta.get("forked_from_id")), _text(meta.get("id"))
     if meta_position is None or forked_from is None or own_id is None or _is_subagent(meta):
         return None
+    if forked_from == own_id:
+        return None
     holds_another_thread = False
     for position in range(meta_position + 1, len(records)):
         entry = json_object(records[position])
@@ -1520,6 +1585,8 @@ def codex_events(
         create_time=emitter.last_time,
         converted=frozenset(emitter.converted),
         content_events=emitter.content_events,
+        step_keys=emitter.event_keys,
+        action_step_keys=emitter.action_step_keys(),
     )
 
 

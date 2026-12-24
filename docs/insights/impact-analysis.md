@@ -62,7 +62,7 @@ The catalogs (`VIEW_NAMES`, `MACRO_NAMES`, `ANALYTICS_VIEW_NAMES`,
 | `DESCRIPTIONS`: one entry per object; `_description()` raises `KeyError` without it | direct import | yes | `packages/atif-duck/src/atif_duck/domain/catalog.py:671` and `packages/atif-duck/src/atif_duck/domain/examples.py:327-333` |
 | `ARG_EXEMPLARS`: needed only when a macro introduces a NEW parameter name; `_macro_sql()` raises `KeyError` without it | direct import | yes | `packages/atif-duck/src/atif_duck/domain/examples.py:94-126` and `packages/atif-duck/src/atif_duck/domain/examples.py:283-291` |
 | `TABLE_MACRO_NAMES`: membership required when the DDL says `AS TABLE`, or the derived SQL uses the wrong call shape | direct import | yes | `packages/atif-duck/src/atif_duck/domain/catalog.py:648` |
-| `atif_duck.infrastructure.registry`: owns the real DDL and imports `DEFAULT_PRICING` | direct import | yes | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:100` |
+| `atif_duck.infrastructure.registry`: owns the real DDL and imports `DEFAULT_PRICING` | direct import | yes | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:101` |
 | `atif_duck.infrastructure.analytics`: `register_analytics` and `register_analytics_macros` own the DDL the analytics catalogs describe | indirect | yes | `packages/atif-duck/src/atif_duck/infrastructure/analytics.py:191` and `packages/atif-duck/src/atif_duck/infrastructure/analytics.py:316` |
 | `atif_duck.infrastructure.authorship`: `register_authorship` owns the DDL for `step_author`, `user_steps`, `human_turns`, and `session_outcomes` | indirect | yes | `packages/atif-duck/src/atif_duck/infrastructure/authorship.py:118` |
 | `atif_cli.app.schema`: deferred import of `VIEW_SCHEMA`, `MACRO_SIGNATURES`, `ANALYTICS_VIEW_SCHEMA`, and `ANALYTICS_MACRO_SIGNATURES` | direct import | no | `packages/atif-cli/src/atif_cli/app.py:4365-4371` |
@@ -131,8 +131,8 @@ atif-embed reads no file of the corpus.
 | Downstream | Type | Edit on change | Citation |
 | --- | --- | --- | --- |
 | `atif_corpus.application.materialize`: the writer, routed through `CorpusLayout` | direct import | yes | `packages/atif-corpus/src/atif_corpus/application/materialize.py:137-146` and `packages/atif-corpus/src/atif_corpus/application/materialize.py:1669` |
-| `atif_duck.infrastructure.registry`: builds globs under `corpus_root / "sessions"` and resolves each session's stored document | indirect | yes | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:605-615`, `packages/atif-duck/src/atif_duck/infrastructure/registry.py:385-415` |
-| `atif_duck.infrastructure.lake`: the one loader, which reads each session's stored document and events sidecar by name | indirect | yes | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:667-706` |
+| `atif_duck.infrastructure.registry`: builds globs under `corpus_root / "sessions"` and resolves each session's stored document | indirect | yes | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:609-619`, `packages/atif-duck/src/atif_duck/infrastructure/registry.py:386-416` |
+| `atif_duck.infrastructure.lake`: the one loader, which reads each session's stored document and events sidecar by name | indirect | yes | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:684-723` |
 | `atif_analytics.infrastructure.corpus_reader`: re-declares the filename constants | indirect | yes | `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:78-82` and `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:170-190` |
 | `atif_cli.app.convert`: writes `edges.jsonl` beside a `--trajectory-out` document on the one-shot path | indirect | likely | `packages/atif-cli/src/atif_cli/app.py:918-919` |
 | `atif_cli.export`: finds a session's stored document, v2 before v1, and its source archive by name | indirect | yes | `packages/atif-cli/src/atif_cli/export.py` (`_stored_document`, `_events_from_archive`) |
@@ -150,7 +150,7 @@ atif-embed reads no file of the corpus.
   (`packages/atif-cli/tests/test_artifact_names_twin_pin.py:17-45`), so a name changed in one
   package fails there. What it does not compare is behavior: the `meta.json`-written-last torn-set
   rule is re-implemented in every reader, with one place per reader to edit if the completion marker
-  ever moves (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:538-543`,
+  ever moves (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:539-544`,
   `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:20-22`).
 - **`.staging` sits outside `sessions/` for a reader-visibility reason, not tidiness.** DuckDB's
   `read_json` glob matches dot-dirs, so moving staging under `sessions/` exposes half-written session
@@ -159,7 +159,7 @@ atif-embed reads no file of the corpus.
 - **`LossReport.to_json()`'s keys are wire contract, not an internal shape.** atif-duck reads them
   back through `_LOSS_REPORT_COLUMNS`, so renaming a key breaks the `loss_reports` view with no type
   error anywhere (`packages/atif-converter/src/atif_converter/domain/fidelity.py:221-245`,
-  `packages/atif-duck/src/atif_duck/infrastructure/registry.py:264`).
+  `packages/atif-duck/src/atif_duck/infrastructure/registry.py:265`).
 
 ## The domain Protocols
 
@@ -247,7 +247,7 @@ surfaces above exist as duplicated strings and Protocols instead of imports.
 | `TextRowsPort`: exists because atif-embed may not import atif-duck | indirect | yes | `packages/atif-embed/src/atif_embed/domain/ports.py:12-16` |
 | The `embedding_guard` twins: one rule, copied into atif-duck and atif-embed | direct import | yes | `packages/atif-duck/src/atif_duck/domain/embedding_guard.py:56` and `packages/atif-embed/src/atif_embed/domain/embedding_guard.py:43` |
 | `test_guard_twin_pin.py`: reads the atif-duck copy as SOURCE TEXT via `ast`, never importing it | test | yes | `packages/atif-embed/tests/test_guard_twin_pin.py:48` and `packages/atif-embed/tests/test_guard_twin_pin.py:62-79` |
-| The independent corpus readers: atif-duck's registry and loader, and atif-analytics' reader of a session's bounds and sidecars | indirect | yes | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:499`, `packages/atif-duck/src/atif_duck/infrastructure/lake.py:728`, `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:177` |
+| The independent corpus readers: atif-duck's registry and loader, and atif-analytics' reader of a session's bounds and sidecars | indirect | yes | `packages/atif-duck/src/atif_duck/infrastructure/registry.py:500`, `packages/atif-duck/src/atif_duck/infrastructure/lake.py:756`, `packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:177` |
 | `[tool.coverage.run] source`: the same import packages, named rather than pathed | config | likely | `pyproject.toml:660-668` |
 
 ### Blast-radius notes
@@ -279,9 +279,9 @@ hold.
 | Downstream | Type | Edit on change | Citation |
 | --- | --- | --- | --- |
 | `lake_schema_digest` and `expected_lake_info`: the identity the lake records; a lake that recorded another one is stale, the next `materialize` rebuilds it, and `query` stages each session from its stored document meanwhile | direct import | yes | `packages/atif-duck/src/atif_duck/domain/lake.py:388-409` |
-| `test_lake.py`: pins `LAKE_SCHEMA_VERSION` and the digest together, so any change to a shape the lake derives from fails until someone decides whether it needs a version bump and re-pins | test | yes | `packages/atif-duck/tests/test_lake.py:179` |
-| `DuckLakeSessionSink`, `rebuild_lake`, `verify_lake`, `compact_lake`: the writer and its maintenance, all built from `LAKE_TABLES` | direct import | yes | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1219`, `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1525` |
-| `atif_cli.lake` and `atif_cli.corpus`: the `lake` and `corpus slim` commands, importing the lake module inside their command bodies | direct import | likely | `packages/atif-cli/src/atif_cli/lake.py:497`, `packages/atif-cli/src/atif_cli/corpus.py:261` |
+| `test_lake.py`: pins `LAKE_SCHEMA_VERSION` and the digest together, so any change to a shape the lake derives from fails until someone decides whether it needs a version bump and re-pins | test | yes | `packages/atif-duck/tests/test_lake.py:180` |
+| `DuckLakeSessionSink`, `rebuild_lake`, `verify_lake`, `compact_lake`: the writer and its maintenance, all built from `LAKE_TABLES` | direct import | yes | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1295`, `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1641` |
+| `atif_cli.lake` and `atif_cli.corpus`: the `lake` and `corpus slim` commands, importing the lake module inside their command bodies | direct import | likely | `packages/atif-cli/src/atif_cli/lake.py:498`, `packages/atif-cli/src/atif_cli/corpus.py:261` |
 | `atif_cli.app`: attaches the lake for every reading command and wires the sink into `materialize` | direct import | likely | `packages/atif-cli/src/atif_cli/app.py:2629-2630`, `packages/atif-cli/src/atif_cli/app.py:1202` |
 | `atif_cli.lake_sessions` and `atif_cli.embed_lake`: the adapters that let `analyze` and `embed` read sessions and steps from the lake | direct import | likely | `packages/atif-cli/src/atif_cli/lake_sessions.py:65`, `packages/atif-cli/src/atif_cli/embed_lake.py:73` |
 | The conformance tool's engine leg: loads fixtures into a temporary lake and verifies it | direct import | likely | `conformance/atif_conformance/engine/lake.py:34-57` |
@@ -293,7 +293,7 @@ hold.
   corpus, an out-of-memory scan. The remedy is `atif-sql lake rebuild`.
 - **Row order and file layout are part of the digest.** The step-level tables are inserted on one
   thread and written in small row groups, and both choices are in the recorded identity, so changing
-  either rebuilds every lake (`packages/atif-duck/tests/test_lake.py:203`).
+  either rebuilds every lake (`packages/atif-duck/tests/test_lake.py:204`).
 
 ## `EXIT_CODES`: the CLI wire contract
 
@@ -312,9 +312,9 @@ driving the CLI reads, so the dict is the surface, not the individual numbers, a
 | `atif_cli.app.examples`: `invalid_input` on an unknown `--category` / `--requires` value | direct import | yes | `packages/atif-cli/src/atif_cli/app.py:4282-4292` |
 | `atif_cli.read`: `invalid_input`, and `session_not_found`, `ambiguous_session`, and `step_not_found` through one `EXIT_CODES[kind]` lookup | direct import | yes | `packages/atif-cli/src/atif_cli/read.py:72`, `packages/atif-cli/src/atif_cli/read.py:661`, `packages/atif-cli/src/atif_cli/read.py:688-714` |
 | `atif_cli.find`, `atif_cli.sessions`, `atif_cli.describe`: `invalid_input` for a flag value, the session lookup kinds in `find --session`, `catalog_error` for an unknown view | direct import | yes | `packages/atif-cli/src/atif_cli/find.py:496-502`, `packages/atif-cli/src/atif_cli/find.py:543`, `packages/atif-cli/src/atif_cli/sessions.py:103`, `packages/atif-cli/src/atif_cli/describe.py:59` |
-| `atif_cli.lake`, `atif_cli.corpus`: `lake_unavailable` and `lake_mismatch`, plus `runtime_error` when a file could not be compressed | direct import | yes | `packages/atif-cli/src/atif_cli/lake.py:75`, `packages/atif-cli/src/atif_cli/lake.py:467`, `packages/atif-cli/src/atif_cli/corpus.py:443-449` |
+| `atif_cli.lake`, `atif_cli.corpus`: `lake_unavailable` and `lake_mismatch`, plus `runtime_error` when a file could not be compressed | direct import | yes | `packages/atif-cli/src/atif_cli/lake.py:75`, `packages/atif-cli/src/atif_cli/lake.py:468`, `packages/atif-cli/src/atif_cli/corpus.py:443-449` |
 | `atif_cli.app.registered_connection`: the connection `read`, `find`, `sessions`, and `describe` share, which exits `root_refused`, `invalid_input`, and `lake_unavailable` on their behalf, and `sessions_refused` when the session a command named is stored and can't be read without the lake | direct import | yes | `packages/atif-cli/src/atif_cli/app.py:2772-2917` |
-| `atif_cli.duck_errors`: classifies `duckdb.Error` into parse / catalog / runtime plus `embedding_mismatch` | direct import | yes | `packages/atif-cli/src/atif_cli/duck_errors.py:27` and `packages/atif-cli/src/atif_cli/duck_errors.py:36-104` |
+| `atif_cli.duck_errors`: classifies `duckdb.Error` into parse / catalog / runtime plus `embedding_mismatch` | direct import | yes | `packages/atif-cli/src/atif_cli/duck_errors.py:31` and `packages/atif-cli/src/atif_cli/duck_errors.py:52-129` |
 | `atif_cli.cron`: the `install` / `status` companion to the cron lanes, which exits `invalid_input` when it can't find the refresh script; the lane itself, `scripts/atif-sql-refresh.sh`, suppresses retries on code 78 | direct import | likely | `packages/atif-cli/src/atif_cli/cron.py:38` and `packages/atif-cli/src/atif_cli/cron.py:490`, `scripts/atif-sql-refresh.sh:887` |
 | `ClassifiedError.to_payload()`: the JSON error envelope on non-TTY stderr | indirect | likely | `packages/atif-cli/src/atif_cli/errors.py:120-128` |
 | `test_app.py`: asserts against the dict, never against a literal, except where the number itself is the claim | test | yes | `packages/atif-cli/tests/test_app.py:42` and `packages/atif-cli/tests/test_app.py:1659` |
@@ -392,7 +392,7 @@ it.
 | `test_lean_import.py`: a forbidden list checked in a FRESH interpreter via `subprocess` | test | yes | `packages/atif-cli/tests/test_lean_import.py:31-66` and `packages/atif-cli/tests/test_lean_import.py:69-83` |
 | ruff `PLC0415` (import-outside-top-level) ignored workspace-wide, 182 measured sites | config | yes | `pyproject.toml:242` |
 | `atif_cli.errors`: kept `atif_*`-free and duckdb-free so it stays on the lean path | direct import | yes | `packages/atif-cli/src/atif_cli/errors.py:19-21` |
-| `atif_cli.duck_errors`: the concrete `duckdb.Error` classifier, split out for exactly that reason | direct import | yes | `packages/atif-cli/src/atif_cli/duck_errors.py:27` and `packages/atif-cli/src/atif_cli/duck_errors.py:36` |
+| `atif_cli.duck_errors`: the concrete `duckdb.Error` classifier, split out for exactly that reason | direct import | yes | `packages/atif-cli/src/atif_cli/duck_errors.py:31` and `packages/atif-cli/src/atif_cli/duck_errors.py:52` |
 | `atif_duck.domain.examples`: a pure domain module with no duckdb import, safe on the lean path | direct import | yes | `packages/atif-duck/src/atif_duck/domain/examples.py:31-32` |
 | Deferred imports inside the bodies of the nine commands `atif_cli.app` defines (`convert`, `materialize`, `status`, `query`, `analyze`, `embed`, `search`, `examples`, `schema`) | runtime dispatch | likely | `packages/atif-cli/src/atif_cli/app.py:885`, `packages/atif-cli/src/atif_cli/app.py:2387`, `packages/atif-cli/src/atif_cli/app.py:4365` |
 | `atif_cli.corpus`, `cron`, `describe`, `export`, `find`, `guide`, `ingest`, `lake`, `read`, `scope`, `search_text`, and `sessions`: each imported at module scope, so each must itself stay lean and defer its own heavy imports into its command bodies | direct import | yes | `packages/atif-cli/src/atif_cli/app.py:87-108` |

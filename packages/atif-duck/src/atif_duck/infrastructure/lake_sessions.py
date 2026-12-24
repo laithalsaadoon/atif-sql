@@ -218,8 +218,9 @@ class StagedSessionReader:
     stages those and lets the earlier batch go, which is what bounds its
     memory to a batch.
 
-    A session the loader refuses yields no rows, like a session that has
-    none. A staging failure that is the machine's raises
+    A session the loader refuses, or whose stored document the operating
+    system would not let it read, yields no rows, like a session that has
+    none. A staging failure that is the machine's (no memory, no disk) raises
     :class:`~atif_duck.infrastructure.lake.SessionStagingError`.
     """
 

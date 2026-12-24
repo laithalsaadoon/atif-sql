@@ -1265,6 +1265,87 @@ class TestTokens:
         assert second["metrics"]["input_tokens"] == 40
         assert ours(second) == {"response_without_items": True}
 
+    @pytest.mark.parametrize("place", ["after_its_record", "after_its_event", "after_the_output"])
+    @pytest.mark.parametrize("again", [usage_block(1000, 50), usage_block(1000, 55)])
+    def test_a_usage_record_written_again_for_an_ended_response_ends_nothing(
+        self, tmp_path: Path, place: str, again: dict[str, int]
+    ) -> None:
+        """One ``response_id`` in two records, no item between them: the response is one step, counted once."""
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Run the tests.")
+        rollout.assistant("Running them now.", phase="commentary")
+        rollout.call("exec_command", {"cmd": "make test"}, "call_test")
+        rollout.respond("resp_1", usage_block(1000, 50))
+        repeat = {"response_id": "resp_1", "turn_id": "turn-1", "usage": dict(again)}
+        if place == "after_its_record":
+            rollout.add("token_usage_record", repeat)
+        rollout.token_count()
+        if place == "after_its_event":
+            rollout.add("token_usage_record", repeat)
+        rollout.output("call_test", "Process exited with code 0\nOutput:\nok\n")
+        if place == "after_the_output":
+            rollout.add("token_usage_record", repeat)
+        rollout.assistant("All tests pass.")
+        rollout.close("resp_2", usage_block(1100, 10))
+        rollout.complete()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        first, second = agent_steps(doc)
+        assert step_text(first) == "Running them now."
+        assert [action["action_id"] for action in first["actions"]] == ["call_test"]
+        assert ours(first)["session_step_id"] == 2
+        assert "response_without_items" not in ours(first)
+        assert (
+            first["metrics"]
+            | {
+                "response_id": "resp_1",
+                "input_tokens": 1000,
+                "output_tokens": 50,
+            }
+            == (first["metrics"])
+        )
+        assert (step_text(second), ours(second)["session_step_id"]) == ("All tests pass.", 3)
+        totals = doc.root["final_metrics"]
+        assert (totals["total_input_tokens"], totals["total_output_tokens"]) == (2100, 60)
+        assert totals["total_llm_calls"] == 2
+        assert conversion.findings == ()
+
+    def test_a_usage_record_that_repeats_a_response_id_after_new_items_ends_their_call(
+        self, tmp_path: Path
+    ) -> None:
+        """The second call is a step of its own with its usage, and the id names the first alone."""
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Run the tests.")
+        rollout.assistant("Running them now.", phase="commentary")
+        rollout.call("exec_command", {"cmd": "make test"}, "call_test")
+        rollout.close("resp_1", usage_block(1000, 50, cached=900))
+        rollout.output("call_test", "Process exited with code 0\nOutput:\nok\n")
+        rollout.assistant("All tests pass.")
+        rollout.close("resp_1", usage_block(400, 10, cache_write=None))
+        rollout.complete()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        first, second = agent_steps(doc)
+        assert (step_text(first), ours(first)["session_step_id"]) == ("Running them now.", 2)
+        assert (first["metrics"]["response_id"], first["metrics"]["input_tokens"]) == (
+            "resp_1",
+            1000,
+        )
+        assert (step_text(second), ours(second)["session_step_id"]) == ("All tests pass.", 3)
+        assert (second["metrics"]["input_tokens"], second["metrics"]["output_tokens"]) == (400, 10)
+        assert "response_id" not in second["metrics"]
+        assert (first["metrics"]["cache_read_tokens"], second["metrics"]["cache_read_tokens"]) == (
+            900,
+            0,
+        )
+        totals = doc.root["final_metrics"]
+        assert (totals["total_input_tokens"], totals["total_output_tokens"]) == (1400, 60)
+        assert totals["total_llm_calls"] == 2
+        assert conversion.findings == ()
+        assert conversion.is_clean
+
     @pytest.mark.parametrize("item", ["tool_search_call", "local_shell_call"])
     def test_a_token_count_with_no_modeled_item_is_a_step_of_its_own(
         self, tmp_path: Path, item: str
@@ -1363,6 +1444,47 @@ class TestTokens:
         ] == [("resp_1", 1000), ("resp_2", 1100)]
         totals = doc.root["final_metrics"]
         assert (totals["total_input_tokens"], totals["total_output_tokens"]) == (2100, 60)
+        assert totals["total_llm_calls"] == 2
+        assert conversion.findings == ()
+
+    def test_token_counts_that_trail_two_records_with_other_counts_are_each_their_own_calls(
+        self, tmp_path: Path
+    ) -> None:
+        """Both events state reasoning tokens their records leave out: the first is the first record's."""
+        first, second = usage_block(1000, 50), usage_block(1100, 10)
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("List the files.")
+        rollout.call("exec_command", {"cmd": "ls"}, "call_list")
+        rollout.respond("resp_1", first)
+        rollout.output("call_list", "Process exited with code 0\nOutput:\na\n")
+        rollout.assistant("One file.")
+        rollout.respond("resp_2", second)
+        first_event = {**first, "reasoning_output_tokens": 7}
+        second_event = {**second, "reasoning_output_tokens": 3}
+        running = {name: count + second_event[name] for name, count in first_event.items()}
+        rollout.event(
+            "token_count",
+            info={"total_token_usage": dict(first_event), "last_token_usage": first_event},
+        )
+        rollout.event(
+            "token_count", info={"total_token_usage": running, "last_token_usage": second_event}
+        )
+        rollout.complete()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        assert [
+            (
+                step["metrics"]["response_id"],
+                step["metrics"]["input_tokens"],
+                step["metrics"]["output_tokens"],
+                step["metrics"]["reasoning_tokens"],
+            )
+            for step in agent_steps(doc)
+        ] == [("resp_1", 1000, 50, 7), ("resp_2", 1100, 10, 3)]
+        totals = doc.root["final_metrics"]
+        assert (totals["total_input_tokens"], totals["total_output_tokens"]) == (2100, 60)
+        assert totals["total_reasoning_tokens"] == 10
         assert totals["total_llm_calls"] == 2
         assert conversion.findings == ()
 
@@ -1650,6 +1772,208 @@ class TestSidecars:
         assert v2.edges_lines == v1.edges_lines
         assert v2.events_lines == v1.events_lines
         assert len(v2.events_lines) == 2
+
+
+def numbers(steps: list[dict[str, Any]]) -> list[int | None]:
+    """The session number each step states, ``None`` for a step that states none."""
+    return [ours(step).get("session_step_id") for step in steps]
+
+
+class TestAStepKeepsTheNumberItsRecordsHave:
+    """The consolidator places each event; a step it makes states the number of the records in it.
+
+    The step-level relations read the steps that state a number, so each of
+    these shapes, where an event lands on a step the emitter did not open
+    for it, would cost a step its rows.
+    """
+
+    def test_an_output_with_no_call_opens_a_numbered_step(self, tmp_path: Path) -> None:
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Go.")
+        rollout.output("call_lost", "Process exited with code 3\nOutput:\nboom\n")
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        (opened,) = agent_steps(doc)
+        assert [action["action_id"] for action in opened["actions"]] == ["call_lost"]
+        assert numbers(doc.root_steps) == [1, 2]
+        assert "primary_uuid" not in ours(opened)
+        assert conversion.findings == ()
+
+    def test_usage_with_no_items_after_an_output_with_no_call_leaves_its_step_numbered(
+        self, tmp_path: Path
+    ) -> None:
+        rollout = Rollout(usage_records=False)
+        rollout.start_turn()
+        rollout.user("Go.")
+        rollout.output("call_lost", "Process exited with code 0\nOutput:\nok\n")
+        rollout.close("unused", usage_block(600, 5))
+        rollout.assistant("Done.")
+        rollout.close("unused", usage_block(700, 8))
+        rollout.complete()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        holder = next(step for step in agent_steps(doc) if step.get("actions"))
+        assert [action["action_id"] for action in holder["actions"]] == ["call_lost"]
+        assert ours(holder)["session_step_id"] == 2
+        assert doc.root["final_metrics"]["total_input_tokens"] == 1300
+        assert conversion.findings == ()
+
+    def test_usage_with_no_items_after_a_turn_that_never_ended_leaves_the_open_step_numbered(
+        self, tmp_path: Path
+    ) -> None:
+        rollout = Rollout(usage_records=False)
+        rollout.start_turn()
+        rollout.user("Start.")
+        rollout.assistant("Working on it.", phase=None)
+        rollout.start_turn("turn-2")
+        rollout.close("unused", usage_block(600, 5))
+        rollout.complete("turn-2")
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        (answer,) = [step for step in agent_steps(doc) if step_text(step)]
+        assert (step_text(answer), ours(answer)["session_step_id"]) == ("Working on it.", 2)
+        assert doc.root["final_metrics"]["total_input_tokens"] == 600
+        assert conversion.findings == ()
+
+    def test_a_record_with_no_number_after_a_turn_that_never_ended_leaves_the_open_step_numbered(
+        self, tmp_path: Path
+    ) -> None:
+        rollout = Rollout(usage_records=False)
+        rollout.start_turn()
+        rollout.user("Start.")
+        rollout.assistant("Working on it.", phase=None)
+        rollout.start_turn("turn-2")
+        rollout.reasoning(summary="Thinking it over.")
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        (answer,) = [step for step in agent_steps(doc) if step_text(step)]
+        assert (step_text(answer), ours(answer)["session_step_id"]) == ("Working on it.", 2)
+        assert conversion.findings == ()
+
+    def test_a_call_whose_id_is_used_again_before_its_output_is_in_that_outputs_step(
+        self, tmp_path: Path
+    ) -> None:
+        """The numbered list places the output with the newer call; the output answers the older."""
+        rollout = Rollout(usage_records=False)
+        rollout.start_turn()
+        rollout.user("List twice.")
+        rollout.call("exec_command", {"cmd": "ls"}, "call_a")
+        rollout.close("unused", usage_block(300, 5))
+        rollout.call("exec_command", {"cmd": "ls -a"}, "call_a")
+        rollout.output("call_a", "Process exited with code 0\nOutput:\na\n")
+        rollout.close("unused", usage_block(301, 5))
+        rollout.assistant("Done.")
+        rollout.close("unused", usage_block(310, 4))
+        rollout.complete()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        older, newer, answer = agent_steps(doc)
+        assert [action["action_id"] for action in older["actions"]] == ["call_a"]
+        assert "output" in older["actions"][0]
+        assert [action["action_id"] for action in newer["actions"]] == ["call_a#2"]
+        assert numbers([older, newer, answer]) == [2, 2, 3]
+        assert conversion.findings == ()
+
+    def test_a_scripts_call_written_after_a_system_message_is_of_the_scripts_step(
+        self, tmp_path: Path
+    ) -> None:
+        rollout = Rollout(usage_records=False)
+        rollout.start_turn()
+        rollout.user("Check the build.")
+        rollout.script(SCRIPT, "call_script")
+        rollout.message("developer", "<permissions>sandboxed</permissions>")
+        rollout.command_item("exec-0001", "make test", 0, "ok\n")
+        rollout.output("call_script", "Script completed\nOutput:\nok\n", custom=True)
+        rollout.close("unused", usage_block(900, 30))
+        rollout.assistant("It builds.")
+        rollout.close("unused", usage_block(1100, 9))
+        rollout.complete()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        script = next(step for step in agent_steps(doc) if step.get("actions"))
+        nested = doc.action("exec-0001")
+        assert nested["parent_action_id"] == "call_script"
+        holders = [
+            step
+            for step in agent_steps(doc)
+            if any(action["action_id"] == "exec-0001" for action in step.get("actions", []))
+        ]
+        assert numbers(holders) == [ours(script)["session_step_id"]]
+        assert conversion.findings == ()
+
+    def test_a_scripts_call_is_of_the_scripts_step_when_the_scripts_output_numbers_it(
+        self, tmp_path: Path
+    ) -> None:
+        """The script's ``call_id`` is used again before its output, so the output numbers the script."""
+        rollout = Rollout(usage_records=False)
+        rollout.start_turn()
+        rollout.user("Check the build.")
+        rollout.script(SCRIPT, "call_script")
+        rollout.message("developer", "<permissions>sandboxed</permissions>")
+        rollout.call("exec_command", {"cmd": "make"}, "call_script")
+        rollout.message("developer", "<permissions>sandboxed</permissions>")
+        rollout.command_item("exec-0001", "make test", 0, "ok\n")
+        rollout.output("call_script", "Script completed\nOutput:\nok\n", custom=True)
+        rollout.close("unused", usage_block(900, 30))
+        rollout.assistant("It builds.")
+        rollout.close("unused", usage_block(1100, 9))
+        rollout.complete()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        assert doc.action("exec-0001")["parent_action_id"] == "call_script"
+
+        def holder(action_id: str) -> dict[str, Any]:
+            return next(
+                step
+                for step in agent_steps(doc)
+                if any(action["action_id"] == action_id for action in step.get("actions", []))
+            )
+
+        assert "output" in doc.action("call_script")
+        number = ours(holder("call_script"))["session_step_id"]
+        assert number is not None
+        assert ours(holder("exec-0001"))["session_step_id"] == number
+        assert conversion.findings == ()
+
+    def test_a_response_of_calls_no_output_answers_states_no_number(self, tmp_path: Path) -> None:
+        """The numbered list has no step for it, so it is a step of the document alone."""
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Deploy it.")
+        rollout.reasoning()
+        rollout.call("exec_command", {"cmd": "make deploy"}, "call_deploy")
+        rollout.close("resp_1", usage_block(600, 5))
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        (unanswered,) = agent_steps(doc)
+        assert [action["action_id"] for action in unanswered["actions"]] == ["call_deploy"]
+        assert "output" not in unanswered["actions"][0]
+        assert numbers(doc.root_steps) == [1, None]
+        assert conversion.findings == ()
+
+    @pytest.mark.parametrize(
+        "meta",
+        [
+            {"forked_from_id": SESSION_ID},
+            {"source": {"subagent": {"thread_spawn": {"parent_thread_id": SESSION_ID}}}},
+        ],
+        ids=["forked-from-itself", "spawned-by-itself"],
+    )
+    def test_a_rollout_that_names_itself_as_its_parent_has_no_parent(
+        self, tmp_path: Path, meta: dict[str, Any]
+    ) -> None:
+        rollout = Rollout(SESSION_ID, usage_records=True, ordinals=True, **meta)
+        rollout.start_turn()
+        rollout.user("Hello.")
+        rollout.assistant("Hi.")
+        rollout.close("resp_1", usage_block(100, 5))
+        rollout.complete()
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        assert "parent_trajectory_id" not in doc.root
+        assert conversion.findings == ()
+        assert conversion.errors == ()
 
 
 class TestRefusals:

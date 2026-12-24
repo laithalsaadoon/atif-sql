@@ -92,8 +92,11 @@ call is nowhere in the session is kept as an action named ``tool_output``
 (ours ``orphan_result``), in an agent step of its own that counts no model
 call. A call with no result is an action with no output.
 
-*A repeated ``uuid``* is one event id: the first record is written and a
-later one is treated as copied history.
+*A repeated ``uuid``* is one event id: one record is written and the other is
+treated as copied history. Of two ``user`` or ``assistant`` records, the one
+written is the first in the order the session's steps are numbered in (the
+main transcript, then each side file by its name:
+:mod:`.claude_code_step_keys`), whichever trajectory is written first.
 
 *One compaction is one step.* The boundary record opens it and the summary
 record that follows is its second event, so both record ids are in the
@@ -275,6 +278,9 @@ class Emission:
     unplaced: Mapping[str, str]
     #: How many records and blocks were not written, by reason.
     skipped: Mapping[str, int]
+    #: Event id -> the session number and primary record of the step its record
+    #: is of, for an event of a numbered record whose id names one such record.
+    step_keys: Mapping[str, StepKey] = field(default_factory=dict[str, StepKey])
 
 
 @dataclass(slots=True)
@@ -326,6 +332,8 @@ class _Walk:
     #: while it is still the last event written, and the members its step states.
     loose_text: str | None = None
     loose_members: dict[str, Any] = field(default_factory=dict[str, Any])
+    #: The step keys of the record that opened the step ``loose_members`` are of.
+    loose_key: StepKey | None = None
     status: str | None = None
 
     @property
@@ -494,6 +502,9 @@ class _Emitter:
         self.events: list[dict[str, Any]] = [meta_record()]
         self.unplaced: dict[str, str] = {}
         self.skipped: dict[str, int] = {}
+        #: Event id -> the step keys of its record; ``None`` where two trajectories use
+        #: the id for records of different steps.
+        self.event_keys: dict[str, StepKey | None] = {}
         self.has_steps = False
         self.last: Instant | None = None
         #: Every record ``uuid`` read so far, and the trajectory that owns each ``message.id``.
@@ -523,9 +534,26 @@ class _Emitter:
             self.last = when
         return when
 
-    def _copy_reason(self, walk: _Walk, uuid: str | None, message_id: str | None) -> str | None:
-        """Why this record is copied history, or ``None`` when it is this trajectory's own."""
-        repeated = uuid is not None and uuid in self._seen
+    def _copy_reason(
+        self,
+        walk: _Walk,
+        uuid: str | None,
+        message_id: str | None,
+        record: Record | None = None,
+    ) -> str | None:
+        """Why this record is copied history, or ``None`` when it is this trajectory's own.
+
+        Which of two ``user`` or ``assistant`` records with one ``uuid`` is
+        the copy is decided where the steps are numbered
+        (:mod:`.claude_code_step_keys`): the session's numbered list reads
+        the ``uuid`` from one of them, whichever trajectory is written
+        first, and the other is the copy. A record of any other type is a
+        copy when its ``uuid`` was read before it.
+        """
+        repeats = None
+        if uuid is not None and record is not None:
+            repeats = self._keys.repeats(uuid, record)
+        repeated = uuid is not None and (uuid in self._seen if repeats is None else repeats)
         if uuid is not None:
             self._seen.add(uuid)
         owner = None
@@ -595,14 +623,20 @@ class _Emitter:
             extensions[EXTENSION_NAMESPACE] = {**extensions.get(EXTENSION_NAMESPACE, {}), **members}
             step["extensions"] = extensions
 
-    @staticmethod
-    def _key_members(key: StepKey | None, event_id: str) -> dict[str, Any]:
+    def _key_members(self, key: StepKey | None, event_id: str) -> dict[str, Any]:
         """The members that state a step's session number and primary record on its first event.
 
         The primary record is stated only where it is not the event's own id.
+        The key is noted for the event: the consolidator can put the event in
+        a step whose last event states no number, and that step takes its
+        number from its events
+        (:func:`~atif_converter.application.v2_conversion.build_documents`).
         """
         if key is None:
             return {}
+        known = self.event_keys.setdefault(event_id, key)
+        if known != key:
+            self.event_keys[event_id] = None
         primary = key.primary if key.primary != event_id else None
         return without_none({STEP_SESSION_STEP_ID: key.number, STEP_PRIMARY_UUID: primary})
 
@@ -810,7 +844,7 @@ class _Emitter:
             return
         when = self._when(walk, record)
         message_id = text_of(message.get("id"))
-        copied = self._copy_reason(walk, uuid, message_id)
+        copied = self._copy_reason(walk, uuid, message_id, record)
         joins = message_id is None and self._joins_loose_step(walk)
         content = message.get("content")
         blocks: list[Any] = content if isinstance(content, list) else [content]
@@ -841,17 +875,28 @@ class _Emitter:
             # Kept with the response's members, so its later events state them again.
             if message_id is not None:
                 kept = walk.members.get(message_id, {})
+                key = self._keys.of_response(message_id, record)
             else:
                 # A record that joins the step before it states that step's keys again.
                 kept = walk.loose_members if joins else {}
                 walk.loose_members = kept
+                if not joins:
+                    walk.loose_key = self._keys.of_response(None, record)
+                key = walk.loose_key
             fresh = self._recorded(placement, when) if MEMBER_RECORDED_TIME not in kept else {}
+            # Every event of the step notes its keys, whichever of them states them.
+            stated = self._key_members(key, event_id)
             if STEP_SESSION_STEP_ID not in kept:
-                fresh.update(
-                    self._key_members(self._keys.of_response(message_id, record), event_id)
-                )
+                fresh.update(stated)
             kept.update(fresh)
             self._add_members(step, fresh if message_id is not None else kept)
+        else:
+            # A copy holds only the calls no other record of the session declares, and is the
+            # one step that holds them: it states its response's number, as a part of that
+            # step, where the numbered list has the response.
+            self._add_members(
+                step, self._key_members(self._keys.of_response(message_id, record), event_id)
+            )
         self.events.append(
             step_event(
                 **self._ids(walk),
@@ -1039,7 +1084,7 @@ class _Emitter:
         if index in walk.done:
             return
         when = self._when(walk, record)
-        copied = self._copy_reason(walk, uuid, None)
+        copied = self._copy_reason(walk, uuid, None, record)
         if _is_summary(record) and copied is None:
             self._compaction(walk, index, None, record)
         elif _is_summary(record):
@@ -1341,6 +1386,9 @@ def claude_code_events(session: ClaudeCodeSession) -> Emission:
         has_steps=emitter.has_steps,
         unplaced=emitter.unplaced,
         skipped=emitter.skipped,
+        step_keys={
+            event_id: key for event_id, key in emitter.event_keys.items() if key is not None
+        },
     )
 
 

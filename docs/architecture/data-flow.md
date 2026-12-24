@@ -24,7 +24,7 @@ archive, or the ATIF v1 trajectory the SDK downgrades to. `lake rebuild` loads
 the lake from every corpus's files and swaps the new directory in, `lake verify` reads both sides
 and compares them, `lake compact` merges and expires under the writer lock flow 1 takes, and
 `lake status` reads the published catalog copy (`packages/atif-cli/src/atif_cli/lake.py:167`,
-`:328`, `:529`, `:471`). `corpus slim` compresses an old-layout corpus in place and deletes its
+`:329`, `:530`, `:472`). `corpus slim` compresses an old-layout corpus in place and deletes its
 per-session Parquet only after a lake verify without them comes back clean
 (`packages/atif-cli/src/atif_cli/corpus.py:337`). `schema` (`packages/atif-cli/src/atif_cli/app.py:4341`)
 and `examples` (`:4234`) answer from static catalog data. The `cron` commands move no data: they
@@ -63,7 +63,7 @@ print a schedule and read a log. [Processes](../behavior/processes.md) has the s
    same records, writes the loss report into the document as an `extension` record, and refuses
    the result if any source moved since the read
    (`packages/atif-converter/src/atif_converter/application/emit_claude_code.py:217`,
-   `packages/atif-converter/src/atif_converter/application/v2_conversion.py:153`). The side files
+   `packages/atif-converter/src/atif_converter/application/v2_conversion.py:217`). The side files
    of a subagent are read with the session, and each subagent is a trajectory of its own in the
    document, tied to the call that spawned it.
 8. For Codex, `emit_codex_v2` reads the one rollout it is given, plain or zstd-compressed
@@ -74,7 +74,7 @@ print a schedule and read a log. [Processes](../behavior/processes.md) has the s
    edges and the record counts cover the whole file
    (`packages/atif-converter/src/atif_converter/application/emit_codex.py:156-168`). The child stays a session of its
    own, and its root trajectory names its parent in `parent_trajectory_id`
-   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:631-640`). The fingerprint
+   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:656-667`). The fingerprint
    and the source archive are of the file as stored, so of the compressed bytes for a compressed
    rollout.
 9. The artifacts are written under `.staging/`: `trajectory.atif.jsonl.zst` (the document, stored
@@ -95,17 +95,17 @@ print a schedule and read a log. [Processes](../behavior/processes.md) has the s
    session it published or marked source-removed, plus any left pending by an earlier pass, in plan
    order and in batches (`:1826`). Each batch is one lake transaction that deletes and re-inserts those
    sessions' rows in every lake table, then the writer publishes a fresh read-only copy of the lake
-   catalog (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1259-1319`). What the sink took
+   catalog (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1335-1410`). What the sink took
    leaves the pending file; a failure keeps that batch and every later
    one there for the next pass and never fails this one
    (`packages/atif-corpus/src/atif_corpus/application/materialize.py:403-437`). With no lake on
    disk the sink does nothing, so `lake rebuild` is what turns it on
-   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1272-1274`).
+   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1355-1357`).
 11. The sink reads each session into the batch by staging it: the stored document is decoded in
    Python, its ATIF v2 spine rows are typed into Parquet under `<lake root>.load-<pid>/`, and the
    batch reads them from there and deletes them when it commits. A session's own old-layout
    Parquet is never read here, and a session whose document can't be staged is left out of the
-   batch and reported (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:874`).
+   batch and reported (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:933`).
 
 Nothing in this flow calls a model or opens a network connection.
 
@@ -156,30 +156,30 @@ sequenceDiagram
 4. When the DuckLake at `ATIF_SQL_LAKE_ROOT` exists, its recorded schema matches the running code,
    and it holds this corpus at this root, the command loads the ducklake extension (it never
    installs one) and attaches the published `catalog.reader.duckdb` READ_ONLY
-   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1409-1452`). The attach happens before
+   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1525-1568`). The attach happens before
    the sandbox goes up, since the sandbox refuses `ATTACH`. The raw relations are then views over
    the lake tables, filtered to this corpus (`--all-corpora` drops the filter), and nothing is read
-   until the caller's statement runs (`:1455-1473`). Otherwise the command prints one warning that
+   until the caller's statement runs (`:1571-1589`). Otherwise the command prints one warning that
    says why and stages each session from its stored document, in step 6.
 5. Registration builds the whole catalog on that connection in a fixed order: the raw relations,
    the base views, the embeddings surface, the macros, the authorship macro with its views and the
    `session_briefs` macro, the `find_text` macro, the analytics views, and the analytics macros.
    Each later stage binds against the earlier one at `CREATE` time
-   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2319-2348`).
+   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2323-2352`).
 6. With no lake, the raw readers materialize `meta.json`, the edges, and
    `loss_report.json` as TEMP TABLEs over `<corpus_root>/sessions/`. Every session is staged
    through the loader the lake uses. The SDK reads its stored document. Its spine rows and its
    session events are typed into Parquet under the connection's private spill directory, the rows
    are loaded into TEMP tables, and the staged files are removed. The four raw relations the views
    read are `SELECT` statements over those spine rows, the same ones the lake path binds
-   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:499`, `:652-712`). No session's
+   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:500`, `:656-716`). No session's
    old-layout Parquet is opened. The staging cost
    is paid on every invocation, which is why the lake is the default. A session directory missing
    its `meta.json` contributes nothing to any view, the read-side half of flow 1's meta-last write
-   order (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:617-623`).
+   order (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:621-627`).
 7. The embeddings step `ATTACH`es the Lance store through the lance extension
-   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1653`) and reads the
-   store's stamped `model` and `dim` back out (`:1693`) before creating any view over it. A store
+   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1657`) and reads the
+   store's stamped `model` and `dim` back out (`:1697`) before creating any view over it. A store
    written by a different provider or width raises instead of binding, because vectors from
    different models live in incompatible spaces and would return numerically valid but meaningless
    cosine scores (`packages/atif-duck/src/atif_duck/domain/embedding_guard.py:83`).
@@ -272,7 +272,7 @@ a model.
    (`packages/atif-cli/src/atif_cli/find.py:67-78`, `:247`).
 5. `read` resolves the id or prefix against `steps` (`packages/atif-cli/src/atif_cli/read.py:688`),
    plans the window of steps (`:216`), reads it through the `transcript` table macro (`:649`,
-   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2132`), and shares a character
+   `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2136`), and shares a character
    budget across the steps (`packages/atif-cli/src/atif_cli/read.py:393`). It prints what it cut
    and the flags that continue.
 6. `describe` checks the name against the static catalog, then reads the view's columns, row

@@ -16,6 +16,7 @@ import contextlib
 import errno
 import gc
 import json
+import os
 import shutil
 from collections.abc import Generator
 from pathlib import Path
@@ -567,6 +568,184 @@ class TestRefusedSessions:
         (corpus.root / "sessions" / "unread" / "trajectory.atif.jsonl").unlink()
         reason = lake_mod._stage_session(corpus.root, tmp_path / "staged", "unread")
         assert reason == "the session has no stored trajectory or document"
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _unreadable(document: Path, error: OSError) -> Generator[None]:
+        """While the block runs, the operating system fails every read of ``document`` with ``error``."""
+        real_open = Path.open
+
+        def failing_open(path: Path, *args: Any, **kwargs: Any) -> Any:
+            if path == document:
+                raise error
+            return real_open(path, *args, **kwargs)
+
+        with pytest.MonkeyPatch.context() as patched:
+            patched.setattr(Path, "open", failing_open)
+            yield
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            PermissionError(errno.EACCES, "Permission denied"),
+            OSError(errno.EIO, "Input/output error"),
+            OSError(errno.EMFILE, "Too many open files"),
+            FileNotFoundError(errno.ENOENT, "No such file or directory"),
+        ],
+        ids=["EACCES", "EIO", "EMFILE", "ENOENT"],
+    )
+    def test_a_rebuild_into_a_fresh_lake_leaves_out_a_document_it_cannot_read_and_names_it(
+        self, tmp_path: Path, error: OSError
+    ) -> None:
+        """A fresh lake holds no row to protect: the rebuild finishes, and says what it lacks."""
+        corpus = self._document_corpus(tmp_path / "ingest")
+        document = corpus.root / "sessions" / "unread" / "trajectory.atif.jsonl"
+        layout = LakeLayout(tmp_path / "lake")
+        with self._unreadable(document, error):
+            report = rebuild_lake(layout, [corpus])
+        assert report.corpora == (("ingest", "atif", 1),)
+        assert report.session_ids == {"ingest": ("kept",)}
+        [left_out] = report.refused
+        assert (left_out.corpus, left_out.session_id, left_out.unread) == ("ingest", "unread", True)
+        assert left_out.reason.startswith("the stored document could not be read: ")
+        assert type(error).__name__ in left_out.reason
+        held = _session_ids(_writer(layout))
+        assert set().union(*held.values()) == {"kept"}
+        # The corpus holds the session and the lake does not: a difference, not a clean lake.
+        assert not verify_lake(layout).clean
+        # The read works again: the next rebuild takes the session.
+        assert rebuild_lake(layout, [corpus]).refused == ()
+        assert verify_lake(layout).clean
+
+    def test_a_registration_that_reads_no_lake_leaves_a_document_it_cannot_read_unstaged(
+        self, tmp_path: Path
+    ) -> None:
+        """The connection holds the other session's rows, and the caller is told which one it lacks."""
+        corpus = self._document_corpus(tmp_path / "ingest")
+        document = corpus.root / "sessions" / "unread" / "trajectory.atif.jsonl"
+        con = duckdb.connect()
+        with self._unreadable(document, PermissionError(errno.EACCES, "Permission denied")):
+            sources = register_raw(con, corpus.root)
+        assert sources.staged_session_ids == ("kept",)
+        assert sources.unstaged_session_ids == ("unread",)
+        assert _rows(con, "SELECT session_id_path FROM v_raw_meta") == [("kept",)]
+
+    def test_verify_reports_a_document_it_cannot_read_as_a_difference_and_changes_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        corpus = self._document_corpus(tmp_path / "ingest")
+        layout = _lake(tmp_path, corpus)
+        before = _all_rows(_writer(layout))
+        document = corpus.root / "sessions" / "unread" / "trajectory.atif.jsonl"
+        with self._unreadable(document, PermissionError(errno.EACCES, "Permission denied")):
+            report = verify_lake(layout)
+        assert not report.clean
+        assert [(r.session_id, r.unread) for r in report.refused] == [("unread", True)]
+        assert _all_rows(_writer(layout)) == before
+
+    @pytest.mark.parametrize("plan", ["rebuild", "load_corpus"])
+    def test_a_sync_that_writes_a_fresh_lake_without_an_unread_session_keeps_it_owed(
+        self, tmp_path: Path, plan: str
+    ) -> None:
+        """The lake ends current and holds every other session; the unread one is handed over again."""
+        corpus = self._document_corpus(tmp_path / "ingest")
+        if plan == "rebuild":
+            layout = _lake(tmp_path, corpus)
+            con = _writer(layout)
+            con.execute(
+                f"UPDATE {LAKE_ALIAS}.lake_info SET value = 'old' WHERE key = 'lake_schema_digest'"
+            )
+            _publish(con, layout)
+        else:
+            layout = _lake(tmp_path, _corpus(tmp_path / "corpus"))
+        document = corpus.root / "sessions" / "unread" / "trajectory.atif.jsonl"
+        sink = DuckLakeSessionSink(layout)
+
+        def hand_over() -> None:
+            sink.sync_sessions(
+                corpus_root=corpus.root, agent="atif", session_ids=["kept", "unread"]
+            )
+
+        with (
+            self._unreadable(document, OSError(errno.EIO, "Input/output error")),
+            pytest.raises(SessionStagingError, match="session unread") as info,
+        ):
+            hand_over()
+        assert "stays owed to the lake" in str(info.value)
+        # The lake was written and published all the same: it is current and holds the rest.
+        assert lake_status(layout).stale == ()
+        assert sink.writes == 1
+        assert sink.refused == []
+        assert _rows(_reader(layout, corpus.root), "SELECT session_id FROM sessions") == [("kept",)]
+        # The next pass finds a lake that holds the corpus: it stops, and deletes nothing.
+        before = _all_rows(_writer(layout))
+        with (
+            self._unreadable(document, OSError(errno.EIO, "Input/output error")),
+            pytest.raises(SessionStagingError, match="session unread"),
+        ):
+            hand_over()
+        assert _all_rows(_writer(layout)) == before
+        # The read works again: the pass after that takes the session.
+        hand_over()
+        assert sink.refused == []
+        assert verify_lake(layout).clean
+
+    def test_a_stale_lake_is_rebuilt_around_an_unread_session_no_pass_handed_over(
+        self, tmp_path: Path
+    ) -> None:
+        """Not owed by this pass, so not an error of it: the sink's report names the session."""
+        corpus = self._document_corpus(tmp_path / "ingest")
+        layout = _lake(tmp_path, corpus)
+        con = _writer(layout)
+        con.execute(
+            f"UPDATE {LAKE_ALIAS}.lake_info SET value = 'old' WHERE key = 'lake_schema_digest'"
+        )
+        _publish(con, layout)
+        document = corpus.root / "sessions" / "unread" / "trajectory.atif.jsonl"
+        sink = DuckLakeSessionSink(layout)
+        with self._unreadable(document, OSError(errno.EIO, "Input/output error")):
+            sink.sync_sessions(corpus_root=corpus.root, agent="atif", session_ids=["kept"])
+        assert lake_status(layout).stale == ()
+        assert [(r.session_id, r.unread) for r in sink.refused] == [("unread", True)]
+
+    def test_a_stored_v1_trajectory_the_machine_cannot_read_is_unread_like_a_document(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Either stored form: a failed read is not a refusal, and stops only a loader that holds rows."""
+        corpus = _corpus(tmp_path / "corpus")
+        trajectory = corpus.root / "sessions" / SESSION_IDS[0] / "trajectory.json"
+        real_read = lake_mod.read_bytes
+
+        def failing_read(path: Path) -> bytes:
+            if path == trajectory:
+                raise PermissionError(errno.EACCES, "Permission denied")
+            return real_read(path)
+
+        monkeypatch.setattr(lake_mod, "read_bytes", failing_read)
+        staged = tmp_path / "staged"
+        reason = lake_mod._stage_session(corpus.root, staged, SESSION_IDS[0])
+        assert isinstance(reason, lake_mod.UnreadReason)
+        assert "trajectory.json: PermissionError" in reason
+        with pytest.raises(SessionStagingError, match=f"session {SESSION_IDS[0]}"):
+            lake_mod._stage_session(corpus.root, staged, SESSION_IDS[0], unread_stops=True)
+        report = rebuild_lake(LakeLayout(tmp_path / "lake"), [corpus])
+        assert [(r.session_id, r.unread) for r in report.refused] == [(SESSION_IDS[0], True)]
+        assert report.session_ids == {"corpus": (SESSION_IDS[1],)}
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file whatever its mode")
+    @pytest.mark.parametrize("workers", [1, 2])
+    def test_a_pool_reports_the_same_unread_session(self, tmp_path: Path, workers: int) -> None:
+        """The mark crosses the staging pool with the reason: file permissions fail the read in any process."""
+        corpus = self._document_corpus(tmp_path / "ingest")
+        document = corpus.root / "sessions" / "unread" / "trajectory.atif.jsonl"
+        document.chmod(0)
+        try:
+            report = rebuild_lake(LakeLayout(tmp_path / "lake"), [corpus], stage_workers=workers)
+        finally:
+            document.chmod(0o644)
+        assert [(r.session_id, r.unread) for r in report.refused] == [("unread", True)]
+        assert "PermissionError" in report.refused[0].reason
+        assert report.session_ids == {"ingest": ("kept",)}
 
     def test_a_stale_lake_is_rebuilt_once_around_a_refused_session(self, tmp_path: Path) -> None:
         """The pass that finds a stale lake must end with a current one, or every pass rebuilds."""

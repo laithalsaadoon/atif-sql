@@ -50,7 +50,7 @@ flowchart TD
    the default source and corpus roots with it
    (`packages/atif-corpus/src/atif_corpus/infrastructure/settings.py:98`, `:111`).
    One corpus holds one agent, and the `sessions` view names it in its `agent` column
-   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:923`).
+   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:927`).
 2. **Conversion.** `materialize` finds the session files, leaves alone any written in the last
    300 seconds (`packages/atif-corpus/src/atif_corpus/infrastructure/settings.py:105`),
    converts each changed session once, and swaps the session's whole directory into the corpus,
@@ -64,26 +64,26 @@ flowchart TD
    `packages/atif-converter/src/atif_converter/domain/codex_fidelity.py:93`).
 3. **Subagents.** A Claude Code subagent is part of its session: its steps sit in the session's
    step list and carry an `agent_id` that names the subagent
-   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1302`). A Codex sub-agent writes
+   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1306`). A Codex sub-agent writes
    a rollout of its own, so it is a session of its own. The conversion leaves out the copy of the
    parent's turns that such a rollout opens with, and the child's root trajectory names its parent
    in `parent_trajectory_id`
-   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:631-640`). The
+   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:656-667`). The
    `subagents` view lists each such session under the session that spawned it
-   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1326-1331`).
+   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1330-1335`).
 4. **The lake.** One DuckLake, a DuckDB catalog over Parquet files, holds every corpus.
    `lake rebuild` creates it from the corpora, and from then on `materialize` replaces each
    converted session's rows in it through `SessionSink`, an interface atif-corpus declares and
    atif-duck implements (`packages/atif-corpus/src/atif_corpus/domain/ports.py:173`,
-   `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1219`). A reader attaches a published
+   `packages/atif-duck/src/atif_duck/infrastructure/lake.py:1295`). A reader attaches a published
    read-only copy of the lake's catalog. When the lake is absent, stale, or doesn't hold the
    corpus, the reader prints one warning and stages each session from its stored document
-   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1409`).
+   (`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1525`).
 5. **Views and macros.** Every view and macro name is declared in one static catalog
    (`packages/atif-duck/src/atif_duck/domain/catalog.py:32`), which is what `schema` prints and
    what the tested `examples` are derived from. `register` binds them on a connection in a fixed
    order, because each stage binds against the one before it
-   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2319-2348`).
+   (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2323-2352`).
 6. **Asking.** `sessions`, `find`, `read`, and `describe` run statements the CLI wrote, with
    every value bound (`describe` has no values and names only a view the static catalog lists),
    on a connection that `registered_connection` prepares
@@ -141,15 +141,15 @@ documentation, none measured against a live endpoint
 
 Three downloads also reach the network, each once, and send no session data. `lake rebuild`
 installs DuckDB's `ducklake` extension when it is missing
-(`packages/atif-cli/src/atif_cli/lake.py:256`). A real `embed` run, a real
+(`packages/atif-cli/src/atif_cli/lake.py:257`). A real `embed` run, a real
 `embed --prune-orphans`, or `embed --install-extension` installs DuckDB's `lance` extension
 (`packages/atif-cli/src/atif_cli/app.py:3492`, `:3557`, `:3452-3454`). The first Gemma run
 downloads the model, 207 MB or 1,117 MB by variant, from Hugging Face
 (`packages/atif-embed/src/atif_embed/infrastructure/gemma_local.py:29-35`). No command that reads
 asks for an install: each one loads `ducklake` and `lance` only after checking that the
 extension is already installed
-(`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1426-1427`,
-`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1544-1555`). `query`, `sessions`,
+(`packages/atif-duck/src/atif_duck/infrastructure/lake.py:1542-1543`,
+`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1548-1559`). `query`, `sessions`,
 `find`, `read`, and `describe` also switch DuckDB's extension auto-install off
 (`packages/atif-cli/src/atif_cli/app.py:516-517`). `search` opens a connection of its own and
 does not apply that setting (`:3962`).
@@ -192,7 +192,7 @@ structure, not separate installs: one wheel carries all seven (`site/authored/ho
 | --- | --- |
 | `atif-converter` | The Claude Code and Codex converters, ported from Harbor and held to parity with Harbor 0.31.0; the ATIF models and validator vendored from Harbor; the fidelity policy behind each loss report; and step pricing (`packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:2`, `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:2-3`) |
 | `atif-corpus` | Materialization: discovery, watermarks, the quiet rule, atomic writes, and the source archive (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1549`) |
-| `atif-duck` | The catalog of views and macros, the registry that binds them, and the lake (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2216`) |
+| `atif-duck` | The catalog of views and macros, the registry that binds them, and the lake (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2220`) |
 | `atif-models` | The model registry (the sizes, the models, and the id each host takes for a model), the one structured-output adapter for the model hosts (Amazon Bedrock and the OpenAI, Anthropic, and Gemini API), and the check that a host has a credential; its package docstring states that no other package hardcodes a chat model id (`packages/atif-models/src/atif_models/__init__.py:9-10`) |
 | `atif-embed` | The embedding providers, the Lance store written through DuckDB's `lance` extension, and the backfill (`packages/atif-embed/src/atif_embed/application/embed.py:64`) |
 | `atif-analytics` | The pipelines `analyze` runs: classify, conflicts, friction, perceived, narrate, and review (`packages/atif-analytics/src/atif_analytics/application/analyze.py:59`) |
@@ -210,7 +210,7 @@ Members that may not import each other still hand work across, in two ways. Some
 through files: `atif-duck` reads the corpus `atif-corpus` wrote, the analytics Parquet files
 `atif-analytics` wrote, and the Lance store `atif-embed` wrote, the last through the same DuckDB
 extension and never by importing `atif-embed`
-(`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1595-1598`). The rest goes through
+(`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1599-1602`). The rest goes through
 a port that one member declares and `atif-cli` fills with an adapter over another: the converter
 behind `ConverterPort`, the lake writer behind `SessionSink`, the lake's steps behind
 `LakeStepsPort` for `embed`, and the lake's sessions behind `SessionSource` for `analyze`. The
@@ -247,7 +247,7 @@ flowchart LR
 | Build backend | `hatchling>=1.33.0` for the published wheel, `uv_build>=0.11.14,<0.14` for the member manifests | `pyproject.toml:99`, `packages/atif-cli/pyproject.toml:53` |
 | CLI framework | `cyclopts>=5.1.1` | `packages/atif-cli/pyproject.toml:37` |
 | Query engine | `duckdb>=2.0.0,<3`, in the same process | `packages/atif-duck/pyproject.toml:26` |
-| Lake | DuckLake, through DuckDB's `ducklake` extension, with a DuckDB file as its catalog | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:130` |
+| Lake | DuckLake, through DuckDB's `ducklake` extension, with a DuckDB file as its catalog | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:131` |
 | ATIF v1 models | Vendored from harbor 0.31.0 (`pydantic>=2.13.2`) | `packages/atif-converter/src/atif_converter/domain/atif/__init__.py` |
 | ATIF SDK | `atif[pydantic]==2.0.0`, the official SDK at the release the conformance oracle verified: it consolidates and validates the document the converter writes, and reads every stored document for the loader | `packages/atif-converter/pyproject.toml:28`, `packages/atif-duck/pyproject.toml:25` |
 | Vector store | Lance files written and read through DuckDB's `lance` extension | `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:30` |

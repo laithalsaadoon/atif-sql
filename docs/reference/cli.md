@@ -30,11 +30,11 @@ Exit codes come from one table, `EXIT_CODES` at `packages/atif-cli/src/atif_cli/
 
 ### What stderr carries
 
-stderr carries WARNING level and higher only, so a piped read emits data on stdout and warnings on stderr. A reading command warns when the lake doesn't hold the corpus, `query` warns when the corpus has no embeddings store, and `search` warns when the text index is behind the lake, so stderr is quiet only once the lake and the store exist and the index is current. `ATIF_SQL_LOG_LEVEL` widens it (`INFO`, `DEBUG`) and is the only way to reach the INFO surface, because the entry point replaces loguru's default handler and with it the `LOGURU_LEVEL` that would have parameterized it (`packages/atif-cli/src/atif_cli/app.py:4595-4602`). The worker processes that `materialize` and the lake commands start install the same handler at the same level, so they add nothing below it (`packages/atif-cli/src/atif_cli/app.py:1053-1072`, `packages/atif-duck/src/atif_duck/infrastructure/lake.py:607-611`).
+stderr carries WARNING level and higher only, so a piped read emits data on stdout and warnings on stderr. A reading command warns when the lake doesn't hold the corpus, `query` warns when the corpus has no embeddings store, and `search` warns when the text index is behind the lake, so stderr is quiet only once the lake and the store exist and the index is current. `ATIF_SQL_LOG_LEVEL` widens it (`INFO`, `DEBUG`) and is the only way to reach the INFO surface, because the entry point replaces loguru's default handler and with it the `LOGURU_LEVEL` that would have parameterized it (`packages/atif-cli/src/atif_cli/app.py:4595-4602`). The worker processes that `materialize` and the lake commands start install the same handler at the same level, so they add nothing below it (`packages/atif-cli/src/atif_cli/app.py:1053-1072`, `packages/atif-duck/src/atif_duck/infrastructure/lake.py:619-623`).
 
 ### A stored session that can't be read
 
-`query`, `sessions`, `find`, `search`, `describe` and `read` read the lake when it holds the corpus. Under `--no-lake`, or when no lake holds the corpus, they stage each session from its stored document instead. A stored session whose document can't be staged is in no row of what the command reads, so a count is short by it. That is never silent: the command prints what it read, names each such session on standard error, and exits `65` `sessions_refused`, the kind `lake rebuild` exits with for the same sessions. `read` of such a session prints nothing and exits the same way, in place of `session_not_found`. The reason for each session is in a warning line printed before the error (`packages/atif-cli/src/atif_cli/app.py`, `fail_if_sessions_refused`).
+`query`, `sessions`, `find`, `search`, `describe` and `read` read the lake when it holds the corpus. Under `--no-lake`, or when no lake holds the corpus, they stage each session from its stored document instead. A stored session whose document can't be staged, because the loader refuses the document or the operating system won't let the command read the file, is in no row of what the command reads, so a count is short by it. That is never silent: the command prints what it read, names each such session on standard error, and exits `65` `sessions_refused`, the kind `lake rebuild` exits with for the same sessions. `read` of such a session prints nothing and exits the same way, in place of `session_not_found`. The reason for each session is in a warning line printed before the error (`packages/atif-cli/src/atif_cli/app.py`, `fail_if_sessions_refused`).
 
 ### What costs money
 
@@ -104,7 +104,7 @@ Flags:
 - `--corpus-root`: override the materialized corpus root, otherwise env or `~/.atif-sql/corpus/<slug>`. `:1086`
 - `--sessions`: comma-separated session-id filter; only these sessions are planned this pass. `:1087`
 - `--workers`: processes for the convert-write stage; default `ATIF_SQL_MATERIALIZE_WORKERS`, else `min(8, cpu_count)`. `1` is the single-process path. `:1088`
-- `--lake` / `--no-lake`: after the sessions are swapped into place, replace their rows in the lake at `ATIF_SQL_LAKE_ROOT` (default), or skip the lake. It does nothing until `atif-sql lake rebuild` has created the lake, and a failed lake write leaves the sessions in `sink_pending.json` for the next pass to retry. A session whose stored document the lake's loader can't load is left out of the lake and is not retried: the report's `lake_refused` counts such sessions, `lake_refused_sessions` lists each one's `corpus`, `session_id` and `reason`, and the table form prints a `LAKE REFUSED` line for each on stderr. A pass that finds a stale lake rebuilds it once, around those sessions. `packages/atif-cli/src/atif_cli/app.py:1089`
+- `--lake` / `--no-lake`: after the sessions are swapped into place, replace their rows in the lake at `ATIF_SQL_LAKE_ROOT` (default), or skip the lake. It does nothing until `atif-sql lake rebuild` has created the lake, and a failed lake write leaves the sessions in `sink_pending.json` for the next pass to retry. A session whose stored document the lake's loader can't load is left out of the lake and is not retried: the report's `lake_refused` counts such sessions, `lake_refused_sessions` lists each one's `corpus`, `session_id` and `reason`, and the table form prints a `LAKE REFUSED` line for each on stderr. A pass that finds a stale lake rebuilds it once, around those sessions. A stored document the operating system won't let the loader read isn't a refusal: a session this pass handed over stays in `sink_pending.json` and `lake_error` names it, and a rebuild of a stale lake goes around any other such session and lists it in `lake_refused_sessions` with that reason. `packages/atif-cli/src/atif_cli/app.py:1089`
 - `--format`: report format. `:1090`
 
 The report's `text_index` says what the pass left the text index as, the index [`search`](#search) ranks. After each lake batch the pass replaces the passages of the sessions that batch wrote, and at its end it brings the index up to the lake once more, which is what builds the index the first time and catches up one an earlier pass left behind (`packages/atif-cli/src/atif_cli/text_index.py`, `finish_materialize`). The states are `current` with the passage count; `behind` with the error, when a write to the index failed: the pass and the lake are unaffected, the index stays at the lake snapshot it last consumed, and the next pass catches it up; `extension_missing`, when DuckDB's `lance` extension isn't installed: nothing is written, and `atif-sql lake rebuild` installs it; and null with `--no-lake` or before a lake exists. The table form prints a `text index:` line, and an index left behind is a `TEXT INDEX` line on stderr. `materialize` never installs the extension.
@@ -539,7 +539,7 @@ With no range flag the session is read from its first step. `--from` / `--to`, `
 
 A step reference is `atif://<corpus>/<session>#<from>-<to>`: the corpus directory's name (what `sessions.corpus` holds, percent-encoded), the session id, and an inclusive step range. `#<step>` is one step, and a reference with no fragment is the whole session (`:97-100`, `:146`, `:159`). `read` takes one in place of a session id and prints the reference of the window it returned, and `sessions`, `find`, and `search` print one per row, so a note can cite a passage and a later call can reopen it. A reference names its corpus. When that isn't the selected corpus, `read` looks the name up among the corpora the lake holds, and exits `64` when it isn't there or when `--agent` or `--corpus-root` picked a different one (`packages/atif-cli/src/atif_cli/app.py:2667`). A reference with a fragment can't be combined with the range flags.
 
-The rows come from the `transcript(sid, from_step, to_step)` table macro (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2132`). It filters `steps`, `tool_calls`, and `tool_results` on the session and the step range and then joins them, so `atif-sql query "SELECT * FROM transcript('<session id>', 1, 30)"` returns the same window with no caps. `read` binds the session id and the bounds as parameters (`packages/atif-cli/src/atif_cli/read.py:649`), and DuckDB pushes bound values into the scans like literals. Over the lake a step's tool calls and results come back in source order; the per-session reader yields them in no fixed order.
+The rows come from the `transcript(sid, from_step, to_step)` table macro (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2136`). It filters `steps`, `tool_calls`, and `tool_results` on the session and the step range and then joins them, so `atif-sql query "SELECT * FROM transcript('<session id>', 1, 30)"` returns the same window with no caps. `read` binds the session id and the bounds as parameters (`packages/atif-cli/src/atif_cli/read.py:649`), and DuckDB pushes bound values into the scans like literals. Over the lake a step's tool calls and results come back in source order; the per-session reader yields them in no fixed order.
 
 A window is at most `--max-steps` steps. A range over the cap keeps its first steps, a range given by `--to` alone keeps its last, and an anchor keeps as many steps on each side as fit (`:216`). The character budget counts messages, tool arguments, and tool results. The window's steps share it: a step under its share stays whole, the longer steps split what is left, and no step is cut below 256 characters (`:254`, `:393`). A text over its share keeps its opening and its ending around `...[N chars clipped]...`, the marker `query --max-cell-chars` leaves, because both cuts are made by the one clip helper (see [Clipped values](#clipped-values)). That helper cuts no text below 40 characters, so a step made of many long texts can run a little over its share. The output reports what was left out: `truncated`, each step's `truncated` and full `chars`, `more_before` and `more_after` with `prev_to` and `next_from` (the `--to` and `--from` that continue), and the `policy` in force (`:470`).
 
@@ -1027,7 +1027,7 @@ The text index is built inside the new lake from the rows just loaded, before th
 
 The report's `text_index` is `current` with the passage count, `extension_missing`, `behind` with the error when the build failed (the lake is in place, and the next `materialize` builds the index), or null with `--no-text-index`. The table form prints it as a `text index:` line.
 
-A session whose stored document can't be loaded never stops the rebuild. The ATIF SDK refuses the document, or a value in it does not fit its column: the session is left out of every lake table, every other session is loaded, and the report says so. `refused` counts such sessions, `refused_sessions` lists each one's `corpus`, `session_id` and `reason`, each entry of `corpora` carries its own `refused` count beside `sessions`, and the table form prints one `REFUSED` line a session on stderr. A failure that is the machine's and not the document's (no memory, no disk, a file that can't be read) stops the rebuild instead, names the session it happened on, and leaves the previous lake in place. A rebuild also takes the sessions it loaded off the list an `ingest` corpus keeps of sessions owed to the lake.
+A session whose stored document can't be loaded never stops the rebuild. The ATIF SDK refuses the document, a value in it does not fit its column, or the operating system won't let the loader read the file: the session is left out of every lake table, every other session is loaded, and the report says so. `refused` counts such sessions, `refused_sessions` lists each one's `corpus`, `session_id` and `reason`, each entry of `corpora` carries its own `refused` count beside `sessions`, and the table form prints one `REFUSED` line a session on stderr. The `reason` of a session whose file couldn't be read starts with `the stored document could not be read`: nothing is known against that document, and the next rebuild that can read it loads it. A failure that is the machine's and not the document's (no memory, no disk) stops the rebuild instead, names the session it happened on, and leaves the previous lake in place. A rebuild also takes the sessions it loaded off the list an `ingest` corpus keeps of sessions owed to the lake.
 
 Exit codes: `0` the lake was rebuilt and holds every session, `64` no corpus to load, or two corpora with the same directory name, `65` `sessions_refused` (the lake was rebuilt and is in place, without the sessions the report lists), `78` `lake_unavailable` (the rebuild failed and the previous lake is unchanged: another writer held the lock past the timeout, or the machine ran out of memory or disk).
 
@@ -1038,15 +1038,15 @@ atif-sql lake verify [OPTIONS]
 ```
 
 Compare every session's lake rows with its per-session artifacts.
-`packages/atif-cli/src/atif_cli/lake.py:328`
+`packages/atif-cli/src/atif_cli/lake.py:329`
 
 Flags:
 
-- `--corpus-root`: verify only this corpus; repeat for more. Default: every corpus the lake holds. `:330`
-- `--empty-corpus-root`: the spelling cyclopts gives an empty list. It selects the default, the same as leaving `--corpus-root` out. `:330`
-- `--lake-root`: the lake to verify. `:331`
-- `--limit`: how many differences to list; all are counted. Default `20`. `:332`
-- `--format`: report format. `:333`
+- `--corpus-root`: verify only this corpus; repeat for more. Default: every corpus the lake holds. `:331`
+- `--empty-corpus-root`: the spelling cyclopts gives an empty list. It selects the default, the same as leaving `--corpus-root` out. `:331`
+- `--lake-root`: the lake to verify. `:332`
+- `--limit`: how many differences to list; all are counted. Default `20`. `:333`
+- `--format`: report format. `:334`
 
 Per table and session it compares the row count and an order-free content hash of the lake's rows against the same read from the session's stored artifacts, staged again. The report carries `clean`, `mismatched_sessions` and the first `--limit` mismatches. A session whose stored document can't be loaded is a difference too, whether or not the lake holds rows for it: `refused` counts such sessions, `refused_sessions` lists the first `--limit` with their `corpus`, `session_id` and `reason`, and they count in `mismatched_sessions`. `lake rebuild` and `materialize` leave such a session out of the lake, and without this a lake that lacks a session would verify as clean.
 
@@ -1061,12 +1061,12 @@ atif-sql lake status [OPTIONS]
 ```
 
 Report the lake: present, schema current, corpora, snapshots, files, last write.
-`packages/atif-cli/src/atif_cli/lake.py:471`
+`packages/atif-cli/src/atif_cli/lake.py:472`
 
 Flags:
 
-- `--lake-root`: the lake to report on. `:473`
-- `--format`: report format. `:474`
+- `--lake-root`: the lake to report on. `:474`
+- `--format`: report format. `:475`
 
 It reads the published reader catalog, so it never waits on a writer. A missing lake is a normal answer (`present: false`), not an error.
 
@@ -1079,14 +1079,14 @@ atif-sql lake compact [OPTIONS]
 ```
 
 Merge small files, expire old snapshots, and remove the files nothing references.
-`packages/atif-cli/src/atif_cli/lake.py:529`
+`packages/atif-cli/src/atif_cli/lake.py:530`
 
 Flags:
 
-- `--expire-older-than-days`: expire snapshots older than this; default `ATIF_SQL_LAKE_EXPIRE_DAYS`, else `30`. Files only expired snapshots referenced are removed once they are an hour old, so a reader in flight keeps every file it names. `:531`
-- `--memory-limit`: DuckDB's memory budget for the run, as a size such as `2GiB` or `1500MB`, instead of the one derived from the host and cgroup. The writer's own 2 GiB ceiling still applies. The nightly refresh lane passes one that fits its memory scope. `:532`
-- `--lake-root`: the lake to compact. `:533`
-- `--format`: report format. `:534`
+- `--expire-older-than-days`: expire snapshots older than this; default `ATIF_SQL_LAKE_EXPIRE_DAYS`, else `30`. Files only expired snapshots referenced are removed once they are an hour old, so a reader in flight keeps every file it names. `:532`
+- `--memory-limit`: DuckDB's memory budget for the run, as a size such as `2GiB` or `1500MB`, instead of the one derived from the host and cgroup. The writer's own 2 GiB ceiling still applies. The nightly refresh lane passes one that fits its memory scope. `:533`
+- `--lake-root`: the lake to compact. `:534`
+- `--format`: report format. `:535`
 
 The report carries the data file and snapshot counts before and after. If a merge runs out of memory nothing was published, so readers keep the previous catalog and the next run starts over.
 

@@ -15,8 +15,8 @@ STABLE means: every such key the stored v1 session returns, the v2 session
 returns for the same thing, and a step both conversions make reads the same
 text. This module holds that for every synthetic session of both agents (the
 converter's fixtures, the conformance fixtures, and the sessions in which one
-numbered step is several steps of the stored document,
-``several_part_sessions.py``):
+numbered step is several steps of the stored document and the rollouts that
+write one response's usage record twice, ``several_part_sessions.py``):
 
 1. the session is converted by the ATIF v1 use case and stored the way a
    schema 20 corpus holds it, and read through the loader's v1 ingestion
@@ -124,9 +124,13 @@ _CONFORMANCE_SESSIONS: Final[dict[str, dict[str, Path]]] = {
     CODEX: _conformance_codex(),
 }
 
-#: The converter's fixtures and the sessions that write one numbered step as several.
+#: The converter's fixtures and the shapes of ``several_part_sessions.py``.
 _CLAUDE_SESSIONS: Final[dict[str, Any]] = {**claude.FIXTURES, **several.SESSIONS}
-_CODEX_ROLLOUTS: Final[dict[str, Any]] = {**codex.ROLLOUTS, **several.ROLLOUTS}
+_CODEX_ROLLOUTS: Final[dict[str, Any]] = {
+    **codex.ROLLOUTS,
+    **several.ROLLOUTS,
+    **several.REPEATED_USAGE,
+}
 
 SESSIONS: Final[list[tuple[str, str]]] = [
     *((CLAUDE, name) for name in _CLAUDE_SESSIONS),

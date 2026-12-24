@@ -36,7 +36,8 @@ Design notes
   the lake is the normal read path and a caller that names its sessions
   (``session_ids``) stages only those.
 * A session the stager cannot stage (the SDK refuses its document, a value
-  does not fit its column) is in no relation at all, and is reported in
+  does not fit its column, or the operating system would not let the stager
+  read the document) is in no relation at all, and is reported in
   :attr:`RawSources.unstaged_session_ids`.
 * The sidecar readers (``v_raw_meta``, ``v_raw_edges``,
   ``v_raw_loss_reports``) are ``CREATE TEMP TABLE`` over ``read_json`` with an
@@ -599,8 +600,11 @@ def register_raw(
         honest failure mode for "nothing materialized yet"). Logged via
         ``logger.exception`` before re-raise.
     atif_duck.infrastructure.lake.SessionStagingError
-        Staging failed for a reason that is the machine's, not a document's
-        (no memory, no disk, a file that cannot be read).
+        Staging failed for a reason that is the machine's, not a document's:
+        no memory or no disk, and, from a ``stage_columnar`` that holds rows
+        for the sessions, a stored document that could not be read. A stored
+        document this function's own stager cannot read is an unstaged
+        session, not a failure.
     """
     sessions_dir = corpus_root / "sessions"
     wanted = None if session_ids is None else sorted(set(session_ids))

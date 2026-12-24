@@ -165,21 +165,60 @@ def test_a_clean_conversion_passes_every_check(
     transcript_targets.check_stored(*converted)
 
 
-def test_a_document_with_an_error_is_refused_as_the_adapter_refuses_it(
-    converted: tuple[Any, Any, SourceArchiveWriter, Path],
+def test_a_document_the_validator_refuses_is_a_finding_unless_the_input_is_to_blame(
+    converted: tuple[Any, Any, SourceArchiveWriter, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An ERROR finding is a ``DomainError``, a rejection; a WARNING leaves a document to check."""
+    """An ERROR finding fails the target; a listed rule is a rejection; a WARNING leaves a document to check."""
     conversion, report, archive, rollout = converted
     warned = dataclasses.replace(
         conversion, findings=(SdkFinding(SEVERITY_WARNING, "planted", "a warning"),)
     )
     transcript_targets.check_stored(warned, report, archive, rollout)
-    refused = dataclasses.replace(
-        conversion, findings=(SdkFinding(SEVERITY_ERROR, "planted", "an error"),)
-    )
+    planted = SdkFinding(SEVERITY_ERROR, "planted", "an error")
+    refused = dataclasses.replace(conversion, findings=(planted,))
+    with pytest.raises(InvariantViolation, match=r"refuses a document the emitter wrote.*planted"):
+        transcript_targets.check_stored(refused, report, archive, rollout)
+
+    monkeypatch.setattr(transcript_targets, "INPUT_REFUSALS", frozenset({"planted"}))
     with pytest.raises(DocumentRefused, match="planted") as raised:
         transcript_targets.check_stored(refused, report, archive, rollout)
     assert isinstance(raised.value, transcript_targets.EXPECTED_REJECTIONS)
+    other = dataclasses.replace(
+        conversion, findings=(planted, SdkFinding(SEVERITY_ERROR, "unlisted", "another error"))
+    )
+    with pytest.raises(InvariantViolation, match="unlisted"):
+        transcript_targets.check_stored(other, report, archive, rollout)
+
+
+def test_an_integer_no_document_holds_is_the_inputs_refusal(tmp_path: Path) -> None:
+    """The one listed rule, on the input kept for it: the validator refuses, and the target moves on."""
+    assert {"integer-out-of-range"} == transcript_targets.INPUT_REFUSALS
+    crash = CORPUS.parent / "regressions" / "codex" / "token-count-past-a-64-bit-integer"
+    rollout = tmp_path / transcript_targets.CODEX_ROLLOUT_NAME
+    rollout.write_bytes(crash.read_bytes())
+    conversion, _report = transcript_targets.emit_codex_v2(rollout)
+    assert conversion.errors
+    assert all("integer-out-of-range" in error for error in conversion.errors)
+    TARGETS["codex"](crash.read_bytes(), tmp_path / "target")
+
+
+@pytest.mark.parametrize("name", ["codex", "codex_compressed", "claude_code"])
+def test_a_refused_document_escapes_the_target(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document the validator refuses is not swallowed with the converter's own rejections."""
+    use_case = "emit_claude_code_v2" if name == "claude_code" else "emit_codex_v2"
+    real = getattr(transcript_targets, use_case)
+
+    def refused(path: Path, **kwargs: Any) -> tuple[Any, Any]:
+        conversion, report = real(path, **kwargs)
+        finding = SdkFinding(SEVERITY_ERROR, "planted", "an error")
+        return dataclasses.replace(conversion, findings=(finding,)), report
+
+    monkeypatch.setattr(transcript_targets, use_case, refused)
+    seed = CORPUS / name / ("user-and-assistant" if name == "claude_code" else "rollout")
+    with pytest.raises(InvariantViolation, match="planted"):
+        TARGETS[name](seed.read_bytes(), tmp_path)
 
 
 @pytest.mark.parametrize("document", ["events_document", "trajectories_document"])
@@ -235,6 +274,168 @@ def test_a_stored_document_the_validator_refuses_is_a_finding(
     )
     with pytest.raises(InvariantViolation, match="does not validate"):
         transcript_targets.check_stored(planted, report, archive, rollout)
+
+
+NAMESPACE = transcript_targets.EXTENSION_NAMESPACE
+
+
+def _without_its_number(document: bytes, wanted: str) -> bytes:
+    """``document`` with the session number taken off its first agent step that holds ``wanted``."""
+    lines = document.split(b"\n")
+    for position, line in enumerate(lines):
+        record = json.loads(line) if line else {}
+        step = record.get("step") or {}
+        holds = step.get("actions") if wanted == "action" else _has_text(step)
+        if step.get("source") == "agent" and holds:
+            ours = step["extensions"][NAMESPACE]
+            assert ours.pop("session_step_id") is not None
+            ours["response_without_items"] = True
+            lines[position] = json.dumps(record).encode()
+            return b"\n".join(lines)
+    msg = f"the seed has no agent step with {wanted}"
+    raise AssertionError(msg)
+
+
+def _has_text(step: dict[str, Any]) -> bool:
+    return any(part.get("type") == "text" and part.get("text") for part in step.get("content", []))
+
+
+@pytest.mark.parametrize("wanted", ["text", "action"])
+def test_a_step_with_text_or_an_action_and_no_number_is_a_finding(
+    wanted: str, converted: tuple[Any, Any, SourceArchiveWriter, Path]
+) -> None:
+    """The step-level relations read numbered steps: one without its number is in none of them."""
+    conversion, report, archive, rollout = converted
+    planted = dataclasses.replace(
+        conversion,
+        trajectories_document=_without_its_number(conversion.trajectories_document, wanted),
+    )
+    with pytest.raises(InvariantViolation, match="states no session number"):
+        transcript_targets.check_stored(planted, report, archive, rollout)
+
+
+def _step(source: str, **members: Any) -> dict[str, Any]:
+    step = {"step_id": 1, "source": source, "content": [{"type": "text", "text": "words"}]}
+    return {"type": "step", "trajectory_id": "t", "step": {**step, **members}}
+
+
+def _result_with_no_call(source: str = "agent", **members: Any) -> dict[str, Any]:
+    action = {
+        "action_id": "toolu_gone",
+        "name": "tool_output",
+        "output": [{"type": "text", "text": "words"}],
+        "extensions": {NAMESPACE: {"orphan_result": True}},
+    }
+    content = [{"type": "action", "action_id": "toolu_gone"}]
+    return _step(source, content=content, actions=[{**action, **members}])
+
+
+def _calls(*actions: dict[str, Any], **members: Any) -> dict[str, Any]:
+    """An agent step that holds no text and ``actions``."""
+    content = [{"type": "action", "action_id": action["action_id"]} for action in actions]
+    return _step("agent", content=content, actions=list(actions), **members)
+
+
+def _trajectory(agent: str) -> dict[str, Any]:
+    return {"type": "trajectory", "trajectory_id": "t", "trajectory": {"agent": {"name": agent}}}
+
+
+CODEX = _trajectory("codex")
+CLAUDE_CODE = _trajectory("claude-code")
+_SCRIPT = {"action_id": "call_script", "name": "exec"}
+_ANSWERED = {"action_id": "call_a", "name": "exec_command", "end_time": "2026-11-02T10:00:09Z"}
+_CHILD = {**_ANSWERED, "parent_action_id": "call_script"}
+
+
+@pytest.mark.parametrize(
+    ("trajectory", "record"),
+    [
+        (CODEX, _step("system", error={"message": "words"})),
+        (CODEX, _step("system", compaction={"boundary": "replace"})),
+        (CLAUDE_CODE, _result_with_no_call()),
+        (CLAUDE_CODE, _result_with_no_call(name="Bash")),
+        (CLAUDE_CODE, _calls({"action_id": "toolu_a", "name": "Bash"}, event_ids=["a1#copy"])),
+        (CLAUDE_CODE, _calls({"action_id": "toolu_a", "name": "Bash"}, event_ids=["a1#copy~"])),
+        (CLAUDE_CODE, _calls({**_ANSWERED, "name": "Read"}, event_ids=["u1~"])),
+        (CODEX, _calls({"action_id": "call_a", "name": "exec_command"})),
+        (CODEX, _calls(_SCRIPT, _CHILD)),
+        (CODEX, _step("agent", original_trajectory_id="parent")),
+        (CODEX, _step("user", extensions={NAMESPACE: {"session_step_id": 1}})),
+        (CODEX, _step("agent", content=[{"type": "reasoning", "reasoning": {"text": "why"}}])),
+        (CODEX, _step("agent", content=[], metrics={"input_tokens": 1})),
+    ],
+    ids=[
+        "error",
+        "compaction",
+        "result-with-no-call",
+        "named-result-with-no-call",
+        "calls-of-a-repeated-record",
+        "calls-of-a-record-repeated-twice",
+        "named-result-of-a-repeated-record",
+        "unanswered-call",
+        "unanswered-script-and-its-call",
+        "copy",
+        "numbered",
+        "reasoning",
+        "usage",
+    ],
+)
+def test_a_step_that_may_state_no_number_is_no_finding(
+    trajectory: dict[str, Any], record: dict[str, Any]
+) -> None:
+    """The kinds the converter documents as outside the numbered list, and a step that holds nothing to lose."""
+    assert transcript_targets.unnumbered_steps([trajectory, record]) == []
+
+
+@pytest.mark.parametrize(
+    ("trajectory", "record"),
+    [
+        (CODEX, _step("user")),
+        (CODEX, _step("agent")),
+        (CODEX, _step("system")),
+        (CODEX, _step("agent", error={"message": "words"})),
+        (CLAUDE_CODE, _result_with_no_call(extensions={})),
+        (CLAUDE_CODE, _result_with_no_call("user")),
+        (CODEX, _calls(_ANSWERED)),
+        (CODEX, _calls(_SCRIPT, {**_CHILD, "parent_action_id": "call_other"})),
+        (CODEX, _calls({**_SCRIPT, "output": [{"type": "text", "text": "ok"}]}, _CHILD)),
+        (CLAUDE_CODE, _calls({"action_id": "toolu_a", "name": "Bash"})),
+        (CODEX, _calls({**_ANSWERED, "action_id": "call_b"}, event_ids=["fc_1#copy"])),
+    ],
+    ids=[
+        "user",
+        "agent",
+        "system",
+        "agent-error",
+        "unmarked-result",
+        "user-result",
+        "answered-call",
+        "call-of-another-script",
+        "call-of-an-answered-script",
+        "claude-code-unanswered-call",
+        "codex-answered-call-of-a-copy",
+    ],
+)
+def test_any_other_step_with_no_number_is_a_finding(
+    trajectory: dict[str, Any], record: dict[str, Any]
+) -> None:
+    """Each kind is told by what makes it that kind, so nothing near one passes as it."""
+    (found,) = transcript_targets.unnumbered_steps([trajectory, record])
+    assert found.startswith("step 1 of t")
+
+
+def test_a_scripts_call_is_outside_the_list_with_its_script_in_whichever_step() -> None:
+    """A script with no output and the call it made can be two steps: neither is a finding."""
+    alone = _calls(_CHILD)
+    assert transcript_targets.unnumbered_steps([CODEX, _calls(_SCRIPT), alone]) == []
+    copied = _calls(_SCRIPT, original_trajectory_id="parent")
+    assert transcript_targets.unnumbered_steps([CODEX, copied, alone]) == []
+    answered = _calls(
+        {**_SCRIPT, "end_time": "2026-11-02T10:00:09Z"},
+        extensions={NAMESPACE: {"session_step_id": 2}},
+    )
+    (found,) = transcript_targets.unnumbered_steps([CODEX, answered, alone])
+    assert found.startswith("step 1 of t")
 
 
 @pytest.mark.parametrize(
