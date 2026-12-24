@@ -183,7 +183,7 @@ def _session_one() -> dict[str, Any]:
                         },
                     ]
                 },
-                "metrics": _metrics(60120, 325, 0, 60118),
+                "metrics": _metrics(60002, 300, 0, 60000),
                 "llm_call_count": 1,
                 "extra": {"is_sidechain": False, "source_uuids": ["a-1", "a-2"]},
             },
@@ -201,7 +201,7 @@ def _session_one() -> dict[str, Any]:
                 "source": "agent",
                 "model_name": "claude-opus-4-6",
                 "message": "Two callers: main.py and cli.py.",
-                "metrics": _metrics(33878, 403, 0, 33876),
+                "metrics": _metrics(34002, 400, 0, 34000),
                 "llm_call_count": 1,
                 "extra": {"is_sidechain": True, "source_uuids": ["sa-1"], "agent_id": "agent-r1"},
             },
@@ -287,7 +287,7 @@ def _session_one() -> dict[str, Any]:
                         },
                     ]
                 },
-                "metrics": _metrics(63073, 396, 60118, 2953),
+                "metrics": _metrics(63002, 350, 60000, 3000),
                 "llm_call_count": 1,
                 "extra": {"is_sidechain": False, "source_uuids": ["a-3"]},
             },
@@ -330,19 +330,19 @@ def _session_one() -> dict[str, Any]:
             },
         ],
         "final_metrics": {
-            "total_prompt_tokens": 221071,
-            "total_completion_tokens": 1244,
-            "total_cached_tokens": 123118,
+            "total_prompt_tokens": 221006,
+            "total_completion_tokens": 1170,
+            "total_cached_tokens": 123000,
             "total_cost_usd": 1.79,
             "total_steps": 7,
             "extra": {
-                "total_cache_creation_input_tokens": 97847,
+                "total_cache_creation_input_tokens": 97900,
                 "reported_cost_usd": 0.4125,
                 "reported_cost_source": "claude_code_cost_state",
             },
         },
         "extra": {
-            "cache_creation_total": 97847,
+            "cache_creation_total": 97900,
             # What the converter's result-signals pass declares from the
             # agent-*.meta.json sidecar of the one subagent step 2 spawned.
             "subagents": [
