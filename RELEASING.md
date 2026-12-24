@@ -240,6 +240,15 @@ classes and the validator are vendored in `atif_converter.domain.atif` and the p
 dependencies only. `uv tree --frozen --no-dev --invert --package harbor` (and `--package
 litellm`) prints nothing, and `test_dev_only_imports_guard.py` fails if `src/` imports either, or `sqlglot`.
 
+**The `atif` SDK is in the closure at one exact release.** `atif[pydantic]==X` is the release
+the conformance oracle ran against, and a tool install never notices it. An environment that
+holds atif-sql as a library, or for its `atif.adapters` entry points, beside a package that
+needs a newer `atif` cannot resolve until an atif-sql release requires that SDK. A new SDK
+release is therefore a reason to release: move the pin by its checklist in
+`.github/conformance-pins.json`, then cut a release, and do it ahead of other work when the
+SDK release fixes a defect or a vulnerability. `CONTRIBUTING.md` has the reasons under "What
+the exact pin costs, and who pays".
+
 **lancedb is not in the closure.** atif-embed writes its Lance store through DuckDB's `lance`
 extension, the one atif-duck reads it with, so the closure holds neither `lancedb` nor the six
 packages only it would pull in (`deprecation`, `lance-namespace`,

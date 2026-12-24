@@ -687,12 +687,28 @@ hand a fresh install a release the oracle never saw. The three manifests that re
 (the root's, atif-converter's and atif-duck's) say the same `==`, and
 `packages/atif-converter/tests/test_converter_schema_version.py` holds them to each other, to
 the pin and to the installed SDK, beside `CONVERTER_SCHEMA_VERSION` and the source digest.
-Moving it is the last step of the `atif` pin's checklist, after the release watch ran the oracle
+Moving it is a step of the `atif` pin's checklist, after the release watch ran the oracle
 against the new release and its drift was fixed or classified, and it is reviewed like a code
 change, with the same question (can a stored byte change?) and the same answer (bump the schema
 version). A new release re-converts nothing by itself: `meta.json` records the release each
 session was stored with (`atif_sdk_version`). harbor, a dev-only oracle, requires
 `atif[pydantic]>=2.0,<2.1`, so the pin stays inside that range until a harbor release widens it.
+
+**What the exact pin costs, and who pays.** `uv tool install atif-sql`, the documented install,
+gives atif-sql an environment of its own, and there the pin costs nothing. The same wheel is
+also a library, and it registers the two `atif.adapters` entry points that `atif convert --from
+atif-sql-claude-code` runs, so it can be installed into an environment beside other packages
+that require the SDK. In that environment the `==` binds all of them: one that needs another
+`atif` release (a package whose floor is above the pin, a fix the SDK published as a later
+release, the `atif` CLI at a newer release) cannot hold atif-sql, and the resolver refuses the
+install or falls back to an older atif-sql. The cost is taken because a range moves it to
+every corpus instead: a release the oracle never ran against would consolidate, validate and
+stamp stored documents with nobody having looked. It is paid down by releasing. When the SDK
+publishes a release, the conformance watch opens its issue; the pin's checklist ends with an
+atif-sql release that requires the new SDK, and a release of the SDK that fixes a defect or a
+vulnerability is moved and released ahead of other work, as a patch release of atif-sql.
+Until that release, the way to hold both is the documented one: atif-sql in an environment of
+its own.
 
 **One loader, and no other reader of a stored document.** `materialize` stores a session as one
 ATIF v2 trajectories document, and every read path (the lake load, a query with no lake, `read`,

@@ -583,7 +583,12 @@ pin also moves the parity oracle: run the atif-converter suite and read its fail
 The `atif` pin moves once `mise run conformance:oracle --atif-version X` lists no drift. It
 is also the release an install gets: the SDK writes and validates every stored document, so the
 manifests require exactly the pinned release, and no release reaches an install before the
-oracle has run against it.
+oracle has run against it. That has a cost for anyone who installs atif-sql as a library or
+for its `atif.adapters` entry points, beside another package that needs a newer `atif`: the
+two cannot share an environment until an atif-sql release requires that SDK. So moving this
+pin is not done until atif-sql is released with it, and an SDK release that fixes a defect or
+a vulnerability does not wait for other work (`CONTRIBUTING.md`, "What the exact pin costs,
+and who pays").
 Before it does, read each `theirs-wrong` entry's SDK places at release X: a test holds
 every cited line to a line that exists in the installed SDK, and only a reader can say
 that it is still the line the evidence describes. harbor constrains which `atif` releases
