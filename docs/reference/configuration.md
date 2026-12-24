@@ -11,7 +11,7 @@ file, and that line wins over the default.
 
 - **A `.env` file in the working directory is read.** The five settings classes each set
   `env_file=".env"` (`packages/atif-corpus/src/atif_corpus/infrastructure/settings.py:93`,
-  `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:39`,
+  `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:40`,
   `packages/atif-embed/src/atif_embed/infrastructure/settings.py:140`,
   `packages/atif-models/src/atif_models/infrastructure/settings.py:50`,
   `packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:73`). A project whose
@@ -305,7 +305,7 @@ stages that read transcripts.
 ## The command line
 
 Read by the CLI from the process environment
-(`packages/atif-cli/src/atif_cli/app.py:210-224`, `packages/atif-cli/src/atif_cli/app.py:4421-4431`).
+(`packages/atif-cli/src/atif_cli/app.py:210-224`, `packages/atif-cli/src/atif_cli/app.py:4434-4444`).
 
 | Variable | Default | What it controls | Read by |
 | --- | --- | --- | --- |
@@ -351,7 +351,7 @@ crontab. These are the exceptions:
 - **A ceiling set in the crontab doesn't bound the `llm` lane.** `ATIF_SQL_LLM_MAX_SESSIONS_PER_RUN`
   and `ATIF_SQL_LLM_MAX_COST_USD_PER_RUN` change nothing there. The script passes
   `--max-sessions 1000000 --max-cost-usd 1000000` (`scripts/atif-sql-refresh.sh:949`), and a flag
-  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:3092-3095`). The script has no
+  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:3102-3105`). The script has no
   setting for either number. To bound the lane, change the two numbers on that line in your copy of
   the script, or leave the `llm` line out of the crontab and schedule `analyze` yourself with the
   ceiling on the line. The [`cron`](cli.md#cron) section shows such a line.
@@ -492,13 +492,13 @@ on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
 
 One exit comes from cyclopts and not from a command: a usage error it refuses, such as an unknown
 option, prints the cyclopts error panel and exits `64`
-(`packages/atif-cli/src/atif_cli/app.py:4611-4615`). A setting that fails validation exits `64` too, as `invalid_input` on one line
+(`packages/atif-cli/src/atif_cli/app.py:4624-4628`). A setting that fails validation exits `64` too, as `invalid_input` on one line
 that names the variable and the values it takes, such as `ATIF_SQL_AGENT=claude` or an unknown
-`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:4492-4546`, `:4616-4621`). The line gives the length of the value it
+`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:4505-4559`, `:4629-4634`). The line gives the length of the value it
 refused in place of the value, because a variable can hold a secret by mistake and the refresh
 script appends stderr to a log file. The exception is a value that is one of the words the
 setting lists as its choices, such as `anthropic` for `ATIF_SQL_LLM_FAMILY`: it is public, and
-the line keeps it (`:4456-4483`). Exit `1` is an uncaught Python exception with a traceback,
+the line keeps it (`:4469-4496`). Exit `1` is an uncaught Python exception with a traceback,
 and a defect to report.
 
 ## See also

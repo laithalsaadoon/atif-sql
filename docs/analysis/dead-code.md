@@ -22,7 +22,7 @@ column says so, a string in its module's `__all__`.
 
 | Symbol | Defined at | In `__all__` |
 | --- | --- | --- |
-| `is_interrupt` | `packages/atif-analytics/src/atif_analytics/domain/authorship.py:192` | yes |
+| `is_interrupt` | `packages/atif-analytics/src/atif_analytics/domain/authorship.py:203` | yes |
 | `DROP_REASONS` | `packages/atif-analytics/src/atif_analytics/domain/review.py:193` | yes |
 | `validate_trajectory` | `packages/atif-converter/src/atif_converter/domain/atif/trajectory_validator.py:225` | no (the module declares none) |
 | `codex_edge_ids` | `packages/atif-converter/src/atif_converter/domain/codex_edges.py:175` | yes |
@@ -33,7 +33,7 @@ What does each one's job instead:
 
 - `is_interrupt` is the Python twin of a test that only SQL runs: `session_outcomes` counts
   interrupts with atif-duck's own predicate
-  (`packages/atif-duck/src/atif_duck/infrastructure/authorship.py:95`). The `INTERRUPT_PREFIXES`
+  (`packages/atif-duck/src/atif_duck/infrastructure/authorship.py:97`). The `INTERRUPT_PREFIXES`
   table it reads stays when the function goes: the twin-pin test requires the literal
   (`packages/atif-duck/tests/test_authorship_twin_pin.py:36-45`).
 - `DROP_REASONS` lists the values of the `DropReason` literal, and the citation check is typed with
@@ -69,7 +69,7 @@ atif-converter 11, atif-corpus 1.
 | --- | --- | --- |
 | `PIPELINE` | `packages/atif-analytics/src/atif_analytics/application/use_cases/narrate.py:233` | `:968` |
 | `read_goal` | `packages/atif-analytics/src/atif_analytics/application/use_cases/review.py:233` | `:351` |
-| `session_kind` | `packages/atif-analytics/src/atif_analytics/domain/authorship.py:197` | `:220` |
+| `session_kind` | `packages/atif-analytics/src/atif_analytics/domain/authorship.py:208` | `:231` |
 | `CHARS_PER_TOKEN` | `packages/atif-analytics/src/atif_analytics/domain/costs.py:25` | `:28` |
 | `CLASSIFICATIONS_DIRNAME` | `packages/atif-analytics/src/atif_analytics/domain/layout.py:25` | `:69` |
 | `CONFLICTS_DIRNAME` | `packages/atif-analytics/src/atif_analytics/domain/layout.py:26` | `:74` |
@@ -106,7 +106,7 @@ atif-converter 11, atif-corpus 1.
 | `write_part` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:90` | `:162` |
 | `read_all` | `packages/atif-analytics/src/atif_analytics/infrastructure/parquet_cache.py:114` | `:166` |
 | `MAX_ATTEMPTS_DEFAULT` | `packages/atif-analytics/src/atif_analytics/infrastructure/sqlite_state/retry_queue.py:42` | `:150` |
-| `RegisteredConnection` | `packages/atif-cli/src/atif_cli/app.py:2736` | `:2785` |
+| `RegisteredConnection` | `packages/atif-cli/src/atif_cli/app.py:2737` | `:2793` |
 | `StorageLayout` | `packages/atif-cli/src/atif_cli/corpus.py:90` | `:144` |
 | `REFRESH_SCRIPT_NAME` | `packages/atif-cli/src/atif_cli/cron.py:100` | `:311` |
 | `REFRESH_LOG_NAME` | `packages/atif-cli/src/atif_cli/cron.py:108` | `:239` |
@@ -119,8 +119,8 @@ atif-converter 11, atif-corpus 1.
 | `FindRequest` | `packages/atif-cli/src/atif_cli/find.py:101` | `:173` |
 | `check_pattern` | `packages/atif-cli/src/atif_cli/find.py:228` | `:538` |
 | `find_rows` | `packages/atif-cli/src/atif_cli/find.py:247` | `:539` |
-| `TURNS_BATCH_SIZE` | `packages/atif-cli/src/atif_cli/lake_sessions.py:84` | `:290` |
-| `STEPS_BATCH_SIZE` | `packages/atif-cli/src/atif_cli/lake_sessions.py:88` | `:291` |
+| `TURNS_BATCH_SIZE` | `packages/atif-cli/src/atif_cli/lake_sessions.py:84` | `:304` |
+| `STEPS_BATCH_SIZE` | `packages/atif-cli/src/atif_cli/lake_sessions.py:88` | `:305` |
 | `NO_CAPS` | `packages/atif-cli/src/atif_cli/output.py:156` | `:348` |
 | `emit_row_batches` | `packages/atif-cli/src/atif_cli/output.py:409` | `:371` |
 | `DEFAULT_CONTEXT` | `packages/atif-cli/src/atif_cli/read.py:90` | `:726` |
@@ -191,7 +191,7 @@ narrow. They are listed so that a later measurement can tell a new one from an o
 | --- | --- | --- | --- |
 | `QUERY_MAX_ROWS_ENV` | `packages/atif-cli/src/atif_cli/app.py:217` | `:494` | leaves it out |
 | `QUERY_MAX_CELL_CHARS_ENV` | `packages/atif-cli/src/atif_cli/app.py:221` | `:496` | leaves it out |
-| `search_rows` | `packages/atif-cli/src/atif_cli/app.py:4145` | `:4063` | leaves it out |
+| `search_rows` | `packages/atif-cli/src/atif_cli/app.py:4158` | `:4076` | leaves it out |
 | `SessionLayout` | `packages/atif-cli/src/atif_cli/corpus.py:75` | `:93` | leaves it out |
 | `CorpusSlimReport` | `packages/atif-cli/src/atif_cli/corpus.py:183` | `:255` | leaves it out |
 | `REF_SCHEME` | `packages/atif-cli/src/atif_cli/read.py:95` | `:148` | leaves it out |

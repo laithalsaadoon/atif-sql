@@ -104,9 +104,9 @@ is the one member permitted to import a sibling: atif-models and nothing else (`
   (`:291`), which searches each named step for its quote, verbatim after whitespace is collapsed.
   `finding_key` (`:333`) is a finding's identity: session, heading, and anchor step.
 - `packages/atif-analytics/src/atif_analytics/domain/transcript.py`: `render_session_text`
-  (`packages/atif-analytics/src/atif_analytics/domain/transcript.py:309`) renders the transcript
+  (`packages/atif-analytics/src/atif_analytics/domain/transcript.py:325`) renders the transcript
   that classify, conflicts, and perceived send. It writes each tool result as a one-line stub with
-  the content's length (`:396`), so for those stages what a tool returned stays on disk.
+  the content's length (`:412`), so for those stages what a tool returned stays on disk.
   `ATIF_SQL_SESSION_TEXT_TOOL_RESULT_BODIES=true` puts the bodies back, each clipped at 50,000
   characters (`packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:102`, `:98`).
   Narrate and review don't go through that switch. A narration call is shown the first 300 and
@@ -144,10 +144,10 @@ macros (`packages/atif-duck/src/atif_duck/domain/catalog.py:32`,
 `packages/atif-duck/src/atif_duck/infrastructure/registry.py:2220`). The raw relations under the
 views are views over the lake's tables when the caller attached a lake. Otherwise `register_raw`
 stages the corpus's sessions from their stored documents, through the loader the lake is built
-with, and loads the staged rows into TEMP tables (`:2323-2335`). The rest registers over them in
+with, and loads the staged rows into TEMP tables (`:2328-2340`). The rest registers over them in
 one order: the views,
 the embeddings surface, the macros, the authorship surface, `find_text`, then the analytics views
-and macros (`:2336-2352`). Those names are not introspected
+and macros (`:2341-2357`). Those names are not introspected
 at runtime: a static catalog answers `atif-sql schema` in under 50 ms with no DuckDB bind, and two
 drift tests assert it column-for-column against `DESCRIBE` and signature-for-signature against the
 DDL (`packages/atif-duck/src/atif_duck/domain/catalog.py:3`). The analytics views and
@@ -226,14 +226,14 @@ it carries no layers contract (`pyproject.toml:585`).
   row of one object as the steps it points at (`:170`, category `hop` at `:63`).
 - `packages/atif-duck/src/atif_duck/domain/authorship.py`: the `step_author` rule table:
   prefix matches after stripping leading whitespace, first rule wins, twinned in atif-analytics
-  (`packages/atif-duck/src/atif_duck/domain/authorship.py:83`). Three rules sit outside the text,
+  (`packages/atif-duck/src/atif_duck/domain/authorship.py:99`). Three rules sit outside the text,
   on what the converter recorded about the step: a compact summary, a machine `origin`, and
-  `is_meta` (`:20-34`). `user_steps.author` applies them, and the bare `step_author` macro sees
-  only source and text. The session kinds are defined here too (`:69`).
+  `is_meta` (`:28-42`). `user_steps.author` applies them, and the bare `step_author` macro sees
+  only source and text. The session kinds are defined here too (`:82`).
 - `packages/atif-duck/src/atif_duck/infrastructure/authorship.py`: the `step_author` macro,
   the `user_steps`, `human_turns`, and `session_outcomes` views, and the `session_briefs` table
   macro behind the `sessions` command, registered after the core macros and before `find_text`
-  (`packages/atif-duck/src/atif_duck/infrastructure/authorship.py:118`, `:184`).
+  (`packages/atif-duck/src/atif_duck/infrastructure/authorship.py:118`, `:193`).
 - `packages/atif-duck/src/atif_duck/domain/find_text.py` and
   `packages/atif-duck/src/atif_duck/infrastructure/find_text.py`: the names and bounds of keyword
   search, and the `find_text` table macro that scans step messages, tool arguments, and tool
@@ -281,10 +281,10 @@ The composition root: it declares five of its six siblings as `==`-pinned depend
 (`packages/atif-cli/pyproject.toml:32-36`) and wires every cross-package seam: the `ConverterPort`
 adapter, the clock, version pins, the DuckDB connection (`packages/atif-cli/src/atif_cli/app.py:7-9`).
 The commands hang off one cyclopts `App`: nine `@app.command` functions from `convert`
-(`packages/atif-cli/src/atif_cli/app.py:827`) to `schema` (`:4341`); `read`, `find`, `sessions`,
+(`packages/atif-cli/src/atif_cli/app.py:827`) to `schema` (`:4354`); `read`, `find`, `sessions`,
 `describe`, `guide`, `ingest`, and `export`, each registered from its own module; and the `cron`,
 `lake`, and `corpus` sub-apps
-(`:159-177`), with `main` (`:4571`) exposed as the single console script named `atif-sql`
+(`:159-177`), with `main` (`:4584`) exposed as the single console script named `atif-sql`
 (`pyproject.toml:75`). Heavy imports (duckdb, the ATIF models through
 atif-converter, pydantic through atif-corpus) are deferred into the command bodies that use them so
 `schema`, `--help`, and `--version` stay on a lean import graph that a fresh-interpreter test pins
@@ -295,7 +295,7 @@ atif-converter, pydantic through atif-corpus) are deferred into the command bodi
 private spill area, and the individual files the views read, turns external access off, and locks
 the configuration. `_refused_statement_kinds` (`:618`) then holds the statement to an allowlist of
 kinds (`:596`), so a kind outside it, or one the Python binding has no name for, is refused before
-anything runs. `registered_connection` (`:2773`) is the same connection without the sandbox, for
+anything runs. `registered_connection` (`:2781`) is the same connection without the sandbox, for
 the commands that run statements the CLI wrote. Every command that opens the catalog, and
 `analyze`, first refuses to run as uid 0 (`:538`).
 
@@ -349,10 +349,10 @@ taxonomy module, apart from the driver-dependent classifier
   atif-embed's `CorpusTextRows` takes when no lake holds the corpus (`:104`).
 - `packages/atif-cli/src/atif_cli/lake_sessions.py`: atif-analytics' `SessionSource` port
   implemented twice over atif-duck. `LakeSessionSource` reads the lake through
-  `LakeSessionReader` (`packages/atif-cli/src/atif_cli/lake_sessions.py:286`). It reads a session
+  `LakeSessionReader` (`packages/atif-cli/src/atif_cli/lake_sessions.py:300`). It reads a session
   from the lake only when the lake's row for it carries the stamps its `meta.json` carries now
   (`packages/atif-cli/src/atif_cli/lake_sessions.py:100`), and hands every other session to
-  `StagedSessionSource` (`packages/atif-cli/src/atif_cli/lake_sessions.py:206`), which stages a
+  `StagedSessionSource` (`packages/atif-cli/src/atif_cli/lake_sessions.py:216`), which stages a
   session from its stored document through atif-duck's `StagedSessionReader` and is the source
   `analyze` reads with no lake.
 - `packages/atif-cli/src/atif_cli/vector_probe.py`: `probe_store` times the exact scan `search`
