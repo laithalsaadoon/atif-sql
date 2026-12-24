@@ -2045,7 +2045,7 @@ def register_macros(
         # ``query_vec`` must have the bound view's width.
         #
         # COSINE, not L2, throughout: stored document vectors are int8-cast
-        # and un-normalized (observed norms 1206-1419 on the live store) while
+        # and un-normalized (their norms are far above 1) while
         # ``embed_query`` returns unit-norm probes, so L2 ranks partly by
         # MAGNITUDE and puts lower-similarity rows above higher ones. ``sim``
         # and ``distance`` are the two halves of the SAME metric

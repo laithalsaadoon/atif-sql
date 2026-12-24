@@ -351,7 +351,7 @@ def _query_memory_limit_bytes() -> int:
     Half of physical RAM or :data:`_QUERY_MEMORY_TARGET_BYTES`, whichever is
     larger, but never above 80% of physical RAM (DuckDB's own default) and
     never above 80% of the memory available right now, floored at
-    :data:`_QUERY_MEMORY_MIN_BYTES`. On a 124 GiB host that is 62 GiB; on an
+    :data:`_QUERY_MEMORY_MIN_BYTES`. On a 128 GiB host that is 64 GiB; on an
     8 GiB guest with 6 GiB free it is 4.8 GiB, where the previous rule said
     8 GiB and DuckDB's default said 6.4 GiB, neither of which the guest had.
     """

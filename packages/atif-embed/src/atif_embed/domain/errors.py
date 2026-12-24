@@ -17,9 +17,9 @@ class DomainError(Exception):
     ``terminal`` distinguishes conditions no retry can clear (the store or
     its config needs an operator) from transient runs the next tick may
     succeed at. The CLI maps terminal errors to their own exit code so an
-    unattended lane can stop retrying instead of burning identical ticks —
-    the 2026-08-24 schema-stale condition retried 400+ times over 3 days
-    with zero escalation because every failure exited alike.
+    unattended lane can stop retrying instead of burning identical ticks:
+    when every failure exits alike, a condition no retry can clear is
+    retried on every tick, for days, and nobody is told.
     """
 
     #: True when retrying without operator action cannot succeed.

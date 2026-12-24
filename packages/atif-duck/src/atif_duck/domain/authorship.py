@@ -6,8 +6,8 @@ Claude Code and Codex deliver a lot of machine-written text in the USER role:
 Stop hook feedback, ``<task-notification>`` blocks, retry and continuation
 nudges, skill bodies, slash-command wrappers, image metadata from a screenshot
 the agent read, and the prompts of automated review sessions. Counted as
-user turns they drown the human ones (on a busy agent corpus about half of
-the main-chain user steps were machine-written), so every analytics reader
+user turns they drown the human ones (on a busy agent's sessions a large
+share of the main-chain user steps is machine-written), so every analytics reader
 classifies a user step first and treats only ``human`` as the user
 speaking.
 

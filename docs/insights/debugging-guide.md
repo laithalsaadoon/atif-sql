@@ -268,8 +268,8 @@ Cheapest first. Steps 1 through 6 are free and read-only; step 10 spends money.
   retries until one of them changes. `packages/atif-embed/src/atif_embed/domain/errors.py:14-26`,
   `scripts/atif-sql-refresh.sh:753-774`
 - **Destroy-and-rebuild on a missing column:** raising a rebuild-demanding
-  error for a store that merely predates the `text_hash` stamp rebuilt both
-  production corpora at the cost of a full Cohere re-embed. Signal: a full
+  error for a store that merely predates the `text_hash` stamp rebuilds the
+  whole store at the cost of a full re-embed. Signal: a full
   re-embed triggered by a schema read rather than by a provider change.
   Mitigation: additive drift now migrates online via `ALTER TABLE ... ADD
   COLUMN ... DEFAULT` and a sentinel that re-embeds incrementally through the
@@ -278,8 +278,8 @@ Cheapest first. Steps 1 through 6 are free and read-only; step 10 spends money.
   `packages/atif-embed/src/atif_embed/infrastructure/lance_store.py:366-402`
 - **Corpus-slug collapse:** setting only `ATIF_SQL_SOURCE_ROOT` points one
   corpus's source at another root's transcripts while the corpus root still
-  slugs from `CLAUDE_CONFIG_DIR`, so two corpora collapse onto one slug
-  (verified live 2026-08-23). Signal: two config roots,
+  slugs from `CLAUDE_CONFIG_DIR`, so two corpora collapse onto one slug.
+  Signal: two config roots,
   one corpus directory, and sessions from both interleaved. Mitigation: every
   tick exports both `CLAUDE_CONFIG_DIR` and `ATIF_SQL_SOURCE_ROOT` per corpus.
   `scripts/atif-sql-refresh.sh:140-147`, `scripts/atif-sql-refresh.sh:1000-1001`

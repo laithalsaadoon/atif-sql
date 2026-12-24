@@ -594,8 +594,8 @@ def test_friction_dry_run_counts_candidates(
     # Budget-guard posture: assume every candidate reaches the LLM tier.
     assert plan["llm_calls"] == plan["candidates"]
     # Per-call input is measured (system prompt + template + message), not
-    # the old bare-message ~200-token prior — must be within 2x of the real
-    # per-call bill (~2330 tokens measured live 2026-08-23).
+    # the old bare-message ~200-token prior: a call sends a couple of thousand
+    # tokens, and the estimate must stay within a small factor of that.
     per_call = plan["estimated_input_tokens"] // plan["llm_calls"]
-    assert 2330 / 2 <= per_call <= 2330 * 2
+    assert 1000 <= per_call <= 5000
     assert plan["friction_max_chars"] == 300

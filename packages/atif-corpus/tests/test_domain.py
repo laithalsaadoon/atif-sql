@@ -340,8 +340,8 @@ class TestPlanCostOnUnchangedSessions:
         """A plan over sessions that did not move reads the watermark a fixed
         number of times, however many sessions share it, and does not walk a
         copy of it per session either. Filtering the whole watermark once per
-        session costs sessions x entries, which on a corpus of tens of
-        thousands of sessions is the whole pass.
+        session costs sessions x entries, which on a large corpus is the
+        whole pass.
 
         Counted, not timed: the two differ by the session count, so the bounds
         below separate them at a size that plans in milliseconds."""

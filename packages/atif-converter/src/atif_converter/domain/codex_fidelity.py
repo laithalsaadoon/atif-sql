@@ -8,9 +8,9 @@ Codex counterpart and follows the same discipline: NAME each upstream gap
 rather than fix it, and let the unit tests pin it so a harbor bump that
 changes behavior trips the suite.
 
-Every member below was verified empirically on 2026-09-11 against
-harbor==0.22.0's Codex conversion over real rollouts from ``~/.codex/sessions``
-written by codex-cli 0.153.4 and 0.154.0. Our converter
+Every member below was checked against harbor==0.22.0's Codex conversion
+over rollouts that codex-cli 0.153.4 and 0.154.0 wrote, and the unit tests
+pin each on a rollout built for it. Our converter
 (:mod:`atif_converter.domain.codex_conversion`) is a parity port of that
 conversion, so these losses are ours now, by choice.
 
@@ -108,7 +108,7 @@ class CodexFidelityGap(Enum):
     #: (2) Only ``response_item`` records become steps. ``world_state``,
     #: ``token_usage_record`` and ``compacted`` records are dropped outright,
     #: and ``event_msg`` / ``turn_context`` contribute only turn ids and token
-    #: counts. Verified: a 17-record rollout yields 7 steps.
+    #: counts, so a rollout yields far fewer steps than it has records.
     NON_ITEM_RECORDS_DROPPED = "codex_non_item_records_dropped"
 
     #: (3) ``compacted`` records carry the compaction summary plus the
@@ -119,8 +119,8 @@ class CodexFidelityGap(Enum):
 
     #: (4) Reasoning is read from ``reasoning.summary`` only. Recent Codex
     #: builds ship an EMPTY summary and put the content in
-    #: ``encrypted_content``, so reasoning is lost entirely: verified on a
-    #: rollout with 4 reasoning records and 0 steps carrying
+    #: ``encrypted_content``, so reasoning is lost entirely: a rollout's
+    #: reasoning records leave no step carrying
     #: ``reasoning_content``.
     REASONING_ENCRYPTED_DROPPED = "codex_reasoning_encrypted_dropped"
 

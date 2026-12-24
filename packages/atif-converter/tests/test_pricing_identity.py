@@ -15,9 +15,9 @@ the installed litellm's bundled table (so a difference is arithmetic, never
 data), crossed with token shapes that reach each branch of litellm's
 arithmetic (no cache, cache heavier than the input count, inputs above the
 128k / 200k / 272k / 512k thresholds), and with every service tier litellm
-names plus the ``standard`` tier Claude Code reports. The corpus pairs are the
-distinct ``(model, service_tier)`` values found in the two frozen benchmark
-corpora on 2026-09-12.
+names plus the ``standard`` tier Claude Code reports. The model pairs are
+``(model, service_tier)`` values in the forms the two agents write them:
+bare, with a vendor prefix, and with a ``provider/`` prefix.
 
 A second grid crosses the same keys and tiers with splits of the cache writes
 by cache lifetime (Claude's ``usage.cache_creation``). There litellm is called
@@ -45,7 +45,7 @@ from atif_converter.domain.pricing import (
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "true")
 litellm = pytest.importorskip("litellm")
 
-#: Distinct (model, service_tier) pairs in the frozen Claude Code corpus.
+#: ``(model, service_tier)`` pairs as Claude Code writes them.
 CLAUDE_CORPUS_PAIRS: list[tuple[str, str | None]] = [
     ("claude-opus-5", "standard"),
     ("claude-fable-5", "standard"),
@@ -56,7 +56,7 @@ CLAUDE_CORPUS_PAIRS: list[tuple[str, str | None]] = [
     ("<synthetic>", None),
 ]
 
-#: Distinct ``turn_context`` models in the frozen Codex corpus, as harbor's
+#: ``turn_context`` model names in the forms Codex writes them, as harbor's
 #: lookup sees them: as given, then with the ``provider/`` prefix stripped.
 CODEX_CORPUS_MODELS: list[str] = [
     "gpt-5.6-sol",

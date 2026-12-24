@@ -902,7 +902,7 @@ fi
 #     while the scope is alive. Default: a per-lane atif-sql-refresh-* scope
 #     capped at the llm lane's 8G with no swap. `off`: no such scope. Malformed: exit 64,
 #     FATAL in the lane log, analyze never called. Needs a user manager; the
-#     2026-09-25 outage is why the cap exists, so a host without one fails here.
+#     cap is what keeps a lane's growth inside its own cgroup, so a host without one fails here.
 # ---------------------------------------------------------------------------
 cap_dir="$shim_root/cap"
 mkdir -p "$cap_dir"
