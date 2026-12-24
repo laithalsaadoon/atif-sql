@@ -24,10 +24,11 @@ THE CONTRACT. The converter's application layer surfaces only
 a non-UTF-8 file, a converter failure classified at the seam, an events stream
 the SDK cannot consolidate), and that is the documented rejection of bad input
 that atif-cli's ``RealConverter`` relies on to record a per-session failure and
-move on. Any other exception escapes the target and is a finding. A document
-the SDK's validator has an ERROR for is refused the way that adapter refuses
-it, as a :class:`DocumentRefused`. A conversion that succeeds must also hand
-the corpus writer what it can store:
+move on. Any other exception escapes the target and is a finding. So is a
+document the SDK's validator has an ERROR for: the emitters wrote every event
+of it, and the adapter would refuse the session, which then has no rows. Only
+a rule in :data:`INPUT_REFUSALS` passes as a :class:`DocumentRefused`. A
+conversion that succeeds must also hand the corpus writer what it can store:
 
 - ATIF v2: both documents are strict JSON Lines (one object a line, no
   ``NaN`` or ``Infinity``) that open with a ``meta`` record, every later record
@@ -35,7 +36,11 @@ the corpus writer what it can store:
   stored document is one the SDK's validator reads again without an ERROR, the
   loss report's three counts are whole numbers that sum to its census, and
   every archived source file decompresses to the size and the sha256 the
-  archive lists for it, the main transcript's to the input's own bytes.
+  archive lists for it, the main transcript's to the input's own bytes. And
+  no step falls out of the session's numbered list by accident
+  (:func:`unnumbered_steps`): the step-level relations read the steps that
+  state their number, so a step with text or an action and no number is in
+  none of them.
 - ATIF v1: the trajectory encodes as JSON with the writer's encoder.
 - Both: the loss report encodes, every edges and events line decodes to one
   JSON object, and every lifted attachment's bytes hash to the sha256 it is
@@ -83,6 +88,8 @@ from atif_converter.application.convert_codex import convert_codex_and_audit
 from atif_converter.application.emit_claude_code import emit_claude_code_v2
 from atif_converter.application.emit_codex import emit_codex_v2
 from atif_converter.domain.errors import ConversionError, DomainError
+from atif_converter.domain.v2 import AGENT_CODEX, EXTENSION_NAMESPACE, STEP_SESSION_STEP_ID
+from atif_converter.domain.v2.claude_code import ORPHAN_ACTION_NAME
 from atif_converter.infrastructure import raw_records
 from atif_converter.infrastructure.atif_sdk import SEVERITY_ERROR, validate_document
 from atif_converter.infrastructure.source_archive import ARCHIVE_SUFFIX, SourceArchiveWriter
@@ -97,6 +104,18 @@ if TYPE_CHECKING:
 
 #: The exceptions a target lets through as the converter's verdict on bad input.
 EXPECTED_REJECTIONS: tuple[type[Exception], ...] = (DomainError,)
+
+#: The validator rules whose ERROR is the input's doing and no defect of an
+#: emitter: the document is refused, as the corpus adapter refuses it, and the
+#: target moves on. Every other rule is one the emitters are built to satisfy
+#: for any input they convert, so its refusal is a finding. A rule is listed
+#: here with the input that trips it, kept under ``regressions/``:
+#:
+#: ``integer-out-of-range``
+#:     The input states an integer outside the signed 64-bit range (a token
+#:     count, an exit code), which no ATIF document holds. The emitters carry
+#:     a raw integer as it is written, and the session is refused by name.
+INPUT_REFUSALS: frozenset[str] = frozenset({"integer-out-of-range"})
 
 #: The session id the Claude Code input is filed under; any id passes discovery.
 CLAUDE_SESSION_ID = "00000000-0000-4000-8000-000000000000"
@@ -230,6 +249,94 @@ def _check_archive(archive: SourceArchiveWriter, main: Path) -> None:
         raise InvariantViolation(msg)
 
 
+def _ours(holder: dict[str, Any]) -> dict[str, Any]:
+    """What the converter wrote under its namespace on a step or an action."""
+    extensions = holder.get("extensions")
+    ours = extensions.get(EXTENSION_NAMESPACE) if isinstance(extensions, dict) else None
+    return ours if isinstance(ours, dict) else {}
+
+
+#: How the Claude Code emitter ends the event id of a record whose ``uuid`` or response another holds.
+_COPY_EVENT = "#copy"
+
+
+def _no_output(action: dict[str, Any]) -> bool:
+    return "end_time" not in action and not action.get("output")
+
+
+def _documented_outside(
+    step: dict[str, Any], *, has_text: bool, agent: object, unanswered: frozenset[object]
+) -> bool:
+    """Whether a step with no number is a kind the converter documents as outside the numbered list.
+
+    A ``system`` step that is an error or a compaction; the agent step the
+    Claude Code emitter makes of a result that names neither a call nor a
+    tool, or of the calls only a record with a repeated ``uuid`` declares
+    (the step has the record's ``#copy`` event); a Codex response that holds no
+    text and only calls no output answers, a script's own calls with it
+    (``unanswered`` names every call of the document with no output). The
+    ATIF v1 conversion made no step of these, so they take no number.
+    """
+    if step.get("source") == "system":
+        return "error" in step or "compaction" in step
+    actions = step.get("actions") or []
+    if step.get("source") != "agent" or has_text or not actions:
+        return False
+    if agent == AGENT_CODEX:
+        return all(
+            _no_output(action) or action.get("parent_action_id") in unanswered for action in actions
+        )
+    copied = any(str(event_id).endswith(_COPY_EVENT) for event_id in step.get("event_ids") or [])
+    return all(
+        copied
+        or (action.get("name") == ORPHAN_ACTION_NAME and _ours(action).get("orphan_result") is True)
+        for action in actions
+    )
+
+
+def unnumbered_steps(records: Iterable[dict[str, Any]]) -> list[str]:
+    """Each step that holds text or an action, states no session number and is not documented as such.
+
+    ``records`` are the records of a trajectories document. A copy of
+    another trajectory's step (``original_trajectory_id``) is not the
+    session's own and is not read.
+    """
+    agents: dict[object, object] = {}
+    steps: list[tuple[object, dict[str, Any]]] = []
+    for record in records:
+        trajectory = record.get("trajectory") if record.get("type") == "trajectory" else None
+        if isinstance(trajectory, dict):
+            agent = trajectory.get("agent")
+            agents[record.get("trajectory_id")] = (
+                agent.get("name") if isinstance(agent, dict) else None
+            )
+        step = record.get("step") if record.get("type") == "step" else None
+        if isinstance(step, dict) and step.get("original_trajectory_id") is None:
+            steps.append((record.get("trajectory_id"), step))
+    unanswered = frozenset(
+        action.get("action_id")
+        for _trajectory_id, step in steps
+        for action in step.get("actions") or []
+        if _no_output(action)
+    )
+    found: list[str] = []
+    for trajectory_id, step in steps:
+        if _ours(step).get(STEP_SESSION_STEP_ID) is not None:
+            continue
+        has_text = any(
+            part.get("type", "text") == "text" and bool(part.get("text"))
+            for part in step.get("content") or []
+        )
+        if (has_text or step.get("actions")) and not _documented_outside(
+            step, has_text=has_text, agent=agents.get(trajectory_id), unanswered=unanswered
+        ):
+            found.append(
+                f"step {step.get('step_id')} of {trajectory_id} "
+                f"({step.get('source')}, marks {sorted(_ours(step))})"
+            )
+    return found
+
+
 def _check_v2(
     conversion: V2Conversion, report: LossReport, archive: SourceArchiveWriter, main: Path
 ) -> None:
@@ -248,6 +355,11 @@ def _check_v2(
                     f"a record of the {what} document names session "
                     f"{record.get('session_id')!r}, not {conversion.session_id!r}"
                 )
+                raise InvariantViolation(msg)
+        if what == "trajectories":
+            left_out = unnumbered_steps(records)
+            if left_out:
+                msg = f"a step with text or an action states no session number: {left_out[:3]}"
                 raise InvariantViolation(msg)
     refused = [
         str(finding)
@@ -268,9 +380,18 @@ def check_stored(
     archive: SourceArchiveWriter,
     main: Path,
 ) -> None:
-    """What the corpus adapter does with a conversion: refuse a document with an ERROR, else store it."""
-    if conversion.errors:
-        raise DocumentRefused("; ".join(conversion.errors[:3]))
+    """What the corpus adapter does with a conversion: refuse a document with an ERROR, else store it.
+
+    A refusal is the emitter's defect, and a finding, unless every rule
+    behind it is in :data:`INPUT_REFUSALS`.
+    """
+    refused = [finding for finding in conversion.findings if finding.severity == SEVERITY_ERROR]
+    unexpected = [str(finding) for finding in refused if finding.rule not in INPUT_REFUSALS]
+    if unexpected:
+        msg = f"the validator refuses a document the emitter wrote: {unexpected[:3]}"
+        raise InvariantViolation(msg)
+    if refused:
+        raise DocumentRefused("; ".join(str(finding) for finding in refused[:3]))
     _check_v2(conversion, report, archive, main)
 
 

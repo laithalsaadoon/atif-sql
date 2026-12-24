@@ -339,7 +339,7 @@ class TestAStepKeepsTheNumberItsRecordsHave:
         (holder,) = [step for step in steps if step.get("actions")]
         assert [action["action_id"] for action in holder["actions"]] == ["toolu_ls"]
         assert holder["event_ids"] == ["s_a1"]
-        assert sorted(_numbers(steps)) == [1, 2, 3]
+        assert set(_numbers(steps)) == {1, 2, 3}
 
     def test_the_calls_only_a_repeated_record_declares_state_no_number(
         self, tmp_path: Path

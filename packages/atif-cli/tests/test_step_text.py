@@ -12,13 +12,23 @@ counts of the later ones are read through it.
 
 Held here, each through the REAL ``materialize`` pass:
 
-* THE INVARIANT. Read straight from the stored document, the text of every
-  step that is not a copy, joined per stated number in session order, is the
-  ``message`` of that number's row, and the token counts summed per number
-  are the row's. On both read paths (a registration that stages the session
-  itself, and a lake), with the rows ``embed`` reads holding the same text.
-  Over the shapes that write a step as several, over every fixture of both
-  agents, and over fixtures Hypothesis reorders, re-parents and cuts.
+* THE INVARIANT, in two halves, both read straight from the stored document.
+  NO STEP IS OUTSIDE THE NUMBERED LIST BY ACCIDENT: every step that is not a
+  copy and holds text or an action states its number, unless it is one of
+  the kinds the converter documents as a row of ``atif_steps`` alone
+  (:func:`documented_outside`: a ``system`` step that is an error or a
+  compaction, a Claude Code result that names neither a call nor a tool or
+  call only a record with a repeated ``uuid`` declares, a Codex response
+  that is only calls no output answers).
+  EVERY NUMBERED STEP IS WHOLE IN THE RELATIONS: the text of the steps that
+  state a number, joined per number in session order, is the ``message`` of
+  that number's row, the token counts summed per number are the row's, every
+  action of those steps is a ``tool_calls`` row of that number and every
+  output a ``tool_results`` row of it. On both read paths (a registration
+  that stages the session itself, and a lake), with the rows ``embed`` reads
+  holding the same text. Over the shapes that write a step as several, over
+  every fixture of both agents, and over fixtures Hypothesis reorders,
+  re-parents and cuts.
 * THROUGH THE CLI. A session stored as an earlier schema stored it and then
   converted again: ``read`` prints each answer, ``search`` finds a word of
   each, ``human_turns`` holds what was typed, every record of the step joins
@@ -73,6 +83,14 @@ _BLANK_LINE: Final = "\n\n"
 
 #: ``step_id -> (message, prompt_tokens, completion_tokens)``.
 type StepFacts = dict[int, tuple[str, int | None, int | None]]
+#: ``(step_id, tool_use_id)`` of each call, or of each result.
+type ActionKeys = set[tuple[int, str]]
+#: The action name the Claude Code emitter gives a result that names neither a call nor a tool.
+_UNNAMED_RESULT: Final = "tool_output"
+#: ``trajectory.agent.name`` of a Codex rollout's document.
+_CODEX_AGENT: Final = "codex"
+#: How the Claude Code emitter ends the event id of a record whose ``uuid`` or response another holds.
+_COPY_EVENT: Final = "#copy"
 
 # --------------------------------------------------------------------------- the stored document
 
@@ -129,6 +147,99 @@ def _summed(steps: list[dict[str, Any]], name: str) -> int | None:
     return sum(counts) if counts else None
 
 
+def _ours(holder: dict[str, Any]) -> dict[str, Any]:
+    """What the converter wrote under its namespace on a step or an action."""
+    return (holder.get("extensions") or {}).get(_NAMESPACE) or {}
+
+
+def _own_steps(corpus: Path) -> list[dict[str, Any]]:
+    """The steps of the stored document that are not copies of another trajectory's."""
+    steps = [record["step"] for record in _records(corpus) if record["type"] == "step"]
+    return [step for step in steps if step.get("original_trajectory_id") is None]
+
+
+def _agent_name(corpus: Path) -> str:
+    """The agent the stored document's trajectories name."""
+    records = [record for record in _records(corpus) if record["type"] == "trajectory"]
+    (name,) = {record["trajectory"]["agent"]["name"] for record in records}
+    return str(name)
+
+
+def _no_output(action: dict[str, Any]) -> bool:
+    return "end_time" not in action and not action.get("output")
+
+
+def documented_outside(step: dict[str, Any], agent: str, unanswered: frozenset[str]) -> bool:
+    """Whether a step that states no number is a kind the converter documents as outside the numbered list.
+
+    The ATIF v1 conversion made no step of these, so they take no number and
+    are rows of ``atif_steps`` alone: a ``system`` step that is an error (an
+    API error, a Codex ``error`` event) or a compaction; the agent step the
+    Claude Code emitter makes of a result that names neither a call nor a
+    tool, or of the calls only a record with a repeated ``uuid`` declares
+    (the step has the record's ``#copy`` event); and a Codex response that holds
+    no text and only calls no output answers, a script's own calls with it
+    (``unanswered`` names every call of the document with no output). Any
+    other step with text or an action and no number has dropped out of
+    ``steps``, ``tool_calls`` and ``tool_results``.
+    """
+    if step["source"] == "system":
+        return "error" in step or "compaction" in step
+    actions = step.get("actions") or []
+    if step["source"] != "agent" or _own_text(step) or not actions:
+        return False
+    if agent == _CODEX_AGENT:
+        return all(
+            _no_output(action) or action.get("parent_action_id") in unanswered for action in actions
+        )
+    copied = any(event_id.endswith(_COPY_EVENT) for event_id in step["event_ids"])
+    return all(
+        copied
+        or (action.get("name") == _UNNAMED_RESULT and _ours(action).get("orphan_result") is True)
+        for action in actions
+    )
+
+
+def left_out_steps(corpus: Path) -> list[str]:
+    """Each step of the stored document that holds text or an action, states no number and may not."""
+    agent = _agent_name(corpus)
+    steps = _own_steps(corpus)
+    unanswered = frozenset(
+        action["action_id"]
+        for step in steps
+        for action in step.get("actions") or []
+        if _no_output(action)
+    )
+    return [
+        f"step {step['step_id']} ({step['source']}): {_own_text(step)[:60]!r}, "
+        f"actions {[action['action_id'] for action in step.get('actions') or []]}, "
+        f"marks {sorted(_ours(step))}"
+        for step in steps
+        if _ours(step).get("session_step_id") is None
+        and (_own_text(step) or step.get("actions"))
+        and not documented_outside(step, agent, unanswered)
+    ]
+
+
+def stored_actions(corpus: Path) -> tuple[ActionKeys, ActionKeys]:
+    """``(calls, results)`` of the numbered steps of the stored document, read without the loader.
+
+    Every action of a step that states a number is a call of that number,
+    and one with an output is a result of it too.
+    """
+    calls: ActionKeys = set()
+    results: ActionKeys = set()
+    for step in _own_steps(corpus):
+        number = _ours(step).get("session_step_id")
+        if number is None:
+            continue
+        for action in step.get("actions") or []:
+            calls.add((number, action["action_id"]))
+            if action.get("output"):
+                results.add((number, action["action_id"]))
+    return calls, results
+
+
 def stored_steps(corpus: Path) -> StepFacts:
     """What the stored document says of each numbered step, read without the loader.
 
@@ -147,7 +258,7 @@ def stored_steps(corpus: Path) -> StepFacts:
         step = record.get("step")
         if step is None or step.get("original_trajectory_id") is not None:
             continue
-        number = ((step.get("extensions") or {}).get(_NAMESPACE) or {}).get("session_step_id")
+        number = _ours(step).get("session_step_id")
         if number is not None:
             when = datetime.fromisoformat(step["start_time"])
             grouped.setdefault(number, []).append(((when, position, step["step_id"]), step))
@@ -169,43 +280,75 @@ def stored_steps(corpus: Path) -> StepFacts:
 # --------------------------------------------------------------------------- the two read paths
 
 _STEP_FACTS: Final = "SELECT step_id, message, prompt_tokens, completion_tokens FROM steps"
+_CALL_KEYS: Final = "SELECT step_id, tool_use_id FROM tool_calls"
+_RESULT_KEYS: Final = "SELECT step_id, tool_use_id FROM tool_results"
+
+#: What one read path returns: the ``steps`` rows, the calls and the results.
+type Read = tuple[StepFacts, ActionKeys, ActionKeys]
 
 
-def _view_steps(connection: duckdb.DuckDBPyConnection) -> StepFacts:
+def _view(connection: duckdb.DuckDBPyConnection) -> Read:
     try:
         rows = connection.execute(_STEP_FACTS).fetchall()
+        calls = connection.execute(_CALL_KEYS).fetchall()
+        results = connection.execute(_RESULT_KEYS).fetchall()
     finally:
         connection.close()
-    return {step_id: (message, prompt, completion) for step_id, message, prompt, completion in rows}
+    facts: StepFacts = {
+        step_id: (message, prompt, completion) for step_id, message, prompt, completion in rows
+    }
+    call_keys: ActionKeys = {(step_id, call_id) for step_id, call_id in calls}
+    result_keys: ActionKeys = {(step_id, call_id) for step_id, call_id in results}
+    return facts, call_keys, result_keys
 
 
-def staged_steps(corpus: Path) -> StepFacts:
-    """The ``steps`` rows of a registration that stages the corpus's session itself (no lake)."""
+def staged(corpus: Path) -> Read:
+    """The relations of a registration that stages the corpus's session itself (no lake)."""
     connection = duckdb.connect(":memory:")
     sources = register(connection, corpus, skip_vss=True)
     assert sources.unstaged_session_ids == ()
     assert not sources.from_lake
-    return _view_steps(connection)
+    return _view(connection)
 
 
-def lake_steps(corpus: Path, layout: LakeLayout) -> StepFacts:
-    """The ``steps`` rows of a lake loaded from the corpus."""
+def staged_steps(corpus: Path) -> StepFacts:
+    """The ``steps`` rows of a registration that stages the corpus's session itself (no lake)."""
+    return staged(corpus)[0]
+
+
+def laked(corpus: Path, layout: LakeLayout) -> Read:
+    """The relations of a lake loaded from the corpus."""
     report = rebuild_lake(layout, [LakeCorpus(root=corpus, agent=corpus_agent(corpus))])
     assert not report.refused
     connection = duckdb.connect(":memory:")
     reader = attach_lake_for_query(connection, layout, corpus_root=corpus, all_corpora=False)
     assert isinstance(reader, LakeReader), reader
     assert register(connection, corpus, lake=reader, skip_vss=True).from_lake
-    return _view_steps(connection)
+    return _view(connection)
+
+
+def assert_the_relations_hold_the_document(corpus: Path, read: Read) -> StepFacts:
+    """No step is left out of the numbered list, and one read path returns every numbered step whole."""
+    assert left_out_steps(corpus) == []
+    stored = stored_steps(corpus)
+    if not stored:
+        # None of the document's steps states a number (a session that is one result with no
+        # call, say): the loader numbers such a document itself, as it does any producer's.
+        return stored
+    facts, calls, results = read
+    assert facts == stored
+    stored_calls, stored_results = stored_actions(corpus)
+    assert calls == stored_calls
+    assert stored_results <= results <= stored_calls
+    return stored
 
 
 def assert_no_text_is_left_out(corpus: Path, lake_root: Path) -> StepFacts:
     """Both read paths, and both readers of the text ``embed`` sends, hold what the document holds."""
-    stored = stored_steps(corpus)
+    stored = assert_the_relations_hold_the_document(corpus, staged(corpus))
     assert stored, "a converted session states its steps' numbers"
-    assert staged_steps(corpus) == stored
     layout = LakeLayout(lake_root)
-    assert lake_steps(corpus, layout) == stored
+    assert_the_relations_hold_the_document(corpus, laked(corpus, layout))
     texts = sorted(text for text, _prompt, _completion in stored.values() if text)
     assert sorted(text for _uuid, text in staged_step_texts(corpus, min_chars=1)) == texts
     steps = open_lake_steps(layout, corpus)
@@ -296,7 +439,7 @@ _PROPERTY: Final = hyp_settings(
 )
 
 _CLAUDE_CHANGES: Final = ("swap", "drop", "reparent", "same_response", "resend")
-_CODEX_CHANGES: Final = ("swap", "drop", "drop_usage", "drop_every_usage")
+_CODEX_CHANGES: Final = ("swap", "drop", "drop_usage", "drop_every_usage", "again")
 
 
 def _is_usage(record: dict[str, Any]) -> bool:
@@ -319,7 +462,8 @@ def changed_claude_sessions(draw: st.DrawFn) -> Any:
             # A part of a response is written again at the end, beside the first: a sibling path.
             again = copy.deepcopy(draw(st.sampled_from(assistant)))
             again["uuid"] = f"{again['uuid']}-again"
-            again["timestamp"] = records[-1]["timestamp"]
+            if "timestamp" in records[-1]:
+                again["timestamp"] = records[-1]["timestamp"]
             records.append(again)
             continue
         if change == "same_response":
@@ -342,7 +486,7 @@ def changed_claude_sessions(draw: st.DrawFn) -> Any:
 
 @st.composite
 def changed_codex_rollouts(draw: st.DrawFn) -> list[dict[str, Any]]:
-    """A Codex fixture with records swapped or dropped, its usage records among them."""
+    """A Codex fixture with records swapped, dropped or written again, its usage records among them."""
     records = copy.deepcopy(_SESSIONS[CODEX][draw(st.sampled_from(sorted(_SESSIONS[CODEX])))]())
     for _ in range(draw(st.integers(min_value=1, max_value=3))):
         change = draw(st.sampled_from(_CODEX_CHANGES))
@@ -353,6 +497,9 @@ def changed_codex_rollouts(draw: st.DrawFn) -> list[dict[str, Any]]:
         first, second = draw(index), draw(index)
         if change == "swap":
             records[first], records[second] = records[second], records[first]
+        elif change == "again":
+            # A record is written a second time, anywhere after the session's first record.
+            records.insert(second, copy.deepcopy(records[first]))
         elif change == "drop" or _is_usage(records[first]):
             del records[first]
     return records
@@ -365,7 +512,7 @@ def test_a_changed_claude_code_session_keeps_every_steps_text(session: Any) -> N
         corpus = _corpus(CLAUDE, session, Path(directory))
         assume(corpus is not None)
         assert corpus is not None
-        assert staged_steps(corpus) == stored_steps(corpus)
+        assert_the_relations_hold_the_document(corpus, staged(corpus))
 
 
 @_PROPERTY
@@ -375,7 +522,7 @@ def test_a_changed_codex_rollout_keeps_every_steps_text(records: list[dict[str, 
         corpus = _corpus(CODEX, records, Path(directory))
         assume(corpus is not None)
         assert corpus is not None
-        assert staged_steps(corpus) == stored_steps(corpus)
+        assert_the_relations_hold_the_document(corpus, staged(corpus))
 
 
 # --------------------------------------------------------------------------- through the CLI
