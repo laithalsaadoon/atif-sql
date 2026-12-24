@@ -699,7 +699,7 @@ gives atif-sql an environment of its own, and there the pin costs nothing. The s
 also a library, and it registers the two `atif.adapters` entry points that `atif convert --from
 atif-sql-claude-code` runs, so it can be installed into an environment beside other packages
 that require the SDK. In that environment the `==` binds all of them: one that needs another
-`atif` release (a package whose floor is above the pin, a fix the SDK published as a later
+`atif` release (a package whose floor is higher than the pin, a fix the SDK published as a later
 release, the `atif` CLI at a newer release) cannot hold atif-sql, and the resolver refuses the
 install or falls back to an older atif-sql. The cost is taken because a range moves it to
 every corpus instead: a release the oracle never ran against would consolidate, validate and
