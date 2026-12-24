@@ -260,6 +260,16 @@ def _ours(holder: dict[str, Any]) -> dict[str, Any]:
 _COPY_EVENT = "#copy"
 
 
+def _of_a_repeated_record(event_id: object) -> bool:
+    """Whether an event id is one the Claude Code emitter gives a record whose ``uuid`` was read before.
+
+    The assistant record of a repeated ``uuid`` or of another trajectory's
+    response writes ``<uuid>#copy``, and any event whose id its trajectory
+    has already used gets ``~`` appended.
+    """
+    return isinstance(event_id, str) and event_id.endswith(("~", _COPY_EVENT))
+
+
 def _no_output(action: dict[str, Any]) -> bool:
     return "end_time" not in action and not action.get("output")
 
@@ -271,8 +281,8 @@ def _documented_outside(
 
     A ``system`` step that is an error or a compaction; the agent step the
     Claude Code emitter makes of a result that names neither a call nor a
-    tool, or of the calls only a record with a repeated ``uuid`` declares
-    (the step has the record's ``#copy`` event); a Codex response that holds no
+    tool, or of the calls and results only a record with a repeated ``uuid``
+    holds (:func:`_of_a_repeated_record`); a Codex response that holds no
     text and only calls no output answers, a script's own calls with it
     (``unanswered`` names every call of the document with no output). The
     ATIF v1 conversion made no step of these, so they take no number.
@@ -286,9 +296,9 @@ def _documented_outside(
         return all(
             _no_output(action) or action.get("parent_action_id") in unanswered for action in actions
         )
-    copied = any(str(event_id).endswith(_COPY_EVENT) for event_id in step.get("event_ids") or [])
+    repeated = any(_of_a_repeated_record(event_id) for event_id in step.get("event_ids") or [])
     return all(
-        copied
+        repeated
         or (action.get("name") == ORPHAN_ACTION_NAME and _ours(action).get("orphan_result") is True)
         for action in actions
     )

@@ -17,9 +17,9 @@ Held here, each through the REAL ``materialize`` pass:
   copy and holds text or an action states its number, unless it is one of
   the kinds the converter documents as a row of ``atif_steps`` alone
   (:func:`documented_outside`: a ``system`` step that is an error or a
-  compaction, a Claude Code result that names neither a call nor a tool or
-  call only a record with a repeated ``uuid`` declares, a Codex response
-  that is only calls no output answers).
+  compaction, a Claude Code result that names neither a call nor a tool, the
+  calls and results only a Claude Code record with a repeated ``uuid``
+  holds, a Codex response that is only calls no output answers).
   EVERY NUMBERED STEP IS WHOLE IN THE RELATIONS: the text of the steps that
   state a number, joined per number in session order, is the ``message`` of
   that number's row, the token counts summed per number are the row's, every
@@ -165,6 +165,16 @@ def _agent_name(corpus: Path) -> str:
     return str(name)
 
 
+def _of_a_repeated_record(event_id: str) -> bool:
+    """Whether an event id is one the Claude Code emitter gives a record whose ``uuid`` was read before.
+
+    The assistant record of a repeated ``uuid`` or of another trajectory's
+    response writes ``<uuid>#copy``, and any event whose id its trajectory
+    has already used gets ``~`` appended.
+    """
+    return event_id.endswith(("~", _COPY_EVENT))
+
+
 def _no_output(action: dict[str, Any]) -> bool:
     return "end_time" not in action and not action.get("output")
 
@@ -176,8 +186,8 @@ def documented_outside(step: dict[str, Any], agent: str, unanswered: frozenset[s
     are rows of ``atif_steps`` alone: a ``system`` step that is an error (an
     API error, a Codex ``error`` event) or a compaction; the agent step the
     Claude Code emitter makes of a result that names neither a call nor a
-    tool, or of the calls only a record with a repeated ``uuid`` declares
-    (the step has the record's ``#copy`` event); and a Codex response that holds
+    tool, or of the calls and results only a record with a repeated ``uuid``
+    holds (:func:`_of_a_repeated_record`); and a Codex response that holds
     no text and only calls no output answers, a script's own calls with it
     (``unanswered`` names every call of the document with no output). Any
     other step with text or an action and no number has dropped out of
@@ -192,9 +202,9 @@ def documented_outside(step: dict[str, Any], agent: str, unanswered: frozenset[s
         return all(
             _no_output(action) or action.get("parent_action_id") in unanswered for action in actions
         )
-    copied = any(event_id.endswith(_COPY_EVENT) for event_id in step["event_ids"])
+    repeated = any(_of_a_repeated_record(event_id) for event_id in step["event_ids"])
     return all(
-        copied
+        repeated
         or (action.get("name") == _UNNAMED_RESULT and _ours(action).get("orphan_result") is True)
         for action in actions
     )
