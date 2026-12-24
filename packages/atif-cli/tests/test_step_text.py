@@ -85,8 +85,6 @@ _BLANK_LINE: Final = "\n\n"
 type StepFacts = dict[int, tuple[str, int | None, int | None]]
 #: ``(step_id, tool_use_id)`` of each call, or of each result.
 type ActionKeys = set[tuple[int, str]]
-#: The action name the Claude Code emitter gives a result that names neither a call nor a tool.
-_UNNAMED_RESULT: Final = "tool_output"
 #: ``trajectory.agent.name`` of a Codex rollout's document.
 _CODEX_AGENT: Final = "codex"
 #: How the Claude Code emitter ends the event id of a record whose ``uuid`` or response another holds.
@@ -185,9 +183,11 @@ def documented_outside(step: dict[str, Any], agent: str, unanswered: frozenset[s
     The ATIF v1 conversion made no step of these, so they take no number and
     are rows of ``atif_steps`` alone: a ``system`` step that is an error (an
     API error, a Codex ``error`` event) or a compaction; the agent step the
-    Claude Code emitter makes of a result that names neither a call nor a
-    tool, or of the calls and results only a record with a repeated ``uuid``
-    holds (:func:`_of_a_repeated_record`); and a Codex response that holds
+    Claude Code emitter makes of a result that answers no call and that the
+    numbered list does not have (it names no tool, or only a record with a
+    repeated ``uuid`` holds it: the action is marked ``orphan_result``), or
+    of the calls only such a record declares
+    (:func:`_of_a_repeated_record`); and a Codex response that holds
     no text and only calls no output answers, a script's own calls with it
     (``unanswered`` names every call of the document with no output). Any
     other step with text or an action and no number has dropped out of
@@ -203,11 +203,7 @@ def documented_outside(step: dict[str, Any], agent: str, unanswered: frozenset[s
             _no_output(action) or action.get("parent_action_id") in unanswered for action in actions
         )
     repeated = any(_of_a_repeated_record(event_id) for event_id in step["event_ids"])
-    return all(
-        repeated
-        or (action.get("name") == _UNNAMED_RESULT and _ours(action).get("orphan_result") is True)
-        for action in actions
-    )
+    return all(repeated or _ours(action).get("orphan_result") is True for action in actions)
 
 
 def left_out_steps(corpus: Path) -> list[str]:
@@ -216,8 +212,9 @@ def left_out_steps(corpus: Path) -> list[str]:
     steps = _own_steps(corpus)
     unanswered = frozenset(
         action["action_id"]
-        for step in steps
-        for action in step.get("actions") or []
+        for record in _records(corpus)
+        if record["type"] == "step"
+        for action in record["step"].get("actions") or []
         if _no_output(action)
     )
     return [

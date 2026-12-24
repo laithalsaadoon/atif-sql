@@ -353,6 +353,7 @@ _CHILD = {**_ANSWERED, "parent_action_id": "call_script"}
         (CODEX, _step("system", error={"message": "words"})),
         (CODEX, _step("system", compaction={"boundary": "replace"})),
         (CLAUDE_CODE, _result_with_no_call()),
+        (CLAUDE_CODE, _result_with_no_call(name="Bash")),
         (CLAUDE_CODE, _calls({"action_id": "toolu_a", "name": "Bash"}, event_ids=["a1#copy"])),
         (CLAUDE_CODE, _calls({"action_id": "toolu_a", "name": "Bash"}, event_ids=["a1#copy~"])),
         (CLAUDE_CODE, _calls({**_ANSWERED, "name": "Read"}, event_ids=["u1~"])),
@@ -367,6 +368,7 @@ _CHILD = {**_ANSWERED, "parent_action_id": "call_script"}
         "error",
         "compaction",
         "result-with-no-call",
+        "named-result-with-no-call",
         "calls-of-a-repeated-record",
         "calls-of-a-record-repeated-twice",
         "named-result-of-a-repeated-record",
@@ -392,7 +394,6 @@ def test_a_step_that_may_state_no_number_is_no_finding(
         (CODEX, _step("agent")),
         (CODEX, _step("system")),
         (CODEX, _step("agent", error={"message": "words"})),
-        (CLAUDE_CODE, _result_with_no_call(name="Bash")),
         (CLAUDE_CODE, _result_with_no_call(extensions={})),
         (CLAUDE_CODE, _result_with_no_call("user")),
         (CODEX, _calls(_ANSWERED)),
@@ -406,7 +407,6 @@ def test_a_step_that_may_state_no_number_is_no_finding(
         "agent",
         "system",
         "agent-error",
-        "named-result",
         "unmarked-result",
         "user-result",
         "answered-call",
@@ -428,6 +428,8 @@ def test_a_scripts_call_is_outside_the_list_with_its_script_in_whichever_step() 
     """A script with no output and the call it made can be two steps: neither is a finding."""
     alone = _calls(_CHILD)
     assert transcript_targets.unnumbered_steps([CODEX, _calls(_SCRIPT), alone]) == []
+    copied = _calls(_SCRIPT, original_trajectory_id="parent")
+    assert transcript_targets.unnumbered_steps([CODEX, copied, alone]) == []
     answered = _calls(
         {**_SCRIPT, "end_time": "2026-11-02T10:00:09Z"},
         extensions={NAMESPACE: {"session_step_id": 2}},

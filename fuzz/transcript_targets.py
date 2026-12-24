@@ -89,7 +89,6 @@ from atif_converter.application.emit_claude_code import emit_claude_code_v2
 from atif_converter.application.emit_codex import emit_codex_v2
 from atif_converter.domain.errors import ConversionError, DomainError
 from atif_converter.domain.v2 import AGENT_CODEX, EXTENSION_NAMESPACE, STEP_SESSION_STEP_ID
-from atif_converter.domain.v2.claude_code import ORPHAN_ACTION_NAME
 from atif_converter.infrastructure import raw_records
 from atif_converter.infrastructure.atif_sdk import SEVERITY_ERROR, validate_document
 from atif_converter.infrastructure.source_archive import ARCHIVE_SUFFIX, SourceArchiveWriter
@@ -280,9 +279,11 @@ def _documented_outside(
     """Whether a step with no number is a kind the converter documents as outside the numbered list.
 
     A ``system`` step that is an error or a compaction; the agent step the
-    Claude Code emitter makes of a result that names neither a call nor a
-    tool, or of the calls and results only a record with a repeated ``uuid``
-    holds (:func:`_of_a_repeated_record`); a Codex response that holds no
+    Claude Code emitter makes of a result that answers no call and that the
+    numbered list does not have (it names no tool, or only a record with a
+    repeated ``uuid`` holds it: the action is marked ``orphan_result``), or
+    of the calls only such a record declares
+    (:func:`_of_a_repeated_record`); a Codex response that holds no
     text and only calls no output answers, a script's own calls with it
     (``unanswered`` names every call of the document with no output). The
     ATIF v1 conversion made no step of these, so they take no number.
@@ -297,11 +298,7 @@ def _documented_outside(
             _no_output(action) or action.get("parent_action_id") in unanswered for action in actions
         )
     repeated = any(_of_a_repeated_record(event_id) for event_id in step.get("event_ids") or [])
-    return all(
-        repeated
-        or (action.get("name") == ORPHAN_ACTION_NAME and _ours(action).get("orphan_result") is True)
-        for action in actions
-    )
+    return all(repeated or _ours(action).get("orphan_result") is True for action in actions)
 
 
 def unnumbered_steps(records: Iterable[dict[str, Any]]) -> list[str]:
@@ -313,6 +310,7 @@ def unnumbered_steps(records: Iterable[dict[str, Any]]) -> list[str]:
     """
     agents: dict[object, object] = {}
     steps: list[tuple[object, dict[str, Any]]] = []
+    unanswered: set[object] = set()
     for record in records:
         trajectory = record.get("trajectory") if record.get("type") == "trajectory" else None
         if isinstance(trajectory, dict):
@@ -321,14 +319,14 @@ def unnumbered_steps(records: Iterable[dict[str, Any]]) -> list[str]:
                 agent.get("name") if isinstance(agent, dict) else None
             )
         step = record.get("step") if record.get("type") == "step" else None
-        if isinstance(step, dict) and step.get("original_trajectory_id") is None:
+        if not isinstance(step, dict):
+            continue
+        # A script with no output is one wherever its step is, a copied step included.
+        unanswered.update(
+            action.get("action_id") for action in step.get("actions") or [] if _no_output(action)
+        )
+        if step.get("original_trajectory_id") is None:
             steps.append((record.get("trajectory_id"), step))
-    unanswered = frozenset(
-        action.get("action_id")
-        for _trajectory_id, step in steps
-        for action in step.get("actions") or []
-        if _no_output(action)
-    )
     found: list[str] = []
     for trajectory_id, step in steps:
         if _ours(step).get(STEP_SESSION_STEP_ID) is not None:
@@ -338,7 +336,10 @@ def unnumbered_steps(records: Iterable[dict[str, Any]]) -> list[str]:
             for part in step.get("content") or []
         )
         if (has_text or step.get("actions")) and not _documented_outside(
-            step, has_text=has_text, agent=agents.get(trajectory_id), unanswered=unanswered
+            step,
+            has_text=has_text,
+            agent=agents.get(trajectory_id),
+            unanswered=frozenset(unanswered),
         ):
             found.append(
                 f"step {step.get('step_id')} of {trajectory_id} "
