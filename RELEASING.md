@@ -245,9 +245,8 @@ the conformance oracle ran against, and a tool install never notices it. An envi
 holds atif-sql as a library, or for its `atif.adapters` entry points, beside a package that
 needs a newer `atif` cannot resolve until an atif-sql release requires that SDK. A new SDK
 release is therefore a reason to release: move the pin by its checklist in
-`.github/conformance-pins.json`, then cut a release, and do it ahead of other work when the
-SDK release fixes a defect or a vulnerability. `CONTRIBUTING.md` has the reasons under "What
-the exact pin costs, and who pays".
+`.github/conformance-pins.json`, then cut a release. `CONTRIBUTING.md` has the reasons under
+"What the exact pin costs, and who pays".
 
 **lancedb is not in the closure.** atif-embed writes its Lance store through DuckDB's `lance`
 extension, the one atif-duck reads it with, so the closure holds neither `lancedb` nor the six

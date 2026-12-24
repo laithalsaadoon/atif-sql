@@ -705,8 +705,7 @@ install or falls back to an older atif-sql. The cost is taken because a range mo
 every corpus instead: a release the oracle never ran against would consolidate, validate and
 stamp stored documents with nobody having looked. It is paid down by releasing. When the SDK
 publishes a release, the conformance watch opens its issue; the pin's checklist ends with an
-atif-sql release that requires the new SDK, and a release of the SDK that fixes a defect or a
-vulnerability is moved and released ahead of other work, as a patch release of atif-sql.
+atif-sql release that requires the new SDK.
 Until that release, the way to hold both is the documented one: atif-sql in an environment of
 its own.
 
