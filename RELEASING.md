@@ -280,18 +280,21 @@ What a rollback costs depends on what the older release finds on disk. Each rele
 its own rules to the corpus, the lake and the embeddings store, and these are the values those
 rules compare, with the DuckDB each release was built and tested on:
 
-| Release | `CONVERTER_SCHEMA_VERSION` | `COLUMNAR_SCHEMA_VERSION` | DuckDB in the release's `uv.lock` | DuckDB the wheel requires | Embeddings store written with |
-| --- | --- | --- | --- | --- | --- |
-| 0.2.0, 0.3.0 | 9 | 2 | 1.5.6 | `>=1.5.2,<2` | lancedb 0.39.0 |
-| 0.4.0 | 10 | 2 | 1.5.6 | `>=1.5.2,<2` | lancedb 0.39.0 |
-| 0.5.0 | 10 | 2 | 2.0.0 | `>=2.0.0,<3` | lancedb 0.39.0 |
-| 0.6.0, 0.7.0, 0.8.0 | 11 | 2 | 2.0.0 | `>=2.0.0,<3` | DuckDB's `lance` extension |
-| 0.9.0 | 14 | 3 | 2.0.0 | `>=2.0.0,<3` | DuckDB's `lance` extension |
-| 0.10.0 | 15 | 3 | 2.0.1 | `>=2.0.0,<3` | DuckDB's `lance` extension |
+| Release | `CONVERTER_SCHEMA_VERSION` | `COLUMNAR_SCHEMA_VERSION` | `LAKE_SCHEMA_VERSION` | DuckDB in the release's `uv.lock` | DuckDB the wheel requires | Embeddings store written with |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0.2.0, 0.3.0 | 9 | 2 | 1 | 1.5.6 | `>=1.5.2,<2` | lancedb 0.39.0 |
+| 0.4.0 | 10 | 2 | 1 | 1.5.6 | `>=1.5.2,<2` | lancedb 0.39.0 |
+| 0.5.0 | 10 | 2 | 1 | 2.0.0 | `>=2.0.0,<3` | lancedb 0.39.0 |
+| 0.6.0, 0.7.0, 0.8.0 | 11 | 2 | 1 | 2.0.0 | `>=2.0.0,<3` | DuckDB's `lance` extension |
+| 0.9.0 | 14 | 3 | 1 | 2.0.0 | `>=2.0.0,<3` | DuckDB's `lance` extension |
+| 0.10.0 | 15 | 3 | 1 | 2.0.1 | `>=2.0.0,<3` | DuckDB's `lance` extension |
+| 0.11.0, 0.12.0 | 17 | 3 | 1 | 2.0.1 | `>=2.0.0,<3` | DuckDB's `lance` extension |
+| 0.13.0 | 21 | 3 | 2 | 2.0.1 | `>=2.0.0,<3` | DuckDB's `lance` extension |
 
 Add a row with each release. `git show v<version>:<path>` reads any cell:
 `packages/atif-converter/src/atif_converter/domain/schema_version.py`,
-`packages/atif-duck/src/atif_duck/domain/columnar.py`, `uv.lock`, and `pyproject.toml` for the
+`packages/atif-duck/src/atif_duck/domain/columnar.py`,
+`packages/atif-duck/src/atif_duck/domain/lake.py`, `uv.lock`, and `pyproject.toml` for the
 range. Read the row being left
 against the row being installed:
 
@@ -307,9 +310,19 @@ against the row being installed:
   session stored as a v2 document is in no view until the older release's `materialize` has
   converted it again, which it does for every session whose source or source archive is on
   disk, because the converter schema differs.
-- **A different columnar schema makes the lake stale.** The lake records the
-  `COLUMNAR_SCHEMA_VERSION` it was loaded under; a release that expects another value reads
-  each session from its own files until its next `materialize` rebuilds the lake.
+- **From 0.13.0 a prompt's image is not in its text.** 0.12.0 and every release before it end
+  the text of a user step that holds an image with one `[image sha256:<hash> <media type> <n>
+  bytes]` line. A session that 0.13.0 or a later release converts holds the person's own text
+  in `steps.message`, and the image is a typed part of the step, which `images` lists. So a
+  `find` or a `search` for that marker matches nothing after the upgrade, and matches again
+  once an older release has converted the session. The changelog section that was generated
+  for 0.13.0 does not name this difference; this entry is where it is written down.
+- **A different columnar or lake schema makes the lake stale.** The lake records the
+  `COLUMNAR_SCHEMA_VERSION` it was loaded under, its own `LAKE_SCHEMA_VERSION` and a digest of
+  its table definitions; a release that expects another value of any of them reads
+  each session from its own files until its next `materialize` rebuilds the lake. The two
+  versions are separate numbers: 0.12.0 and 0.13.0 share the columnar value and differ in the
+  lake's, so the lake is stale across that line in both directions.
   `atif-sql lake status` says which state it is in, and `atif-sql lake rebuild` builds a fresh
   lake from the per-session artifacts, which are the source of truth either way.
 - **DuckDB 1.5 can't open a lake catalog that DuckDB 2.0 has written.** A release whose wheel
@@ -403,15 +416,21 @@ check passed on 2026-11-03 against:
 - Copies of two long-lived stores, which are at data storage version 2.1: appends from this
   tree keep them at 2.1, and 0.5.0 reads the result.
 
-**That is the only recorded pass, and installs are past it.** `uv.lock` holds DuckDB 2.0.1 from
-release 0.10.0 on, and an install of any release from 0.5.0 on has resolved 2.0.1 since it
-reached PyPI on 2026-11-20. No run of the check on 2.0.1, or on the `lance` build DuckDB's
-repository serves for it, is recorded here. So a rollback to 0.5.0 without re-embedding is
-unproven for any store that DuckDB 2.0.1 wrote, whichever release wrote it. The release owner
-rechecks before relying on it, and whenever `duckdb` moves in `uv.lock`, a newer DuckDB below 3
-reaches PyPI, or the extension moves to a new build. The task runs the DuckDB the workspace
-locks. `INSTALL lance` on a fresh machine fetches whatever build DuckDB's repository serves for
-that DuckDB version, and `UPDATE EXTENSIONS` moves an installed one:
+**The check passed again on 2026-12-25 on DuckDB 2.0.1, for a fresh store only.** `uv.lock`
+holds DuckDB 2.0.1 from release 0.10.0 on, and an install of any release from 0.5.0 on has
+resolved 2.0.1 since it reached PyPI on 2026-11-20. Run on the commit 0.13.0 was cut from, the
+task below wrote a store at data storage version 2.2 through DuckDB 2.0.1, for which DuckDB's
+repository serves the same `lance` extension build, `86118537da`. lancedb 0.39.0 read that
+store, searched it, appended a row and compacted it, and the extension read and extended it
+again. The second half of the 2026-11-03 check was not rerun: no copy of a long-lived store at
+storage version 2.1, with an index that lancedb built, has been written to through DuckDB 2.0.1
+and then opened with lancedb 0.39.0. So a rollback to 0.5.0 without re-embedding is checked for
+a store created at 2.2, and unproven for an older store that DuckDB 2.0.1 has written to,
+whichever release wrote to it. The release owner rechecks before relying on it, and whenever
+`duckdb` moves in `uv.lock`, a newer DuckDB below 3 reaches PyPI, or the extension moves to a
+new build. The task runs the DuckDB the workspace locks. `INSTALL lance` on a fresh machine
+fetches whatever build DuckDB's repository serves for that DuckDB version, and `UPDATE
+EXTENSIONS` moves an installed one:
 
 ```bash
 mise run release:lancedb-rollback
@@ -496,8 +515,9 @@ project page.
 `scripts/verify_release_assets.py --attestations`, before attaching files to the draft. It
 runs at the tag, and verification binds the signatures to that tag's commit and ref. A stray
 file, a mismatched version or digest, an SBOM for another version, or incomplete provenance
-fails preparation. An upload retry compares existing files against the saved artifacts and
-uploads only missing files. It never replaces an asset.
+fails preparation, and so does an sdist that holds a file from outside the module trees, the
+manifests, the README and the license. An upload retry compares existing files against the
+saved artifacts and uploads only missing files. It never replaces an asset.
 
 Publishing the draft locks its tag and all six assets. Publication mode downloads those
 immutable assets, checks GitHub's release attestation, verifies provenance and the SBOM
