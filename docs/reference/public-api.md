@@ -337,7 +337,7 @@ findings, the `edges.jsonl` and `session_events.jsonl` lines, and the blobs. Thi
 `materialize` runs behind `ConverterPort` and `convert` runs directly. With `archive`, the
 verifying re-read also streams every source file into that writer.
 
-`packages/atif-converter/src/atif_converter/application/emit_claude_code.py:217-285`
+`packages/atif-converter/src/atif_converter/application/emit_claude_code.py:221-298`
 
 ### `emit_codex_v2`
 
@@ -351,7 +351,7 @@ The Codex twin of `emit_claude_code_v2`: converts one Codex rollout, plain or `.
 ATIF v2 and returns the same `V2Conversion` with its loss report. A sub-agent rollout's copy of
 its parent's turns is not read as content; the edges and the record counts still cover it.
 
-`packages/atif-converter/src/atif_converter/application/emit_codex.py:124-219`
+`packages/atif-converter/src/atif_converter/application/emit_codex.py:128-240`
 
 ### `EmptySessionError`
 
@@ -478,7 +478,7 @@ searched for corpora, the two batch sizes, the staging workers, the writer lock 
 snapshot expiry, and how much of a tool result the text index reads.
 [Configuration](configuration.md#the-lake) lists each variable.
 
-`packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:37-67`
+`packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:39-69`
 
 ### `LlmSettings`
 

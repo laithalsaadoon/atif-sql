@@ -11,7 +11,7 @@ file, and that line wins over the default.
 
 - **A `.env` file in the working directory is read.** The five settings classes each set
   `env_file=".env"` (`packages/atif-corpus/src/atif_corpus/infrastructure/settings.py:93`,
-  `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:40`,
+  `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:42`,
   `packages/atif-embed/src/atif_embed/infrastructure/settings.py:140`,
   `packages/atif-models/src/atif_models/infrastructure/settings.py:50`,
   `packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:73`). A project whose
@@ -60,7 +60,7 @@ Fields of `CorpusSettings`, `packages/atif-corpus/src/atif_corpus/infrastructure
 
 ## The lake
 
-Fields of `LakeSettings`, `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:37-80`.
+Fields of `LakeSettings`, `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:39-102`.
 The defaults for the batch sizes, the workers and the lock are at
 `packages/atif-duck/src/atif_duck/infrastructure/lake.py:150-165`.
 

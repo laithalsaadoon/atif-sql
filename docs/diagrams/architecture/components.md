@@ -132,8 +132,8 @@ console script declared at `pyproject.toml:75`.
 | `AtifCliApp` | atif-cli | `cron` | `packages/atif-cli/src/atif_cli/cron.py:495` (`install`), `:542` (`status`) |
 | `AtifCliApp` | atif-cli | `lake` | `packages/atif-cli/src/atif_cli/lake.py:167` (`rebuild`), `:329` (`verify`), `:472` (`status`), `:530` (`compact`) |
 | `AtifCliApp` | atif-cli | `corpus` | `packages/atif-cli/src/atif_cli/corpus.py:337` (`slim`) |
-| `AtifConverter` | atif-converter | `emit_claude_code_v2` | `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:217` |
-| `AtifConverter` | atif-converter | `emit_codex_v2` | `packages/atif-converter/src/atif_converter/application/emit_codex.py:124` |
+| `AtifConverter` | atif-converter | `emit_claude_code_v2` | `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:221` |
+| `AtifConverter` | atif-converter | `emit_codex_v2` | `packages/atif-converter/src/atif_converter/application/emit_codex.py:128` |
 | `AtifConverter` | atif-converter | `convert_and_audit` | `packages/atif-converter/src/atif_converter/application/convert_and_audit.py:284` |
 | `AtifConverter` | atif-converter | `convert_codex_and_audit` | `packages/atif-converter/src/atif_converter/application/convert_codex.py:153` |
 | `AtifConverter` | atif-converter | `convert_session` | `packages/atif-converter/src/atif_converter/infrastructure/harbor_adapter.py:167` |

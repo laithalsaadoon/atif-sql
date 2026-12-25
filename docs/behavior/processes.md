@@ -128,11 +128,11 @@ behind the converter port. The Claude Code steps come first, then what differs f
    function. The main transcript is the root trajectory and each subagent transcript a
    trajectory of its own, tied to the call that spawned it. A session none of whose records
    makes a step or an action raises `EmptySessionError`:
-   `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:245-261`,
-   `packages/atif-converter/src/atif_converter/domain/v2/claude_code.py:1347`.
+   `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:249-264`,
+   `packages/atif-converter/src/atif_converter/domain/v2/claude_code.py:1361`.
 4. Count the same records into the census, and derive the `edges.jsonl` lines and the
    `session_events.jsonl` lines from them:
-   `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:262-266`,
+   `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:265-269`,
    `packages/atif-converter/src/atif_converter/domain/edges.py:111`.
 5. Build the loss report: every record is converted, captured, or dropped, and the gaps named
    are the ones a v2 document leaves open (records that become nothing, an unread model-call
@@ -140,16 +140,16 @@ behind the converter port. The Claude Code steps come first, then what differs f
    subagents, record ids, compaction summaries, and the cache split have a place in ATIF v2 and
    are not reported. The report is added to the events as an `extension` record:
    `packages/atif-converter/src/atif_converter/infrastructure/census.py:61`,
-   `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:146-188`, `:271`.
+   `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:150-192`, `:279`.
 6. Serialize the events, have the official `atif` SDK consolidate them into the trajectories
    document, place exit codes on the canonical overlays that hold one, give a step that came
    out with no session number the number its records have, and ask the SDK validator about
    the result, as `atif validate --strict` does:
-   `packages/atif-converter/src/atif_converter/application/v2_conversion.py:217-249`.
+   `packages/atif-converter/src/atif_converter/application/v2_conversion.py:218-250`.
 7. Re-check each fingerprint's stat and digest. Any movement since the
    read raises `SourceMutatedDuringConversion` rather than publishing
    artifacts that describe bytes the session no longer holds:
-   `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:191-205`,
+   `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:195-209`,
    `packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:748`.
 8. Write the form `--to` names: the trajectories document, the events document, or one ATIF v1
    trajectory the SDK downgrades to (`render` in `packages/atif-cli/src/atif_cli/export.py`). The
@@ -162,11 +162,11 @@ Per file that is two opens, one parse and two hash passes; the converter and
 the audit never read the session separately.
 
 Under `--agent codex` the use case is `emit_codex_v2`
-(`packages/atif-converter/src/atif_converter/application/emit_codex.py:124`), and these steps
+(`packages/atif-converter/src/atif_converter/application/emit_codex.py:128`), and these steps
 differ:
 
 1. The path may be a `.jsonl` rollout or the `.jsonl.zst` form Codex stores a cold rollout in
-   (`:149`). The compressed form is decoded in one place, under bounds on decoded bytes, line
+   (`:153`). The compressed form is decoded in one place, under bounds on decoded bytes, line
    length, lines, and parsed values, and a file that is damaged, empty, cut short, or past a bound
    is a `ConversionError` for that one session
    (`packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:329`, `:92-121`). The
@@ -177,11 +177,11 @@ differ:
    and everything else that reads content take the rollout's own records, while
    the census and the edges cover the whole file, and the loss report names
    `codex_inherited_history_dropped`
-   (`packages/atif-converter/src/atif_converter/application/emit_codex.py:156-168`).
+   (`packages/atif-converter/src/atif_converter/application/emit_codex.py:160-172`).
 3. The map writes the sub-agent's lineage from its `session_meta` record onto the root
    trajectory: `parent_trajectory_id` with `parent_reason: "subagent"`, and the agent's id,
    nickname, path, and spawn depth under the extension namespace
-   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:652-673`). The
+   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:654-675`). The
    `subagents` view lists the session under its parent
    (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1373-1380`).
 4. `--no-subagents` is accepted and has no effect, since a rollout has no side files to leave out:
@@ -241,7 +241,7 @@ the new lake without an index, which the next `materialize` builds.
 ### Related
 
 - `packages/atif-duck/src/atif_duck/domain/lake.py:235`
-- `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:37`
+- `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:39`
 - `packages/atif-cli/src/atif_cli/lake.py:40`
 
 ## `corpus slim`: compress an old-layout corpus and remove its Parquet

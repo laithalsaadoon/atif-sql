@@ -55,14 +55,14 @@ Sources, in dispatch order:
   use case for a Codex corpus and the Claude Code one otherwise, and raises for a document the
   ATIF validator calls invalid (`:144-153`).
 - converter: for Claude Code,
-  `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:217` over the
+  `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:221` over the
   pure map to ATIF v2 events at
-  `packages/atif-converter/src/atif_converter/domain/v2/claude_code.py:1347`. For
-  Codex, `packages/atif-converter/src/atif_converter/application/emit_codex.py:124` over
-  `packages/atif-converter/src/atif_converter/domain/v2/codex.py:1524`, with a compressed
+  `packages/atif-converter/src/atif_converter/domain/v2/claude_code.py:1361`. For
+  Codex, `packages/atif-converter/src/atif_converter/application/emit_codex.py:128` over
+  `packages/atif-converter/src/atif_converter/domain/v2/codex.py:1534`, with a compressed
   rollout decoded at `packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:329`.
   Both end in `build_documents`
-  (`packages/atif-converter/src/atif_converter/application/v2_conversion.py:217`), where the
+  (`packages/atif-converter/src/atif_converter/application/v2_conversion.py:218`), where the
   official `atif` SDK consolidates the events into the trajectories document and validates it
   (`packages/atif-converter/src/atif_converter/infrastructure/atif_sdk.py:155`, `:218`).
 - corpus artifacts: path arithmetic in
