@@ -246,7 +246,7 @@ in the wheel. [Tech debt](../insights/tech-debt.md) has its row.
 
 ## Dead imports
 
-`__init__.py` files are the only linted files where `F401` is off (`pyproject.toml:296`), so they
+`__init__.py` files are the only linted files where `F401` is off (`pyproject.toml:299`), so they
 are the only place an import with no consumer survives lint. Two members' `__init__.py` files
 re-export names. atif-converter's vendored `domain/atif/__init__.py` re-exports harbor's model
 classes; the converter imports them through it
@@ -334,10 +334,10 @@ match a signature they replace. It analyzes one file at a time, so it cannot ans
 module imports a name.
 
 The lint gates are why the first table is short. ruff runs `select = ["ALL"]`
-(`pyproject.toml:218`) at zero findings, so no unused import, redefinition, unused local, or
+(`pyproject.toml:221`) at zero findings, so no unused import, redefinition, unused local, or
 commented-out code survives outside the `__init__.py` files and the vendored harbor tree,
-which ruff skips (`pyproject.toml:198`). pyright runs `typeCheckingMode = "strict"`
-(`pyproject.toml:713`) at zero errors, which reports any `_`-prefixed definition unused in its own
+which ruff skips (`pyproject.toml:201`). pyright runs `typeCheckingMode = "strict"`
+(`pyproject.toml:716`) at zero errors, which reports any `_`-prefixed definition unused in its own
 file. Neither gate looks at a public name that no other module imports, and that is the gap this
 page fills.
 

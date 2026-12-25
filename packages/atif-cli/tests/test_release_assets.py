@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import textwrap
 from pathlib import Path
 
@@ -56,11 +58,41 @@ def _write_sums(directory: Path) -> None:
     (directory / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _stage(tmp_path: Path, *, attest: bool = True) -> Path:
+#: The members of a well-formed sdist: the metadata, the root manifest, the README, the license,
+#: one member manifest and one file of its module tree.
+SDIST_MEMBERS = (
+    "PKG-INFO",
+    "pyproject.toml",
+    "README.md",
+    "LICENSE",
+    ".gitignore",
+    "packages/atif-cli/pyproject.toml",
+    "packages/atif-cli/src/atif_cli/__init__.py",
+)
+
+
+def _sdist_bytes(members: tuple[str, ...] = SDIST_MEMBERS, *, links: tuple[str, ...] = ()) -> bytes:
+    """A gzip tar archive laid out like the sdist: every member under `atif_sql-<version>/`."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for name in members:
+            content = f"{name}\n".encode()
+            info = tarfile.TarInfo(f"atif_sql-{VERSION}/{name}")
+            info.size = len(content)
+            archive.addfile(info, io.BytesIO(content))
+        for name in links:
+            info = tarfile.TarInfo(f"atif_sql-{VERSION}/{name}")
+            info.type = tarfile.SYMTYPE
+            info.linkname = "../../LICENSE"
+            archive.addfile(info)
+    return buffer.getvalue()
+
+
+def _stage(tmp_path: Path, *, attest: bool = True, sdist: bytes | None = None) -> Path:
     directory = tmp_path / "release"
     directory.mkdir()
     (directory / WHEEL).write_bytes(b"wheel bytes")
-    (directory / SDIST).write_bytes(b"sdist bytes")
+    (directory / SDIST).write_bytes(_sdist_bytes() if sdist is None else sdist)
     cdx = {
         "bomFormat": "CycloneDX",
         "specVersion": "1.5",
@@ -124,6 +156,47 @@ def test_stray_file_is_red(tmp_path: Path) -> None:
     result = _run(directory)
     assert result.returncode == 1
     assert "UNLISTED helper" in result.stderr
+
+
+def test_sdist_with_a_file_from_outside_the_module_trees_is_red(tmp_path: Path) -> None:
+    """What 0.13.0's sdist carried: a bare `README.md` and `LICENSE` matched at any depth."""
+    strays = (
+        "docs/README.md",
+        "packages/atif-cli/README.md",
+        "packages/atif-cli/tests/fixtures/readme_story/README.md",
+        ".vale/styles/Google/LICENSE",
+    )
+    sdist = _sdist_bytes((*SDIST_MEMBERS, *strays), links=("packages/atif-cli/LICENSE",))
+    result = _run(_stage(tmp_path, sdist=sdist))
+    assert result.returncode == 1
+    assert f"SDIST {SDIST} holds 5 file(s) outside the module trees" in result.stderr
+    for name in (*strays, "packages/atif-cli/LICENSE"):
+        assert name in result.stderr
+
+
+def test_sdist_outside_its_root_directory_is_red(tmp_path: Path) -> None:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        archive.addfile(tarfile.TarInfo("pyproject.toml"), io.BytesIO(b""))
+    result = _run(_stage(tmp_path, sdist=buffer.getvalue()))
+    assert result.returncode == 1
+    assert f"SDIST {SDIST} holds 1 file(s) outside" in result.stderr
+    assert f"SDIST {SDIST} does not hold LICENSE" in result.stderr
+    assert f"SDIST {SDIST} holds no module tree" in result.stderr
+
+
+def test_sdist_without_the_license_or_a_module_tree_is_red(tmp_path: Path) -> None:
+    kept = tuple(n for n in SDIST_MEMBERS if n != "LICENSE" and "/src/" not in n)
+    result = _run(_stage(tmp_path, sdist=_sdist_bytes(kept)))
+    assert result.returncode == 1
+    assert f"SDIST {SDIST} does not hold LICENSE" in result.stderr
+    assert f"SDIST {SDIST} holds no module tree" in result.stderr
+
+
+def test_sdist_that_is_not_an_archive_is_red(tmp_path: Path) -> None:
+    result = _run(_stage(tmp_path, sdist=b"sdist bytes"))
+    assert result.returncode == 1
+    assert f"SDIST {SDIST} is not a readable gzip tar archive" in result.stderr
 
 
 def test_missing_sbom_is_red(tmp_path: Path) -> None:

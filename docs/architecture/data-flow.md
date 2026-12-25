@@ -343,7 +343,7 @@ stage would call.
    (`packages/atif-duck/src/atif_duck/infrastructure/lake_sessions.py:209`). atif-analytics parses
    no stored document itself: it declares no DuckDB dependency, the `forbidden` import contract
    puts atif-duck out of its reach, and a `CorpusReader` built with no source raises
-   (`packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:359`, `pyproject.toml:636-640`).
+   (`packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:359`, `pyproject.toml:639-643`).
    Either way the steps sit behind the reader's bounded memos
    (`packages/atif-analytics/src/atif_analytics/infrastructure/corpus_reader.py:382`), and the
    reader labels each session's kind with the same rule `session_outcomes.kind` applies.

@@ -16,6 +16,8 @@ release rather than shipping beside the ones that can be:
                                    (a stray file, or a version that disagrees with the tag)
 - `SHA256SUMS` names every other asset, and every digest matches its file
 - both SBOMs parse, and each names atif-sql at this version as its subject
+- the sdist holds the module trees, the manifests, the README and the license, and no other file
+                                   (an include pattern that matches at any depth, or a new one)
 - with `--attestations`: the `.intoto.jsonl` holds a SLSA provenance statement whose subjects
   are every asset's digest, and an SBOM statement whose subjects are the wheel and the sdist
 
@@ -35,6 +37,7 @@ import binascii
 import hashlib
 import json
 import sys
+import tarfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -50,6 +53,11 @@ SUMS = "SHA256SUMS"
 SLSA_PROVENANCE = "https://slsa.dev/provenance/v1"
 #: The predicate types actions/attest writes for an SBOM, by format.
 SBOM_PREDICATES = frozenset({"https://cyclonedx.org/bom", "https://spdx.dev/Document/v2.3"})
+#: What the sdist holds at its root, beside `packages/`: the metadata hatchling writes, the root
+#: manifest, and the three files hatchling always adds (the readme, the license, `.gitignore`).
+SDIST_ROOT_FILES = frozenset({"PKG-INFO", "pyproject.toml", "README.md", "LICENSE", ".gitignore"})
+#: How many unexpected sdist members a finding names before it only counts them.
+SDIST_NAMED = 8
 
 
 def expected_names(version: str, *, attestations: bool) -> dict[str, str]:
@@ -139,6 +147,55 @@ def _check_spdx(path: Path, version: str, problems: list[str]) -> None:
         problems.append(f"SBOM {path.name} lists no dependency of {DISTRIBUTION}")
 
 
+def _sdist_member_is_expected(relative: str) -> bool:
+    """Whether a path inside the sdist's root directory is one the sdist is built to hold."""
+    if relative in SDIST_ROOT_FILES:
+        return True
+    parts = relative.split("/")
+    if parts[0] != "packages":
+        return False
+    # `packages/<member>/pyproject.toml`, or a file of a module tree under `packages/<member>/src/`.
+    return (len(parts) == 3 and parts[2] == "pyproject.toml") or (  # noqa: PLR2004 - path depth
+        len(parts) >= 5 and parts[2] == "src"  # noqa: PLR2004 - packages/<member>/src/<module>/<file>
+    )
+
+
+def _check_sdist(path: Path, version: str, problems: list[str]) -> None:
+    """The sdist is the module trees, the manifests, the README and the license, and nothing else.
+
+    hatchling reads `[tool.hatch.build.targets.sdist] include` the way Git reads a `.gitignore`
+    line, so a bare `README.md` matches every README in the tree: 0.13.0's sdist carried a docs
+    page, two fixture files and a style's license that way. A symbolic link counts as a member.
+    """
+    root = f"{STEM}-{version}/"
+    try:
+        with tarfile.open(path, mode="r:gz") as archive:
+            members = [m.name for m in archive.getmembers() if not m.isdir()]
+    except (OSError, tarfile.TarError) as error:
+        problems.append(f"SDIST {path.name} is not a readable gzip tar archive: {error}")
+        return
+    relative = [name.removeprefix(root) for name in members if name.startswith(root)]
+    unexpected = sorted(
+        [name for name in members if not name.startswith(root)]
+        + [name for name in relative if not _sdist_member_is_expected(name)]
+    )
+    if unexpected:
+        named = ", ".join(unexpected[:SDIST_NAMED])
+        more = (
+            f", and {len(unexpected) - SDIST_NAMED} more" if len(unexpected) > SDIST_NAMED else ""
+        )
+        problems.append(
+            f"SDIST {path.name} holds {len(unexpected)} file(s) outside the module trees, the "
+            f"manifests, the README and the license: {named}{more}"
+        )
+    problems.extend(
+        f"SDIST {path.name} does not hold {name}"
+        for name in sorted(SDIST_ROOT_FILES - {".gitignore"} - set(relative))
+    )
+    if not any(name.startswith("packages/") and "/src/" in name for name in relative):
+        problems.append(f"SDIST {path.name} holds no module tree under packages/*/src")
+
+
 def _statements(path: Path, problems: list[str]) -> list[dict[str, JsonValue]]:
     """Decode the in-toto statement inside every Sigstore bundle line."""
     statements: list[dict[str, JsonValue]] = []
@@ -209,6 +266,7 @@ def verify(directory: Path, version: str, *, attestations: bool) -> tuple[int, l
     _check_sums(directory, names, problems)
     _check_cyclonedx(directory / f"{STEM}-{version}.cdx.json", version, problems)
     _check_spdx(directory / f"{STEM}-{version}.spdx.json", version, problems)
+    _check_sdist(directory / f"{STEM}-{version}.tar.gz", version, problems)
     if attestations:
         _check_attestations(directory, names, version, problems)
     return (1 if problems else 0), problems
