@@ -6,8 +6,8 @@ Claude Code and Codex deliver a lot of machine-written text in the USER role:
 Stop hook feedback, ``<task-notification>`` blocks, retry and continuation
 nudges, skill bodies, slash-command wrappers, image metadata from a screenshot
 the agent read, and the prompts of automated review sessions. Counted as
-user turns they drown the human ones (on a busy agent corpus about half of
-the main-chain user steps were machine-written), so every analytics reader
+user turns they drown the human ones (on a busy agent's sessions a large
+share of the main-chain user steps is machine-written), so every analytics reader
 classifies a user step first and treats only ``human`` as the user
 speaking.
 
@@ -16,6 +16,14 @@ whitespace stripped, first rule wins, in :data:`AUTHOR_PREFIX_RULES` order.
 Prefixes only, so the SQL macro (``starts_with``) and the Python twin
 (``str.startswith``) cannot disagree on a regex dialect. An empty message is
 ``harness``: nothing a human typed.
+
+The table holds the openings Claude Code and Codex write themselves. A text
+one installation's own tooling writes (the prompt of a hook that audits a
+turn, a wrapper a team's scripts add) is not in it: that installation names
+its openings in ``ATIF_SQL_AUTHOR_PREFIX_RULES``, and those rules are tried
+before the table (:func:`prefix_rules`). No built-in rule gives
+``audit_prompt``, so a session is a ``turn_audit`` only where a configured
+rule says which opening an audit prompt has.
 
 Three rules sit outside the text, on what the converter recorded about the
 step (``user_steps.author`` and the Python twin both apply them, in
@@ -51,7 +59,12 @@ Pure domain module: stdlib only, no duckdb.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from atif_duck.domain.sql_literal import SqlFragment, sql_literal
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
 
 #: The author labels, in the order the docs list them.
 AUTHOR_VALUES: tuple[str, ...] = (
@@ -74,16 +87,16 @@ SESSION_KINDS: tuple[str, ...] = ("interactive", "one_shot_job", "turn_audit")
 #: sessions`` leave these out unless asked.
 AUDIT_KINDS: tuple[str, ...] = ("turn_audit",)
 
+#: A rule is an author and a prefix.
+_PAIR = 2
+
 #: Characters stripped from the left of a message before matching.
 AUTHOR_STRIP_CHARS: str = " \t\r\n"
 
-#: ``(author, prefix)``, first match wins. Every prefix was read off real
-#: Claude Code and Codex corpora in September 2026 as a most-common opening of
-#: user-role steps; the comment beside each says what writes it.
+#: ``(author, prefix)``, first match wins. Each prefix is the opening of a
+#: text Claude Code or Codex writes in the user role; the comment beside each
+#: says what writes it. Rules an installation configures come before these.
 AUTHOR_PREFIX_RULES: tuple[tuple[str, str], ...] = (
-    # An automated review session: a hook that audits another agent's turn
-    # opens a fresh session whose whole content is its prompt and a verdict.
-    ("audit_prompt", "You are auditing an agent turn"),
     # Claude Code Stop / SubagentStop hooks that blocked the agent's stop.
     ("stop_hook", "Stop hook feedback"),
     ("stop_hook", "SubagentStop hook feedback"),
@@ -179,18 +192,54 @@ _MACRO_MSG_STRIPPED = f"ltrim(msg, {_STRIP_CHARS_SQL})"
 _COLUMN_MSG_STRIPPED = f"ltrim(message, {_STRIP_CHARS_SQL})"
 
 
-def _author_arms() -> SqlFragment:
+def configured_prefix_rules(rules: Iterable[Sequence[object]]) -> tuple[tuple[str, str], ...]:
+    """``rules`` as ``(author, prefix)`` pairs, or a ``ValueError`` naming the first bad one.
+
+    What ``ATIF_SQL_AUTHOR_PREFIX_RULES`` may hold: each rule is a pair, its
+    author is one of :data:`AUTHOR_VALUES`, and its prefix is text that can
+    open a stripped message (not empty, and not starting with a character
+    the match strips first).
+    """
+    checked: list[tuple[str, str]] = []
+    for rule in rules:
+        pair = tuple(rule)
+        author, prefix = pair if len(pair) == _PAIR else (None, None)
+        if not isinstance(author, str) or not isinstance(prefix, str):
+            msg = f"an author prefix rule is an [author, prefix] pair of strings (got {rule!r})"
+            raise ValueError(msg)  # noqa: TRY004 - a bad setting is a value error to its reader
+        if author not in AUTHOR_VALUES:
+            msg = f"an author prefix rule names one of {', '.join(AUTHOR_VALUES)} (got {author!r})"
+            raise ValueError(msg)
+        if not prefix or prefix[0] in AUTHOR_STRIP_CHARS:
+            msg = (
+                "an author prefix rule's prefix is text a message can open with once its "
+                f"leading whitespace is stripped (got {prefix!r})"
+            )
+            raise ValueError(msg)
+        checked.append((author, prefix))
+    return tuple(checked)
+
+
+def prefix_rules(configured: Sequence[tuple[str, str]] = ()) -> tuple[tuple[str, str], ...]:
+    """The rules in force, first match wins: the configured ones, then the built-in table."""
+    return (*configured, *AUTHOR_PREFIX_RULES)
+
+
+def _author_arms(configured: Sequence[tuple[str, str]]) -> SqlFragment:
     """One ``WHEN starts_with(stripped, ...) THEN '<author>'`` arm per rule, in order."""
     return SqlFragment(
         "\n".join(
             f"        WHEN starts_with(stripped, {sql_literal(prefix)}) THEN {sql_literal(author)}"
-            for author, prefix in AUTHOR_PREFIX_RULES
+            for author, prefix in prefix_rules(configured)
         )
     )
 
 
-def _step_author_case() -> SqlFragment:
+def step_author_case_sql(configured: Sequence[tuple[str, str]] = ()) -> SqlFragment:
     """The ``CASE`` expression behind the ``step_author(src, msg)`` macro.
+
+    ``configured`` is the installation's own rules
+    (:func:`configured_prefix_rules`), tried before the built-in table.
 
     ``NULL`` for a step whose source is not ``user``; otherwise ``harness`` for
     an empty message, the first matching rule's author, and ``human`` when
@@ -207,7 +256,7 @@ def _step_author_case() -> SqlFragment:
         "    WHEN msg IS NULL THEN 'harness'\n"
         f"    ELSE list_extract(list_transform([{_MACRO_MSG_STRIPPED}], lambda stripped: CASE\n"
         "        WHEN stripped = '' THEN 'harness'\n"
-        f"{_author_arms()}\n        ELSE 'human'\n    END), 1)\nEND"
+        f"{_author_arms(configured)}\n        ELSE 'human'\n    END), 1)\nEND"
     )
 
 
@@ -255,9 +304,9 @@ def _user_step_author_case() -> SqlFragment:
     )
 
 
-#: The macro body, the per-row author and the interrupt test, rendered once
-#: from the tables above.
-STEP_AUTHOR_CASE_SQL: SqlFragment = _step_author_case()
+#: The macro body under the built-in table alone, the per-row author and the
+#: interrupt test, rendered once from the tables above.
+STEP_AUTHOR_CASE_SQL: SqlFragment = step_author_case_sql()
 USER_STEP_AUTHOR_SQL: SqlFragment = _user_step_author_case()
 INTERRUPT_PREDICATE_SQL: SqlFragment = _interrupt_predicate()
 
@@ -270,13 +319,16 @@ SESSION_KIND_CASE_SQL: SqlFragment = SqlFragment(
 )
 
 
-def session_kinds_select(steps: SqlFragment) -> SqlFragment:
+def session_kinds_select(
+    steps: SqlFragment, configured: Sequence[tuple[str, str]] = ()
+) -> SqlFragment:
     """``(session_id, kind)`` for every session of ``steps`` that has a main-chain step.
 
     ``steps`` is a relation shaped like the ``steps`` view. The kind is the
     one ``session_outcomes`` reports, worked out the same way, with the
     ``step_author`` rule written inline so the statement needs no macro: the
     text index's writer runs it on a connection that registers no catalog.
+    ``configured`` is the installation's own rules, as the macro takes them.
     """
     return SqlFragment(
         f"SELECT session_id, {SESSION_KIND_CASE_SQL} AS kind FROM ("  # noqa: S608  # nosec B608 - module constants and a SqlFragment relation
@@ -284,7 +336,7 @@ def session_kinds_select(steps: SqlFragment) -> SqlFragment:
         "arg_min(author, step_id) FILTER (WHERE source = 'user') AS first_user_author, "
         "count(*) FILTER (WHERE author = 'human') AS human_turns FROM ("
         f"SELECT session_id, step_id, source, {USER_STEP_AUTHOR_SQL} AS author FROM ("
-        f"SELECT *, {STEP_AUTHOR_CASE_SQL} AS text_author FROM ("
+        f"SELECT *, {step_author_case_sql(configured)} AS text_author FROM ("
         f"SELECT *, source AS src, message AS msg FROM {steps} WHERE NOT is_sidechain"
         "))) GROUP BY session_id)"
     )
@@ -305,5 +357,8 @@ __all__ = [
     "SESSION_KIND_CASE_SQL",
     "STEP_AUTHOR_CASE_SQL",
     "USER_STEP_AUTHOR_SQL",
+    "configured_prefix_rules",
+    "prefix_rules",
     "session_kinds_select",
+    "step_author_case_sql",
 ]

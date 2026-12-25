@@ -168,7 +168,7 @@ def _build_corpus(root: Path) -> Path:
                 1,
                 _DAYS[AUDIT],
                 "user",
-                f"You are auditing an agent turn for integrity. Transcript: {_SAID}",
+                f"Audit this turn for integrity. Transcript: {_SAID}",
             ),
             _step(2, _DAYS[AUDIT], "agent", '{"ok": true}'),
         ],

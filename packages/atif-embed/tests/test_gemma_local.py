@@ -27,7 +27,7 @@ from typing import Any, override
 
 import numpy as np
 import pytest
-from embed_fixtures import EXPECTED_EMBEDDABLE_UUIDS, FakeEmbedder
+from embed_fixtures import EXPECTED_EMBEDDABLE_UUIDS, FakeEmbedder, fixture_text_rows
 from loguru import logger
 
 from atif_embed.application.embed import embed_query, run_backfill
@@ -951,14 +951,27 @@ class TestBackfill:
         embedder, _, _ = _embedder(FakeSession(), output_dimension=128)
         store = LanceVectorStore(settings.resolve_lance_uri(corpus_root), dim=128)
         written = asyncio.run(
-            run_backfill(corpus_root=corpus_root, settings=settings, embedder=embedder, store=store)
+            run_backfill(
+                corpus_root=corpus_root,
+                settings=settings,
+                embedder=embedder,
+                store=store,
+                text_rows=fixture_text_rows(),
+            )
         )
         assert written == len(EXPECTED_EMBEDDABLE_UUIDS)
         assert store.table_identity() == (GEMMA_Q4_MODEL, 128)
 
     def test_dry_run_plans_the_local_provider(self, corpus_root: Path) -> None:
         settings = _settings()
-        plan = asyncio.run(run_backfill(corpus_root=corpus_root, settings=settings, dry_run=True))
+        plan = asyncio.run(
+            run_backfill(
+                corpus_root=corpus_root,
+                settings=settings,
+                dry_run=True,
+                text_rows=fixture_text_rows(),
+            )
+        )
         assert isinstance(plan, dict)
         assert plan["provider"] == "gemma"
         assert (plan["model"], plan["dim"]) == (GEMMA_Q4_MODEL, 768)
@@ -984,12 +997,19 @@ class TestBackfill:
                 embedder=FakeEmbedder(model_id=GEMMA_MODEL, dim=128),
                 store=LanceVectorStore(uri, dim=128),
                 limit=1,
+                text_rows=fixture_text_rows(),
             )
         )
         embedder, _, _ = _embedder(FakeSession(), gemma_variant="fp32", output_dimension=128)
         store = LanceVectorStore(uri, dim=128)
         written = asyncio.run(
-            run_backfill(corpus_root=corpus_root, settings=earlier, embedder=embedder, store=store)
+            run_backfill(
+                corpus_root=corpus_root,
+                settings=earlier,
+                embedder=embedder,
+                store=store,
+                text_rows=fixture_text_rows(),
+            )
         )
         assert written == len(EXPECTED_EMBEDDABLE_UUIDS) - 1
         assert store.table_identity() == (GEMMA_MODEL, 128)
@@ -1008,6 +1028,7 @@ class TestBackfill:
                 embedder=_embedder(FakeSession(), gemma_variant="fp32", output_dimension=128)[0],
                 store=LanceVectorStore(uri, dim=128),
                 limit=1,
+                text_rows=fixture_text_rows(),
             )
         )
         q4 = _settings(lance_uri=uri, gemma_variant="q4", output_dimension=128)
@@ -1018,6 +1039,7 @@ class TestBackfill:
                     settings=q4,
                     embedder=_embedder(FakeSession(), gemma_variant="q4", output_dimension=128)[0],
                     store=LanceVectorStore(uri, dim=128),
+                    text_rows=fixture_text_rows(),
                 )
             )
         assert excinfo.value.terminal is True
@@ -1035,6 +1057,7 @@ class TestBackfill:
                 embedder=_embedder(FakeSession(), output_dimension=128)[0],
                 store=LanceVectorStore(uri, dim=128),
                 limit=1,
+                text_rows=fixture_text_rows(),
             )
         )
         moved = {"gemma_revision": "0123456789abcdef0123456789abcdef01234567"}
@@ -1045,6 +1068,7 @@ class TestBackfill:
                     settings=_settings(lance_uri=uri, output_dimension=128, **moved),
                     embedder=_embedder(FakeSession(), output_dimension=128, **moved)[0],
                     store=LanceVectorStore(uri, dim=128),
+                    text_rows=fixture_text_rows(),
                 )
             )
 
@@ -1061,6 +1085,7 @@ class TestBackfill:
                 settings=settings,
                 embedder=embedder,
                 store=LanceVectorStore(uri, dim=128),
+                text_rows=fixture_text_rows(),
             )
         )
         assert written == 0
@@ -1078,6 +1103,7 @@ class TestBackfill:
                 embedder=FakeEmbedder(model_id=COHERE_MODEL, dim=256),
                 store=LanceVectorStore(uri, dim=256),
                 limit=1,
+                text_rows=fixture_text_rows(),
             )
         )
         gemma = _settings(lance_uri=uri, output_dimension=256)
@@ -1089,6 +1115,7 @@ class TestBackfill:
                     settings=gemma,
                     embedder=embedder,
                     store=LanceVectorStore(uri, dim=256),
+                    text_rows=fixture_text_rows(),
                 )
             )
         assert excinfo.value.terminal is True
@@ -1113,7 +1140,12 @@ class TestBackfill:
         for name in LOCAL_MODULES:
             monkeypatch.setitem(sys.modules, name, None)
         plan = asyncio.run(
-            run_backfill(corpus_root=corpus_root, settings=_settings(), dry_run=True)
+            run_backfill(
+                corpus_root=corpus_root,
+                settings=_settings(),
+                dry_run=True,
+                text_rows=fixture_text_rows(),
+            )
         )
         assert isinstance(plan, dict)
         assert plan["candidates"] == len(EXPECTED_EMBEDDABLE_UUIDS)
@@ -1150,13 +1182,17 @@ def test_a_missing_extra_is_a_typed_error_with_no_module_of_it_importable() -> N
         "from atif_embed.application.embed import embed_query, run_backfill\n"
         "from atif_embed.domain.errors import EmbeddingProviderNotInstalled\n"
         "from atif_embed.infrastructure import gemma_local\n"
+        "from atif_embed.infrastructure.corpus_text_rows import CorpusTextRows\n"
         "from atif_embed.infrastructure.providers import ensure_provider_installed\n"
         "from atif_embed.infrastructure.settings import EmbedSettings\n"
         "settings = EmbedSettings(_env_file=None, embed_provider='gemma')\n"
         "root = Path(tempfile.mkdtemp())\n"
+        "rows = CorpusTextRows(lambda corpus_root, min_chars: ())\n"
+        "def backfill():\n"
+        "    return run_backfill(corpus_root=root, settings=settings, text_rows=rows, limit=1)\n"
         "calls = (\n"
         "    lambda: ensure_provider_installed(settings),\n"
-        "    lambda: asyncio.run(run_backfill(corpus_root=root, settings=settings, limit=1)),\n"
+        "    lambda: asyncio.run(backfill()),\n"
         "    lambda: embed_query('q', settings=settings),\n"
         ")\n"
         "for call in calls:\n"

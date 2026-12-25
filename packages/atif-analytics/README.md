@@ -3,8 +3,9 @@
 The v2 analytics pipelines over the materialized ATIF corpus:
 
 * **LLM pipelines** — `classify`, `conflicts`, `friction`, `perceived` —
-  read the materialized corpus (`trajectory.json` steps + `edges.jsonl`,
-  each stored compressed or plain),
+  read the materialized corpus (each session's steps through the
+  `SessionSource` atif-cli hands in, `edges.jsonl` and
+  `session_events.jsonl` stored compressed or plain),
   render session transcripts under the documented caps, and classify through
   `atif_models.domain.ports.LlmStructuredProvider` (structured outputs from
   the host `ATIF_SQL_LLM_HOST` names: Amazon Bedrock by default, or OpenAI's,
@@ -47,12 +48,13 @@ The v2 analytics pipelines over the materialized ATIF corpus:
   every step with no narration, `ATIF_SQL_REVIEW_GOAL_FILE` adds the
   operator's goal (`examples/review-goal.example.md`), and the stage names
   its model (`ATIF_SQL_LLM_MODEL_REVIEW`, `ATIF_SQL_LLM_EFFORT_REVIEW`): unset,
-  Claude Sonnet 5.5 on a host that serves it (`bedrock`, `anthropic`), which on
+  Claude Sonnet 5.6 on a host that serves it (`bedrock`, `anthropic`), which on
   the default host is another vendor's model than narrate's, and the host's
   medium model elsewhere.
 * **Authorship** — `atif_analytics.domain.authorship` decides who wrote a
   user step (`human`, `stop_hook`, `task_notification`, `harness`,
-  `audit_prompt`). It's a twin of `atif_duck.domain.authorship`, pinned by
+  `audit_prompt`; the last only under a rule `ATIF_SQL_AUTHOR_PREFIX_RULES`
+  names). It's a twin of `atif_duck.domain.authorship`, pinned by
   `packages/atif-duck/tests/test_authorship_twin_pin.py`, because this
   package can't import atif-duck. The transcript renderer shows a
   machine-written user step under its author label (`[stop_hook ...]`,

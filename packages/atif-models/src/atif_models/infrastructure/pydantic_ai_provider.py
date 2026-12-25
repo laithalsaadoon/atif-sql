@@ -19,33 +19,40 @@ anthropic   anthropic  ``AnthropicModel``        ``AsyncAnthropic``
 google      google     ``GoogleModel``           the Gemini Developer API client
 bedrock     openai     ``OpenAIResponsesModel``  ``AsyncOpenAI`` over its Bedrock
                                                  runtime provider
-bedrock     anthropic  ``AnthropicModel``        ``AsyncAnthropicBedrock``
+bedrock     anthropic  ``AnthropicModel``        the SDK's Bedrock Messages client,
+                                                 signed for ``bedrock-runtime``
 ==========  =========  ========================  ====================================
 
-Both Bedrock routes speak the vendor's own protocol to ``bedrock-runtime``:
-the OpenAI Responses API under ``/openai/v1``, and Anthropic Messages through
-``InvokeModel``. Neither uses Converse or the ``bedrock-mantle`` endpoint.
-Both are authorized by ``bedrock:InvokeModel``. The Responses API checks it
-on one resource more than ``InvokeModel`` does: the account's default Bedrock
-project (``arn:aws:bedrock:<region>:<account>:project/default``), beside the
-inference profile and its foundation models. A policy with ``Resource: "*"``
-covers it; a policy scoped to model ARNs has to name it
-(docs.aws.amazon.com/bedrock/latest/userguide/inference.html, read
-2026-12-14).
+Both Bedrock routes speak the vendor's own protocol on its own route of
+``bedrock-runtime``: the OpenAI Responses API under ``/openai/v1``, and the
+Anthropic Messages API under ``/anthropic`` (``/anthropic/v1/messages``,
+with the model id in the body and the ``anthropic-version`` header). Neither
+uses ``InvokeModel``, Converse or the ``bedrock-mantle`` endpoint. A request
+carries a Bedrock API key as a bearer token when ``AWS_BEARER_TOKEN_BEDROCK``
+holds one, and is otherwise signed with SigV4 for the service ``bedrock``
+(:func:`_bedrock_messages_client` has why the Claude route signs for
+itself). The Responses API is authorized by ``bedrock:InvokeModel``, on the
+inference profile, its foundation models and the account's default Bedrock
+project (``arn:aws:bedrock:<region>:<account>:project/default``). A policy
+with ``Resource: "*"`` covers it; a policy scoped to model ARNs has to name
+the project (docs.aws.amazon.com/bedrock/latest/userguide/inference.html,
+read 2026-12-14). The user guide's page on the Messages API
+(.../inference-messages-api.html, read 2026-12-22) names no action for the
+``/anthropic`` route.
 
 Endpoints. A call goes to the host the spec names. Each vendor's client is
 built with that vendor's own endpoint passed in, so a base-URL variable an
 SDK would read (``OPENAI_BASE_URL``, ``ANTHROPIC_BASE_URL``,
-``ANTHROPIC_BEDROCK_BASE_URL``, ``AWS_BEDROCK_BASE_URL``,
+``ANTHROPIC_BEDROCK_MANTLE_BASE_URL``, ``AWS_BEDROCK_BASE_URL``,
 ``GOOGLE_GEMINI_BASE_URL``), set for another tool, does not move a call or
 the key that rides on it, and the headers ``ANTHROPIC_CUSTOM_HEADERS`` and
 ``OPENAI_CUSTOM_HEADERS`` name are not sent. The bedrock host is different in
 one way: its endpoint is the one the AWS SDK resolves for ``bedrock-runtime``
 (:func:`bedrock_runtime_endpoint`), so a person's own AWS configuration, a VPC
 interface endpoint or a FIPS endpoint, is honored as boto3 honors it, and so
-is ``AWS_CA_BUNDLE``. A trailing slash on that endpoint is dropped, and the
-GPT route's ``/openai/v1`` is added only where the endpoint does not end in
-it already.
+is ``AWS_CA_BUNDLE``. A trailing slash on that endpoint is dropped, and a
+route's path (``/openai/v1`` for GPT, ``/anthropic`` for Claude) is added
+only where the endpoint does not end in it already.
 
 Request. Every host gets its native structured output with the schema in
 strict mode (``output_mode='native'``), the spec's output cap, and the spec's
@@ -53,7 +60,7 @@ reasoning effort sent alone: ``output_config.effort`` for Claude with no
 ``thinking`` block, ``reasoning.effort`` for GPT with no stored response and
 no encrypted reasoning, and a thinking level for Gemini with no thought
 summaries. No ``temperature``, ``top_p`` or assistant prefill is sent; the
-Claude 5.5 models reject all three.
+Claude 5.5 and 5.6 models take no prefill and no sampling value but a default.
 
 Response. Usage is recorded first, because a refused or truncated call still
 billed tokens. Then the finish reason gates: a content filter is a
@@ -149,6 +156,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
     import httpx2
+    from anthropic import Omit
     from botocore.loaders import Loader
     from pydantic_ai.messages import ModelResponse
     from pydantic_ai.models import Model
@@ -252,6 +260,20 @@ _PUBLIC_RUNTIME_HOST = re.compile(
 #: The path of the OpenAI Responses API under a ``bedrock-runtime`` endpoint.
 _BEDROCK_OPENAI_PATH = "/openai/v1"
 
+#: The path of the Anthropic Messages API under a ``bedrock-runtime``
+#: endpoint; the SDK adds ``/v1/messages``.
+_BEDROCK_ANTHROPIC_PATH = "/anthropic"
+
+#: The Messages API version the Claude route on Bedrock asks for, in the
+#: ``anthropic-version`` header: the one the Bedrock user guide's examples
+#: for the route send (inference-messages-api.html, read 2026-12-22). The
+#: SDK's own default, which the anthropic host is sent, is a later version;
+#: this module sets none there.
+_BEDROCK_ANTHROPIC_VERSION = "2023-06-01"
+
+#: The service name a SigV4 signature for ``bedrock-runtime`` is scoped to.
+_BEDROCK_SIGNING_NAME = "bedrock"
+
 #: The settings a Bedrock client is built from, for the hint of one that cannot be.
 _BEDROCK_CLIENT_SETTINGS = (
     "ATIF_SQL_LLM_REGION, the AWS endpoint settings (AWS_ENDPOINT_URL_BEDROCK_RUNTIME, "
@@ -262,10 +284,10 @@ _BEDROCK_CLIENT_SETTINGS = (
 #: the error came out of finding credentials or signing.
 _AWS_SDK_PACKAGES = frozenset({"botocore", "boto3"})
 
-#: How each Bedrock SDK says it found no AWS credential to sign with. Neither
-#: raises a botocore error for it, so the wording is all there is.
+#: How the OpenAI SDK's Bedrock provider says it found no AWS credential to
+#: sign with. It raises no botocore error for it, so the wording is all there
+#: is. The Claude route's signer raises botocore's own ``NoCredentialsError``.
 _SDK_NO_AWS_CREDENTIALS = (
-    "Could not resolve AWS credentials",
     "Could not find credentials for Bedrock",
     "Failed to resolve AWS credentials",
 )
@@ -475,10 +497,10 @@ def _require_key(host: Host) -> str:
 def _require_aws_credentials() -> None:
     """Raise :class:`ProviderMisconfigured` unless the bedrock host has a credential.
 
-    Both Bedrock clients find their credential by themselves, a Bedrock API
-    key or the AWS default chain, and each fails in its own way when there is
-    none (a bare ``RuntimeError`` from one). Asking first gives one error
-    with the hint.
+    Each Bedrock route finds its credential when it sends, a Bedrock API
+    key or the AWS default chain (the GPT route's SDK by itself, the Claude
+    route through :func:`_sigv4_headers`), and each fails in its own way
+    when there is none. Asking first gives one error with the hint.
 
     A chain that stops on a transient error (the token service unreachable
     or throttling) has not said there is no credential. The client is built
@@ -499,7 +521,7 @@ def _require_aws_credentials() -> None:
 def _require_region(region: str | None) -> None:
     """Raise :class:`ProviderMisconfigured` when ``region`` is given and is not a Region code.
 
-    The two Bedrock SDKs treat a malformed Region differently: one refuses
+    The two Bedrock routes treat a malformed Region differently: one refuses
     it and the other signs for it and sends, to a host that does not exist
     or that answers 403. Checked here, both routes end the same way, before
     anything is resolved or sent. ``None`` leaves the Region to the AWS
@@ -612,6 +634,105 @@ def _openai_base_url(endpoint: str) -> str:
     """
     base = endpoint.rstrip("/")
     return base if base.endswith(_BEDROCK_OPENAI_PATH) else f"{base}{_BEDROCK_OPENAI_PATH}"
+
+
+def _anthropic_base_url(endpoint: str) -> str:
+    """The Anthropic Messages API's base URL under a ``bedrock-runtime`` ``endpoint``.
+
+    The path is added once, as for :func:`_openai_base_url`.
+    """
+    base = endpoint.rstrip("/")
+    return base if base.endswith(_BEDROCK_ANTHROPIC_PATH) else f"{base}{_BEDROCK_ANTHROPIC_PATH}"
+
+
+def _sigv4_headers(session: Any, region: str | None, request: httpx2.Request) -> dict[str, str]:
+    """The headers that sign ``request`` with SigV4 for ``bedrock-runtime``.
+
+    The credentials are the botocore ``session``'s, asked for on every call,
+    so temporary ones are refreshed as they expire and a failed refresh is
+    raised as botocore raises it. They are frozen before signing: several
+    calls sign at once in worker threads, and a refresh between the reads of
+    the key id, the secret and the token would sign with parts of two
+    credentials. ``region`` is the Region the signature is scoped to;
+    ``None`` takes the session's. The ``connection`` header is left out of
+    the signature, since a proxy on the way may drop it.
+    """
+    from botocore.auth import SigV4Auth
+    from botocore.awsrequest import AWSRequest
+    from botocore.exceptions import NoCredentialsError
+
+    credentials = session.get_credentials()
+    if credentials is None:
+        raise NoCredentialsError
+    headers = {name: value for name, value in request.headers.items() if name != "connection"}
+    signed = AWSRequest(
+        method=request.method, url=str(request.url), headers=headers, data=request.read()
+    )
+    scope = region or session.get_config_variable("region")
+    frozen = credentials.get_frozen_credentials()
+    SigV4Auth(frozen, _BEDROCK_SIGNING_NAME, scope).add_auth(signed)
+    return {name: value for name, value in signed.prepare().headers.items() if value is not None}
+
+
+def _bedrock_messages_client(
+    region: str | None,
+    endpoint: str,
+    timeout: Any,
+    http_client: httpx2.AsyncClient | None,
+) -> Any:
+    """The Anthropic SDK's client for the Messages API on Bedrock, sent to ``bedrock-runtime``.
+
+    The SDK has one client for the Messages API on Amazon Bedrock,
+    ``AsyncAnthropicBedrockMantle``: it posts to ``/v1/messages`` with the
+    model id in the body, decodes server-sent events, and is the class
+    pydantic-ai knows as the Bedrock Messages API. As it comes it calls the
+    ``bedrock-mantle`` endpoint and scopes its signature to that service,
+    with no argument for either name, and ``bedrock-runtime`` refuses a
+    signature scoped to another service (HTTP 401, read 2026-12-22). So the
+    client is given the ``bedrock-runtime`` base URL and told to add no
+    credential of its own (``skip_auth``), and this subclass adds one: the
+    Bedrock API key as a bearer token, or a SigV4 signature for ``bedrock``.
+
+    Skipping the SDK's own lookup also means it reads no credential
+    variable; the key is the one readiness reports
+    (:func:`~atif_models.infrastructure.readiness.host_api_key`). The class
+    closes over the key and the session, so a copy the SDK makes of the
+    client authenticates as the client does. Signing runs in a worker
+    thread, because a refresh of temporary credentials calls an AWS service.
+    """
+    from anthropic.lib.bedrock import AsyncAnthropicBedrockMantle
+
+    key = host_api_key("bedrock")
+    session = None if key else _aws_session()
+
+    class BedrockRuntimeMessagesClient(AsyncAnthropicBedrockMantle):
+        """The Bedrock Messages client, on ``bedrock-runtime`` and signed for it."""
+
+        @property
+        @override
+        def auth_headers(self) -> dict[str, str]:
+            return {"Authorization": f"Bearer {key}"} if key else {}
+
+        @property
+        @override
+        def default_headers(self) -> dict[str, str | Omit]:
+            return {**super().default_headers, "anthropic-version": _BEDROCK_ANTHROPIC_VERSION}
+
+        @override
+        async def _prepare_request(self, request: httpx2.Request) -> None:
+            if session is None:
+                return
+            signed = await anyio.to_thread.run_sync(_sigv4_headers, session, region, request)
+            request.headers.update(signed)
+
+    return BedrockRuntimeMessagesClient(
+        aws_region=region,
+        skip_auth=True,
+        base_url=_anthropic_base_url(endpoint),
+        timeout=timeout,
+        max_retries=0,
+        http_client=http_client,
+    )
 
 
 def _aws_transport(
@@ -748,23 +869,24 @@ def _openai_model(
 def _anthropic_model(
     spec: ModelSpec, region: str | None, http_client: httpx2.AsyncClient | None
 ) -> Model:
-    """Claude on Anthropic's API, or through ``InvokeModel`` on ``bedrock-runtime``."""
-    from functools import cached_property
-
+    """Claude on Anthropic's API, or on ``bedrock-runtime``'s ``/anthropic`` path."""
     from anthropic import AsyncAnthropic, DefaultAsyncHttpxClient, Timeout
-    from anthropic.lib.bedrock import AsyncAnthropicBedrock
     from pydantic_ai.models.anthropic import AnthropicModel
-    from pydantic_ai.profiles import merge_profile
-    from pydantic_ai.profiles.anthropic import AnthropicModelProfile
     from pydantic_ai.providers.anthropic import AnthropicProvider
 
     # A timeout of the client's own also keeps a call at the model's full
-    # output cap on the non-streaming route: with the SDK's default timeout
-    # the SDK refuses such a call and pydantic-ai falls back to streaming,
-    # which on Bedrock is a second IAM action
-    # (``bedrock:InvokeModelWithResponseStream``).
+    # output cap unstreamed: with the SDK's default timeout the SDK refuses
+    # such a call and pydantic-ai falls back to streaming.
     timeout = Timeout(REQUEST_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS)
-    if spec.host != "bedrock":
+    if spec.host == "bedrock":
+        endpoint, tls = _aws_transport(region, http_client)
+        client = _bedrock_messages_client(
+            region,
+            endpoint,
+            timeout,
+            DefaultAsyncHttpxClient(verify=tls) if tls else http_client,
+        )
+    else:
         # An explicit key also stops the client reading ANTHROPIC_AUTH_TOKEN,
         # a profile, or any other credential the environment offers.
         client = AsyncAnthropic(
@@ -774,49 +896,8 @@ def _anthropic_model(
             max_retries=0,
             http_client=http_client,
         )
-        _drop_environment_headers(client, "ANTHROPIC_CUSTOM_HEADERS", spec.host)
-        return AnthropicModel(spec.model_id, provider=AnthropicProvider(anthropic_client=client))
-
-    class BedrockClaudeModel(AnthropicModel):
-        """``AnthropicModel`` for a registry model on Bedrock, with native output left on.
-
-        pydantic-ai switches native structured output off for some Claude
-        models on the Bedrock client, by name prefix, after it has applied
-        any ``profile=`` argument, so only a subclass can switch it back.
-        Its prefix ``claude-fable-5`` covers Claude Fable 5.2, which does
-        take ``output_config.format`` through ``InvokeModel`` (answered with
-        schema-valid JSON in us-east-1 on 2026-12-14). Every Claude model
-        the registry gives a Bedrock id has answered such a call, so the
-        flag is on for all of them.
-        """
-
-        @cached_property
-        @override
-        def profile(self) -> AnthropicModelProfile:
-            return cast(
-                "AnthropicModelProfile",
-                merge_profile(
-                    super().profile, AnthropicModelProfile(supports_json_schema_output=True)
-                ),
-            )
-
-    endpoint, tls = _aws_transport(region, http_client)
-    bedrock_client = AsyncAnthropicBedrock(
-        aws_region=region,
-        base_url=endpoint,
-        timeout=timeout,
-        max_retries=0,
-        http_client=DefaultAsyncHttpxClient(verify=tls) if tls else http_client,
-    )
-    _drop_environment_headers(bedrock_client, "ANTHROPIC_CUSTOM_HEADERS", spec.host)
-    if not bedrock_client.api_key:
-        # The SDK takes an empty AWS_BEARER_TOKEN_BEDROCK for a key and sends
-        # an empty bearer. Readiness counts an empty variable as unset, and so
-        # does the OpenAI SDK, so the request is signed instead.
-        bedrock_client.api_key = None
-    return BedrockClaudeModel(
-        spec.model_id, provider=AnthropicProvider(anthropic_client=bedrock_client)
-    )
+    _drop_environment_headers(client, "ANTHROPIC_CUSTOM_HEADERS", spec.host)
+    return AnthropicModel(spec.model_id, provider=AnthropicProvider(anthropic_client=client))
 
 
 def _google_model(spec: ModelSpec, http_client: httpx2.AsyncClient | None) -> Model:
@@ -885,13 +966,16 @@ def _raised_inside_aws_sdk(exc: BaseException) -> bool:
     ``credential_process`` program that is missing is the ``FileNotFoundError``
     of the process it tried to start, and output it cannot parse is a JSON
     error. Such an error is no class of botocore's, and its traceback passes
-    through the frames of botocore, or of boto3, which one Bedrock SDK asks
-    for credentials.
+    through the frames of botocore or of boto3, or through
+    :func:`_sigv4_headers`, which does nothing but ask botocore for the
+    credentials and sign with them.
     """
     step = exc.__traceback__
     while step is not None:
         module = str(step.tb_frame.f_globals.get("__name__", ""))
         if module.partition(".")[0] in _AWS_SDK_PACKAGES:
+            return True
+        if step.tb_frame.f_code is _sigv4_headers.__code__:
             return True
         step = step.tb_next
     return False
@@ -901,7 +985,10 @@ def _bedrock_error_code(exc: BaseException) -> str | None:
     """The Bedrock error code of a failed request, when the response names one.
 
     Bedrock sends the code in the ``x-amzn-errortype`` header, as
-    ``Code:namespace``, on the ``InvokeModel`` route. A response with no such
+    ``Code:namespace``, where a response carries one. The errors read off
+    the ``/anthropic`` route on 2026-12-22 (HTTP 400, 401, 403 and 500)
+    carried none: they are the Messages API's own error objects, which
+    pydantic-ai classifies by status and type. A response with no such
     header and HTTP 424 is ``ModelErrorException``, the one error Bedrock
     gives that status.
     """
@@ -917,7 +1004,7 @@ def _aws_resolution_failure(exc: BaseException) -> tuple[str, bool] | None:
     """What went wrong while the AWS SDK found or refreshed credentials, behind ``exc``.
 
     ``(class name, transient)``, or ``None`` when ``exc`` is no such failure.
-    Neither Bedrock SDK calls Bedrock through botocore; both use it to find
+    Neither Bedrock route calls Bedrock through botocore; both use it to find
     and refresh credentials and to sign. So the chain of causes is read for,
     in order of what says most:
 
@@ -1396,7 +1483,7 @@ class PydanticAiStructuredProvider:
         the cost ceiling and the usage line. A host can leave out all of its
         usage, or the input alone. What is known is the text that went out
         and the text that came back. Each is measured in UTF-8 bytes and
-        divided by the smaller of the model's measured characters per token
+        divided by the smaller of the model's characters per token
         and :data:`_ESTIMATE_BYTES_PER_TOKEN`: a character count would
         under-count kanji and kana, which run about a token each, some three
         times over. A side the host did report is kept as it is.

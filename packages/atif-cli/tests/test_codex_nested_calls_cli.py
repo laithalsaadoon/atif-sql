@@ -20,7 +20,7 @@ import pytest
 from atif_cli.app import materialize, query
 from atif_cli.output import OutputFormat
 
-_SESSION_ID = "01a11e48-ecd5-7e10-8d09-43926dcfdcc9"
+_SESSION_ID = "01000000-0000-7000-8000-000000000000"
 _TOKENS = {
     "input_tokens": 100,
     "cached_input_tokens": 0,
@@ -31,7 +31,7 @@ _TOKENS = {
 
 def _item(item: dict[str, Any]) -> dict[str, Any]:
     return {
-        "timestamp": "2026-10-09T01:31:00.300Z",
+        "timestamp": "2026-10-09T12:00:02.300Z",
         "type": "event_msg",
         "payload": {"type": "item_completed", "turn_id": "turn-1", "item": item},
     }
@@ -40,22 +40,22 @@ def _item(item: dict[str, Any]) -> dict[str, Any]:
 def _records() -> list[dict[str, Any]]:
     return [
         {
-            "timestamp": "2026-10-09T01:30:58.000Z",
+            "timestamp": "2026-10-09T12:00:00.000Z",
             "type": "session_meta",
             "payload": {"id": _SESSION_ID, "cwd": "/home/alice/proj", "cli_version": "0.160.1"},
         },
         {
-            "timestamp": "2026-10-09T01:30:58.100Z",
+            "timestamp": "2026-10-09T12:00:00.100Z",
             "type": "event_msg",
             "payload": {"type": "task_started", "turn_id": "turn-1"},
         },
         {
-            "timestamp": "2026-10-09T01:30:58.200Z",
+            "timestamp": "2026-10-09T12:00:00.200Z",
             "type": "turn_context",
             "payload": {"turn_id": "turn-1", "model": "gpt-6-astra"},
         },
         {
-            "timestamp": "2026-10-09T01:30:58.500Z",
+            "timestamp": "2026-10-09T12:00:00.500Z",
             "type": "response_item",
             "payload": {
                 "type": "message",
@@ -64,14 +64,14 @@ def _records() -> list[dict[str, Any]]:
             },
         },
         {
-            "timestamp": "2026-10-09T01:31:00.000Z",
+            "timestamp": "2026-10-09T12:00:02.000Z",
             "type": "response_item",
             "payload": {
                 "type": "custom_tool_call",
                 "status": "completed",
                 "call_id": "call_exec",
                 "name": "exec",
-                "input": "text(await tools.mcp__chora__db_query({sql:'SELECT x'}));",
+                "input": "text(await tools.mcp__store__db_query({sql:'SELECT x'}));",
                 "internal_chat_message_metadata_passthrough": {"turn_id": "turn-1"},
             },
         },
@@ -79,7 +79,7 @@ def _records() -> list[dict[str, Any]]:
             {
                 "type": "McpToolCall",
                 "id": "exec-m1",
-                "server": "chora",
+                "server": "store",
                 "tool": "db_query",
                 "arguments": {"sql": "SELECT x"},
                 "status": "failed",
@@ -100,7 +100,7 @@ def _records() -> list[dict[str, Any]]:
             }
         ),
         {
-            "timestamp": "2026-10-09T01:31:00.500Z",
+            "timestamp": "2026-10-09T12:00:02.500Z",
             "type": "response_item",
             "payload": {
                 "type": "custom_tool_call_output",
@@ -109,7 +109,7 @@ def _records() -> list[dict[str, Any]]:
             },
         },
         {
-            "timestamp": "2026-10-09T01:31:00.600Z",
+            "timestamp": "2026-10-09T12:00:02.600Z",
             "type": "event_msg",
             "payload": {
                 "type": "token_count",
@@ -117,7 +117,7 @@ def _records() -> list[dict[str, Any]]:
             },
         },
         {
-            "timestamp": "2026-10-09T01:31:01.000Z",
+            "timestamp": "2026-10-09T12:00:03.000Z",
             "type": "response_item",
             "payload": {
                 "type": "message",
@@ -135,7 +135,7 @@ def test_nested_calls_are_tool_call_and_result_rows(
     monkeypatch.delenv("ATIF_SQL_CORPUS_ROOT", raising=False)
     day_dir = tmp_path / "sessions" / "2026" / "10" / "09"
     day_dir.mkdir(parents=True)
-    rollout = day_dir / f"rollout-2026-10-09T01-30-58-{_SESSION_ID}.jsonl"
+    rollout = day_dir / f"rollout-2026-10-09T12-00-00-{_SESSION_ID}.jsonl"
     rollout.write_text("\n".join(json.dumps(record) for record in _records()) + "\n")
     stale = time.time_ns() - 3_600 * 1_000_000_000
     os.utime(rollout, ns=(stale, stale))
@@ -161,7 +161,7 @@ def test_nested_calls_are_tool_call_and_result_rows(
         {
             "tool_use_id": "call_exec",
             "tool_name": "exec",
-            "tool_input": '{"input":"text(await tools.mcp__chora__db_query({sql:\'SELECT x\'}));"}',
+            "tool_input": '{"input":"text(await tools.mcp__store__db_query({sql:\'SELECT x\'}));"}',
             "is_error": True,
             "exit_code": 2,
         },
@@ -174,7 +174,7 @@ def test_nested_calls_are_tool_call_and_result_rows(
         },
         {
             "tool_use_id": "exec-m1",
-            "tool_name": "mcp__chora__db_query",
+            "tool_name": "mcp__store__db_query",
             "tool_input": '{"sql":"SELECT x"}',
             "is_error": True,
             "exit_code": None,

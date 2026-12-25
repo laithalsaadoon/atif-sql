@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 
 import { agentPage, inSmallBundle, productPages, treeIndex } from "../src/lib/content-tree.js"
+import { TABLE_BUNDLES, unpadTables } from "../src/lib/llms-tables.js"
 import { pageSlug, twinOf } from "../src/lib/markdown-links.js"
 import { SITE_BASE, SITE_ORIGIN } from "../src/lib/repo.js"
 
@@ -40,6 +41,15 @@ const base = SITE_BASE.replace(/\/$/, "")
  * to the site lands in the bundle unless `src/lib/llms-patterns.json` leaves it out, and without
  * a ceiling that file grows unseen. When this fails, shorten what tipped it, or decide whether a
  * page belongs in the bundle, before raising the number.
+ *
+ * It measured 463,714 bytes on 2026-12-23, with the CLI reference describing `ingest` and the
+ * views reference the five views of the ATIF v2 spine: no page was added, and the ceiling did not
+ * move. What moved is the padding. The bundle's tables were padded to their widest cells, which
+ * was 131,136 of the bytes that build would otherwise have had, and `src/lib/llms-tables.ts` now
+ * takes the padding out of both bundles. The first build with the spine views measured 760,857
+ * bytes, because one column type is 3,479 characters long and padded every row of its table to
+ * that width; the views reference prints a long nested type by its outer shape as well
+ * (`scripts/docs_views_reference.py`).
  */
 const SMALL_BUNDLE_MAX_BYTES = 580_000
 
@@ -135,6 +145,15 @@ describe("the llms bundles", () => {
     expect(bytes).toBeLessThanOrEqual(SMALL_BUNDLE_MAX_BYTES)
     // Smaller than the complete bundle by more than a rounding error, or the name is wrong.
     expect(bytes).toBeLessThan(Buffer.byteLength(readDist("llms-full.txt")) / 2)
+  })
+
+  it("carry no table padded to its widest cells", () => {
+    // The rewrite changes nothing the second time, so a bundle it would still change was not
+    // rewritten: the integration is missing, or the plugin writes a file it does not know.
+    for (const name of TABLE_BUNDLES) {
+      const bundle = readDist(name)
+      expect(unpadTables(bundle) === bundle, `${name} holds a padded table`).toBe(true)
+    }
   })
 })
 

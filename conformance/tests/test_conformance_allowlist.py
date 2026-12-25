@@ -235,11 +235,11 @@ class TestClaudeCodeInventory:
         inventory.observe({"type": "user", "version": "2.1.400"}, "b.jsonl")
         inventory.observe({"type": "user", "version": "2.1.400"}, "b.jsonl")
         inventory.observe({"type": "user", "version": "2.1.400"}, "c.jsonl")
-        inventory.observe({"type": "user", "version": "2.1.355"}, "c.jsonl")
+        inventory.observe({"type": "user", "version": "2.1.358"}, "c.jsonl")
         inventory.observe({"type": "user", "version": _CLAUDE.verified_through}, "d.jsonl")
         diff = diff_inventory(inventory, _CLAUDE)
         assert [entry.to_json() for entry in diff.new_cli_versions] == [
-            {"version": "2.1.355", "files": 1, "example": "c.jsonl"},
+            {"version": "2.1.358", "files": 1, "example": "c.jsonl"},
             {"version": "2.1.400", "files": 2, "example": "b.jsonl"},
         ]
         assert diff.new_cli_versions[1].sources == ("b.jsonl", "c.jsonl")
@@ -356,7 +356,7 @@ class TestScanner:
         root = tmp_path / "projects"
         session = _write(
             root / "-proj" / "s1.jsonl",
-            json.dumps({"type": "user", "version": "2.1.355"}),
+            json.dumps({"type": "user", "version": "2.1.358"}),
             "",
             "[1, 2]",
             '{"type": "holo-fra',
@@ -376,7 +376,7 @@ class TestScanner:
         diff = diff_inventory(inventory, _CLAUDE)
         assert _names(diff.new_types) == [("record_types", "holo-frame")]
         assert diff.new_types[0].example == str(session)
-        assert [entry.version for entry in diff.new_cli_versions] == ["2.1.355"]
+        assert [entry.version for entry in diff.new_cli_versions] == ["2.1.358"]
 
     def test_a_file_that_vanished_is_counted_apart_and_the_scan_goes_on(
         self, tmp_path: Path
@@ -456,6 +456,41 @@ class TestBelowTheFirstLevel:
             ("info", "total_token_usage"),
         }
         assert codex["response_item/reasoning"] == (("summary[]",),)
+        assert codex["line"] == (("images[]",),)
+
+    def test_a_codex_line_that_lists_stored_images_is_known_on_three_record_types(self) -> None:
+        image = {"pointer": "/payload/a", "digest": "0" * 64, "prefix": "", "dimensions": [1, 1]}
+        diff = _codex_diff(
+            {"type": "response_item", "payload": {"type": "message"}, "images": [image]},
+            {"type": "event_msg", "payload": {"type": "item_completed"}, "images": [image]},
+            {"type": "compacted", "payload": {"message": "made up"}, "images": [image]},
+        )
+        assert _keys(diff) == []
+
+    def test_the_list_on_another_record_type_is_a_new_key(self) -> None:
+        diff = _codex_diff({"type": "turn_context", "payload": {}, "images": []})
+        assert _keys(diff) == [("top_level_keys", "turn_context", "images")]
+
+    def test_a_renamed_member_of_a_stored_image_names_the_line_scope(self) -> None:
+        diff = _codex_diff(
+            {
+                "type": "response_item",
+                "payload": {"type": "message"},
+                "images": [{"pointer": "/payload/a", "hash": "0" * 64, "prefix": ""}],
+            }
+        )
+        assert _keys(diff) == [("nested_keys", "line.images[]", "hash")]
+
+    @pytest.mark.parametrize("images", ["made up", 3, ["made up"], [7]])
+    def test_a_stored_image_list_of_another_kind_is_reported(self, images: object) -> None:
+        diff = _codex_diff(
+            {"type": "response_item", "payload": {"type": "message"}, "images": images}
+        )
+        found = _keys(diff)
+        assert found, "a value of another kind than the conversion counts is never silent"
+        assert {(section, scope) for section, scope, _key in found} == {
+            ("nested_keys", "line.images[]")
+        }
 
     def test_a_new_key_of_a_claude_code_message_names_the_message(self) -> None:
         diff = _claude_diff(

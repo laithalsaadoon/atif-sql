@@ -651,7 +651,7 @@ def run_lexical(
     """
     import duckdb
 
-    from atif_cli.app import registered_connection
+    from atif_cli.app import fail_if_sessions_refused, registered_connection
     from atif_cli.duck_errors import classify_duckdb_error
     from atif_cli.text_index import text_index_layout, warn_if_behind
     from atif_duck.infrastructure.text_search import unavailable
@@ -685,6 +685,7 @@ def run_lexical(
         columns, rows = as_hybrid_rows(columns, rows)
         ranking = ranking_text(SearchMode.LEXICAL, why=NO_DENSE_ARM)
     emit_hits(request, columns, rows, fmt, ranking=ranking, pool=pool)
+    fail_if_sessions_refused("search", registered.refused_session_ids, fmt)
 
 
 __all__ = [

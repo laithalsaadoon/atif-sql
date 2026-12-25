@@ -9,8 +9,12 @@ Commands (`docs/CONTRACT.md` §CLI plus the wave-2 additions in
 `docs/CONTRACT-V2.md`):
 
 ```
-atif-sql convert <session.jsonl>       # one-shot convert+audit (+edges.jsonl
-                                       #   next to --trajectory-out)
+atif-sql convert <session.jsonl> [--to atif|atif-events|atif-v1]
+                                       # one transcript to an ATIF document on
+                                       #   stdout (+edges.jsonl next to
+                                       #   --trajectory-out); writes no corpus
+atif-sql export <session> [--to atif|atif-events|atif-v1] [-o FILE]
+                                       # one stored session as an ATIF document
 atif-sql materialize [--force] [--quiesce-seconds N]
                      [--source-root P] [--corpus-root P]
                      [--sessions id,id]   # contract-compatible extension:
@@ -34,7 +38,7 @@ atif-sql cron install | status         # print the refresh crontab block, or
 atif-sql lake rebuild | verify | status | compact
                                        # build, check, report on, and compact
                                        #   the DuckLake every query reads
-atif-sql corpus slim [--no-dry-run]    # convert a corpus to the compressed
+atif-sql corpus slim [--no-dry-run]    # compress a corpus into the current
                                        #   layout; a dry run by default
 ```
 

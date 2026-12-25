@@ -58,7 +58,6 @@ exclude_path = [
   # them keeps a local `lychee` run agreeing with the CI run.
   "^docs/\\.packets/",
   "^docs/parity/",
-  "^\\.erpaval/",
   # Experiment outputs are gitignored (`experiments/**/out/`) and no gate owns
   # them — `mise run check` and pytest's `testpaths` both skip the directory.
   "^experiments/.*/out/",

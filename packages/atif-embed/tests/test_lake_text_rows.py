@@ -16,14 +16,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
 
 import pytest
-from embed_fixtures import FakeEmbedder
+from embed_fixtures import FakeEmbedder, fixture_text_rows
 
 from atif_embed.application.embed import run_backfill
 from atif_embed.application.prune import prune_orphans
 from atif_embed.domain.discovery import PendingSelection
 from atif_embed.domain.ports import LakePosition, LakeStepSnapshot, LakeStepsPort
 from atif_embed.domain.text_stamp import text_hash
-from atif_embed.infrastructure.corpus_text_rows import MIN_TEXT_CHARS, DuckDbTextRows
+from atif_embed.infrastructure.corpus_text_rows import MIN_TEXT_CHARS
 from atif_embed.infrastructure.lake_text_rows import (
     LAKE_WATERMARK_FILE,
     WATERMARK_VERSION,
@@ -168,7 +168,7 @@ class TestSelection:
     def test_the_corpus_reader_and_the_lake_reader_share_the_rules(
         self, corpus_root: Path, tmp_path: Path
     ) -> None:
-        corpus = [(p.uuid, p.text) for p in DuckDbTextRows().iter_unembedded(corpus_root)]
+        corpus = [(p.uuid, p.text) for p in fixture_text_rows().iter_unembedded(corpus_root)]
         lake = FakeLake(rows=corpus + corpus[:1])
         rows, _ = _reader(tmp_path, lake)
         assert _uuids(rows) == [uuid for uuid, _ in corpus]

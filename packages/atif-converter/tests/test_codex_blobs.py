@@ -30,7 +30,7 @@ from atif_converter.application.convert_codex import convert_codex_and_audit
 from atif_converter.domain.blobs import BlobCollector, BlobIndex, extract_codex_blobs
 from atif_converter.domain.codex_conversion import convert_codex_records
 
-_TS = "2026-09-11T17:27:02.{:03d}Z"
+_TS = "2026-09-11T12:00:02.{:03d}Z"
 _PLACEHOLDER = re.compile(r"\[image sha256:(?P<sha>[0-9a-f]{64}) (?P<media>\S+) (?P<n>\d+) bytes\]")
 
 _READ_B64 = base64.b64encode(READ_PNG).decode()

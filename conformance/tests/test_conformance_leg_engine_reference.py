@@ -266,21 +266,18 @@ class TestRows:
         assert report.exit_code == EXIT_PASS
 
     @pytest.mark.parametrize(
-        ("member", "value", "error"),
-        [
-            ("prompt_tokens", "many", "ConversionException"),
-            ("prompt_tokens", {"input": 1200}, "ConversionException"),
-        ],
+        ("member", "value"),
+        [("prompt_tokens", "many"), ("prompt_tokens", {"input": 1200})],
     )
-    def test_a_field_the_columnar_schema_cannot_type_is_reference_load_drift(
+    def test_a_field_the_loader_cannot_type_is_reference_load_drift(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         locked: ReferenceSet,
         member: str,
         value: Any,
-        error: str,
     ) -> None:
+        """The lake's writers skip a session they cannot load; over a reference set that is drift."""
         documents = copy.deepcopy(dict(locked.trajectories))
         agent_step = next(step for step in documents[_FULL]["steps"] if "metrics" in step)
         agent_step["metrics"][member] = value
@@ -295,9 +292,14 @@ class TestRows:
         load = rows["reference-load"]
         assert load.status is Status.DRIFT
         (line,) = load.evidence
-        assert line.startswith(f"a release that changed a type: the lake did not load: {error}")
+        assert line.startswith(
+            "a release that changed a type: the lake did not load: the rebuild refused session "
+            f"{_FULL}: trajectory.atif.jsonl: not an ATIF document the SDK can read: "
+            "ValidationError"
+        )
         assert [fix.file for fix in load.fix_here] == [
-            f"{_DUCK}/infrastructure/columnar.py",
+            f"{_DUCK}/infrastructure/atif_documents.py",
+            f"{_DUCK}/domain/spine_rows.py",
             f"{_DUCK}/domain/lake.py",
             f"{_DUCK}/domain/raw_readers.py",
         ]

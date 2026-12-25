@@ -240,7 +240,7 @@ def describe(
 
     import duckdb
 
-    from atif_cli.app import registered_connection
+    from atif_cli.app import fail_if_sessions_refused, registered_connection
     from atif_cli.duck_errors import classify_duckdb_error
 
     with registered_connection(
@@ -273,8 +273,9 @@ def describe(
     }
     if resolve_format(fmt) is OutputFormat.TABLE:
         _emit_table(report)
-        return
-    emit_json(report, fmt)
+    else:
+        emit_json(report, fmt)
+    fail_if_sessions_refused("describe", catalog.refused_session_ids, fmt)
 
 
 __all__ = [

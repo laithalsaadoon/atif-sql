@@ -21,6 +21,8 @@ two CI tests in ``tests/test_duck_views.py``:
 
 from __future__ import annotations
 
+from atif_duck.domain.spine import SPINE_TABLE_NAMES, SPINE_TABLES, SPINE_VIEW_NAMES
+
 # Business-level views emitted by ``atif_duck.infrastructure.registry``.
 # The raw readers (``v_raw_trajectories``, ``v_raw_edges``,
 # ``v_raw_loss_reports``, ``v_raw_meta``) are deliberately absent: they
@@ -50,6 +52,22 @@ VIEW_NAMES: tuple[str, ...] = (
     "user_steps",
     "human_turns",
     "session_outcomes",
+    # The ATIF v2 spine, the lake's base tables: ``atif_sessions``,
+    # ``atif_trajectories``, ``atif_steps``, ``atif_actions``,
+    # ``atif_extensions``. Their columns are not written here: they come from
+    # the DDL generated from upstream's warehouse projection.
+    *SPINE_VIEW_NAMES,
+)
+
+#: The column a spine view ends with: the lake's own key for the session,
+#: which is ``session_id`` in every other view. A v2 document may leave its
+#: ``session_id`` out, so the spine's own ``session_id`` column can be NULL.
+SPINE_SESSION_KEY_COLUMN: str = "lake_session_id"
+
+#: The two columns every spine view carries after upstream's.
+SPINE_VIEW_TRAILING_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("corpus", "VARCHAR"),
+    (SPINE_SESSION_KEY_COLUMN, "VARCHAR"),
 )
 
 # Hand-maintained column schema for every view in :data:`VIEW_NAMES`.
@@ -319,6 +337,13 @@ VIEW_SCHEMA: dict[str, tuple[tuple[str, str], ...]] = {
         ("interrupts", "BIGINT"),
         ("reviewer_blocks", "BIGINT"),
     ),
+    **{
+        SPINE_TABLES[name].view: (
+            *SPINE_TABLES[name].document_columns,
+            *SPINE_VIEW_TRAILING_COLUMNS,
+        )
+        for name in SPINE_TABLE_NAMES
+    },
 }
 
 # The core macros: the ones ``register_macros`` creates over the
@@ -644,6 +669,37 @@ TABLE_MACRO_NAMES: frozenset[str] = frozenset(
 # ---------------------------------------------------------------------------
 
 DESCRIPTIONS: dict[str, str] = {
+    # -- the ATIF v2 spine --------------------------------------------------
+    "atif_sessions": (
+        "ATIF v2 spine: one row per session record a document carried (a standalone "
+        "run has none). The lake's base table, in the columns of ATIF's warehouse "
+        "projection; rows only when the query reads the lake."
+    ),
+    "atif_trajectories": (
+        "ATIF v2 spine: one row per trajectory: a root run, a subagent, a fork, a "
+        "retry. parent_trajectory_id, parent_reason and trajectory_depth are the "
+        "lineage; agent and environments are structs. Rows only when the query reads "
+        "the lake."
+    ),
+    "atif_steps": (
+        "ATIF v2 spine: one row per step, keyed (trajectory_id, step_id). step_id "
+        "restarts in every trajectory; the steps view numbers a session's steps as "
+        "one sequence. content is the list of typed parts and content_text their "
+        "text joined. Rows only when the query reads the lake."
+    ),
+    "atif_actions": (
+        "ATIF v2 spine: one row per action (a tool call with its output), keyed "
+        "(trajectory_id, action_id), action_index its place in the step. "
+        "canonical.type names the kind of call across agents (shell_command, "
+        "file_read, subagent, ...), and action_id is tool_calls.tool_use_id. Rows "
+        "only when the query reads the lake."
+    ),
+    "atif_extensions": (
+        "One row per top-level extension record of an ATIF v2 document, keyed by "
+        "namespace, plus one per value the typed spine tables have no column for "
+        "(namespace io.github.laithalsaadoon.atif-sql.unmapped). Rows only when the "
+        "query reads the lake."
+    ),
     # -- core views ---------------------------------------------------------
     "sessions": (
         "One row per materialized session: which agent wrote it, timing, step "
@@ -661,7 +717,8 @@ DESCRIPTIONS: dict[str, str] = {
     "messages": "Raw-record identity from edges.jsonl: uuid, parent_uuid, type, timestamp.",
     "tool_calls": "One row per tool call: tool_name plus JSON tool_input.",
     "tool_results": (
-        "One row per tool result; join tool_calls USING (tool_use_id). is_error is "
+        "One row per tool result; join tool_calls USING (session_id, tool_use_id): a "
+        "call id names one call of its session, not of the corpus. is_error is "
         "the flag the agent recorded, exit_code the process exit code where the "
         "transcript states one (Claude Code states it only for a failed Bash call), "
         "interrupted is Bash's interrupted flag; NULL means not stated. Inline images "
@@ -680,7 +737,7 @@ DESCRIPTIONS: dict[str, str] = {
     "subagents": (
         "One row per subagent a session spawned: its type, description, and the "
         "Task/Agent call that spawned it (parent_tool_call_id joins tool_calls."
-        "tool_use_id; link_source says whether the agent-*.meta.json sidecar or the "
+        "tool_use_id within the session; link_source says whether the agent-*.meta.json sidecar or the "
         "call's own result supplied it), plus the span and count of its steps. A "
         "Codex sub-agent is a session of its own: its row has the session that "
         "spawned it in session_id (the direct parent, which for a nested sub-agent "
@@ -710,7 +767,8 @@ DESCRIPTIONS: dict[str, str] = {
         "(subtype is the item type; payload.item holds the item). payload is the "
         "record body, cut to 8 KB (payload_bytes = original size, "
         "payload_truncated says whether it was cut). ts is NULL for cost-state and "
-        "mode rows; order by seq. parent_uuid joins steps.source_uuids."
+        "mode rows; order by seq. parent_uuid joins steps.source_uuids, or "
+        "atif_actions.event_ids when its record is a tool result's."
     ),
     "message_embeddings": "Step embeddings from the Lance store: uuid, model, dim, vector.",
     "user_steps": (
@@ -732,8 +790,10 @@ DESCRIPTIONS: dict[str, str] = {
         "Estimated USD cost of one session from token counts and pricing, as "
         "(est_cost_usd, priced_steps, unpriced_steps). est_cost_usd covers the "
         "PRICED steps only — trust it only when unpriced_steps = 0. Both counts "
-        "cover agent steps; user turns carry no model and are excluded. Cache "
-        "reads are charged at zero, so the estimate is a lower bound."
+        "cover agent steps; user turns carry no model and are excluded, and so "
+        "is a step from the model <synthetic> (an API error or an interruption "
+        "notice Claude Code wrote itself). Cache reads are charged at zero, so "
+        "the estimate is a lower bound."
     ),
     "tool_rank": "Tool call counts over the last N days, most used first.",
     "todo_velocity": "Completed-to-distinct-subject todo ratio for one session.",
@@ -938,24 +998,38 @@ DESCRIPTIONS: dict[str, str] = {
 # Anthropic's published pricing page. The ``cost_estimate`` macro LEFT JOINs
 # step models against this table with a dated-suffix-stripping prefix match; a
 # model absent here is counted in that macro's ``unpriced_steps`` rather than
-# silently dropped, so omitting an unpriceable model understates nothing — it
-# just declares itself.
+# silently dropped (but for ``<synthetic>``, which names no model call), so
+# omitting an unpriceable model understates nothing: it just declares itself.
 #
 # Base input/output rates only: prompt-cache write and read multipliers (1.25x
 # / 2x / 0.1x of base input) are NOT modeled, matching the macro's formula,
 # which charges uncached input at the base rate and leaves cache reads free.
+#
+# The table holds every bare Claude id the converter's vendored price table
+# holds but ``claude-mythos-preview``, at that table's base rates, and
+# packages/atif-cli/tests/test_price_tables_agree.py fails when the two
+# differ, so a bare Claude id the converter learns to price gets its row here
+# in the same change. Claude Haiku 5.5 is priced by prompt length; its row is
+# the rate for a prompt of up to 100,000 tokens, so a longer one is under-charged.
 DEFAULT_PRICING: dict[str, tuple[float, float]] = {
+    "claude-fable-5-2": (8.0, 40.0),
+    "claude-mythos-5-2": (8.0, 40.0),
     "claude-fable-5": (10.0, 50.0),
     "claude-mythos-5": (10.0, 50.0),
+    "claude-mythos-5-1": (10.0, 50.0),
     "claude-fable-5-1": (10.0, 50.0),
+    "claude-opus-5-6": (4.0, 20.0),
     "claude-opus-5-5": (4.0, 20.0),
     "claude-opus-5": (5.0, 25.0),
     "claude-opus-4-8": (5.0, 25.0),
     "claude-opus-4-7": (5.0, 25.0),
     "claude-opus-4-6": (5.0, 25.0),
     "claude-opus-4-5": (5.0, 25.0),
+    "claude-sonnet-5-6": (2.0, 10.0),
     "claude-sonnet-5": (2.0, 10.0),
+    "claude-sonnet-5-5": (2.0, 10.0),
     "claude-sonnet-4-6": (3.0, 15.0),
     "claude-sonnet-4-5": (3.0, 15.0),
+    "claude-haiku-5-5": (0.1, 0.5),
     "claude-haiku-4-5": (1.0, 5.0),
 }

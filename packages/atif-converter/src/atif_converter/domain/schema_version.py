@@ -225,12 +225,198 @@ History:
   session or a Codex rollout writes, so no trajectory, edge, session event or
   loss report changes: the one byte that moves is the release ``meta.json``
   names.
+* 20: the price table prices the Amazon Bedrock inference profile ids of Claude
+  Opus 5.6 and Sonnet 5.6: the ``global.``, ``us.`` and ``us-gov.`` profiles of
+  ``anthropic.claude-opus-5-6`` and ``anthropic.claude-sonnet-5-6``, and
+  ``in.anthropic.claude-sonnet-5-6``, from the AWS Price List's rows for
+  us-east-1, ap-south-1 and the two AWS GovCloud (US) Regions (seven local
+  overrides, until a litellm release carries the entries). A step that names
+  one gains ``metrics.cost_usd`` where it had none, with the
+  ``litellm_estimate+local_overrides`` label, and its session gains
+  ``total_cost_usd``. No other model's rate changes. The profile-less ids
+  (``anthropic.claude-opus-5-6``, ``anthropic.claude-sonnet-5-6``) stay
+  unpriced.
+* 21: the corpus stores what the ATIF v2 emitters write. A session's stored
+  document is ``trajectory.atif.jsonl``, one ATIF v2 trajectories document
+  that the official ``atif`` SDK consolidates from the events the emitters
+  map each raw record to, in place of the ATIF v1.7 ``trajectory.json``:
+  every byte of it is new.
+
+  The keys of a session. Each step states its number in the session
+  (``session_step_id``) and, where it is not its first event id, the record
+  it is keyed by (``primary_uuid``), by the rule the ATIF v1 conversion of
+  this release follows, so a session converted again keeps its
+  ``steps.step_id``, ``source_uuids[0]``, embedding keys and ``tool_use_id``
+  wherever both conversions make the step, and the step reads the same
+  text; ``packages/atif-cli/tests/test_key_stability.py`` holds this on every
+  fixture and lists what is not kept. Where a model call ends inside what
+  the ATIF v1 conversion read as one step (a Codex turn none of whose
+  responses a usage record or a ``token_count`` event ends; a Claude Code
+  response on two sibling paths), the document holds that step as several
+  steps that state one number, and the step-level relations read them as
+  the one step: its ``message`` is every part's text joined by a blank line
+  in session order, its ``source_uuids`` every part's records, each of its
+  token columns the sum over the parts that state it, and its ``ts``,
+  ``model_name`` and ``llm_call_count`` the first part's, so the step is
+  counted once. One difference of text stays: the ``[image sha256:...]``
+  line the v1 conversion ended a prompt's text with is not text (the image
+  is the step's ``images`` entry). A step the emitters do not make leaves
+  its number unused: a stored reference to it finds nothing, and the
+  embedding store's row for it is an orphan. ``search`` joins a hit to its
+  step, so it returns no orphan, and no ``embed`` run removes one until
+  ``atif-sql embed --prune-orphans --no-dry-run`` does. A session last
+  converted by an earlier release whose step rules differed (a Codex session
+  stored by 0.8.0 or earlier is the known case) can read other step numbers,
+  as after any conversion by a newer converter: a step's primary uuid is
+  kept, so ``read --uuid`` still finds it, and an
+  ``atif://<corpus>/<session>#<from>-<to>`` reference made before the
+  upgrade should be checked. A step the ATIF v1
+  conversion made none of (an API error, a compaction record with no
+  summary, a result that names neither a call nor a tool, the calls and
+  results only a Claude Code record with a repeated ``uuid`` holds, a Codex
+  ``compacted`` or ``error`` record, a Codex response with no item a step is
+  made of, a Codex response that is only calls no output answers) states no
+  number: it is a row of ``atif_steps`` and of no step-level view. Every
+  other step that holds text or a call states its number, whichever events
+  the consolidator makes the step of: a step that comes out of the
+  consolidation with none takes the number and the primary record of the
+  first of its events, else of its calls, whose record the numbered list
+  has. So an output that answers no call is a numbered step, a response
+  keeps its number when usage with no items or a record with no number is
+  written onto its step, a Codex call whose ``call_id`` is used again
+  before its output is in the step of that output, and a script's own call
+  is of the script's step. Two shapes leave a number the ATIF v1 conversion
+  gave stated by no step, and lose no text and no call. A Codex message
+  that is not the assistant's, written between a call and that call's
+  output: the v1 conversion made the call a step of its own after the
+  message, and the call is an action of its response's step, so
+  ``tool_calls.step_id`` and ``tool_results.step_id`` read that step's
+  number. And two Claude Code assistant records with no ``message.id`` that
+  continue from one record while the first states no stop reason: the
+  second states the first's number, and the step-level relations read both
+  under it, their texts joined by a blank line (with a ``message.id``, which
+  Claude Code writes, each keeps its own). Also not kept: the record id of a second result for an
+  answered call, or of a fork's copy of one, is in no step; a Codex
+  ``call_id`` used twice names its first call; ``read --uuid`` for a record
+  that holds a result and text answers with the text's step; and the steps
+  a Codex fork copied from its parent thread are rows of ``atif_steps``
+  only, marked ``original_trajectory_id``, while the fork's own steps keep
+  their numbers.
+
+  What changes in the rows read from the document: a compaction is a
+  ``system`` step with ``compaction`` set, and for Codex each compaction is
+  one step whichever record holds it; a subagent, a retried response and a
+  rewound turn are trajectories of their own, and so is each inline
+  sidechain that names no agent; a record marked ``isMeta`` is a step and
+  keeps the mark; text beside a tool result in one record (an interruption
+  notice, a hook's note) is a step after that result, on the same path; a
+  refusal is the action's ``approval``; a result with no call is an action,
+  and its step counts no model call; a tool result is the result's own
+  content, without the blocks the v1 conversion appended to it
+  (``[stdout]``, ``[stderr]``, ``[exit_code]``, ``[interrupted]``,
+  ``[is_image]``, ``[metadata]`` and ``[error]``), so a search of
+  ``tool_results.content`` for one of those markers matches nothing in a
+  session converted again, and ``tool_results.is_error``, ``exit_code`` and
+  ``interrupted`` and the ``images`` relation carry what the markers said.
+
+  Claude Code: of two ``user`` or ``assistant`` records with one ``uuid``,
+  the one written is the one the numbered list reads (the main transcript
+  first, then each side file), whichever trajectory is written first, and a
+  record that can be no step takes no ``uuid`` from a later one. A copy
+  that declares a call no other record declares states its response's
+  number. A ``message.id`` that is not a string names its response by its
+  text, to the numbered list and to the emitter alike. A record with no
+  ``uuid`` in a subagent's transcript has an event id that names its
+  trajectory, so no two records of a session share one. An assistant
+  record with no ``message.id`` states ``reasoning_tokens`` always (0 when
+  its usage has none), because the consolidator can add it to the step of
+  the record before it. A record that
+  continues from an earlier one starts no sibling trajectory when the
+  records written since had added to that earlier record's step: it is
+  written after the last one, and the step stays one step of the session's
+  own, where a branch inside it would leave what they added in a step
+  marked as a copy.
+
+  Codex: an unlabeled ``role: user`` message is a ``system`` step only when
+  every text block of it is one whole fragment the harness writes, told the
+  way Codex's own test for a contextual message tells it; a prompt that is
+  an element of the person's own (``<task>…</task>``) is a ``user`` step. A
+  ``user`` or ``system`` step ends the model call before it. A usage block
+  that counts input tokens without the cached ones is read as such, and one
+  that counts reasoning tokens outside ``output_tokens`` has them added
+  (``reported_output_tokens`` keeps the block's own number). In a rollout
+  with ``token_count`` events only, a response with no item a step is made
+  of is a ``response_without_items`` step that carries its usage, and a
+  repeated ``token_count`` closes no call. Nor does the ``token_count`` of
+  a response a ``token_usage_record`` ended, however far it trails that
+  record: it is the event of the oldest record still waiting for one that
+  states the same counts, or, where it states the counts of no waiting
+  record and no item of a later response was written, the event of the
+  oldest record still waiting, whose usage it then states. A
+  ``token_usage_record`` that states the
+  ``response_id`` of a response an earlier record ended ends nothing when
+  no item was written since (the first record's usage stands, and the
+  response is one numbered step); after new items it ends their call, which
+  states no response id. No cost is read from a
+  ``token_count``: every Codex cost is ``estimated``. A fork's copied
+  records are steps marked ``original_trajectory_id``, the session's totals
+  count the fork's own steps, and the trajectory states
+  ``copied_record_count``. The copy is told from the fork's own records by
+  the ``thread_settings_applied`` event that names the fork: a fork's
+  rollout with no such event has its copied records read as the fork's own
+  steps and counted in its totals, as ATIF v1 read them. A rollout that
+  names itself as its parent or as the thread it was forked from has no
+  parent. A rollback starts no sibling trajectory when the turns it undoes
+  had added to the step it would branch after (a second output for a call
+  that step holds): the next step is written after the last one. Text that holds
+  ``NaN``, ``Infinity`` or a number too large for a float is kept as text.
+
+  Codex images kept outside the rollout: a rollout line that carries a
+  top-level ``images`` list names images Codex kept in its image store in
+  place of the line's inline ones (Codex 0.180.0's ``rollout_image_blobs``
+  feature, under development and off by default at that release), and the
+  record holds a stand-in picture where each image was. For a rollout whose
+  own records hold such a list, the loss report names
+  ``codex_images_stored_outside_rollout`` under ``gaps_observed`` and the
+  trajectory's ``stored_image_count``, under the atif-sql extension
+  namespace, says how many images the lists name. The store is not read, and
+  the image a step or an action carries for such a member is the stand-in
+  the rollout holds.
+
+  Times: a step stamped earlier than the step before it states that step's
+  time and keeps its record's own as ``recorded_time``; a record before the
+  first dated one takes that record's time, and only a session with no
+  dated record reads the epoch. A ``timestamp`` that is a time and no
+  RFC 3339 one (a space for the ``T``, a time with no colons, an offset
+  with seconds) is stated again in UTC, since the SDK reads RFC 3339 only.
+  In the stored bytes a non-finite number is
+  the string ``NaN``, ``Infinity`` or ``-Infinity``, and U+0085, U+2028 and
+  U+2029 are escaped, so every line end ends a record.
+
+  The loss report names none of the gaps ATIF v2 closes (the parent chain,
+  inlined subagents, record ids, compaction summaries, the cache split), and
+  the document carries it as an ``extension`` record. ``edges.jsonl`` and
+  ``session_events.jsonl`` are as they were. ``meta.json`` gains
+  ``atif_findings`` for a document the ATIF validator warns about, and
+  ``atif_sdk_version``, the release of the ``atif`` SDK that consolidated and
+  validated the document. That release is stamped into every canonical
+  overlay the SDK's own table made, so another release of the SDK can
+  store different bytes for the same source; it is provenance and makes no
+  session stale. The converter requires one release of the SDK, the one the
+  conformance oracle was run against, and
+  ``tests/test_converter_schema_version.py`` pins that requirement beside
+  this number.
+
+  Readers of a lake: a lake written before this generation has another
+  schema digest, so the next ``materialize`` rebuilds it. A
+  ``tool_use_id`` names one call inside its session, so a join of
+  ``tool_calls`` to ``tool_results`` is on ``(session_id, tool_use_id)``.
 """
 
 from __future__ import annotations
 
 from typing import Final
 
-CONVERTER_SCHEMA_VERSION: Final = 19
+CONVERTER_SCHEMA_VERSION: Final = 21
 
 __all__ = ["CONVERTER_SCHEMA_VERSION"]

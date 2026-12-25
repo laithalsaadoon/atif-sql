@@ -19,7 +19,8 @@ from collections.abc import Iterator
 
 import duckdb
 import pytest
-from duck_fixtures import PASTED_SHA, SESSION_IDS, build_corpus
+from duck_fixtures import PASTED_SHA, SESSION_IDS, build_corpus, write_document_sessions
+from spine_fixtures import REFERENCE_TRAJECTORIES
 from test_analytics_views import _populate_analytics
 from test_vss import _write_lance
 
@@ -61,6 +62,9 @@ from atif_duck.infrastructure.text_index import TextIndexConfig, TextIndexLayout
 
 EXAMPLES = build_examples()
 
+#: The session the reference ATIF v2 document holds.
+DOCUMENT_SESSION_ID = "sess-1"
+
 
 @pytest.fixture(scope="module", params=["per-session", "lake", "lake-every-corpus"])
 def full_con(
@@ -83,6 +87,9 @@ def full_con(
     """
     root = tmp_path_factory.mktemp("examples-corpus")
     corpus = build_corpus(root / "corpus")
+    # One session stored as an ATIF v2 document, which carries a top-level
+    # extension record: the lake reads it, the per-session readers leave it out.
+    write_document_sessions(corpus, REFERENCE_TRAJECTORIES)
     _populate_analytics(corpus)
     lance = _write_lance(root / "lance")
     con = duckdb.connect(":memory:")
@@ -150,7 +157,10 @@ def test_session_briefs_example_returns_rows(full_con: duckdb.DuckDBPyConnection
     cursor = full_con.execute(example.sql)
     columns = [d[0] for d in cursor.description]
     rows = [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
-    assert {row["session_id"] for row in rows} == set(SESSION_IDS)
+    # The lake also holds the session that was stored as an ATIF v2 document.
+    listed = {row["session_id"] for row in rows}
+    assert listed >= set(SESSION_IDS)
+    assert listed - set(SESSION_IDS) <= {DOCUMENT_SESSION_ID}
     assert {row["first_ask"] for row in rows} >= {
         "Tidy the docs. [image sha256:" + PASTED_SHA + " image/png 90 bytes]"
     }

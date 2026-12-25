@@ -15,6 +15,7 @@ from analytics_fixtures import (
     SESSION_IDS,
 )
 
+from atif_analytics.domain.authorship import step_author
 from atif_analytics.domain.config import TranscriptCaps
 from atif_analytics.domain.transcript import (
     NON_HUMAN_PREVIEW_CHARS,
@@ -22,6 +23,7 @@ from atif_analytics.domain.transcript import (
     is_human_turn,
     render_session_text,
     session_kind,
+    step_event,
     tool_input_preview,
     tool_result_preview,
 )
@@ -176,7 +178,7 @@ def test_human_turns_and_session_kind(reader: CorpusReader) -> None:
     assert session_kind(steps) == "interactive"
     assert reader.session_kind(SESSION_IDS[0]) == "interactive"
     audit = [
-        StepEvent(ts="t", role="user", text="You are auditing an agent turn for x"),
+        StepEvent(ts="t", role="user", text="Audit this turn for x", author="audit_prompt"),
         StepEvent(ts="t", role="agent", text='{"ok": true}'),
     ]
     assert session_kind(audit) == "turn_audit"
@@ -185,6 +187,29 @@ def test_human_turns_and_session_kind(reader: CorpusReader) -> None:
         StepEvent(ts="t", role="user", text=RETRY_NUDGE),
     ]
     assert session_kind(job) == "one_shot_job"
+
+
+def test_an_audit_prompt_is_known_by_a_configured_rule_only() -> None:
+    """No built-in rule gives ``audit_prompt``: the opening comes from the installation's rules."""
+    rules = (("audit_prompt", "Audit this turn"),)
+    assert step_author("user", "Audit this turn for x") == "human"
+    assert step_author("user", " \nAudit this turn for x", rules) == "audit_prompt"
+    assert step_author("user", "Stop hook feedback: no", rules) == "stop_hook"
+
+    def event(configured: tuple[tuple[str, str], ...]) -> StepEvent:
+        return step_event(
+            ts=None,
+            source="user",
+            text="Audit this turn for x",
+            source_uuids=None,
+            is_sidechain=False,
+            is_compact_summary=False,
+            author_prefix_rules=configured,
+        )
+
+    assert (event(()).author, event(rules).author) == ("human", "audit_prompt")
+    assert session_kind([event(())]) == "one_shot_job"
+    assert session_kind([event(rules)]) == "turn_audit"
 
 
 def test_edges_uuids(reader: CorpusReader) -> None:

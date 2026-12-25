@@ -238,7 +238,15 @@ none of it from harbor: only the ATIF data classes, the validator, and one price
 classes and the validator are vendored in `atif_converter.domain.atif` and the prices in
 `atif_converter/domain/model_prices.json` (see CONTRIBUTING), so both distributions are dev
 dependencies only. `uv tree --frozen --no-dev --invert --package harbor` (and `--package
-litellm`) prints nothing, and `test_dev_only_imports_guard.py` fails if `src/` imports either.
+litellm`) prints nothing, and `test_dev_only_imports_guard.py` fails if `src/` imports either, or `sqlglot`.
+
+**The `atif` SDK is in the closure at one exact release.** `atif[pydantic]==X` is the release
+the conformance oracle ran against, and a tool install never notices it. An environment that
+holds atif-sql as a library, or for its `atif.adapters` entry points, beside a package that
+needs a newer `atif` cannot resolve until an atif-sql release requires that SDK. A new SDK
+release is therefore a reason to release: move the pin by its checklist in
+`.github/conformance-pins.json`, then cut a release. `CONTRIBUTING.md` has the reasons under
+"What the exact pin costs, and who pays".
 
 **lancedb is not in the closure.** atif-embed writes its Lance store through DuckDB's `lance`
 extension, the one atif-duck reads it with, so the closure holds neither `lancedb` nor the six
@@ -292,11 +300,18 @@ against the row being installed:
   next `materialize` converts every session again (a source-removed one from its archive), and
   the newer release does the same on the way forward. No release shares 0.10.0's value, so
   every rollback from 0.10.0 pays this, and so does the upgrade back.
+- **A release reads only the trajectory file it knows.** 0.12.0 and every release before it
+  store each session as an ATIF v1 `trajectory.json.zst` and read nothing else. A release that
+  stores the session as one ATIF v2 trajectories document (`trajectory.atif.jsonl.zst`) still
+  reads the v1 file of a session it has not converted. So after a rollback across that line, a
+  session stored as a v2 document is in no view until the older release's `materialize` has
+  converted it again, which it does for every session whose source or source archive is on
+  disk, because the converter schema differs.
 - **A different columnar schema makes the lake stale.** The lake records the
   `COLUMNAR_SCHEMA_VERSION` it was loaded under; a release that expects another value reads
-  the per-session files until its next `materialize` rebuilds the lake. `atif-sql lake status`
-  says which state it is in, and `atif-sql lake rebuild` builds a fresh lake from the
-  per-session artifacts, which are the source of truth either way.
+  each session from its own files until its next `materialize` rebuilds the lake.
+  `atif-sql lake status` says which state it is in, and `atif-sql lake rebuild` builds a fresh
+  lake from the per-session artifacts, which are the source of truth either way.
 - **DuckDB 1.5 can't open a lake catalog that DuckDB 2.0 has written.** A release whose wheel
   requires `duckdb<2` (0.4.0 and older) then reads the per-session files and its lake writes
   fail, so a rollback that far needs a `lake rebuild` on the old release before its lake is

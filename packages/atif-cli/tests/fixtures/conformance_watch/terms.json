@@ -11,6 +11,9 @@
     ],
     "harbor": [
       "harbor"
+    ],
+    "atif": [
+      "atif"
     ]
   },
   "terms": {
@@ -61,6 +64,12 @@
       "validator",
       "cost",
       "pricing"
+    ],
+    "atif": [
+      "adapter",
+      "codex",
+      "validat",
+      "strict"
     ]
   }
 }

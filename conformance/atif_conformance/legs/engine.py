@@ -6,8 +6,8 @@ For each session set it runs the path a user's data takes after conversion,
 in a scratch directory, and reports five rows:
 
 * ``materialize``: every session that converts is in a temporary corpus
-  written by the ``materialize`` use case, and the trajectory the corpus
-  stores is the one the converter wrote.
+  written by the ``materialize`` use case, and the document the corpus
+  stores is the one the converter wrote, record for record.
 * ``lake``: the corpus loads into a DuckLake through ``lake rebuild`` and
   again through the materialize sink, and ``lake verify`` finds no difference
   after either.
@@ -41,7 +41,6 @@ files included. It passes every root explicitly, so nothing resolves to
 from __future__ import annotations
 
 import contextlib
-import json
 import tempfile
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
@@ -51,11 +50,12 @@ import duckdb
 from atif_conformance.engine import invariants, reference
 from atif_conformance.engine.corpus import (
     DocumentConverter,
-    differing_keys,
+    differing_records,
     failure_of,
     link_source_root,
     materialize_corpus,
     session_id_of,
+    stored_document,
     stored_trajectory,
     write_documents,
 )
@@ -97,7 +97,7 @@ REFERENCE_LOAD: Final = "reference-load"
 REFERENCE_QUERY: Final = "reference-query"
 
 _DUCK: Final = "packages/atif-duck/src/atif_duck"
-_PROJECTIONS: Final = f"{_DUCK}/infrastructure/projections.py"
+_COMPAT: Final = f"{_DUCK}/domain/compat.py"
 _REGISTRY: Final = f"{_DUCK}/infrastructure/registry.py"
 
 _CLAUDE_FIXTURES: Final = FIXTURE_ROOTS[AgentSource.CLAUDE_CODE]
@@ -107,7 +107,7 @@ _FIX_MATERIALIZE: Final = (
         "packages/atif-cli/src/atif_cli/converter_adapter.py",
         "RealConverter.convert",
         "hand the corpus what the converter wrote; a validation failure the evidence quotes is "
-        "fixed in the agent's `*_conversion.py`",
+        "fixed in the agent's emitter under packages/atif-converter/src/atif_converter/domain/v2/",
     ),
     FixHere(
         "packages/atif-corpus/src/atif_corpus/application/materialize.py",
@@ -130,10 +130,18 @@ _FIX_DISCOVERY: Final = (
 )
 _FIX_LAKE: Final = (
     FixHere(
-        f"{_DUCK}/infrastructure/columnar.py",
-        "ColumnarArtifactProducer",
-        "type the member the error or the differing table names; the column expressions are in "
-        "infrastructure/projections.py and the file schemas in domain/columnar.py",
+        f"{_DUCK}/infrastructure/atif_documents.py",
+        "records_from_bytes",
+        "read the member the error names: every stored document reaches the lake through this "
+        "loader, an ATIF v2 document as it is and an ATIF v1 trajectory through "
+        "`records_from_v1`, and the error is the ATIF SDK's when it refuses one",
+    ),
+    FixHere(
+        f"{_DUCK}/domain/spine_rows.py",
+        "build_rows",
+        "or the rows the loaded records become, when a spine table differs or a value does not "
+        "cast: they are typed in infrastructure/spine_stage.py (`write_staged_spine`), and "
+        "the session events beside them in infrastructure/columnar.py",
     ),
     FixHere(
         f"{_DUCK}/domain/lake.py",
@@ -154,8 +162,7 @@ _FIX_REFERENCE_SCRIPT: Final = FixHere(
     reference.SCRIPT_FILE,
     "full_document",
     "write the reference trajectories the way that release's models accept, and set every "
-    "field they declare; then decide in infrastructure/projections.py whether a column "
-    "carries a new field",
+    "field they declare; then decide in domain/compat.py whether a column carries a new field",
 )
 _FIX_CATALOG: Final = FixHere(
     f"{_DUCK}/domain/catalog.py",
@@ -175,27 +182,28 @@ _FIX_ATTACH: Final = FixHere(
 )
 _FIX_BY_KIND: Final[dict[str, FixHere]] = {
     invariants.STEPS: FixHere(
-        _PROJECTIONS,
-        "step_columns",
-        "the expression that reads the step member the fact is taken from (`message`, "
-        "`model_name`, and the token columns that cast `metrics.prompt_tokens`, "
-        "`completion_tokens` and `cached_tokens`)",
+        _COMPAT,
+        "STEP_COLUMNS",
+        "the expression that reads the spine column the fact is taken from (`message` from "
+        "`content_text`, `model_name` from `model`, the token columns from `metrics`); the "
+        "spine row itself is built in domain/spine_rows.py",
     ),
     invariants.TOOL_CALLS: FixHere(
-        _PROJECTIONS,
-        "CALL_COLUMNS",
-        "and how a step's `tool_calls` are unnested (`_call_rows` in infrastructure/columnar.py)",
+        _COMPAT,
+        "TOOL_CALL_COLUMNS",
+        "and which actions are tool calls (`TOOL_CALL_FILTER`); a step's actions become rows "
+        "in domain/spine_rows.py",
     ),
     invariants.TOOL_RESULTS: FixHere(
-        _PROJECTIONS,
-        "RESULT_COLUMNS",
-        "and how a step's `observation.results` are unnested (`_result_rows` in "
-        "infrastructure/columnar.py)",
+        _COMPAT,
+        "TOOL_RESULT_COLUMNS",
+        "and which actions hold a result (`TOOL_RESULT_FILTER`)",
     ),
     invariants.SESSION: FixHere(
         _REGISTRY,
         "register_views",
-        "the `sessions` view, and the session row domain/columnar.py declares (`SESSION_COLUMNS`)",
+        "the `sessions` view, and the session row domain/compat.py reads from the session's "
+        "root trajectory",
     ),
 }
 _FIX_BY_KIND[invariants.TOKENS] = _FIX_BY_KIND[invariants.STEPS]
@@ -444,11 +452,9 @@ class _Corpus:
     names: dict[str, str] = field(default_factory=dict[str, str])
 
 
-def _converted_document(conversion: Conversion) -> dict[str, Any] | None:
-    if conversion.trajectory_path is None:
-        return None
-    document = json.loads(conversion.trajectory_path.read_text(encoding="utf-8"))
-    return document if isinstance(document, dict) else None
+def _converted_document(conversion: Conversion) -> bytes:
+    """The document the converter wrote for a session: what ``materialize`` has to store."""
+    return b"" if conversion.document_path is None else conversion.document_path.read_bytes()
 
 
 def _expected_sessions(
@@ -523,19 +529,20 @@ def _materialize(
     for session_id, conversion in expected.items():
         shown = context.shown(conversion.session)
         corpus.names[session_id] = shown
-        stored = corpus.trajectories.get(session_id)
-        converted = _converted_document(conversion)
-        if stored is not None and stored == converted:
+        stored = stored_document(corpus_root, session_id)
+        differences = (
+            [] if stored is None else differing_records(stored, _converted_document(conversion))
+        )
+        if stored is not None and not differences:
             continue
         if _written_since_listed(conversion.session, session_set):
             moved += 1
         elif stored is None:
             missing.append(f"{shown} is not in the corpus: {failure_of(report, session_id)}")
         else:
-            keys = ", ".join(f"`{key}`" for key in differing_keys(stored, converted or {}))
             altered.append(
-                f"{shown}: the stored trajectory is not the converter's output; they differ "
-                f"under {keys}"
+                f"{shown}: the stored document is not the converter's output; they differ in "
+                + "; ".join(differences)
             )
     unlisted = [
         f"{context.shown(conversion.session)} converts, and the corpus's source layout reads no "
@@ -549,7 +556,7 @@ def _materialize(
     if not (unlisted or missing or altered):
         finding.evidence.append(
             f"{len(expected) - moved} of {len(conversions)} session(s) are in a temporary "
-            "corpus, each stored trajectory equal to the converter's output"
+            "corpus, each stored document equal to the converter's output"
         )
     notes = (
         (len(conversions) - converted_count, "did not convert; the convert leg reports why"),

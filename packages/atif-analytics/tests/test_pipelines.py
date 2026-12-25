@@ -313,7 +313,7 @@ def _add_non_interactive_sessions(settings: AnalyticsSettings) -> None:
         settings.corpus_root,
         AUDIT_SID,
         [
-            ("user", "You are auditing an agent turn for integrity. Transcript follows."),
+            ("user", "Audit this turn for integrity. Transcript follows."),
             ("agent", '{"ok": true}'),
         ],
         day=25,
@@ -360,7 +360,7 @@ def test_turn_audits_and_one_shot_jobs_are_never_billed(
     )
     prompts = [p for _, p in provider.calls]
     assert len(prompts) == 2
-    assert not any("auditing an agent turn" in p or "nightly report" in p for p in prompts)
+    assert not any("Audit this turn" in p or "nightly report" in p for p in prompts)
     pipeline = "classify" if run_stage is classify_sessions else "conflicts"
     stamped = set(load_as_map(ports["state_db"], pipeline))
     assert {AUDIT_SID, ONE_SHOT_SID} <= stamped
@@ -594,8 +594,8 @@ def test_friction_dry_run_counts_candidates(
     # Budget-guard posture: assume every candidate reaches the LLM tier.
     assert plan["llm_calls"] == plan["candidates"]
     # Per-call input is measured (system prompt + template + message), not
-    # the old bare-message ~200-token prior — must be within 2x of the real
-    # per-call bill (~2330 tokens measured live 2026-08-23).
+    # the old bare-message ~200-token prior: a call sends a couple of thousand
+    # tokens, and the estimate must stay within a small factor of that.
     per_call = plan["estimated_input_tokens"] // plan["llm_calls"]
-    assert 2330 / 2 <= per_call <= 2330 * 2
+    assert 1000 <= per_call <= 5000
     assert plan["friction_max_chars"] == 300

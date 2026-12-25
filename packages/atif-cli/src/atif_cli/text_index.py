@@ -47,12 +47,18 @@ VERIFY_REPAIR = (
 
 
 def text_index_config(settings: LakeSettings | None = None) -> TextIndexConfig:
-    """How a writer builds the index, from ``ATIF_SQL_TEXT_INDEX_RESULT_CHARS``."""
+    """How a writer builds the index.
+
+    From ``ATIF_SQL_TEXT_INDEX_RESULT_CHARS`` and ``ATIF_SQL_AUTHOR_PREFIX_RULES``.
+    """
     from atif_duck.infrastructure.lake_settings import LakeSettings
     from atif_duck.infrastructure.text_index import TextIndexConfig
 
     chosen = settings if settings is not None else LakeSettings()
-    return TextIndexConfig(result_chars=chosen.text_index_result_chars)
+    return TextIndexConfig(
+        result_chars=chosen.text_index_result_chars,
+        author_prefix_rules=chosen.author_prefix_rules,
+    )
 
 
 def text_index_layout(lake_root: Path | None = None) -> TextIndexLayout:

@@ -90,7 +90,7 @@ def _rollout(
         if second_request_model is not None and record["type"] == "token_usage_record":
             records.append(
                 {
-                    "timestamp": "2026-09-11T17:27:02.800Z",
+                    "timestamp": "2026-09-11T12:00:02.800Z",
                     "type": "turn_context",
                     "payload": {
                         "turn_id": "turn-1",

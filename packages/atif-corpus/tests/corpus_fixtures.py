@@ -22,7 +22,7 @@ import math
 import os
 from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import Self, SupportsIndex, override
+from typing import Any, Self, SupportsIndex, override
 
 import pytest
 
@@ -175,6 +175,22 @@ def read_artifact_bytes(path: Path) -> bytes:
 def read_artifact_text(path: Path) -> str:
     """A stored artifact's text, decompressed when it is a ``.zst`` file."""
     return read_artifact_bytes(path).decode("utf-8")
+
+
+def trajectory_record(layout: Any, session_id: str) -> dict[str, Any]:
+    """The one ``trajectory`` record of the document the fake converter stored for ``session_id``."""
+    lines = read_artifact_text(layout.trajectory_document_path(session_id)).splitlines()
+    records = [json.loads(line) for line in lines]
+    assert records[0]["type"] == "meta"
+    (record,) = [record for record in records if record["type"] == "trajectory"]
+    return record
+
+
+def fake_marks(layout: Any, session_id: str) -> dict[str, Any]:
+    """What the fake converter stamped on that trajectory (``worker_pid``, ``converter_tag``)."""
+    from atif_corpus.infrastructure.fake_converter import FAKE_NAMESPACE
+
+    return trajectory_record(layout, session_id)["trajectory"]["extensions"][FAKE_NAMESPACE]
 
 
 def write_session(

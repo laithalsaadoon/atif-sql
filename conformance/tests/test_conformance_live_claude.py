@@ -294,7 +294,7 @@ class TestRecording:
         values = "\n".join(drift["values"].evidence)
         assert "no agent step names a model" in values
         assert f"do not name the scripted model `{MODEL}`" in values
-        assert drift["values"].fix_here[0].file.endswith("claude_code_conversion.py")
+        assert drift["values"].fix_here[0].file.endswith("domain/v2/claude_code.py")
 
     def test_a_release_whose_default_model_has_no_price_is_drift_at_the_price(
         self, tmp_path: Path

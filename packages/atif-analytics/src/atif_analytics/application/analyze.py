@@ -24,9 +24,9 @@ start paying for either by upgrading. Review runs after narrate because it
 reads what narrate wrote.
 
 The trajectory pipeline and the three structural ones (cluster, terms,
-community) were removed on 2026-09-27: no program read their output, the
-trajectory labels were 91% neutral, clustering left 48.5% of messages as
-noise, and the structural lane peaked near 17 GB every hour.
+community) were removed: no program read their output, nearly every
+trajectory label was neutral, clustering left much of a corpus as noise,
+and the structural lane held far more memory than the others.
 
 Which host a stage calls is atif-models' to decide, from ``ATIF_SQL_LLM_HOST``
 and the per-stage model settings. :func:`analyze_models` reports it for a
@@ -147,9 +147,10 @@ def run_analyze(
     ``skip_*`` flags subtract individual stages, ``narrate`` adds the
     narrate stage after them, and ``review`` adds the review stage after
     that. ``source`` is where session
-    data comes from (atif-cli passes the lake's when the lake holds the
-    corpus); the default reads the per-session files. The summary's
-    ``session_source`` names which one ran.
+    data comes from: atif-cli passes the lake's when the lake holds the
+    corpus, and the one that stages each session from its stored document
+    otherwise. There is no default (this package parses no stored document).
+    The summary's ``session_source`` names which one ran.
 
     Raises :class:`~atif_models.domain.ports.ProviderMisconfigured` when a
     model host rejects a stage's calls for a reason no retry can fix (a

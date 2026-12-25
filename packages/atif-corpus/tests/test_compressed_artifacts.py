@@ -24,8 +24,8 @@ from atif_corpus.domain.layout import (
 )
 from atif_corpus.infrastructure import compress_artifacts as compress_mod
 from atif_corpus.infrastructure.atomic import (
+    write_bytes_zstd_atomic,
     write_json_atomic,
-    write_json_zstd_atomic,
     write_text_atomic,
     write_text_zstd_atomic,
 )
@@ -58,18 +58,6 @@ def test_only_the_bulk_artifacts_are_stored_compressed() -> None:
     assert stored_filename("loss_report.json") == "loss_report.json"
 
 
-@pytest.mark.parametrize("compact", [True, False])
-def test_the_json_writer_stores_the_plain_bytes_compressed(tmp_path: Path, compact: bool) -> None:
-    write_json_atomic(tmp_path / "plain.json", DOC, compact=compact)
-    write_json_zstd_atomic(tmp_path / "doc.json.zst", DOC, compact=compact)
-    plain = (tmp_path / "plain.json").read_bytes()
-    stored = (tmp_path / "doc.json.zst").read_bytes()
-    assert _decompress(tmp_path / "doc.json.zst") == plain
-    assert zstandard.frame_content_size(stored[:18]) == len(plain)
-    assert len(stored) < len(plain)
-    assert [p.name for p in tmp_path.iterdir() if ".tmp-" in p.name] == []
-
-
 def test_the_text_writer_stores_the_plain_bytes_compressed(tmp_path: Path) -> None:
     text = "".join(json.dumps({"uuid": f"u-{i}"}) + "\n" for i in range(200))
     write_text_atomic(tmp_path / "edges.jsonl", text)
@@ -77,12 +65,6 @@ def test_the_text_writer_stores_the_plain_bytes_compressed(tmp_path: Path) -> No
     assert _decompress(tmp_path / "edges.jsonl.zst") == (tmp_path / "edges.jsonl").read_bytes()
     write_text_zstd_atomic(tmp_path / "empty.jsonl.zst", "")
     assert _decompress(tmp_path / "empty.jsonl.zst") == b""
-
-
-def test_a_failed_serialization_leaves_no_destination(tmp_path: Path) -> None:
-    with pytest.raises(TypeError):
-        write_json_zstd_atomic(tmp_path / "doc.json.zst", {"bad": object()}, compact=True)
-    assert list(tmp_path.iterdir()) == []
 
 
 class TestCompressInPlace:
@@ -101,8 +83,8 @@ class TestCompressInPlace:
         assert _decompress(target) == original
         assert target.stat().st_mtime_ns == 1_700_000_000_123_456_789
         assert (done.plain_bytes, done.compressed_bytes) == (len(original), target.stat().st_size)
-        # A freshly converted session stores the same bytes for the same document.
-        write_json_zstd_atomic(tmp_path / "fresh.json.zst", DOC, compact=True)
+        # A pass that stores the same bytes compressed writes the same file.
+        write_bytes_zstd_atomic(tmp_path / "fresh.json.zst", original)
         assert (tmp_path / "fresh.json.zst").read_bytes() == target.read_bytes()
 
     def test_a_dry_run_measures_exactly_and_writes_nothing(self, tmp_path: Path) -> None:

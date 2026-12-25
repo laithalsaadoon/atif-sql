@@ -2,9 +2,34 @@
 
 """Pytest conftest: re-exports shared fixtures from cli_fixtures and listing_fixtures (unique names avoid cross-package conftest collisions)."""
 
+import json
+from collections.abc import Iterator
+
 import pytest
 from cli_fixtures import *  # noqa: F403
 from listing_fixtures import *  # noqa: F403
+
+#: The opening of the audit prompt this package's tests write, and the setting
+#: that names it. No built-in rule gives ``audit_prompt``, so a session is a
+#: ``turn_audit`` only where ``ATIF_SQL_AUTHOR_PREFIX_RULES`` says which
+#: opening an audit prompt has.
+AUDIT_PROMPT = "Audit this turn"
+AUTHOR_PREFIX_RULES_VARIABLE = "ATIF_SQL_AUTHOR_PREFIX_RULES"
+AUDIT_RULES_SETTING = json.dumps([["audit_prompt", AUDIT_PROMPT]])
+
+
+@pytest.fixture(scope="module", autouse=True)
+def audit_rule_configured() -> Iterator[None]:
+    """Every module here runs as an installation that names one opening of its own.
+
+    Module scope, so the corpora and lakes a module builds once are built
+    under the rule too. A test of the unconfigured default removes the
+    variable itself.
+    """
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv(AUTHOR_PREFIX_RULES_VARIABLE, AUDIT_RULES_SETTING)
+        yield
+
 
 #: Every variable through which a process can come to hold AWS credentials.
 _AWS_CREDENTIAL_VARIABLES = (

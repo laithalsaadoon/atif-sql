@@ -1,0 +1,17 @@
+{
+  "summary": "A prompt with an image attached, under the rollout_image_blobs feature (under development and off by default at 0.180.0): the rollout keeps a stand-in picture where the image was, and names the stored one in an `images` list beside the record.",
+  "features": {"rollout_image_blobs": true},
+  "lines_must_hold": ["images"],
+  "images": {"swatch.png": "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR42mPQqDiBFTEMLQkAAtVaAbl+5LMAAAAASUVORK5CYII="},
+  "turns": [
+    {
+      "prompt": "Say which color the attached swatch is.",
+      "responses": [
+        {
+          "output": [{"message": "The swatch is a flat blue."}],
+          "usage": {"input_tokens": 900, "cached_input_tokens": 0, "output_tokens": 8}
+        }
+      ]
+    }
+  ]
+}

@@ -490,7 +490,7 @@ def find(
     """
     import duckdb
 
-    from atif_cli.app import registered_connection
+    from atif_cli.app import fail_if_sessions_refused, registered_connection
     from atif_cli.duck_errors import classify_duckdb_error
 
     def refuse(problem: ScopeError) -> SystemExit:
@@ -521,7 +521,13 @@ def find(
         raise refuse(problem) from problem
 
     with registered_connection(
-        "find", agent=agent, corpus_root=corpus_root, all_corpora=all_corpora, lake=lake, fmt=fmt
+        "find",
+        agent=agent,
+        corpus_root=corpus_root,
+        all_corpora=all_corpora,
+        lake=lake,
+        fmt=fmt,
+        session=request.session,
     ) as registered:
         try:
             if request.session is not None:
@@ -551,6 +557,7 @@ def find(
     resolved = resolve_format(fmt)
     if resolved is OutputFormat.TABLE:
         _print_hits(hits, more=more, k=request.k, excluded_kinds=request.excluded_kinds)
+        fail_if_sessions_refused("find", registered.refused_session_ids, fmt)
         return
     if resolved is OutputFormat.CSV:
         keys = [*columns, "ref"]
@@ -560,6 +567,7 @@ def find(
             # of the CSV, written as `query` writes its own.
             csv.writer(sys.stdout).writerow([f"# truncated: more_hits=true k={request.k}"])
             sys.stderr.write(f"find: more than {request.k} hits matched; these are the first\n")
+        fail_if_sessions_refused("find", registered.refused_session_ids, fmt)
         return
     emit_json(
         {
@@ -581,6 +589,7 @@ def find(
         },
         fmt,
     )
+    fail_if_sessions_refused("find", registered.refused_session_ids, fmt)
 
 
 __all__ = [

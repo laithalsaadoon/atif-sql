@@ -213,6 +213,38 @@ class TestState:
         assert domain.identity_matches(decoded, cap)
         assert domain.identity_matches(decoded, cap + 1) is False
 
+    def test_the_author_rules_are_part_of_what_a_dataset_was_built_with(self) -> None:
+        """Other rules give sessions other kinds, so they make another dataset."""
+        rules = (("audit_prompt", "Audit this turn"),)
+        plain = _state()
+        assert "author_prefix_rules" not in plain.as_dict(), "no rule, the state file it always had"
+        assert domain.identity_matches(plain, DEFAULT_RESULT_CHARS)
+        assert not domain.identity_matches(plain, DEFAULT_RESULT_CHARS, rules)
+        ruled = TextIndexState(
+            identity=TextIndexIdentity.current(DEFAULT_RESULT_CHARS, rules),
+            snapshot_id=7,
+            corpora={"main": "t1"},
+        )
+        decoded = parse_state(json.loads(json.dumps(ruled.as_dict())))
+        assert decoded is not None
+        assert decoded.identity.author_prefix_rules == rules
+        assert domain.identity_matches(decoded, DEFAULT_RESULT_CHARS, rules)
+        assert not domain.identity_matches(decoded, DEFAULT_RESULT_CHARS)
+        assert not domain.identity_matches(
+            decoded, DEFAULT_RESULT_CHARS, (("harness", "Audit this turn"),)
+        )
+        broken = {**ruled.as_dict(), "author_prefix_rules": [["audit_prompt"]]}
+        assert parse_state(broken) is None
+
+    def test_a_dataset_whose_kinds_a_built_in_audit_rule_gave_is_another_identity(self) -> None:
+        """A version 2 dataset with no configured rule holds ``turn_audit`` kinds no rule gives: stale."""
+        record = _state().as_dict()
+        assert "author_prefix_rules" not in record
+        record["text_index_version"] = 2
+        earlier = parse_state(record)
+        assert earlier is not None
+        assert not domain.identity_matches(earlier, DEFAULT_RESULT_CHARS)
+
     @pytest.mark.parametrize(
         "payload",
         [

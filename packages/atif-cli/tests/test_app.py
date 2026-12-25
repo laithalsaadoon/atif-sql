@@ -70,6 +70,9 @@ _COUNT_WORDS: dict[int, str] = {
     15: "fifteen",
     16: "sixteen",
     17: "seventeen",
+    18: "eighteen",
+    19: "nineteen",
+    20: "twenty",
 }
 
 
@@ -124,9 +127,11 @@ class TestConvert:
     def test_convert_writes_edges_next_to_trajectory_out(
         self, synthetic_session: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        out = tmp_path / "out" / "trajectory.json"
+        out = tmp_path / "out" / "trajectory.atif.jsonl"
         convert(synthetic_session, trajectory_out=out)
-        assert out.exists()
+        first = json.loads(out.read_text().splitlines()[0])
+        assert first["type"] == "meta"
+        assert first["meta"]["document_type"] == "trajectories"
         edges = out.parent / "edges.jsonl"
         assert edges.exists()
         lines = edges.read_text().splitlines()
@@ -136,6 +141,65 @@ class TestConvert:
         captured = capsys.readouterr()
         assert str(out) in captured.out
         assert "loss_report" in captured.out
+
+    @staticmethod
+    def _convert_with_findings(
+        monkeypatch: pytest.MonkeyPatch, session: Path, *findings: Any, **flags: Any
+    ) -> int:
+        """Run ``convert`` over the real conversion of ``session`` plus ``findings``; the exit code."""
+        import dataclasses
+
+        from atif_converter.application import emit_claude_code
+
+        real = emit_claude_code.emit_claude_code_v2
+
+        def emit(path: Path, **kwargs: Any) -> Any:
+            conversion, report = real(path, **kwargs)
+            return dataclasses.replace(conversion, findings=tuple(findings)), report
+
+        monkeypatch.setattr(emit_claude_code, "emit_claude_code_v2", emit)
+        try:
+            convert(session, **flags)
+        except SystemExit as stop:
+            return int(stop.code or 0)
+        return 0
+
+    def test_a_validator_warning_is_a_line_on_stderr_and_the_document_is_all_of_stdout(
+        self,
+        synthetic_session: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        from atif_converter.infrastructure.atif_sdk import SEVERITY_WARNING, SdkFinding
+
+        warned = SdkFinding(SEVERITY_WARNING, "chronology-inversion", "step 2 starts early")
+        assert self._convert_with_findings(monkeypatch, synthetic_session, warned) == 0
+        captured = capsys.readouterr()
+        assert captured.err == f"atif validate: {warned}\n"
+        records = [json.loads(line) for line in captured.out.splitlines()]
+        assert records[0]["type"] == "meta"
+        assert {record["type"] for record in records} >= {"session", "trajectory", "step"}
+
+    def test_a_validator_error_exits_65_after_the_document_is_written(
+        self,
+        synthetic_session: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        from atif_converter.infrastructure.atif_sdk import SEVERITY_ERROR, SdkFinding
+
+        refused = SdkFinding(SEVERITY_ERROR, "unknown-field", "step 3: bad shape")
+        out = tmp_path / "out" / "trajectory.atif.jsonl"
+        code = self._convert_with_findings(
+            monkeypatch, synthetic_session, refused, trajectory_out=out
+        )
+        assert code == EXIT_CODES["validation_error"]
+        captured = capsys.readouterr()
+        assert json.loads(out.read_text().splitlines()[0])["type"] == "meta"
+        report = json.loads(captured.out[captured.out.index("{") :])
+        assert report["validation_errors"] == [str(refused)]
+        assert f"atif validate: {refused}" in captured.err
 
 
 class TestSchema:
@@ -527,6 +591,26 @@ class TestMaterializeReportOutput:
         captured = capsys.readouterr()
         assert "unreadable: 1" in captured.out
         assert "UNREADABLE sess-a" in captured.err
+
+    def test_the_sessions_the_lake_write_refused_are_counted_and_named(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A session left out of the lake is in the JSON and on a terminal's standard error."""
+        from atif_cli.app import _print_report
+        from atif_duck.infrastructure.lake import RefusedSession
+
+        refused = (RefusedSession(corpus="claude", session_id="sess-a", reason="no steps"),)
+        _print_report(self._report(), OutputFormat.JSON, None, refused)
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["lake_refused"] == 1
+        assert payload["lake_refused_sessions"] == [
+            {"corpus": "claude", "session_id": "sess-a", "reason": "no steps"}
+        ]
+        _print_report(self._report(), OutputFormat.TABLE, None, refused)
+        assert "LAKE REFUSED claude/sess-a: no steps" in capsys.readouterr().err
+        _print_report(self._report(), OutputFormat.JSON)
+        clean = json.loads(capsys.readouterr().out)
+        assert (clean["lake_refused"], clean["lake_refused_sessions"]) == (0, [])
 
     def test_a_clean_pass_reports_zero_unreadable(self, capsys: pytest.CaptureFixture[str]) -> None:
         from atif_cli.app import _print_report
@@ -1318,14 +1402,14 @@ class TestQueryResources:
         threads: int,
         memory: str,
     ) -> None:
-        """Finding 1 of the MicroVM review, as the review reproduced it on a workstation.
+        """A small guest's limits, set on every connection the way a sandbox sets them.
 
         ``SET threads=N; SET memory_limit=...`` on every connection before the
-        CLI touches it (the review's shim), plus the same values through the
+        CLI touches it (a shim over ``duckdb.connect``), plus the same values through the
         env so the CLI applies them too. Before the fix the edges reader
         reserved 2 GiB a thread and every query exited 70 out of memory once
-        the glob matched two or more files (measured on main: one file
-        registers, two do not); the readers are now sized from the files.
+        the glob matched two or more files (one file
+        registered, two did not); the readers are now sized from the files.
         """
         import duckdb
 
@@ -2237,6 +2321,69 @@ class TestInvalidSettingExitCode:
         assert repr(value) not in err["message"]
         assert "\n" not in err["message"]
         assert ".env" in err["hint"]
+
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            ["status", "--format", "json"],
+            ["materialize", "--format", "json"],
+            ["sessions", "--no-lake", "--format", "json"],
+            ["find", "anything", "--format", "json"],
+            ["analyze", "--format", "json"],
+            ["lake", "status", "--format", "json"],
+        ],
+    )
+    @pytest.mark.parametrize("value", ["garbage", '[["audit_prompt", "Audit this turn"'])
+    def test_author_rules_that_are_not_json_name_the_variable_and_its_shape(
+        self,
+        argv: list[str],
+        value: str,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Text that is not JSON is the usage error a value of the wrong shape is, on every command.
+
+        The refresh script's lanes run ``status``, ``materialize`` and
+        ``analyze``, so a mistyped crontab line is one classified line a tick
+        in their log.
+        """
+        monkeypatch.setenv("ATIF_SQL_CORPUS_ROOT", str(tmp_path / "corpus"))
+        monkeypatch.setenv("ATIF_SQL_CORPUS_BASE", str(tmp_path))
+        monkeypatch.setenv("ATIF_SQL_SOURCE_ROOT", str(tmp_path / "projects"))
+        monkeypatch.setenv("ATIF_SQL_LAKE_ROOT", str(tmp_path / "lake"))
+        monkeypatch.setenv("ATIF_SQL_AUTHOR_PREFIX_RULES", value)
+        code, err = self._run_main(argv, monkeypatch, capsys)
+        assert code == EXIT_CODES["invalid_input"] == 64
+        assert err["kind"] == "invalid_input"
+        assert err["message"].startswith(
+            "invalid setting ATIF_SQL_AUTHOR_PREFIX_RULES: not JSON; the value is a JSON array "
+            "of [author, prefix] pairs"
+        )
+        assert err["message"].endswith(f"(the value given has {len(value)} characters)")
+        assert value not in err["message"]
+        assert "\n" not in err["message"]
+
+    def test_an_empty_author_rules_value_is_the_unset_variable(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """``ATIF_SQL_AUTHOR_PREFIX_RULES=``, the form a crontab line leaves a variable in, sets no rule."""
+        monkeypatch.setenv("ATIF_SQL_CORPUS_ROOT", str(tmp_path / "corpus"))
+        monkeypatch.setenv("ATIF_SQL_CORPUS_BASE", str(tmp_path))
+        monkeypatch.setenv("ATIF_SQL_SOURCE_ROOT", str(tmp_path / "projects"))
+        monkeypatch.setenv("ATIF_SQL_LAKE_ROOT", str(tmp_path / "lake"))
+        monkeypatch.setenv("ATIF_SQL_AUTHOR_PREFIX_RULES", "")
+        monkeypatch.setattr(sys, "argv", ["atif-sql", "status", "--format", "json"])
+        try:
+            with pytest.raises(SystemExit) as stop:
+                app_module.main()
+        finally:
+            logger.remove()
+        captured = capsys.readouterr()
+        assert stop.value.code == 0
+        assert "invalid setting" not in captured.err
+        assert json.loads(captured.out)["corpus_root"] == str(tmp_path / "corpus")
+        assert app_module._author_prefix_rules() == ()
 
     @pytest.mark.parametrize(
         ("argv", "variable"),

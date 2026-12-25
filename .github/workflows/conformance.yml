@@ -1,9 +1,10 @@
-# Watch the three upstreams whose formats atif-sql reads, and when one has moved, run the
-# conformance tool against the new release and say what no longer holds.
+# Watch the four upstreams atif-sql follows, and when one has moved, run the conformance
+# tool against the new release and say what no longer holds.
 #
-# The converter turns Claude Code session files and Codex rollouts into harbor's ATIF models,
-# and none of the three announces a format change to this repository. A new record type is
-# dropped without an error, so the converter keeps exiting 0 while it reads less.
+# The converter turns Claude Code session files and Codex rollouts into ATIF, whose models
+# harbor defines and whose v2 the `atif` SDK writes, and none of the four announces a change
+# to this repository. A new record type is dropped without an error, so the converter keeps
+# exiting 0 while it reads less.
 # `.github/conformance-pins.json` records the release of each upstream this repository was
 # last verified against. On a schedule, three jobs run in order:
 #
@@ -18,7 +19,9 @@
 #            that version of Claude Code or Codex, has the tool record sessions with it
 #            against a local stand-in for the model endpoint, and runs them through shape
 #            checks, conversion and the engine; for harbor it runs the ATIF leg and the
-#            engine leg against that release. No model is called and no secret is used.
+#            engine leg against that release; for the `atif` SDK it runs the oracle leg,
+#            which holds this repository's ATIF v2 output to that release's own adapters.
+#            No model is called and no secret is used.
 #            Up to three releases per upstream a run, oldest first; when more are pending
 #            the newest takes the third place and the ones in between are named as not run.
 #   issues   keeps one issue per upstream with pending releases, holding the flagged note
@@ -47,8 +50,9 @@
 # nor spends the API rate limit, and the tests prove on fixtures what the scheduled run does
 # live.
 #
-# No secret and no cloud credential: the npm registry, the GitHub API and raw file hosts are
-# public, and the job token only lifts the API rate limit and writes this repository's issues.
+# No secret and no cloud credential: the npm registry, PyPI, the GitHub API and raw file hosts
+# are public, and the job token only lifts the API rate limit and writes this repository's
+# issues.
 name: conformance
 on:
   pull_request:
@@ -143,6 +147,7 @@ jobs:
       pending-claude-code: ${{ steps.plan.outputs.pending-claude-code }}
       pending-codex: ${{ steps.plan.outputs.pending-codex }}
       pending-harbor: ${{ steps.plan.outputs.pending-harbor }}
+      pending-atif: ${{ steps.plan.outputs.pending-atif }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -208,10 +213,11 @@ jobs:
 
   # Runs the conformance tool against the pending releases of one upstream per matrix entry.
   # This is the job that executes what an upstream published: a CLI from the npm registry,
-  # or harbor from PyPI inside the environment the tool builds for it. So it holds nothing
-  # worth taking: the token can only read this public repository, no step is handed it,
-  # and the script drops it from the environment of everything it starts. What the job
-  # hands on is an artifact of JSON and Markdown that the `issues` job reads as data.
+  # or harbor or the `atif` SDK from PyPI inside the environment the tool builds for it. So
+  # it holds nothing worth taking: the token can only read this public repository, no step
+  # is handed it, and the script drops it from the environment of everything it starts.
+  # What the job hands on is an artifact of JSON and Markdown that the `issues` job reads
+  # as data.
   #
   # It runs when `watch` failed as well as when it passed: an unknown Codex wire name does
   # not make the tool's result on that release less worth having.
@@ -230,7 +236,7 @@ jobs:
     permissions:
       contents: read # check out the tool and the packages it runs
     strategy:
-      # One upstream that cannot be installed says nothing about the other two.
+      # One upstream that cannot be installed says nothing about the others.
       fail-fast: false
       matrix: ${{ fromJSON(needs.watch.outputs.matrix) }}
     steps:
@@ -270,7 +276,7 @@ jobs:
             cat "conformance-conform/conform-$UPSTREAM.md" >> "$GITHUB_STEP_SUMMARY"
           fi
       # Every report the tool wrote, the manifest and the summary. The file names carry the
-      # upstream, so the `issues` job can put the three artifacts in one directory.
+      # upstream, so the `issues` job can put every upstream's artifact in one directory.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

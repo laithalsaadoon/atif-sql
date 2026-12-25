@@ -7,6 +7,9 @@
   flattening, sidechain inclusion, missing-source_uuids skip, and the
   meta.json torn-set gate. NO dependency on atif-corpus / atif-duck
   (import-linter independence).
+* ``fixture_step_texts`` — the tests' reader of that corpus's step texts, the
+  callable :class:`CorpusTextRows` is handed, and ``fixture_text_rows``, the
+  adapter over it.
 * ``FakeEmbedder`` — a deterministic in-process :class:`EmbeddingProvider`.
 * ``fake_bedrock_client`` — a stub boto3 client recording ``invoke_model``
   bodies and returning right-shaped vectors.
@@ -16,9 +19,14 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
+
+from atif_embed.infrastructure.corpus_text_rows import CorpusTextRows
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 SESSION_IDS = [
     "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
@@ -159,6 +167,83 @@ def rewrite_step_text(corpus_root: Path, uuid: str, new_text: str) -> None:
             return
     msg = f"no step keyed by {uuid!r} in {corpus_root}"
     raise AssertionError(msg)
+
+
+#: The fixture corpus's trajectory file, and the suffix a zstd-compressed one carries.
+TRAJECTORY_FILENAME = "trajectory.json"
+COMPRESSED_SUFFIX = ".zst"
+
+#: What joins the text parts of a step whose message is a list of parts.
+PART_SEPARATOR = "\n\n"
+
+
+def _stored_trajectory(session_dir: Path) -> dict[str, Any] | None:
+    """The session's trajectory document: the plain file, else the compressed one."""
+    plain = session_dir / TRAJECTORY_FILENAME
+    if plain.is_file():
+        return json.loads(plain.read_bytes())
+    compressed = session_dir / f"{TRAJECTORY_FILENAME}{COMPRESSED_SUFFIX}"
+    if compressed.is_file():
+        import zstandard
+
+        raw = zstandard.ZstdDecompressor().decompressobj().decompress(compressed.read_bytes())
+        return json.loads(raw)
+    return None
+
+
+def _message_text(message: Any) -> str | None:
+    """A step's text: the string itself, or its parts' ``text`` fields joined."""
+    if isinstance(message, str):
+        return message
+    if isinstance(message, list):
+        texts: list[str] = []
+        for part in message:
+            if isinstance(part, dict):
+                text = part.get("text")
+                if isinstance(text, str):
+                    texts.append(text)
+        return PART_SEPARATOR.join(texts)
+    return None
+
+
+def fixture_step_texts(corpus_root: Path, min_chars: int) -> Iterator[tuple[str, str]]:
+    """Yield ``(uuid, text)`` for every qualifying step of a fixture corpus.
+
+    The reader :class:`CorpusTextRows` is handed in these tests. It applies
+    the selection rules over the trajectories :func:`write_corpus` writes:
+
+    * only session dirs with a ``meta.json`` contribute (the torn-set guard),
+      in sorted directory order, their steps in file order;
+    * a step's text is its ``message``, a list of parts joined with a blank
+      line;
+    * the key is the first entry of ``extra.source_uuids``, and a step
+      without one is skipped;
+    * only texts of at least ``min_chars`` characters qualify.
+
+    Lazy: a session's file is read when the consumer reaches it.
+    """
+    sessions_dir = corpus_root / "sessions"
+    if not sessions_dir.is_dir():
+        return
+    for session_dir in sorted(sessions_dir.iterdir()):
+        if not (session_dir / "meta.json").is_file():
+            continue
+        trajectory = _stored_trajectory(session_dir)
+        if trajectory is None:
+            continue
+        steps: list[dict[str, Any]] = trajectory.get("steps") or []
+        for step in steps:
+            extra: dict[str, Any] = step.get("extra") or {}
+            source_uuids = extra.get("source_uuids")
+            uuid = source_uuids[0] if isinstance(source_uuids, list) and source_uuids else None
+            text = _message_text(step.get("message"))
+            if isinstance(uuid, str) and text is not None and len(text) >= min_chars:
+                yield uuid, text
+
+
+def fixture_text_rows() -> CorpusTextRows:
+    """The corpus text-rows adapter over :func:`fixture_step_texts`."""
+    return CorpusTextRows(fixture_step_texts)
 
 
 def truncate_newest_manifest(store: Path) -> Path:

@@ -168,7 +168,7 @@ def _build_corpus(root: Path) -> Path:
                 1,
                 day,
                 "user",
-                "You are auditing an agent turn for integrity. Transcript: "
+                "Audit this turn for integrity. Transcript: "
                 "the walrus importer rejected invoices whose total was 'n/a'.",
             ),
             _step(2, day, "agent", '{"ok": true}'),
@@ -1022,7 +1022,10 @@ class TestReports:
         # A failed index write leaves the pass as it was and says the index is behind.
         from atif_duck.infrastructure import text_index as duck_text_index
 
-        monkeypatch.setattr(duck_text_index, "INSERT_SESSIONS_SQL", "SELECT * FROM no_such_table")
+        def broken(_rules: object) -> str:
+            return "SELECT * FROM no_such_table"
+
+        monkeypatch.setattr(duck_text_index, "insert_sessions_sql", broken)
         write_synthetic_session(source, "63333333-3333-3333-3333-333333333333")
         failed = run()
         assert (failed["failed"], failed["lake_synced"], failed["lake_pending"]) == (0, 1, 0)

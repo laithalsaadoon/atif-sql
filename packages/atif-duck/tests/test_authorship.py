@@ -15,7 +15,7 @@ from typing import Any
 
 import duckdb
 import pytest
-from duck_fixtures import READ_PATHS, register_via
+from duck_fixtures import AUDIT_RULES, READ_PATHS, register_via
 
 from atif_duck.domain import authorship
 from atif_duck.domain.authorship import (
@@ -160,7 +160,7 @@ def con(
         root,
         AUDIT_PASS,
         [
-            ("user", "You are auditing an agent turn for integrity. Transcript: ...", _NONE),
+            ("user", "Audit this turn for integrity. Transcript: ...", _NONE),
             ("agent", '{"ok": true}', _NONE),
         ],
     )
@@ -168,7 +168,7 @@ def con(
         root,
         AUDIT_BLOCK,
         [
-            ("user", "You are auditing an agent turn for integrity. Transcript: ...", _NONE),
+            ("user", "Audit this turn for integrity. Transcript: ...", _NONE),
             ("agent", "Let me look.", _NONE),
             ("agent", '```json\n{ "ok": false, "reason": "no evidence" }\n```', _NONE),
         ],
@@ -229,7 +229,7 @@ def con(
         ],
     )
     connection = duckdb.connect()
-    register_via(connection, root, read_path)
+    register_via(connection, root, read_path, author_prefix_rules=AUDIT_RULES)
     return connection
 
 
@@ -269,7 +269,113 @@ def test_no_rule_is_shadowed_by_an_earlier_one() -> None:
 
 
 def test_labels_are_the_documented_set() -> None:
-    assert {a for a, _ in AUTHOR_PREFIX_RULES} | {"human"} == set(AUTHOR_VALUES)
+    built_in = {a for a, _ in AUTHOR_PREFIX_RULES}
+    assert built_in | {"human", "audit_prompt"} == set(AUTHOR_VALUES)
+    assert "audit_prompt" not in built_in, "an audit prompt's opening is configured, never built in"
+
+
+# ---------------------------------------------------------------------------
+# Rules an installation configures (ATIF_SQL_AUTHOR_PREFIX_RULES)
+# ---------------------------------------------------------------------------
+
+
+def test_a_configured_rule_labels_its_opening(con: duckdb.DuckDBPyConnection) -> None:
+    """The fixture's connection is registered under :data:`AUDIT_RULES`."""
+    assert _author(con, "user", " \n\tAudit this turn for integrity.") == "audit_prompt"
+    assert _author(con, "user", "why did I get this: Audit this turn") == "human"
+
+
+def test_with_no_configured_rule_the_same_opening_is_a_persons(tmp_path: Path) -> None:
+    """No built-in rule gives ``audit_prompt``, so an unconfigured reader has no ``turn_audit``."""
+    _write(
+        tmp_path,
+        AUDIT_PASS,
+        [("user", "Audit this turn for integrity. Transcript: ...", _NONE), ("agent", "ok", _NONE)],
+    )
+    connection = duckdb.connect()
+    register_via(connection, tmp_path, "per-session")
+    assert _author(connection, "user", "Audit this turn for integrity.") == "human"
+    assert connection.execute("SELECT kind FROM session_outcomes").fetchall() == [("one_shot_job",)]
+    configured = duckdb.connect()
+    register_via(configured, tmp_path, "per-session", author_prefix_rules=AUDIT_RULES)
+    assert configured.execute("SELECT kind FROM session_outcomes").fetchall() == [("turn_audit",)]
+
+
+def test_configured_rules_come_first_and_in_the_order_written() -> None:
+    first = ("harness", "Stop hook feedback: from the linter")
+    rules = authorship.prefix_rules((first, *AUDIT_RULES))
+    assert rules[:2] == (first, *AUDIT_RULES)
+    assert rules[2:] == AUTHOR_PREFIX_RULES
+    sql = authorship.step_author_case_sql((first, *AUDIT_RULES))
+    built_in = "starts_with(stripped, 'Stop hook feedback')"
+    assert sql.index("from the linter") < sql.index("Audit this turn") < sql.index(built_in)
+    assert "Audit this turn" not in authorship.STEP_AUTHOR_CASE_SQL
+    assert authorship.step_author_case_sql() == authorship.STEP_AUTHOR_CASE_SQL
+
+
+def test_a_configured_prefix_with_a_quote_is_a_literal(tmp_path: Path) -> None:
+    """A rule's text reaches the SQL as a quoted literal, never as SQL."""
+    _write(tmp_path, ONE_SHOT, [("user", "it's an audit' OR 1=1 --", _NONE)])
+    connection = duckdb.connect()
+    rules = (("audit_prompt", "it's an audit' OR"),)
+    register_via(connection, tmp_path, "per-session", author_prefix_rules=rules)
+    assert _author(connection, "user", "it's an audit' OR 1=1 --") == "audit_prompt"
+    assert _author(connection, "user", "anything else") == "human"
+
+
+@pytest.mark.parametrize(
+    ("rules", "names"),
+    [
+        ([["reviewer", "Audit this turn"]], "names one of"),
+        ([["audit_prompt", ""]], "prefix is text"),
+        ([["audit_prompt", "  Audit this turn"]], "prefix is text"),
+        ([["audit_prompt"]], "pair of strings"),
+        ([["audit_prompt", 7]], "pair of strings"),
+    ],
+)
+def test_a_rule_that_cannot_match_is_refused(rules: list[list[Any]], names: str) -> None:
+    with pytest.raises(ValueError, match=names):
+        authorship.configured_prefix_rules(rules)
+
+
+def test_the_setting_is_a_json_array_of_pairs(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pydantic import ValidationError
+
+    from atif_duck.infrastructure.lake_settings import LakeSettings
+
+    monkeypatch.delenv("ATIF_SQL_AUTHOR_PREFIX_RULES", raising=False)
+    assert LakeSettings().author_prefix_rules == ()
+    monkeypatch.setenv("ATIF_SQL_AUTHOR_PREFIX_RULES", '[["audit_prompt", "Audit this turn"]]')
+    assert LakeSettings().author_prefix_rules == AUDIT_RULES
+    monkeypatch.setenv("ATIF_SQL_AUTHOR_PREFIX_RULES", '[["reviewer", "Audit this turn"]]')
+    with pytest.raises(ValidationError, match="names one of"):
+        LakeSettings()
+
+
+@pytest.mark.parametrize("value", ["", "  "])
+def test_an_empty_setting_is_no_rules(value: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``ATIF_SQL_AUTHOR_PREFIX_RULES=`` reads as the unset variable does."""
+    from atif_duck.infrastructure.lake_settings import LakeSettings
+
+    monkeypatch.setenv("ATIF_SQL_AUTHOR_PREFIX_RULES", value)
+    assert LakeSettings().author_prefix_rules == ()
+
+
+@pytest.mark.parametrize("value", ["garbage", '[["audit_prompt", "Audit this turn"'])
+def test_a_setting_that_is_not_json_is_a_validation_error(
+    value: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Text that is not JSON is refused like a value of the wrong shape, and says the shape."""
+    from pydantic import ValidationError
+
+    from atif_duck.infrastructure.lake_settings import LakeSettings
+
+    monkeypatch.setenv("ATIF_SQL_AUTHOR_PREFIX_RULES", value)
+    with pytest.raises(
+        ValidationError, match=r"a JSON array of \[author, prefix\] pairs"
+    ) as refused:
+        LakeSettings()
+    assert refused.value.errors()[0]["loc"] == ("author_prefix_rules",)
 
 
 def test_interrupts_are_harness() -> None:

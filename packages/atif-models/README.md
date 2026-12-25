@@ -23,8 +23,8 @@ environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` or
   pydantic-ai's `direct.model_request`: native structured output in strict
   mode on every host, the reasoning effort sent alone, one retry policy with
   every SDK's own retries off. On Bedrock it speaks each vendor's own protocol
-  to `bedrock-runtime` (the OpenAI Responses API under `/openai/v1`, Anthropic
-  Messages through `InvokeModel`), at the endpoint the AWS SDK resolves, so a
+  to `bedrock-runtime` (the OpenAI Responses API under `/openai/v1`, the
+  Anthropic Messages API under `/anthropic`), at the endpoint the AWS SDK resolves, so a
   person's AWS endpoint configuration and `AWS_CA_BUNDLE` are honored. Each
   vendor's client is built with that vendor's own endpoint, so a base-URL
   variable set for another tool (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`) does
@@ -51,7 +51,7 @@ environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` or
   host, the family, the per-pipeline size, model and effort overrides.
 
 Unset, five of the six pipelines call OpenAI's models on Bedrock, and review
-calls Claude Sonnet 5.5 there. `ATIF_SQL_LLM_FAMILY` picks another vendor among those
+calls Claude Sonnet 5.6 there. `ATIF_SQL_LLM_FAMILY` picks another vendor among those
 the host serves, and a model setting may name its own host
 (`ATIF_SQL_LLM_MODEL_REVIEW=anthropic:claude-sonnet-5-5`).
 

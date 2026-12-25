@@ -37,11 +37,11 @@ from atif_analytics.application.use_cases.friction import detect_user_friction
 from atif_analytics.application.use_cases.narrate import narrate_sessions
 from atif_analytics.application.use_cases.perceived import detect_perceived_errors
 from atif_analytics.domain.narration import TaskNotice
-from atif_analytics.infrastructure.corpus_reader import CorpusReader, TrajectoryFileSource
+from atif_analytics.infrastructure.corpus_reader import CorpusReader
 from atif_analytics.infrastructure.settings import AnalyticsSettings
 from atif_cli.app import analyze, materialize
 from atif_cli.lake import rebuild
-from atif_cli.lake_sessions import LakeSessionSource
+from atif_cli.lake_sessions import LakeSessionSource, StagedSessionSource
 from atif_duck.infrastructure.lake import LakeLayout, LakeUnavailable
 from atif_models.domain.registry import resolve
 
@@ -310,7 +310,7 @@ class TestTheLakeReadsWhatTheFilesHold:
         self, built: tuple[Path, Path, Path], lake_source: LakeSessionSource
     ) -> None:
         _, corpus, _ = built
-        files = TrajectoryFileSource(corpus)
+        files = _staged(corpus)
         bounds = files.session_bounds()
         assert set(bounds) == {RICH_A, RICH_B, PLAIN}
         assert lake_source.session_bounds() == bounds
@@ -358,7 +358,7 @@ class TestTheLakeReadsWhatTheFilesHold:
         self, built: tuple[Path, Path, Path], lake_source: LakeSessionSource
     ) -> None:
         _, corpus, _ = built
-        on_files = CorpusReader(corpus)
+        on_files = CorpusReader(corpus, source=_staged(corpus))
         on_lake = CorpusReader(corpus, source=lake_source)
         ids = list(on_files.session_bounds(since_days=None))
         assert list(on_lake.session_bounds(since_days=None)) == ids
@@ -379,7 +379,12 @@ class TestTheLakeReadsWhatTheFilesHold:
         _, corpus, _ = built
         settings = AnalyticsSettings(corpus_root=corpus)
         run = _PIPELINES[pipeline]
-        on_files = run(settings, since_days=None, dry_run=True, reader=CorpusReader(corpus))
+        on_files = run(
+            settings,
+            since_days=None,
+            dry_run=True,
+            reader=CorpusReader(corpus, source=_staged(corpus)),
+        )
         on_lake = run(
             settings,
             since_days=None,
@@ -468,9 +473,33 @@ class TestAnalyzeCommand:
         finally:
             logger.remove(sink)
         assert json.loads(capsys.readouterr().out)["session_source"] == "files"
-        fallbacks = [line for line in lines if "reading the per-session artifacts" in line]
+        fallbacks = [
+            line
+            for line in lines
+            if "reading each session from its stored document instead" in line
+        ]
         assert len(fallbacks) == 1
         assert "no lake" in fallbacks[0]
+        # `analyze` reads every session whichever source it has: the warning stops there.
+        assert fallbacks[0].rstrip().endswith("from its stored document instead")
+
+
+#: The staged sources a test opened, closed when it ends.
+_OPENED: list[StagedSessionSource] = []
+
+
+def _staged(corpus: Path) -> StagedSessionSource:
+    """The source ``analyze`` reads with no lake: each session staged from its stored document."""
+    source = StagedSessionSource.open(corpus)
+    _OPENED.append(source)
+    return source
+
+
+@pytest.fixture(autouse=True)
+def _close_staged_sources() -> Iterator[None]:  # pyright: ignore[reportUnusedFunction]
+    yield
+    while _OPENED:
+        _OPENED.pop().close()
 
 
 def _own_lake(tmp_path: Path) -> tuple[Path, Path, Path]:
@@ -513,20 +542,23 @@ class TestALaggingLakeNeverServesAnOldWrite:
 
         opened = _open(lake, corpus)
         try:
-            files = TrajectoryFileSource(corpus)
+            files = _staged(corpus)
             assert opened.session_bounds() == files.session_bounds()
             assert opened.from_files == (RICH_B,)
             ids = [RICH_A, RICH_B]
             assert opened.load_steps(ids) == files.load_steps(ids)
             assert opened.load_steps([RICH_B])[RICH_B][-1].text == "one more thing"
             assert opened.edges_uuids(RICH_B) == files.edges_uuids(RICH_B)
-            # The fallback is parsed only on request, and its turns drop the
-            # payloads like the lake's do.
+            # The fallback is staged only on request, and its turns carry no
+            # payloads, like the lake's.
             assert (opened.batchable(RICH_A), opened.batchable(RICH_B)) == (True, False)
             turns = opened.load_turns([RICH_B])[RICH_B]
             assert turns and all(not s.tool_calls and not s.tool_results for s in turns)
             # And through the reader, a batch mixing the two reads as the files do.
-            on_files, on_lake = CorpusReader(corpus), CorpusReader(corpus, source=opened)
+            on_files, on_lake = (
+                CorpusReader(corpus, source=_staged(corpus)),
+                CorpusReader(corpus, source=opened),
+            )
             assert list(on_lake.session_bounds(since_days=None)) == list(
                 on_files.session_bounds(since_days=None)
             )
@@ -562,7 +594,10 @@ class TestALakeRebuiltMidRun:
         lines: list[str] = []
         sink = logger.add(lambda m: lines.append(str(m)), level="WARNING")
         try:
-            on_lake, on_files = CorpusReader(corpus, source=opened), CorpusReader(corpus)
+            on_lake, on_files = (
+                CorpusReader(corpus, source=opened),
+                CorpusReader(corpus, source=_staged(corpus)),
+            )
             ids = list(on_lake.session_bounds(since_days=None))
             assert opened.from_files == ()
             with _env(lake, tmp_path), contextlib.redirect_stdout(io.StringIO()):

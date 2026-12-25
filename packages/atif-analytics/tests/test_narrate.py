@@ -229,7 +229,7 @@ def test_every_session_kind_is_narrated(tmp_path: Path) -> None:
     one_shot = "eeeeeeee-5555-5555-5555-555555555555"
     audit = "ffffffff-6666-6666-6666-666666666666"
     write_session(root, one_shot, [("user", "run the nightly report"), ("agent", "Done.")], 20)
-    write_session(root, audit, [("user", "You are auditing an agent turn."), ("agent", "PASS")], 21)
+    write_session(root, audit, [("user", "Audit this turn."), ("agent", "PASS")], 21)
     reader = CorpusReader(root)
     assert reader.session_kind(one_shot) == "one_shot_job"
     assert reader.session_kind(audit) == "turn_audit"

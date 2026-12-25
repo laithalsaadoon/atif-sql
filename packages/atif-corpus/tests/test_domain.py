@@ -340,8 +340,8 @@ class TestPlanCostOnUnchangedSessions:
         """A plan over sessions that did not move reads the watermark a fixed
         number of times, however many sessions share it, and does not walk a
         copy of it per session either. Filtering the whole watermark once per
-        session costs sessions x entries, which on a corpus of tens of
-        thousands of sessions is the whole pass.
+        session costs sessions x entries, which on a large corpus is the
+        whole pass.
 
         Counted, not timed: the two differ by the session count, so the bounds
         below separate them at a size that plans in milliseconds."""
@@ -416,10 +416,10 @@ class TestCorpusLayout:
 
     def test_contract_paths(self) -> None:
         sid = "11111111-1111-1111-1111-111111111111"
-        # The three bulk JSON artifacts are stored zstd-compressed; the small
-        # two stay plain.
-        assert self.layout.trajectory_path(sid) == Path(
-            f"/corpus/sessions/{sid}/trajectory.json.zst"
+        # The document and the two bulk sidecars are stored zstd-compressed;
+        # the small two stay plain.
+        assert self.layout.trajectory_document_path(sid) == Path(
+            f"/corpus/sessions/{sid}/trajectory.atif.jsonl.zst"
         )
         assert self.layout.loss_report_path(sid) == Path(f"/corpus/sessions/{sid}/loss_report.json")
         assert self.layout.edges_path(sid) == Path(f"/corpus/sessions/{sid}/edges.jsonl.zst")

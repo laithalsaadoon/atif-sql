@@ -17,6 +17,7 @@ Functional tests run over the synthetic contract-shaped corpus built in
 from __future__ import annotations
 
 import inspect
+import json
 import re
 from pathlib import Path
 
@@ -161,7 +162,7 @@ def test_steps_token_columns_including_cache_creation(
         "llm_call_count FROM steps WHERE session_id = ? AND step_id = 5",
         [SESSION_IDS[0]],
     ).fetchone()
-    assert row == (63073, 396, 60118, 2953, 1)
+    assert row == (63002, 350, 60000, 3000, 1)
 
 
 def test_steps_sidechain_and_compact_flags(con: duckdb.DuckDBPyConnection) -> None:
@@ -342,7 +343,7 @@ def test_skill_invocations_both_shapes(con: duckdb.DuckDBPyConnection) -> None:
     ).fetchall()
     assert rows == [
         ("slash_command", "foo", "--fast now"),
-        ("tool", "personal-plugins:erpaval", "implement the duck views"),
+        ("tool", "example-plugin:build", "implement the duck views"),
     ]
 
 
@@ -351,8 +352,8 @@ def test_skill_usage_builtin_heuristic(con: duckdb.DuckDBPyConnection) -> None:
         "SELECT skill_id, skill_name, plugin, is_builtin FROM skill_usage ORDER BY skill_id"
     ).fetchall()
     assert rows == [
+        ("example-plugin:build", "build", "example-plugin", False),
         ("foo", "foo", None, True),
-        ("personal-plugins:erpaval", "erpaval", "personal-plugins", False),
     ]
 
 
@@ -473,13 +474,13 @@ def test_cost_estimate_positive_and_prefix_matched(
     assert user_steps is not None
     assert user_steps[0] == 1
     # Session 1 is all claude-opus-4-6 at (5.0, 25.0). Its four agent steps sum
-    # to 97,953 uncached input and 1,244 completion tokens, so the estimate is
-    # (97953 * 5.0 + 1244 * 25.0) / 1e6. Asserted EXACTLY, not merely positive:
+    # to 98,006 uncached input and 1,170 completion tokens, so the estimate is
+    # (98006 * 5.0 + 1170 * 25.0) / 1e6. Asserted EXACTLY, not merely positive:
     # a positivity check passes at any rate, so a 20x error on the one model
     # every cost test exercises would go unseen.
     opus = con.execute("SELECT est_cost_usd FROM cost_estimate(?)", [SESSION_IDS[0]]).fetchone()
     assert opus is not None
-    assert opus[0] == pytest.approx(0.520865)
+    assert opus[0] == pytest.approx(0.51928)
 
 
 def test_cost_estimate_reports_unpriced_steps(corpus_root: Path) -> None:
@@ -513,6 +514,50 @@ def test_cost_estimate_reports_unpriced_steps(corpus_root: Path) -> None:
     assert priced[0] > 0
 
 
+def test_cost_estimate_leaves_a_synthetic_step_out_of_unpriced_steps(corpus_root: Path) -> None:
+    """A step Claude Code wrote itself is no pricing gap.
+
+    Claude Code records an API error or an interruption notice as an assistant
+    message from the model ``<synthetic>``. No model was called for it, so no
+    price is missing: counted as unpriced, one such step would keep its session
+    from ever reaching ``unpriced_steps = 0``. Session 2 is one user step and
+    one haiku step; with a notice appended it reports the same priced step,
+    none unpriced, and the same dollars.
+    """
+    query = "SELECT est_cost_usd, priced_steps, unpriced_steps FROM cost_estimate(?)"
+    before = duckdb.connect(":memory:")
+    register(before, corpus_root)
+    expected = before.execute(query, [SESSION_IDS[1]]).fetchone()
+    assert expected is not None
+    assert (expected[1], expected[2]) == (1, 0)
+
+    path = corpus_root / "sessions" / SESSION_IDS[1] / "trajectory.json"
+    trajectory = json.loads(path.read_text())
+    trajectory["steps"].append(
+        {
+            "step_id": len(trajectory["steps"]) + 1,
+            "timestamp": "2026-08-21T09:00:09.000Z",
+            "source": "agent",
+            "model_name": "<synthetic>",
+            "message": "API Error: 529 Overloaded",
+            "extra": {"is_sidechain": False, "source_uuids": ["a2-synthetic"]},
+        }
+    )
+    path.write_text(json.dumps(trajectory, separators=(",", ":")))
+
+    after = duckdb.connect(":memory:")
+    register(after, corpus_root)
+    notices = after.execute(
+        "SELECT count(*) FROM steps WHERE session_id = ? AND model_name = '<synthetic>'",
+        [SESSION_IDS[1]],
+    ).fetchone()
+    assert notices == (1,)
+    row = after.execute(query, [SESSION_IDS[1]]).fetchone()
+    assert row is not None
+    assert row[0] == pytest.approx(expected[0])
+    assert (row[1], row[2]) == (1, 0)
+
+
 #: Every model DEFAULT_PRICING is expected to carry, with the published per-1M
 #: (input, output) list rates. Transcribed from Anthropic's pricing page rather
 #: than from the table under test, so this is an independent oracle. Compared
@@ -523,6 +568,9 @@ _EXPECTED_PRICING: dict[str, tuple[float, float]] = {
     # Both fetched 2026-09-27 from platform.claude.com/docs/en/models/<id>/overview.
     "claude-fable-5-1": (10.0, 50.0),
     "claude-opus-5-5": (4.0, 20.0),
+    # Both read 2026-12-22T19:56Z in the pricing page's table that is named below.
+    "claude-opus-5-6": (4.0, 20.0),
+    "claude-sonnet-5-6": (2.0, 10.0),
     "claude-fable-5": (10.0, 50.0),
     "claude-mythos-5": (10.0, 50.0),
     "claude-opus-5": (5.0, 25.0),
@@ -534,6 +582,14 @@ _EXPECTED_PRICING: dict[str, tuple[float, float]] = {
     "claude-sonnet-4-6": (3.0, 15.0),
     "claude-sonnet-4-5": (3.0, 15.0),
     "claude-haiku-4-5": (1.0, 5.0),
+    # The five below read 2026-12-22T19:56Z in the "Model pricing" table of
+    # platform.claude.com/docs/en/about-claude/pricing.md. Claude Haiku 5.5 has
+    # two rows there; this is the one "for prompts up to 100,000 tokens".
+    "claude-fable-5-2": (8.0, 40.0),
+    "claude-mythos-5-2": (8.0, 40.0),
+    "claude-mythos-5-1": (10.0, 50.0),
+    "claude-sonnet-5-5": (2.0, 10.0),
+    "claude-haiku-5-5": (0.1, 0.5),
 }
 
 
@@ -616,8 +672,8 @@ def test_default_pricing_covers_no_unpriced_agent_steps(
 ) -> None:
     """Every model the fixture corpus actually uses must be priced.
 
-    Guards the DEFAULT_PRICING/corpus drift that left 99.19% of the live
-    store's model-carrying steps unpriced (414,128 of 417,508). Only agent
+    Guards the DEFAULT_PRICING/corpus drift that once left nearly every
+    model-carrying step of a real store unpriced. Only agent
     steps carry a model_name.
     """
     unpriced = con.execute(
@@ -661,10 +717,10 @@ def test_subagent_fanout_counts_spawns(con: duckdb.DuckDBPyConnection) -> None:
 
 def test_skill_rank_and_source_mix(con: duckdb.DuckDBPyConnection) -> None:
     rank = con.execute("SELECT skill_id, n FROM skill_rank(36500)").fetchall()
-    assert set(rank) == {("foo", 1), ("personal-plugins:erpaval", 1)}
+    assert set(rank) == {("foo", 1), ("example-plugin:build", 1)}
     # skill_source_mix excludes builtins — only the plugin skill remains.
     mix = con.execute("SELECT skill_id, n_tool, n_slash FROM skill_source_mix(36500)").fetchall()
-    assert mix == [("personal-plugins:erpaval", 1, 0)]
+    assert mix == [("example-plugin:build", 1, 0)]
 
 
 # ---------------------------------------------------------------------------

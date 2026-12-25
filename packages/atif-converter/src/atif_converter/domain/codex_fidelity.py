@@ -8,9 +8,9 @@ Codex counterpart and follows the same discipline: NAME each upstream gap
 rather than fix it, and let the unit tests pin it so a harbor bump that
 changes behavior trips the suite.
 
-Every member below was verified empirically on 2026-09-11 against
-harbor==0.22.0's Codex conversion over real rollouts from ``~/.codex/sessions``
-written by codex-cli 0.153.4 and 0.154.0. Our converter
+Every member below was checked against harbor==0.22.0's Codex conversion
+over rollouts that codex-cli 0.153.4 and 0.154.0 wrote, and the unit tests
+pin each on a rollout built for it. Our converter
 (:mod:`atif_converter.domain.codex_conversion`) is a parity port of that
 conversion, so these losses are ours now, by choice.
 
@@ -20,7 +20,9 @@ protocol source of ``openai/codex`` at ``rust-v0.175.0`` and checked against
 harbor 0.28.0's converter, which dispatches on the same six payload types and
 reads none of the three. Gap (11) is harbor 0.28.0's own behavior, followed
 here by the maintainer's decision: a sub-agent rollout's inherited records
-are left out of its steps (:func:`inherited_record_flags`).
+are left out of its steps (:func:`inherited_record_flags`). Gap (12) was read
+off the rollout writer of ``openai/codex`` at ``rust-v0.180.0`` and off a
+rollout that release wrote with its ``rollout_image_blobs`` feature on.
 """
 
 from __future__ import annotations
@@ -106,7 +108,7 @@ class CodexFidelityGap(Enum):
     #: (2) Only ``response_item`` records become steps. ``world_state``,
     #: ``token_usage_record`` and ``compacted`` records are dropped outright,
     #: and ``event_msg`` / ``turn_context`` contribute only turn ids and token
-    #: counts. Verified: a 17-record rollout yields 7 steps.
+    #: counts, so a rollout yields far fewer steps than it has records.
     NON_ITEM_RECORDS_DROPPED = "codex_non_item_records_dropped"
 
     #: (3) ``compacted`` records carry the compaction summary plus the
@@ -117,8 +119,8 @@ class CodexFidelityGap(Enum):
 
     #: (4) Reasoning is read from ``reasoning.summary`` only. Recent Codex
     #: builds ship an EMPTY summary and put the content in
-    #: ``encrypted_content``, so reasoning is lost entirely: verified on a
-    #: rollout with 4 reasoning records and 0 steps carrying
+    #: ``encrypted_content``, so reasoning is lost entirely: a rollout's
+    #: reasoning records leave no step carrying
     #: ``reasoning_content``.
     REASONING_ENCRYPTED_DROPPED = "codex_reasoning_encrypted_dropped"
 
@@ -172,6 +174,23 @@ class CodexFidelityGap(Enum):
     #: ``trajectory.extra["codex_inherited_record_count"]`` says how many.
     INHERITED_HISTORY_DROPPED = "codex_inherited_history_dropped"
 
+    #: (12) Codex 0.180.0 can keep a rollout's images in a store beside the
+    #: sessions (``rollout-images/images_1.sqlite`` under the Codex home; the
+    #: ``rollout_image_blobs`` feature, under development and off by default
+    #: at that release). The record then holds a small stand-in picture that
+    #: reads "Image unavailable" where the image was, and the line names the
+    #: stored one in a top-level ``images`` list: a JSON pointer to the
+    #: member, a digest of the bytes, the data URL prefix and the dimensions
+    #: (``codex-rs/rollout/src/image_envelope.rs``). The converter reads the
+    #: rollout and never that store, so the image a step or a tool result
+    #: carries for such a member is the stand-in, not the one the session
+    #: held. The ATIF v2 trajectory says how many images the rollout's own
+    #: records name that way, as ``stored_image_count`` under the converter's
+    #: extension namespace (:func:`stored_image_count`,
+    #: :data:`~atif_converter.domain.v2.TRAJECTORY_STORED_IMAGES`). Only the
+    #: ATIF v2 use case reports this gap.
+    IMAGES_STORED_OUTSIDE_ROLLOUT = "codex_images_stored_outside_rollout"
+
 
 #: Gaps every harbor 0.22.0 Codex conversion exhibits regardless of rollout
 #: content — the structural set, mirroring the Claude Code policy's.
@@ -188,6 +207,26 @@ CODEX_STRUCTURAL_GAPS: frozenset[CodexFidelityGap] = frozenset(
 HISTORY_START_KEY = "subagent_history_start_ordinal"
 #: The per-file position Codex stamps on each record of a paginated rollout.
 ORDINAL_KEY = "ordinal"
+
+
+#: The top-level member of a rollout line that lists the images Codex kept in
+#: its image store in place of the line's inline ones (``encode`` in
+#: ``codex-rs/rollout/src/image_envelope.rs``, read at ``rust-v0.180.0``).
+STORED_IMAGES_KEY = "images"
+
+
+def stored_image_count(record: object) -> int:
+    """How many images one rollout line says are kept outside the rollout.
+
+    Codex writes one object per image. An ``images`` member of another kind,
+    or an entry that is not an object, names no image and counts as none.
+    """
+    if not isinstance(record, dict):
+        return 0
+    images = record.get(STORED_IMAGES_KEY)
+    if not isinstance(images, list):
+        return 0
+    return sum(1 for image in images if isinstance(image, dict))
 
 
 def _history_start(records: Sequence[Any]) -> tuple[int, int] | None:

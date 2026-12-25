@@ -19,6 +19,10 @@ ATIF document with plain Python and once through the views with SQL:
 * the session row: the agent's name and version, the model, the step counts
   the ``sessions`` view derives, and the session's cost.
 
+A document's steps are its own and those of every subagent trajectory
+embedded in it: the lake keeps an embedded trajectory as a trajectory of the
+same session, and the views read the session's steps as one sequence.
+
 WHAT A VALUE IS COMPARED AS. A count catches a column that came out NULL.
 It does not catch a column that reads the wrong member, so the values
 themselves are compared, as a digest: the MD5 of every value, sorted and
@@ -283,9 +287,23 @@ def _result_values(results: list[dict[str, Any]]) -> dict[str, object]:
     }
 
 
+def _session_steps(trajectory: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """A trajectory's steps, then those of every subagent trajectory embedded in it, at any depth.
+
+    The lake holds an embedded ``subagent_trajectories`` entry as a trajectory
+    of the same session, and the ``steps`` view numbers a session's steps as
+    one sequence, so the embedded steps are the session's too.
+    """
+    steps = _members(trajectory.get("steps"))
+    for embedded in _members(trajectory.get("subagent_trajectories")):
+        steps.extend(_session_steps(embedded))
+    return steps
+
+
 def trajectory_facts(trajectory: Mapping[str, Any]) -> dict[str, object]:
     """The facts as the ATIF document states them."""
-    steps = _members(trajectory.get("steps"))
+    own = _members(trajectory.get("steps"))
+    steps = _session_steps(trajectory)
     agent = trajectory.get("agent")
     agent = agent if isinstance(agent, dict) else {}
     final_metrics = trajectory.get("final_metrics")
@@ -298,7 +316,9 @@ def trajectory_facts(trajectory: Mapping[str, Any]) -> dict[str, object]:
             results.extend(_members(observation.get("results")))
     return {
         "steps": len(steps),
-        "distinct step ids": len({step.get("step_id") for step in steps}),
+        # A step id is distinct inside its trajectory; each embedded step
+        # is one more in the session's own numbering.
+        "distinct step ids": len({step.get("step_id") for step in own}) + len(steps) - len(own),
         "agent steps": sources.count("agent"),
         "user steps": sources.count("user"),
         "system steps": sources.count("system"),

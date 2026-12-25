@@ -2,8 +2,8 @@
 
 """session_events: which non-message records are kept, and how their rows look.
 
-Record shapes below are copied from real Claude Code 2.1.28x transcripts and
-codex-cli 0.154 rollouts (2026-09-27), trimmed to the fields that matter.
+Record shapes below follow what Claude Code 2.1.28x and codex-cli 0.154 write,
+cut down to the fields that matter, with short stand-in values.
 """
 
 from __future__ import annotations
@@ -103,7 +103,7 @@ KEPT: list[dict[str, Any]] = [
         "08",
         "compact_boundary",
         content="Conversation compacted",
-        compactMetadata={"trigger": "auto", "preTokens": 467728},
+        compactMetadata={"trigger": "auto", "preTokens": 400000},
     ),
     _system(
         "s-4",
@@ -363,22 +363,22 @@ CODEX_RECORDS: list[dict[str, Any]] = [
     {
         "timestamp": "2026-09-16T18:28:00.000Z",
         "type": "session_meta",
-        "payload": {"id": "01a0baf5-e0ab-77a0-bf9b-f733d8f8797e", "cli_version": "0.154.0"},
+        "payload": {"id": "01000000-0000-7000-8000-000000000000", "cli_version": "0.154.0"},
     },
     {
-        "timestamp": "2026-09-16T18:28:04.715Z",
+        "timestamp": "2026-09-16T18:28:04.000Z",
         "ordinal": 10,
         "type": "compacted",
         "payload": {"message": "summary " * 2000, "replacement_history": [{"x": 1}] * 50},
     },
     {
-        "timestamp": "2026-09-16T00:31:57.696Z",
+        "timestamp": "2026-09-16T18:28:05.000Z",
         "ordinal": 14,
         "type": "event_msg",
         "payload": {"type": "turn_aborted", "turn_id": "t1", "reason": "interrupted"},
     },
     {
-        "timestamp": "2026-09-16T00:31:58.000Z",
+        "timestamp": "2026-09-16T18:28:06.000Z",
         "type": "event_msg",
         "payload": {"type": "token_count", "info": None},
     },
@@ -403,7 +403,7 @@ class TestCodex:
 
     def test_use_case_counts_them_captured(self, tmp_path: Path) -> None:
         rollout = (
-            tmp_path / "rollout-2026-09-16T18-28-00-01a0baf5-e0ab-77a0-bf9b-f733d8f8797e.jsonl"
+            tmp_path / "rollout-2026-09-16T18-28-00-01000000-0000-7000-8000-000000000000.jsonl"
         )
         message = {
             "timestamp": "2026-09-16T18:28:01.000Z",

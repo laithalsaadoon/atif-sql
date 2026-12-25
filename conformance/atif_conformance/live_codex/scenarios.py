@@ -47,8 +47,18 @@ A scenario that runs a command uses the second: the commands come from this
 file and run in a throwaway directory, and the sandbox a host can or cannot
 set up is not what the recording is about. ``config`` adds top-level keys to
 the throwaway ``config.toml``. ``files`` are written into the project
-directory before the scenario runs. ``sandbox``, ``config``, ``files`` and
-every ``usage`` field are optional.
+directory before the scenario runs. ``features`` adds entries to the
+``[features]`` table of that ``config.toml``, by Codex's own feature keys, each
+true or false: it is how a scenario turns on something a release ships off by
+default. ``images`` are files too, each a relative path and the file's bytes
+in base64 (an image is not text), and each is attached to the first turn's
+prompt with ``--image``. ``sandbox``, ``config``, ``features``, ``files``,
+``images``, ``lines_must_hold`` and every ``usage`` field are optional.
+
+``"lines_must_hold": ["images"]`` lists members that some line of the rollout
+has to carry at its top level, beside ``type`` and ``payload``. A scenario
+that exists to make a release write one member lists it, so a release that
+stops writing it fails the recording instead of passing it.
 
 ``"release_default_model": true`` runs the scenario with no ``model`` in the
 ``config.toml``, so the CLI picks the model its release defaults to and the
@@ -70,7 +80,10 @@ fail. Without the second the result must not be marked as an error.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Final, cast
@@ -96,6 +109,8 @@ _OUTPUT_KINDS: Final = (MESSAGE, REASONING, SHELL)
 #: What a ``shell`` entry may say about its command's result.
 RESULT_HOLDS: Final = "result_holds"
 RESULT_IS_ERROR: Final = "result_is_error"
+#: The scenario key that lists members some line of the rollout has to carry.
+LINES_MUST_HOLD: Final = "lines_must_hold"
 #: The scenario key that leaves the model to the installed release.
 RELEASE_DEFAULT_MODEL: Final = "release_default_model"
 
@@ -107,6 +122,9 @@ _USAGE_FIELDS: Final = (
 )
 
 type ConfigValue = str | int | bool
+
+#: What a key of the ``[features]`` table may be, so one is written to the TOML file bare.
+_FEATURE_KEY: Final = re.compile(r"[a-z0-9_]+")
 
 
 class ScenarioError(ValueError):
@@ -164,6 +182,9 @@ class Scenario:
     config: Mapping[str, ConfigValue] = field(default_factory=dict[str, ConfigValue])
     files: Mapping[str, str] = field(default_factory=dict[str, str])
     release_default_model: bool = False
+    features: Mapping[str, bool] = field(default_factory=dict[str, bool])
+    images: Mapping[str, bytes] = field(default_factory=dict[str, bytes])
+    lines_must_hold: tuple[str, ...] = ()
 
     @property
     def model_calls(self) -> int:
@@ -277,6 +298,50 @@ def _files(path: Path, raw: object) -> dict[str, str]:
     return cast("dict[str, str]", files)
 
 
+def _features(path: Path, raw: object) -> dict[str, bool]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise _fail(path, "`features` must be an object of feature key to true or false")
+    features = cast("dict[str, Any]", raw)
+    for key, value in features.items():
+        if not _FEATURE_KEY.fullmatch(key) or not isinstance(value, bool):
+            raise _fail(
+                path, f"`features.{key}` must be a feature key (a-z, 0-9, _) set to true or false"
+            )
+    return cast("dict[str, bool]", features)
+
+
+def _images(path: Path, raw: object) -> dict[str, bytes]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise _fail(path, "`images` must be an object of relative path to base64")
+    images: dict[str, bytes] = {}
+    for name, encoded in cast("dict[str, Any]", raw).items():
+        relative = PurePosixPath(name)
+        if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+            raise _fail(path, f"`images` names `{name}`, which is not a path inside the project")
+        if name.startswith("-"):
+            raise _fail(path, f"`images` names `{name}`, which the CLI would read as a flag")
+        if not isinstance(encoded, str) or not encoded:
+            raise _fail(path, f"`images.{name}` must be the file's bytes in base64")
+        try:
+            images[name] = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise _fail(path, f"`images.{name}` is not base64 ({exc})") from exc
+    return images
+
+
+def _lines_must_hold(path: Path, raw: object) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    names = cast("list[Any]", raw) if isinstance(raw, list) else [None]
+    if not all(isinstance(name, str) and name for name in names):
+        raise _fail(path, f"`{LINES_MUST_HOLD}` must be a list of member names")
+    return tuple(cast("list[str]", names))
+
+
 def load_scenario(path: Path) -> Scenario:
     """The scenario in one file, or a :class:`ScenarioError` saying what is wrong with it."""
     try:
@@ -323,6 +388,9 @@ def load_scenario(path: Path) -> Scenario:
         config=config,
         files=_files(path, document.get("files")),
         release_default_model=release_default_model,
+        features=_features(path, document.get("features")),
+        images=_images(path, document.get("images")),
+        lines_must_hold=_lines_must_hold(path, document.get(LINES_MUST_HOLD)),
     )
 
 
@@ -371,6 +439,7 @@ def scripted_session(scenario: Scenario, rollout: Path, *, model: str, file: str
 
 
 __all__ = [
+    "LINES_MUST_HOLD",
     "MESSAGE",
     "REASONING",
     "RESULT_HOLDS",

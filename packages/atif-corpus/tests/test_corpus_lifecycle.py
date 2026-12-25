@@ -34,7 +34,7 @@ from corpus_fixtures import (
     SESSION_A,
     SESSION_B,
     STALE_NS,
-    read_artifact_text,
+    fake_marks,
     write_session,
 )
 from loguru import logger
@@ -270,7 +270,7 @@ class LyingArchiveConverter(FakeConverter):
     def convert(self, session_jsonl: Path, *, archive_dir: Path | None = None) -> ConversionOutput:
         output = super().convert(session_jsonl)
         return ConversionOutput(
-            trajectory_dict=output.trajectory_dict,
+            trajectory_document=output.trajectory_document,
             loss_report_dict=output.loss_report_dict,
             edges_lines=output.edges_lines,
             source_archive=(
@@ -322,7 +322,7 @@ class TestEmptySessions:
 
         assert report.materialized_count == 1
         layout = CorpusLayout(corpus_root=corpus_root)
-        assert layout.trajectory_path(SESSION_A).is_file()
+        assert layout.trajectory_document_path(SESSION_A).is_file()
         assert read_empty_sessions(layout.empty_sessions_path) == {}
 
     def test_a_converter_upgrade_retries_an_empty_session(
@@ -364,12 +364,8 @@ class TestGenerationStaleness:
         assert report.materialized_count == 2
         for session_id in (SESSION_A, SESSION_B):
             assert meta_of(corpus_root, session_id)["converter_version"] == "0.2.0"
-            trajectory = json.loads(
-                read_artifact_text(
-                    CorpusLayout(corpus_root=corpus_root).trajectory_path(session_id)
-                )
-            )
-            assert trajectory["converter_tag"] == "new"
+            marks = fake_marks(CorpusLayout(corpus_root=corpus_root), session_id)
+            assert marks["converter_tag"] == "new"
 
     def test_the_same_version_stays_up_to_date(self, source_root: Path, corpus_root: Path) -> None:
         write_session(source_root, SESSION_A, mtime_ns=STALE_NS)
@@ -491,10 +487,8 @@ class SchemaProducer:
     def __init__(self, *, schema: int) -> None:
         self.schema = schema
 
-    def produce(
-        self, session_dir: Path, *, session_id: str, trajectory: Mapping[str, Any]
-    ) -> Mapping[str, Any]:
-        del session_dir, session_id, trajectory
+    def produce(self, session_dir: Path, *, session_id: str, document: bytes) -> Mapping[str, Any]:
+        del session_dir, session_id, document
         return {"columnar_schema": self.schema}
 
 
@@ -529,8 +523,7 @@ class TestArchiveReconversion:
         assert after["source_present"] is False
         for key in ("source_removed_at", "source_files", "source_mtime_ns", "source_archive"):
             assert after[key] == before[key], key
-        trajectory = json.loads(read_artifact_text(layout.trajectory_path(SESSION_A)))
-        assert trajectory["converter_tag"] == "new"
+        assert fake_marks(layout, SESSION_A)["converter_tag"] == "new"
         assert source_tree(layout.source_archive_dir(SESSION_A)) == archive_before
         assert not list(layout.staging_dir.iterdir())
 

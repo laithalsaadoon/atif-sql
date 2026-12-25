@@ -1,0 +1,112 @@
+{
+  "info": {
+    "name": "atif",
+    "version": "2.0.1",
+    "summary": "Python SDK for the Agent Trajectory Interchange Format (ATIF)",
+    "project_urls": {
+      "Repository": "https://github.com/harbor-framework/atif"
+    }
+  },
+  "last_serial": 1,
+  "releases": {
+    "1.7.0": [
+      {
+        "filename": "atif-1.7.0-py3-none-any.whl",
+        "packagetype": "bdist_wheel",
+        "upload_time_iso_8601": "2026-05-16T17:23:34.090222Z",
+        "yanked": false,
+        "yanked_reason": null
+      },
+      {
+        "filename": "atif-1.7.0.tar.gz",
+        "packagetype": "sdist",
+        "upload_time_iso_8601": "2026-05-16T17:23:35.145409Z",
+        "yanked": false,
+        "yanked_reason": null
+      }
+    ],
+    "1.7.0a0": [
+      {
+        "filename": "atif-1.7.0a0-py3-none-any.whl",
+        "packagetype": "bdist_wheel",
+        "upload_time_iso_8601": "2026-05-16T17:23:34.090222Z",
+        "yanked": false,
+        "yanked_reason": null
+      },
+      {
+        "filename": "atif-1.7.0a0.tar.gz",
+        "packagetype": "sdist",
+        "upload_time_iso_8601": "2026-05-16T17:23:35.145409Z",
+        "yanked": false,
+        "yanked_reason": null
+      }
+    ],
+    "1.8.0": [
+      {
+        "filename": "atif-1.8.0-py3-none-any.whl",
+        "packagetype": "bdist_wheel",
+        "upload_time_iso_8601": "2026-10-11T17:23:34.090222Z",
+        "yanked": false,
+        "yanked_reason": null
+      },
+      {
+        "filename": "atif-1.8.0.tar.gz",
+        "packagetype": "sdist",
+        "upload_time_iso_8601": "2026-10-11T17:23:35.145409Z",
+        "yanked": false,
+        "yanked_reason": null
+      }
+    ],
+    "2.0.0rc1": [
+      {
+        "filename": "atif-2.0.0rc1-py3-none-any.whl",
+        "packagetype": "bdist_wheel",
+        "upload_time_iso_8601": "2026-12-14T17:23:34.090222Z",
+        "yanked": false,
+        "yanked_reason": null
+      },
+      {
+        "filename": "atif-2.0.0rc1.tar.gz",
+        "packagetype": "sdist",
+        "upload_time_iso_8601": "2026-12-14T17:23:35.145409Z",
+        "yanked": false,
+        "yanked_reason": null
+      }
+    ],
+    "2.0.0": [
+      {
+        "filename": "atif-2.0.0-py3-none-any.whl",
+        "packagetype": "bdist_wheel",
+        "upload_time_iso_8601": "2026-12-18T17:23:34.090222Z",
+        "yanked": false,
+        "yanked_reason": null
+      },
+      {
+        "filename": "atif-2.0.0.tar.gz",
+        "packagetype": "sdist",
+        "upload_time_iso_8601": "2026-12-18T17:23:35.145409Z",
+        "yanked": false,
+        "yanked_reason": null
+      }
+    ],
+    "2.0.1": [
+      {
+        "filename": "atif-2.0.1-py3-none-any.whl",
+        "packagetype": "bdist_wheel",
+        "upload_time_iso_8601": "2026-12-20T17:23:34.090222Z",
+        "yanked": true,
+        "yanked_reason": "broken wheel, thanks @someone for #12"
+      },
+      {
+        "filename": "atif-2.0.1.tar.gz",
+        "packagetype": "sdist",
+        "upload_time_iso_8601": "2026-12-20T17:23:35.145409Z",
+        "yanked": true,
+        "yanked_reason": "broken wheel, thanks @someone for #12"
+      }
+    ],
+    "2.1.0.dev1": []
+  },
+  "urls": [],
+  "vulnerabilities": []
+}

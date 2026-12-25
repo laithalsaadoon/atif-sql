@@ -11,7 +11,7 @@ file, and that line wins over the default.
 
 - **A `.env` file in the working directory is read.** The five settings classes each set
   `env_file=".env"` (`packages/atif-corpus/src/atif_corpus/infrastructure/settings.py:93`,
-  `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:39`,
+  `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:42`,
   `packages/atif-embed/src/atif_embed/infrastructure/settings.py:140`,
   `packages/atif-models/src/atif_models/infrastructure/settings.py:50`,
   `packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:73`). A project whose
@@ -36,12 +36,12 @@ Three variables decide it, and they aren't interchangeable.
   agent's default (`packages/atif-corpus/src/atif_corpus/infrastructure/settings.py:110-130`).
 - `ATIF_SQL_CORPUS_BASE` names the directory that holds every corpus. Only `lake rebuild` and
   `corpus slim` read it, to find corpora when no `--corpus-root` is given
-  (`packages/atif-cli/src/atif_cli/lake.py:69-87`). It doesn't move where `materialize` writes.
+  (`packages/atif-cli/src/atif_cli/lake.py:80-98`). It doesn't move where `materialize` writes.
 
 Don't pin `ATIF_SQL_CORPUS_ROOT` when you keep both agents' history. A pinned root is one corpus,
 and one corpus holds one agent. With it set, `--agent codex` and `ATIF_SQL_AGENT=codex` still
 resolve to the pinned corpus: `materialize --agent codex` exits `78` because that corpus holds
-Claude Code sessions (`packages/atif-cli/src/atif_cli/app.py:1185-1198`), the reading commands
+Claude Code sessions (`packages/atif-cli/src/atif_cli/app.py:1244-1257`), the reading commands
 answer from the Claude Code corpus, and the scheduled refresh skips its Codex pass
 (`scripts/atif-sql-refresh.sh:977-981`). Leave it unset and each agent takes its own default, or
 pass `--corpus-root` on the one call that needs another corpus.
@@ -60,9 +60,9 @@ Fields of `CorpusSettings`, `packages/atif-corpus/src/atif_corpus/infrastructure
 
 ## The lake
 
-Fields of `LakeSettings`, `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:36-66`.
+Fields of `LakeSettings`, `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:39-102`.
 The defaults for the batch sizes, the workers and the lock are at
-`packages/atif-duck/src/atif_duck/infrastructure/lake.py:133-148`.
+`packages/atif-duck/src/atif_duck/infrastructure/lake.py:150-165`.
 
 | Variable | Default | What it controls | Read by |
 | --- | --- | --- | --- |
@@ -74,6 +74,7 @@ The defaults for the batch sizes, the workers and the lock are at
 | `ATIF_SQL_LAKE_LOCK_TIMEOUT_SECONDS` | `600` | Seconds a lake writer waits for another writer before it gives up. | `materialize`, `lake rebuild`, `lake compact` |
 | `ATIF_SQL_LAKE_EXPIRE_DAYS` | `30` | Age in days past which `lake compact` expires a snapshot. `--expire-older-than-days` overrides it. | `lake compact` |
 | `ATIF_SQL_TEXT_INDEX_RESULT_CHARS` | `2000` | The most characters of one tool result that the text index reads, the index `search` ranks. The note under the table has the rest. | `materialize`, `lake rebuild`, `lake compact`, `lake verify`, `status`, `lake status`, `search` |
+| `ATIF_SQL_AUTHOR_PREFIX_RULES` | No rules | Openings of user-role text that your own tooling writes, each with the author it is, as a JSON array of `[author, prefix]` pairs. The note under the table has the rest. | `query`, `find`, `sessions`, `search`, `analyze`, and the commands that write the text index |
 
 **`ATIF_SQL_TEXT_INDEX_RESULT_CHARS`.** A longer result is indexed by its opening (three quarters of
 the cap, less the line break that joins the two) and its ending (one quarter): 1,499 and 500
@@ -83,6 +84,33 @@ next `materialize` rebuilds it. Set it where every command that writes the lake 
 the crontab and the shell together: a pass that reads another value rebuilds the whole index.
 Messages and tool arguments are always indexed whole, apart from a run of letters and digits longer
 than 255 characters, which the index drops.
+
+**`ATIF_SQL_AUTHOR_PREFIX_RULES`.** `step_author` decides who wrote a user-role step by how its text
+opens. The built-in table holds the openings Claude Code and Codex write themselves: hook feedback,
+task notifications, command wrappers, context injections. Text that your own tooling puts in the
+user role is in no table until you name it here. The usual case is a hook that starts a second
+session to audit a turn: name the opening of its prompt, and each such session becomes a
+`turn_audit`, the kind `find`, `sessions` and `search` leave out by default and `analyze` reviews
+as an audit.
+
+```sh
+export ATIF_SQL_AUTHOR_PREFIX_RULES='[["audit_prompt", "Audit the turn below"]]'
+```
+
+Each pair is an author (`human`, `stop_hook`, `task_notification`, `harness` or `audit_prompt`) and
+the text a message opens with once its leading whitespace is stripped. Your rules are tried in the
+order written, before the built-in ones. No built-in rule gives `audit_prompt`, so with no such
+rule here no session is a `turn_audit`. A value that is not an array of such pairs is refused before
+any session is read (exit 64, naming the variable), and an empty value is no rules, the same as leaving
+the variable unset. The text index records the rules it was built with, so a change makes it
+`behind` and the next `materialize` rebuilds it; set the variable where every command reads it, the
+crontab and the shell together.
+
+Upgrading from 0.12.0: that release has a built-in rule for one audit prompt and ignores this
+variable. With the variable unset after the upgrade, a session that such a prompt opens is a
+`one_shot_job`: `find`, `sessions` and `search` list it by default, and `analyze` reads it as a
+job. Set the variable before you upgrade, in the crontab and the shell, to the opening your own
+audit prompt has, and those sessions keep the kind `turn_audit`.
 
 ## Embeddings
 
@@ -181,16 +209,31 @@ model in every family (`packages/atif-models/src/atif_models/domain/registry.py`
 | Size | `openai` | `anthropic` | `google` |
 | --- | --- | --- | --- |
 | `small` | `gpt-6-luna` | `claude-haiku-5-5` | `gemini-3.5-flash-lite` |
-| `medium` | `gpt-6.1-terra` | `claude-sonnet-5-5` | `gemini-4-hydrogen` |
-| `large` | `gpt-6.2-sol` | `claude-opus-5-5` | `gemini-4-neon` |
+| `medium` | `gpt-6.1-terra` | `claude-sonnet-5-6` | `gemini-4-hydrogen` |
+| `large` | `gpt-6.2-sol` | `claude-opus-5-6` | `gemini-4-neon` |
 | `xlarge` | `gpt-6.3-astra` | `claude-fable-5-2` | `gemini-4-carbon` |
 
-Two more models answer to their names and to no size: `gpt-6.1-sol` and `gpt-6-astra`, on the
-`openai` and `bedrock` hosts.
+Four more models answer to their names and to no size: `gpt-6.1-sol` and `gpt-6-astra`, on the
+`openai` and `bedrock` hosts, and `claude-sonnet-5-5` and `claude-opus-5-5`, on the `anthropic`
+and `bedrock` hosts.
+
+**Claude Opus 5.6 on Amazon Bedrock.** Bedrock answers a call to `claude-opus-5-6` only from an
+account whose data retention mode is `aws_review`, or from one approved for zero data retention.
+Except for an account with that approval, it keeps that model's inputs and outputs for abuse
+detection, for up to 30 days in Amazon-managed storage, where flagged traffic may receive human
+review (the model's Bedrock card, read 2026-12-22). `large` in the
+`anthropic` family is that model, so with `ATIF_SQL_LLM_FAMILY=anthropic` on `bedrock` the
+perceived stage needs that mode. The card of `claude-opus-5-5` names no such mode, and
+`ATIF_SQL_LLM_MODEL_PERCEIVED=claude-opus-5-5` keeps the stage on that model. The card of
+`claude-fable-5-2`, the `xlarge` model that the conflicts stage calls in that family, asks for the
+same mode with the same retention and names no zero data retention approval. On the `anthropic`
+host both models need 30-day retention as well, unless the organization qualifies for zero data
+retention, and a request that does not meet that is answered 400 (the page on API and data
+retention in the Claude API docs, read 2026-12-23).
 
 **A model by name.** Each stage has a model setting, `ATIF_SQL_LLM_MODEL_<STAGE>`, that wins over
 its size. It takes a model's name from the table, or `host:name` to send that one stage to another
-host: `anthropic:claude-sonnet-5-5` reviews on the Anthropic API while the other stages run on
+host: `anthropic:claude-sonnet-5-6` reviews on the Anthropic API while the other stages run on
 `ATIF_SQL_LLM_HOST`. A bare name is looked up on `ATIF_SQL_LLM_HOST`. A name that host doesn't
 serve exits `64` and names the hosts that do. A stage on a second host needs that host's
 credential as well.
@@ -218,15 +261,15 @@ rest of the AWS credential chain would have to be asked.
 | `ATIF_SQL_LLM_MODEL_PERCEIVED` | Unset | One model for the perceived stage, in the same forms. |
 | `ATIF_SQL_LLM_MODEL_NARRATE` | Unset | One model for the narrate stage, in the same forms, such as `gpt-6.1-terra`. |
 | `ATIF_SQL_LLM_EFFORT_NARRATE` | Unset, so the model's `high` | The reasoning effort of narrate calls: `none`, `low`, `medium`, `high`, `xhigh`, or `max`. |
-| `ATIF_SQL_LLM_MODEL_REVIEW` | `claude-sonnet-5-5` where the host serves it | The model the review stage calls, as `name` or `host:name`, whatever the family. The note under the table has the default on each host. |
+| `ATIF_SQL_LLM_MODEL_REVIEW` | `claude-sonnet-5-6` where the host serves it | The model the review stage calls, as `name` or `host:name`, whatever the family. The note under the table has the default on each host. |
 | `ATIF_SQL_LLM_SIZE_REVIEW` | `medium` | The size the review stage runs on when no model is named. |
 | `ATIF_SQL_LLM_EFFORT_REVIEW` | Unset, so the model's `high` | The reasoning effort of review calls, with the same values as for narrate. |
 
-**The review model's default.** The `bedrock` and `anthropic` hosts serve `claude-sonnet-5-5`, and
+**The review model's default.** The `bedrock` and `anthropic` hosts serve `claude-sonnet-5-6`, and
 review calls it there. On `openai` and `google` the setting is unset, and review runs its size in
 the host's family, as it does on any host when the value is empty: `gpt-6.1-terra` on `openai`,
 `gemini-4-hydrogen` on `google`. To review with another vendor's model than the one that narrated,
-name it with its host, such as `anthropic:claude-sonnet-5-5`, and give that host its key.
+name it with its host, such as `anthropic:claude-sonnet-5-6`, and give that host its key.
 
 ## Analysis stages
 
@@ -269,7 +312,7 @@ stages that read transcripts.
 ## The command line
 
 Read by the CLI from the process environment
-(`packages/atif-cli/src/atif_cli/app.py:199-213`, `packages/atif-cli/src/atif_cli/app.py:4249-4259`).
+(`packages/atif-cli/src/atif_cli/app.py:210-224`, `packages/atif-cli/src/atif_cli/app.py:4434-4444`).
 
 | Variable | Default | What it controls | Read by |
 | --- | --- | --- | --- |
@@ -315,7 +358,7 @@ crontab. These are the exceptions:
 - **A ceiling set in the crontab doesn't bound the `llm` lane.** `ATIF_SQL_LLM_MAX_SESSIONS_PER_RUN`
   and `ATIF_SQL_LLM_MAX_COST_USD_PER_RUN` change nothing there. The script passes
   `--max-sessions 1000000 --max-cost-usd 1000000` (`scripts/atif-sql-refresh.sh:949`), and a flag
-  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:2939-2942`). The script has no
+  wins over its variable (`packages/atif-cli/src/atif_cli/app.py:3102-3105`). The script has no
   setting for either number. To bound the lane, change the two numbers on that line in your copy of
   the script, or leave the `llm` line out of the crontab and schedule `analyze` yourself with the
   ceiling on the line. The [`cron`](cli.md#cron) section shows such a line.
@@ -383,7 +426,8 @@ The Region of a Bedrock call doesn't come from `AWS_REGION`: it is `ATIF_SQL_REG
 embeddings and `ATIF_SQL_LLM_REGION` for analysis.
 
 Each client is built with its vendor's own endpoint. So `ANTHROPIC_BASE_URL`,
-`ANTHROPIC_BEDROCK_BASE_URL`, `AWS_BEDROCK_BASE_URL`, `OPENAI_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`,
+`ANTHROPIC_BEDROCK_BASE_URL`, `ANTHROPIC_BEDROCK_MANTLE_BASE_URL`, `AWS_BEDROCK_BASE_URL`,
+`OPENAI_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`,
 and `CO_API_URL`, set for another tool, don't move the calls `atif-sql` makes, and there is no
 setting that sends them through a gateway. No call sends the headers that
 `ANTHROPIC_CUSTOM_HEADERS` and `OPENAI_CUSTOM_HEADERS` name, and a client that would still send
@@ -398,7 +442,7 @@ so `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`, `AWS_ENDPOINT_URL`, a profile's `endpoint
 
 ## Exit codes
 
-One table serves every command: `EXIT_CODES` at `packages/atif-cli/src/atif_cli/errors.py:30-79`.
+One table serves every command: `EXIT_CODES` at `packages/atif-cli/src/atif_cli/errors.py:30-84`.
 A number is a contract: a kind can be added, and a number is never reassigned. On a terminal an
 error prints as `[kind] message` and a `hint:` line. On a pipe, or with `--format json`, it prints
 on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
@@ -414,9 +458,10 @@ on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
 | `64` | `parse_error` | `query` was given SQL that doesn't parse. | Correct the statement. |
 | `64` | `ambiguous_session` | A session id prefix starts more than one id. The message lists them. | Give more of the id. |
 | `65` | `catalog_error` | A view, macro or column the corpus doesn't have. | Run `atif-sql schema` for the names. For an `analytics` view, run `atif-sql analyze --no-dry-run` first. The `vss` view never gives this error: it is empty until `embed` has run. |
-| `65` | `validation_error` | `convert` produced a trajectory that fails ATIF validation. | Report it. The `validation_errors` list on stdout names what failed. |
+| `65` | `validation_error` | `convert` wrote a document the ATIF validator reports an error for; `ingest` refused at least one document; or `export` could not make the form asked for (`--to atif-events` for a session with no source archive, or a stored document the SDK cannot read). | For `convert`, report it: the `atif validate:` lines on stderr name what failed. For `ingest` and `export`, read the message, which names the file or the session and the reason. |
 | `65` | `embedding_mismatch` | The embeddings store was written by another provider or model. | Set the provider, the model and the width back to what wrote the store, or delete the store and embed again. |
 | `65` | `lake_mismatch` | `lake verify` or `corpus slim` found a session whose lake rows differ from its files. | Run `atif-sql materialize` to retry pending lake writes, then `atif-sql lake rebuild` if it persists. |
+| `65` | `sessions_refused` | `lake rebuild` or `ingest` wrote the lake and left at least one session out of it, because its stored document can't be loaded or, for `lake rebuild`, its file can't be read. Every other session is in the lake. Also a reading command that read the per-session files (`--no-lake`, or no lake holds the corpus): it printed what it read, and at least one stored session is in none of it. | Read the reason the output gives for each session. A document another tool wrote has to be written again by that tool. For a file that couldn't be read, make it readable and run the command again. `atif-sql lake verify` reports the session until its document loads. |
 | `65` | `session_not_found` | No session id in the corpus starts with the text given. | Run `atif-sql sessions` for the ids, and check `--agent`. |
 | `65` | `step_not_found` | `read --around` or `read --uuid` names no step of the session. | Read the session without the flag to see its step range. |
 | `70` | `runtime_error` | DuckDB, the embedding provider (the local model or a hosted one that couldn't be reached or ran out of quota), or a file operation failed. | Retry. For a query that ran out of memory, run `atif-sql lake rebuild` or raise `ATIF_SQL_QUERY_MEMORY_LIMIT`. |
@@ -454,13 +499,13 @@ on stderr as one JSON object, `"error"` holding `kind`, `message` and `hint`
 
 One exit comes from cyclopts and not from a command: a usage error it refuses, such as an unknown
 option, prints the cyclopts error panel and exits `64`
-(`packages/atif-cli/src/atif_cli/app.py:4439-4443`). A setting that fails validation exits `64` too, as `invalid_input` on one line
+(`packages/atif-cli/src/atif_cli/app.py:4624-4628`). A setting that fails validation exits `64` too, as `invalid_input` on one line
 that names the variable and the values it takes, such as `ATIF_SQL_AGENT=claude` or an unknown
-`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:4320-4374`, `:4444-4449`). The line gives the length of the value it
+`ATIF_SQL_LLM_FAMILY` (`packages/atif-cli/src/atif_cli/app.py:4505-4559`, `:4629-4634`). The line gives the length of the value it
 refused in place of the value, because a variable can hold a secret by mistake and the refresh
 script appends stderr to a log file. The exception is a value that is one of the words the
 setting lists as its choices, such as `anthropic` for `ATIF_SQL_LLM_FAMILY`: it is public, and
-the line keeps it (`:4284-4311`). Exit `1` is an uncaught Python exception with a traceback,
+the line keeps it (`:4469-4496`). Exit `1` is an uncaught Python exception with a traceback,
 and a defect to report.
 
 ## See also

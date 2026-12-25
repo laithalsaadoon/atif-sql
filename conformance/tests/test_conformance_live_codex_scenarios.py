@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from atif_conformance.live_codex.recorder import MODEL, config_toml
+from atif_conformance.live_codex.recorder import MODEL, _turn_command, config_toml
 from atif_conformance.live_codex.scenarios import (
     MESSAGE,
     REASONING,
@@ -48,6 +48,7 @@ def test_the_committed_scenarios_cover_what_the_rollout_format_carries() -> None
         "05-follow-up",
         "06-compaction",
         "07-default-model",
+        "08-image-store",
     ]
     assert _kinds(scenarios["01-text"]) == [MESSAGE]
     assert scenarios["01-text"].sandbox == SANDBOX_READ_ONLY
@@ -61,6 +62,16 @@ def test_the_committed_scenarios_cover_what_the_rollout_format_carries() -> None
     # One scenario leaves the model to the release, so a new default model reaches the price row.
     assert [name for name, entry in scenarios.items() if entry.release_default_model] == [
         "07-default-model"
+    ]
+    # One scenario turns on a feature a release ships off, attaches an image, and has to
+    # leave a rollout line that lists the image as stored outside the rollout.
+    image_store = scenarios["08-image-store"]
+    assert image_store.features == {"rollout_image_blobs": True}
+    assert list(image_store.images) == ["swatch.png"]
+    assert image_store.images["swatch.png"].startswith(b"\x89PNG")
+    assert image_store.lines_must_hold == ("images",)
+    assert [name for name, entry in scenarios.items() if entry.features or entry.images] == [
+        "08-image-store"
     ]
     assert all(scenario.summary for scenario in scenarios.values())
 
@@ -100,6 +111,7 @@ def test_a_scenario_file_is_read_with_its_defaults(tmp_path: Path) -> None:
     assert scenario.name == "07-minimal"
     assert (scenario.sandbox, scenario.config, scenario.files) == (SANDBOX_READ_ONLY, {}, {})
     assert scenario.release_default_model is False
+    assert (scenario.features, scenario.images, scenario.lines_must_hold) == ({}, {}, ())
     assert scenario.turns[0].responses[0].usage == Usage()
     assert scenario.model_calls == 1
 
@@ -225,6 +237,24 @@ def _planted(change: str) -> dict[str, Any]:
     elif change == "a default model and a configured one":
         document["release_default_model"] = True
         document["config"] = {"model": "a-model"}
+    elif change == "a feature that is not a boolean":
+        document["features"] = {"rollout_image_blobs": "yes"}
+    elif change == "a feature key that is not bare":
+        document["features"] = {"a.b]\nmodel": True}
+    elif change == "features that are a list":
+        document["features"] = ["rollout_image_blobs"]
+    elif change == "an image outside the project":
+        document["images"] = {"../swatch.png": "bWFkZSB1cA=="}
+    elif change == "an image named like a flag":
+        document["images"] = {"--model": "bWFkZSB1cA=="}
+    elif change == "an image that is not base64":
+        document["images"] = {"swatch.png": "not base64!"}
+    elif change == "an image with no bytes":
+        document["images"] = {"swatch.png": ""}
+    elif change == "must-hold names that are not a list":
+        document["lines_must_hold"] = "images"
+    elif change == "a must-hold name that is not text":
+        document["lines_must_hold"] = ["images", 3]
     elif change == "a failed flag that is not a boolean":
         _first_response(document)["output"] = [{"shell": "ls", "result_is_error": "yes"}]
     else:
@@ -255,6 +285,15 @@ def _planted(change: str) -> dict[str, Any]:
         ("a failed flag that is not a boolean", "`result_is_error` true or false"),
         ("a default model flag that is not a boolean", "`release_default_model` must be true"),
         ("a default model and a configured one", "`config.model` names one"),
+        ("a feature that is not a boolean", "`features.rollout_image_blobs` must be a feature key"),
+        ("a feature key that is not bare", "must be a feature key (a-z, 0-9, _)"),
+        ("features that are a list", "`features` must be an object"),
+        ("an image outside the project", "`../swatch.png`, which is not a path inside the project"),
+        ("an image named like a flag", "`--model`, which the CLI would read as a flag"),
+        ("an image that is not base64", "`images.swatch.png` is not base64"),
+        ("an image with no bytes", "`images.swatch.png` must be the file's bytes in base64"),
+        ("must-hold names that are not a list", "`lines_must_hold` must be a list of member names"),
+        ("a must-hold name that is not text", "`lines_must_hold` must be a list of member names"),
     ],
 )
 def test_a_scenario_that_cannot_be_run_as_written_is_refused_with_the_file_and_the_problem(
@@ -353,6 +392,39 @@ def test_a_default_model_scenario_runs_with_no_model_in_its_config(tmp_path: Pat
         scenario, Path("rollout.jsonl"), model="the-model-asked-for", file="scenarios/09.json"
     )
     assert scripted.model == "the-model-asked-for"
+
+
+def test_a_scenarios_features_join_the_features_table_and_its_images_the_first_command(
+    tmp_path: Path,
+) -> None:
+    document = {
+        **_valid(),
+        "features": {"rollout_image_blobs": True, "another_one": False},
+        "images": {"shots/swatch.png": "bWFkZSB1cA=="},
+    }
+    path = tmp_path / "09-images.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    scenario = load_scenario(path)
+    assert scenario.images == {"shots/swatch.png": b"made up"}
+    text = config_toml(
+        scenario,
+        provider="stand-in",
+        base_url="http://127.0.0.1:4010/v1",
+        key_variable="A_KEY_VARIABLE",
+        sandbox=SANDBOX_FULL_ACCESS,
+    )
+    assert tomllib.loads(text)["features"] == {
+        "plugins": False,
+        "rollout_image_blobs": True,
+        "another_one": False,
+    }
+    # `--image` takes every argument after it, so the prompt comes first, and a resumed
+    # turn attaches nothing.
+    first = _turn_command("codex", "the prompt", first=True, images=tuple(scenario.images))
+    assert first[-3:] == ["the prompt", "--image", "shots/swatch.png"]
+    assert _turn_command("codex", "the prompt", first=True)[-1] == "the prompt"
+    later = _turn_command("codex", "the prompt", first=False, images=tuple(scenario.images))
+    assert later[-3:] == ["resume", "--last", "the prompt"]
 
 
 def test_the_committed_scenarios_sit_where_the_design_puts_them() -> None:

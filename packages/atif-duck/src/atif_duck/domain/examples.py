@@ -52,7 +52,8 @@ from atif_duck.domain.catalog import (
 #: (``core``), the analytics parquet views (``analytics``), the Lance-backed
 #: embeddings surface (``vss``), the text index ``materialize`` keeps under
 #: the lake (``text``), or both of those (``text+vss``, which the fused
-#: ranking reads).
+#: ranking reads). The ATIF v2 spine views are ``core``: every read path
+#: stages a session's spine rows.
 Requires = Literal["core", "analytics", "vss", "text", "text+vss"]
 
 #: Structural kind, derived from which catalog the object lives in and
@@ -248,8 +249,8 @@ def object_requires(name: str) -> Requires:
     ``analytics`` for the parquet-gated analytics views and macros, ``vss``
     for the embeddings surface, ``text`` for ranked full-text search,
     ``text+vss`` for the fusion of the two, ``core``
-    for everything the corpus alone registers (the authorship views
-    included). ``atif-sql schema`` prints this beside every view and macro,
+    for everything the corpus alone registers (the authorship views and the
+    ATIF v2 spine views included). ``atif-sql schema`` prints this beside every view and macro,
     and each derived example carries it.
     """
     if name in ANALYTICS_VIEW_SCHEMA or name in ANALYTICS_MACRO_SIGNATURES:

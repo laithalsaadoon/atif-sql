@@ -17,6 +17,12 @@ NO dependency on atif-corpus/atif-converter (independence). Two sessions:
 * ``SESSION_IDS[1]`` — small and ``interactive``: two human turns, one
   reply (one human-AI pair, below perceived's floor).
 
+``FixtureSessionSource`` is the tests' adapter of the session port
+(:class:`~atif_analytics.domain.ports.SessionSource`): it reads the fixture
+corpus's ``trajectory.json`` files, so a test drives the reader and the
+pipelines over real session directories with no lake and no sibling package.
+``conftest.py`` makes it the source of every reader built without one.
+
 ``FakeProvider`` implements the LlmStructuredProvider protocol with
 deterministic canned outputs per schema and scriptable failures.
 """
@@ -25,7 +31,10 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+import zstandard
+from loguru import logger
 
 from atif_analytics.domain.models import (
     ConflictPair,
@@ -40,6 +49,20 @@ from atif_analytics.domain.models import (
     UserFrictionSignal,
     WindowNarration,
 )
+from atif_analytics.domain.transcript import StepEvent, step_event
+from atif_analytics.infrastructure.corpus_reader import (
+    COMPRESSED_SUFFIX,
+    TRAJECTORY_FILENAME,
+    complete_session_dirs,
+    document_mtime,
+    last_edge_ts,
+    parse_subagents,
+    parse_ts,
+    read_edges_uuids,
+    read_task_notices,
+    read_tool_result_file,
+    stored_file,
+)
 from atif_models.domain import ports
 from atif_models.domain.ports import (
     ProviderMisconfigured,
@@ -47,6 +70,18 @@ from atif_models.domain.ports import (
     RefusalError,
     UsageAccumulator,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from atif_analytics.domain.narration import SubagentRef, TaskNotice
+    from atif_analytics.domain.ports import SessionBounds
+
+#: The opening of the audit prompt these tests' installation names, and the rule
+#: that names it (what ``ATIF_SQL_AUTHOR_PREFIX_RULES`` holds). No built-in
+#: rule gives ``audit_prompt``; the source below reads every session under this one.
+AUDIT_PROMPT = "Audit this turn"
+AUDIT_RULES: tuple[tuple[str, str], ...] = (("audit_prompt", AUDIT_PROMPT),)
 
 SESSION_IDS = [
     "aaaaaaaa-1111-1111-1111-111111111111",
@@ -306,6 +341,148 @@ def build_fixture_corpus(root: Path) -> Path:
             json.dumps({"session_id": sid, "source_mtime_ns": 1, "materialized_at": "t"})
         )
     return root
+
+
+def _flatten_message(message: Any) -> str:
+    """Flatten ATIF ``Step.message`` (str | ContentPart[]) to one text body."""
+    if isinstance(message, str):
+        return message
+    if isinstance(message, list):
+        parts: list[str] = []
+        for part in message:
+            if isinstance(part, dict):
+                text = part.get("text")
+                if isinstance(text, str) and text:
+                    parts.append(text)
+        return "\n\n".join(parts)
+    return ""
+
+
+def parse_trajectory_step(step: dict[str, Any]) -> StepEvent:
+    """Project one raw ``trajectory.json`` step dict into a :class:`StepEvent`.
+
+    A result is an error when its typed ``extra.is_error`` says so, or when
+    ``extra.tool_result_metadata.is_error`` does (the raw Claude Code flag).
+    """
+    extra = step.get("extra") or {}
+    raw_calls = [call for call in step.get("tool_calls") or [] if isinstance(call, dict)]
+    calls: list[tuple[str | None, object]] = [
+        (call.get("function_name"), call.get("arguments")) for call in raw_calls
+    ]
+    results: list[tuple[str | None, object, bool]] = []
+    observation = step.get("observation") or {}
+    for res in observation.get("results") or []:
+        if not isinstance(res, dict):
+            continue
+        res_extra = res.get("extra") or {}
+        meta = res_extra.get("tool_result_metadata") or {}
+        is_error = res_extra.get("is_error") is True or meta.get("is_error") is True
+        results.append((res.get("source_call_id"), res.get("content"), is_error))
+    return step_event(
+        ts=parse_ts(str(step.get("timestamp") or "")),
+        source=str(step.get("source") or ""),
+        text=_flatten_message(step.get("message")),
+        source_uuids=extra.get("source_uuids"),
+        is_sidechain=bool(extra.get("is_sidechain") or False),
+        is_compact_summary=bool(extra.get("is_compact_summary") or False),
+        tool_calls=calls,
+        tool_results=results,
+        agent_id=extra.get("agent_id"),
+        tool_call_ids=[call.get("tool_call_id") for call in raw_calls],
+        origin=extra.get("origin"),
+        is_meta=bool(extra.get("is_meta") or False),
+        author_prefix_rules=AUDIT_RULES,
+    )
+
+
+def _trajectory_bytes(path: Path) -> bytes:
+    """``path``'s bytes, decompressed when it is stored as ``<name>.zst``."""
+    raw = path.read_bytes()
+    if path.name.endswith(COMPRESSED_SUFFIX):
+        return zstandard.ZstdDecompressor().decompressobj().decompress(raw)
+    return raw
+
+
+def read_trajectory(session_dir: Path) -> tuple[list[StepEvent], list[SubagentRef]]:
+    """One session's stored trajectory: its steps and its declared subagents, from one parse.
+
+    Reads ``trajectory.json.zst`` when the session has one, ``trajectory.json``
+    otherwise. Both lists are empty when the file is unreadable.
+    """
+    path = stored_file(session_dir, TRAJECTORY_FILENAME) or session_dir / TRAJECTORY_FILENAME
+    try:
+        doc = json.loads(_trajectory_bytes(path))
+    except (OSError, ValueError) as exc:
+        logger.warning("fixture source: unreadable trajectory for {} ({})", session_dir.name, exc)
+        return [], []
+    steps = [parse_trajectory_step(s) for s in (doc.get("steps") or []) if isinstance(s, dict)]
+    extra = doc.get("extra")
+    return steps, parse_subagents(extra.get("subagents") if isinstance(extra, dict) else None)
+
+
+class FixtureSessionSource:
+    """The tests' session source: ``trajectory.json`` steps, ``edges.jsonl`` bounds.
+
+    A :class:`~atif_analytics.domain.ports.SessionSource` over the session
+    directories the fixture builders write. Parsing costs per session, so it
+    never reads ahead (batch size 1), and a trajectory parse yields the tool
+    payloads anyway, so :meth:`load_turns` is :meth:`load_steps`.
+    """
+
+    name: str = "files"
+    turns_batch_size: int = 1
+    steps_batch_size: int = 1
+    #: :meth:`load_turns` already carries the tool payloads, so the reader
+    #: keeps one memo for both and parses a session once.
+    turns_are_complete: bool = True
+
+    def __init__(self, corpus_root: Path) -> None:
+        self._sessions_dir = corpus_root / "sessions"
+        #: The declared subagents of the session parsed last, kept so a read
+        #: of them right after the session's steps costs no second parse.
+        self._last_subagents: tuple[str, list[SubagentRef]] | None = None
+
+    def session_bounds(self) -> SessionBounds:
+        """``{session_id: (last_record_ts, document_mtime)}`` over every complete dir."""
+        return {
+            d.name: (last_edge_ts(d), document_mtime(d))
+            for d in complete_session_dirs(self._sessions_dir)
+        }
+
+    def batchable(self, session_id: str) -> bool:
+        """Never: a parse costs per session, so nothing is read ahead."""
+        del session_id
+        return False
+
+    def load_steps(self, session_ids: Sequence[str]) -> dict[str, list[StepEvent]]:
+        """Parse each session's trajectory."""
+        out: dict[str, list[StepEvent]] = {}
+        for sid in session_ids:
+            out[sid], subagents = read_trajectory(self._sessions_dir / sid)
+            self._last_subagents = (sid, subagents)
+        return out
+
+    def subagents(self, session_id: str) -> list[SubagentRef]:
+        """The session's declared subagents (``trajectory.extra.subagents``)."""
+        if self._last_subagents is not None and self._last_subagents[0] == session_id:
+            return self._last_subagents[1]
+        return read_trajectory(self._sessions_dir / session_id)[1]
+
+    def load_turns(self, session_ids: Sequence[str]) -> dict[str, list[StepEvent]]:
+        """The same as :meth:`load_steps` (a parse yields the payloads anyway)."""
+        return self.load_steps(session_ids)
+
+    def task_notices(self, session_id: str) -> list[TaskNotice]:
+        """The task notifications queued beside the session's transcript."""
+        return read_task_notices(self._sessions_dir / session_id)
+
+    def tool_result_file(self, session_id: str, path: str) -> str | None:
+        """A saved tool result's text, from the session's source archive."""
+        return read_tool_result_file(self._sessions_dir / session_id, path)
+
+    def edges_uuids(self, session_id: str) -> set[str] | None:
+        """Non-null raw-record uuids from the session's ``edges.jsonl``."""
+        return read_edges_uuids(self._sessions_dir / session_id)
 
 
 class FakeProvider:

@@ -98,7 +98,7 @@ SCHEMA_VERSION_FILE = "schema_version.json"
 DATA_STORAGE_VERSION = "2.2"
 
 #: DuckDB memory cap for the store's connection. A bare ``duckdb.connect()``
-#: takes 80% of the host's RAM; on the 124 GB fleet host that's about 99 GB,
+#: takes 80% of the host's RAM, which on a large host is most of its memory,
 #: and its default spill directory is ``.tmp`` under the working directory. The
 #: store's own work is small (one chunk of a few hundred vectors per INSERT, a
 #: two-column scan of every uuid and hash), and Lance's compaction and cleanup
@@ -110,17 +110,17 @@ WRITER_THREADS: int = 2
 
 #: ``VACUUM LANCE`` removes the versions created longer ago than this, except
 #: the current one. It ages a version by when it was created, not by when a
-#: newer one replaced it: a head replaced a moment earlier, created 4 s before,
-#: went under a 2-second window (checked 2026-11-03). So the window promises a
+#: newer one replaced it: a head that was replaced a moment ago is removed
+#: once its own creation is older than the window. So the window promises a
 #: reader nothing on its own. After an idle hour, the first tick's cleanup can
 #: delete the files of the version a running ``search`` opened a moment ago.
-#: Lance appears to keep the files it has already opened readable: the
-#: 2026-11-03 review ran 16 scans overlapping cleanups with no error. The gap
+#: Lance appears to keep the files it has already opened readable: scans
+#: that overlap a cleanup have been seen to finish without error. The gap
 #: left is a reader that has read the manifest but not yet opened a fragment it
 #: names when the cleanup runs. That read fails, and running it again reads the
 #: current version. The hour matches the lake's cleanup. lancedb's
-#: ``optimize()`` kept a week of versions, which is how one fleet store reached
-#: 1,568 versions and 2.9 GB of old data.
+#: ``optimize()`` kept a week of versions, which is how a store can come to
+#: hold far more old data than live rows.
 VERSION_RETENTION_SECONDS: int = 3600
 
 #: ``text_hash`` stamped on rows that predate the stamp. Angle brackets make
@@ -501,8 +501,8 @@ def optimize_if_needed(conn: StoreConnection) -> None:
     try:
         conn.con.execute(f"OPTIMIZE {_TABLE};").fetchall()
     except duckdb.Error as exc:
-        # Under a steady delete-and-insert loop OPTIMIZE loses commits to
-        # retryable conflicts (30 of 244 in the 2026-11-03 review). Returning
+        # Under a steady delete-and-insert loop OPTIMIZE loses some commits
+        # to retryable conflicts, more as the loop gets busier. Returning
         # here would let old versions pile up for as long as that lasted.
         logger.warning("Lance OPTIMIZE failed: {}; running VACUUM anyway", exc)
     try:
@@ -585,9 +585,9 @@ def get_embedded_hashes(lance_uri: Path, *, install_extension: bool = False) -> 
     no real blake2b digest can equal), so the discovery anti-join marks every
     row stale and the store migrates itself incrementally through the
     ordinary delete-before-append path, with no rebuild and no empty-store
-    window. The 2026-08-24 incident (both production corpora rebuilt, ~3.4M
-    vectors of Cohere spend) came from raising a destroy-and-rebuild error
-    here instead.
+    window. Raising a destroy-and-rebuild error here instead would make a
+    store pay to embed every vector again, with search empty until it
+    finished.
     """
     if not Path(lance_uri).is_dir():
         return {}

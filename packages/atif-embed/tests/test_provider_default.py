@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, get_args
 
 import pytest
-from embed_fixtures import FakeEmbedder
+from embed_fixtures import FakeEmbedder, fixture_text_rows
 from pydantic import ValidationError
 
 from atif_embed.application.embed import run_backfill
@@ -518,6 +518,7 @@ def _write_one_row(corpus_root: Path, uri: Path, model: str) -> None:
             embedder=FakeEmbedder(model_id=model, dim=256),
             store=LanceVectorStore(uri, dim=256),
             limit=1,
+            text_rows=fixture_text_rows(),
         )
     )
 
@@ -737,10 +738,16 @@ class TestTheUseCaseAppliesIt:
                 embedder=FakeEmbedder(model_id=COHERE_MODEL, dim=256),
                 store=LanceVectorStore(uri, dim=256),
                 limit=1,
+                text_rows=fixture_text_rows(),
             )
         )
         plan = asyncio.run(
-            run_backfill(corpus_root=corpus_root, settings=_settings(), dry_run=True)
+            run_backfill(
+                corpus_root=corpus_root,
+                settings=_settings(),
+                dry_run=True,
+                text_rows=fixture_text_rows(),
+            )
         )
         assert isinstance(plan, dict)
         assert (plan["provider"], plan["model"], plan["store"]) == (
@@ -753,7 +760,12 @@ class TestTheUseCaseAppliesIt:
         self, corpus_root: Path
     ) -> None:
         plan = asyncio.run(
-            run_backfill(corpus_root=corpus_root, settings=_settings(), dry_run=True)
+            run_backfill(
+                corpus_root=corpus_root,
+                settings=_settings(),
+                dry_run=True,
+                text_rows=fixture_text_rows(),
+            )
         )
         assert isinstance(plan, dict)
         assert (plan["provider"], plan["model"]) == ("gemma", GEMMA_Q4_MODEL)

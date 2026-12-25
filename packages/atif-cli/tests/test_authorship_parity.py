@@ -24,18 +24,23 @@ import pytest
 
 from atif_analytics.domain import authorship as py_authorship
 from atif_duck.domain.authorship import (
-    AUTHOR_PREFIX_RULES,
     HUMAN_META_PREFIXES,
     HUMAN_ORIGIN,
     ORIGIN_AUTHOR_RULES,
-    STEP_AUTHOR_CASE_SQL,
     USER_STEP_AUTHOR_SQL,
+    prefix_rules,
+    step_author_case_sql,
 )
+
+#: One rule an installation configures, tried before the built-in table on
+#: both sides: the only rule that gives ``audit_prompt``.
+CONFIGURED = (("audit_prompt", "Audit this turn"),)
+RULES = prefix_rules(CONFIGURED)
 
 
 def _samples() -> list[tuple[str, str | None]]:
     samples: list[tuple[str, str | None]] = []
-    for _, prefix in AUTHOR_PREFIX_RULES:
+    for _, prefix in RULES:
         samples += [
             ("user", prefix),
             ("user", f"{prefix} and more"),
@@ -59,7 +64,9 @@ def _samples() -> list[tuple[str, str | None]]:
 @pytest.fixture(scope="module")
 def con() -> duckdb.DuckDBPyConnection:
     connection = duckdb.connect()
-    connection.execute(f"CREATE MACRO step_author(src, msg) AS ({STEP_AUTHOR_CASE_SQL});")
+    connection.execute(
+        f"CREATE MACRO step_author(src, msg) AS ({step_author_case_sql(CONFIGURED)});"
+    )
     return connection
 
 
@@ -69,7 +76,7 @@ def test_sql_and_python_agree_on_every_sample(con: duckdb.DuckDBPyConnection) ->
         row = con.execute("SELECT step_author(?, ?)", [source, message]).fetchone()
         assert row is not None
         sql = row[0]
-        py = py_authorship.step_author(source, message)
+        py = py_authorship.step_author(source, message, CONFIGURED)
         if sql != py:
             disagreements.append((source, message, sql, py))
     assert not disagreements, disagreements
@@ -82,7 +89,7 @@ def _marked_samples() -> list[tuple[str | None, bool, str | None, bool]]:
         None,
         "",
         # One prefix per text label (the last rule of each).
-        *dict(AUTHOR_PREFIX_RULES).values(),
+        *dict(RULES).values(),
         # A person's words inside a meta record, plain, indented and cut short.
         *(f"{prefix}\nuse the staging database" for prefix in HUMAN_META_PREFIXES),
         *(f" \n\t{prefix}\nuse the staging database" for prefix in HUMAN_META_PREFIXES),
@@ -116,7 +123,7 @@ def test_sql_and_python_agree_on_every_marked_user_step(con: duckdb.DuckDBPyConn
     disagreements = []
     for (sql,), (message, compact, origin, meta) in zip(rows, samples, strict=True):
         py = py_authorship.user_step_author(
-            message, is_compact_summary=compact, origin=origin, is_meta=meta
+            message, is_compact_summary=compact, origin=origin, is_meta=meta, configured=CONFIGURED
         )
         if sql != py:
             disagreements.append((message, compact, origin, meta, sql, py))

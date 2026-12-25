@@ -2,9 +2,9 @@
 
 """Embed discovery from the DuckLake, reading only what changed since the last complete pass.
 
-The per-session reader (:mod:`atif_embed.infrastructure.corpus_text_rows`)
-parses every session's ``trajectory.json`` on every run, which on a large
-corpus is minutes and gigabytes to find a handful of new rows. The lake
+The reader with no lake (:mod:`atif_embed.infrastructure.corpus_text_rows`)
+has every session staged from its stored document on every run, which on a
+large corpus is minutes to find a handful of new rows. The lake
 already holds each step's flattened text and primary uuid in its ``steps``
 table, so this reader asks the lake instead (through
 :class:`~atif_embed.domain.ports.LakeStepsPort`, which atif-cli implements

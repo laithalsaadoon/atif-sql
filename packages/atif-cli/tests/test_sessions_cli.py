@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from listing_fixtures import (
     AUDIT,
+    EPOCH_START,
     JOB_EARLY,
     JOB_LATE,
     LONG_ASK,
@@ -26,6 +27,7 @@ from listing_fixtures import (
     TIED,
     TIED_NEWEST_FIRST,
     UNDATED,
+    UNDATED_WITH_NO_START,
     run_error,
     run_json,
 )
@@ -90,6 +92,26 @@ class TestListing:
         audits = run_json(capsys, sessions, corpus_root=listing_corpus, kind="turn_audit")
         assert _ids(audits) == [AUDIT.session_id]
         assert audits["filters"]["excluded_kinds"] == []
+
+    def test_with_no_rule_configured_an_audit_prompt_is_a_job(
+        self,
+        listing_corpus: Path,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """No built-in rule knows how an audit prompt opens: unset, that session is a job.
+
+        ``ATIF_SQL_AUTHOR_PREFIX_RULES`` is what names the opening, and this
+        package's tests run with it set.
+        """
+        monkeypatch.delenv("ATIF_SQL_AUTHOR_PREFIX_RULES")
+        payload = run_json(capsys, sessions, corpus_root=listing_corpus)
+        kinds = {line["session_id"]: line["kind"] for line in payload["sessions"]}
+        assert kinds[AUDIT.session_id] == "one_shot_job"
+        assert (
+            run_json(capsys, sessions, corpus_root=listing_corpus, kind="turn_audit")["sessions"]
+            == []
+        )
 
     def test_a_line_carries_start_kind_steps_cost_cwd_and_ref(
         self, listing_corpus: Path, capsys: pytest.CaptureFixture[str]
@@ -359,7 +381,14 @@ class TestPagingTies:
             for line in run_json(capsys, sessions, corpus_root=tied_corpus, lake=False)["sessions"]
         }
         assert {lines[spec.session_id]["started_at"] for spec in TIED} == {f"{TIE_DAY} 10:00:10"}
-        assert [lines[spec.session_id]["started_at"] for spec in UNDATED] == [None, None]
+        # The converter stamps an undated record at the epoch; a session an
+        # earlier version stored with no step timestamp has no start time.
+        # The listing sorts the two at the same instant.
+        assert {spec.session_id: lines[spec.session_id]["started_at"] for spec in UNDATED} == {
+            UNDATED[0].session_id: EPOCH_START,
+            UNDATED_WITH_NO_START.session_id: None,
+        }
+        assert UNDATED_WITH_NO_START.session_id > UNDATED[0].session_id
 
     @pytest.mark.parametrize("flags", [{"kind": "all"}, {}, {"kind": "one_shot_job"}])
     def test_a_page_of_one_walks_every_session_once_in_order(

@@ -18,6 +18,10 @@ a 65 means the object does not exist, so run ``atif-sql schema`` first.
 ``duckdb.Error``, so a bare ``except duckdb.Error`` lets it escape as an
 unhandled traceback with exit 1 — a code outside :data:`EXIT_CODES`
 entirely.
+
+So does ``SessionStagingError``, which a registration that stages the
+sessions itself raises when the machine fails under it (no memory, no disk):
+a runtime_error (70) that names the session.
 """
 
 from __future__ import annotations
@@ -26,11 +30,23 @@ import duckdb
 
 from atif_cli.errors import EMBED_HINT, EXIT_CODES, ClassifiedError
 from atif_duck.domain.embedding_guard import EmbeddingProviderMismatch
+from atif_duck.infrastructure.lake import SessionStagingError
 
-#: What ``register`` can raise: DuckDB DDL failures plus the embedding-store
-#: identity guard. Catch this tuple, then hand the exception to
-#: :func:`classify_registration_error`.
-REGISTRATION_ERRORS: tuple[type[Exception], ...] = (duckdb.Error, EmbeddingProviderMismatch)
+#: What ``register`` can raise: DuckDB DDL failures, the embedding-store
+#: identity guard, and a staging failure that is the machine's. Catch this
+#: tuple, then hand the exception to :func:`classify_registration_error`.
+REGISTRATION_ERRORS: tuple[type[Exception], ...] = (
+    duckdb.Error,
+    EmbeddingProviderMismatch,
+    SessionStagingError,
+)
+
+#: The hint a staging failure on the per-session path carries.
+STAGING_FAILED_HINT = (
+    "the machine failed while this session was staged from its stored document; free the "
+    "memory or the disk the message names and run the command again. A lake answers "
+    "without staging: `atif-sql lake rebuild`"
+)
 
 
 def classify_duckdb_error(exc: duckdb.Error) -> ClassifiedError:
@@ -83,9 +99,18 @@ def classify_registration_error(exc: Exception) -> ClassifiedError:
 
     ``EmbeddingProviderMismatch`` maps to ``embedding_mismatch`` at exit 65
     (the catalog-class code: the store's stamped identity does not match the
-    active embedder, so the requested object cannot be bound). Everything
-    else falls through to :func:`classify_duckdb_error`.
+    active embedder, so the requested object cannot be bound).
+    ``SessionStagingError`` maps to ``runtime_error`` at exit 70 with the
+    session it names. Everything else falls through to
+    :func:`classify_duckdb_error`.
     """
+    if isinstance(exc, SessionStagingError):
+        return ClassifiedError(
+            kind="runtime_error",
+            exit_code=EXIT_CODES["runtime_error"],
+            message=str(exc),
+            hint=STAGING_FAILED_HINT,
+        )
     if isinstance(exc, EmbeddingProviderMismatch):
         return ClassifiedError(
             kind="embedding_mismatch",
@@ -106,6 +131,7 @@ def classify_registration_error(exc: Exception) -> ClassifiedError:
 
 __all__ = [
     "REGISTRATION_ERRORS",
+    "STAGING_FAILED_HINT",
     "classify_duckdb_error",
     "classify_registration_error",
 ]

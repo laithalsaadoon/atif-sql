@@ -1,34 +1,65 @@
 # atif-duck
 
 DuckDB views and macros over the materialized ATIF corpus
-(`<corpus_root>/sessions/<id>/{trajectory.json.zst, edges.jsonl.zst,
+(`<corpus_root>/sessions/<id>/{trajectory.atif.jsonl.zst, edges.jsonl.zst,
 session_events.jsonl.zst, loss_report.json, meta.json}` per `docs/CONTRACT.md`).
-A corpus written by an earlier version holds the plain `trajectory.json`,
-`edges.jsonl` and `session_events.jsonl` and the typed columnar artifacts
-`session.parquet`, `steps.parquet`, `tool_calls.parquet`, `tool_results.parquet`
-and `session_events.parquet` until `atif-sql corpus slim` converts it; every
-reader takes either layout, a session at a time
-(`atif_duck.infrastructure.stored_artifacts`).
+`trajectory.atif.jsonl.zst` is the session as one ATIF v2 trajectories
+document. A session an earlier version stored holds an ATIF v1
+`trajectory.json` (plain or `.zst`) in its place, and may hold plain
+`edges.jsonl` and `session_events.jsonl` and the parquet files of the old
+layout until `atif-sql corpus slim` compresses the one and removes the other.
+Every reader resolves each session's stored file, a session at a time
+(`atif_duck.infrastructure.stored_artifacts`), and no reader opens the old
+layout's parquet.
 
 `atif_duck.register(con, corpus_root)` wires a connection to the corpus and
-exposes the whole query surface: the core views and macros, the vector-search
-view, and the v2 analytics views and macros. It returns a `RawSources` naming
-which sessions were read from parquet and which from their trajectory; the
-views union the two and return the same rows either way. DuckDB decompresses a
-`.zst` file itself, and the path columns name the logical `trajectory.json` and
-`edges.jsonl` whichever file is on disk.
+exposes the whole query surface: the core views and macros, the ATIF v2 spine
+views (`atif_*`), the vector-search view, and the v2 analytics views and
+macros. It returns a `RawSources` naming the sessions it staged
+(`staged_session_ids`), the ones the loader refused (`unstaged_session_ids`)
+and the directory names that failed the session id boundary
+(`rejected_session_ids`). The path columns name the logical file
+(`trajectory.atif.jsonl`, or `trajectory.json` for a session stored as ATIF
+v1, and `edges.jsonl`) whichever spelling is on disk.
 
-## Columnar artifacts
+## One loader
 
-`ColumnarArtifactProducer` writes a session's parquet files with the views'
-own projection expressions (`atif_duck.infrastructure.projections`), so a query
-over them is exactly the query over the JSON. materialize no longer runs it.
-The lake loader does: it decodes each trajectory in Python, stages the parquet
-in a scratch directory beside the lake, loads it, and removes it. DuckDB's JSON
-reader needs several times a large document's size in memory, and the staged
-path doesn't. `ATIF_SQL_LAKE_STAGE_WORKERS` sets how many processes stage in
-parallel. The file names and the `columnar_schema` version live in
-`atif_duck.domain.columnar`.
+Every read of a session's steps, tool calls and tool results goes through
+`atif_duck.infrastructure.lake._stage_session`. The official `atif` SDK reads
+the stored document (a v2 document as it is, an ATIF v1 trajectory through
+`atif_duck.infrastructure.atif_documents.records_from_v1`),
+`atif_duck.domain.spine_rows.build_rows` builds its spine rows in Python, and
+DuckDB types them into five parquet files staged outside the corpus
+(`atif_duck.infrastructure.spine_stage`). `ColumnarArtifactProducer.produce_events`
+stages `session_events.parquet` beside them, typed from the session's
+`session_events.jsonl` with the view's own column expressions
+(`atif_duck.infrastructure.projections.EVENT_COLUMNS`). No DuckDB JSON reader
+parses a trajectory: it needs several times a large document's size in memory,
+and the staged path doesn't.
+
+The lake loader stages a batch at a time in a scratch directory beside the
+lake, loads it, and removes it; `ATIF_SQL_LAKE_STAGE_WORKERS` sets how many
+processes stage in parallel. With no lake, `register_raw` stages the sessions
+itself (under `stage_dir` or a temporary directory; on a process pool from 16
+sessions up, when `stage_workers` allows more than one), loads the staged
+rows into TEMP tables named
+`<relation>_loaded`, and removes the staged files. `session_ids=` names the
+sessions to stage, so a command that reads one session stages only that one.
+
+The four relations the views read (`v_raw_trajectories`, `v_raw_steps`,
+`v_raw_tool_calls`, `v_raw_tool_results`) are `SELECT` statements over the
+spine relations (`atif_duck.domain.compat`), with and without a lake. A
+column has three sources, in this order: the member the SDK kept under
+`com.harborframework.v1` for a session stored as ATIF v1, the typed v2 field,
+and the member the converter writes under
+`extensions["io.github.laithalsaadoon.atif-sql"]` for what v2 has no field
+for (the names are in `atif_duck.domain.atif_sql_extension`, a twin of
+`atif_converter.domain.v2` pinned by
+`packages/atif-cli/tests/test_extension_names_twin_pin.py`).
+
+`atif_duck.domain.columnar` holds the staged events file's name and columns,
+the `columnar_schema` version the lake records, and the old layout's file
+names, which `atif-sql corpus slim` uses to find the files it removes.
 
 ## SQL text and the session id boundary
 
@@ -43,23 +74,23 @@ takes and returns. Anything that came from outside the process is a plain
 - corpus globs and file lists go to `read_json(?)` as bound parameters;
 - parquet file lists go through `con.read_parquet(files)`, and that relation
   is registered as a view (`CREATE VIEW` can't take a parameter), so the view
-  the union reads from holds no path text;
-- the Lance store's `ATTACH` and the producer's one-row session projection
+  holds no path text;
+- the Lance store's `ATTACH` and the stager's `COPY` of a session's rows
   are the statements DuckDB won't prepare, so they still pass through
   `sql_literal`, and a test each fails when that wrapping is removed.
 
 `packages/atif-duck/tests/test_sql_text_boundaries.py` pins all of this: a
 corpus under a root named `o'brien ?; --$1` whose sessions carry SQL text in
-messages, tool arguments and results registers as data on both the JSON and
-the columnar path; the AST audit in `sql_text_audit.py` fails on a planted
+messages, tool arguments and results registers as data with and without a
+lake; the AST audit in `sql_text_audit.py` fails on a planted
 `{user_input}`; and the remaining `# noqa: S608  # nosec B608 - <reason>`
 markers each name what they interpolate.
 
 The one piece of outside text that becomes a path is the session id, and it
 is checked at the boundary instead of escaped downstream. A session dir whose
 name fails `atif_duck.domain.session_id` (`^[A-Za-z0-9][A-Za-z0-9._-]*$`, at
-most 255 characters) registers nothing, is logged once, and is reported in
-`RawSources.rejected_session_ids`; `columnar_coverage` skips it the same way.
+most 255 characters) registers nothing, is logged once, is never handed to
+the stager, and is reported in `RawSources.rejected_session_ids`.
 The module is a deliberate twin of `atif_corpus.domain.session_id`, pinned by
 a test on each side, because the corpus writer applies the same rule before
 it writes.
@@ -96,7 +127,10 @@ what a human typed. It reads only `steps`, so it registers on every corpus
 - `step_author(src, msg)` returns `human`, `stop_hook`,
   `task_notification`, `harness`, or `audit_prompt`, and NULL for a step
   that isn't a user step. It's a prefix match after stripping leading
-  space, tab, CR and LF; the first rule that matches wins.
+  space, tab, CR and LF; the first rule that matches wins. The built-in
+  rules are the openings Claude Code and Codex write; the rules in
+  `ATIF_SQL_AUTHOR_PREFIX_RULES` come first, and only one of those gives
+  `audit_prompt`.
 - `user_steps` has one row per user step, sidechains included:
   `session_id`, `step_id`, `ts`, `uuid`, `is_sidechain`,
   `is_compact_summary`, `author`, `message`, `origin`, `is_meta`. A

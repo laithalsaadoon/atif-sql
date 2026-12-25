@@ -31,6 +31,9 @@ if TYPE_CHECKING:
 _FORBIDDEN_EAGER_IMPORTS = (
     "duckdb",
     "harbor",
+    # The official ATIF SDK and the pydantic models it loads: only the lake
+    # loader and `ingest` read a document, inside their bodies.
+    "atif",
     "atif_converter",
     "atif_duck.infrastructure",
     # atif-analytics drags polars and atif-models' settings; the analyze

@@ -3,49 +3,57 @@
 """DuckDB view and macro registry over the materialized ATIF corpus.
 
 Wires a DuckDB connection to a ``<corpus_root>/sessions/<id>/`` tree (per
-docs/CONTRACT.md: ``trajectory.json``, ``edges.jsonl``, ``session_events.jsonl``,
-each stored as ``<name>.zst`` or, in an older corpus, plain, plus
-``loss_report.json`` and ``meta.json``) and exposes it as a stable set of SQL views and analytical
-macros. Every view reads ATIF-v1.7, never raw Claude Code JSONL, so a
-column's meaning comes from the ATIF schema rather than from a transcript
-field that happens to share its name.
+docs/CONTRACT.md: the session's stored ATIF document, ``edges.jsonl`` and
+``session_events.jsonl``, each stored as ``<name>.zst`` or plain, plus
+``loss_report.json`` and ``meta.json``) and exposes it as a stable set of SQL
+views and analytical macros. Every view reads ATIF, never raw Claude Code or
+Codex JSONL, so a column's meaning comes from the ATIF schema rather than
+from a transcript field that happens to share its name.
 
 Design notes
 ------------
-* Raw readers are ``CREATE TEMP TABLE`` over ``read_json`` with an explicit
-  ``columns={...}`` projection. In DuckDB 1.5+ the dict is a *strict
+* ONE LOADER. A session's steps, tool calls and tool results are read one
+  way on every path: its stored document becomes ATIF v2 spine rows
+  (:mod:`atif_duck.domain.spine_rows`, through the official ``atif`` SDK),
+  DuckDB types them into parquet
+  (:mod:`atif_duck.infrastructure.spine_stage`), the raw spine relations
+  (``v_raw_atif_*``) hold those rows, and the four relations every view reads
+  (``v_raw_trajectories``, ``v_raw_steps``, ``v_raw_tool_calls``,
+  ``v_raw_tool_results``) are the compatibility ``SELECT`` statements over
+  them (:mod:`atif_duck.domain.compat`). A session stored as an ATIF v2
+  trajectories document (``trajectory.atif.jsonl``, what materialize and
+  ``atif-sql ingest`` write) is read as it is; one stored as an ATIF v1
+  trajectory (``trajectory.json``, a session an older version converted) goes
+  through the v1 ingestion path first. ``session_events`` is typed from its
+  sidecar. No reader here parses a trajectory with DuckDB's JSON reader.
+* Who stages. The lake's loader passes its own stager
+  (``stage_columnar``) and reads the staged files lazily, a batch at a time.
+  Without one (a connection that reads no lake), :func:`register_raw` stages
+  the sessions itself into a temporary directory, loads the staged rows into
+  TEMP tables, and removes the directory before it returns: the connection
+  then holds the corpus's rows and opens no file of its own at query time.
+  That costs a pass over every session on each registration, which is why
+  the lake is the normal read path and a caller that names its sessions
+  (``session_ids``) stages only those.
+* A session the stager cannot stage (the SDK refuses its document, a value
+  does not fit its column, or the operating system would not let the stager
+  read the document) is in no relation at all, and is reported in
+  :attr:`RawSources.unstaged_session_ids`.
+* The sidecar readers (``v_raw_meta``, ``v_raw_edges``,
+  ``v_raw_loss_reports``) are ``CREATE TEMP TABLE`` over ``read_json`` with an
+  explicit ``columns={...}`` projection. In DuckDB 1.5+ the dict is a *strict
   projection filter*: every field any downstream view touches must appear in
-  the dict or it silently disappears (the strict-filter lesson). Listing the
-  fields also skips JSON schema inference — the dominant cost on a large
-  corpus, otherwise paid on every ``DESCRIBE``/view bind.
+  the dict or it silently disappears. Listing the fields also skips JSON
+  schema inference.
 * ``filename=true`` + a path regexp derive ``session_id_path`` from the
   ``sessions/<id>/`` directory, which is the canonical session key (the
   in-document ``session_id`` is advisory; the directory name is what
   atif-corpus keyed the materialization on).
-* ``trajectory.json`` is ONE document per file (``format='auto'``, compact
-  JSON), NOT newline-delimited; ``steps`` is projected as a ``JSON[]``
-  column so views unnest it lazily at query time. ``edges.jsonl`` is
-  ``format='newline_delimited'``. DuckDB decompresses a ``.zst`` file on its
-  own, so the readers take the stored file of each session
-  (:mod:`atif_duck.infrastructure.stored_artifacts`), and the path columns
-  strip ``.zst`` so a row names the same logical file before and after a
-  slim.
-* Two sources per session, chosen per session. A session whose
-  ``meta.json`` names the current ``columnar_schema`` and whose parquet
-  artifacts are present (:mod:`atif_duck.domain.columnar`) is read through
-  lazy views over ``read_parquet``, so no JSON is parsed for it at query
-  time; every other session is read from its trajectory exactly as
-  before, unless the caller passes ``stage_columnar`` (the lake loader),
-  which stages parquet for those sessions first. When a corpus holds both kinds the two branches ``UNION ALL`` into
-  one relation per raw reader (``v_raw_trajectories``, ``v_raw_steps``,
-  ``v_raw_tool_calls``, ``v_raw_tool_results``), and the business views
-  never learn which branch a row came from. The parquet branch is lazy on
-  purpose: loading the tool-result text eagerly measured at 2.1 s per
-  process on a 300-session corpus, which is what the JSON path already
-  costs, whereas a lazy view answers the panel queries in about 20 ms.
-  :func:`register_raw` returns which sessions took which path and every
-  parquet the views will open, so the query sandbox can grant exactly those
-  files.
+* ``edges.jsonl`` is ``format='newline_delimited'``. DuckDB decompresses a
+  ``.zst`` file on its own, so the reader takes the stored file of each
+  session (:mod:`atif_duck.infrastructure.stored_artifacts`), and the path
+  column strips ``.zst`` so a row names the same logical file whichever
+  spelling is on disk.
 * All views use ``CREATE OR REPLACE`` so callers may safely re-register.
 * No corpus path is ever part of a statement's text. The TEMP TABLE readers
   take their glob or file list as a bound parameter (``read_json(?)``); the
@@ -65,36 +73,34 @@ Design notes
 Semantics a transcript-shaped reader gets wrong (documented per-view below)
 --------------------------------------------------------------------------
 * ``steps``, not ``messages``, is the primary per-turn surface: one row
-  per ATIF step (harbor bundles all events sharing an assistant
-  ``message.id`` into one step, so step count < raw message count by design).
+  per ATIF step (one step holds every record of one model response, so step
+  count < raw message count by design).
 * ``messages`` is a uuid-keyed view reconstructed from ``edges.jsonl``,
-  which carries the raw-record identity the trajectory itself cannot
-  provide (fidelity gap 7: UUID_NOT_PRESERVED).
-* Token columns follow ATIF ``Metrics`` semantics: ``prompt_tokens`` is the
-  TOTAL input (non-cached + cache_read + cache_creation), ``cached_tokens``
-  is the cache-read subset, and ``cache_creation`` is recovered from
-  ``metrics.extra`` (fidelity gap 6: CACHE_SPLIT_PARTIAL).
+  which indexes every raw record, the dropped ones included.
+* Token columns follow ATIF's metrics: ``prompt_tokens`` is the TOTAL input
+  (non-cached + cache read + cache write), ``cached_tokens`` is the
+  cache-read subset, and ``cache_creation`` the cache-write subset.
 """
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from atif_duck.domain.artifacts import EDGES_JSONL, TRAJECTORY_JSON
-from atif_duck.domain.catalog import DEFAULT_PRICING, VIEW_SCHEMA
-from atif_duck.domain.columnar import (
-    META_COLUMNAR_KEY,
-    SESSION_COLUMNS,
-    SESSION_EVENTS_JSONL,
-    SESSION_EVENTS_PARQUET,
-    SESSION_PARQUET,
-    STEPS_PARQUET,
-    TOOL_CALLS_PARQUET,
-    TOOL_RESULTS_PARQUET,
+from atif_duck.domain.artifacts import EDGES_JSONL, TRAJECTORY_ATIF_JSONL, TRAJECTORY_JSON
+from atif_duck.domain.atif_sql_extension import BLOB_EXTENSION_FALLBACK, BLOB_EXTENSIONS
+from atif_duck.domain.canonical_gap import (
+    KIND_TASK_CREATE,
+    KIND_TASK_UPDATE,
+    KIND_TODO_WRITE,
+    extension_namespace,
 )
+from atif_duck.domain.catalog import DEFAULT_PRICING, SPINE_SESSION_KEY_COLUMN, VIEW_SCHEMA
+from atif_duck.domain.columnar import SESSION_EVENTS_PARQUET
+from atif_duck.domain.compat import LAKE_READER_COMPAT_SQL
 from atif_duck.domain.embedding_guard import EmbeddingProviderMismatch, ensure_store_matches
 from atif_duck.domain.raw_readers import (
     CORPUS_COLUMN,
@@ -109,20 +115,12 @@ from atif_duck.domain.raw_readers import (
     RAW_TOOL_CALLS,
     RAW_TOOL_RESULTS,
     RAW_TRAJECTORIES,
-    TRAJECTORY_RELATION_COLUMNS,
+    SESSION_ID_PATH,
 )
 from atif_duck.domain.session_id import session_id_rejection
+from atif_duck.domain.spine import SPINE_TABLE_NAMES, SPINE_TABLES
 from atif_duck.domain.sql_literal import SqlFragment, sql_literal
-from atif_duck.infrastructure.columnar import ColumnarCoverage, session_has_columnar
-from atif_duck.infrastructure.projections import (
-    CALL_COLUMNS,
-    EVENT_COLUMNS,
-    RESULT_COLUMNS,
-    WHOLE_STEP,
-    render,
-    step_columns,
-    step_key_columns,
-)
+from atif_duck.infrastructure.spine_stage import staged_spine_paths
 from atif_duck.infrastructure.stored_artifacts import decoded_size, longest_line, stored_artifact
 
 if TYPE_CHECKING:
@@ -137,60 +135,46 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 # Raw-reader object names
 # ---------------------------------------------------------------------------
-#: The materialized raw readers. Named constants rather than inline literals
-#: so a DDL interpolation site cannot typo a second table into existence.
+#: The raw readers. Named constants rather than inline literals so a DDL
+#: interpolation site cannot typo a second table into existence.
 #: Deliberately absent from :data:`atif_duck.domain.catalog.VIEW_NAMES`:
 #: they describe corpus files rather than being queryable business surface.
-#:
-#: ``v_raw_trajectories`` carries the trajectory's top-level members minus
-#: ``steps``; the step-level surface is ``v_raw_steps`` /
-#: ``v_raw_tool_calls`` / ``v_raw_tool_results``, each already in its view's
-#: column shape whichever source it came from. The JSON-path TEMP TABLE that
-#: still holds ``steps JSON[]`` is ``v_raw_trajectories_json``.
 _RAW_TRAJECTORIES_TABLE: str = RAW_TRAJECTORIES
-_RAW_TRAJECTORIES_JSON_TABLE: str = "v_raw_trajectories_json"
 _RAW_STEPS_TABLE: str = RAW_STEPS
 _RAW_TOOL_CALLS_TABLE: str = RAW_TOOL_CALLS
 _RAW_TOOL_RESULTS_TABLE: str = RAW_TOOL_RESULTS
 _RAW_EDGES_TABLE: str = RAW_EDGES
 _RAW_LOSS_REPORTS_TABLE: str = RAW_LOSS_REPORTS
 _RAW_META_TABLE: str = RAW_META
-#: ``session_events`` rows from either source, in the view's column shape. The
-#: JSON path's TEMP TABLE is the parsed ``session_events.jsonl`` lines.
+#: ``session_events`` rows, in the view's column shape.
 _RAW_SESSION_EVENTS_TABLE: str = RAW_SESSION_EVENTS
-_RAW_SESSION_EVENTS_JSON_TABLE: str = "v_raw_session_events_json"
-#: One row, one column: the corpus's ``sessions/`` directory, inserted as a
-#: bound parameter. The columnar branch derives ``trajectory_path`` from it,
-#: so the path is data rather than statement text, and it reads the same for a
-#: session whose parquet the lake loader staged elsewhere.
-_RAW_SESSIONS_DIR_TABLE: str = "v_raw_sessions_dir"
 
-#: The columnar branch's parquet readers: one parameterized ``read_parquet``
-#: relation per artifact kind, registered as a view under these names and
-#: selected from by the union views above. They exist only while at least one
-#: session is read from parquet.
-_RAW_SESSIONS_PARQUET_TABLE: str = "v_raw_sessions_parquet"
-_RAW_STEPS_PARQUET_TABLE: str = "v_raw_steps_parquet"
-_RAW_TOOL_CALLS_PARQUET_TABLE: str = "v_raw_tool_calls_parquet"
-_RAW_TOOL_RESULTS_PARQUET_TABLE: str = "v_raw_tool_results_parquet"
+#: The staged ``session_events.parquet`` files, as one ``read_parquet``
+#: relation registered under this name.
 _RAW_SESSION_EVENTS_PARQUET_TABLE: str = "v_raw_session_events_parquet"
+
+#: What a staged relation's TEMP table is called when the rows are loaded
+#: into the connection (``<relation>_loaded``) instead of read lazily.
+_LOADED_SUFFIX: str = "_loaded"
+
+#: From this many sessions on, a registration that stages for itself does it
+#: on a process pool (when the caller allows more than one worker): a worker
+#: costs about a second to start, which a handful of sessions never repays.
+_POOL_THRESHOLD: int = 16
 
 
 @dataclass(frozen=True, slots=True)
 class RawSources:
-    """Which source each complete session was registered from.
+    """What a registration bound, and what it left out.
 
     Returned by :func:`register_raw` (and :func:`register`) so the
     composition root can grant the sandbox exactly the files the views read
-    lazily, and so a test can prove the columnar path was taken rather than
-    silently falling back to JSON.
+    lazily, and so a caller can report the sessions that are in no view.
     """
 
-    #: Sessions read through lazy views over their parquet artifacts.
-    columnar_session_ids: tuple[str, ...]
-    #: Sessions read from ``trajectory.json`` (no or stale columnar artifacts).
-    json_session_ids: tuple[str, ...]
-    #: Every parquet a registered raw reader opens at caller-query time.
+    #: Every file a registered raw reader opens at caller-query time: the
+    #: lake's data files, or the files a caller's own stager wrote. Empty
+    #: when the registration loaded what it staged.
     lazy_read_paths: tuple[Path, ...]
     #: Session directory names that failed the session id boundary and so
     #: contribute to no view (sorted). Logged once each at registration.
@@ -201,23 +185,17 @@ class RawSources:
     #: The corpus a lake registration is scoped to (``None``: every corpus,
     #: or not a lake registration).
     lake_corpus: str | None = None
-    #: Sessions read from parquet the caller staged from their trajectory
-    #: (``stage_columnar``, the lake loader's path); also in
-    #: :attr:`columnar_session_ids`.
+    #: Sessions read from rows staged from their stored document: every
+    #: session of a registration that reads no lake.
     staged_session_ids: tuple[str, ...] = ()
-
-    @property
-    def coverage(self) -> ColumnarCoverage:
-        """The same counts ``atif-sql status`` reports."""
-        return ColumnarCoverage(
-            columnar_sessions=len(self.columnar_session_ids),
-            json_sessions=len(self.json_session_ids),
-        )
+    #: Sessions handed to the stager that it did not stage. They are in no
+    #: relation of this registration, ``v_raw_meta`` included.
+    unstaged_session_ids: tuple[str, ...] = ()
 
 
-#: Ceiling for a ``read_json`` ``maximum_object_size``. Live trajectory.json
-#: files reach 436 MB because harbor inlines subagent sidechains and tool
-#: outputs; 1 GiB is about 2.3x headroom over the largest observed document.
+#: Ceiling for a ``read_json`` ``maximum_object_size``: the longest line a
+#: reader here takes (one record of a session's edges, a loss report, a
+#: ``meta.json``). 1 GiB is far above any of them.
 _OBJECT_SIZE_CAP: int = 1_073_741_824
 
 #: Floor for the same bound: DuckDB's own default.
@@ -248,46 +226,23 @@ def _bounded(largest: int) -> int:
     return max(_OBJECT_SIZE_FLOOR, min(_OBJECT_SIZE_CAP, with_headroom))
 
 
-def _object_size_bound(paths: Iterable[Path]) -> int:
-    """``maximum_object_size`` for a one-document ``read_json`` over ``paths``, sized from the files.
-
-    The bound is not free. DuckDB's JSON reader allocates each read buffer
-    at twice this many bytes, and holds at least one a thread, so the 1 GiB
-    constant this replaced cost 2 GiB a thread: over 300 ``edges.jsonl``
-    files of under 8 MB each it exhausted a 6 GB ``memory_limit`` at four
-    threads and a 25 GB one at sixteen, while 16 MiB read the same rows in
-    0.10 s (measured on the 300-session panel corpus). An earlier note here
-    claimed lowering it changed nothing; that measurement held the thread
-    count at one.
-
-    A one-document file IS its object, so the largest file present bounds
-    every object the reader meets. That size plus headroom
-    (:func:`_bounded`) is the bound. A compressed file is measured by its
-    decompressed size (read from its frame header), because that's what the
-    reader holds. A path that vanished between the listing and the stat
-    counts as zero. A newline-delimited reader takes
-    :func:`_line_size_bound` instead.
-    """
-    return _bounded(max((decoded_size(path) for path in paths), default=0))
-
-
 def _line_size_bound(paths: Iterable[Path]) -> int:
     """``maximum_object_size`` for a newline-delimited ``read_json`` over ``paths``: its longest line.
 
     A newline-delimited file's objects are its lines, so the bound follows
     the longest line, not the largest file. Sized from the file, one large
     file set the buffers of every file in the statement: a lake batch of 512
-    sessions holding the 120 MB ``edges.jsonl`` of the largest live session
-    read all 512 files with 302 MB buffers (twice a 151 MB bound). That read
-    alone needed 2,046 MiB at four threads on DuckDB 2.0.0 (1,342 MiB on
-    1.5.6), all but 2 MiB of the lake writer's 2 GiB cap, so ``lake
-    rebuild`` and ``lake verify`` ran out of memory (measured 2026-10-25).
+    sessions holding one session's very large ``edges.jsonl`` read all 512
+    files with buffers of twice that file's size apiece. That read alone
+    took nearly all of the lake writer's 2 GiB cap at four threads on
+    DuckDB 2.0.0 (1.5.6 needed less for the same read), so ``lake
+    rebuild`` and ``lake verify`` ran out of memory (seen 2026-10-25).
     DuckDB 2.0 scans each file of a list as its own parallel scan
     (``read_single_json_file.cpp``) and opens files ahead of the scan, so
     more of those buffers are live at once than on 1.5, which gave a list at
-    least as long as the thread count one buffer a thread. The longest line
-    of the 13,071 ``edges.jsonl`` files in the copied corpora (1.9 GB) is
-    960 bytes, and of their ``session_events.jsonl`` files 8,913 bytes, so in
+    least as long as the thread count one buffer a thread. A line of
+    ``edges.jsonl`` is one edge and stays under a kilobyte, and a line of
+    ``session_events.jsonl`` is one bounded payload of a few kilobytes, so in
     practice the bound is DuckDB's default.
 
     A file that fits under the floor with its headroom can't hold a longer
@@ -303,27 +258,6 @@ def _line_size_bound(paths: Iterable[Path]) -> int:
         longest = max(longest, size)
     return _bounded(longest)
 
-
-# Explicit projection for ``v_raw_trajectories``.
-#
-# ATIF-v1.7 ``Trajectory`` is ``extra='forbid'``, so the top level is a
-# closed set; we project exactly what the views touch. ``steps`` stays
-# ``JSON[]`` (not a deep STRUCT) because Step.message is a union
-# (str | ContentPart[]) and Step.extra / metrics.extra are free-form —
-# a STRUCT projection would force one shape and silently null the other.
-_TRAJECTORY_COLUMNS: dict[str, str] = {
-    "schema_version": "VARCHAR",
-    "session_id": "VARCHAR",
-    "trajectory_id": "VARCHAR",
-    "agent": "STRUCT(name VARCHAR, version VARCHAR, model_name VARCHAR, extra JSON)",
-    "steps": "JSON[]",
-    "final_metrics": (
-        "STRUCT(total_prompt_tokens BIGINT, total_completion_tokens BIGINT, "
-        "total_cached_tokens BIGINT, total_cost_usd DOUBLE, total_steps BIGINT, "
-        "extra JSON)"
-    ),
-    "extra": "JSON",
-}
 
 # The explicit ``read_json`` projections for ``v_raw_edges``,
 # ``v_raw_loss_reports`` and ``v_raw_meta`` live in
@@ -351,133 +285,6 @@ def _typed_parquet_select(reader: str, columns: Sequence[tuple[str, str]]) -> Sq
     """
     projected = ", ".join(f"CAST({name} AS {sql_type}) AS {name}" for name, sql_type in columns)
     return SqlFragment(f"SELECT {projected} FROM {reader}")  # noqa: S608  # nosec B608 - reader is a module constant; columns are catalog constants
-
-
-def _union_or_empty(
-    branches: Sequence[SqlFragment], columns: Sequence[tuple[str, str]]
-) -> SqlFragment:
-    """Join the present source branches, or an empty typed relation if none is."""
-    return SqlFragment("\nUNION ALL\n".join(branches)) if branches else _typed_empty(columns)
-
-
-def _json_steps_select() -> SqlFragment:
-    """The JSON path's ``steps`` projection over ``v_raw_trajectories_json``."""
-    return SqlFragment(
-        f"SELECT t.session_id_path AS session_id,\n    {render(step_columns(WHOLE_STEP))}\n"  # nosec B608 - projection constants over a module-constant table
-        f"FROM {_RAW_TRAJECTORIES_JSON_TABLE} t, UNNEST(t.steps) AS s(step)"
-    )
-
-
-def _json_tool_calls_select() -> SqlFragment:
-    """The JSON path's ``tool_calls`` projection.
-
-    The inner query narrows each step to (ids, ts, calls list) BEFORE the
-    second UNNEST: a step's JSON string is megabytes on harbor trajectories
-    that inline subagent sidechains, and unnesting it directly replicates
-    that string once per tool call.
-    """
-    return SqlFragment(
-        f"SELECT session_id, step_id, ts, {render(CALL_COLUMNS)}\n"  # noqa: S608  # nosec B608 - constants only
-        "FROM (\n"
-        f"    SELECT t.session_id_path AS session_id, {render(step_key_columns(WHOLE_STEP))},\n"
-        f"           {WHOLE_STEP.json('tool_calls', '[*]')} AS calls\n"
-        f"    FROM {_RAW_TRAJECTORIES_JSON_TABLE} t, UNNEST(t.steps) AS s(step)\n"
-        f"    WHERE {WHOLE_STEP.json('tool_calls')} IS NOT NULL\n"
-        ") step_calls, UNNEST(calls) AS c(call)"
-    )
-
-
-def _json_tool_results_select() -> SqlFragment:
-    """The JSON path's ``tool_results`` projection (same early narrowing)."""
-    return SqlFragment(
-        f"SELECT session_id, step_id, ts, {render(RESULT_COLUMNS)}\n"  # noqa: S608  # nosec B608 - constants only
-        "FROM (\n"
-        f"    SELECT t.session_id_path AS session_id, {render(step_key_columns(WHOLE_STEP))},\n"
-        f"           {WHOLE_STEP.json('observation', '.results[*]')} AS results\n"
-        f"    FROM {_RAW_TRAJECTORIES_JSON_TABLE} t, UNNEST(t.steps) AS s(step)\n"
-        f"    WHERE {WHOLE_STEP.json('observation', '.results')} IS NOT NULL\n"
-        ") step_results, UNNEST(results) AS r(res)"
-    )
-
-
-def _events_json_select() -> SqlFragment:
-    """The JSON path's ``session_events`` rows over ``v_raw_session_events_json``."""
-    return SqlFragment(
-        f"SELECT {_catalog_columns('session_events')} FROM {_RAW_SESSION_EVENTS_JSON_TABLE}"  # noqa: S608  # nosec B608 - catalog columns over a module-constant table
-    )
-
-
-def _register_events_json(con: duckdb.DuckDBPyConnection, paths: Sequence[Path]) -> None:
-    """Parse the JSON-path sessions' ``session_events.jsonl`` into a TEMP TABLE.
-
-    ``read_json_objects`` hands each line over whole as the ``ev`` JSON value,
-    so the typed columns come from :data:`EVENT_COLUMNS`, the same expressions
-    the columnar producer applies, and the two sources agree byte for byte.
-    The file list is the statement's one parameter.
-    """
-    bound = _line_size_bound(paths)
-    con.execute(
-        f"""
-        CREATE OR REPLACE TEMP TABLE {_RAW_SESSION_EVENTS_JSON_TABLE} AS
-        SELECT regexp_extract(filename, '/sessions/([^/]+)/session_events\\.jsonl(\\.zst)?$', 1)
-                   AS session_id,
-               {render(EVENT_COLUMNS)}
-        FROM (
-            SELECT json AS ev, filename
-            FROM read_json_objects(
-                ?,
-                format='newline_delimited',
-                filename=true,
-                maximum_object_size={int(bound)}
-            )
-        );
-        """,  # noqa: S608  # nosec B608 - file list is a bound parameter; table and projections are constants; the bound is an int
-        [[str(path) for path in paths]],
-    )
-    logger.debug(
-        "Registered {} over {} session_events.jsonl file(s)",
-        _RAW_SESSION_EVENTS_JSON_TABLE,
-        len(paths),
-    )
-
-
-#: ``v_raw_trajectories`` columns, in order: the trajectory's top-level
-#: members minus ``steps``, plus the two path-derived keys (the ``corpus``
-#: column the union view appends is not part of either branch).
-_TRAJECTORY_RELATION_COLUMNS: tuple[tuple[str, str], ...] = TRAJECTORY_RELATION_COLUMNS
-
-
-def _json_trajectories_select() -> SqlFragment:
-    names = ", ".join(name for name, _ in _TRAJECTORY_RELATION_COLUMNS)
-    return SqlFragment(f"SELECT {names} FROM {_RAW_TRAJECTORIES_JSON_TABLE}")  # noqa: S608  # nosec B608 - constants only
-
-
-def _columnar_trajectories_select() -> SqlFragment:
-    """``session.parquet`` rows in ``v_raw_trajectories`` shape.
-
-    ``trajectory_path`` is the logical ATIF document path
-    (``<sessions_dir>/<id>/trajectory.json``), the value the JSON branch
-    reports too, so the ``sessions`` view's path column reads the same
-    whichever branch produced the row and whether the document is stored
-    compressed. The sessions directory comes from the one-row
-    :data:`_RAW_SESSIONS_DIR_TABLE`, filled by bound parameter, so the corpus
-    root never has to be spliced into the statement, and a session whose
-    parquet the lake loader staged outside the corpus still names its own
-    document.
-    """
-    casts = ", ".join(
-        f"CAST({name} AS {sql_type}) AS {name}"
-        for name, sql_type in SESSION_COLUMNS
-        if name != "session_id_path"
-    )
-    path_expr = (
-        f"(SELECT sessions_dir FROM {_RAW_SESSIONS_DIR_TABLE}) || '/' || session_id_path "  # noqa: S608  # nosec B608 - module constant
-        f"|| '/{TRAJECTORY_JSON}'"
-    )
-    return SqlFragment(
-        f"SELECT {casts}, {path_expr} AS trajectory_path, session_id_path "  # noqa: S608  # nosec B608 - catalog constants over a module-constant reader
-        f"FROM {_RAW_SESSIONS_PARQUET_TABLE}"
-    )
 
 
 def _render_columns_clause(columns: dict[str, str]) -> SqlFragment:
@@ -509,11 +316,9 @@ def _bind_parquet_reader(
     ``read_parquet`` relation API, which takes it as a Python value, and that
     relation is registered as the view. It plans as the same ``PARQUET_SCAN``
     a hand-written view would (projection and filter pushdown included) and
-    opens the files per query, not at registration. Measured on the 300
-    session panel corpus it matches the inlined-literal view on both wall
-    time and peak memory; a relation built from ``sql("... read_parquet(?)",
-    params=...)`` instead did NOT (about 3x the memory), so that shape is
-    deliberately not used here.
+    opens the files per query, not at registration. A relation built from
+    ``sql("... read_parquet(?)", params=...)`` measured about three times the
+    memory, so that shape is deliberately not used here.
     """
     files = [str(path) for path in paths]
     con.read_parquet(files, filename=with_filename).create_view(reader, replace=True)
@@ -538,7 +343,7 @@ def _gate_session_dirs(
       (:mod:`atif_duck.domain.session_id`) is REJECTED: its row is deleted
       from ``v_raw_meta`` (by bound parameter, so the offending name is data
       even here), which keeps it out of every other reader through the meta
-      gate and out of :func:`_split_sources`, and it is logged once. A corpus
+      gate and out of the sessions that are staged, and it is logged once. A corpus
       an older version wrote may hold such a dir; it is reported in
       :attr:`RawSources.rejected_session_ids` and never read.
     * A well-named directory without a ``meta.json`` is INCOMPLETE (torn
@@ -578,44 +383,97 @@ def _gate_session_dirs(
     return tuple(sorted(rejected))
 
 
-def _split_sources(
-    con: duckdb.DuckDBPyConnection, sessions_dir: Path, *, use_session_parquet: bool = True
-) -> tuple[list[str], dict[str, Path]]:
-    """Partition the meta-bearing sessions into columnar ids and ``{JSON id: trajectory file}``.
+def _stored_documents(con: duckdb.DuckDBPyConnection, sessions_dir: Path) -> dict[str, Path]:
+    """``{session id: its stored document}`` for the meta-bearing sessions, in id order.
 
-    A session is columnar when :func:`session_has_columnar` says so (and
-    ``use_session_parquet`` is on); every other session with a stored
-    trajectory (``trajectory.json.zst`` or ``trajectory.json``) is JSON. A
-    meta-bearing dir with neither readable source is skipped with a warning
-    rather than failing the whole registration: ``read_json`` over an
-    explicit path list errors on one missing file, and one broken session
+    A session's document is its ATIF v2 trajectories document
+    (``trajectory.atif.jsonl``, what materialize and ``atif-sql ingest``
+    write) or, for a session an older version converted and nothing has
+    converted again, its ATIF v1 trajectory (``trajectory.json``); either may
+    be stored compressed. A meta-bearing dir with neither is skipped with a
+    warning rather than failing the whole registration: one broken session
     must not take the corpus offline.
 
     Runs after :func:`_gate_session_dirs`, so every id read here has passed
     the session id boundary and may become a path component.
     """
-    # The one interpolation is the module constant _RAW_META_TABLE plus the
-    # contract's meta key.
-    rows = con.execute(
-        f"SELECT session_id_path, {META_COLUMNAR_KEY} FROM {_RAW_META_TABLE} ORDER BY 1"  # noqa: S608  # nosec B608 - module constants
-    ).fetchall()
-    columnar_ids: list[str] = []
-    json_ids: dict[str, Path] = {}
-    for session_id, columnar_schema in rows:
+    # The one interpolation is the module constant _RAW_META_TABLE.
+    rows = con.execute(f"SELECT session_id_path FROM {_RAW_META_TABLE} ORDER BY 1").fetchall()  # noqa: S608  # nosec B608 - module constant
+    documents: dict[str, Path] = {}
+    for (session_id,) in rows:
         session_dir = sessions_dir / str(session_id)
-        if use_session_parquet and session_has_columnar(session_dir, columnar_schema):
-            columnar_ids.append(str(session_id))
-            continue
-        trajectory = stored_artifact(session_dir, TRAJECTORY_JSON)
-        if trajectory is not None:
-            json_ids[str(session_id)] = trajectory
+        document = stored_artifact(session_dir, TRAJECTORY_ATIF_JSONL) or stored_artifact(
+            session_dir, TRAJECTORY_JSON
+        )
+        if document is not None:
+            documents[str(session_id)] = document
         else:
             logger.warning(
-                "Skipping session dir {} (meta.json present but no readable "
-                "trajectory or columnar artifacts); excluded from all views",
+                "Skipping session dir {} (meta.json present but no stored document); "
+                "excluded from all views",
                 session_dir,
             )
-    return columnar_ids, json_ids
+    return documents
+
+
+def _bind_staged(
+    con: duckdb.DuckDBPyConnection,
+    relation: str,
+    paths: Sequence[Path],
+    columns: Sequence[tuple[str, str]],
+    *,
+    load: bool,
+) -> SqlFragment:
+    """Bind the staged parquet ``paths`` of one relation; return the ``SELECT`` that reads them.
+
+    The files are bound lazily as ``<relation>_parquet``. With ``load`` their
+    rows are then copied into the TEMP table ``<relation>_loaded``, typed as
+    declared, and the returned statement reads that table, so the files can
+    be removed. With no path the relation is empty and typed.
+    """
+    reader = f"{relation}_parquet"
+    loaded = f"{relation}{_LOADED_SUFFIX}"
+    if not paths:
+        con.execute(f"DROP VIEW IF EXISTS {reader};")
+        con.execute(f"DROP TABLE IF EXISTS {loaded};")
+        return _typed_empty(columns)
+    _bind_parquet_reader(con, reader, paths)
+    body = _typed_parquet_select(reader, columns)
+    if not load:
+        return body
+    con.execute(f"CREATE OR REPLACE TEMP TABLE {loaded} AS {body};")  # nosec B608 - constants only
+    con.execute(f"DROP VIEW IF EXISTS {reader};")
+    names = ", ".join(f'"{name}"' for name, _ in columns)
+    return SqlFragment(f"SELECT {names} FROM {loaded}")  # noqa: S608  # nosec B608 - constants only
+
+
+def _bind_spine(
+    con: duckdb.DuckDBPyConnection,
+    corpus_root: Path,
+    spine_dirs: Mapping[str, Path],
+    *,
+    load: bool,
+) -> list[Path]:
+    """Bind the raw spine relations over the staged sessions' parquet; return the files they open.
+
+    Each relation is the table's columns, the session key, then ``corpus``
+    (:mod:`atif_duck.domain.spine`). With ``load`` the rows are held by the
+    connection and no file stays open (:func:`_bind_staged`). With no staged
+    session every relation is bound empty and typed, so the catalog's
+    ``atif_*`` views always bind.
+    """
+    opened: list[Path] = []
+    for name in SPINE_TABLE_NAMES:
+        table = SPINE_TABLES[name]
+        columns = (*table.columns, (SESSION_ID_PATH, "VARCHAR"))
+        paths = [spine_dirs[sid] / table.staged_filename for sid in sorted(spine_dirs)]
+        body = _bind_staged(con, table.relation, paths, columns, load=load)
+        if not load:
+            opened.extend(paths)
+        con.execute(
+            f"CREATE OR REPLACE VIEW {table.relation} AS\n{_with_corpus(body, corpus_root)};"
+        )  # nosec B608 - constants only; the corpus is a sql_literal
+    return opened
 
 
 def _typed_empty_table(
@@ -644,8 +502,10 @@ def register_raw(
     corpus_root: Path,
     *,
     session_ids: Collection[str] | None = None,
-    use_session_parquet: bool = True,
     stage_columnar: Callable[[Sequence[str]], Mapping[str, Path]] | None = None,
+    stage_workers: int = 1,
+    stage_worker_setup: Callable[[], None] | None = None,
+    stage_dir: Path | None = None,
 ) -> RawSources:
     """Create the raw readers over ``corpus_root``.
 
@@ -660,30 +520,25 @@ def register_raw(
     backslash is not readable, which was already so. Edges are a list of each
     session's stored file, since the file may carry either spelling.)
 
-    ``v_raw_trajectories`` / ``v_raw_steps`` / ``v_raw_tool_calls`` /
-    ``v_raw_tool_results`` are VIEWs that union up to two sources, chosen
-    per session by :func:`_split_sources`: the session's parquet artifacts
-    (read lazily through the ``_RAW_*_PARQUET_TABLE`` readers, each a
-    ``read_parquet`` relation over a Python file list, no JSON touched at
-    query time) or its ``trajectory.json`` (parsed once into the TEMP TABLE
-    ``v_raw_trajectories_json`` from a bound file list and unnested per
-    query, as every version before the columnar artifacts did). A corpus
-    with no columnar session registers exactly as before; a corpus with no
-    JSON session never opens a ``trajectory.json``. ``v_raw_trajectories``
-    ends with a ``corpus`` column: the corpus directory's name, the same
-    value the lake stores, so the ``sessions`` view names its corpus on
-    either path.
+    The raw spine relations (``v_raw_atif_*``) hold every session's rows as
+    the loader stages them from its stored document (the module docstring
+    says how), ``v_raw_session_events`` the rows typed from its
+    ``session_events.jsonl``, and ``v_raw_trajectories`` /
+    ``v_raw_steps`` / ``v_raw_tool_calls`` / ``v_raw_tool_results`` are the
+    compatibility ``SELECT`` statements over the spine relations
+    (:mod:`atif_duck.domain.compat`). ``v_raw_trajectories`` ends with a
+    ``corpus`` column: the corpus directory's name, the same value the lake
+    stores, so the ``sessions`` view names its corpus on either path.
 
-    STORED NAMES: ``trajectory.json``, ``edges.jsonl`` and
+    STORED NAMES: a session's document, ``edges.jsonl`` and
     ``session_events.jsonl`` may each be stored as ``<name>.zst``
     (:mod:`atif_duck.domain.artifacts`); each session's stored file is
-    resolved once and DuckDB decompresses it. Their path columns
-    (``trajectory_path``, ``edges_path``) name the logical artifact either
-    way.
+    resolved once. Their path columns (``trajectory_path``, ``edges_path``)
+    name the logical artifact either way.
 
     TORN-SET GUARD: ``meta.json`` is written last by the corpus writer, so
     its presence marks a session dir as complete. Every other reader is
-    restricted to meta-bearing session dirs (the JSON path list is built
+    restricted to meta-bearing session dirs (the list of documents is built
     from ``v_raw_meta``; edges and loss use a semi-join), so a session dir
     missing its meta (crashed writer) contributes nothing to any view
     instead of a partial artifact set.
@@ -702,36 +557,54 @@ def register_raw(
         Materialized corpus root (the directory containing ``sessions/``).
     session_ids
         Register only these sessions (the lake writer loads a batch at a
-        time). The globs become explicit lists of the files that exist, and a
-        batch with no complete session registers every relation empty rather
-        than failing. ``None`` (the default) registers the whole corpus.
-    use_session_parquet
-        Read a session from its own parquet artifacts when they're current
-        (the default). ``False`` ignores them, so every session is read from
-        its trajectory: ``corpus slim`` verifies the lake that way before it
-        deletes them.
+        time, and a command that names its session reads only that one). The
+        globs become explicit lists of the files that exist, and a batch with
+        no complete session registers every relation empty rather than
+        failing. ``None`` (the default) registers the whole corpus.
     stage_columnar
-        Called once with the ids that would be read from their trajectory
-        through DuckDB's JSON reader; returns ``{id: directory}`` for each
-        one it wrote the five columnar files for (from the same trajectory).
-        Those sessions are read from the staged parquet instead. The lake
-        loader passes one: parsing a large trajectory in DuckDB needs far
-        more than the writer's memory cap, and the columnar producer types it
-        in bounded memory into the same rows.
+        Called once with the id of every session that has a stored document;
+        returns ``{id: directory}`` for each one it staged: the five spine
+        parquet files (:mod:`atif_duck.infrastructure.spine_stage`) and
+        ``session_events.parquet``. The lake's loader passes one and deletes
+        the files when its batch is done, so the relations read them lazily.
+        ``None`` (the default): the sessions are staged here, into a
+        temporary directory, their rows are loaded into TEMP tables, and the
+        directory is removed before this returns. Either way a session the
+        stager did not return is removed from ``v_raw_meta``, which keeps it
+        out of every relation: a registration never holds half of a session
+        it could not stage.
+    stage_workers
+        How many processes stage the sessions when this function stages them
+        itself and there are enough to repay a pool (:data:`_POOL_THRESHOLD`).
+        The rows do not depend on it.
+    stage_worker_setup
+        Run once in each of those processes before it stages anything (a
+        composition root passes the hook that installs its log sink).
+    stage_dir
+        Where this function stages the sessions when it stages them itself: a
+        directory the caller owns, which then holds nothing of them when this
+        returns. Default: a temporary directory, removed before this returns.
 
     Returns
     -------
     RawSources
-        Which sessions took which path, every parquet the views open at
-        query time (for the sandbox's file allowlist), and the rejected names.
+        The sessions that were staged and the ones that were not, every file
+        the views open at query time (for the sandbox's file allowlist), and
+        the rejected names.
 
     Raises
     ------
     duckdb.Error
         If any DDL fails (including an empty/absent corpus on an unfiltered
-        pass — ``read_json`` errors on a glob with zero matches, which is the
+        pass: ``read_json`` errors on a glob with zero matches, which is the
         honest failure mode for "nothing materialized yet"). Logged via
         ``logger.exception`` before re-raise.
+    atif_duck.infrastructure.lake.SessionStagingError
+        Staging failed for a reason that is the machine's, not a document's:
+        no memory or no disk, and, from a ``stage_columnar`` that holds rows
+        for the sessions, a stored document that could not be read. A stored
+        document this function's own stager cannot read is an unstaged
+        session, not a failure.
     """
     sessions_dir = corpus_root / "sessions"
     wanted = None if session_ids is None else sorted(set(session_ids))
@@ -780,146 +653,68 @@ def register_raw(
         logger.debug("Registered {} from {}", _RAW_META_TABLE, "glob" if wanted is None else "list")
         rejected = _gate_session_dirs(con, sessions_dir, wanted)
 
-        columnar_ids, json_trajectories = _split_sources(
-            con, sessions_dir, use_session_parquet=use_session_parquet
-        )
-        columnar_dirs = {sid: sessions_dir / sid for sid in columnar_ids}
-        staged: dict[str, Path] = {}
-        if stage_columnar is not None and json_trajectories:
-            staged = dict(stage_columnar(list(json_trajectories)))
-            for sid, directory in staged.items():
-                columnar_dirs[sid] = directory
-                del json_trajectories[sid]
-            columnar_ids = sorted(columnar_dirs)
-        json_ids = list(json_trajectories)
-        logger.info(
-            "register_raw: {} session(s) read from columnar artifacts ({} staged), "
-            "{} from their trajectory",
-            len(columnar_ids),
-            len(staged),
-            len(json_ids),
-        )
-        con.execute(
-            f"CREATE OR REPLACE TEMP TABLE {_RAW_SESSIONS_DIR_TABLE} AS "  # nosec B608 - module constant; the directory is a bound parameter
-            "SELECT CAST(? AS VARCHAR) AS sessions_dir",
-            [str(sessions_dir)],
-        )
+        documents = _stored_documents(con, sessions_dir)
+        handed = list(documents)
+        with contextlib.ExitStack() as own:
+            load = stage_columnar is None
+            stage = stage_columnar
+            if stage is None and handed:
+                from atif_duck.infrastructure.lake import staged_for_registration
 
-        trajectory_branches: list[SqlFragment] = []
-        steps_branches: list[SqlFragment] = []
-        calls_branches: list[SqlFragment] = []
-        results_branches: list[SqlFragment] = []
-        events_branches: list[SqlFragment] = []
-        lazy_paths: list[Path] = []
-
-        parquet_readers: tuple[tuple[str, str, bool], ...] = (
-            (_RAW_SESSIONS_PARQUET_TABLE, SESSION_PARQUET, True),
-            (_RAW_STEPS_PARQUET_TABLE, STEPS_PARQUET, False),
-            (_RAW_TOOL_CALLS_PARQUET_TABLE, TOOL_CALLS_PARQUET, False),
-            (_RAW_TOOL_RESULTS_PARQUET_TABLE, TOOL_RESULTS_PARQUET, False),
-            (_RAW_SESSION_EVENTS_PARQUET_TABLE, SESSION_EVENTS_PARQUET, False),
-        )
-        if columnar_ids:
-            for reader, artifact, with_filename in parquet_readers:
-                paths = [columnar_dirs[sid] / artifact for sid in columnar_ids]
-                _bind_parquet_reader(con, reader, paths, with_filename=with_filename)
-                lazy_paths.extend(paths)
-            trajectory_branches.append(_columnar_trajectories_select())
-            steps_branches.append(
-                _typed_parquet_select(_RAW_STEPS_PARQUET_TABLE, VIEW_SCHEMA["steps"])
-            )
-            calls_branches.append(
-                _typed_parquet_select(_RAW_TOOL_CALLS_PARQUET_TABLE, VIEW_SCHEMA["tool_calls"])
-            )
-            results_branches.append(
-                _typed_parquet_select(_RAW_TOOL_RESULTS_PARQUET_TABLE, VIEW_SCHEMA["tool_results"])
-            )
-            events_branches.append(
-                _typed_parquet_select(
-                    _RAW_SESSION_EVENTS_PARQUET_TABLE, VIEW_SCHEMA["session_events"]
+                workers = stage_workers if len(handed) >= _POOL_THRESHOLD else 1
+                stage = own.enter_context(
+                    staged_for_registration(
+                        corpus_root,
+                        stage_dir=stage_dir,
+                        workers=workers,
+                        worker_setup=stage_worker_setup,
+                    )
                 )
+            staged = dict(stage(handed)) if stage is not None and handed else {}
+            spine_dirs: dict[str, Path] = {}
+            event_dirs: dict[str, Path] = {}
+            for sid, directory in staged.items():
+                if not all(path.is_file() for path in staged_spine_paths(directory)):
+                    continue
+                spine_dirs[sid] = directory
+                if (directory / SESSION_EVENTS_PARQUET).is_file():
+                    event_dirs[sid] = directory
+            unstaged = sorted(set(handed) - set(spine_dirs))
+            if unstaged:
+                # The meta gate keeps a session out of every other reader, so
+                # this one delete leaves nothing of an unstaged session behind.
+                con.execute(
+                    f"DELETE FROM {_RAW_META_TABLE} "  # noqa: S608  # nosec B608 - module constant; the names are bound
+                    "WHERE session_id_path IN (SELECT unnest(?::VARCHAR[]))",
+                    [unstaged],
+                )
+            logger.info(
+                "register_raw: {} session(s) staged from their stored document ({} not staged)",
+                len(spine_dirs),
+                len(unstaged),
             )
-        else:
-            # A connection re-registered after every columnar session lost
-            # its artifacts must not keep the previous generation's readers.
-            for reader, _, _ in parquet_readers:
-                con.execute(f"DROP VIEW IF EXISTS {reader};")
 
-        if json_ids:
-            # One trajectory document per file -> format='auto' (NOT NDJSON).
-            # The explicit projection keeps `steps` as a lazy JSON[] column.
-            # An explicit path list rather than a glob: the glob would parse
-            # the columnar sessions' trajectory.json too, which is the cost
-            # this whole arrangement exists to avoid. The list is the
-            # statement's one parameter.
-            # A compressed document is decompressed by the reader (detected
-            # from the .zst suffix, per file); trajectory_path drops the
-            # suffix so it names the logical document either way.
-            trajectory_paths = [json_trajectories[sid] for sid in json_ids]
-            json_files = [str(path) for path in trajectory_paths]
-            trajectory_bound = _object_size_bound(trajectory_paths)
-            con.execute(
-                f"""
-                CREATE OR REPLACE TEMP TABLE {_RAW_TRAJECTORIES_JSON_TABLE} AS
-                SELECT *,
-                       regexp_replace(filename, '\\.zst$', '') AS trajectory_path,
-                       regexp_extract(filename, '/sessions/([^/]+)/trajectory\\.json(\\.zst)?$', 1)
-                           AS session_id_path
-                FROM read_json(
-                    ?,
-                    format='auto',
-                    filename=true,
-                    columns={{{_render_columns_clause(_TRAJECTORY_COLUMNS)}}},
-                    maximum_object_size={int(trajectory_bound)}
-                );
-                """,  # noqa: S608  # nosec B608 - file list is a bound parameter; table/columns are constants; the bound is an int
-                [json_files],
+            lazy_paths: list[Path] = _bind_spine(con, corpus_root, spine_dirs, load=load)
+            # The staged session events: the one staged file that is not a
+            # spine table.
+            event_paths = [event_dirs[sid] / SESSION_EVENTS_PARQUET for sid in sorted(event_dirs)]
+            events_body = _bind_staged(
+                con,
+                _RAW_SESSION_EVENTS_TABLE,
+                event_paths,
+                VIEW_SCHEMA["session_events"],
+                load=load,
             )
-            logger.debug(
-                "Registered {} over {} trajectory.json file(s)",
-                _RAW_TRAJECTORIES_JSON_TABLE,
-                len(json_ids),
-            )
-            trajectory_branches.append(_json_trajectories_select())
-            steps_branches.append(_json_steps_select())
-            calls_branches.append(_json_tool_calls_select())
-            results_branches.append(_json_tool_results_select())
-        else:
-            # A connection re-registered after every session gained its
-            # artifacts must not keep the previous generation's parsed JSON.
-            con.execute(f"DROP TABLE IF EXISTS {_RAW_TRAJECTORIES_JSON_TABLE};")
+            if not load:
+                lazy_paths.extend(event_paths)
+            con.execute(f"CREATE OR REPLACE VIEW {_RAW_SESSION_EVENTS_TABLE} AS\n{events_body};")  # nosec B608 - constants only
 
-        # A JSON-path session's events come from its session_events.jsonl
-        # (stored compressed or plain). A session materialized before that
-        # artifact existed has none and contributes no rows; an empty one (no
-        # kept records) is skipped here rather than handed to the reader.
-        event_files = [
-            path
-            for path in (
-                stored_artifact(sessions_dir / sid, SESSION_EVENTS_JSONL) for sid in json_ids
-            )
-            if path is not None and decoded_size(path) > 0
-        ]
-        if event_files:
-            _register_events_json(con, event_files)
-            events_branches.append(_events_json_select())
-        else:
-            con.execute(f"DROP TABLE IF EXISTS {_RAW_SESSION_EVENTS_JSON_TABLE};")
-
-        for table, branches, columns in (
-            (_RAW_TRAJECTORIES_TABLE, trajectory_branches, _TRAJECTORY_RELATION_COLUMNS),
-            (_RAW_STEPS_TABLE, steps_branches, VIEW_SCHEMA["steps"]),
-            (_RAW_TOOL_CALLS_TABLE, calls_branches, VIEW_SCHEMA["tool_calls"]),
-            (_RAW_TOOL_RESULTS_TABLE, results_branches, VIEW_SCHEMA["tool_results"]),
-            (_RAW_SESSION_EVENTS_TABLE, events_branches, VIEW_SCHEMA["session_events"]),
-        ):
-            # Table names are module constants; every branch is built above
-            # from catalog constants over module-constant readers.
-            body = _union_or_empty(branches, columns)
-            if table == _RAW_TRAJECTORIES_TABLE:
-                body = _with_corpus(body, corpus_root)
+        # The four relations every view reads: SELECTs over the spine
+        # relations just bound, the trajectories one ending with the row's
+        # own corpus. Table names and bodies are module constants.
+        for table, body in LAKE_READER_COMPAT_SQL.items():
             con.execute(f"CREATE OR REPLACE VIEW {table} AS\n{body};")  # nosec B608 - constants only
-            logger.debug("Registered {} ({} source branch(es))", table, len(branches))
+            logger.debug("Registered {}", table)
 
         # edges.jsonl is one line per RAW record -> newline_delimited.
         # The record's own `source_file` (the raw transcript path) is kept;
@@ -942,7 +737,12 @@ def register_raw(
         edges_source: list[str] = [str(path) for path in edge_paths]
         edges_bound = _line_size_bound(edge_paths)
         if wanted is None:
-            loss_source: str | list[str] = str(sessions_dir / "*" / "loss_report.json")
+            # A corpus of ingested documents holds no loss report (nothing was
+            # converted), and ``read_json`` fails on a glob that matches nothing.
+            has_report = next(sessions_dir.glob("*/loss_report.json"), None) is not None
+            loss_source: str | list[str] = (
+                str(sessions_dir / "*" / "loss_report.json") if has_report else []
+            )
         else:
             loss_source = _existing(sessions_dir / sid / "loss_report.json" for sid in wanted_ok)
         if edges_source:
@@ -1002,11 +802,10 @@ def register_raw(
         logger.exception("Failed to register raw readers over {}", corpus_root)
         raise
     return RawSources(
-        columnar_session_ids=tuple(columnar_ids),
-        json_session_ids=tuple(json_ids),
         lazy_read_paths=tuple(lazy_paths),
         rejected_session_ids=rejected,
-        staged_session_ids=tuple(sorted(staged)),
+        staged_session_ids=tuple(sorted(spine_dirs)),
+        unstaged_session_ids=tuple(unstaged),
     )
 
 
@@ -1024,6 +823,37 @@ def _with_corpus(body: SqlFragment, corpus_root: Path) -> SqlFragment:
 # ---------------------------------------------------------------------------
 # Views
 # ---------------------------------------------------------------------------
+
+
+def _spine_view_columns(table_name: str) -> SqlFragment:
+    """A spine view's select list: the catalog's columns for it, the last two renamed."""
+    table = SPINE_TABLES[table_name]
+    names = [f'"{name}"' for name, _ in table.document_columns]
+    names.extend((CORPUS_COLUMN, f"{SESSION_ID_PATH} AS {SPINE_SESSION_KEY_COLUMN}"))
+    return SqlFragment(", ".join(names))
+
+
+#: The file extension of a stored blob, over one ``images`` entry ``img``: the
+#: one the entry states (an ATIF v1 session's does), else the one the
+#: converter's blob store gives the entry's media type.
+_BLOB_EXTENSION_SQL: SqlFragment = SqlFragment(
+    "coalesce(json_extract_string(img, '$.extension'), "
+    "CASE json_extract_string(img, '$.media_type') "
+    + " ".join(
+        f"WHEN {sql_literal(media_type)} THEN {sql_literal(extension)}"
+        for media_type, extension in BLOB_EXTENSIONS.items()
+    )
+    + f" ELSE {sql_literal(BLOB_EXTENSION_FALLBACK)} END)"
+)
+
+
+def _is_extension(kind: str) -> SqlFragment:
+    """A predicate over ``v_raw_tool_calls``: the call's overlay is atif-sql's ``kind``."""
+    return SqlFragment(
+        "coalesce(canonical_type = 'extension' AND "
+        f"json_extract_string(canonical_payload, '$.namespace') = {sql_literal(extension_namespace(kind))}, "
+        "false)"
+    )
 
 
 def register_views(con: duckdb.DuckDBPyConnection) -> None:
@@ -1048,12 +878,24 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
         re-raise.
     """
     try:
+        # The ATIF v2 spine, one view per table, in upstream's column order
+        # (:mod:`atif_duck.domain.spine`), then the corpus and the lake's key
+        # for the session. They hold rows where the raw spine relations do:
+        # on a connection that reads the lake. On the per-session path they
+        # bind empty, so a query that names one runs and returns no row.
+        for name in SPINE_TABLE_NAMES:
+            table = SPINE_TABLES[name]
+            con.execute(
+                f"CREATE OR REPLACE VIEW {table.view} AS SELECT {_spine_view_columns(name)} "  # noqa: S608  # nosec B608 - spine constants over a module-constant relation
+                f"FROM {table.relation};"
+            )
+            logger.debug("Registered view: {}", table.view)
+
         # One row per ATIF step, and the per-turn surface the contract names
         # ("messages-parity view name: steps"). The column expressions live
-        # in :mod:`atif_duck.infrastructure.projections` (shared with the
-        # columnar producer, so both sources agree byte for byte) and are
-        # applied by register_raw when it builds ``v_raw_steps``; this view
-        # pins the catalog's column order over that relation.
+        # in :mod:`atif_duck.domain.compat`, which defines ``v_raw_steps``
+        # over the spine; this view pins the catalog's column order over
+        # that relation.
         con.execute(
             f"CREATE OR REPLACE VIEW steps AS SELECT {_catalog_columns('steps')} "  # noqa: S608  # nosec B608 - catalog columns over a module-constant table
             f"FROM {_RAW_STEPS_TABLE};"
@@ -1155,7 +997,9 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
         # One row per ObservationResult. ``source_call_id`` is ATIF's join
         # key back to the tool_calls array, surfaced under the SAME name
         # ``tool_use_id`` that ``tool_calls`` exposes, so the two views join
-        # with `USING (tool_use_id)` and neither side needs a rename.
+        # with `USING (session_id, tool_use_id)` and neither side needs a
+        # rename. The session is part of the key: a call id is unique inside
+        # its session, and two sessions may hold the same one.
         # Expressions: projections.RESULT_COLUMNS.
         con.execute(
             f"CREATE OR REPLACE VIEW tool_results AS SELECT {_catalog_columns('tool_results')} "  # noqa: S608  # nosec B608 - catalog columns over a module-constant table
@@ -1168,24 +1012,41 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
         # ``$.todos`` yields a scalar JSON value that it rejects.
         # ``step_id`` is the snapshot tie-break: steps are unique and ordered
         # per session, so no uuid column is needed to sequence the snapshots.
+        #
+        # WHICH CALLS. This view and the four after it (``subagent_spawns``,
+        # ``task_creations``, ``task_updates``, ``skill_invocations``) select
+        # a call by its canonical kind, ``v_raw_tool_calls.canonical_type``,
+        # so a Codex call of the same kind is a row too
+        # (:mod:`atif_duck.domain.canonical_gap` has the kinds atif-sql adds).
+        # Every read path stages a session through the one loader, so every
+        # call carries its overlay and no view matches a tool by name, with
+        # one exception: the two task views also take the MCP mirror of the
+        # task tools (``mcp__tasks__task_create`` / ``_update``), which the
+        # SDK's table types as ``mcp_tool``, a kind that says nothing of
+        # tasks.
+        todo_write = _is_extension(KIND_TODO_WRITE)
         con.execute(
-            """
+            f"""
             CREATE OR REPLACE VIEW todo_events AS
             SELECT
                 tc.session_id,
                 tc.ts                                      AS written_at,
                 tc.step_id,
-                json_extract_string(todo, '$.content')     AS subject,
+                json_extract_string(todo, '$.subject')     AS subject,
                 json_extract_string(todo, '$.status')      AS status,
-                json_extract_string(todo, '$.activeForm')  AS active_form,
+                json_extract_string(todo, '$.active_form') AS active_form,
                 row_number() OVER (
                     PARTITION BY tc.session_id
                     ORDER BY tc.ts, tc.step_id
                 ) AS snapshot_ix
-            FROM tool_calls tc,
-                 UNNEST(json_extract(tc.tool_input, '$.todos[*]')) AS t(todo)
-            WHERE tc.tool_name = 'TodoWrite';
-            """
+            FROM (
+                SELECT session_id, ts, step_id,
+                       json_extract(canonical_payload, '$.data.items[*]') AS todos
+                FROM {_RAW_TOOL_CALLS_TABLE}
+                WHERE {todo_write}
+            ) tc,
+                 UNNEST(tc.todos) AS t(todo);
+            """  # noqa: S608  # nosec B608 - a module-constant table and a predicate built from constants
         )
         logger.debug("Registered view: todo_events")
 
@@ -1208,8 +1069,10 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
         )
         logger.debug("Registered view: todo_state_current")
 
-        # Subagent launchers: ``Task`` (pre-v2.1.63) and ``Agent`` (v2.1.63+).
-        # Input shape: {subagent_type, description, prompt, run_in_background?}.
+        # Subagent launchers: every call whose canonical kind is ``subagent``,
+        # which the SDK's table gives Claude Code's ``Task`` (pre-v2.1.63) and
+        # ``Agent`` (v2.1.63+) and Codex's ``spawn_agent``. Claude Code's
+        # input shape: {subagent_type, description, prompt, run_in_background?}.
         con.execute(
             """
             CREATE OR REPLACE VIEW subagent_spawns AS
@@ -1219,12 +1082,16 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
                 step_id,
                 tool_use_id,
                 tool_name AS spawn_tool,
-                json_extract_string(tool_input, '$.subagent_type')      AS subagent_type,
+                coalesce(json_extract_string(tool_input, '$.subagent_type'),
+                         json_extract_string(canonical_payload, '$.agent_name'))
+                                                                        AS subagent_type,
                 json_extract_string(tool_input, '$.description')        AS description,
-                json_extract_string(tool_input, '$.prompt')             AS prompt,
+                coalesce(json_extract_string(tool_input, '$.prompt'),
+                         json_extract_string(canonical_payload, '$.prompt'))
+                                                                        AS prompt,
                 json_extract_string(tool_input, '$.run_in_background')  AS run_in_background
-            FROM tool_calls
-            WHERE tool_name IN ('Task', 'Agent');
+            FROM v_raw_tool_calls
+            WHERE coalesce(canonical_type = 'subagent', false);
             """
         )
         logger.debug("Registered view: subagent_spawns")
@@ -1233,7 +1100,7 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
         # the SDK-py mirror ``mcp__tasks__task_create``. Distinct from
         # subagent_spawns — no subagent_type / prompt fields.
         con.execute(
-            """
+            f"""
             CREATE OR REPLACE VIEW task_creations AS
             SELECT
                 session_id,
@@ -1245,9 +1112,10 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
                 json_extract_string(tool_input, '$.description')       AS description,
                 json_extract_string(tool_input, '$.activeForm')        AS active_form,
                 json_extract(tool_input, '$.metadata')                 AS metadata
-            FROM tool_calls
-            WHERE tool_name IN ('TaskCreate', 'mcp__tasks__task_create');
-            """
+            FROM {_RAW_TOOL_CALLS_TABLE}
+            WHERE {_is_extension(KIND_TASK_CREATE)}
+               OR tool_name = 'mcp__tasks__task_create';
+            """  # noqa: S608  # nosec B608 - a module-constant table and a predicate built from constants
         )
         logger.debug("Registered view: task_creations")
 
@@ -1255,7 +1123,7 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
         # (camel) and the mcp variant spells it ``id``, so both are extracted
         # and COALESCEd: reading only one silently drops half the updates.
         con.execute(
-            """
+            f"""
             CREATE OR REPLACE VIEW task_updates AS
             SELECT
                 session_id,
@@ -1270,9 +1138,10 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
                 json_extract_string(tool_input, '$.status')             AS status,
                 json_extract(tool_input, '$.addBlockedBy')              AS add_blocked_by,
                 json_extract_string(tool_input, '$.owner')              AS owner
-            FROM tool_calls
-            WHERE tool_name IN ('TaskUpdate', 'mcp__tasks__task_update');
-            """
+            FROM {_RAW_TOOL_CALLS_TABLE}
+            WHERE {_is_extension(KIND_TASK_UPDATE)}
+               OR tool_name = 'mcp__tasks__task_update';
+            """  # noqa: S608  # nosec B608 - a module-constant table and a predicate built from constants
         )
         logger.debug("Registered view: task_updates")
 
@@ -1280,7 +1149,10 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
         # task id and returns it only in the tool RESULT, so we recover it
         # from ``tool_results`` via the source_call_id join, parsing the
         # "Task #N" / {taskId} shapes the result text carries, and falling
-        # back to per-session creation order when neither shape matches.
+        # back to per-session creation order when neither shape matches. A
+        # result is a JSON string, so the {taskId} shape is JSON text inside
+        # it: the text is read out and parsed, and text that is not JSON
+        # parses to NULL.
         #
         # NULLIF is required because DuckDB's regexp_extract returns '' (not
         # NULL) on no-match, and '' satisfies COALESCE — without it every later
@@ -1310,14 +1182,18 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
                             ),
                             ''
                         ),
-                        json_extract_string(tr.content, '$.taskId'),
+                        json_extract_string(
+                            TRY_CAST(json_extract_string(tr.content, '$') AS JSON), '$.taskId'
+                        ),
                         CAST(row_number() OVER (
                             PARTITION BY tc.session_id
                             ORDER BY tc.created_at, tc.step_id, tc.tool_use_id
                         ) AS VARCHAR)
                     ) AS task_id
                 FROM task_creations tc
-                LEFT JOIN tool_results tr USING (tool_use_id)
+                LEFT JOIN tool_results tr
+                  ON tr.session_id = tc.session_id
+                 AND tr.tool_use_id = tc.tool_use_id
             ),
             latest_status AS (
                 SELECT session_id, task_id, status, updated_at,
@@ -1356,7 +1232,7 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
         #   raw serializations (list-typed content blocks and bare VARCHAR
         #   content) without branching on the content type.
         # ``skill_id`` is the raw identifier, NOT a normalized name:
-        # ``erpaval`` and ``personal-plugins:erpaval`` are distinct rows, so a
+        # ``build`` and ``example-plugin:build`` are distinct rows, so a
         # per-skill aggregate has to decide for itself whether to fold them.
         cmd_name_re = SqlFragment("<command-name>/([A-Za-z0-9_:.-]+)</command-name>")
         args_re = SqlFragment("<command-args>([^<]*)</command-args>")
@@ -1368,12 +1244,15 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
                 tc.ts,
                 tc.step_id,
                 'tool'                                         AS source,
-                json_extract_string(tc.tool_input, '$.skill')  AS skill_id,
+                coalesce(json_extract_string(tc.tool_input, '$.skill'),
+                         json_extract_string(tc.canonical_payload, '$.skill_name'))
+                                                               AS skill_id,
                 json_extract_string(tc.tool_input, '$.args')   AS args,
                 tc.tool_use_id
-            FROM tool_calls tc
-            WHERE tc.tool_name = 'Skill'
-              AND json_extract_string(tc.tool_input, '$.skill') IS NOT NULL
+            FROM {_RAW_TOOL_CALLS_TABLE} tc
+            WHERE coalesce(tc.canonical_type = 'skill_activate', false)
+              AND coalesce(json_extract_string(tc.tool_input, '$.skill'),
+                           json_extract_string(tc.canonical_payload, '$.skill_name')) IS NOT NULL
             UNION ALL
             SELECT
                 s.session_id,
@@ -1387,14 +1266,14 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
             WHERE s.source = 'user'
               AND s.message LIKE '%<command-name>/%'
               AND regexp_extract(s.message, '{cmd_name_re}', 1) != '';
-            """  # noqa: S608  # nosec B608 - the two interpolated regexes are local literals defined above
+            """  # noqa: S608  # nosec B608 - a module-constant table and two regexes that are local literals defined above
         )
         logger.debug("Registered view: skill_invocations")
 
         # Labels derive from the skill_id string alone — there is no skills
         # catalog in the corpus to join against. The heuristic: a skill_id
         # WITHOUT a ':' has no plugin namespace and is labelled builtin
-        # (`erpaval`, `review`, ...); a `plugin:skill` id splits into plugin +
+        # (`build`, `review`, ...); a `plugin:skill` id splits into plugin +
         # skill_name and is not builtin. ``is_builtin`` therefore OVER-marks a
         # user-local non-plugin skill as builtin. That is tolerable only
         # because the rank/mix macros use the flag to damp slash-only noise;
@@ -1553,7 +1432,7 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
         # from ``steps.images``. ``blob_path`` is relative to the corpus root
         # (``blobs/sha256/<ab>/<sha256>.<ext>``), the layout atif-corpus writes.
         con.execute(
-            """
+            f"""
             CREATE OR REPLACE VIEW images AS
             WITH listed AS (
                 SELECT session_id, step_id, ts, 'tool_result' AS origin, tool_use_id,
@@ -1579,9 +1458,9 @@ def register_views(con: duckdb.DuckDBPyConnection) -> None:
                 json_extract(img, '$.height')::BIGINT       AS height,
                 'blobs/sha256/' || substr(json_extract_string(img, '$.sha256'), 1, 2) || '/'
                     || json_extract_string(img, '$.sha256') || '.'
-                    || json_extract_string(img, '$.extension') AS blob_path
+                    || {_BLOB_EXTENSION_SQL} AS blob_path
             FROM listed;
-            """
+            """  # noqa: S608  # nosec B608 - a module constant built from the blob extension table
         )
         logger.debug("Registered view: images")
 
@@ -2093,6 +1972,12 @@ def register_macros(
         # no model and cost nothing, so counting them as unpriced would put
         # every session with a user turn above zero and make a real pricing
         # gap indistinguishable from an ordinary conversation.
+        # ``unpriced_steps`` leaves out ``<synthetic>`` for the same reason:
+        # Claude Code writes an API error or an interruption notice as an
+        # assistant record from that name, no model was called for it and the
+        # converter gives it no metrics, so no price is missing and a session
+        # that holds one can still reach ``unpriced_steps = 0``. No row of
+        # ``DEFAULT_PRICING`` matches the name, so ``priced_steps`` never counts it.
         con.execute(
             f"""
             CREATE OR REPLACE MACRO cost_estimate(sid) AS TABLE (
@@ -2105,7 +1990,9 @@ def register_macros(
                            WHERE s.model_name IS NOT NULL AND p.model IS NOT NULL
                        )                                          AS priced_steps,
                        count(*) FILTER (
-                           WHERE s.model_name IS NOT NULL AND p.model IS NULL
+                           WHERE s.model_name IS NOT NULL
+                             AND s.model_name <> '<synthetic>'
+                             AND p.model IS NULL
                        )                                          AS unpriced_steps
                 FROM steps s
                 LEFT JOIN (VALUES {pricing_rows}) p(model, in_rate, out_rate)
@@ -2158,7 +2045,7 @@ def register_macros(
         # ``query_vec`` must have the bound view's width.
         #
         # COSINE, not L2, throughout: stored document vectors are int8-cast
-        # and un-normalized (observed norms 1206-1419 on the live store) while
+        # and un-normalized (their norms are far above 1) while
         # ``embed_query`` returns unit-norm probes, so L2 ranks partly by
         # MAGNITUDE and puts lower-similarity rows above higher ones. ``sim``
         # and ``distance`` are the two halves of the SAME metric
@@ -2342,15 +2229,21 @@ def register(
     lake: LakeReader | None = None,
     lance_uris: Sequence[Path] | None = None,
     text_index: TextIndexLayout | None = None,
+    session_ids: Collection[str] | None = None,
+    stage_workers: int = 1,
+    stage_worker_setup: Callable[[], None] | None = None,
+    stage_dir: Path | None = None,
+    author_prefix_rules: Sequence[tuple[str, str]] = (),
 ) -> RawSources:
     """Register raw readers, views, VSS, and macros over ``corpus_root``, in order.
 
-    Every call re-scans the corpus, and re-parses every session that has no
-    columnar artifacts into TEMP tables, so cost is O(JSON sessions) per
-    connection: reuse one connection per process rather than registering per
-    query. Returns :func:`register_raw`'s :class:`RawSources` so the caller
-    knows which path each session took and which parquet files the views
-    will open lazily.
+    Without a lake, every call stages the corpus's sessions (or the ones
+    ``session_ids`` names) from their stored documents and loads their rows
+    into TEMP tables, so cost is O(sessions) per connection: reuse one
+    connection per process rather than registering per query, name the
+    sessions a command needs, and read a whole corpus through the lake.
+    Returns :func:`register_raw`'s :class:`RawSources` so the caller knows
+    which sessions were left out and which files the views will open lazily.
 
     Order matters: raw TEMP tables first (views bind against them at CREATE
     time), then views, then VSS (``semantic_search``'s body binds against
@@ -2406,6 +2299,17 @@ def register(
         (the default) loads nothing and creates the macro that refuses when
         called: a connection that never ranks text shouldn't load the lance
         extension for it.
+    session_ids
+        Without a lake: stage and bind only these sessions
+        (:func:`register_raw`). Ignored with one, which stages nothing.
+    stage_workers, stage_worker_setup, stage_dir
+        Without a lake: how many processes stage a corpus large enough to
+        repay a pool, what each runs first, and the directory the sessions
+        are staged under (:func:`register_raw`).
+    author_prefix_rules
+        The installation's own author rules (``ATIF_SQL_AUTHOR_PREFIX_RULES``),
+        which ``step_author`` tries before the built-in table
+        (:func:`~atif_duck.infrastructure.authorship.register_authorship`).
 
     Raises
     ------
@@ -2426,7 +2330,14 @@ def register(
 
         sources = register_lake_raw(con, lake)
     else:
-        sources = register_raw(con, corpus_root)
+        sources = register_raw(
+            con,
+            corpus_root,
+            session_ids=session_ids,
+            stage_workers=stage_workers,
+            stage_worker_setup=stage_worker_setup,
+            stage_dir=stage_dir,
+        )
     register_views(con)
     if not skip_vss and lance_uris is not None:
         register_vss_stores(
@@ -2440,7 +2351,7 @@ def register(
             expected_dim=expected_dim,
         )
     register_macros(con, pricing=pricing, skip_vss=skip_vss)
-    register_authorship(con)
+    register_authorship(con, author_prefix_rules)
     register_find_text(con)
     registered = register_analytics(con, *analytics_roots(corpus_root, lake))
     register_analytics_macros(con, registered)

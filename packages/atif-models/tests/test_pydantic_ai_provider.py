@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 import anyio
 import pytest
+from botocore.exceptions import NoCredentialsError
 from openai import OpenAIError
 from pydantic import BaseModel, Field
 from pydantic_ai import ModelRequest, ModelResponse, TextPart, ThinkingPart, UserPromptPart
@@ -389,6 +390,8 @@ class TestRequest:
             ("openai:gpt-6.1-terra", "openai_reasoning_effort"),
             ("bedrock:claude-sonnet-5-5", "anthropic_effort"),
             ("anthropic:claude-opus-5-5", "anthropic_effort"),
+            ("bedrock:claude-sonnet-5-6", "anthropic_effort"),
+            ("anthropic:claude-opus-5-6", "anthropic_effort"),
         ],
     )
     def test_the_effort_is_sent_alone_in_the_familys_own_field(self, target: str, effort_key: str):
@@ -439,7 +442,7 @@ class TestRequest:
 
     @pytest.mark.parametrize("target", ROUTES)
     def test_no_sampling_parameter_is_ever_sent(self, target: str):
-        """The Claude 5.5 models reject ``temperature`` and ``top_p``; no route sends either."""
+        """The Claude 5.5 and 5.6 models reject ``temperature`` and ``top_p``; no route sends either."""
         settings = dict(request_settings(resolve_model(target), "high"))
         assert not {"temperature", "top_p", "top_k", "seed", "stop_sequences"} & set(settings)
 
@@ -461,6 +464,7 @@ class TestOutputCap:
         [
             ("bedrock:gpt-6-luna", 128_000),
             ("bedrock:claude-sonnet-5-5", 128_000),
+            ("bedrock:claude-sonnet-5-6", 128_000),
             ("google:gemini-4-carbon", 65_536),
         ],
     )
@@ -1121,18 +1125,15 @@ class TestErrorMapping:
     @pytest.mark.parametrize(
         ("target", "error"),
         [
-            (
-                "bedrock:claude-haiku-5-5",
-                RuntimeError("Could not resolve AWS credentials from session"),
-            ),
+            ("bedrock:claude-haiku-5-5", NoCredentialsError()),
             (
                 "bedrock:gpt-6-luna",
                 OpenAIError("Could not find credentials for Bedrock. Pass a bearer credential."),
             ),
         ],
-        ids=["anthropic-sdk", "openai-sdk"],
+        ids=["claude-route-signer", "openai-sdk"],
     )
-    def test_an_sdk_that_finds_no_aws_credentials_ends_the_run(
+    def test_a_route_that_finds_no_aws_credentials_ends_the_run(
         self, target: str, error: Exception, answered_first: bool
     ):
         script = Script(reply(), error) if answered_first else Script(error)

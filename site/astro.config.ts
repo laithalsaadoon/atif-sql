@@ -28,6 +28,7 @@ import {
   treeIndex
 } from "./src/lib/content-tree.js"
 import { llmsDescriptions } from "./src/lib/llms-descriptions.js"
+import { llmsTables } from "./src/lib/llms-tables.js"
 import {
   type MarkdownLinksOptions,
   markdownLinks,
@@ -205,6 +206,11 @@ export default defineConfig({
         `${SITE_ORIGIN}${routePrefix}/llms-full.txt holds every page, and ` +
         `${SITE_ORIGIN}${routePrefix}/llms.txt lists each page's Markdown.`
     }),
+    /*
+     * `starlight-llms-txt` pads every table cell to its column's widest cell and has no option
+     * for it. This takes the padding out of the two bundles, where no person aligns columns by eye.
+     */
+    llmsTables(),
     /*
      * Diagrams render at BUILD time. A client-rendered diagram is absent from the raw twin, from all
      * three llms bundles, and from any fetch that runs no JavaScript — which withholds the densest

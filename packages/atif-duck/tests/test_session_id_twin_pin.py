@@ -62,9 +62,9 @@ def test_pattern_is_the_documented_one() -> None:
 
 @pytest.mark.parametrize(
     "name",
-    ["4b108d1c-0915-4e3d-93a0-45f661b01ae2", "019e9e38-39a6-7170-86fb-46e6f1cb1931", "a" * 255],
+    ["00000000-0000-4000-8000-000000000000", "01000000-0000-7000-8000-000000000000", "a" * 255],
 )
-def test_real_ids_pass(name: str) -> None:
+def test_ids_of_both_agents_shapes_pass(name: str) -> None:
     assert is_valid_session_id(name)
 
 

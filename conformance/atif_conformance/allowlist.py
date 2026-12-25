@@ -30,7 +30,18 @@ becomes a step or a row of its own. A record type whose fate depends on the
 kind inside it (``system``, ``attachment``, ``event_msg``) carries the best
 disposition one of its kinds gets, and the section for the kind refines it.
 A Codex ``item_completed`` event follows the same rule one level down: it is
-``captured`` because some of the item types it carries are.
+``captured`` because some of the item types it carries are. A Claude Code
+``system`` record is ``converted`` for the same reason: two of its subtypes,
+``compact_boundary`` and ``api_error``, are steps of the ATIF v2 document the
+corpus stores, and the loss report counts each as converted. The
+``session_events`` row of such a record is still written, and the record is
+counted once. A Codex compaction is a step the same way, whichever record
+holds it: the ``compacted`` record, the ``context_compacted`` event and the
+completed ``ContextCompaction`` item are each ``converted``, and so is the
+``error`` event (``STEP_RECORD_TYPES``, ``STEP_EVENT_TYPES`` and
+``STEP_ITEM_TYPES`` in ``atif_converter.domain.v2.codex``). Where one
+compaction is held by more than one of them, the richest is the step and the
+others are counted captured.
 
 ``origin_kinds`` lists who Claude Code says wrote a user record: the ``kind``
 of the record's ``origin``. Each is ``converted``, because the record becomes
@@ -55,7 +66,9 @@ key sections look further down:
   A member written ``name[]`` is a list, and the keys are those of every
   object in it. The inventory walks exactly the paths the allowlist lists, so
   a free-form object (a tool's input, a tool's structured result) is never
-  walked.
+  walked. One Codex scope starts at the rollout line itself, whatever its
+  record type: :data:`CODEX_LINE_SCOPE` (``line.images[]`` is each entry of a
+  line's top-level ``images`` list).
 * ``content_block_keys`` lists the keys of a content block, by block type. A
   block inside a Claude Code tool result is scoped ``tool_result/<type>``.
 * ``sidecar_keys`` lists the keys of a file that sits beside a transcript:
@@ -121,6 +134,9 @@ FLAT_SCOPE: Final = ""
 
 #: The key section whose scopes are paths into a record, and how a path is written.
 NESTED_SECTION: Final = "nested_keys"
+#: The nested scope that starts at a Codex rollout line, above its payload and for every
+#: record type: the members Codex writes beside ``payload`` are the line's, not the record's.
+CODEX_LINE_SCOPE: Final = "line"
 PATH_SEPARATOR: Final = "."
 LIST_MARK: Final = "[]"
 
@@ -466,6 +482,7 @@ class Inventory:
         record_type = raw_type if isinstance(raw_type, str) else MISSING_TYPE
         self._name("record_types", record_type, source)
         self._keys("top_level_keys", record_type, record, source)
+        self._nested(CODEX_LINE_SCOPE, record, source)
         payload = record.get("payload")
         if not isinstance(payload, dict):
             return
@@ -621,6 +638,7 @@ def diff_inventory(inventory: Inventory, shapes: HarnessShapes) -> ConformanceDi
 __all__ = [
     "AGENT_META_SCOPE",
     "BLOCK_KEYS_SECTION",
+    "CODEX_LINE_SCOPE",
     "FLAT_SCOPE",
     "HARNESS_KEYS",
     "KNOWN_SHAPES_FILENAME",

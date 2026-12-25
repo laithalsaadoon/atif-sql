@@ -58,7 +58,7 @@ PRICED_MODEL = "gpt-4o"
 #: A model no pricing table will ever carry.
 UNPRICED_MODEL = "nonexistent-provider/no-such-model-xyz"
 
-_TS = "2026-09-11T17:27:02.000Z"
+_TS = "2026-09-11T12:00:02.000Z"
 
 
 def _session_meta() -> dict[str, Any]:
@@ -463,8 +463,8 @@ class TestToolCallShapes:
             _session_meta(),
             _turn_context(),
             _user("q"),
-            _function_call("a", "tool", '{"n":1}', ts="2026-09-11T17:27:02.100Z"),
-            _function_call("b", "tool", '{"n":2}', ts="2026-09-11T17:27:02.200Z"),
+            _function_call("a", "tool", '{"n":1}', ts="2026-09-11T12:00:02.100Z"),
+            _function_call("b", "tool", '{"n":2}', ts="2026-09-11T12:00:02.200Z"),
             _function_call_output("b", "B"),
             _function_call_output("a", "A"),
             _token_count(10, 2),
@@ -475,7 +475,7 @@ class TestToolCallShapes:
         # The group's timestamp is the first NORMALIZED event's, and a call is
         # normalized when its OUTPUT arrives: b's output came first, so the
         # step carries b's call timestamp even though a sorts first.
-        assert agent["timestamp"] == "2026-09-11T17:27:02.200Z"
+        assert agent["timestamp"] == "2026-09-11T12:00:02.200Z"
 
 
 #: A 1x1 PNG, base64, for the inline image branches.
@@ -675,9 +675,9 @@ class TestApiCallGrouping:
             _session_meta(),
             _turn_context(),
             _user("q"),
-            _function_call("c1", "tool", "{}", ts="2026-09-11T17:27:02.100Z"),
+            _function_call("c1", "tool", "{}", ts="2026-09-11T12:00:02.100Z"),
             _token_count(10, 1),
-            _function_call_output("c1", "late", ts="2026-09-11T17:27:09.000Z"),
+            _function_call_output("c1", "late", ts="2026-09-11T12:00:09.000Z"),
             _assistant("done"),
             _token_count(20, 2),
         ]
@@ -686,7 +686,7 @@ class TestApiCallGrouping:
         first, second = agent_steps
         assert first["extra"]["api_call_id"] == "api_call_1"
         assert first["metrics"]["prompt_tokens"] == 10
-        assert first["timestamp"] == "2026-09-11T17:27:02.100Z"
+        assert first["timestamp"] == "2026-09-11T12:00:02.100Z"
         assert first["observation"]["results"] == [{"source_call_id": "c1", "content": "late"}]
         assert second["extra"]["api_call_id"] == "api_call_2"
         assert second["metrics"]["prompt_tokens"] == 20
@@ -1202,8 +1202,8 @@ class TestSubagentNesting:
         ]
         session_dir = tmp_path / "both"
         session_dir.mkdir()
-        parent = session_dir / "rollout-2026-09-11T17-27-02-parent.jsonl"
-        child = session_dir / "rollout-2026-09-11T17-27-03-child.jsonl"
+        parent = session_dir / "rollout-2026-09-11T12-00-02-parent.jsonl"
+        child = session_dir / "rollout-2026-09-11T12-00-03-child.jsonl"
         parent.write_text("\n".join(json.dumps(r) for r in parent_records) + "\n")
         child.write_text("\n".join(json.dumps(r) for r in child_records) + "\n")
         logs_dir = tmp_path / "logs"

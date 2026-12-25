@@ -214,9 +214,10 @@ class Options:
     repository and the legs that need no network. ``claude_dir`` and ``codex_dir``
     override where the ``local`` source looks, and ``newest`` bounds how many
     sessions it takes per agent (0 takes all). ``expected_versions`` maps an
-    upstream (``claude-code``, ``codex``, ``harbor``) to the version a caller
-    wants tested: an installed CLI must report it, and the ATIF leg installs
-    that harbor release. ``real_model`` lets a recording talk to the real
+    upstream (``claude-code``, ``codex``, ``harbor``, ``atif``) to the version a
+    caller wants tested: an installed CLI must report it, the ATIF leg installs
+    that harbor release, and the oracle leg asks that ``atif`` SDK release's
+    adapters. ``real_model`` lets a recording talk to the real
     model instead of the local stand-in; it is never set by default.
     ``named_sources`` are the sources the caller asked for by name, as
     opposed to getting every source by default: a named source that has

@@ -1,0 +1,40 @@
+{
+  "schema_version": "ATIF-v1.7",
+  "session_id": "v1-sess-extra",
+  "agent": {
+    "name": "test-agent",
+    "version": "1.0.0"
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "source": "agent",
+      "message": "Searching.",
+      "tool_calls": [
+        {
+          "tool_call_id": "call_search_001",
+          "function_name": "financial_search",
+          "arguments": {
+            "ticker": "GOOGL"
+          },
+          "extra": {
+            "timeout_ms": 5000,
+            "retries": 0
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "call_search_001",
+            "content": "NVIDIA announces new GPU architecture...",
+            "extra": {
+              "retrieval_score": 0.92,
+              "source_doc_id": "doc-4821"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

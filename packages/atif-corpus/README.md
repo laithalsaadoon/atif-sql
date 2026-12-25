@@ -4,12 +4,19 @@ Corpus materialization for ATIF trajectories — owns CONTRACT.md
 §Materialized corpus layout: session discovery (main transcripts +
 subagent side-files, incl. workflow-nested), per-session watermarks
 (convert only what changed), quiescence detection (skip sessions still
-being written), and atomic artifact writes (`trajectory.json.zst`,
-`edges.jsonl.zst`, `session_events.jsonl.zst`, `loss_report.json`,
-`meta.json`, `watermark.json`). An optional `ArtifactProducer`
+being written), and atomic artifact writes (`trajectory.atif.jsonl.zst`,
+the session as one ATIF v2 trajectories document, `edges.jsonl.zst`,
+`session_events.jsonl.zst`, `loss_report.json`, `meta.json`,
+`watermark.json`). The document arrives from the converter as bytes
+(`ConversionOutput.trajectory_document`) and is stored as it is. The
+converter also hands over the rule of each ATIF validator warning the
+document was stored with (`ConversionOutput.findings`): `materialize` records
+them in `meta.json` under `atif_findings` and reports the session in
+`MaterializationReport.finding_session_ids`. An optional `ArtifactProducer`
 (`atif_corpus.domain.ports`) runs inside the staged session directory after
-the JSON artifacts and before `meta.json`, so anything it writes publishes in
-the same directory swap and the keys it returns land in `meta.json`.
+the document and the JSON artifacts and before `meta.json`, so anything it
+writes publishes in the same directory swap and the keys it returns land in
+`meta.json`.
 `atif_corpus.infrastructure.compress_artifacts` compresses an older session's
 plain files in place for `atif-sql corpus slim`.
 

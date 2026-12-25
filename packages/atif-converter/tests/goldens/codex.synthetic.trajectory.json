@@ -33,19 +33,19 @@
     "total_steps": 4
   },
   "schema_version": "ATIF-v1.7",
-  "session_id": "01a09182-2858-7f42-936b-7f027b341fdf",
+  "session_id": "01000000-0000-7000-8000-000000000000",
   "steps": [
     {
       "message": "<skills_instructions>use them",
       "source": "system",
       "step_id": 1,
-      "timestamp": "2026-09-11T17:27:01.400Z"
+      "timestamp": "2026-09-11T12:00:01.400Z"
     },
     {
       "message": "read marker.txt with a shell command",
       "source": "user",
       "step_id": 2,
-      "timestamp": "2026-09-11T17:27:01.500Z"
+      "timestamp": "2026-09-11T12:00:01.500Z"
     },
     {
       "extra": {
@@ -85,7 +85,7 @@
       },
       "source": "agent",
       "step_id": 3,
-      "timestamp": "2026-09-11T17:27:02.100Z",
+      "timestamp": "2026-09-11T12:00:02.100Z",
       "tool_calls": [
         {
           "arguments": {
@@ -116,7 +116,7 @@
       "model_name": "openai/gpt-5.1-codex",
       "source": "agent",
       "step_id": 4,
-      "timestamp": "2026-09-11T17:27:03.000Z"
+      "timestamp": "2026-09-11T12:00:03.000Z"
     }
   ]
 }

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "claude_code": {
-    "verified_through": "2.1.354",
+    "verified_through": "2.1.357",
     "record_types": {
       "agent-name": "dropped",
       "agent-setting": "dropped",
@@ -27,13 +27,13 @@
       "result": "dropped",
       "started": "dropped",
       "summary": "dropped",
-      "system": "captured",
+      "system": "converted",
       "tools-used": "dropped",
       "user": "converted"
     },
     "system_subtypes": {
-      "api_error": "captured",
-      "compact_boundary": "captured",
+      "api_error": "converted",
+      "compact_boundary": "converted",
       "model_refusal_fallback": "captured",
       "stop_hook_summary": "captured",
       "turn_duration": "captured"
@@ -538,9 +538,9 @@
     }
   },
   "codex": {
-    "verified_through": "0.179.0",
+    "verified_through": "0.180.0",
     "record_types": {
-      "compacted": "captured",
+      "compacted": "converted",
       "dynamic_tools_updated": "dropped",
       "event_msg": "captured",
       "inter_agent_communication": "dropped",
@@ -594,7 +594,7 @@
       "collab_resume_end": "dropped",
       "collab_waiting_begin": "dropped",
       "collab_waiting_end": "dropped",
-      "context_compacted": "captured",
+      "context_compacted": "converted",
       "deprecation_notice": "dropped",
       "dynamic_tool_call_request": "dropped",
       "dynamic_tool_call_response": "dropped",
@@ -603,7 +603,7 @@
       "entered_review_mode": "dropped",
       "environment_connected": "dropped",
       "environment_disconnected": "dropped",
-      "error": "captured",
+      "error": "converted",
       "exec_approval_request": "dropped",
       "exec_command_begin": "dropped",
       "exec_command_end": "dropped",
@@ -667,7 +667,7 @@
       "AgentMessage": "dropped",
       "CollabAgentToolCall": "dropped",
       "CommandExecution": "converted",
-      "ContextCompaction": "captured",
+      "ContextCompaction": "converted",
       "DynamicToolCall": "dropped",
       "EnteredReviewMode": "dropped",
       "ExitedReviewMode": "dropped",
@@ -692,12 +692,14 @@
     },
     "top_level_keys": {
       "compacted": [
+        "images",
         "ordinal",
         "payload",
         "timestamp",
         "type"
       ],
       "event_msg": [
+        "images",
         "ordinal",
         "payload",
         "timestamp",
@@ -710,6 +712,7 @@
         "type"
       ],
       "response_item": [
+        "images",
         "metadata",
         "ordinal",
         "payload",
@@ -876,6 +879,7 @@
         "cli_version",
         "context_window",
         "cwd",
+        "forked_from_id",
         "git",
         "history_mode",
         "id",
@@ -949,6 +953,12 @@
         "output_tokens",
         "reasoning_output_tokens",
         "total_tokens"
+      ],
+      "line.images[]": [
+        "digest",
+        "dimensions",
+        "pointer",
+        "prefix"
       ],
       "response_item/reasoning.summary[]": [
         "text",

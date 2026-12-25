@@ -25,8 +25,9 @@ from __future__ import annotations
 
 import fnmatch
 import json
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 import pytest
 from conformance_helpers import (
@@ -48,8 +49,10 @@ from atif_conformance.runner import run
 from atif_conformance.scan import discover_transcripts, scan_transcripts, side_file_form
 from atif_conformance.sessions import session_set_from_root
 from atif_converter.application.convert_and_audit import convert_and_audit
+from atif_converter.application.emit_claude_code import emit_claude_code_v2
 from atif_converter.domain.agents import AgentSource
 from atif_converter.domain.fidelity import FidelityGap
+from atif_converter.domain.v2 import EXTENSION_NAMESPACE
 from atif_converter.infrastructure.raw_records import (
     discover_model_call_files,
     discover_session_files,
@@ -109,11 +112,11 @@ def _scan(root: Path) -> tuple[list[tuple[str, int]], int]:
 def test_the_scan_lists_every_side_file_of_the_fixtures_by_form() -> None:
     forms, listed = _scan(CLAUDE_FIXTURES)
     assert forms == [
-        ("subagents/*.jsonl", 1),
+        ("subagents/*.jsonl", 4),
         (_MODEL_CALLS_FORM, 1),
-        ("subagents/*.meta.json", 1),
+        ("subagents/*.meta.json", 4),
     ]
-    assert listed == 3
+    assert listed == 9
 
 
 def test_a_scan_given_no_session_lists_no_side_file() -> None:
@@ -131,7 +134,7 @@ def test_a_side_file_is_listed_and_never_opened(tmp_path: Path) -> None:
     _inventory, stats = scan_transcripts(
         list(found.files), AgentSource.CLAUDE_CODE, sessions=found.sessions
     )
-    assert (stats.unparsed_lines, stats.unreadable_files, stats.side_files) == (0, 0, 3)
+    assert (stats.unparsed_lines, stats.unreadable_files, stats.side_files) == (0, 0, 9)
 
 
 def _side_files_row(tmp_path: Path, root: Path) -> Result:
@@ -154,7 +157,7 @@ def test_the_fixtures_side_files_pass(tmp_path: Path) -> None:
     assert row.status is Status.PASS, row.evidence
     (evidence,) = row.evidence
     assert evidence == (
-        "the form of each of the 3 side file(s) is listed: `subagents/*.jsonl`, "
+        "the form of each of the 9 side file(s) is listed: `subagents/*.jsonl`, "
         f"`{_MODEL_CALLS_FORM}`, `subagents/*.meta.json`"
     )
 
@@ -258,16 +261,25 @@ class TestTheListAgreesWithTheReaders:
         held = sum(1 for line in record_file.read_text("utf-8").splitlines() if line)
         assert held == 3
 
-        _result, with_file = convert_and_audit(session)
+        # The ATIF v2 use case, which is what a corpus stores, and the ATIF v1 one.
+        kept, with_file = emit_claude_code_v2(session)
+        _trajectory, with_file_v1 = convert_and_audit(session)
         record_file.unlink()
-        result, without = convert_and_audit(session)
+        conversion, without = emit_claude_code_v2(session)
+        result, without_v1 = convert_and_audit(session)
 
-        assert FidelityGap.MODEL_CALL_RECORDS_UNREAD in with_file.gaps_observed
-        assert FidelityGap.MODEL_CALL_RECORDS_UNREAD not in without.gaps_observed
-        # Unread: its records are in no count, and no step carries its prompt.
-        assert with_file.records_total == without.records_total
-        assert with_file.record_counts == without.record_counts
+        for before, after in ((with_file, without), (with_file_v1, without_v1)):
+            assert FidelityGap.MODEL_CALL_RECORDS_UNREAD in before.gaps_observed
+            assert FidelityGap.MODEL_CALL_RECORDS_UNREAD not in after.gaps_observed
+            # Unread: its records are in no count, and no step carries its prompt.
+            assert before.records_total == after.records_total
+            assert before.record_counts == after.record_counts
         assert "model-calls" not in json.dumps(result.trajectory)
+        assert b"model-calls" not in conversion.trajectories_document
+        # The document says in its own loss report that the file was left unread, and
+        # nothing else about the session changes with the file.
+        assert b"model_call_records_unread" in kept.trajectories_document
+        assert b"model_call_records_unread" not in conversion.trajectories_document
 
 
 #: The token counts a Messages API usage block and a ``cost-state`` record's
@@ -286,10 +298,40 @@ def _usage_sum(usages: list[dict[str, Any]]) -> dict[str, int]:
     }
 
 
-def _final_metrics(session: Path) -> dict[str, Any]:
+class _Totals(NamedTuple):
+    """A session's token totals and its two cost figures, as one conversion states them."""
+
+    prompt_tokens: int
+    completion_tokens: int
+    estimated_cost: float
+    reported_cost: float
+
+
+def _stored_totals(session: Path) -> _Totals:
+    """The totals of the ATIF v2 document a corpus stores for ``session``."""
+    conversion, _report = emit_claude_code_v2(session)
+    records = [json.loads(line) for line in conversion.trajectories_document.splitlines()]
+    (stated,) = [record["session"] for record in records if record["type"] == "session"]
+    metrics = stated["final_metrics"]
+    return _Totals(
+        metrics["total_input_tokens"],
+        metrics["total_output_tokens"],
+        metrics["total_cost_usd"],
+        stated["extensions"][EXTENSION_NAMESPACE]["reported_cost_usd"],
+    )
+
+
+def _v1_totals(session: Path) -> _Totals:
+    """The totals of the ATIF v1 trajectory the v1 use case writes for ``session``."""
     result, _report = convert_and_audit(session)
     assert isinstance(result.trajectory, dict)
-    return cast("dict[str, Any]", result.trajectory["final_metrics"])
+    metrics = cast("dict[str, Any]", result.trajectory["final_metrics"])
+    return _Totals(
+        metrics["total_prompt_tokens"],
+        metrics["total_completion_tokens"],
+        metrics["total_cost_usd"],
+        metrics["extra"]["reported_cost_usd"],
+    )
 
 
 class TestWhatTheUnreadRecordCosts:
@@ -326,8 +368,9 @@ class TestWhatTheUnreadRecordCosts:
         assert {key: counted[key] for key in with_the_record} == with_the_record
         assert in_the_transcript != with_the_record
 
+    @pytest.mark.parametrize("totals", [_stored_totals, _v1_totals])
     def test_no_step_carries_those_tokens_and_the_reported_cost_includes_them(
-        self, tmp_path: Path
+        self, tmp_path: Path, totals: Callable[[Path], _Totals]
     ) -> None:
         root = copy_claude_fixtures(tmp_path / "projects")
         session, records, record_usage = self._session(root)
@@ -336,16 +379,16 @@ class TestWhatTheUnreadRecordCosts:
         ]
         in_the_transcript = _usage_sum(answers)
 
-        unread = _final_metrics(session)
+        unread = totals(session)
 
-        # ATIF's prompt tokens are the uncached, cache-read and cache-creation input together.
-        assert unread["total_prompt_tokens"] == (
+        # ATIF's input tokens are the uncached, cache-read and cache-creation input together.
+        assert unread.prompt_tokens == (
             in_the_transcript["inputTokens"]
             + in_the_transcript["cacheReadInputTokens"]
             + in_the_transcript["cacheCreationInputTokens"]
         )
-        assert unread["total_completion_tokens"] == in_the_transcript["outputTokens"]
-        assert unread["extra"]["reported_cost_usd"] > unread["total_cost_usd"]
+        assert unread.completion_tokens == in_the_transcript["outputTokens"]
+        assert unread.reported_cost > unread.estimated_cost
 
         # The same session with the record file's call stored as an answer of the main
         # transcript: the estimate then reaches what Claude Code reported.
@@ -363,12 +406,10 @@ class TestWhatTheUnreadRecordCosts:
         }
         write_records(session, [*records[: position + 1], summary_call, *records[position + 1 :]])
 
-        counted = _final_metrics(session)
+        counted = totals(session)
 
-        assert counted["total_completion_tokens"] == (
-            unread["total_completion_tokens"] + record_usage["output_tokens"]
+        assert counted.completion_tokens == (
+            unread.completion_tokens + record_usage["output_tokens"]
         )
-        assert counted["extra"]["reported_cost_usd"] == unread["extra"]["reported_cost_usd"]
-        assert counted["total_cost_usd"] == pytest.approx(
-            unread["extra"]["reported_cost_usd"], abs=1e-9
-        )
+        assert counted.reported_cost == unread.reported_cost
+        assert counted.estimated_cost == pytest.approx(unread.reported_cost, abs=1e-9)

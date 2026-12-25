@@ -89,7 +89,7 @@ class TestADryRunShowsTheHostAndChecksNothing:
             ("openai", ["gpt-6-luna", "gpt-6.3-astra", "gpt-6-luna", "gpt-6.2-sol"]),
             (
                 "anthropic",
-                ["claude-haiku-5-5", "claude-fable-5-2", "claude-haiku-5-5", "claude-opus-5-5"],
+                ["claude-haiku-5-5", "claude-fable-5-2", "claude-haiku-5-5", "claude-opus-5-6"],
             ),
             (
                 "google",
@@ -141,19 +141,19 @@ class TestADryRunShowsTheHostAndChecksNothing:
         assert {m["host"] for m in models} == {"bedrock"}
         assert models[0]["model_id"] == "global.openai.gpt-6-luna"
         assert (models[-1]["model"], models[-1]["model_id"]) == (
-            "claude-sonnet-5-5",
-            "global.anthropic.claude-sonnet-5-5",
+            "claude-sonnet-5-6",
+            "global.anthropic.claude-sonnet-5-6",
         )
 
 
 class TestARealRunStopsOnAHostWithNoCredential:
     @pytest.fixture(autouse=True)
     def _nothing_runs(self, monkeypatch: pytest.MonkeyPatch) -> None:  # pyright: ignore[reportUnusedFunction]
-        """The run's body and the lake are out of reach: the refusal has to come first."""
+        """The run's body and the session source are out of reach: the refusal has to come first."""
         monkeypatch.setattr(
             "atif_analytics.application.analyze.run_analyze", _never("the analyze run")
         )
-        monkeypatch.setattr(app_module, "_analyze_lake_source", _never("the lake"))
+        monkeypatch.setattr(app_module, "_analyze_source", _never("the session source"))
 
     @pytest.mark.parametrize(
         ("host", "variables"),
@@ -411,7 +411,7 @@ class TestStatusReportsTheModelHost:
             "gpt-6-luna",
             "gpt-6.2-sol",
             "gpt-6-luna",
-            "claude-sonnet-5-5",
+            "claude-sonnet-5-6",
         ]
         assert host["ready"] is None
         assert host["missing"] == []
@@ -429,7 +429,7 @@ class TestStatusReportsTheModelHost:
         (line,) = [ln for ln in printed.out.splitlines() if ln.startswith("model host:")]
         assert line == (
             "model host:   bedrock  ready  (gpt-6-luna for classify, friction, narrate; "
-            "gpt-6.3-astra for conflicts; gpt-6.2-sol for perceived; claude-sonnet-5-5 for "
+            "gpt-6.3-astra for conflicts; gpt-6.2-sol for perceived; claude-sonnet-5-6 for "
             "review; called only by a paid `atif-sql analyze --no-dry-run`)"
         )
         assert MADE_UP_KEY not in printed.out + printed.err
@@ -795,7 +795,7 @@ class TestACredentialSourceThatFailsIsOneLineAndNoTraceback:
         monkeypatch.setattr(
             "atif_analytics.application.analyze.run_analyze", _never("the analyze run")
         )
-        monkeypatch.setattr(app_module, "_analyze_lake_source", _never("the lake"))
+        monkeypatch.setattr(app_module, "_analyze_source", _never("the session source"))
 
     @staticmethod
     def _main(

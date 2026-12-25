@@ -227,8 +227,12 @@ class TestPlacement:
             "conformance:codex",
             "conformance:atif",
             "conformance:engine",
+            "conformance:oracle",
             "conformance:test",
         ):
             assert name in tasks, name
+        assert tasks["conformance:oracle"]["run"].endswith("--source fixtures --leg oracle")
+        assert "--leg oracle" in tasks["conformance:claude-code"]["run"]
+        assert "--leg oracle" in tasks["conformance:codex"]["run"]
         assert "conformance" not in tasks["check"]["depends"], "it reads the network and CLIs"
         assert "conformance/run.py --offline" in tasks["conformance:offline"]["run"]

@@ -63,6 +63,19 @@
         "Review the release.",
         "Move the pin."
       ]
+    },
+    "atif": {
+      "title": "atif",
+      "kind": "pypi",
+      "package": "atif",
+      "repository": "harbor-framework/atif",
+      "tag_prefix": "python-v",
+      "version": "2.0.0",
+      "verified_on": "2026-12-19",
+      "checklist": [
+        "Review the release.",
+        "Move the pin."
+      ]
     }
   }
 }

@@ -29,7 +29,7 @@ about them in two recorded runs of the two model-written stages.
 
 Two runs, each after `atif-sql materialize` and `atif-sql lake rebuild`, on the default model
 host, Amazon Bedrock. In both, the narrate stage called `gpt-6-luna` and the review stage called
-`claude-sonnet-5-5`, the defaults for that host.
+`claude-sonnet-5-5`, the defaults for that host in atif-sql 0.12.0.
 
 The first run covered the four scheduled jobs under `sessions/`:
 

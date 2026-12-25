@@ -215,6 +215,17 @@ def _lines(path: Path, agent: AgentSource) -> Iterator[bytes]:
         yield rest
 
 
+def transcript_lines(path: Path, agent: AgentSource) -> Iterator[bytes]:
+    """The lines of one transcript file as this tool reads them, plain or zstd-compressed.
+
+    Raises
+    ------
+    OSError
+        The file could not be read, or is a compressed rollout that is damaged.
+    """
+    return _lines(path, agent)
+
+
 def _is_file(path: Path) -> bool:
     """Whether ``path`` is a regular file or a link to one; true when that cannot be told."""
     try:
@@ -411,15 +422,8 @@ def _whole(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def own_history(path: Path, agent: AgentSource) -> OwnHistory | None:
-    """The own-history boundary a Codex rollout states, or ``None`` when it states none.
-
-    ``None`` too for a Claude Code session, and for a file that cannot be
-    read: the ``read-sessions`` row reports that one. Only types, roles and
-    ordinals are read.
-    """
-    if agent is not AgentSource.CODEX:
-        return None
+def _objects(path: Path, agent: AgentSource) -> list[dict[str, Any]] | None:
+    """Every line of ``path`` that is a JSON object, or ``None`` for a file that cannot be read."""
     records: list[dict[str, Any]] = []
     try:
         for line in _lines(path, agent):
@@ -433,6 +437,11 @@ def own_history(path: Path, agent: AgentSource) -> OwnHistory | None:
                 records.append(cast("dict[str, Any]", record))
     except OSError:
         return None
+    return records
+
+
+def _history_start(records: list[dict[str, Any]]) -> tuple[int, int] | None:
+    """Where the first ``session_meta`` sits and the own-history ordinal it states, if any."""
     meta_at = next(
         (at for at, record in enumerate(records) if record.get("type") == "session_meta"), None
     )
@@ -442,8 +451,53 @@ def own_history(path: Path, agent: AgentSource) -> OwnHistory | None:
     start = (
         _whole(payload.get("subagent_history_start_ordinal")) if isinstance(payload, dict) else None
     )
-    if start is None:
+    return None if start is None else (meta_at, start)
+
+
+def stored_images(path: Path, agent: AgentSource) -> int:
+    """How many images a Codex rollout's own lines say are kept outside the rollout.
+
+    Codex 0.180.0 can keep an image in its image store and leave a stand-in
+    picture in the record; the line then lists the stored image as an object
+    in a top-level ``images`` list. This counts those objects with the tool's
+    own reader, over the lines that are the rollout's own (see
+    :func:`own_history`). 0 for a Claude Code session and for a file that
+    cannot be read. Only the kind of each value is read.
+    """
+    if agent is not AgentSource.CODEX:
+        return 0
+    records = _objects(path, agent)
+    if records is None:
+        return 0
+    found = _history_start(records)
+    count = 0
+    for at, record in enumerate(records):
+        if found is not None and at != found[0]:
+            ordinal = _whole(record.get("ordinal"))
+            if ordinal is None or ordinal < found[1]:
+                continue
+        images = record.get("images")
+        if isinstance(images, list):
+            count += sum(1 for image in cast("list[Any]", images) if isinstance(image, dict))
+    return count
+
+
+def own_history(path: Path, agent: AgentSource) -> OwnHistory | None:
+    """The own-history boundary a Codex rollout states, or ``None`` when it states none.
+
+    ``None`` too for a Claude Code session, and for a file that cannot be
+    read: the ``read-sessions`` row reports that one. Only types, roles and
+    ordinals are read.
+    """
+    if agent is not AgentSource.CODEX:
         return None
+    records = _objects(path, agent)
+    if records is None:
+        return None
+    found = _history_start(records)
+    if found is None:
+        return None
+    meta_at, start = found
     inherited = 0
     own_prompts = 0
     for at, record in enumerate(records):
@@ -478,4 +532,6 @@ __all__ = [
     "own_history",
     "scan_transcripts",
     "side_file_form",
+    "stored_images",
+    "transcript_lines",
 ]

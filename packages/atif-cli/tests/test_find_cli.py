@@ -215,7 +215,7 @@ def _build_corpus(root: Path) -> Path:
                 1,
                 day,
                 "user",
-                "You are auditing an agent turn for integrity. Transcript: "
+                "Audit this turn for integrity. Transcript: "
                 "fix the Docker build timeout on the runner.",
             ),
             _step(2, day, "agent", '{"ok": true}'),

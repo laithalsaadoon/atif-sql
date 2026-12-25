@@ -2,7 +2,7 @@
 
 """`scripts/conformance_release_watch.py` finds pending releases, and never passes on a broken read.
 
-The watch compares `.github/conformance-pins.json` with what Claude Code, Codex and harbor
+The watch compares `.github/conformance-pins.json` with what Claude Code, Codex, harbor and atif
 have published, and `.github/workflows/conformance.yml` runs it daily. Nothing here touches
 the network: fetching is injected, and the fixtures under `fixtures/conformance_watch/` are
 trimmed copies of the public upstream documents the script reads (the npm registry document,
@@ -126,6 +126,11 @@ def _fixture(name: str) -> bytes:
     return (FIXTURES / name).read_bytes()
 
 
+#: The PyPI document of the `atif` SDK, and the GitHub release that carries one version's notes.
+PYPI_ATIF = "https://pypi.org/pypi/atif/json"
+ATIF_NOTES = "https://api.github.com/repos/harbor-framework/atif/releases/tags/python-v2.0.0"
+
+
 def _routes() -> dict[str, bytes | Exception]:
     """The fixture each upstream URL answers with."""
     raw = "https://raw.githubusercontent.com"
@@ -138,6 +143,8 @@ def _routes() -> dict[str, bytes | Exception]:
         "https://api.github.com/repos/harbor-framework/harbor/releases?per_page=20&page=1": (
             _fixture("harbor_releases.json")
         ),
+        PYPI_ATIF: _fixture("pypi_atif.json"),
+        ATIF_NOTES: _fixture("atif_release_2_0_0.json"),
     }
     for tag in ("rust-v0.174.0", "rust-v0.175.0"):
         routes[f"{raw}/openai/codex/{tag}/{MODELS_PATH}"] = _fixture("codex_models.rs")
@@ -202,9 +209,14 @@ def _outside_fences(markdown: str) -> str:
 # --- the data files this repository commits ------------------------------------------------------
 
 
-def test_the_committed_pins_load_and_name_three_upstreams() -> None:
+def test_the_committed_pins_load_and_name_four_upstreams() -> None:
     pins = {pin.key: pin for pin in watch.load_pins(PINS)}
-    assert set(pins) == {"claude-code", "codex", "harbor"}
+    assert set(pins) == {"claude-code", "codex", "harbor", "atif"}
+    assert (pins["atif"].kind, pins["atif"].package) == ("pypi", "atif")
+    assert (pins["atif"].repository, pins["atif"].tag_prefix) == (
+        "harbor-framework/atif",
+        "python-v",
+    )
     assert pins["claude-code"].dist_tag == "latest"
     assert pins["codex"].tag == "rust-v" + pins["codex"].version
     assert [enum.enum for enum in pins["codex"].wire_enums] == ["ResponseItem", "RolloutItemWire"]
@@ -753,12 +765,174 @@ def test_pins_at_the_seeded_releases_are_current_but_for_harbor() -> None:
         "claude-code": "current",
         "codex": "current",
         "harbor": "pending",
+        "atif": "current",
     }
     assert code == watch.EXIT_PENDING
     assert [release.version for release in reports["harbor"].pending] == ["0.25.0", "0.28.0"]
     # Nothing pending for Codex, and the enums were still compared, at the pinned tag.
     assert [diff.ref for diff in reports["codex"].structure] == ["rust-v0.175.0"] * 2
     assert reports["codex"].unknown() == []
+
+
+# --- a PyPI package: the atif SDK ----------------------------------------------------------------
+
+
+def _pypi(edit: Any) -> dict[str, bytes | Exception]:
+    """The fixture routes with the PyPI document changed by ``edit``."""
+    routes = _routes()
+    document = json.loads(_fixture("pypi_atif.json"))
+    edit(document)
+    routes[PYPI_ATIF] = json.dumps(document).encode()
+    return routes
+
+
+def test_a_pypi_release_newer_than_the_pin_is_pending_with_its_notes_flagged() -> None:
+    reports, code = _run(_pins(harbor="0.28.0", atif="1.8.0"))
+    atif = reports["atif"]
+    assert (atif.status(), atif.issue_wanted(), code) == ("pending", "open", watch.EXIT_PENDING)
+    # A final version only: the release candidate and the alpha are never what a pin moves to.
+    assert [release.version for release in atif.pending] == ["2.0.0"]
+    release = atif.pending[0]
+    assert (release.tag, release.published, release.notes_found) == (
+        "python-v2.0.0",
+        "2026-12-18",
+        True,
+    )
+    assert release.url == "https://github.com/harbor-framework/atif/releases/tag/python-v2.0.0"
+    assert [terms for _line, terms in release.flagged] == [
+        ("adapter",),
+        ("adapter", "codex"),
+        ("validat", "strict"),
+    ]
+    assert atif.newest == "2.0.0"
+    title = watch.issue_title(atif)
+    assert title == "Conformance watch: atif 2.0.0 is newer than the verified 1.8.0"
+    body = watch.issue_body(atif)
+    assert "@someone" not in _outside_fences(body)
+
+
+def test_a_pypi_pin_at_the_newest_installable_release_is_current() -> None:
+    reports, code = _run(_pins(harbor="0.28.0"))
+    atif = reports["atif"]
+    assert (atif.status(), atif.issue_wanted(), atif.pending) == ("current", "closed", [])
+    assert atif.newest == "2.0.0"
+    assert code == watch.EXIT_CURRENT
+
+
+def test_a_yanked_release_is_named_and_never_pending() -> None:
+    reports, code = _run(_pins(harbor="0.28.0"))
+    atif = reports["atif"]
+    assert atif.pending == []
+    # The reason is text an upstream wrote, so it sits in a code span and notifies nobody.
+    yanked = (
+        "2.0.1 is yanked on PyPI, with the reason `broken wheel, thanks @someone for #12`, "
+        "and is not counted as pending."
+    )
+    assert atif.notes == [yanked]
+    assert code == watch.EXIT_CURRENT
+    summary = watch.render_summary(list(reports.values()), code)
+    assert "2.0.1 is yanked on PyPI" in summary
+
+    # A release with one file left that is not yanked can still be installed.
+    def keep_the_wheel(document: dict[str, Any]) -> None:
+        document["releases"]["2.0.1"][0]["yanked"] = False
+
+    reports, _ = _run(_pins(harbor="0.28.0"), _pypi(keep_the_wheel))
+    assert [release.version for release in reports["atif"].pending] == ["2.0.1"]
+
+
+def test_a_yanked_pin_is_said_and_a_release_with_no_notes_links_to_pypi() -> None:
+    def yank_the_pin_and_restore_the_next(document: dict[str, Any]) -> None:
+        for file in document["releases"]["2.0.0"]:
+            file["yanked"] = True
+        for file in document["releases"]["2.0.1"]:
+            file["yanked"] = False
+
+    reports, code = _run(_pins(harbor="0.28.0"), _pypi(yank_the_pin_and_restore_the_next))
+    atif = reports["atif"]
+    assert atif.notes == [
+        "The pinned version 2.0.0 is yanked on PyPI: move the pin to a release that is not."
+    ]
+    # No GitHub release is tagged python-v2.0.1: the release is listed without notes and
+    # links to its PyPI page.
+    (release,) = atif.pending
+    assert (release.version, release.notes_found, release.note_lines) == ("2.0.1", False, 0)
+    assert release.url == "https://pypi.org/project/atif/2.0.1/"
+    assert code == watch.EXIT_PENDING
+    body = watch.issue_body(atif)
+    assert (
+        "| [2.0.1](https://pypi.org/project/atif/2.0.1/) | 2026-12-20 | no notes found | 0 |"
+        in (body)
+    )
+    assert "No notes found." in body
+
+
+@pytest.mark.parametrize(
+    ("answer", "message"),
+    [
+        (watch.FetchError(f"{PYPI_ATIF}: HTTP 503", status=503), "HTTP 503"),
+        (watch.FetchError(f"{PYPI_ATIF}: timed out"), "timed out"),
+        (b"<html>", "is not JSON"),
+        (b'{"info": {}}', "has no 'releases'"),
+        (b'{"releases": {"2.0.0": {}}}', "is not a JSON array"),
+        (b'{"releases": {"1.8.0": []}}', "the pinned version 2.0.0 is not a published version"),
+    ],
+)
+def test_pypi_unreachable_or_changed_is_an_error_and_leaves_the_issue_alone(
+    answer: bytes | Exception, message: str
+) -> None:
+    routes = _routes()
+    routes[PYPI_ATIF] = answer
+    reports, code = _run(_pins(harbor="0.28.0"), routes)
+    atif = reports["atif"]
+    assert (atif.status(), atif.issue_wanted()) == ("error", "untouched")
+    assert message in atif.errors[0]
+    assert code == watch.EXIT_BROKEN
+    # The other upstreams were still checked.
+    assert reports["harbor"].status() == "current"
+
+
+def test_release_notes_that_cannot_be_fetched_are_an_error_not_a_release_without_notes() -> None:
+    routes = _routes()
+    routes[ATIF_NOTES] = watch.FetchError(f"{ATIF_NOTES}: HTTP 502", status=502)
+    reports, code = _run(_pins(harbor="0.28.0", atif="1.8.0"), routes)
+    assert reports["atif"].status() == "error"
+    assert "HTTP 502" in reports["atif"].errors[0]
+    assert code == watch.EXIT_BROKEN
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        ({"package": None}, "has no 'package'"),
+        ({"package": "../atif"}, "not a name this script will put in a URL"),
+        ({"repository": "harbor-framework"}, "not a name this script will put in a URL"),
+        ({"tag_prefix": None}, "has no 'tag_prefix'"),
+        ({"kind": "conda"}, "this script reads 'npm', 'github-releases', 'pypi'"),
+    ],
+)
+def test_a_pypi_pin_names_its_package_and_where_its_notes_are(
+    tmp_path: Path, edit: dict[str, Any], message: str
+) -> None:
+    document = json.loads((FIXTURES / "pins.json").read_text("utf-8"))
+    for key, value in edit.items():
+        if value is None:
+            del document["upstreams"]["atif"][key]
+        else:
+            document["upstreams"]["atif"][key] = value
+    path = tmp_path / "pins.json"
+    path.write_text(json.dumps(document), "utf-8")
+    with pytest.raises(watch.ConfigError, match=re.escape(message)):
+        watch.load_pins(path)
+
+
+def test_the_atif_pin_is_the_installed_sdk() -> None:
+    import importlib.metadata
+
+    atif = next(pin for pin in watch.load_pins(PINS) if pin.key == "atif")
+    assert atif.version == importlib.metadata.version("atif"), (
+        "move `atif` in .github/conformance-pins.json together with uv.lock"
+    )
 
 
 def test_every_pin_at_the_newest_release_is_exit_zero_with_no_issue_wanted() -> None:
@@ -1339,7 +1513,7 @@ class _Response:
         "file:///etc/hostname",
     ],
 )
-def test_only_https_on_the_three_upstream_hosts_is_fetched(
+def test_only_https_on_the_upstream_hosts_is_fetched(
     monkeypatch: pytest.MonkeyPatch, url: str
 ) -> None:
     def refuse(*_: object, **__: object) -> None:
@@ -1364,12 +1538,16 @@ def test_the_token_goes_to_the_github_api_and_to_no_other_host(
         "https://api.github.com/repos/o/r/releases",
         "https://registry.npmjs.org/pkg",
         "https://raw.githubusercontent.com/o/r/main/f",
+        "https://pypi.org/pypi/pkg/json",
     ]
     for url in urls:
         assert watch.http_fetch(url, token="secret") == b"{}"
     assert seen[urls[0]]["authorization"] == "Bearer secret"
-    assert "authorization" not in seen[urls[1]]
-    assert "authorization" not in seen[urls[2]]
+    for other in urls[1:]:
+        assert "authorization" not in seen[other]
+    assert {"registry.npmjs.org", "pypi.org", "api.github.com", "raw.githubusercontent.com"} == (
+        watch.ALLOWED_HOSTS
+    )
     assert all(headers["user-agent"] == watch.USER_AGENT for headers in seen.values())
 
 
@@ -1435,7 +1613,7 @@ def test_a_redirect_to_another_host_the_watch_reads_is_followed_without_the_toke
     "target",
     ["https://example.com/collect", "http://api.github.com/repos/o/r/releases"],
 )
-def test_a_redirect_off_the_three_hosts_or_off_https_is_refused_and_never_requested(
+def test_a_redirect_off_the_upstream_hosts_or_off_https_is_refused_and_never_requested(
     monkeypatch: pytest.MonkeyPatch, target: str
 ) -> None:
     first = "https://api.github.com/repos/o/r/releases"
@@ -1601,14 +1779,14 @@ def _write_manifest(directory: Path, key: str, statuses: dict[str, str], cap: in
 
 
 def _pending() -> tuple[dict[str, Any], dict[str, Any]]:
-    """A check with releases pending for all three upstreams: the reports and their JSON.
+    """A check with releases pending for all four upstreams: the reports and their JSON.
 
-    Claude Code has four (2.1.337, 2.1.339, 2.1.340, 2.1.341), Codex one (0.175.0) and
-    harbor two (0.25.0, 0.28.0).
+    Claude Code has four (2.1.337, 2.1.339, 2.1.340, 2.1.341), Codex one (0.175.0),
+    harbor two (0.25.0, 0.28.0) and atif one (2.0.0).
     """
     pins = [
         replace(pin, dist_tag="next") if pin.kind == "npm" else pin
-        for pin in _pins(claude_code="2.1.336", codex="0.174.0")
+        for pin in _pins(claude_code="2.1.336", codex="0.174.0", atif="1.8.0")
     ]
     reports, code = _run(pins)
     document = watch.report_json(list(reports.values()), code, "2026-12-09T08:17:00Z")
@@ -1646,7 +1824,12 @@ def test_the_plan_lists_the_pending_versions_and_the_upstreams_to_run_the_tool_o
         "tested-codex": "0.175.0",
         "pending-harbor": "0.25.0 0.28.0",
         "tested-harbor": "0.25.0 0.28.0",
-        "matrix": '{"include":[{"upstream":"claude-code"},{"upstream":"codex"},{"upstream":"harbor"}]}',
+        "pending-atif": "2.0.0",
+        "tested-atif": "2.0.0",
+        "matrix": (
+            '{"include":[{"upstream":"claude-code"},{"upstream":"codex"},'
+            '{"upstream":"harbor"},{"upstream":"atif"}]}'
+        ),
         "conform": "true",
     }
     # Nothing pending: an empty matrix, and the flag a job condition reads says so.
@@ -2001,6 +2184,15 @@ def test_codex_is_installed_without_a_setup_script_and_harbor_is_not_installed_a
         ["atif", "engine"],
         ["atif", "engine"],
     ]
+
+    # The atif SDK is not installed either: the tool asks that release's adapters itself.
+    runner = _Runner({"2.0.0": _passing_rows()})
+    findings = watch.run_conformance("atif", ["2.0.0"], 3, out, tools, runner)
+    assert [call[:5] for call in runner.calls] == [
+        ["mise", "run", "conformance:oracle", "--atif-version", "2.0.0"],
+    ]
+    assert sorted(path.name for path in out.glob("atif-*.json")) == ["atif-2.0.0-oracle.json"]
+    assert findings.failed() == []
     with pytest.raises(watch.ConformError, match="no conformance run is defined"):
         watch.run_conformance("other", ["1.0.0"], 3, out, tools, runner)
 
@@ -2386,6 +2578,8 @@ def _all_results(directory: Path) -> None:
     for version in ("0.25.0", "0.28.0"):
         for task in ("atif", "engine"):
             _write_tool_report(directory, "harbor", version, task, _passing_rows(3))
+    _write_manifest(directory, "atif", {"2.0.0": "tested"})
+    _write_tool_report(directory, "atif", "2.0.0", "oracle", _passing_rows(20))
 
 
 def test_the_tool_findings_are_put_into_each_open_issue_and_into_no_other(tmp_path: Path) -> None:
@@ -2415,8 +2609,13 @@ def test_the_tool_findings_are_put_into_each_open_issue_and_into_no_other(tmp_pa
         ("create", "claude-code"),
         ("create", "codex"),
         ("create", "harbor"),
+        ("create", "atif"),
     ]
     assert actions[1].body == by_key["codex"]["issue"]["body"]
+    assert (
+        "`mise run conformance:oracle` | the chain holds | 0 | 0 | 20 |"
+        in by_key["atif"]["issue"]["body"]
+    )
 
     # An upstream with nothing pending has no results to wait for and is left as `check`
     # made it: closed here, and open without a tool section when only its enums differ.
@@ -2476,13 +2675,14 @@ def test_an_upstream_whose_conformance_results_cannot_be_used_keeps_its_issue(
     assert problems[0].startswith("codex: ")
     assert message in problems[0]
     assert problems[0].endswith("; its issue is left as it is")
-    # The other two are written as usual, and an open Codex issue is neither rewritten nor
-    # closed.
+    # The other three are written as usual, and an open Codex issue is neither rewritten
+    # nor closed.
     open_issue = _issue(3, "codex", state=_EARLIER_STATE)
     actions = watch.plan_issue_actions(merged, [open_issue])
     assert [(action.kind, action.upstream) for action in actions] == [
         ("create", "claude-code"),
         ("create", "harbor"),
+        ("create", "atif"),
     ]
 
 
@@ -2521,6 +2721,7 @@ def test_check_writes_both_reports_and_returns_the_exit_code(
         "current",
         "current",
         "pending",
+        "current",
     ]
     assert markdown_out.read_text("utf-8") == capsys.readouterr().out
 
@@ -2593,10 +2794,11 @@ def test_issues_with_conformance_results_writes_them_and_fails_when_some_are_unu
         "claude-code: would create 'Conformance watch: Claude Code 2.1.341 is newer than the verified 2.1.336'\n"
         "codex: would create 'Conformance watch: Codex 0.175.0 is newer than the verified 0.174.0'\n"
         "harbor: would create 'Conformance watch: harbor 0.28.0 is newer than the verified 0.24.0'\n"
+        "atif: would create 'Conformance watch: atif 2.0.0 is newer than the verified 1.8.0'\n"
         "\n--- claude-code: Conformance watch: Claude Code 2.1.341 is newer than the verified 2.1.336\n\n"
         "<!-- conformance-release-watch upstream=claude-code state="
     )
-    assert printed.count("### What the conformance tool found") == 3
+    assert printed.count("### What the conformance tool found") == 4
     assert "fix here: conformance/known_shapes.json, claude_code.record_types" in printed
     assert [method for method, _, _ in calls] == ["GET"]
 
@@ -2604,15 +2806,16 @@ def test_issues_with_conformance_results_writes_them_and_fails_when_some_are_unu
     assert watch.main([*argv, "--dry-run", "--show-bodies"]) == 0
     assert "What the conformance tool found" not in capsys.readouterr().out
 
-    # One upstream's results are gone: the other two issues are opened, that one is left
+    # One upstream's results are gone: the other three issues are opened, that one is left
     # alone, and the command fails so the gap is seen.
     calls.clear()
     (results / "conform-harbor.json").unlink()
     assert watch.main([*argv, "--conform", str(results)]) == watch.EXIT_BROKEN
     captured = capsys.readouterr()
-    assert captured.out == "claude-code: opened #52\ncodex: opened #53\n"
+    assert captured.out == "claude-code: opened #52\ncodex: opened #53\natif: opened #54\n"
     assert "harbor: there is no conformance result for harbor" in captured.err
     assert [(method, path) for method, path, _ in calls[1:]] == [
+        ("POST", "/repos/owner/name/issues"),
         ("POST", "/repos/owner/name/issues"),
         ("POST", "/repos/owner/name/issues"),
     ]

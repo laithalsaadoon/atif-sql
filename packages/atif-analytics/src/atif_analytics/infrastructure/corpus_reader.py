@@ -1,47 +1,49 @@
 # SPDX-License-Identifier: Apache-2.0
 
-"""The corpus reader the pipelines share, and the per-session file source under it.
+"""The corpus reader the pipelines share, and what it reads of a session's own files.
 
 :class:`CorpusReader` is what every pipeline walks: the window filter, the
 newest-first order, the bounded memos and the transcript renderer, over one
-:class:`~atif_analytics.domain.ports.SessionSource`. The default source is
-:class:`TrajectoryFileSource`, which parses each session directory's
-``trajectory.json`` steps and scans its ``edges.jsonl`` (CONTRACT-V2: the
-pipelines read the MATERIALIZED corpus, not raw JSONL). atif-cli plugs in the
-lake source instead when the lake holds the corpus.
+:class:`~atif_analytics.domain.ports.SessionSource`. The source is handed in:
+atif-cli, the composition root, passes one that reads a session's steps, tool
+calls and results through atif-duck (the lake's rows when the lake holds the
+session, rows staged from its stored document otherwise). This package
+parses no stored ATIF document itself, so a session's steps are numbered and
+typed in one place.
+
+What is read here, from a session directory's own small files, are the
+bounds and the sidecars: :func:`complete_session_dirs`, :func:`last_edge_ts`
+and :func:`document_mtime` (enumeration and the checkpoint's two bounds),
+:func:`read_task_notices`, :func:`read_tool_result_file` and
+:func:`read_edges_uuids`.
 
 Torn-set guard: like atif-duck, a session directory is visible only when
 ``meta.json`` exists (the corpus writer lands it last), so a crashed
 writer's partial dir contributes nothing.
 
-Stored names: materialize stores ``trajectory.json`` and ``edges.jsonl``
-zstd-compressed, as ``<name>.zst``, and a corpus written before that keeps
-the plain files until ``atif-sql corpus slim`` compresses them. Every reader
-here resolves the stored file per session (:func:`stored_file`, compressed
-first) and reads the same bytes either way. ``corpus slim`` keeps the plain
-file's mtime on the compressed one, so the mtime bound doesn't move.
+Stored names: materialize stores a session's document
+(``trajectory.atif.jsonl``; ``trajectory.json`` for a session an older
+version converted), ``edges.jsonl`` and ``session_events.jsonl``
+zstd-compressed, as ``<name>.zst``, and an old-layout corpus keeps plain
+files until ``atif-sql corpus slim`` compresses them. Every reader here
+resolves the stored file per session (:func:`stored_file`, compressed first)
+and reads the same bytes either way. ``corpus slim`` keeps the plain file's
+mtime on the compressed one, so the mtime bound doesn't move.
 
 Session enumeration reads timestamps from ``edges.jsonl``, never from the
-parsed steps: :meth:`CorpusReader.session_bounds` runs over every session
-in the window on every tick, and parsing a trajectory (tool_result bodies
+steps: :meth:`CorpusReader.session_bounds` runs over every session in the
+window on every tick, and loading a session's steps (tool_result bodies
 included) to learn one timestamp makes the cheap checkpoint skip cost as
 much as the work it avoids.
 
 Semantic notes (mirrors atif-duck's ``steps`` view; the shared projection is
 :func:`~atif_analytics.domain.transcript.step_event`):
 
-* ``Step.message`` is ``str | ContentPart[]``; the list branch joins the
-  parts' ``text`` fields with blank lines.
-* the step uuid is ``extra.source_uuids[0]`` — the FIRST source uuid, the
-  documented primary raw-record key (same choice the VSS branch embeds on).
+* the step uuid is the FIRST source uuid, the documented primary raw-record
+  key (same choice the VSS branch embeds on).
 * ATIF ``source`` maps ``agent`` → ``assistant`` for the prompt surface, and
   every user step carries its ``author``
   (:mod:`atif_analytics.domain.authorship`).
-* a result is an error when the converter's typed ``extra.is_error`` says so
-  (the flag the lake and the ``tool_results`` view carry), or when harbor's
-  ``extra.tool_result_metadata.is_error`` does (the raw Claude Code flag, the
-  one this reader read before the typed flag existed; the two agree on every
-  Claude Code result, and Codex results carry only the typed one).
 """
 
 from __future__ import annotations
@@ -52,7 +54,7 @@ import re
 from collections import OrderedDict
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from loguru import logger
 
@@ -62,7 +64,6 @@ from atif_analytics.domain.transcript import (
     StepEvent,
     render_session_text,
     session_kind,
-    step_event,
 )
 
 if TYPE_CHECKING:
@@ -71,6 +72,10 @@ if TYPE_CHECKING:
     from atif_analytics.domain.authorship import SessionKind
     from atif_analytics.domain.ports import SessionBounds, SessionSource
 
+#: A session's stored document: the ATIF v2 trajectories document materialize
+#: and ``atif-sql ingest`` write, or the ATIF v1 trajectory an older version
+#: stored. Only their names and mtimes are read here.
+TRAJECTORY_DOCUMENT_FILENAME = "trajectory.atif.jsonl"
 TRAJECTORY_FILENAME = "trajectory.json"
 EDGES_FILENAME = "edges.jsonl"
 SESSION_EVENTS_FILENAME = "session_events.jsonl"
@@ -98,53 +103,6 @@ def parse_ts(raw: str | None) -> datetime | None:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=UTC)
     return dt.astimezone(UTC)
-
-
-def _flatten_message(message: Any) -> str:
-    """Flatten ATIF ``Step.message`` (str | ContentPart[]) to one text body."""
-    if isinstance(message, str):
-        return message
-    if isinstance(message, list):
-        parts: list[str] = []
-        for part in message:
-            if isinstance(part, dict):
-                text = part.get("text")
-                if isinstance(text, str) and text:
-                    parts.append(text)
-        return "\n\n".join(parts)
-    return ""
-
-
-def parse_trajectory_step(step: dict[str, Any]) -> StepEvent:
-    """Project one raw ``trajectory.json`` step dict into a :class:`StepEvent`."""
-    extra = step.get("extra") or {}
-    raw_calls = [call for call in step.get("tool_calls") or [] if isinstance(call, dict)]
-    calls: list[tuple[str | None, object]] = [
-        (call.get("function_name"), call.get("arguments")) for call in raw_calls
-    ]
-    results: list[tuple[str | None, object, bool]] = []
-    observation = step.get("observation") or {}
-    for res in observation.get("results") or []:
-        if not isinstance(res, dict):
-            continue
-        res_extra = res.get("extra") or {}
-        meta = res_extra.get("tool_result_metadata") or {}
-        is_error = res_extra.get("is_error") is True or meta.get("is_error") is True
-        results.append((res.get("source_call_id"), res.get("content"), is_error))
-    return step_event(
-        ts=parse_ts(str(step.get("timestamp") or "")),
-        source=str(step.get("source") or ""),
-        text=_flatten_message(step.get("message")),
-        source_uuids=extra.get("source_uuids"),
-        is_sidechain=bool(extra.get("is_sidechain") or False),
-        is_compact_summary=bool(extra.get("is_compact_summary") or False),
-        tool_calls=calls,
-        tool_results=results,
-        agent_id=extra.get("agent_id"),
-        tool_call_ids=[call.get("tool_call_id") for call in raw_calls],
-        origin=extra.get("origin"),
-        is_meta=bool(extra.get("is_meta") or False),
-    )
 
 
 def parse_subagents(declared: object) -> list[SubagentRef]:
@@ -209,8 +167,15 @@ def _lines(path: Path) -> Iterable[str]:
                 yield from text
 
 
+def stored_document(session_dir: Path) -> Path | None:
+    """The session's stored ATIF document: the v2 one, else the v1 trajectory, else ``None``."""
+    return stored_file(session_dir, TRAJECTORY_DOCUMENT_FILENAME) or stored_file(
+        session_dir, TRAJECTORY_FILENAME
+    )
+
+
 def complete_session_dirs(sessions_dir: Path) -> list[Path]:
-    """Session dirs carrying meta.json + a stored trajectory (torn-set gate), sorted."""
+    """Session dirs carrying meta.json + a stored document (torn-set gate), sorted."""
     if not sessions_dir.is_dir():
         return []
     out: list[Path] = []
@@ -220,7 +185,7 @@ def complete_session_dirs(sessions_dir: Path) -> list[Path]:
         if not (d / META_FILENAME).exists():
             logger.warning("Skipping incomplete session dir {} (no meta.json)", d)
             continue
-        if stored_file(d, TRAJECTORY_FILENAME) is not None:
+        if stored_document(d) is not None:
             out.append(d)
     return out
 
@@ -257,9 +222,9 @@ def last_edge_ts(session_dir: Path) -> datetime | None:
     return newest
 
 
-def trajectory_mtime(session_dir: Path) -> datetime | None:
-    """The stored trajectory's mtime: the bound that moves when materialize rewrites a session."""
-    path = stored_file(session_dir, TRAJECTORY_FILENAME)
+def document_mtime(session_dir: Path) -> datetime | None:
+    """The stored document's mtime: the bound that moves when materialize rewrites a session."""
+    path = stored_document(session_dir)
     if path is None:
         return None
     try:
@@ -267,22 +232,6 @@ def trajectory_mtime(session_dir: Path) -> datetime | None:
     except OSError:
         return None
     return datetime.fromtimestamp(st.st_mtime, tz=UTC)
-
-
-def read_trajectory(session_dir: Path) -> tuple[list[StepEvent], list[SubagentRef]]:
-    """One session's stored trajectory: its steps and its declared subagents, from one parse.
-
-    Both are empty when the file is unreadable.
-    """
-    path = stored_file(session_dir, TRAJECTORY_FILENAME) or session_dir / TRAJECTORY_FILENAME
-    try:
-        doc = json.loads(_read_bytes(path))
-    except (OSError, ValueError) as exc:
-        logger.warning("corpus_reader: unreadable trajectory for {} ({})", session_dir.name, exc)
-        return [], []
-    steps = [parse_trajectory_step(s) for s in (doc.get("steps") or []) if isinstance(s, dict)]
-    extra = doc.get("extra")
-    return steps, parse_subagents(extra.get("subagents") if isinstance(extra, dict) else None)
 
 
 #: Where the corpus keeps a session's raw source archive, and the directory
@@ -403,69 +352,28 @@ def read_edges_uuids(session_dir: Path) -> set[str] | None:
     return out
 
 
-class TrajectoryFileSource:
-    """The per-session file source: ``trajectory.json`` steps, ``edges.jsonl`` bounds.
+class MissingSessionSourceError(RuntimeError):
+    """A :class:`CorpusReader` was built with no source to read sessions through."""
 
-    Parsing costs per session, so it never reads ahead (batch size 1), and a
-    trajectory parse yields the tool payloads anyway, so :meth:`load_turns`
-    is :meth:`load_steps`.
+
+def default_source(corpus_root: Path) -> SessionSource:
+    """The source a :class:`CorpusReader` built without one reads: there is none.
+
+    This package parses no stored ATIF document. A session's steps reach it
+    through a :class:`~atif_analytics.domain.ports.SessionSource` the caller
+    hands over: ``atif-sql analyze`` passes atif-cli's, which reads through
+    atif-duck.
+
+    Raises
+    ------
+    MissingSessionSourceError
+        Always.
     """
-
-    name: str = "files"
-    turns_batch_size: int = 1
-    steps_batch_size: int = 1
-    #: :meth:`load_turns` already carries the tool payloads, so the reader
-    #: keeps one memo for both and parses a session once.
-    turns_are_complete: bool = True
-
-    def __init__(self, corpus_root: Path) -> None:
-        self._sessions_dir = corpus_root / "sessions"
-        #: The declared subagents of the session parsed last, kept so the
-        #: narrate pipeline's read of them right after its steps costs no
-        #: second parse of a trajectory that can run to tens of megabytes.
-        self._last_subagents: tuple[str, list[SubagentRef]] | None = None
-
-    def session_bounds(self) -> SessionBounds:
-        """``{session_id: (last_record_ts, trajectory_mtime)}`` over every complete dir."""
-        return {
-            d.name: (last_edge_ts(d), trajectory_mtime(d))
-            for d in complete_session_dirs(self._sessions_dir)
-        }
-
-    def batchable(self, session_id: str) -> bool:
-        """Never: a parse costs per session, so nothing is read ahead."""
-        del session_id
-        return False
-
-    def load_steps(self, session_ids: Sequence[str]) -> dict[str, list[StepEvent]]:
-        """Parse each session's trajectory."""
-        out: dict[str, list[StepEvent]] = {}
-        for sid in session_ids:
-            out[sid], subagents = read_trajectory(self._sessions_dir / sid)
-            self._last_subagents = (sid, subagents)
-        return out
-
-    def subagents(self, session_id: str) -> list[SubagentRef]:
-        """The session's declared subagents (``trajectory.extra.subagents``)."""
-        if self._last_subagents is not None and self._last_subagents[0] == session_id:
-            return self._last_subagents[1]
-        return read_trajectory(self._sessions_dir / session_id)[1]
-
-    def load_turns(self, session_ids: Sequence[str]) -> dict[str, list[StepEvent]]:
-        """The same as :meth:`load_steps` (a parse yields the payloads anyway)."""
-        return self.load_steps(session_ids)
-
-    def task_notices(self, session_id: str) -> list[TaskNotice]:
-        """The task notifications queued beside the session's transcript."""
-        return read_task_notices(self._sessions_dir / session_id)
-
-    def tool_result_file(self, session_id: str, path: str) -> str | None:
-        """A saved tool result's text, from the session's source archive."""
-        return read_tool_result_file(self._sessions_dir / session_id, path)
-
-    def edges_uuids(self, session_id: str) -> set[str] | None:
-        """Non-null raw-record uuids from the session's ``edges.jsonl``."""
-        return read_edges_uuids(self._sessions_dir / session_id)
+    msg = (
+        f"no session source for {corpus_root}: pass a SessionSource "
+        "(atif-sql analyze hands over the one that reads through atif-duck)"
+    )
+    raise MissingSessionSourceError(msg)
 
 
 class CorpusReader:
@@ -489,11 +397,11 @@ class CorpusReader:
     Read-ahead: a source whose one call costs about the same for many
     sessions as for one (the lake) sets a batch size, and a turns miss then
     loads that many sessions from the miss onward in the newest-first order of
-    the last :meth:`session_bounds`, which is the order every gate walks. The
-    file source's batch size is 1, so it loads exactly what is asked for.
+    the last :meth:`session_bounds`, which is the order every gate walks. A
+    source whose batch size is 1 loads exactly what is asked for.
     Only sessions the source calls :meth:`~atif_analytics.domain.ports.SessionSource.batchable`
-    ride along, so a session the lake source would read from its files is
-    parsed only when a gate asks for it.
+    ride along, so a session the lake source would stage from its files is
+    staged only when a gate asks for it.
     """
 
     def __init__(
@@ -506,9 +414,7 @@ class CorpusReader:
     ) -> None:
         self._root = corpus_root
         self._caps = caps if caps is not None else TranscriptCaps()
-        self._source: SessionSource = (
-            source if source is not None else TrajectoryFileSource(corpus_root)
-        )
+        self._source: SessionSource = source if source is not None else default_source(corpus_root)
         self._steps_cache: OrderedDict[str, list[StepEvent]] = OrderedDict()
         self._steps_cache_size = max(1, steps_cache_size, self._source.steps_batch_size)
         self._turns_cache: OrderedDict[str, list[StepEvent]] = OrderedDict()
@@ -529,7 +435,7 @@ class CorpusReader:
     def session_bounds(
         self, *, since_days: int | None = None, limit: int | None = None
     ) -> dict[str, tuple[datetime | None, datetime | None]]:
-        """``{session_id: (last_record_ts, trajectory_mtime)}``, newest-first.
+        """``{session_id: (last_record_ts, document_mtime)}``, newest-first.
 
         Drives the mtime-based checkpoint skip: either bound advancing
         re-admits the session. ``since_days`` filters on the last record
@@ -651,9 +557,7 @@ class CorpusReader:
         """The session's declared subagents, as the converter recorded them.
 
         The rows atif-duck's ``subagents`` view shows: each subagent's id,
-        type, description, and the tool call that launched it. Read right
-        after :meth:`load_full_steps`, the file source answers from the same
-        parse.
+        type, description, and the tool call that launched it.
         """
         return self._source.subagents(session_id)
 
@@ -732,17 +636,19 @@ __all__ = [
     "SESSION_EVENTS_FILENAME",
     "SOURCE_DIRNAME",
     "TOOL_RESULTS_DIRNAME",
+    "TRAJECTORY_DOCUMENT_FILENAME",
     "TRAJECTORY_FILENAME",
     "CorpusReader",
-    "TrajectoryFileSource",
+    "MissingSessionSourceError",
     "complete_session_dirs",
+    "default_source",
+    "document_mtime",
     "last_edge_ts",
     "parse_subagents",
-    "parse_trajectory_step",
     "parse_ts",
     "read_edges_uuids",
     "read_task_notices",
     "read_tool_result_file",
-    "read_trajectory",
-    "trajectory_mtime",
+    "stored_document",
+    "stored_file",
 ]

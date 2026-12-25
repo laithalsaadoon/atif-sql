@@ -20,11 +20,14 @@ THE CONFIG names a custom model provider whose ``base_url`` is the stand-in
 and whose wire API is ``responses``, turns analytics and the plugin
 marketplace off (the two things a default ``codex exec`` reaches other hosts
 for), and sets the approval policy to ``never`` so a non-interactive run
-does not wait for a person. The sandbox mode is the scenario's.
+does not wait for a person. The sandbox mode is the scenario's, and so is any
+other feature it turns on or off (``Scenario.features``).
 
 AFTER EACH TURN the recorder holds the run to the script: the CLI exited 0
 inside its time, the stand-in was asked for every scripted response and for
 no other, and a rollout file exists that was not there before the scenario.
+A scenario that lists members under ``lines_must_hold`` must have left a
+rollout with a line that carries each at its top level.
 A scenario that leaves the model to the release must also have asked the
 stand-in for one model name in every call, which is the model the rollout has
 to name.
@@ -49,9 +52,9 @@ import shutil
 import signal
 import subprocess
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, cast
 
-from atif_conformance.live_codex.scenarios import SANDBOX_READ_ONLY
+from atif_conformance.live_codex.scenarios import LINES_MUST_HOLD, SANDBOX_READ_ONLY
 from atif_conformance.live_codex.standin import (
     MODEL_CALL,
     OUTBOUND_CALL,
@@ -250,6 +253,7 @@ def config_toml(
         "",
         "[features]",
         "plugins = false",
+        *(f"{key} = {_toml(value)}" for key, value in scenario.features.items()),
         "",
     ]
     return "\n".join(lines)
@@ -333,12 +337,22 @@ def _write_files(project: Path, files: Mapping[str, str]) -> None:
         path.write_text(text, encoding="utf-8")
 
 
-def _turn_command(binary: str, prompt: str, *, first: bool) -> list[str]:
+def _write_images(project: Path, images: Mapping[str, bytes]) -> None:
+    for name, data in images.items():
+        path = project / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+
+def _turn_command(
+    binary: str, prompt: str, *, first: bool, images: Sequence[str] = ()
+) -> list[str]:
     # The project directory is not a git repository, which `codex exec` otherwise refuses.
     command = [binary, "exec", "--skip-git-repo-check"]
     if not first:
-        command += ["resume", "--last"]
-    return [*command, prompt]
+        return [*command, "resume", "--last", prompt]
+    # `--image` takes every argument after it, so the prompt goes first.
+    return [*command, prompt, *(["--image", *images] if images else [])]
 
 
 def _kept(root: Path) -> str:
@@ -402,13 +416,14 @@ def _record_scenario(
 ) -> Path:
     """Run one scenario's turns and return the rollout file the CLI wrote for it."""
     _write_files(tree.project, scenario.files)
+    _write_images(tree.project, scenario.images)
     before = tree.rollouts()
     for number, turn in enumerate(scenario.turns, start=1):
         label = _turn_label(scenario, number)
         if standin is not None:
             standin.script(label, turn.responses)
         finished = _run(
-            _turn_command(binary, turn.prompt, first=number == 1),
+            _turn_command(binary, turn.prompt, first=number == 1, images=tuple(scenario.images)),
             cwd=tree.project,
             environment=environment,
             timeout=timeout,
@@ -442,7 +457,37 @@ def _record_scenario(
             f"{tree.sessions}, and the scenario scripts one session"
         )
         raise RecordingError(reason, SCENARIO_FILES)
+    _check_lines_hold(scenario, written[0])
     return written[0]
+
+
+def _line_members(rollout: Path) -> set[str]:
+    """The top-level members of every line of ``rollout`` that is a JSON object."""
+    members: set[str] = set()
+    with rollout.open(encoding="utf-8", errors="replace") as lines:
+        for line in lines:
+            try:
+                record = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(record, dict):
+                members.update(cast("dict[str, object]", record))
+    return members
+
+
+def _check_lines_hold(scenario: Scenario, rollout: Path) -> None:
+    """Fail the scenario when no line of its rollout carries a member it exists to record."""
+    if not scenario.lines_must_hold:
+        return
+    held = _line_members(rollout)
+    missing = [name for name in scenario.lines_must_hold if name not in held]
+    if missing:
+        reason = (
+            f"scenario {scenario.name}: no line of the rollout the CLI wrote carries "
+            f"{', '.join(f'`{name}`' for name in missing)}, which the scenario lists under "
+            f"`{LINES_MUST_HOLD}`: this release no longer writes it the way the scenario asks"
+        )
+        raise RecordingError(reason, SCENARIO_FILES)
 
 
 def _once(values: Sequence[str]) -> tuple[str, ...]:

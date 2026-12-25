@@ -18,8 +18,8 @@ from __future__ import annotations
 
 #: The fallback chars→tokens ratio, the standard English/code prior. The
 #: dry-run plans pass the resolved model's own ``ModelSpec.chars_per_token``
-#: instead, because tokenizers differ: on coding-agent transcripts GPT-6
-#: measured 3.3 and Claude 5.5 measured 2.2. Measuring the real rendered
+#: instead, because tokenizers differ: each family has its own ratio in the
+#: atif-models registry, and Claude's is lower than GPT-6's. Reading the real rendered
 #: length matters more than the ratio: a fixed per-call "avg tokens"
 #: constant understates a real transcript by an order of magnitude.
 CHARS_PER_TOKEN: float = 4.0

@@ -50,13 +50,13 @@ REJECTED_NAMES: dict[str, str] = {
     "256 chars": "a" * 256,
 }
 
-#: The ids the two supported agents really produce.
-CLAUDE_CODE_ID = "4b108d1c-0915-4e3d-93a0-45f661b01ae2"
-CODEX_ID = "019e9e38-39a6-7170-86fb-46e6f1cb1931"
+#: One id of each shape the two supported agents produce: a version 4 and a version 7 UUID.
+CLAUDE_CODE_ID = "00000000-0000-4000-8000-000000000000"
+CODEX_ID = "01000000-0000-7000-8000-000000000000"
 
 
 class TestRule:
-    def test_real_ids_from_both_agents_pass(self) -> None:
+    def test_ids_of_both_agents_shapes_pass(self) -> None:
         assert is_valid_session_id(CLAUDE_CODE_ID)
         assert is_valid_session_id(CODEX_ID)
         assert is_valid_session_id(SESSION_A)
@@ -223,7 +223,7 @@ class TestMaterializeBoundary:
 
 
 class TestFilenamesThatOnceDestroyedTheCorpus:
-    """Findings 6 and 7 of the MicroVM review, exactly as reproduced there.
+    """File names that are not session ids, and what each once did to a corpus.
 
     A transcript named ``..jsonl`` has the stem ``.``; ``sessions_dir / "."``
     IS ``sessions_dir``, so the atomic swap once renamed the whole sessions

@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, override
 
 import httpx2
 import pytest
-from embed_fixtures import EXPECTED_EMBEDDABLE_UUIDS, rewrite_step_text
+from embed_fixtures import EXPECTED_EMBEDDABLE_UUIDS, fixture_text_rows, rewrite_step_text
 from loguru import logger
 from pydantic_ai.embeddings import EmbeddingModel, EmbeddingResult, TestEmbeddingModel
 from pydantic_ai.exceptions import (
@@ -594,7 +594,11 @@ class TestCharacterCap:
             embedder = PydanticAiEmbedder(settings, model_factory=lambda _settings: FakeModel())
             asyncio.run(
                 run_backfill(
-                    corpus_root=corpus_root, settings=settings, embedder=embedder, store=store
+                    corpus_root=corpus_root,
+                    settings=settings,
+                    embedder=embedder,
+                    store=store,
+                    text_rows=fixture_text_rows(),
                 )
             )
             store.close()
@@ -627,7 +631,13 @@ class TestCharacterCap:
         store = LanceVectorStore(settings.resolve_lance_uri(corpus_root), dim=DIM)
         embedder = PydanticAiEmbedder(settings, model_factory=lambda _settings: model)
         written = asyncio.run(
-            run_backfill(corpus_root=corpus_root, settings=settings, embedder=embedder, store=store)
+            run_backfill(
+                corpus_root=corpus_root,
+                settings=settings,
+                embedder=embedder,
+                store=store,
+                text_rows=fixture_text_rows(),
+            )
         )
         store.close()
         assert written == len(EXPECTED_EMBEDDABLE_UUIDS)
@@ -1693,7 +1703,12 @@ class TestInstallAndKeyChecks:
 
     def test_a_dry_run_asks_for_neither_library_nor_key(self, corpus_root: Path) -> None:
         plan = asyncio.run(
-            run_backfill(corpus_root=corpus_root, settings=_settings("google"), dry_run=True)
+            run_backfill(
+                corpus_root=corpus_root,
+                settings=_settings("google"),
+                dry_run=True,
+                text_rows=fixture_text_rows(),
+            )
         )
         assert isinstance(plan, dict)
         assert (plan["provider"], plan["model"], plan["dim"]) == (
@@ -1713,7 +1728,9 @@ class TestBackfill:
         model = FakeModel()
         _use_model(monkeypatch, model)
         settings = _settings("openai")
-        written = asyncio.run(run_backfill(corpus_root=corpus_root, settings=settings))
+        written = asyncio.run(
+            run_backfill(corpus_root=corpus_root, settings=settings, text_rows=fixture_text_rows())
+        )
         assert written == len(EXPECTED_EMBEDDABLE_UUIDS)
         uri = corpus_root / "embeddings_lance_openai"
         store = LanceVectorStore(uri, dim=DIM)
@@ -1730,7 +1747,13 @@ class TestBackfill:
         model = FakeModel(_always(lambda: _http(ModelAuthenticationError, 401)))
         _use_model(monkeypatch, model)
         with pytest.raises(EmbeddingProviderMisconfigured, match="rejected the API key"):
-            asyncio.run(run_backfill(corpus_root=corpus_root, settings=_settings("openai")))
+            asyncio.run(
+                run_backfill(
+                    corpus_root=corpus_root,
+                    settings=_settings("openai"),
+                    text_rows=fixture_text_rows(),
+                )
+            )
         store = LanceVectorStore(corpus_root / "embeddings_lance_openai", dim=DIM)
         assert store.table_identity() is None
         store.close()

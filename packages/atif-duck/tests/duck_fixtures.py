@@ -183,7 +183,7 @@ def _session_one() -> dict[str, Any]:
                         },
                     ]
                 },
-                "metrics": _metrics(60120, 325, 0, 60118),
+                "metrics": _metrics(60002, 300, 0, 60000),
                 "llm_call_count": 1,
                 "extra": {"is_sidechain": False, "source_uuids": ["a-1", "a-2"]},
             },
@@ -201,7 +201,7 @@ def _session_one() -> dict[str, Any]:
                 "source": "agent",
                 "model_name": "claude-opus-4-6",
                 "message": "Two callers: main.py and cli.py.",
-                "metrics": _metrics(33878, 403, 0, 33876),
+                "metrics": _metrics(34002, 400, 0, 34000),
                 "llm_call_count": 1,
                 "extra": {"is_sidechain": True, "source_uuids": ["sa-1"], "agent_id": "agent-r1"},
             },
@@ -216,7 +216,7 @@ def _session_one() -> dict[str, Any]:
                         "tool_call_id": "toolu_03",
                         "function_name": "Skill",
                         "arguments": {
-                            "skill": "personal-plugins:erpaval",
+                            "skill": "example-plugin:build",
                             "args": "implement the duck views",
                         },
                     },
@@ -230,7 +230,9 @@ def _session_one() -> dict[str, Any]:
                         },
                     },
                     # Result carries the id as JSON ``taskId`` instead of the
-                    # "Task #N" prose — the second COALESCE branch.
+                    # "Task #N" prose — the second COALESCE branch. The result
+                    # is JSON text: an ATIF result's content is a string or a
+                    # list of parts, never an object.
                     {
                         "tool_call_id": "toolu_07",
                         "function_name": "TaskCreate",
@@ -277,7 +279,7 @@ def _session_one() -> dict[str, Any]:
                             "source_call_id": "toolu_04",
                             "content": "Task #1 created successfully",
                         },
-                        {"source_call_id": "toolu_07", "content": {"taskId": "42"}},
+                        {"source_call_id": "toolu_07", "content": '{"taskId":"42"}'},
                         {"source_call_id": "toolu_08", "content": "Created successfully"},
                         {
                             "source_call_id": "toolu_05",
@@ -285,7 +287,7 @@ def _session_one() -> dict[str, Any]:
                         },
                     ]
                 },
-                "metrics": _metrics(63073, 396, 60118, 2953),
+                "metrics": _metrics(63002, 350, 60000, 3000),
                 "llm_call_count": 1,
                 "extra": {"is_sidechain": False, "source_uuids": ["a-3"]},
             },
@@ -328,19 +330,19 @@ def _session_one() -> dict[str, Any]:
             },
         ],
         "final_metrics": {
-            "total_prompt_tokens": 221071,
-            "total_completion_tokens": 1244,
-            "total_cached_tokens": 123118,
+            "total_prompt_tokens": 221006,
+            "total_completion_tokens": 1170,
+            "total_cached_tokens": 123000,
             "total_cost_usd": 1.79,
             "total_steps": 7,
             "extra": {
-                "total_cache_creation_input_tokens": 97847,
+                "total_cache_creation_input_tokens": 97900,
                 "reported_cost_usd": 0.4125,
                 "reported_cost_source": "claude_code_cost_state",
             },
         },
         "extra": {
-            "cache_creation_total": 97847,
+            "cache_creation_total": 97900,
             # What the converter's result-signals pass declares from the
             # agent-*.meta.json sidecar of the one subagent step 2 spawned.
             "subagents": [
@@ -638,6 +640,56 @@ def corpus_root(tmp_path: Path) -> Path:
     return build_corpus(tmp_path)
 
 
+def write_document_sessions(root: Path, source: Path) -> list[str]:
+    """Store the sessions of the ATIF file at ``source`` under ``root``, as ``atif-sql ingest`` does.
+
+    Each session becomes ``sessions/<id>/trajectory.atif.jsonl`` (one ATIF v2
+    trajectories document, read through the official SDK and split by session)
+    and a ``meta.json``. Returns the session directory names, in order.
+    """
+    from atif_duck.domain.artifacts import TRAJECTORY_ATIF_JSONL
+    from atif_duck.domain.session_documents import (
+        directory_name,
+        document_text,
+        merge_session_document,
+        parse_document_text,
+        split_sessions,
+    )
+    from atif_duck.infrastructure.atif_documents import records_from_file
+
+    written: list[str] = []
+    for key, document in split_sessions(records_from_file(source).records).items():
+        session_id = directory_name(key)
+        sdir = root / "sessions" / session_id
+        sdir.mkdir(parents=True, exist_ok=True)
+        target = sdir / TRAJECTORY_ATIF_JSONL
+        stored = (
+            parse_document_text(target.read_text(encoding="utf-8")) if target.is_file() else None
+        )
+        target.write_text(document_text(merge_session_document(stored, document)), encoding="utf-8")
+        meta = {**_meta(session_id), "agent": "atif", "source_files": [], "source_mtime_ns": None}
+        (sdir / "meta.json").write_text(json.dumps(meta, separators=(",", ":")))
+        written.append(session_id)
+    return written
+
+
+def write_document_records(root: Path, session_id: str, records: list[dict[str, Any]]) -> Path:
+    """Store ``records`` as the ATIF v2 document of session ``session_id`` under ``root``.
+
+    The records are written as they are given, the ``meta`` record first: what
+    ``atif-sql ingest`` leaves for a session whose document it accepted.
+    """
+    from atif_duck.domain.artifacts import TRAJECTORY_ATIF_JSONL
+    from atif_duck.domain.session_documents import document_text
+
+    sdir = root / "sessions" / session_id
+    sdir.mkdir(parents=True, exist_ok=True)
+    (sdir / TRAJECTORY_ATIF_JSONL).write_text(document_text(records), encoding="utf-8")
+    meta = {**_meta(session_id), "agent": "atif", "source_files": [], "source_mtime_ns": None}
+    (sdir / "meta.json").write_text(json.dumps(meta, separators=(",", ":")))
+    return sdir
+
+
 # ---------------------------------------------------------------------------
 # A Codex session, in harbor's Codex shape (no dependency on atif-converter).
 # Shared by test_codex_views (which pins the SQL's reading of that shape) and
@@ -645,7 +697,7 @@ def corpus_root(tmp_path: Path) -> Path:
 # message in its equivalence corpus).
 # ---------------------------------------------------------------------------
 
-CODEX_SESSION_ID = "01a09182-2858-7f42-936b-7f027b341fdf"
+CODEX_SESSION_ID = "01000000-0000-7000-8000-000000000000"
 
 #: Codex's cache-creation spelling in ``metrics.extra`` — the one the Claude
 #: Code adapter does NOT use, which is why the steps view coalesces both.
@@ -660,7 +712,7 @@ def codex_trajectory() -> dict[str, Any]:
         "agent": {
             "name": "codex",
             "version": "0.154.0",
-            "model_name": "bedrock-native/global.openai.gpt-6-astra",
+            "model_name": "relay/global.openai.gpt-6-astra",
             # Codex writes ONE cwd string and a git STRUCT; Claude Code writes
             # sets under different keys. The sessions view reads both shapes.
             "extra": {
@@ -672,17 +724,17 @@ def codex_trajectory() -> dict[str, Any]:
         "steps": [
             {
                 "step_id": 1,
-                "timestamp": "2026-09-11T17:27:01.500Z",
+                "timestamp": "2026-09-11T12:00:01.500Z",
                 "source": "user",
                 "message": "read marker.txt",
                 "extra": {"source_uuids": ["msg_user_1"]},
             },
             {
                 "step_id": 2,
-                "timestamp": "2026-09-11T17:27:02.300Z",
+                "timestamp": "2026-09-11T12:00:02.300Z",
                 "source": "agent",
                 "message": "",
-                "model_name": "bedrock-native/global.openai.gpt-6-astra",
+                "model_name": "relay/global.openai.gpt-6-astra",
                 "tool_calls": [
                     {
                         "tool_call_id": "call_1",
@@ -706,10 +758,10 @@ def codex_trajectory() -> dict[str, Any]:
             },
             {
                 "step_id": 3,
-                "timestamp": "2026-09-11T17:27:03.000Z",
+                "timestamp": "2026-09-11T12:00:03.000Z",
                 "source": "agent",
                 "message": "marker-ok",
-                "model_name": "bedrock-native/global.openai.gpt-6-astra",
+                "model_name": "relay/global.openai.gpt-6-astra",
                 "metrics": {
                     "prompt_tokens": 1_100,
                     "completion_tokens": 8,
@@ -781,34 +833,34 @@ def codex_edges() -> list[dict[str, Any]]:
             "ts": ts,
             "is_sidechain": False,
             "is_compact_summary": compact,
-            "source_file": f"rollout-2026-09-11T17-27-01-{CODEX_SESSION_ID}.jsonl",
+            "source_file": f"rollout-2026-09-11T12-00-01-{CODEX_SESSION_ID}.jsonl",
             "tool_use_ids": tool_use_ids or [],
         }
 
     return [
-        edge("msg_dev_1", type_="developer", ts="2026-09-11T17:27:01.400Z", message_id="msg_dev_1"),
-        edge("msg_user_1", type_="user", ts="2026-09-11T17:27:01.500Z", message_id="msg_user_1"),
-        edge("rs_1", type_="reasoning", ts="2026-09-11T17:27:02.000Z"),
+        edge("msg_dev_1", type_="developer", ts="2026-09-11T12:00:01.400Z", message_id="msg_dev_1"),
+        edge("msg_user_1", type_="user", ts="2026-09-11T12:00:01.500Z", message_id="msg_user_1"),
+        edge("rs_1", type_="reasoning", ts="2026-09-11T12:00:02.000Z"),
         edge(
             "msg_agent_empty",
             type_="assistant",
-            ts="2026-09-11T17:27:02.100Z",
+            ts="2026-09-11T12:00:02.100Z",
             message_id="msg_agent_empty",
         ),
-        edge("fc_1", type_="function_call", ts="2026-09-11T17:27:02.200Z", tool_use_ids=["call_1"]),
+        edge("fc_1", type_="function_call", ts="2026-09-11T12:00:02.200Z", tool_use_ids=["call_1"]),
         edge(
             "response_item:L10",
             type_="function_call_output",
-            ts="2026-09-11T17:27:02.300Z",
+            ts="2026-09-11T12:00:02.300Z",
             tool_use_ids=["call_1"],
         ),
         edge(
             "msg_agent_final",
             type_="assistant",
-            ts="2026-09-11T17:27:03.000Z",
+            ts="2026-09-11T12:00:03.000Z",
             message_id="msg_agent_final",
         ),
-        edge("compacted:L17", type_="compacted", ts="2026-09-11T17:27:03.200Z", compact=True),
+        edge("compacted:L17", type_="compacted", ts="2026-09-11T12:00:03.200Z", compact=True),
     ]
 
 
@@ -849,7 +901,7 @@ def write_codex_session(root: Path, trajectory: dict[str, Any] | None = None) ->
             {
                 "session_id": session_id,
                 "source_mtime_ns": 1_789_000_000_000_000_000,
-                "source_files": [f"rollout-2026-09-11T17-27-01-{session_id}.jsonl"],
+                "source_files": [f"rollout-2026-09-11T12-00-01-{session_id}.jsonl"],
                 "harbor_version": "0.22.0",
                 "converter_version": "0.1.0",
                 "materialized_at": "2026-09-11T18:00:00Z",
@@ -861,8 +913,8 @@ def write_codex_session(root: Path, trajectory: dict[str, Any] | None = None) ->
     return session_dir
 
 
-# ``register_vss`` no longer installs the lance extension (that download at
-# query time was finding 4 of the MicroVM review), so the suite installs it
+# ``register_vss`` no longer installs the lance extension (a reading command
+# must not start a download at query time), so the suite installs it
 # once up front. A no-op where it is already present; a one-time download on a
 # fresh runner, exactly what every register() call used to do implicitly.
 # A public name on purpose: ``conftest.py`` re-exports this module with
@@ -967,6 +1019,14 @@ def shared_lake(corpus_root: Path, lakes_dir: Path) -> tuple[Path, Any]:
 def shared_lakes_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Where this run's shared lakes live."""
     return tmp_path_factory.mktemp("shared-lakes")
+
+
+#: The opening of the audit prompt these tests' installation names, and the rule
+#: that names it (what ``ATIF_SQL_AUTHOR_PREFIX_RULES`` holds): no built-in
+#: rule gives ``audit_prompt``, so a session is a ``turn_audit`` only under a
+#: configured one.
+AUDIT_PROMPT = "Audit this turn"
+AUDIT_RULES: tuple[tuple[str, str], ...] = (("audit_prompt", AUDIT_PROMPT),)
 
 
 def register_via(

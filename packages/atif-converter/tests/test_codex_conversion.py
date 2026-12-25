@@ -3,7 +3,7 @@
 """Pin the Codex conversion behavior our converter inherited from harbor 0.22.0.
 
 Every assertion here encodes a behavior EMPIRICALLY OBSERVED in harbor's Codex
-conversion at 0.22.0 (probed 2026-09-11 against 73 real rollouts under
+conversion at 0.22.0 (probed 2026-09-11 against rollouts codex-cli wrote under
 ``~/.codex/sessions`` plus the synthetic fixture in ``codex_fixtures.py``) and
 carried into our port (``atif_converter.domain.codex_conversion``) on purpose.
 The parity oracle holds the port to that behavior; these tests say what the

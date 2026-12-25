@@ -18,13 +18,13 @@ from typing import Any
 import pytest
 from cli_fixtures import to_legacy_layout, write_synthetic_session
 from test_lake_cli import _append_turn
-from test_storage_layout_cli import NEW_LAYOUT, PANEL_QUERIES
+from test_storage_layout_cli import PANEL_QUERIES, SLIMMED_OLD_LAYOUT
 
-from atif_analytics.infrastructure.corpus_reader import TrajectoryFileSource
 from atif_cli.app import materialize, query, status
 from atif_cli.corpus import slim
 from atif_cli.errors import EXIT_CODES
 from atif_cli.lake import rebuild, verify
+from atif_cli.lake_sessions import StagedSessionSource
 
 SESSION_A = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 SESSION_B = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -107,12 +107,21 @@ def test_a_dry_run_changes_nothing_and_predicts_the_bytes(
         assert acted[key] == row[key], key
 
 
+def _bounds_and_steps(corpus: Path) -> tuple[Any, Any]:
+    """What ``analyze`` reads of a corpus with no lake: every session's bounds and its steps."""
+    source = StagedSessionSource.open(corpus)
+    try:
+        bounds = source.session_bounds()
+        return bounds, source.load_steps(sorted(bounds))
+    finally:
+        source.close()
+
+
 def test_slim_keeps_every_answer_the_lake_and_the_analytics_bounds(
     legacy_corpus: Path, source_root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     answers = _answers(legacy_corpus, capsys)
-    bounds = TrajectoryFileSource(legacy_corpus).session_bounds()
-    steps = TrajectoryFileSource(legacy_corpus).load_steps(sorted(bounds))
+    bounds, steps = _bounds_and_steps(legacy_corpus)
 
     code, report = _run(slim, capsys, corpus_root=[legacy_corpus], dry_run=False)
     assert code == 0, report
@@ -121,11 +130,10 @@ def test_slim_keeps_every_answer_the_lake_and_the_analytics_bounds(
     assert row["bytes_after"] < row["bytes_before"]
     for session_id in (SESSION_A, SESSION_B):
         session_dir = legacy_corpus / "sessions" / session_id
-        assert sorted(p.name for p in session_dir.iterdir()) == NEW_LAYOUT
+        assert sorted(p.name for p in session_dir.iterdir()) == SLIMMED_OLD_LAYOUT
 
     assert _answers(legacy_corpus, capsys) == answers
-    assert TrajectoryFileSource(legacy_corpus).session_bounds() == bounds
-    assert TrajectoryFileSource(legacy_corpus).load_steps(sorted(bounds)) == steps
+    assert _bounds_and_steps(legacy_corpus) == (bounds, steps)
     assert _run(verify, capsys, corpus_root=[legacy_corpus])[0] == 0
     status(source_root=source_root, corpus_root=legacy_corpus, fmt="json")  # type: ignore[arg-type]
     assert _json(capsys)["layout"]["legacy_sessions"] == 0
@@ -172,12 +180,12 @@ def test_without_a_lake_it_compresses_but_keeps_the_parquet(
 def test_a_session_that_differs_from_its_lake_rows_keeps_the_parquet(
     legacy_corpus: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The verify must read the trajectory: its parquet still matches the lake."""
+    """The verify reads the trajectory, never the parquet, which still matches the lake."""
     path = legacy_corpus / "sessions" / SESSION_B / "trajectory.json"
     trajectory = json.loads(path.read_text())
     trajectory["steps"] = trajectory["steps"][:-1]
     path.write_text(json.dumps(trajectory, separators=(",", ":")) + "\n")
-    assert _run(verify, capsys, corpus_root=[legacy_corpus])[0] == 0
+    assert _run(verify, capsys, corpus_root=[legacy_corpus])[0] == EXIT_CODES["lake_mismatch"]
     code, report = _run(slim, capsys, corpus_root=[legacy_corpus], dry_run=False)
     assert code == EXIT_CODES["lake_mismatch"]
     (row,) = report["corpora"]
