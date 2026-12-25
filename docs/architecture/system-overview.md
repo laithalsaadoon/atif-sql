@@ -198,10 +198,10 @@ structure, not separate installs: one wheel carries all seven (`site/authored/ho
 | `atif-analytics` | The pipelines `analyze` runs: classify, conflicts, friction, perceived, narrate, and review (`packages/atif-analytics/src/atif_analytics/application/analyze.py:59`) |
 | `atif-cli` | The `atif-sql` command, which wires the others together (`packages/atif-cli/src/atif_cli/app.py:145`) |
 
-The direction of the imports is enforced. `[tool.importlinter]` (`pyproject.toml:585`) declares
+The direction of the imports is enforced. `[tool.importlinter]` (`pyproject.toml:579`) declares
 an independence contract that forbids `atif-converter`, `atif-corpus`, `atif-duck`,
-`atif-models`, and `atif-embed` from importing each other (`:638`), and a forbidden contract
-that limits `atif-analytics` to `atif-models` alone among the members (`:643`). `atif-cli` is
+`atif-models`, and `atif-embed` from importing each other (`:632`), and a forbidden contract
+that limits `atif-analytics` to `atif-models` alone among the members (`:637`). `atif-cli` is
 the one composition root. It registers the commands (`packages/atif-cli/src/atif_cli/app.py:159-171`)
 and imports its siblings inside command bodies (`:885`, `:3083-3088`, `:3474`), so `atif-sql schema`
 loads none of the analytics or vector stack.
@@ -259,9 +259,9 @@ flowchart LR
 | Compression | `zstandard>=0.25.0` | `packages/atif-corpus/pyproject.toml:22` |
 | Validation | `pydantic>=2.13.2` | `packages/atif-converter/pyproject.toml:23` |
 | Logging | `loguru>=0.7.3` | `packages/atif-corpus/pyproject.toml:19` |
-| Lint and format | ruff, `select = ["ALL"]` | `pyproject.toml:224` |
-| Architecture gate | import-linter contracts | `pyproject.toml:585` |
-| Tests | pytest, `testpaths = ["packages/*/tests", "fuzz", "conformance/tests"]` | `pyproject.toml:509` |
+| Lint and format | ruff, `select = ["ALL"]` | `pyproject.toml:218` |
+| Architecture gate | import-linter contracts | `pyproject.toml:579` |
+| Tests | pytest, `testpaths = ["packages/*/tests", "fuzz", "conformance/tests"]` | `pyproject.toml:503` |
 | Conformance | `mise run conformance`, a development tool that runs sessions through the whole chain and reports where an upstream format moved; no wheel carries it | `mise.toml:898`, `CONFORMING.md:1` |
 | Definition of done | `mise run check` | `mise.toml:247` |
 
