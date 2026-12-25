@@ -352,6 +352,32 @@ def test_the_setting_is_a_json_array_of_pairs(monkeypatch: pytest.MonkeyPatch) -
         LakeSettings()
 
 
+@pytest.mark.parametrize("value", ["", "  "])
+def test_an_empty_setting_is_no_rules(value: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``ATIF_SQL_AUTHOR_PREFIX_RULES=`` reads as the unset variable does."""
+    from atif_duck.infrastructure.lake_settings import LakeSettings
+
+    monkeypatch.setenv("ATIF_SQL_AUTHOR_PREFIX_RULES", value)
+    assert LakeSettings().author_prefix_rules == ()
+
+
+@pytest.mark.parametrize("value", ["garbage", '[["audit_prompt", "Audit this turn"'])
+def test_a_setting_that_is_not_json_is_a_validation_error(
+    value: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Text that is not JSON is refused like a value of the wrong shape, and says the shape."""
+    from pydantic import ValidationError
+
+    from atif_duck.infrastructure.lake_settings import LakeSettings
+
+    monkeypatch.setenv("ATIF_SQL_AUTHOR_PREFIX_RULES", value)
+    with pytest.raises(
+        ValidationError, match=r"a JSON array of \[author, prefix\] pairs"
+    ) as refused:
+        LakeSettings()
+    assert refused.value.errors()[0]["loc"] == ("author_prefix_rules",)
+
+
 def test_interrupts_are_harness() -> None:
     by_prefix = {p: a for a, p in AUTHOR_PREFIX_RULES}
     for prefix in INTERRUPT_PREFIXES:

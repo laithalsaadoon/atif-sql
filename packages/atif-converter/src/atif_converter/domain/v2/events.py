@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -60,11 +61,13 @@ REASON_CONTINUATION: Final = "continuation"
 def utc_timestamp(value: object) -> str | None:
     """``value`` as an RFC 3339 timestamp with an offset, or ``None`` when it is not a time.
 
-    A string that already states its offset (a trailing ``Z`` or ``+hh:mm``)
-    comes back as written, so the raw record's own precision is kept. A string
-    with no offset is read as UTC, which is what both agents mean by one. A
-    number is seconds since the epoch. ATIF v2 refuses a timestamp without an
-    offset.
+    A string that is one already (a date, ``T``, a time to the second, an
+    offset ``Z`` or ``+hh:mm``) comes back as written, so the raw record's
+    own precision is kept. A string with no offset is read as UTC, which is
+    what both agents mean by one. Any other time ``datetime`` reads (a space
+    for the ``T``, a time with no colons, an offset with seconds) is stated
+    again in UTC. A number is seconds since the epoch. ATIF v2 refuses every
+    other form, and the SDK then consolidates nothing of the session.
     """
     if isinstance(value, bool):
         return None
@@ -73,6 +76,13 @@ def utc_timestamp(value: object) -> str | None:
     if isinstance(value, str) and value.strip():
         return _from_text(value.strip())
     return None
+
+
+#: The form of an RFC 3339 timestamp, the one the SDK's reader takes: up to nine
+#: fractional digits, and an offset of ``Z`` or hours and minutes.
+_RFC_3339: Final = re.compile(
+    r"\d{4}-\d\d-\d\d[Tt]\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:[Zz]|[+-]\d\d:\d\d)", re.ASCII
+)
 
 
 def _from_epoch(seconds: float) -> str | None:
@@ -88,7 +98,14 @@ def _from_text(text: str) -> str | None:
         moment = datetime.fromisoformat(parseable)
     except ValueError:
         return None
-    return text if moment.tzinfo is not None else _stamp(moment.replace(tzinfo=UTC))
+    if moment.tzinfo is None:
+        return _stamp(moment.replace(tzinfo=UTC))
+    if _RFC_3339.fullmatch(text):
+        return text
+    try:
+        return _stamp(moment.astimezone(UTC))
+    except OverflowError:
+        return None
 
 
 def _stamp(moment: datetime) -> str:

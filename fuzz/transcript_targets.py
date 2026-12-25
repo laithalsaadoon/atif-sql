@@ -21,14 +21,16 @@ snapshot re-check.
 
 THE CONTRACT. The converter's application layer surfaces only
 :class:`~atif_converter.domain.errors.DomainError` subtypes (an empty session,
-a non-UTF-8 file, a converter failure classified at the seam, an events stream
-the SDK cannot consolidate), and that is the documented rejection of bad input
-that atif-cli's ``RealConverter`` relies on to record a per-session failure and
-move on. Any other exception escapes the target and is a finding. So is a
-document the SDK's validator has an ERROR for: the emitters wrote every event
-of it, and the adapter would refuse the session, which then has no rows. Only
-a rule in :data:`INPUT_REFUSALS` passes as a :class:`DocumentRefused`. A
-conversion that succeeds must also hand the corpus writer what it can store:
+a non-UTF-8 file, a converter failure classified at the seam), and that is the
+documented rejection of bad input that atif-cli's ``RealConverter`` relies on
+to record a per-session failure and move on. Any other exception escapes the
+target and is a finding. So is a document the SDK's validator has an ERROR
+for: the emitters wrote every event of it, and the adapter would refuse the
+session, which then has no rows. Only a rule in :data:`INPUT_REFUSALS` passes
+as a :class:`DocumentRefused`. An events stream the SDK cannot consolidate is
+a finding for the same reason, one stage earlier, though the use case raises
+it as a ``DomainError`` (:func:`_fail_if_not_consolidated`). A conversion that
+succeeds must also hand the corpus writer what it can store:
 
 - ATIF v2: both documents are strict JSON Lines (one object a line, no
   ``NaN`` or ``Infinity``) that open with a ``meta`` record, every later record
@@ -40,7 +42,9 @@ conversion that succeeds must also hand the corpus writer what it can store:
   no step falls out of the session's numbered list by accident
   (:func:`unnumbered_steps`): the step-level relations read the steps that
   state their number, so a step with text or an action and no number is in
-  none of them.
+  none of them. Nor does a step marked as a copy hold what the session's own
+  steps do not (:func:`copies_that_hold_their_own`): those relations do not
+  read a copy.
 - ATIF v1: the trajectory encodes as JSON with the writer's encoder.
 - Both: the loss report encodes, every edges and events line decodes to one
   JSON object, and every lifted attachment's bytes hash to the sha256 it is
@@ -90,7 +94,11 @@ from atif_converter.application.emit_codex import emit_codex_v2
 from atif_converter.domain.errors import ConversionError, DomainError
 from atif_converter.domain.v2 import AGENT_CODEX, EXTENSION_NAMESPACE, STEP_SESSION_STEP_ID
 from atif_converter.infrastructure import raw_records
-from atif_converter.infrastructure.atif_sdk import SEVERITY_ERROR, validate_document
+from atif_converter.infrastructure.atif_sdk import (
+    SEVERITY_ERROR,
+    ConsolidationError,
+    validate_document,
+)
 from atif_converter.infrastructure.source_archive import ARCHIVE_SUFFIX, SourceArchiveWriter
 
 if TYPE_CHECKING:
@@ -348,6 +356,70 @@ def unnumbered_steps(records: Iterable[dict[str, Any]]) -> list[str]:
     return found
 
 
+def _event_ids(step: dict[str, Any]) -> list[object]:
+    """The id of every event a step was made of, its actions' included."""
+    ids: list[object] = list(step.get("event_ids") or [])
+    for action in step.get("actions") or []:
+        ids.extend(action.get("event_ids") or [])
+    return ids
+
+
+def copies_that_hold_their_own(records: Iterable[dict[str, Any]]) -> list[str]:
+    """Each step marked as a copy of a trajectory of the document that holds an event of no own step.
+
+    ``records`` are the records of a trajectories document. Where a record
+    continues from an earlier one, the consolidator makes a sibling
+    trajectory of what was written since and gives it the steps before that
+    point marked as copies (``original_trajectory_id``) of the trajectory
+    they were written to. A copy holds what that trajectory's step held, so
+    each of its events is an event of a step that is no copy. A copy with
+    any other event holds text, a call or a result that is in no step of the
+    session's own, and so in no row of the step-level relations. A step
+    marked as a copy of a thread outside the document (the history a Codex
+    fork copied from its parent) is not held to this.
+    """
+    trajectories: set[object] = set()
+    own: set[object] = set()
+    copies: list[tuple[object, dict[str, Any]]] = []
+    for record in records:
+        if record.get("type") == "trajectory":
+            trajectories.add(record.get("trajectory_id"))
+        step = record.get("step") if record.get("type") == "step" else None
+        if not isinstance(step, dict):
+            continue
+        if step.get("original_trajectory_id") is None:
+            own.update(_event_ids(step))
+        else:
+            copies.append((record.get("trajectory_id"), step))
+    found: list[str] = []
+    for trajectory_id, step in copies:
+        if step.get("original_trajectory_id") not in trajectories:
+            continue
+        added = [event_id for event_id in _event_ids(step) if event_id not in own]
+        if added:
+            found.append(
+                f"step {step.get('step_id')} of {trajectory_id}, a copy of "
+                f"{step.get('original_trajectory_id')}, holds {added[:3]}"
+            )
+    return found
+
+
+def _fail_if_not_consolidated(rejection: BaseException) -> None:
+    """Fail when a use case's rejection is the SDK refusing to consolidate the emitter's events.
+
+    The emitters write every event of the stream the SDK consolidates, so a
+    stream it cannot consolidate is their defect and no verdict on the
+    input: the session converts to nothing and has no rows. The Codex use
+    case raises it as the cause of its own ``ConversionError``.
+    """
+    cause: BaseException | None = rejection
+    while cause is not None:
+        if isinstance(cause, ConsolidationError):
+            msg = f"the SDK cannot consolidate the events the emitter wrote: {cause}"
+            raise InvariantViolation(msg) from rejection
+        cause = cause.__cause__
+
+
 def _check_v2(
     conversion: V2Conversion, report: LossReport, archive: SourceArchiveWriter, main: Path
 ) -> None:
@@ -371,6 +443,10 @@ def _check_v2(
             left_out = unnumbered_steps(records)
             if left_out:
                 msg = f"a step with text or an action states no session number: {left_out[:3]}"
+                raise InvariantViolation(msg)
+            held = copies_that_hold_their_own(records)
+            if held:
+                msg = f"a step marked as a copy holds an event of no own step: {held[:3]}"
                 raise InvariantViolation(msg)
     refused = [
         str(finding)
@@ -433,8 +509,8 @@ def claude_code_one_input(data: bytes, workdir: Path | None = None) -> None:
     try:
         conversion, report = emit_claude_code_v2(session_jsonl, archive=archive)
         check_stored(conversion, report, archive, session_jsonl)
-    except EXPECTED_REJECTIONS:
-        pass
+    except EXPECTED_REJECTIONS as rejection:
+        _fail_if_not_consolidated(rejection)
     try:
         result, report = convert_and_audit(session_jsonl)
     except EXPECTED_REJECTIONS:
@@ -448,8 +524,8 @@ def _codex_rollout(rollout: Path, workdir: Path | None, name: str) -> None:
     try:
         conversion, report = emit_codex_v2(rollout, archive=archive)
         check_stored(conversion, report, archive, rollout)
-    except EXPECTED_REJECTIONS:
-        pass
+    except EXPECTED_REJECTIONS as rejection:
+        _fail_if_not_consolidated(rejection)
     try:
         result, report = convert_codex_and_audit(rollout)
     except EXPECTED_REJECTIONS:

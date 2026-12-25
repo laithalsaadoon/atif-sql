@@ -562,12 +562,12 @@ forbids the import (`packages/atif-corpus/src/atif_corpus/domain/agents.py:25`).
 
 The converter has two use cases per agent. The ATIF v2 ones write what the corpus stores:
 `emit_claude_code_v2`
-(`packages/atif-converter/src/atif_converter/application/emit_claude_code.py:217`) and
-`emit_codex_v2` (`packages/atif-converter/src/atif_converter/application/emit_codex.py:124`) map
+(`packages/atif-converter/src/atif_converter/application/emit_claude_code.py:221`) and
+`emit_codex_v2` (`packages/atif-converter/src/atif_converter/application/emit_codex.py:128`) map
 a session's raw records to the events of one ATIF v2 events document, and `build_documents` has
 the official `atif` SDK consolidate the events into the trajectories document and validate it
-(`packages/atif-converter/src/atif_converter/application/v2_conversion.py:217`). Each returns a
-`V2Conversion` (`:52`) paired with a loss report, and the loss report is also an `extension`
+(`packages/atif-converter/src/atif_converter/application/v2_conversion.py:218`). Each returns a
+`V2Conversion` (`:53`) paired with a loss report, and the loss report is also an `extension`
 record of the document. The ATIF v1 use cases, described next, are tested against harbor, and
 neither `materialize` nor `convert` calls them.
 
@@ -684,18 +684,18 @@ a dev dependency, for the identity test only.
   (`packages/atif-converter/src/atif_converter/infrastructure/source_archive.py:81`).
 - `packages/atif-converter/src/atif_converter/domain/schema_version.py`: `CONVERTER_SCHEMA_VERSION`,
   the value a session's `meta.json` records and a different running value makes stale
-  (`packages/atif-converter/src/atif_converter/domain/schema_version.py:394`).
+  (`packages/atif-converter/src/atif_converter/domain/schema_version.py:420`).
 - `packages/atif-converter/src/atif_converter/application/convert_and_audit.py`: the use
   case (`packages/atif-converter/src/atif_converter/application/convert_and_audit.py:284`) and its
   refusal on any mid-window mutation (`:263`).
 - `packages/atif-converter/src/atif_converter/application/emit_claude_code.py` and
   `packages/atif-converter/src/atif_converter/application/emit_codex.py`: the ATIF v2 use cases,
   each with the same refusal on any mid-window mutation
-  (`packages/atif-converter/src/atif_converter/application/emit_claude_code.py:191`,
-  `packages/atif-converter/src/atif_converter/application/emit_codex.py:107`).
+  (`packages/atif-converter/src/atif_converter/application/emit_claude_code.py:195`,
+  `packages/atif-converter/src/atif_converter/application/emit_codex.py:111`).
 - `packages/atif-converter/src/atif_converter/application/v2_conversion.py`: `V2Conversion`, what
   one ATIF v2 conversion yields, and `build_documents`, the step both emitters end with
-  (`packages/atif-converter/src/atif_converter/application/v2_conversion.py:52`, `:217`).
+  (`packages/atif-converter/src/atif_converter/application/v2_conversion.py:53`, `:218`).
 - `packages/atif-converter/src/atif_converter/domain/v2/`: the pure maps from an agent's raw
   records to ATIF v2 events (`claude_code.py`, `codex.py`), and in its `__init__.py` the names
   of the members written under `extensions["io.github.laithalsaadoon.atif-sql"]` for what

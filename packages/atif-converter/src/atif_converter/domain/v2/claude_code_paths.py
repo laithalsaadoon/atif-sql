@@ -26,7 +26,11 @@ picture of the stream the consolidator builds from it:
   are never an abandoned path (parallel calls answer in any order), and
   neither are other records of the response the new record belongs to, nor
   the records the harness injected (*quiet* steps: see
-  :mod:`atif_converter.domain.v2.claude_code`).
+  :mod:`atif_converter.domain.v2.claude_code`);
+* no branch is taken after an event in :attr:`TrajectoryPath.linear_after`:
+  the events the consolidator showed to be inside a step that the records
+  written since had added to. A step that continues from one of them is
+  written after the head.
 
 The same object holds the rule for step times. ATIF's validator reports a
 step whose ``start_time`` is earlier than the previous step's in its
@@ -70,6 +74,8 @@ class Placement(NamedTuple):
 class TrajectoryPath:
     """The events written for one trajectory, as a tree with one live path."""
 
+    #: The events no branch is taken after.
+    linear_after: frozenset[str] = frozenset()
     #: Each event's predecessor, for every event of every path.
     _previous: dict[str, str | None] = field(default_factory=dict)
     #: The live path in order, and each of its events' position on it.
@@ -156,7 +162,12 @@ class TrajectoryPath:
 
     def branch_target(self, parent: str | None, response: str | None = None) -> str | None:
         """The event a step that continues from ``parent`` would branch after, or ``None``."""
-        if parent is None or parent == self.head or parent not in self._previous:
+        if (
+            parent is None
+            or parent == self.head
+            or parent not in self._previous
+            or parent in self.linear_after
+        ):
             return None
         position = self._position.get(parent)
         if position is None:
