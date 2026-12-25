@@ -327,7 +327,10 @@ History:
   number. A ``message.id`` that is not a string names its response by its
   text, to the numbered list and to the emitter alike. A record with no
   ``uuid`` in a subagent's transcript has an event id that names its
-  trajectory, so no two records of a session share one. A record that
+  trajectory, so no two records of a session share one. An assistant
+  record with no ``message.id`` states ``reasoning_tokens`` always (0 when
+  its usage has none), because the consolidator can add it to the step of
+  the record before it. A record that
   continues from an earlier one starts no sibling trajectory when the
   records written since had added to that earlier record's step: it is
   written after the last one, and the step stays one step of the session's

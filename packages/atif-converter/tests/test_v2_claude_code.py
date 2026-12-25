@@ -22,9 +22,11 @@ from v2_claude_code_fixtures import (
     READ_PNG,
     SESSION_ID,
     Document,
+    Log,
     Session,
     at,
     read_document,
+    text,
 )
 
 from atif_converter.application.emit_claude_code import emit_claude_code_v2
@@ -467,6 +469,38 @@ class TestMetrics:
         assert metrics["cost_usd"] > 0
         assert ours(metrics)["usage"]["service_tier"] == "standard"
         assert ours(metrics)["price_source"] == "litellm_estimate"
+
+    def test_a_record_with_no_message_id_leaves_no_reasoning_count_of_the_one_before_it(
+        self, tmp_path: Path
+    ) -> None:
+        """The consolidator adds the second record to the first one's step, member by member.
+
+        The first states a reasoning count and the second none: left unsaid,
+        the first one's count would stand beside the second one's output
+        count, and the validator refuses a step that reasons more than it
+        writes.
+        """
+        log = Log()
+        log.user("u1", 1, "go")
+        counts = (
+            {
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "output_tokens_details": {"thinking_tokens": 1},
+            },
+            {"input_tokens": 10, "output_tokens": 0},
+        )
+        for number, tokens in enumerate(counts, start=1):
+            loose = log.assistant(
+                f"a{number}", 1 + number, [text(f"part {number}")], message_id="unused", stop=None
+            )
+            del loose["message"]["id"]
+            loose["message"]["usage"] = tokens
+        document, conversion, _ = convert(Session(main=log.records), tmp_path)
+        assert strict_findings(conversion.trajectories_document) == ()
+        _, step = document.step_of("a1")
+        assert step["event_ids"] == ["a1", "a2"]
+        assert (step["metrics"]["output_tokens"], step["metrics"]["reasoning_tokens"]) == (0, 0)
 
     def test_the_session_totals_are_the_sum_over_responses(self, tmp_path: Path) -> None:
         document, _, _ = convert(FIXTURES["subagent_with_sidecar"](), tmp_path)

@@ -693,5 +693,7 @@ def test_fuzzer_crash_stays_fixed(name: str, crash: Path, tmp_path: Path) -> Non
     sibling trajectory as a copy, with the second output in no step of the session's own.
     Two Claude Code records with no ``uuid``, each at the same place of its own transcript,
     had one event id, so the step of one came out of the consolidation with no number.
+    A Claude Code record with no ``message.id`` and no reasoning count, added to the step
+    of a record that states one, left a step that reasons more than it writes.
     """
     TARGETS[name](crash.read_bytes(), tmp_path)

@@ -57,7 +57,7 @@ Sources, in dispatch order:
 - converter: for Claude Code,
   `packages/atif-converter/src/atif_converter/application/emit_claude_code.py:221` over the
   pure map to ATIF v2 events at
-  `packages/atif-converter/src/atif_converter/domain/v2/claude_code.py:1361`. For
+  `packages/atif-converter/src/atif_converter/domain/v2/claude_code.py:1375`. For
   Codex, `packages/atif-converter/src/atif_converter/application/emit_codex.py:128` over
   `packages/atif-converter/src/atif_converter/domain/v2/codex.py:1534`, with a compressed
   rollout decoded at `packages/atif-converter/src/atif_converter/infrastructure/raw_records.py:329`.

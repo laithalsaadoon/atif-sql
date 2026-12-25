@@ -966,6 +966,10 @@ class _Emitter:
             metrics = metrics_of(usage, model["name"] if model is not None else None)
             if message_id is not None:
                 walk.metered.add(message_id)
+            elif metrics is not None:
+                # The consolidator can add this record to the step of the record before it,
+                # and a count this one leaves unsaid would stay beside its output count.
+                metrics.setdefault("reasoning_tokens", 0)
         if not (parts or actions or metrics or stop):
             return None
         extensions = ours(self._response_members(walk, record, message, raw_stop)) or {}
