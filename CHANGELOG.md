@@ -1,3 +1,211 @@
+## v0.13.0 (2026-12-25)
+
+### BREAKING CHANGE
+
+- the wheel requires the `atif` SDK at one exact release,
+`atif[pydantic]==2.0.0`, where 0.12.0 required no `atif`. `uv tool install
+atif-sql` gives atif-sql an environment of its own and is unaffected. An
+environment that holds atif-sql as a library, or for its `atif.adapters`
+entry points, beside a package that needs another `atif` release does not
+resolve. CONTRIBUTING.md, under "What the exact pin costs, and who pays",
+says how to hold both.
+- a session converted again keeps its step numbers except
+in two input shapes, which lose one number and no text or call. A Codex
+message that is not the assistant's, written between a call and that
+call's output: the call is under its response's step, so
+`tool_calls.step_id` and `tool_results.step_id` read that step's number,
+and no step states the number 0.12.0 gave the call's own step. Two
+Claude Code assistant records with no `message.id` that continue from
+one record: the step-level relations read both under the first one's
+number, their texts joined by a blank line. Claude Code writes a
+`message.id`, and with one each record keeps its number.
+- 0.12.0 has a built-in rule for one audit prompt and
+ignores ATIF_SQL_AUTHOR_PREFIX_RULES. After the upgrade, with the
+variable unset, a session that such a prompt opens is a `one_shot_job`:
+`find`, `sessions` and `search` list it by default and `analyze` reads
+it as a job. Set the variable to the opening of your own audit prompt
+before upgrading, in the crontab and the shell, for example
+ATIF_SQL_AUTHOR_PREFIX_RULES='[["audit_prompt", "Audit the turn below"]]',
+and those sessions keep the kind `turn_audit`.
+- no built-in rule assigns the `audit_prompt` author class. A
+store that relied on it sets ATIF_SQL_AUTHOR_PREFIX_RULES to name its own
+prefix.
+- no built-in rule gives `audit_prompt` any more, so with
+the variable unset no session is a `turn_audit`. An installation whose
+audit hook opens its prompt with a fixed sentence sets
+ATIF_SQL_AUTHOR_PREFIX_RULES='[["audit_prompt", "<that opening>"]]'
+wherever it runs atif-sql (the shell and the crontab), and its sessions
+keep the kinds they had.
+- the corpus stores `trajectory.atif.jsonl.zst` in place of
+`trajectory.json.zst`, CONVERTER_SCHEMA_VERSION is 21 and the lake schema
+version is 2, so every session converts again and the lake rebuilds on the
+next `materialize`. ATIF v1 is available on demand with `export --to atif-v1`.
+- a converted session's stored document is
+`trajectory.atif.jsonl.zst`. `status` no longer reports `query path`,
+`columnar_sessions` or `json_sessions`, and `examples --requires lake` is
+gone: the spine views hold rows on both read paths. For a session converted
+again, a tool result's `content` no longer ends in `[stdout]`, `[metadata]`
+and `[error]` blocks, a compaction and an API error are `system` steps, a
+call the log holds no result for has no `tool_results` row, a record with no
+timestamp reads as the epoch, `steps.source_uuids` lists the step's own
+records and not its tool results', and `sessions.trajectory_path` names
+`trajectory.atif.jsonl`.
+- the lake's schema version is 2. A lake an earlier release
+wrote is stale: the next `materialize` rebuilds it from the corpus, as
+`lake rebuild` does, and `query` reads the per-session files until then.
+No corpus file changes.
+- on the bedrock host a Claude call goes to
+<bedrock-runtime endpoint>/anthropic/v1/messages. An endpoint the AWS
+configuration names in place of the public one (AWS_ENDPOINT_URL_BEDROCK_RUNTIME,
+a VPC endpoint's policy, a gateway) has to serve that path. The AWS user
+guide names no IAM action for the route; the calls made while building this
+ran under a role with broad Bedrock access.
+- the model behind two sizes and the default reviewer are
+the 5.6 models. With no model setting, review calls claude-sonnet-5-6 on
+the bedrock and anthropic hosts, and with ATIF_SQL_LLM_FAMILY=anthropic the
+perceived stage calls claude-opus-5-6. On Amazon Bedrock the account needs
+access to those models, and for claude-opus-5-6 the aws_review data
+retention mode or an approval for zero data retention; on the anthropic
+host claude-opus-5-6 needs 30-day retention or that approval too.
+ATIF_SQL_LLM_MODEL_REVIEW=claude-sonnet-5-5 and
+ATIF_SQL_LLM_MODEL_PERCEIVED=claude-opus-5-5 name the 5.5 models.
+
+### Feat
+
+- **duck**: take the audit prompt's opening from ATIF_SQL_AUTHOR_PREFIX_RULES
+- read, write and store ATIF v2 (#160)
+- **conformance**: verify Codex 0.180.0 and record a rollout whose images are stored elsewhere
+- **converter**: name the images a Codex rollout keeps outside it
+- **conformance**: classify two Codex usage shapes and show four more shapes in the fixtures
+- **cli**: `status` counts the sessions still stored as an ATIF v1 trajectory
+- **corpus**: record the atif SDK release each session is stored with
+- **converter**: keep a Codex step's own record time when its start is restated
+- store each session as its ATIF v2 document and read it through one loader
+- **duck**: read the converter's extension members in the compatibility relations
+- **converter**: give a shell command's overlay the working directory of the environment it names
+- **conformance**: hold the ATIF v2 emitters to the official atif adapters
+- **conformance**: watch the atif SDK on PyPI as a fourth upstream
+- **converter**: type the calls the SDK's table leaves untyped, with the lake's rule table
+- **converter**: map a Codex rollout to ATIF v2 events
+- **converter**: map a Claude Code session to ATIF v2 events
+- **converter**: add the shared half of the ATIF v2 output and register two SDK adapters
+- **cli**: ingest ATIF documents from any producer
+- **duck**: make the ATIF v2 spine the lake's base tables
+- **duck**: load any ATIF document into spine rows with nothing dropped
+- **duck**: vendor ATIF v2's warehouse projection and generate its DuckDB DDL
+- **models**: call Claude on Amazon Bedrock through bedrock-runtime's Messages API route
+- **models**: make Claude Sonnet 5.6 and Opus 5.6 the medium and large Claude models
+- **cli**: have the guide say when to look, and where stories and findings are read
+
+### Fix
+
+- **deps**: take domutils 4.1.2 and parse5 8.1.1 in the docs site (#164)
+- refuse malformed author rules as a usage error, and close two fuzz blind spots (#179)
+- **converter**: state a reasoning count on every record with no message.id
+- **converter**: fix three defects that two stricter fuzz checks find
+- **converter**: number a Claude Code response whose message.id is not a string
+- **duck**: rebuild a text index whose kinds a built-in audit rule gave
+- **duck**: refuse author prefix rules that are not JSON as a usage error
+- keep fixtures synthetic, and take the audit prompt's opening from a setting (#177)
+- keep every step with text or a call in the step-level relations, and read past one unreadable document (#175)
+- **converter**: number a Claude Code result with no call by its call
+- **converter**: note the step keys of every event of a Claude Code response
+- **converter**: give a script's call its script's number when the script's output states it
+- **duck**: stop on an unread document only where the lake holds its rows
+- **converter**: give a Codex rollout that names itself as its parent no parent
+- **converter**: number a step by the records the consolidator made it of
+- **converter**: pair a Codex token_count that matches no record with the oldest waiting one
+- **converter**: keep the step of a Codex response whose usage record is written twice
+- **conformance**: read a part's text and tokens in its step, as the loader does
+- **duck**: keep a session's lake rows when its stored document cannot be read
+- **duck**: read a step written as several steps as one step
+- **converter**: a Claude Code type that is not a string is no set key
+- **converter**: pair a Codex token_count with its own usage record
+- **conformance**: accept the user steps of a command a person ran, as the emitter's decision
+- **conformance**: list the records a Codex compaction and error become a step from as converted
+- **cli**: `export` refuses a stored document whose file is cut short
+- **conformance**: the backward-clock entry says the record's own time is kept
+- **converter**: keep the record's time on a step an output with no call opens
+- **converter,conformance**: tell a Codex harness fragment the way the Codex source does
+- **conformance**: verify Claude Code 2.1.357
+- **conformance**: mark U+0085 as a line boundary, and show the Codex adapter dropping such a record
+- **conformance**: accept a difference only when this side's value is the one the log states
+- **conformance**: compare a session the emitter calls empty with the official output
+- **cli**: `export --to atif-events` says when the events are not the stored document's
+- **cli**: `read --uuid` finds the step for a record that repeats a tool result
+- **cli**: a stored session a read without the lake cannot stage is named, with exit 65
+- **conformance**: point the shapes rows at the v2 emitters and report a v1 use case that raises
+- **cli**: the ATIF v1 export keeps which calls failed and names each loss
+- **converter**: the SDK adapters write the stored document and fail in one line
+- **converter**: let a Codex token_count end a response that no usage record ends
+- **converter**: give two Codex helpers and three tests the types the checkers ask for
+- **converter**: mark the steps a Codex fork copied from its parent thread
+- **converter**: make a step of each Codex compaction, whichever record holds it
+- **converter**: let a second output fail a Codex call
+- **converter**: close a Codex script left unanswered when its turn ends
+- **converter**: stop reading a cost from a Codex token_count
+- **converter**: add Codex reasoning tokens a usage block counts outside its output
+- **converter**: let a Codex token_count end no call once usage records exist
+- **converter**: count a Codex token_count that follows no modeled item
+- **converter**: end a Codex model call at a user or system step and at a tool output
+- **converter**: call a Codex user message the harness's only for the elements Codex writes
+- **converter**: keep Codex text holding a non-finite number as text
+- **converter,duck**: keep a step's number and key when its session is converted again
+- **converter**: make one trajectory of each inline sidechain that names no agent
+- **converter**: write a document as strict JSON whatever a record holds
+- **ingest**: read a stored document's records at line feeds only
+- **ingest**: report a failed lake write first, and count the sessions the lake took
+- **duck**: refuse a stored document that is cut short, and read one of several frames
+- **duck**: read a subagent's depth and parent agent from lineage
+- **duck**: do not count a copied step twice when the copy states no cost
+- **duck**: make a step's key unique in its corpus and a session's keys injective
+- **ingest**: take turns on a corpus lock so two runs keep each other's sessions
+- **duck**: join a call to its result inside its session
+- **conformance**: classify the overlay atif-sql gives an untyped call
+- **conformance**: report a release with no adapters as not run
+- **conformance**: name a step by any inherited record stamped at its start
+- **converter**: keep the Codex emitter to its own errors on records of any shape
+- **converter**: write a blob digest and a line separator the way a reader takes them
+- **duck**: read back a v1 cached-token count the SDK's upgrade set aside
+- **cli**: have ingest write sessions as it reads, so a large batch does not grow in memory
+- **duck**: turn a dead staging worker into a lake error that names its batch
+- **duck**: log the events file a staging worker wrote
+- **cli**: bound what ingest reads, read zstd input, and survive a session it cannot store
+- **conformance**: report a session the lake's writers refused as a failed load
+- **cli**: keep a list of ingested sessions owed to the lake, and write them next time
+- **duck,cli**: leave a session that cannot be loaded out of the lake, and say so
+- **duck**: keep what a document's meta record carries, and compare it in the no-drop test
+- **duck**: type a plan only when it is a list, and keep a numeric task id
+- **duck**: scope the code-mode exec rule to Codex trajectories
+- **duck**: read an action's error as a failed result, and keep a data part's payload
+- **duck**: sum a native session's cost over its trajectories
+- **duck**: tell a subagent's steps by lineage, not by depth
+- **duck**: key a call and a step across the session, not inside one trajectory
+- **duck**: count a copied step once in the step-level views
+- **conformance**: say the lake reads ATIF v2 and the converters write v1, after harbor 0.31.0
+- **site**: take table padding out of the llms bundles, and put the small bundle's ceiling back
+- **converter**: price the Amazon Bedrock profile ids of Claude Opus 5.6 and Sonnet 5.6
+- **models**: sign Bedrock Claude calls with frozen credentials, and say where they go
+- **duck**: leave a synthetic-model step out of cost_estimate's unpriced_steps
+- **duck**: price Claude Fable 5.2 and six more models the converter prices in cost_estimate
+- **deps**: take domutils 4.1.2 and parse5 8.1.1 in the docs site
+- **converter**: verify harbor 0.31.0 and report the ATIF v2 it writes
+- **conformance**: verify Codex 0.179.0
+- **converter**: conform to Claude Code 2.1.354 and price the two models it defaults to
+- **cli**: have the guide say what a missing story or finding can mean, and teach a range read
+
+### Refactor
+
+- **converter**: read untyped JSON through two typed helpers
+
+### Perf
+
+- **duck**: pause the cyclic garbage collector while a session is staged
+- **converter**: build a session's documents without the passes that change nothing
+- **converter**: name repeated Codex call ids without rescanning
+- **duck**: stage a stored document without copying it whole
+- **duck**: hold less of a session while it is staged
+
 ## v0.12.0 (2026-12-15)
 
 ### BREAKING CHANGE

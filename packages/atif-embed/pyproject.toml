@@ -1,6 +1,6 @@
 [project]
 name = "atif-embed"
-version = "0.12.0"
+version = "0.13.0"
 description = "Embedding providers (EmbeddingGemma 2 on this machine, Cohere Embed v4 on Bedrock, or the OpenAI, Gemini and Cohere APIs) + a Lance vector store written through DuckDB + embed backfill over the ATIF corpus."
 readme = "README.md"
 license = "Apache-2.0"
