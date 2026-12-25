@@ -22,6 +22,11 @@ Beside them, Codex rollouts that write the ``token_usage_record`` of one
 response twice (:data:`REPEATED_USAGE`): the response is one numbered step and
 one step of the document, wherever the second record sits.
 
+And two shapes whose second step states no number of its own
+(:data:`STRANDED_ROLLOUTS`, :data:`STRANDED_SESSIONS`): a Codex prompt written between a call and that
+call's output, and two Claude Code assistant records with no ``message.id``
+that continue from one record.
+
 Not a test module: the tests that hold these shapes import it.
 """
 
@@ -153,6 +158,39 @@ def response_on_two_paths() -> Any:
     return claude.Session(main=log.records)
 
 
+def prompt_between_a_call_and_its_output() -> list[dict[str, Any]]:
+    """A Codex prompt written after a response's call and before that call's output."""
+    rollout = codex.Rollout()
+    rollout.start_turn()
+    rollout.user("Question 1.")
+    rollout.assistant("Looking into question 1.", phase="commentary")
+    rollout.call("exec_command", {"cmd": "make target1"}, "call_1")
+    rollout.close("resp_1", codex.usage_block(1000, 40))
+    rollout.user("Check the second target as well.")
+    rollout.output("call_1", "Process exited with code 0\nOutput:\nok\n")
+    rollout.assistant(FIRST_ANSWER)
+    rollout.close("resp_2", codex.usage_block(1300, 12))
+    rollout.complete()
+    return rollout.records
+
+
+def answers_with_no_message_id_on_two_paths() -> Any:
+    """Two Claude Code assistant records with no ``message.id`` that continue from one prompt.
+
+    Neither states a stop reason, so the first is still open when the second is read.
+    """
+    log = claude.Log()
+    log.user("u1", 1, "go")
+    for uuid, second, said in (("a1", 2, "first try"), ("a2", 3, "second try")):
+        record = log.assistant(
+            uuid, second, [claude.text(said)], message_id="unused", stop=None, parent="u1"
+        )
+        del record["message"]["id"]
+    log.user("u2", 4, "next", parent="a2")
+    log.assistant("a3", 5, [claude.text("done")], message_id="msg_3", parent="u2")
+    return claude.Session(main=log.records)
+
+
 #: Each Codex rollout here, by name.
 ROLLOUTS: Final = {
     "no_usage": no_usage,
@@ -167,5 +205,14 @@ REPEATED_USAGE: Final = {
     "usage_record_again_after_the_output": usage_record_again_after_the_output,
 }
 
-#: Each Claude Code session here, by name.
+#: The Codex rollout and the Claude Code session here in which no step states
+#: a number the ATIF v1 conversion gave one, by name.
+STRANDED_ROLLOUTS: Final = {
+    "prompt_between_a_call_and_its_output": prompt_between_a_call_and_its_output,
+}
+STRANDED_SESSIONS: Final = {
+    "answers_with_no_message_id_on_two_paths": answers_with_no_message_id_on_two_paths,
+}
+
+#: Each Claude Code session here in which one numbered step is several steps, by name.
 SESSIONS: Final = {"response_on_two_paths": response_on_two_paths}

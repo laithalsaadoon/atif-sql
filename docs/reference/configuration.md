@@ -106,6 +106,12 @@ the variable unset. The text index records the rules it was built with, so a cha
 `behind` and the next `materialize` rebuilds it; set the variable where every command reads it, the
 crontab and the shell together.
 
+Upgrading from 0.12.0: that release has a built-in rule for one audit prompt and ignores this
+variable. With the variable unset after the upgrade, a session that such a prompt opens is a
+`one_shot_job`: `find`, `sessions` and `search` list it by default, and `analyze` reads it as a
+job. Set the variable before you upgrade, in the crontab and the shell, to the opening your own
+audit prompt has, and those sessions keep the kind `turn_audit`.
+
 ## Embeddings
 
 Fields of `EmbedSettings`, `packages/atif-embed/src/atif_embed/infrastructure/settings.py:135-211`.
