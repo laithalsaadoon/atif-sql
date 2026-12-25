@@ -69,8 +69,11 @@ if TYPE_CHECKING:
 #: show (which texts are indexed, how one is rendered). A dataset recording
 #: another value is rebuilt by the next ``materialize``. 2: windows overlap,
 #: words of up to :data:`MAX_TOKEN_CHARS` characters are indexed, and a
-#: passage carries its session's ``kind``.
-TEXT_INDEX_VERSION: int = 2
+#: passage carries its session's ``kind``. 3: a passage's ``kind`` is
+#: ``turn_audit`` only under a configured author rule. A version 2 dataset
+#: holds kinds from a built-in ``audit_prompt`` rule this version does not
+#: have, and its state file records no rule for them.
+TEXT_INDEX_VERSION: int = 3
 
 #: The most characters one passage holds.
 PASSAGE_CHARS: int = 2000

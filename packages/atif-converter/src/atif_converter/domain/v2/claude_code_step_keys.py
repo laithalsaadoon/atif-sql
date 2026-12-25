@@ -196,6 +196,20 @@ def _blocks(content: object, kind: str) -> list[Record]:
     ]
 
 
+def response_id_of(message: Mapping[str, Any]) -> str | None:
+    """The response an assistant record's ``message.id`` names, or ``None`` when it names none.
+
+    Claude Code writes a string. Any other value that is not empty (a number,
+    a list) names a response by its text, as the ATIF v1 conversion grouped
+    records by it. The numbered list and the emitter both read the id here,
+    so a record is of one response to both.
+    """
+    message_id = message.get("id")
+    if not message_id:
+        return None
+    return message_id if isinstance(message_id, str) else str(message_id)
+
+
 @dataclass(slots=True)
 class _Walk:
     """The steps met so far, and the calls that wait for a result."""
@@ -213,10 +227,8 @@ class _Walk:
         return StepKey(self.count, primary)
 
     def assistant(self, record: Record, message: Record) -> None:
-        message_id = message.get("id")
-        if message_id:
-            if not isinstance(message_id, str):
-                message_id = str(message_id)
+        message_id = response_id_of(message)
+        if message_id is not None:
             if message_id not in self.responses:
                 self.responses[message_id] = self.next_key(_text(record.get("uuid")))
         else:
@@ -283,4 +295,11 @@ def claude_code_step_keys(
     )
 
 
-__all__ = ["StepKey", "StepKeys", "claude_code_step_keys", "flat_side_name", "has_own_content"]
+__all__ = [
+    "StepKey",
+    "StepKeys",
+    "claude_code_step_keys",
+    "flat_side_name",
+    "has_own_content",
+    "response_id_of",
+]

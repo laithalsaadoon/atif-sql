@@ -24,8 +24,14 @@ import transcript_targets
 import zstandard
 from transcript_targets import TARGETS, DocumentRefused, InvariantViolation
 
+from atif_converter.application import v2_conversion
 from atif_converter.domain.errors import ConversionError
-from atif_converter.infrastructure.atif_sdk import SEVERITY_ERROR, SEVERITY_WARNING, SdkFinding
+from atif_converter.infrastructure.atif_sdk import (
+    SEVERITY_ERROR,
+    SEVERITY_WARNING,
+    ConsolidationError,
+    SdkFinding,
+)
 from atif_converter.infrastructure.source_archive import SourceArchiveWriter
 
 CORPUS = Path(__file__).resolve().parent / "corpus"
@@ -438,6 +444,79 @@ def test_a_scripts_call_is_outside_the_list_with_its_script_in_whichever_step() 
     assert found.startswith("step 1 of t")
 
 
+def _events(trajectory_id: str, *event_ids: str, **members: Any) -> dict[str, Any]:
+    """A step of ``trajectory_id`` made of ``event_ids``."""
+    record = _step("agent", event_ids=list(event_ids), **members)
+    return {**record, "trajectory_id": trajectory_id}
+
+
+_SIBLING = {**_trajectory("claude-code"), "trajectory_id": "t#retry-1"}
+
+
+def test_a_copy_that_holds_an_event_of_no_own_step_is_a_finding() -> None:
+    """A copy is what its trajectory's step held: an event of its own is in no row."""
+    own = _events("t", "result", "second answer")
+    copy = _events("t#retry-1", "result", "first answer", original_trajectory_id="t")
+    (found,) = transcript_targets.copies_that_hold_their_own([CLAUDE_CODE, own, _SIBLING, copy])
+    assert found == "step 1 of t#retry-1, a copy of t, holds ['first answer']"
+    answered = {"action_id": "toolu_a", "name": "Bash", "event_ids": ["call", "late result"]}
+    calls = _events("t#retry-1", "call", original_trajectory_id="t", actions=[answered])
+    declared = _events("t", "call", actions=[{**answered, "event_ids": ["call"]}])
+    (found,) = transcript_targets.copies_that_hold_their_own(
+        [CLAUDE_CODE, declared, _SIBLING, calls]
+    )
+    assert found.endswith("holds ['late result']")
+
+
+def test_a_copy_of_what_the_sessions_own_steps_hold_is_no_finding() -> None:
+    """The step as it stood before the branch, and a Codex fork's copy of another thread."""
+    own = _events("t", "result", "second answer", "late result")
+    left = _events("t#retry-1", "first answer")
+    as_it_stood = _events("t#retry-1", "result", original_trajectory_id="t")
+    records = [CLAUDE_CODE, own, _SIBLING, as_it_stood, left]
+    assert transcript_targets.copies_that_hold_their_own(records) == []
+    of_another_thread = _events("t", "copied", original_trajectory_id="parent thread")
+    assert transcript_targets.copies_that_hold_their_own([CODEX, of_another_thread, own]) == []
+
+
+def test_a_stored_copy_that_holds_its_own_event_fails_the_check(
+    converted: tuple[Any, Any, SourceArchiveWriter, Path],
+) -> None:
+    """The check runs on what a conversion stores: a planted copy fails the target."""
+    conversion, report, archive, rollout = converted
+    sibling = json.dumps({**_SIBLING, "session_id": conversion.session_id})
+    copy = _events(
+        "t#retry-1",
+        "an event of no other step",
+        original_trajectory_id="t#retry-1",
+        extensions={NAMESPACE: {"session_step_id": 1}},
+    )
+    planted = dataclasses.replace(
+        conversion,
+        trajectories_document=conversion.trajectories_document
+        + f"{sibling}\n".encode()
+        + f"{json.dumps({**copy, 'session_id': conversion.session_id})}\n".encode(),
+    )
+    with pytest.raises(InvariantViolation, match="marked as a copy holds an event of no own step"):
+        transcript_targets.check_stored(planted, report, archive, rollout)
+
+
+@pytest.mark.parametrize("name", ["codex", "codex_compressed", "claude_code"])
+def test_a_stream_the_sdk_cannot_consolidate_is_a_finding(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The emitters wrote the stream: its refusal is theirs, however the use case raises it."""
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        msg = "the SDK could not consolidate the events document: planted"
+        raise ConsolidationError(msg)
+
+    monkeypatch.setattr(v2_conversion, "consolidate_events", refuse)
+    seed = CORPUS / name / ("user-and-assistant" if name == "claude_code" else "rollout")
+    with pytest.raises(InvariantViolation, match=r"cannot consolidate.*planted"):
+        TARGETS[name](seed.read_bytes(), tmp_path)
+
+
 @pytest.mark.parametrize(
     "counts",
     [
@@ -605,5 +684,16 @@ def test_fuzzer_crash_stays_fixed(name: str, crash: Path, tmp_path: Path) -> Non
     payload ``type`` broke the Codex tool-use ids; both raised ``TypeError`` past the converter.
     A record ``type``, a ``system`` record's ``subtype`` or a content block's ``type`` that is a
     list did the same in the Claude Code ATIF v2 emitter, which looked each up in a set.
+    A Claude Code ``message.id`` that is a number or a list left its step with no number:
+    the numbered list filed the response under the id's text and the emitter read no id.
+    A ``timestamp`` that ``datetime`` reads and RFC 3339 does not (a space for the ``T``, a
+    time with no colons) was written to the events as it stood, and the SDK consolidated
+    nothing of the session. A Codex rollback to a point inside a step the undone turn had
+    added to (a second output for a call the rollout does not hold) left that step in the
+    sibling trajectory as a copy, with the second output in no step of the session's own.
+    Two Claude Code records with no ``uuid``, each at the same place of its own transcript,
+    had one event id, so the step of one came out of the consolidation with no number.
+    A Claude Code record with no ``message.id`` and no reasoning count, added to the step
+    of a record that states one, left a step that reasons more than it writes.
     """
     TARGETS[name](crash.read_bytes(), tmp_path)

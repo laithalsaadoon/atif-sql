@@ -23,6 +23,7 @@ ends.
 from __future__ import annotations
 
 import gc
+import json
 from collections.abc import Generator, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -249,4 +250,71 @@ def build_documents(
     return events_bytes, trajectories_bytes, (*kept, *strict)
 
 
-__all__ = ["V2Conversion", "build_documents", "collector_paused"]
+#: What a trajectories document holds when any of its steps is marked as a copy.
+_COPY_MARK: Final = b'"original_trajectory_id"'
+
+
+def _step_event_ids(step: Mapping[str, Any]) -> list[Any]:
+    """The id of every event a step was made of, its actions' included."""
+    ids: list[Any] = list(step.get("event_ids") or [])
+    for action in step.get("actions") or []:
+        ids.extend(action.get("event_ids") or [])
+    return ids
+
+
+def forks_inside_a_step(trajectories_document: bytes) -> frozenset[str]:
+    """The events a branch was taken after while the records it left behind had added to their step.
+
+    The consolidator makes a sibling trajectory of what a branch leaves
+    behind and gives it the steps before the branch, each marked as a copy
+    (``original_trajectory_id``) of the trajectory it was written to. The
+    step-level relations read a step from the trajectory that owns it, so a
+    copy is not read. When the branch is after an event whose step the
+    records left behind had added to (a result, a later part of the
+    response, an assistant record with no ``message.id``), that whole step
+    is in the sibling trajectory as a copy, and what those records added is
+    in no step of the session's own.
+
+    This returns the ``parent_event_id`` of every sibling trajectory that
+    holds such a copy: a copy with an event that no step of the session's
+    own holds and no step of the sibling's parent trajectory holds (a
+    sibling of a sibling repeats its parent's copies). An emitter that
+    writes its events again without a branch after those events keeps the
+    step whole. A step marked as a copy of a thread outside the document
+    (the history a Codex fork copied) is not one of these.
+    """
+    if _COPY_MARK not in trajectories_document:
+        return frozenset()
+    #: Trajectory id -> (its parent trajectory, the event it branched after).
+    parents: dict[Any, tuple[Any, Any]] = {}
+    own: set[Any] = set()
+    held: dict[Any, set[Any]] = {}
+    copies: list[tuple[Any, Mapping[str, Any]]] = []
+    for line in trajectories_document.split(b"\n"):
+        record: dict[str, Any] = json.loads(line) if line else {}
+        trajectory_id = record.get("trajectory_id")
+        if record.get("type") == "trajectory":
+            trajectory = record.get("trajectory") or {}
+            parents[trajectory_id] = (
+                trajectory.get("parent_trajectory_id"),
+                trajectory.get("parent_event_id"),
+            )
+        elif record.get("type") == "step":
+            step = record["step"]
+            held.setdefault(trajectory_id, set()).update(_step_event_ids(step))
+            if step.get("original_trajectory_id") is None:
+                own.update(_step_event_ids(step))
+            else:
+                copies.append((trajectory_id, step))
+    inside: set[Any] = set()
+    for trajectory_id, step in copies:
+        parent, fork = parents.get(trajectory_id, (None, None))
+        if not isinstance(fork, str) or step.get("original_trajectory_id") not in parents:
+            continue
+        inherited: set[Any] = held.get(parent, set())
+        if any(event not in own and event not in inherited for event in _step_event_ids(step)):
+            inside.add(fork)
+    return frozenset(inside)
+
+
+__all__ = ["V2Conversion", "build_documents", "collector_paused", "forks_inside_a_step"]

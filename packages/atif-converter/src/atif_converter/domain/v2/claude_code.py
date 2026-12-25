@@ -107,7 +107,11 @@ never starts a sibling path.
 *A record continues from the record it names.* One that names a record
 other than the last one written starts a sibling path
 (:mod:`atif_converter.domain.v2.claude_code_paths`): what was written after
-that record becomes a ``retry`` or ``rewind`` trajectory. Three kinds of
+that record becomes a ``retry`` or ``rewind`` trajectory, unless those
+records had added to the step that holds the record named: the consolidator
+would leave that whole step in the sibling trajectory as a copy, with what
+they added in no step of the session's own, so the record is written after
+the last one and the step stays whole. Three kinds of
 record are exceptions. A tool result updates its call wherever it is, and
 what its record holds beside it (an interruption notice, a hook's note) is
 written after it, where the stream stands. A
@@ -210,6 +214,7 @@ from atif_converter.domain.v2.claude_code_step_keys import (
     StepKeys,
     claude_code_step_keys,
     flat_side_name,
+    response_id_of,
 )
 from atif_converter.domain.v2.events import (
     REASON_SUBAGENT,
@@ -437,7 +442,7 @@ def _prepare(unit: Unit) -> _Walk:
         message = record.get("message")
         if record.get("type") != "assistant" or not isinstance(message, dict):
             continue
-        message_id = text_of(message.get("id"))
+        message_id = response_id_of(message)
         if message_id is not None and message.get("usage") is not None:
             walk.usage[message_id] = message["usage"]
         content = message.get("content")
@@ -493,9 +498,17 @@ def _environment_list(walk: _Walk) -> list[dict[str, Any]]:
 class _Emitter:
     """Writes a session's events, one trajectory after its parent."""
 
-    def __init__(self, plan: SessionPlan, blobs: BlobIndex, keys: StepKeys) -> None:
+    def __init__(
+        self,
+        plan: SessionPlan,
+        blobs: BlobIndex,
+        keys: StepKeys,
+        linear_after: frozenset[str] = frozenset(),
+    ) -> None:
         self._plan = plan
         self._blobs = blobs
+        #: The events no trajectory branches after (:func:`claude_code_events`).
+        self._linear_after = linear_after
         #: Each step's number and primary record across the session.
         self._keys = keys
         self._session_id = plan.session_id
@@ -566,6 +579,14 @@ class _Emitter:
         if owner is not None and owner != walk.trajectory_id:
             return COPIED_HISTORY
         return None
+
+    def _unnamed(self, walk: _Walk, index: int) -> str:
+        """The event id of a record with no ``uuid``: its place in its transcript.
+
+        A subagent's names its trajectory too, so that no two records of
+        the session share one: the step keys are looked up by event id.
+        """
+        return f"{walk.trajectory_id.removeprefix(self._session_id)}#{index}"
 
     @staticmethod
     def _event_id(walk: _Walk, base: str, ordinal: int) -> str:
@@ -723,6 +744,7 @@ class _Emitter:
     def write_unit(self, unit: Unit, fallback: Instant) -> None:
         """Write one trajectory: its header, an event per thing its records say, its status."""
         walk = _prepare(unit)
+        walk.path = TrajectoryPath(linear_after=self._linear_after)
         walk.start = _first_instant(unit.records) or fallback
         self._open(walk, walk.start)
         for index, record in enumerate(unit.records):
@@ -820,7 +842,7 @@ class _Emitter:
         The consolidator replaces a namespace's members with each event's, so
         every event of a response carries everything the response has so far.
         """
-        message_id = text_of(message.get("id"))
+        message_id = response_id_of(message)
         members = walk.members.setdefault(message_id, {}) if message_id is not None else {}
         key = _environment_key(record)
         fresh = {
@@ -843,7 +865,7 @@ class _Emitter:
             self._skip(uuid, NO_MESSAGE)
             return
         when = self._when(walk, record)
-        message_id = text_of(message.get("id"))
+        message_id = response_id_of(message)
         copied = self._copy_reason(walk, uuid, message_id, record)
         joins = message_id is None and self._joins_loose_step(walk)
         content = message.get("content")
@@ -864,7 +886,7 @@ class _Emitter:
         if step is None:
             self._skip(uuid, copied or EMPTY_RECORD)
             return
-        base = uuid or f"#{index}"
+        base = uuid or self._unnamed(walk, index)
         event_id = self._event_id(walk, base if copied is None else f"{base}#copy", 0)
         placement = walk.path.place_step(
             event_id, parent=self._continues(walk, record), when=when, response=message_id
@@ -932,7 +954,7 @@ class _Emitter:
             if not actions:
                 return None
             return {"source": SOURCE_AGENT, "content": parts, "actions": actions}
-        message_id = text_of(message.get("id"))
+        message_id = response_id_of(message)
         synthetic = message.get("model") == SYNTHETIC_MODEL
         api_error = record.get("isApiErrorMessage") is True
         stop, raw_stop = stop_reason_of(message, api_error=api_error)
@@ -944,6 +966,10 @@ class _Emitter:
             metrics = metrics_of(usage, model["name"] if model is not None else None)
             if message_id is not None:
                 walk.metered.add(message_id)
+            elif metrics is not None:
+                # The consolidator can add this record to the step of the record before it,
+                # and a count this one leaves unsaid would stay beside its output count.
+                metrics.setdefault("reasoning_tokens", 0)
         if not (parts or actions or metrics or stop):
             return None
         extensions = ours(self._response_members(walk, record, message, raw_stop)) or {}
@@ -1158,7 +1184,7 @@ class _Emitter:
         message = mapping_of(record.get("message")) or {}
         refs = self._blobs.by_record_key.get(uuid, ()) if uuid is not None else ()
         parts = user_parts(message.get("content"), refs)
-        base = uuid or f"#{index}"
+        base = uuid or self._unnamed(walk, index)
         meta = record.get("isMeta") is True
         interrupted = user_text(parts) in INTERRUPT_MARKERS
         if interrupted and walk.agent_open:
@@ -1245,7 +1271,7 @@ class _Emitter:
             return
         when = self._when(walk, record)
         text, error, kept = api_error_of(record)
-        event_id = self._event_id(walk, uuid or f"#{index}", 0)
+        event_id = self._event_id(walk, uuid or self._unnamed(walk, index), 0)
         placement = walk.path.place_step(event_id, parent=self._continues(walk, record), when=when)
         step = {
             "source": SOURCE_SYSTEM,
@@ -1284,7 +1310,7 @@ class _Emitter:
         earliest = min(opened, closed, key=lambda instant: instant.moment)
         latest = max(opened, closed, key=lambda instant: instant.moment)
         first_uuid = text_of(first.get("uuid"))
-        first_id = self._event_id(walk, first_uuid or f"#{index}", 0)
+        first_id = self._event_id(walk, first_uuid or self._unnamed(walk, index), 0)
         ended = self._continues(walk, first)
         placement = walk.path.place_step(first_id, parent=None, when=earliest, linear=True)
         compaction = compaction_of(boundary, None)
@@ -1317,7 +1343,9 @@ class _Emitter:
             paired = walk.summaries.get(index)
             if paired is not None:
                 walk.done.add(paired)
-            last_id = self._event_id(walk, summary_uuid or f"#{index}-summary", 0)
+            last_id = self._event_id(
+                walk, summary_uuid or f"{self._unnamed(walk, index)}-summary", 0
+            )
             walk.path.place_step(last_id, parent=None, when=earliest, linear=True)
             second: dict[str, Any] = {"source": SOURCE_SYSTEM, "compaction": {}}
             self._summarize(second, summary)
@@ -1344,11 +1372,19 @@ class _Emitter:
         }
 
 
-def claude_code_events(session: ClaudeCodeSession) -> Emission:
+def claude_code_events(
+    session: ClaudeCodeSession, *, linear_after: frozenset[str] = frozenset()
+) -> Emission:
     """The events document records of one Claude Code session, ``meta`` first.
 
     The root trajectory is written first and every subagent's after the one
     that spawned it, each as its transcript's records in file order.
+
+    ``linear_after`` names events no branch is taken after: a record that
+    continues from one of them is written after the last one. The caller
+    passes the events the consolidator showed to be inside a step that the
+    records written after them had added to
+    (:func:`atif_converter.application.v2_conversion.forks_inside_a_step`).
     """
     plan = plan_session(session.main, session.side, session.sidecars)
     keys = claude_code_step_keys(
@@ -1358,7 +1394,7 @@ def claude_code_events(session: ClaudeCodeSession) -> Emission:
             for transcript in session.side
         ],
     )
-    emitter = _Emitter(plan, session.blobs, keys)
+    emitter = _Emitter(plan, session.blobs, keys, linear_after)
     every = [session.main, *session.side]
     start = next(
         (

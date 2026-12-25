@@ -285,7 +285,17 @@ History:
   keeps its number when usage with no items or a record with no number is
   written onto its step, a Codex call whose ``call_id`` is used again
   before its output is in the step of that output, and a script's own call
-  is of the script's step. Also not kept: the record id of a second result for an
+  is of the script's step. Two shapes leave a number the ATIF v1 conversion
+  gave stated by no step, and lose no text and no call. A Codex message
+  that is not the assistant's, written between a call and that call's
+  output: the v1 conversion made the call a step of its own after the
+  message, and the call is an action of its response's step, so
+  ``tool_calls.step_id`` and ``tool_results.step_id`` read that step's
+  number. And two Claude Code assistant records with no ``message.id`` that
+  continue from one record while the first states no stop reason: the
+  second states the first's number, and the step-level relations read both
+  under it, their texts joined by a blank line (with a ``message.id``, which
+  Claude Code writes, each keeps its own). Also not kept: the record id of a second result for an
   answered call, or of a fork's copy of one, is in no step; a Codex
   ``call_id`` used twice names its first call; ``read --uuid`` for a record
   that holds a result and text answers with the text's step; and the steps
@@ -314,7 +324,18 @@ History:
   first, then each side file), whichever trajectory is written first, and a
   record that can be no step takes no ``uuid`` from a later one. A copy
   that declares a call no other record declares states its response's
-  number.
+  number. A ``message.id`` that is not a string names its response by its
+  text, to the numbered list and to the emitter alike. A record with no
+  ``uuid`` in a subagent's transcript has an event id that names its
+  trajectory, so no two records of a session share one. An assistant
+  record with no ``message.id`` states ``reasoning_tokens`` always (0 when
+  its usage has none), because the consolidator can add it to the step of
+  the record before it. A record that
+  continues from an earlier one starts no sibling trajectory when the
+  records written since had added to that earlier record's step: it is
+  written after the last one, and the step stays one step of the session's
+  own, where a branch inside it would leave what they added in a step
+  marked as a copy.
 
   Codex: an unlabeled ``role: user`` message is a ``system`` step only when
   every text block of it is one whole fragment the harness writes, told the
@@ -345,7 +366,9 @@ History:
   rollout with no such event has its copied records read as the fork's own
   steps and counted in its totals, as ATIF v1 read them. A rollout that
   names itself as its parent or as the thread it was forked from has no
-  parent. Text that holds
+  parent. A rollback starts no sibling trajectory when the turns it undoes
+  had added to the step it would branch after (a second output for a call
+  that step holds): the next step is written after the last one. Text that holds
   ``NaN``, ``Infinity`` or a number too large for a float is kept as text.
 
   Codex images kept outside the rollout: a rollout line that carries a
@@ -363,7 +386,10 @@ History:
   Times: a step stamped earlier than the step before it states that step's
   time and keeps its record's own as ``recorded_time``; a record before the
   first dated one takes that record's time, and only a session with no
-  dated record reads the epoch. In the stored bytes a non-finite number is
+  dated record reads the epoch. A ``timestamp`` that is a time and no
+  RFC 3339 one (a space for the ``T``, a time with no colons, an offset
+  with seconds) is stated again in UTC, since the SDK reads RFC 3339 only.
+  In the stored bytes a non-finite number is
   the string ``NaN``, ``Infinity`` or ``-Infinity``, and U+0085, U+2028 and
   U+2029 are escaped, so every line end ends a record.
 

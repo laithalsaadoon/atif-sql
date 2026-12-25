@@ -68,7 +68,7 @@ flowchart TD
    a rollout of its own, so it is a session of its own. The conversion leaves out the copy of the
    parent's turns that such a rollout opens with, and the child's root trajectory names its parent
    in `parent_trajectory_id`
-   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:656-667`). The
+   (`packages/atif-converter/src/atif_converter/domain/v2/codex.py:658-669`). The
    `subagents` view lists each such session under the session that spawned it
    (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:1330-1335`).
 4. **The lake.** One DuckLake, a DuckDB catalog over Parquet files, holds every corpus.
@@ -174,7 +174,7 @@ Everything is a file under the home directory. `<corpus>` is one agent's corpus 
 | --- | --- | --- | --- |
 | Session files | `~/.claude/projects`, `~/.codex/sessions` | What the agents wrote | Claude Code, Codex (`packages/atif-corpus/src/atif_corpus/infrastructure/settings.py:37`, `:52`) |
 | Corpus | `<corpus>/sessions/<id>/` | The session as one ATIF v2 trajectories document, the loss report, `meta.json`, the edges between source records, the session events, and the source archive | `materialize` (`packages/atif-corpus/src/atif_corpus/domain/layout.py:76`) |
-| Lake | `~/.atif-sql/lake/` | One table per kind of row: the five tables of the ATIF v2 spine (sessions, trajectories, steps, actions, and extensions), then session events, edges, loss reports, and session metadata | `materialize`, `lake rebuild`, `lake compact` (`packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:27`, `packages/atif-duck/src/atif_duck/domain/lake.py:209`) |
+| Lake | `~/.atif-sql/lake/` | One table per kind of row: the five tables of the ATIF v2 spine (sessions, trajectories, steps, actions, and extensions), then session events, edges, loss reports, and session metadata | `materialize`, `lake rebuild`, `lake compact` (`packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:29`, `packages/atif-duck/src/atif_duck/domain/lake.py:209`) |
 | Embeddings | One directory per provider under `<corpus>`: `embeddings_lance` for `cohere`; `embeddings_lance_openai`, `embeddings_lance_google`, and `embeddings_lance_cohere_api` for the three vendor API providers; `embeddings_lance_gemma_q4` or `embeddings_lance_gemma` for the local provider, by variant | One vector per step message | `embed` (`packages/atif-embed/src/atif_embed/domain/provider_table.py:250-255`) |
 | Analysis | `<corpus>/analytics/` | Classifications, conflicts, friction, perceived errors, narrations, stories, findings, and the SQLite checkpoint `state.db` | `analyze` (`packages/atif-analytics/src/atif_analytics/domain/layout.py:25-52`) |
 

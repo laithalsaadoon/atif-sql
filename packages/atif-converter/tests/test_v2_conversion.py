@@ -31,6 +31,7 @@ from atif_converter.application.v2_conversion import (
     V2Conversion,
     build_documents,
     collector_paused,
+    forks_inside_a_step,
 )
 from atif_converter.domain.v2 import ACTION_EXIT_CODE, ACTION_INTERRUPTED, EXTENSION_NAMESPACE
 from atif_converter.domain.v2.events import (
@@ -263,6 +264,89 @@ class TestTheCollectorIsPaused:
             assert not gc.isenabled()
         finally:
             gc.enable()
+
+
+def _document(*records: dict[str, Any]) -> bytes:
+    return b"".join(json.dumps(record).encode() + b"\n" for record in records)
+
+
+def _trajectory_record(trajectory_id: str, **members: Any) -> dict[str, Any]:
+    return {"type": "trajectory", "trajectory_id": trajectory_id, "trajectory": members}
+
+
+def _step_record(trajectory_id: str, *event_ids: str, **members: Any) -> dict[str, Any]:
+    step = {"step_id": 1, "source": "agent", "event_ids": list(event_ids), **members}
+    return {"type": "step", "trajectory_id": trajectory_id, "step": step}
+
+
+class TestForksInsideAStep:
+    """A copy that holds an event of no own step names the event its trajectory branched after."""
+
+    ROOT = _trajectory_record("s")
+    RETRY = _trajectory_record("s#retry-1", parent_trajectory_id="s", parent_event_id="result")
+
+    def test_a_copy_with_an_event_the_abandoned_records_added_names_its_fork(self) -> None:
+        document = _document(
+            self.ROOT,
+            _step_record("s", "result", "second answer"),
+            self.RETRY,
+            _step_record("s#retry-1", "result", "first answer", original_trajectory_id="s"),
+        )
+        assert forks_inside_a_step(document) == {"result"}
+
+    def test_an_event_of_an_action_counts(self) -> None:
+        late = {"action_id": "toolu_a", "event_ids": ["call", "late result"]}
+        document = _document(
+            self.ROOT,
+            _step_record("s", "call", actions=[{"action_id": "toolu_a", "event_ids": ["call"]}]),
+            _trajectory_record("s#rewind-1", parent_trajectory_id="s", parent_event_id="prompt"),
+            _step_record("s#rewind-1", "call", original_trajectory_id="s", actions=[late]),
+        )
+        assert forks_inside_a_step(document) == {"prompt"}
+
+    def test_a_copy_of_the_step_as_it_stood_names_nothing(self) -> None:
+        document = _document(
+            self.ROOT,
+            _step_record("s", "result", "late result"),
+            _step_record("s", "second answer"),
+            self.RETRY,
+            _step_record("s#retry-1", "result", original_trajectory_id="s"),
+            _step_record("s#retry-1", "first answer"),
+        )
+        assert forks_inside_a_step(document) == frozenset()
+
+    def test_a_sibling_of_a_sibling_is_not_named_for_the_copy_it_repeats(self) -> None:
+        document = _document(
+            self.ROOT,
+            _step_record("s", "result", "second answer"),
+            self.RETRY,
+            _step_record("s#retry-1", "result", "first answer", original_trajectory_id="s"),
+            _step_record("s#retry-1", "its second step"),
+            _trajectory_record(
+                "s#retry-1#retry-1",
+                parent_trajectory_id="s#retry-1",
+                parent_event_id="first answer",
+            ),
+            _step_record("s#retry-1#retry-1", "result", "first answer", original_trajectory_id="s"),
+            _step_record("s#retry-1#retry-1", "left behind"),
+        )
+        assert forks_inside_a_step(document) == {"result"}
+
+    def test_a_copy_of_a_thread_outside_the_document_names_nothing(self) -> None:
+        document = _document(
+            self.ROOT, _step_record("s", "copied", original_trajectory_id="parent thread")
+        )
+        assert forks_inside_a_step(document) == frozenset()
+
+    def test_a_document_with_no_copy_is_not_parsed(self) -> None:
+        assert forks_inside_a_step(b"not json\n") == frozenset()
+
+    def test_a_branch_between_two_steps_is_kept(self, tmp_path: Path) -> None:
+        """A retry of a whole response is a trajectory of its own, and names no event."""
+        session = FIXTURES["retry"]()
+        conversion, _report = emit_claude_code_v2(session.write(tmp_path / "retry"))
+        assert forks_inside_a_step(conversion.trajectories_document) == frozenset()
+        assert b"#retry-1" in conversion.trajectories_document
 
 
 def _two_calls() -> list[dict[str, Any]]:

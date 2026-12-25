@@ -2323,6 +2323,69 @@ class TestInvalidSettingExitCode:
         assert ".env" in err["hint"]
 
     @pytest.mark.parametrize(
+        "argv",
+        [
+            ["status", "--format", "json"],
+            ["materialize", "--format", "json"],
+            ["sessions", "--no-lake", "--format", "json"],
+            ["find", "anything", "--format", "json"],
+            ["analyze", "--format", "json"],
+            ["lake", "status", "--format", "json"],
+        ],
+    )
+    @pytest.mark.parametrize("value", ["garbage", '[["audit_prompt", "Audit this turn"'])
+    def test_author_rules_that_are_not_json_name_the_variable_and_its_shape(
+        self,
+        argv: list[str],
+        value: str,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Text that is not JSON is the usage error a value of the wrong shape is, on every command.
+
+        The refresh script's lanes run ``status``, ``materialize`` and
+        ``analyze``, so a mistyped crontab line is one classified line a tick
+        in their log.
+        """
+        monkeypatch.setenv("ATIF_SQL_CORPUS_ROOT", str(tmp_path / "corpus"))
+        monkeypatch.setenv("ATIF_SQL_CORPUS_BASE", str(tmp_path))
+        monkeypatch.setenv("ATIF_SQL_SOURCE_ROOT", str(tmp_path / "projects"))
+        monkeypatch.setenv("ATIF_SQL_LAKE_ROOT", str(tmp_path / "lake"))
+        monkeypatch.setenv("ATIF_SQL_AUTHOR_PREFIX_RULES", value)
+        code, err = self._run_main(argv, monkeypatch, capsys)
+        assert code == EXIT_CODES["invalid_input"] == 64
+        assert err["kind"] == "invalid_input"
+        assert err["message"].startswith(
+            "invalid setting ATIF_SQL_AUTHOR_PREFIX_RULES: not JSON; the value is a JSON array "
+            "of [author, prefix] pairs"
+        )
+        assert err["message"].endswith(f"(the value given has {len(value)} characters)")
+        assert value not in err["message"]
+        assert "\n" not in err["message"]
+
+    def test_an_empty_author_rules_value_is_the_unset_variable(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """``ATIF_SQL_AUTHOR_PREFIX_RULES=``, the form a crontab line leaves a variable in, sets no rule."""
+        monkeypatch.setenv("ATIF_SQL_CORPUS_ROOT", str(tmp_path / "corpus"))
+        monkeypatch.setenv("ATIF_SQL_CORPUS_BASE", str(tmp_path))
+        monkeypatch.setenv("ATIF_SQL_SOURCE_ROOT", str(tmp_path / "projects"))
+        monkeypatch.setenv("ATIF_SQL_LAKE_ROOT", str(tmp_path / "lake"))
+        monkeypatch.setenv("ATIF_SQL_AUTHOR_PREFIX_RULES", "")
+        monkeypatch.setattr(sys, "argv", ["atif-sql", "status", "--format", "json"])
+        try:
+            with pytest.raises(SystemExit) as stop:
+                app_module.main()
+        finally:
+            logger.remove()
+        captured = capsys.readouterr()
+        assert stop.value.code == 0
+        assert "invalid setting" not in captured.err
+        assert json.loads(captured.out)["corpus_root"] == str(tmp_path / "corpus")
+        assert app_module._author_prefix_rules() == ()
+
+    @pytest.mark.parametrize(
         ("argv", "variable"),
         [
             # A number, a choice, a name one of our own validators checks, and

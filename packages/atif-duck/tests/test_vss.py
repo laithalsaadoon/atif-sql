@@ -8,8 +8,8 @@ via atif-embed: the independence contract keeps even the test surface free of
 sibling-package imports.
 
 Vectors are hand-placed on known directions AND at deliberately UNEVEN
-magnitudes, mirroring the live store's un-normalized int8-cast vectors. That
-spread is what makes cosine and L2 rank the same probe differently, so
+magnitudes, as an embedding store holds them when its vectors are cast to
+int8 and not normalized. That spread is what makes cosine and L2 rank the same probe differently, so
 ``semantic_search``'s ordering pins the metric rather than merely pinning that
 some order exists.
 """

@@ -236,6 +236,15 @@ class TestState:
         broken = {**ruled.as_dict(), "author_prefix_rules": [["audit_prompt"]]}
         assert parse_state(broken) is None
 
+    def test_a_dataset_whose_kinds_a_built_in_audit_rule_gave_is_another_identity(self) -> None:
+        """A version 2 dataset with no configured rule holds ``turn_audit`` kinds no rule gives: stale."""
+        record = _state().as_dict()
+        assert "author_prefix_rules" not in record
+        record["text_index_version"] = 2
+        earlier = parse_state(record)
+        assert earlier is not None
+        assert not domain.identity_matches(earlier, DEFAULT_RESULT_CHARS)
+
     @pytest.mark.parametrize(
         "payload",
         [

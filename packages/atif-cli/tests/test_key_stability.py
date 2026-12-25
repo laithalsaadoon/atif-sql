@@ -125,11 +125,16 @@ _CONFORMANCE_SESSIONS: Final[dict[str, dict[str, Path]]] = {
 }
 
 #: The converter's fixtures and the shapes of ``several_part_sessions.py``.
-_CLAUDE_SESSIONS: Final[dict[str, Any]] = {**claude.FIXTURES, **several.SESSIONS}
+_CLAUDE_SESSIONS: Final[dict[str, Any]] = {
+    **claude.FIXTURES,
+    **several.SESSIONS,
+    **several.STRANDED_SESSIONS,
+}
 _CODEX_ROLLOUTS: Final[dict[str, Any]] = {
     **codex.ROLLOUTS,
     **several.ROLLOUTS,
     **several.REPEATED_USAGE,
+    **several.STRANDED_ROLLOUTS,
 }
 
 SESSIONS: Final[list[tuple[str, str]]] = [
@@ -425,6 +430,24 @@ REASONS: Final[dict[str, str]] = {
         "message of a later step answered with the request's first step. Each record belongs "
         "to the one step that holds it."
     ),
+    "a-call-is-in-its-responses-step": (
+        "A Codex message that is not the assistant's, written between a call and that call's "
+        "output. The v1 conversion wrote the call as a step of its own after the message and "
+        "stamped it with the call's earlier time, so read in time order the call's step is "
+        "one number before the message. The call is an action of its response's step, which "
+        "the message follows: the call, its result and their records are under that step's "
+        "number, the message is the step after it, and one number the v1 conversion gave is "
+        "stated by no step. No text and no call is lost."
+    ),
+    "loose-answers-on-two-paths-share-a-number": (
+        "Two Claude Code assistant records with no `message.id` that continue from one "
+        "record, the first still open (no stop reason) when the second is read. The first is "
+        "a retry's trajectory, and the second states the first's number, as a record with no "
+        "`message.id` does when it follows another. The step-level relations read both under "
+        "that number, their texts joined by a blank line, and no step states the number the "
+        "v1 conversion gave the second. No text is lost. Claude Code writes a `message.id` on "
+        "every assistant record, and with one each answer keeps its own number."
+    ),
 }
 
 _COMPACTION: Final = "compaction-is-a-system-step"
@@ -435,6 +458,8 @@ _TWO_STEPS: Final = "a-record-of-two-steps"
 _PARENTS: Final = "a-forks-copied-step-is-its-parents"
 _IMAGE_MARKER: Final = "the-image-marker-is-not-text"
 _SHARED_MESSAGES: Final = "a-request-with-no-usage-shared-its-messages"
+_CALL_IN_RESPONSE: Final = "a-call-is-in-its-responses-step"
+_LOOSE_ANSWERS: Final = "loose-answers-on-two-paths-share-a-number"
 
 #: Every difference that stays: ``(agent, session)`` -> ``{difference: reason id}``.
 EXCEPTIONS: Final[dict[tuple[str, str], dict[Difference, str]]] = {
@@ -481,6 +506,23 @@ EXCEPTIONS: Final[dict[tuple[str, str], dict[Difference, str]]] = {
     (CODEX, "no_usage"): {
         ("record", "msg_0008", "2", "4"): _SHARED_MESSAGES,
         ("record", "msg_0010", "2", "4"): _SHARED_MESSAGES,
+    },
+    (CLAUDE, "answers_with_no_message_id_on_two_paths"): {
+        ("step", "3", "agent/a2", "-"): _LOOSE_ANSWERS,
+        ("record", "a2", "3", "2"): _LOOSE_ANSWERS,
+        ("text", "2", "first try", "first try\n\nsecond try"): _LOOSE_ANSWERS,
+        ("embedding", "a2", "kept", "-"): _LOOSE_ANSWERS,
+    },
+    (CODEX, "prompt_between_a_call_and_its_output"): {
+        ("call", "call_1", "3/exec_command", "2/exec_command"): _CALL_IN_RESPONSE,
+        ("result", "call_1", "3", "2"): _CALL_IN_RESPONSE,
+        ("record", "fc_0003", "3", "2"): _CALL_IN_RESPONSE,
+        ("record", "response_item:9", "3", "2"): _CALL_IN_RESPONSE,
+        ("record", "msg_0004", "4", "3"): _CALL_IN_RESPONSE,
+        ("step", "3", "agent/fc_0003", "user/msg_0004"): _CALL_IN_RESPONSE,
+        ("step", "4", "user/msg_0004", "-"): _CALL_IN_RESPONSE,
+        ("text", "3", "", "Check the second target as well."): _CALL_IN_RESPONSE,
+        ("embedding", "fc_0003", "kept", "-"): _CALL_IN_RESPONSE,
     },
     (CODEX, "fork_with_copied_history"): {
         ("step", "1", "user/msg_0001", "-"): _PARENTS,

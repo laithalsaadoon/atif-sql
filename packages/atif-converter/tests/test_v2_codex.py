@@ -901,6 +901,44 @@ class TestRollback:
         assert doc.trajectories[branch]["parent_trajectory_id"] == SESSION_ID
         assert doc.trajectories[branch]["agent"]["name"] == "codex"
 
+    def test_a_rollback_to_a_point_inside_a_step_starts_no_sibling_trajectory(
+        self, tmp_path: Path
+    ) -> None:
+        """The undone turn added to the step before it, so that step stays whole and the session's own.
+
+        An output for a call the rollout does not hold is a step, and the
+        undone turn's second output for that call is added to it. A branch
+        after the first output would leave the step in a rewind's trajectory
+        as a copy, with the second output in no step of the session's own.
+        """
+        rollout = Rollout()
+        rollout.start_turn()
+        rollout.user("Go.")
+        rollout.output("call_lost", "the first output")
+        rollout.complete()
+        rollout.start_turn("turn-2")
+        rollout.user("Again.")
+        rollout.output("call_lost", "the second output")
+        rollout.complete("turn-2")
+        rollout.event("thread_rolled_back", num_turns=1)
+        rollout.start_turn("turn-3")
+        rollout.user("Now rename it.")
+        rollout.assistant("Renamed.")
+        rollout.close("resp_3", usage_block(330, 6))
+        rollout.complete("turn-3")
+        conversion, _report = convert(tmp_path, rollout.records)
+        doc = Document(conversion.trajectories_document)
+        assert list(doc.trajectories) == [SESSION_ID]
+        assert b"original_trajectory_id" not in conversion.trajectories_document
+        assert b"the second output" in conversion.trajectories_document
+        assert [step["source"] for step in doc.root_steps] == [
+            "user",
+            "agent",
+            "user",
+            "user",
+            "agent",
+        ]
+
     def test_the_undone_calls_tokens_leave_the_trunk(self, tmp_path: Path) -> None:
         doc = document(tmp_path, "rollback")
         assert_totals_are_the_documents(doc)

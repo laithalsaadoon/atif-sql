@@ -11,7 +11,7 @@ file, and that line wins over the default.
 
 - **A `.env` file in the working directory is read.** The five settings classes each set
   `env_file=".env"` (`packages/atif-corpus/src/atif_corpus/infrastructure/settings.py:93`,
-  `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:40`,
+  `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:42`,
   `packages/atif-embed/src/atif_embed/infrastructure/settings.py:140`,
   `packages/atif-models/src/atif_models/infrastructure/settings.py:50`,
   `packages/atif-analytics/src/atif_analytics/infrastructure/settings.py:73`). A project whose
@@ -60,7 +60,7 @@ Fields of `CorpusSettings`, `packages/atif-corpus/src/atif_corpus/infrastructure
 
 ## The lake
 
-Fields of `LakeSettings`, `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:37-80`.
+Fields of `LakeSettings`, `packages/atif-duck/src/atif_duck/infrastructure/lake_settings.py:39-102`.
 The defaults for the batch sizes, the workers and the lock are at
 `packages/atif-duck/src/atif_duck/infrastructure/lake.py:150-165`.
 
@@ -101,9 +101,16 @@ Each pair is an author (`human`, `stop_hook`, `task_notification`, `harness` or 
 the text a message opens with once its leading whitespace is stripped. Your rules are tried in the
 order written, before the built-in ones. No built-in rule gives `audit_prompt`, so with no such
 rule here no session is a `turn_audit`. A value that is not an array of such pairs is refused before
-any session is read. The text index records the rules it was built with, so a change makes it
+any session is read (exit 64, naming the variable), and an empty value is no rules, the same as leaving
+the variable unset. The text index records the rules it was built with, so a change makes it
 `behind` and the next `materialize` rebuilds it; set the variable where every command reads it, the
 crontab and the shell together.
+
+Upgrading from 0.12.0: that release has a built-in rule for one audit prompt and ignores this
+variable. With the variable unset after the upgrade, a session that such a prompt opens is a
+`one_shot_job`: `find`, `sessions` and `search` list it by default, and `analyze` reads it as a
+job. Set the variable before you upgrade, in the crontab and the shell, to the opening your own
+audit prompt has, and those sessions keep the kind `turn_audit`.
 
 ## Embeddings
 

@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from v2_claude_code_fixtures import (
     FIXTURES,
     SESSION_ID,
@@ -39,6 +40,7 @@ from atif_converter.domain.v2.claude_code_step_keys import (
     claude_code_step_keys,
     flat_side_name,
     has_own_content,
+    response_id_of,
 )
 from atif_converter.infrastructure.atif_sdk import strict_findings
 
@@ -79,6 +81,31 @@ class TestTheRule:
         assert keys.of_record(first) == StepKey(2, "u1")
         assert keys.responses == {"msg_1": StepKey(3, "a1")}
         assert keys.orphans == {}
+
+    @pytest.mark.parametrize("message_id", [7, ["a"], {"n": 1}, 1.5, True])
+    def test_a_message_id_that_is_no_string_names_its_response_by_its_text(
+        self, message_id: object
+    ) -> None:
+        log = Log()
+        log.user("u1", 1, "go")
+        first = log.assistant("a1", 2, [text("one")], message_id="msg_1", stop=None)
+        second = log.assistant("a2", 3, [text("two")], message_id="msg_1")
+        for record in (first, second):
+            record["message"]["id"] = message_id
+        keys = claude_code_step_keys(log.records)
+        assert keys.responses == {str(message_id): StepKey(2, "a1")}
+        assert response_id_of(first["message"]) == str(message_id)
+        assert keys.of_response(response_id_of(second["message"]), second) == StepKey(2, "a1")
+
+    @pytest.mark.parametrize("message_id", [None, "", 0, [], {}, False])
+    def test_an_empty_message_id_names_no_response(self, message_id: object) -> None:
+        log = Log()
+        record = log.assistant("a1", 1, [text("one")], message_id="msg_1")
+        record["message"]["id"] = message_id
+        keys = claude_code_step_keys(log.records)
+        assert keys.responses == {}
+        assert response_id_of(record["message"]) is None
+        assert keys.of_response(None, record) == StepKey(1, "a1")
 
     def test_a_uuid_is_read_once_and_side_files_follow_the_main_file_by_flat_name(self) -> None:
         main = Log()
@@ -121,6 +148,50 @@ class TestSessionNumbers:
         steps = _steps(Session(main=log.records), tmp_path)[SESSION_ID]
         assert [step["source"] for step in steps] == ["user", "system", "agent"]
         assert _numbers(steps) == [1, None, 2]
+
+    @pytest.mark.parametrize("message_id", [7, ["a"]])
+    def test_a_response_whose_id_is_no_string_states_its_number(
+        self, message_id: object, tmp_path: Path
+    ) -> None:
+        """The emitter reads the id as the numbered list does: one response, one numbered step."""
+        log = Log()
+        log.user("u1", 1, "go")
+        first = log.assistant("a1", 2, [text("one")], message_id="msg_1", stop=None)
+        second = log.assistant("a2", 3, [text("two")], message_id="msg_1")
+        for record in (first, second):
+            record["message"]["id"] = message_id
+        steps = _steps(Session(main=log.records), tmp_path)[SESSION_ID]
+        assert _numbers(steps) == [1, 2]
+        assert steps[1]["event_ids"] == ["a1", "a2"]
+
+    def test_a_record_with_no_uuid_keeps_its_number_beside_one_in_another_transcript(
+        self, tmp_path: Path
+    ) -> None:
+        """Each is the second record of its transcript, and their event ids still differ.
+
+        The step keys are looked up by event id. The result written onto the
+        first one's step states the namespace again, so the step has its
+        number only if that lookup finds it.
+        """
+        main = Log()
+        main.user("u1", 1, "look at both files")
+        loose = main.assistant("a1", 5, [text("reading them")], message_id="unused", stop=None)
+        del loose["uuid"], loose["message"]["id"]
+        main.user("r1", 3, [tool_result("toolu_gone", "late")], parent="u1")
+        side = Log(agent_id="w1")
+        side.user("s_u1", 2, "side", parent=None)
+        named = side.assistant("s_a1", 4, [text("side answer")], message_id="msg_2")
+        del named["uuid"]
+        steps = _steps(
+            Session(main=main.records, side={subagent_path("w1"): side.records}), tmp_path
+        )
+        holder = steps[SESSION_ID][-1]
+        assert holder["event_ids"] == ["#1", "r1"]
+        assert _ours(holder)[STEP_SESSION_STEP_ID] == 4
+        (other,) = [
+            step for listed in steps.values() for step in listed if "#sub-w1#1" in step["event_ids"]
+        ]
+        assert _ours(other)[STEP_SESSION_STEP_ID] == 3
 
     def test_a_compaction_is_numbered_and_keyed_as_its_summary_record(self, tmp_path: Path) -> None:
         steps = _steps(FIXTURES["compaction"](), tmp_path)[SESSION_ID]
@@ -323,23 +394,54 @@ class TestAStepKeepsTheNumberItsRecordsHave:
         assert MEMBER_RECORDED_TIME in _ours(holder)
         assert _ours(holder)[STEP_SESSION_STEP_ID] == 2
 
-    def test_a_second_message_on_a_sibling_path_keeps_the_number_of_the_step_it_joins(
+    def test_a_second_message_on_a_sibling_path_stays_in_the_step_the_first_added_to(
         self, tmp_path: Path
     ) -> None:
-        """The first message goes to a retry's trajectory; the second is left between the two results."""
+        """The first message added to the result's step, so no branch is taken inside that step.
+
+        A branch after ``r_no`` would leave the step in a retry's trajectory
+        as a copy, with the first message's text in no step of the session's
+        own.
+        """
         log = Log()
         log.user("r_no", 4, [tool_result("toolu_no", "refused")])
-        for uuid in ("a2", "a1"):
+        for uuid, said in (("a2", "Pushed once."), ("a1", "Pushed again.")):
             loose = log.assistant(
-                uuid, 5, [text("Pushed.")], message_id="unused", stop=None, parent="r_no"
+                uuid, 5, [text(said)], message_id="unused", stop=None, parent="r_no"
             )
             del loose["message"]["id"]
         log.user("r_ok", 3, [tool_result("toolu_ok", "done")], parent="a2")
         steps = _steps(Session(main=log.records), tmp_path)
+        assert list(steps) == [SESSION_ID]
         (holder,) = steps[SESSION_ID]
-        assert holder["event_ids"] == ["r_no", "a1", "r_ok"]
+        assert holder["event_ids"] == ["r_no", "a2", "a1", "r_ok"]
+        assert "original_trajectory_id" not in holder
+        said = "".join(part.get("text", "") for part in holder["content"])
+        assert said == "Pushed once.\n\nPushed again."
         assert _ours(holder)[STEP_SESSION_STEP_ID] == 1
         assert _ours(holder)[STEP_PRIMARY_UUID] == "a2"
+
+    def test_a_branch_inside_a_response_keeps_its_call_in_a_step_of_the_sessions_own(
+        self, tmp_path: Path
+    ) -> None:
+        """A record that names the first part of a response whose later part declared a call."""
+        log = Log()
+        log.user("u1", 1, "go")
+        log.assistant("a1", 2, [text("I will list it.")], message_id="msg_1", stop=None)
+        log.assistant("a2", 3, [tool_use("toolu_ls")], message_id="msg_1", stop="tool_use")
+        log.user("r1", 4, [tool_result("toolu_ls", "a.txt")])
+        log.assistant("b1", 5, [text("Another way.")], message_id="msg_2", parent="a1")
+        steps = _steps(Session(main=log.records), tmp_path)
+        own = [
+            step
+            for listed in steps.values()
+            for step in listed
+            if "original_trajectory_id" not in step
+        ]
+        calls = [action["action_id"] for step in own for action in step.get("actions", [])]
+        assert calls == ["toolu_ls"]
+        assert [step for listed in steps.values() for step in listed] == own
+        assert _numbers(steps[SESSION_ID]) == [1, 2, 3]
 
     def test_a_result_with_no_call_that_two_records_hold_is_one_numbered_step(
         self, tmp_path: Path

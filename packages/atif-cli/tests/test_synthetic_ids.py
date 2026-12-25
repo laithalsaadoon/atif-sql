@@ -33,7 +33,10 @@ from, each one checkable with no private data at hand (:func:`environment_findin
 
 * a HOME DIRECTORY is a placeholder's: ``/home/<name>``, ``/Users/<name>`` and
   the ``-home-<name>-`` form Claude Code gives a project directory name a user
-  from :data:`PLACEHOLDER_USERS`;
+  from :data:`PLACEHOLDER_USERS`, or an account an image or a tool makes for
+  itself (:data:`SERVICE_USERS`). Only a path that starts there is read as
+  one: a ``home`` directory inside a relative path or after a URL's host, and
+  an option such as ``--home-dir``, name nobody;
 * an AWS ACCOUNT in an ARN is one of the documented example ids;
 * no HOST is named the way EC2 names an instance by its private address;
 * no word is a PRIVATE NAME, where a maintainer has a list of them. The
@@ -45,9 +48,11 @@ from, each one checkable with no private data at hand (:func:`environment_findin
 A compressed file the check cannot read to its end would pass it unread, so
 none is allowed to: a zstd or gzip file either decodes to its end, or it is
 listed in :data:`CUT_SHORT` as the opening bytes of a file that does (a seed
-cut inside a frame, which then holds nothing its source does not), or in
-:data:`PAST_THE_BOUND` as one that expands past what the check reads. A file
-in a compressed format the check does not decode fails.
+cut inside a frame, which then holds nothing its source does not), in
+:data:`DAMAGED` as such a file with a few bytes overwritten (a frame a
+changed byte breaks), or in :data:`PAST_THE_BOUND` as one that expands past
+what the check reads. A file in a compressed format the check does not decode
+fails.
 """
 
 from __future__ import annotations
@@ -138,6 +143,16 @@ CUT_SHORT: dict[str, str] = {
     ),
 }
 
+#: Compressed files with a frame damaged on purpose, each beside the file it
+#: was made from by overwriting bytes in place: the input a fuzzer finds when
+#: one changed byte breaks a frame. The source decodes to its end and is read,
+#: and the check holds each pair to that: the same length, and at most
+#: :data:`MAX_DAMAGED_BYTES` bytes that differ, too few to hold anything.
+DAMAGED: dict[str, str] = {}
+
+#: The most bytes a file listed in :data:`DAMAGED` may differ from its source in.
+MAX_DAMAGED_BYTES = 8
+
 #: Compressed files that expand past :data:`_MAX_DECODED_BYTES` on purpose.
 #: The check reads each up to the bound.
 PAST_THE_BOUND: frozenset[str] = frozenset(
@@ -150,12 +165,29 @@ PLACEHOLDER_USERS = frozenset(
     {"alice", "bob", "dev", "example", "me", "name", "runner", "someone", "u", "user", "you"}
 )
 
-#: A home directory, as a path and as the name Claude Code gives the project
-#: directory of a working directory under one (``-home-<name>-...``).
+#: The accounts an operating system image or a tool makes for itself, and the
+#: folder macOS shares between its users: a home directory of one is nobody's own.
+SERVICE_USERS = frozenset({"ec2-user", "linuxbrew", "shared", "ubuntu", "vscode"})
+
+#: A home directory as a path that starts where it is written: after anything
+#: but a character of a longer path or word, after an escaped line break or
+#: tab inside a JSON string, or after ``file://``. Up to three directories may
+#: stand above it (``/var/home``, ``/mnt/c/Users``). So ``pages/home/index.md``
+#: and the ``/home/`` after a URL's host are no home directory.
 _HOME_PATH = re.compile(
-    rb"(?:/home/|/Users/|[A-Za-z]:\\{1,2}Users\\{1,2})([A-Za-z0-9_][A-Za-z0-9._-]*)"
+    rb"(?:(?<![A-Za-z0-9._~/-])|(?<=\\[nrt])|(?<=file://))"
+    rb"(?:/[A-Za-z0-9._-]+){0,3}?(?:/home/|/Users/)([A-Za-z0-9_][A-Za-z0-9._-]*)"
 )
-_HOME_IN_PROJECT_NAME = re.compile(rb"(?<![A-Za-z0-9])-(?:home|Users)-([A-Za-z0-9_]+)")
+#: The same on Windows, after a drive letter.
+_WINDOWS_HOME_PATH = re.compile(rb"[A-Za-z]:\\{1,2}Users\\{1,2}([A-Za-z0-9_][A-Za-z0-9._-]*)")
+#: The name Claude Code gives the project directory of a working directory
+#: under a home (``-home-<name>-...``). The hyphen that opens it follows no
+#: letter, digit or hyphen, so ``--home-dir`` is an option and not a name.
+_HOME_IN_PROJECT_NAME = re.compile(rb"(?<![A-Za-z0-9-])-(?:home|Users)-([A-Za-z0-9_]+)")
+#: The service users a project directory name spells with its own separator.
+_HYPHENATED_SERVICE_USERS = tuple(
+    user.encode("ascii") for user in sorted(SERVICE_USERS) if "-" in user
+)
 
 #: The account ids AWS documents as examples.
 EXAMPLE_ACCOUNT_IDS = frozenset({"000000000000", "111122223333", "123456789012", "444455556666"})
@@ -331,6 +363,22 @@ class EnvironmentFinding:
         return f"{where}: {self.rule}: {self.text}"
 
 
+def _is_nobodys(data: bytes, start: int, end: int) -> bool:
+    """Whether the user named at ``data[start:end]`` is a placeholder or a service account.
+
+    A project directory name joins its parts with hyphens, so the match ends
+    at the first one: a hyphenated account (``ec2-user``) is read from
+    ``start`` on, up to the end of its last word.
+    """
+    if data[start:end].decode("ascii").lower() in PLACEHOLDER_USERS | SERVICE_USERS:
+        return True
+    for user in _HYPHENATED_SERVICE_USERS:
+        after = start + len(user)
+        if data[start:after].lower() == user and not re.match(rb"[A-Za-z0-9_]", data[after:]):
+            return True
+    return False
+
+
 def _environment_findings_in_text(
     path: str,
     data: bytes,
@@ -343,10 +391,9 @@ def _environment_findings_in_text(
         return IN_PATH if in_path else data.count(b"\n", 0, start) + 1
 
     found: list[EnvironmentFinding] = []
-    for pattern in (_HOME_PATH, _HOME_IN_PROJECT_NAME):
+    for pattern in (_HOME_PATH, _WINDOWS_HOME_PATH, _HOME_IN_PROJECT_NAME):
         for match in pattern.finditer(data):
-            user = match.group(1).decode("ascii").lower()
-            if user not in PLACEHOLDER_USERS:
+            if not _is_nobodys(data, match.start(1), match.end(1)):
                 text = match.group().decode("ascii")
                 found.append(
                     EnvironmentFinding(path, line_of(match.start()), "home directory", text)
@@ -450,20 +497,58 @@ def findings(root: Path) -> list[Finding]:
     return found
 
 
+def _is_the_opening_of(cut: bytes, whole: bytes) -> bool:
+    return len(cut) < len(whole) and whole.startswith(cut)
+
+
+def _is_made_from(damaged: bytes, whole: bytes) -> bool:
+    differing = sum(a != b for a, b in zip(damaged, whole, strict=False))
+    return len(damaged) == len(whole) and differing <= MAX_DAMAGED_BYTES
+
+
+def _not_held(
+    root: Path, name: str, opening_of: str | None, made_from: str | None, states: dict[str, str]
+) -> str | None:
+    """Why a file that ends inside a frame is not held by the file it is listed beside, if it is not."""
+    source = opening_of if opening_of is not None else made_from
+    if source is None:
+        return (
+            f"{name}: a frame ends before its end, so nothing reads what it holds; build it "
+            "as the opening bytes of a file that decodes to its end, or as such a file with a "
+            "few bytes overwritten, and list the pair"
+        )
+    how = "the opening of" if opening_of is not None else "made from"
+    if states.get(source) != WHOLE:
+        return f"{name}: listed as {how} {source}, which does not decode"
+    held, whole = (root / name).read_bytes(), (root / source).read_bytes()
+    if opening_of is not None:
+        return (
+            None
+            if _is_the_opening_of(held, whole)
+            else f"{name}: not the opening bytes of {source}"
+        )
+    if _is_made_from(held, whole):
+        return None
+    return f"{name}: not {source} with at most {MAX_DAMAGED_BYTES} bytes overwritten"
+
+
 def unread_compressed(
     root: Path,
     *,
     cut_short: dict[str, str] | None = None,
+    damaged: dict[str, str] | None = None,
     past_the_bound: frozenset[str] | None = None,
 ) -> list[str]:
     """Why each compressed file under ``root`` that is not read to its end is not held.
 
     Empty when every zstd and gzip file decodes to its end, is listed in
-    ``cut_short`` as the opening bytes of a longer file that does, or is listed
+    ``cut_short`` as the opening bytes of a longer file that does, is listed
+    in ``damaged`` as such a file with a few bytes overwritten, or is listed
     in ``past_the_bound`` and does reach the bound. A listed file that needs
     no listing is a problem too, so the lists stay exact.
     """
     cut_short = CUT_SHORT if cut_short is None else cut_short
+    damaged = DAMAGED if damaged is None else damaged
     past_the_bound = PAST_THE_BOUND if past_the_bound is None else past_the_bound
     problems: list[str] = []
     states: dict[str, str] = {}
@@ -476,27 +561,20 @@ def unread_compressed(
         if read is not None:
             states[name] = read.state
     for name, state in states.items():
-        source = cut_short.get(name)
+        listed = name in cut_short or name in damaged or name in past_the_bound
         if state == WHOLE:
-            if source is not None or name in past_the_bound:
+            if listed:
                 problems.append(f"{name}: listed, and it decodes to its end; take it off the list")
         elif state == BOUND:
             if name not in past_the_bound:
                 problems.append(f"{name}: expands past the bound this check reads to")
-        elif source is None:
-            problems.append(
-                f"{name}: a frame ends before its end, so nothing reads what it holds; build it "
-                "as the opening bytes of a file that decodes to its end, and list the pair"
-            )
-        elif states.get(source) != WHOLE:
-            problems.append(f"{name}: listed as the opening of {source}, which does not decode")
         else:
-            cut, whole = (root / name).read_bytes(), (root / source).read_bytes()
-            if not (len(cut) < len(whole) and whole.startswith(cut)):
-                problems.append(f"{name}: not the opening bytes of {source}")
+            problem = _not_held(root, name, cut_short.get(name), damaged.get(name), states)
+            if problem is not None:
+                problems.append(problem)
     problems += [
         f"{name}: listed, and no compressed file of that name is in the tree"
-        for name in sorted(set(cut_short) | past_the_bound)
+        for name in sorted(set(cut_short) | set(damaged) | past_the_bound)
         if name not in states
     ]
     return problems
@@ -777,6 +855,75 @@ def test_a_listed_cut_file_must_be_the_opening_bytes_of_its_source(tmp_path: Pat
     ]
 
 
+def _damaged(whole: bytes) -> bytes:
+    """``whole`` with one byte changed, the first such change that breaks its frame."""
+    for at in range(len(_ZSTD_MAGIC), len(whole)):
+        changed = whole[:at] + bytes([whole[at] ^ 0xFF]) + whole[at + 1 :]
+        read = decoded(changed)
+        if read is not None and read.state == CUT:
+            return changed
+    pytest.fail("no single changed byte breaks the frame")
+
+
+def test_a_damaged_frame_fails_until_it_is_listed_beside_the_file_it_was_made_from(
+    tmp_path: Path,
+) -> None:
+    """A fuzz finding whose frame a changed byte breaks is the opening bytes of nothing."""
+    root = _repository(tmp_path)
+    whole = _frame(_records("turn_context"))
+    (root / "seed").write_bytes(whole)
+    (root / "damaged").write_bytes(_damaged(whole))
+    nothing: dict[str, str] = {}
+    (problem,) = unread_compressed(
+        root, cut_short=nothing, damaged=nothing, past_the_bound=frozenset()
+    )
+    assert problem.startswith("damaged: a frame ends before its end")
+    assert unread_compressed(
+        root, cut_short={"damaged": "seed"}, damaged=nothing, past_the_bound=frozenset()
+    ) == ["damaged: not the opening bytes of seed"]
+    assert (
+        unread_compressed(
+            root, cut_short=nothing, damaged={"damaged": "seed"}, past_the_bound=frozenset()
+        )
+        == []
+    )
+
+
+def test_a_listed_damaged_file_must_be_its_source_with_a_few_bytes_overwritten(
+    tmp_path: Path,
+) -> None:
+    root = _repository(tmp_path)
+    whole = _frame(_records("turn_context"))
+    broken = _damaged(whole)
+    other = _damaged(_frame(_records("event_msg")))
+    (root / "seed").write_bytes(whole)
+    (root / "damaged").write_bytes(broken)
+    (root / "of-another-file").write_bytes(other)
+    (root / "longer").write_bytes(broken + b"bytes after the damage")
+    (root / "of-a-damaged-file").write_bytes(broken)
+    overwritten = bytearray(broken)
+    for at in range(len(overwritten) - MAX_DAMAGED_BYTES - 1, len(overwritten)):
+        overwritten[at] ^= 0xFF
+    (root / "overwritten").write_bytes(bytes(overwritten))
+    listed = {
+        "damaged": "seed",
+        "of-another-file": "seed",
+        "longer": "seed",
+        "of-a-damaged-file": "damaged",
+        "overwritten": "seed",
+        "seed": "seed",
+        "gone": "seed",
+    }
+    assert unread_compressed(root, cut_short={}, damaged=listed, past_the_bound=frozenset()) == [
+        "longer: not seed with at most 8 bytes overwritten",
+        "of-a-damaged-file: listed as made from damaged, which does not decode",
+        "of-another-file: not seed with at most 8 bytes overwritten",
+        "overwritten: not seed with at most 8 bytes overwritten",
+        "seed: listed, and it decodes to its end; take it off the list",
+        "gone: listed, and no compressed file of that name is in the tree",
+    ]
+
+
 def test_a_gzip_member_cut_short_fails(tmp_path: Path) -> None:
     root = _repository(tmp_path)
     member = zlib.compressobj(wbits=31)
@@ -860,6 +1007,53 @@ def test_a_real_looking_home_directory_fails_and_a_placeholders_passes(tmp_path:
         ("fixture.json", 3, "home directory", _MAC_HOME),
         ("layout.py", 1, "home directory", _PROJECT_NAME),
     ]
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "See https://example.com/home/getting-started for more.",
+        "site/src/pages/home/Hero.astro and ./home/readme.md",
+        "cd /home/ubuntu/project",
+        "/home/ec2-user/.codex/sessions",
+        "/home/vscode/.claude",
+        "/home/linuxbrew/.linuxbrew/bin",
+        "/Users/Shared/data",
+        "run it with --home-dir /tmp/x",
+        'PROJECT = "-home-ec2-user-project"',
+        'PROJECT = "-home-ubuntu"',
+    ],
+)
+def test_an_ordinary_path_a_url_and_a_service_account_are_nobodys_home(
+    written: str, tmp_path: Path
+) -> None:
+    root = _repository(tmp_path)
+    (root / "notes.md").write_text(written + "\n")
+    assert environment_findings(root, frozenset()) == []
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "{home}",
+        'export PATH="/usr/bin:{home}/bin"',
+        '{{"output": "listing\\n{home}/notes"}}',
+        "open file://{home}/notes.txt",
+        "/mnt/c{mac_home}/proj",
+        "/var{home}/proj",
+        "(see {home})",
+        "C:\\Users\\{login}\\proj",
+        "projects/{project}-proj and --dir={home}",
+        "{project}x-user and -home-ec2-user{login}",
+    ],
+)
+def test_a_real_looking_home_fails_wherever_a_path_can_start(written: str, tmp_path: Path) -> None:
+    root = _repository(tmp_path)
+    text = written.format(home=_HOME, mac_home=_MAC_HOME, login=_LOGIN, project=_PROJECT_NAME)
+    (root / "notes.md").write_text(text + "\n")
+    found = environment_findings(root, frozenset())
+    assert found, text
+    assert {finding.rule for finding in found} == {"home directory"}
 
 
 def test_a_home_directory_in_a_file_name_fails(tmp_path: Path) -> None:

@@ -29,7 +29,11 @@ from pathlib import Path
 
 from loguru import logger
 
-from atif_converter.application.v2_conversion import V2Conversion, build_documents
+from atif_converter.application.v2_conversion import (
+    V2Conversion,
+    build_documents,
+    forks_inside_a_step,
+)
 from atif_converter.domain.blobs import BlobCollector, extract_codex_blobs
 from atif_converter.domain.codex_edges import build_codex_edges
 from atif_converter.domain.codex_fidelity import (
@@ -190,16 +194,33 @@ def emit_codex_v2(
     loss_record = extension_record(
         LOSS_REPORT_NAMESPACE, report.to_json(), session_id=events.session_id
     )
-    try:
-        events_document, trajectories_document, findings = build_documents(
-            (*events.records, loss_record),
-            create_time=events.create_time,
-            step_keys=events.step_keys,
-            action_step_keys=events.action_step_keys,
+    # A rollback that branches after an event inside a step the undone turns had added to
+    # leaves that step in the sibling trajectory as a copy, which no step-level relation
+    # reads. Only the consolidated document shows one, so the events are written again
+    # without that branch. The same records are read either way, so the report stands.
+    linear: frozenset[str] = frozenset()
+    while True:
+        try:
+            events_document, trajectories_document, findings = build_documents(
+                (*events.records, loss_record),
+                create_time=events.create_time,
+                step_keys=events.step_keys,
+                action_step_keys=events.action_step_keys,
+            )
+        except ConsolidationError as exc:
+            msg = f"conversion failed for {rollout_jsonl}"
+            raise ConversionError(msg) from exc
+        inside = forks_inside_a_step(trajectories_document) - linear
+        if not inside:
+            break
+        linear |= inside
+        events = codex_events(
+            records,
+            keys,
+            fallback_session_id=plain_transcript_path(rollout_jsonl).stem,
+            blob_index=blob_index,
+            linear_after=linear,
         )
-    except ConsolidationError as exc:
-        msg = f"conversion failed for {rollout_jsonl}"
-        raise ConversionError(msg) from exc
     edges_lines = tuple(edge_to_jsonl_line(edge) for edge in edges)
     events_lines = tuple(session_events_jsonl_lines(session_events))
     del records, pairs, loaded, edges, session_events
