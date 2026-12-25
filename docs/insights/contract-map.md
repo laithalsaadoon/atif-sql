@@ -1,7 +1,7 @@
 # atif-sql · Contract map
 
 **What counts as a contract here.** This workspace has almost no shared-type imports to trace,
-because `pyproject.toml:631-640` forbids most of them: the independent members may never import
+because `pyproject.toml:634-643` forbids most of them: the independent members may never import
 each other, and atif-analytics may import only atif-models. What crosses a module boundary instead
 is a **shape agreed by two packages that cannot reference one another's symbols**: a file layout, a
 JSON key order, a column projection, a `typing.Protocol` typed to a document rather than to an
@@ -28,7 +28,7 @@ import atif-converter. The Protocol name appears at only these import sites in t
 annotation). So each Protocol row below has a producer of the shape and an implementer that never
 imports it; the type system meets the two only at a typed site (an annotated test binding, a
 factory's annotated return, a call into a port-typed parameter), and the answer to "who finds out
-if the shape drifts" is one of those sites or nobody. Do not read a Protocol row as a dependency edge: `pyproject.toml:631-634` forbids the edge
+if the shape drifts" is one of those sites or nobody. Do not read a Protocol row as a dependency edge: `pyproject.toml:634-637` forbids the edge
 it would imply.
 
 Every contract below names its producer, its consumers, the verbatim shape, the assumptions
@@ -250,7 +250,7 @@ drift test against a store built at a non-default `output_dimension` before chan
 
 ## The import-linter architecture contracts
 
-**Producer:** `pyproject.toml:579-640`
+**Producer:** `pyproject.toml:582-643`
 
 **Consumers:**
 
@@ -290,22 +290,22 @@ forbidden_modules = ["atif_converter", "atif_corpus", "atif_duck", "atif_embed",
 **Assumptions consumers make:**
 
 - **atif-cli is the only composition root**, and it is absent from both the `independence` module
-  list (`pyproject.toml:634`) and the `forbidden` source list (`pyproject.toml:639`). The one module that imports
+  list (`pyproject.toml:637`) and the `forbidden` source list (`pyproject.toml:642`). The one module that imports
   two independent packages at module scope is `packages/atif-cli/src/atif_cli/converter_adapter.py:93-104`
   (`app.py` imports them inside command bodies), and its
   docstring names that privilege explicitly at `packages/atif-cli/src/atif_cli/converter_adapter.py:5-11`.
 - **atif-analytics is absent from the independence list on purpose** so it can compose atif-models,
   with the `forbidden` contract pinning its other edges shut; the reasoning is inline at
-  `pyproject.toml:626-630`. Verified: `grep -rn 'atif_duck' packages/atif-analytics/` finds two
+  `pyproject.toml:629-633`. Verified: `grep -rn 'atif_duck' packages/atif-analytics/` finds two
   prose mentions of the authorship twin and no import, so the CONTRACT-V2-era design of reading atif-duck's views is not what the code does.
-- **atif-duck declares no `layers` contract.** Five members do (`pyproject.toml:582-624`), atif-models
+- **atif-duck declares no `layers` contract.** Five members do (`pyproject.toml:585-627`), atif-models
   among them with just `infrastructure > domain`; atif-duck has the same two layers, `domain/` and
   `infrastructure/`, and no contract orders them, so its `domain/` staying free of infrastructure
   imports is a convention.
 - **Every layered member's `domain/` is the innermost layer**, which is why every port Protocol lives
   in `domain/ports.py` and none in an `application/ports.py`: no such file exists in this
   workspace.
-- **The comment at `pyproject.toml:626-630` grants a permission that atif-cli doesn't exercise.**
+- **The comment at `pyproject.toml:629-633` grants a permission that atif-cli doesn't exercise.**
   It leaves atif-cli and atif-analytics free to import atif-models, and atif-cli neither declares
   atif-models in `packages/atif-cli/pyproject.toml:32-36` nor imports it from `src/`:
   `grep -rn 'atif_models' packages/atif-cli/` finds one test import
@@ -314,7 +314,7 @@ forbidden_modules = ["atif_converter", "atif_corpus", "atif_duck", "atif_embed",
   `packages/atif-analytics/src/atif_analytics/application/use_cases/_shared.py:39-44`.
 - **Every cross-package import under `src/` is INDENTED** (inside a function body or a
   `TYPE_CHECKING` block) because `PLC0415` is ignored workspace-wide to satisfy the lean-import
-  test (`pyproject.toml:236`). The exceptions are module-scope imports in atif-cli
+  test (`pyproject.toml:239`). The exceptions are module-scope imports in atif-cli
   modules that are themselves only ever imported inside a command body:
   `packages/atif-cli/src/atif_cli/converter_adapter.py:93-104`,
   `packages/atif-cli/src/atif_cli/duck_errors.py:32`,
@@ -324,7 +324,7 @@ forbidden_modules = ["atif_converter", "atif_corpus", "atif_duck", "atif_embed",
   import siblings at module scope. That's why every count in this file comes from an unanchored
   grep confirmed at the site.
 
-**Drift risk:** a new workspace member that is not added to `root_packages` (`pyproject.toml:580`) is silently
+**Drift risk:** a new workspace member that is not added to `root_packages` (`pyproject.toml:583`) is silently
 unchecked: import-linter reports every contract kept while the new package imports whatever it
 likes. Mitigation: adding a `packages/*` member means adding it to `root_packages` and giving it
 either a `layers` contract or a place in the `independence` list in the same commit.
@@ -667,7 +667,7 @@ class TextRowsPort(Protocol):
   check those too. `LakeTextRows` has no member sweep: its one static link is a test passing it as
   `run_backfill`'s `text_rows` argument
   (`packages/atif-embed/tests/test_lake_text_rows.py:267`), which pyright checks and ty doesn't,
-  because ty ignores argument types under `packages/*/tests/` (`pyproject.toml:476-483`). The
+  because ty ignores argument types under `packages/*/tests/` (`pyproject.toml:479-486`). The
   CLI types its own `text_rows` as `Any`.
 
 **Drift risk:** `dimension` is read once per run and stamped on every row (`packages/atif-embed/src/atif_embed/application/embed.py:193`), so
@@ -762,7 +762,7 @@ class ConverterPort(Protocol):
   `LOSS_REPORT_COLUMNS` projection at `packages/atif-duck/src/atif_duck/domain/raw_readers.py:77-90`.
 - **Importing the adapter loads atif-converter and its ATIF pydantic models.** `packages/atif-cli/src/atif_cli/converter_adapter.py:84-86` forbids importing it at
   `atif_cli.app` module scope, and `packages/atif-cli/src/atif_cli/app.py:1167` obeys by importing inside the command body,
-  enforced by the fresh-interpreter lean-import test named at `pyproject.toml:236`.
+  enforced by the fresh-interpreter lean-import test named at `pyproject.toml:239`.
 
 **Drift risk:** the `dict[str, Any]` fields mean a converter that renames a loss-report key
 type-checks perfectly and produces artifacts atif-duck's explicit projections silently null out;
@@ -966,11 +966,11 @@ repeated here.
 
 **Consumers:**
 
-- `pyproject.toml:563-568`: commitizen's `version_files`, which rewrites every pin on each bump.
+- `pyproject.toml:566-571`: commitizen's `version_files`, which rewrites every pin on each bump.
 - `packages/atif-cli/pyproject.toml:60-65`: `[tool.uv.sources]`, the local-workspace resolution
   that these pins deliberately do NOT express.
 - `packages/atif-analytics/pyproject.toml:47-48`: the same pairing for its single sibling dependency.
-- `pyproject.toml:520-523`: the `version` key under `[tool.commitizen]`, the one version this repo
+- `pyproject.toml:523-526`: the `version` key under `[tool.commitizen]`, the one version this repo
   publishes.
 - `pyproject.toml:16-17`: the distribution is named `atif-sql` at the workspace root, while the
   console script's module stays `atif_cli` in a member.
@@ -1007,28 +1007,28 @@ no sibling, so these six pins are every edge between members.
 - **No external installer sees these pins.** The member manifests are dev manifests that the
   release never builds (`pyproject.toml:10-14`); the one published wheel is the root's, its
   `dependencies` hold no `atif-*` entry (`pyproject.toml:34-40`), and
-  `packages/atif-cli/tests/test_distribution.py:143` fails if one reaches it. The comment at
+  `packages/atif-cli/tests/test_distribution.py:146` fails if one reaches it. The comment at
   `packages/atif-cli/pyproject.toml:24-31` reasons as if the manifest shipped: the pins keep
   the workspace coherent, and `[tool.uv.sources]` is what resolves them.
 - **One version covers the whole repository.** commitizen reads its own `version` key rather than
-  the PEP 621 field (`pyproject.toml:520-523`), and `version_files` propagates it to the published
+  the PEP 621 field (`pyproject.toml:523-526`), and `version_files` propagates it to the published
   `[project] version` and to every member manifest; a separate number per member for one artifact is the
   shape being refused.
 - **The pin entries in `version_files` are per-file rather than globbed on purpose**, because
   `--check-consistency` requires a hit in every matched file and five of the seven members
-  pin no sibling (`pyproject.toml:554-556`).
+  pin no sibling (`pyproject.toml:557-559`).
 - **The lockfile must land in the same commit as the versions it resolves.** `pre_bump_hooks` run
   `uv lock` and `git add uv.lock` after the rewrite and before the commit
-  (`pyproject.toml:538-548`), because `uv.lock` records every member's version and
+  (`pyproject.toml:541-551`), because `uv.lock` records every member's version and
   `mise run lock:check` would otherwise fail on the release commit itself.
 - **A breaking change moves the minor version, not the major**, because
-  `major_version_zero = true` (`pyproject.toml:529-531`); reaching 1.0.0 is a decision, not a side
+  `major_version_zero = true` (`pyproject.toml:532-534`); reaching 1.0.0 is a decision, not a side
   effect of a `!` in a subject line.
 
 **Drift risk:** a hand-edited pin, or a renamed member whose pin line stops matching its
 `version_files` regex, goes stale silently until a release. Mitigation: `--check-consistency` fails
 rather than skipping a file that no longer contains the current version; the guarantee is stated at
-`pyproject.toml:549-552`.
+`pyproject.toml:552-555`.
 
 ## Other contracts
 
@@ -1158,7 +1158,7 @@ rather than skipping a file that no longer contains the current version; the gua
   `google`, 1024 for `cohere`, `openai`, and `cohere-api`
   (`packages/atif-embed/src/atif_embed/domain/provider_table.py:128`, `:149`, `:172`, `:195`, and
   `:218`). 1024 is the value the static catalog hardcodes as `FLOAT[1024]`.
-- **The lean-import contract**: `pyproject.toml:236` and `pyproject.toml:251-254` record that `atif_cli.app` must not
+- **The lean-import contract**: `pyproject.toml:239` and `pyproject.toml:254-257` record that `atif_cli.app` must not
   import duckdb, harbor, boto3, or polars at module scope, asserted in a fresh interpreter
   by `packages/atif-cli/tests/test_lean_import.py`; the deferred-import sites exist because of it.
 - **The other ports, satisfied the same way**: atif-corpus's `ArtifactProducer`
