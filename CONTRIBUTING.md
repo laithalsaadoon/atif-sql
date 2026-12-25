@@ -217,7 +217,12 @@ weekly and on pull requests that change the converter or `fuzz/`.
 A finding lands in `fuzz/out/<target>/artifacts/` (CI uploads it as `fuzz-findings`). Replay it
 with `uv run --group fuzz python fuzz/fuzz_<target>.py <artifact>`, fix the converter, and add
 the input to `fuzz/regressions/<target>/` so `check` keeps it fixed (a seed in `fuzz/corpus/`
-must convert, and a fixed crash is usually a rejection). A new target is a function in
+must convert, and a fixed crash is usually a rejection). A `codex_compressed` finding is often a
+file that does not decode to its end, and `packages/atif-cli/tests/test_synthetic_ids.py` fails
+on a compressed file it cannot read through. Commit such a finding in one of two forms, and
+list it there beside the seed it comes from: the opening bytes of a seed in `CUT_SHORT` (a
+frame cut short), or a seed with at most eight bytes overwritten in place in `DAMAGED` (a
+frame a changed byte breaks). Either way the file holds nothing its seed does not. A new target is a function in
 `TARGETS`, a `fuzz_<name>.py` harness, a `fuzz/corpus/<name>/` seed directory and a
 `fuzz/<name>.dict` dictionary; `fuzz` fails until all four exist.
 
@@ -600,8 +605,8 @@ counts (round ones), timestamps (on the minute), a home directory of a placehold
 `example-plugin:build`, `relay`). `packages/atif-cli/tests/test_synthetic_ids.py` reads every
 file git would commit, compressed ones decompressed, and fails on a UUID of any other shape
 that it does not list, on a compressed file it cannot read to its end, on a home directory of
-anyone but a placeholder, on an AWS account in an ARN that is not a documented example, on a
-host named by its private address. If you keep a list of names your tree must not hold (your
+anyone but a placeholder or a service account such as `ubuntu`, on an AWS account in an ARN
+that is not a documented example, on a host named by its private address. If you keep a list of names your tree must not hold (your
 own internal systems, plugins, domains), put it in a file outside the repository, one name a
 line, and set `ATIF_PRIVATE_NAMES_FILE` to its path: the same test then fails on any of them,
 however it is joined into a path, an id or a tool name. No such list is committed, as words or
