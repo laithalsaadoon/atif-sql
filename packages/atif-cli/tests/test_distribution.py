@@ -18,7 +18,10 @@ broken install rather than a broken build:
   sibling from an index where, by design, nothing was published;
 * a module tree missing from the wheel's `packages` list is absent from the
   wheel entirely, and every gate here still passes because the source is on
-  `sys.path` during development.
+  `sys.path` during development;
+* an sdist pattern with no leading slash matches at any depth, so the sdist
+  carries files from outside the module trees and no gate here builds one to see
+  it. `scripts/verify_release_assets.py` reads the built sdist before a release.
 """
 
 from __future__ import annotations
@@ -184,6 +187,28 @@ def test_every_member_module_is_in_the_wheel() -> None:
         assert (ROOT / entry / "py.typed").is_file(), (
             f"{entry} ships no py.typed, so PEP 561 hides its annotations from consumers"
         )
+
+
+def test_every_sdist_pattern_is_anchored_at_the_root() -> None:
+    """The sdist is the module trees, the manifests, the README and the license.
+
+    hatchling reads each `include` pattern as a `.gitignore` line. A bare `README.md` and
+    `LICENSE` matched every README and license in the tree, and 0.13.0's sdist carried a docs
+    page, each member's README, two fixture files and two style licenses.
+    """
+    targets: Any = _manifest(ROOT / "pyproject.toml")["tool"]["hatch"]["build"]["targets"]
+    include: Any = targets["sdist"]["include"]
+    assert isinstance(include, list)
+    patterns = sorted(str(pattern) for pattern in include)
+    unanchored = [pattern for pattern in patterns if not pattern.startswith("/")]
+    assert not unanchored, f"sdist patterns that match at any depth: {unanchored}"
+    assert patterns == [
+        "/LICENSE",
+        "/README.md",
+        "/packages/*/pyproject.toml",
+        "/packages/*/src/**",
+        "/pyproject.toml",
+    ]
 
 
 def test_the_console_script_is_the_distribution_name() -> None:
