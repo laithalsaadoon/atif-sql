@@ -9,10 +9,12 @@ sees the new value without a module reload.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import Annotated
 
 from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from atif_duck.domain.authorship import configured_prefix_rules
 from atif_duck.domain.text_index import DEFAULT_RESULT_CHARS
@@ -68,9 +70,29 @@ class LakeSettings(BaseSettings):
     #: Openings of user-role text this installation's own tooling writes, each
     #: with the author it is (``ATIF_SQL_AUTHOR_PREFIX_RULES``): a JSON array
     #: of ``[author, prefix]`` pairs, tried before the built-in table. A rule
-    #: for ``audit_prompt`` is what makes a session a ``turn_audit``. A
-    #: change rebuilds the text index on the next materialize.
-    author_prefix_rules: tuple[tuple[str, str], ...] = ()
+    #: for ``audit_prompt`` is what makes a session a ``turn_audit``. An
+    #: empty value is no rules, the same as unset. A change rebuilds the text
+    #: index on the next materialize. ``NoDecode``: the text is parsed here
+    #: (:meth:`_parse_author_prefix_rules`), so a value that is not JSON is
+    #: refused the way a value of the wrong shape is.
+    author_prefix_rules: Annotated[tuple[tuple[str, str], ...], NoDecode] = ()
+
+    @field_validator("author_prefix_rules", mode="before")
+    @classmethod
+    def _parse_author_prefix_rules(cls, value: object) -> object:
+        """The variable's text as the JSON value it holds; an empty one as no rules."""
+        if not isinstance(value, str):
+            return value
+        if not value.strip():
+            return ()
+        try:
+            return json.loads(value)
+        except ValueError:
+            msg = (
+                "not JSON; the value is a JSON array of [author, prefix] pairs, "
+                'such as [["audit_prompt", "Audit the turn below"]]'
+            )
+            raise ValueError(msg) from None
 
     @field_validator("author_prefix_rules")
     @classmethod

@@ -101,7 +101,8 @@ Each pair is an author (`human`, `stop_hook`, `task_notification`, `harness` or 
 the text a message opens with once its leading whitespace is stripped. Your rules are tried in the
 order written, before the built-in ones. No built-in rule gives `audit_prompt`, so with no such
 rule here no session is a `turn_audit`. A value that is not an array of such pairs is refused before
-any session is read. The text index records the rules it was built with, so a change makes it
+any session is read (exit 64, naming the variable), and an empty value is no rules, the same as leaving
+the variable unset. The text index records the rules it was built with, so a change makes it
 `behind` and the next `materialize` rebuilds it; set the variable where every command reads it, the
 crontab and the shell together.
 
