@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from v2_claude_code_fixtures import (
     FIXTURES,
     SESSION_ID,
@@ -39,6 +40,7 @@ from atif_converter.domain.v2.claude_code_step_keys import (
     claude_code_step_keys,
     flat_side_name,
     has_own_content,
+    response_id_of,
 )
 from atif_converter.infrastructure.atif_sdk import strict_findings
 
@@ -79,6 +81,31 @@ class TestTheRule:
         assert keys.of_record(first) == StepKey(2, "u1")
         assert keys.responses == {"msg_1": StepKey(3, "a1")}
         assert keys.orphans == {}
+
+    @pytest.mark.parametrize("message_id", [7, ["a"], {"n": 1}, 1.5, True])
+    def test_a_message_id_that_is_no_string_names_its_response_by_its_text(
+        self, message_id: object
+    ) -> None:
+        log = Log()
+        log.user("u1", 1, "go")
+        first = log.assistant("a1", 2, [text("one")], message_id="msg_1", stop=None)
+        second = log.assistant("a2", 3, [text("two")], message_id="msg_1")
+        for record in (first, second):
+            record["message"]["id"] = message_id
+        keys = claude_code_step_keys(log.records)
+        assert keys.responses == {str(message_id): StepKey(2, "a1")}
+        assert response_id_of(first["message"]) == str(message_id)
+        assert keys.of_response(response_id_of(second["message"]), second) == StepKey(2, "a1")
+
+    @pytest.mark.parametrize("message_id", [None, "", 0, [], {}, False])
+    def test_an_empty_message_id_names_no_response(self, message_id: object) -> None:
+        log = Log()
+        record = log.assistant("a1", 1, [text("one")], message_id="msg_1")
+        record["message"]["id"] = message_id
+        keys = claude_code_step_keys(log.records)
+        assert keys.responses == {}
+        assert response_id_of(record["message"]) is None
+        assert keys.of_response(None, record) == StepKey(1, "a1")
 
     def test_a_uuid_is_read_once_and_side_files_follow_the_main_file_by_flat_name(self) -> None:
         main = Log()
@@ -121,6 +148,21 @@ class TestSessionNumbers:
         steps = _steps(Session(main=log.records), tmp_path)[SESSION_ID]
         assert [step["source"] for step in steps] == ["user", "system", "agent"]
         assert _numbers(steps) == [1, None, 2]
+
+    @pytest.mark.parametrize("message_id", [7, ["a"]])
+    def test_a_response_whose_id_is_no_string_states_its_number(
+        self, message_id: object, tmp_path: Path
+    ) -> None:
+        """The emitter reads the id as the numbered list does: one response, one numbered step."""
+        log = Log()
+        log.user("u1", 1, "go")
+        first = log.assistant("a1", 2, [text("one")], message_id="msg_1", stop=None)
+        second = log.assistant("a2", 3, [text("two")], message_id="msg_1")
+        for record in (first, second):
+            record["message"]["id"] = message_id
+        steps = _steps(Session(main=log.records), tmp_path)[SESSION_ID]
+        assert _numbers(steps) == [1, 2]
+        assert steps[1]["event_ids"] == ["a1", "a2"]
 
     def test_a_compaction_is_numbered_and_keyed_as_its_summary_record(self, tmp_path: Path) -> None:
         steps = _steps(FIXTURES["compaction"](), tmp_path)[SESSION_ID]

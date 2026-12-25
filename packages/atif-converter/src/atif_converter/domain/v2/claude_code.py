@@ -210,6 +210,7 @@ from atif_converter.domain.v2.claude_code_step_keys import (
     StepKeys,
     claude_code_step_keys,
     flat_side_name,
+    response_id_of,
 )
 from atif_converter.domain.v2.events import (
     REASON_SUBAGENT,
@@ -437,7 +438,7 @@ def _prepare(unit: Unit) -> _Walk:
         message = record.get("message")
         if record.get("type") != "assistant" or not isinstance(message, dict):
             continue
-        message_id = text_of(message.get("id"))
+        message_id = response_id_of(message)
         if message_id is not None and message.get("usage") is not None:
             walk.usage[message_id] = message["usage"]
         content = message.get("content")
@@ -820,7 +821,7 @@ class _Emitter:
         The consolidator replaces a namespace's members with each event's, so
         every event of a response carries everything the response has so far.
         """
-        message_id = text_of(message.get("id"))
+        message_id = response_id_of(message)
         members = walk.members.setdefault(message_id, {}) if message_id is not None else {}
         key = _environment_key(record)
         fresh = {
@@ -843,7 +844,7 @@ class _Emitter:
             self._skip(uuid, NO_MESSAGE)
             return
         when = self._when(walk, record)
-        message_id = text_of(message.get("id"))
+        message_id = response_id_of(message)
         copied = self._copy_reason(walk, uuid, message_id, record)
         joins = message_id is None and self._joins_loose_step(walk)
         content = message.get("content")
@@ -932,7 +933,7 @@ class _Emitter:
             if not actions:
                 return None
             return {"source": SOURCE_AGENT, "content": parts, "actions": actions}
-        message_id = text_of(message.get("id"))
+        message_id = response_id_of(message)
         synthetic = message.get("model") == SYNTHETIC_MODEL
         api_error = record.get("isApiErrorMessage") is True
         stop, raw_stop = stop_reason_of(message, api_error=api_error)
