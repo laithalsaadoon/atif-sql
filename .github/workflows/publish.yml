@@ -89,7 +89,7 @@ jobs:
       # pull-request run write one the default branch can read, so a release build that
       # restored a cache would let a fork's run choose bytes that get signed and published.
       # This job pays the full cold-resolve instead, once per release.
-      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           # `minimum_release_age` because a mise release exists on GitHub before its assets finish
           # uploading: the 2026-09-08 scheduled security run asked for the just-cut v2026.9.3, its
