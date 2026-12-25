@@ -32,7 +32,11 @@ from typing import Any
 
 from loguru import logger
 
-from atif_converter.application.v2_conversion import V2Conversion, build_documents
+from atif_converter.application.v2_conversion import (
+    V2Conversion,
+    build_documents,
+    forks_inside_a_step,
+)
 from atif_converter.domain.blobs import BlobCollector, extract_claude_code_blobs
 from atif_converter.domain.edges import edges_jsonl_lines
 from atif_converter.domain.errors import EmptySessionError, SourceMutatedDuringConversion
@@ -248,14 +252,13 @@ def emit_claude_code_v2(
         collector,
     )
     main, side = _transcripts(loaded)
-    emission = claude_code_events(
-        ClaudeCodeSession(
-            main=main,
-            side=side if include_subagents else (),
-            sidecars=_sidecars_by_agent_id(loaded),
-            blobs=blob_index,
-        )
+    session = ClaudeCodeSession(
+        main=main,
+        side=side if include_subagents else (),
+        sidecars=_sidecars_by_agent_id(loaded),
+        blobs=blob_index,
     )
+    emission = claude_code_events(session)
     if not emission.has_steps:
         msg = f"no convertible events in {session_jsonl}"
         raise EmptySessionError(msg)
@@ -268,10 +271,20 @@ def emit_claude_code_v2(
     report = _loss_report(census, [record for record, _source in pairs], event_rows=len(rows))
     del pairs, loaded, rows
 
-    events = [*emission.events, _report_record(emission, report)]
-    events_bytes, trajectories_bytes, findings = build_documents(
-        events, create_time=emission.last_timestamp, step_keys=emission.step_keys
-    )
+    # A branch after an event inside a step the abandoned records had added to leaves that
+    # step in the sibling trajectory as a copy, which no step-level relation reads. Only the
+    # consolidated document shows one, so the events are written again without that branch.
+    linear: frozenset[str] = frozenset()
+    while True:
+        events = [*emission.events, _report_record(emission, report)]
+        events_bytes, trajectories_bytes, findings = build_documents(
+            events, create_time=emission.last_timestamp, step_keys=emission.step_keys
+        )
+        inside = forks_inside_a_step(trajectories_bytes) - linear
+        if not inside:
+            break
+        linear |= inside
+        emission = claude_code_events(session, linear_after=linear)
     _refuse_if_mutated(snapshot, archive)
     conversion = V2Conversion(
         session_id=emission.session_id,

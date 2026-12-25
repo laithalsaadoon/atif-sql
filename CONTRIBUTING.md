@@ -198,7 +198,10 @@ finding, and
 so is a successful conversion whose artifacts the corpus could not store: a document line that is
 not a strict JSON object, a record that names another session, a stored document the validator
 refuses when it reads it again, a loss report whose counts do not sum to its census, or an
-archived source file that is not the bytes that were converted.
+archived source file that is not the bytes that were converted. Two more are findings because
+the session would have rows missing or none: an events stream the SDK cannot consolidate (the
+emitters wrote every event of it), and a step marked as a copy of another trajectory that holds
+an event no step of the session's own holds.
 
 | Task | Command | What fails you |
 | --- | --- | --- |

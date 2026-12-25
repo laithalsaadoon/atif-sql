@@ -164,6 +164,35 @@ class TestSessionNumbers:
         assert _numbers(steps) == [1, 2]
         assert steps[1]["event_ids"] == ["a1", "a2"]
 
+    def test_a_record_with_no_uuid_keeps_its_number_beside_one_in_another_transcript(
+        self, tmp_path: Path
+    ) -> None:
+        """Each is the second record of its transcript, and their event ids still differ.
+
+        The step keys are looked up by event id. The result written onto the
+        first one's step states the namespace again, so the step has its
+        number only if that lookup finds it.
+        """
+        main = Log()
+        main.user("u1", 1, "look at both files")
+        loose = main.assistant("a1", 5, [text("reading them")], message_id="unused", stop=None)
+        del loose["uuid"], loose["message"]["id"]
+        main.user("r1", 3, [tool_result("toolu_gone", "late")], parent="u1")
+        side = Log(agent_id="w1")
+        side.user("s_u1", 2, "side", parent=None)
+        named = side.assistant("s_a1", 4, [text("side answer")], message_id="msg_2")
+        del named["uuid"]
+        steps = _steps(
+            Session(main=main.records, side={subagent_path("w1"): side.records}), tmp_path
+        )
+        holder = steps[SESSION_ID][-1]
+        assert holder["event_ids"] == ["#1", "r1"]
+        assert _ours(holder)[STEP_SESSION_STEP_ID] == 4
+        (other,) = [
+            step for listed in steps.values() for step in listed if "#sub-w1#1" in step["event_ids"]
+        ]
+        assert _ours(other)[STEP_SESSION_STEP_ID] == 3
+
     def test_a_compaction_is_numbered_and_keyed_as_its_summary_record(self, tmp_path: Path) -> None:
         steps = _steps(FIXTURES["compaction"](), tmp_path)[SESSION_ID]
         compaction = next(step for step in steps if "compaction" in step)
@@ -365,23 +394,54 @@ class TestAStepKeepsTheNumberItsRecordsHave:
         assert MEMBER_RECORDED_TIME in _ours(holder)
         assert _ours(holder)[STEP_SESSION_STEP_ID] == 2
 
-    def test_a_second_message_on_a_sibling_path_keeps_the_number_of_the_step_it_joins(
+    def test_a_second_message_on_a_sibling_path_stays_in_the_step_the_first_added_to(
         self, tmp_path: Path
     ) -> None:
-        """The first message goes to a retry's trajectory; the second is left between the two results."""
+        """The first message added to the result's step, so no branch is taken inside that step.
+
+        A branch after ``r_no`` would leave the step in a retry's trajectory
+        as a copy, with the first message's text in no step of the session's
+        own.
+        """
         log = Log()
         log.user("r_no", 4, [tool_result("toolu_no", "refused")])
-        for uuid in ("a2", "a1"):
+        for uuid, said in (("a2", "Pushed once."), ("a1", "Pushed again.")):
             loose = log.assistant(
-                uuid, 5, [text("Pushed.")], message_id="unused", stop=None, parent="r_no"
+                uuid, 5, [text(said)], message_id="unused", stop=None, parent="r_no"
             )
             del loose["message"]["id"]
         log.user("r_ok", 3, [tool_result("toolu_ok", "done")], parent="a2")
         steps = _steps(Session(main=log.records), tmp_path)
+        assert list(steps) == [SESSION_ID]
         (holder,) = steps[SESSION_ID]
-        assert holder["event_ids"] == ["r_no", "a1", "r_ok"]
+        assert holder["event_ids"] == ["r_no", "a2", "a1", "r_ok"]
+        assert "original_trajectory_id" not in holder
+        said = "".join(part.get("text", "") for part in holder["content"])
+        assert said == "Pushed once.\n\nPushed again."
         assert _ours(holder)[STEP_SESSION_STEP_ID] == 1
         assert _ours(holder)[STEP_PRIMARY_UUID] == "a2"
+
+    def test_a_branch_inside_a_response_keeps_its_call_in_a_step_of_the_sessions_own(
+        self, tmp_path: Path
+    ) -> None:
+        """A record that names the first part of a response whose later part declared a call."""
+        log = Log()
+        log.user("u1", 1, "go")
+        log.assistant("a1", 2, [text("I will list it.")], message_id="msg_1", stop=None)
+        log.assistant("a2", 3, [tool_use("toolu_ls")], message_id="msg_1", stop="tool_use")
+        log.user("r1", 4, [tool_result("toolu_ls", "a.txt")])
+        log.assistant("b1", 5, [text("Another way.")], message_id="msg_2", parent="a1")
+        steps = _steps(Session(main=log.records), tmp_path)
+        own = [
+            step
+            for listed in steps.values()
+            for step in listed
+            if "original_trajectory_id" not in step
+        ]
+        calls = [action["action_id"] for step in own for action in step.get("actions", [])]
+        assert calls == ["toolu_ls"]
+        assert [step for listed in steps.values() for step in listed] == own
+        assert _numbers(steps[SESSION_ID]) == [1, 2, 3]
 
     def test_a_result_with_no_call_that_two_records_hold_is_one_numbered_step(
         self, tmp_path: Path

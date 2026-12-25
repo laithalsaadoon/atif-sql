@@ -168,7 +168,9 @@ inline images                               the blob store; ``extensions[ns].ima
 ``usage`` / ``last_token_usage``            ``step.metrics`` (:mod:`.codex_usage`)
 ``compacted``, else ``context_compacted``,  a ``system`` step with ``compaction``, one for each
 else a completed ``ContextCompaction``      compaction, made from the richest record of it
-``thread_rolled_back``                      ``event.branch`` on the next step
+``thread_rolled_back``                      ``event.branch`` on the next step, unless the undone
+                                            turns had added to the step that holds the event
+                                            it would branch after
 ``*approval*`` events                       ``action.approval`` when the event states a decision
                                             ATIF has; the event type, the raw decision and an
                                             unanswered request's reason under
@@ -719,8 +721,11 @@ class _Emitter:
         compactions: frozenset[int],
         step_keys: dict[int, StepKey],
         copied: CopiedPrefix | None = None,
+        linear_after: frozenset[str] = frozenset(),
     ) -> None:
         self.session_id = session_id
+        #: The events no rollback branches after (:func:`codex_events`).
+        self._linear_after = linear_after
         self._step_keys = step_keys
         self.events: list[dict[str, Any]] = []
         self.converted: set[int] = set()
@@ -1390,9 +1395,14 @@ class _Emitter:
         self._turn_has_agent = False
         self._last_response_id = None
         if anchor is not None:
+            self.converted.add(position)
+            if anchor in self._linear_after:
+                # The undone turns had added to the step that holds the anchor, so a branch
+                # after it would leave that step in the sibling trajectory as a copy: the
+                # next step is written after the last one.
+                return
             self._pending_branch = anchor
             self._last_exec_event = anchor
-            self.converted.add(position)
 
     def _error(self, position: int, payload: dict[str, Any]) -> None:
         message = _text(payload.get("message")) or "error"
@@ -1527,6 +1537,7 @@ def codex_events(
     *,
     fallback_session_id: str,
     blob_index: BlobIndex | None = None,
+    linear_after: frozenset[str] = frozenset(),
 ) -> CodexEvents:
     """Map one rollout's parsed records to the records of an ATIF v2 events document.
 
@@ -1542,6 +1553,11 @@ def codex_events(
         file's stem.
     blob_index
         Where each lifted image sat, for ``extensions[ns].images``.
+    linear_after
+        The events no rollback branches after: the caller passes the ones the
+        consolidator showed to be inside a step that the undone turns had
+        added to
+        (:func:`atif_converter.application.v2_conversion.forks_inside_a_step`).
     """
     flags = inherited_record_flags(records)
     own = [True] * len(records) if flags is None else [not flag for flag in flags]
@@ -1565,6 +1581,7 @@ def codex_events(
         _compaction_steps(records, own),
         codex_step_keys(records, own, keys),
         copied,
+        linear_after,
     )
     first_time = next(
         (

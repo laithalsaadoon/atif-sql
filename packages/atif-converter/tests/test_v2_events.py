@@ -451,6 +451,13 @@ class TestBuilders:
             ("2026-11-02T12:00:01+02:00", "2026-11-02T12:00:01+02:00"),
             ("2026-11-02T10:00:01", "2026-11-02T10:00:01Z"),
             ("2026-11-02T10:00:01.5", "2026-11-02T10:00:01.500Z"),
+            ("2026-11-02t10:00:01.123456789z", "2026-11-02t10:00:01.123456789z"),
+            ("2026-11-02 10:00:01Z", "2026-11-02T10:00:01Z"),
+            ("2026-11-02_10:00:01.250+00:00", "2026-11-02T10:00:01.250Z"),
+            ("2026-11-02T100001Z", "2026-11-02T10:00:01Z"),
+            ("2026-11-02T12:00:01+0200", "2026-11-02T10:00:01Z"),
+            ("2026-11-02T12:00:01+02:00:30", "2026-11-02T09:59:31Z"),
+            ("0001-01-01 00:00:00+05:00", None),
             (1_793_613_601, "2026-11-02T10:00:01Z"),
             ("", None),
             ("yesterday", None),
@@ -462,6 +469,27 @@ class TestBuilders:
         self, value: object, expected: str | None
     ) -> None:
         assert utc_timestamp(value) == expected
+
+    @pytest.mark.parametrize(
+        "written", ["2026-11-02 10:00:01Z", "2026-11-02T100001Z", "2026-11-02[10:00:01.000Z"]
+    )
+    def test_a_time_that_is_not_rfc_3339_still_consolidates(self, written: str) -> None:
+        """The SDK reads RFC 3339 only: a time written any other way is stated again, not passed on."""
+
+        def stamped(timestamp: str) -> list[dict[str, Any]]:
+            return [
+                {**record, "event": {**record["event"], "timestamp": timestamp}}
+                if "event" in record
+                else record
+                for record in _stream()
+            ]
+
+        with pytest.raises(ConsolidationError, match="RFC 3339"):
+            build_documents(stamped(written))
+        stamp = utc_timestamp(written)
+        assert stamp is not None
+        _events, trajectories, _findings = build_documents(stamped(stamp))
+        assert stamp.encode() in trajectories
 
     def test_empty_members_are_left_out(self) -> None:
         assert without_none({"a": 1, "b": None, "c": [], "d": {}, "e": 0, "f": ""}) == {
