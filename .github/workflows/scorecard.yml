@@ -85,7 +85,7 @@ jobs:
       # `category: scorecard` keeps these alerts in their own analysis set. Without it this
       # upload and security.yml's would overwrite each other's results for the same ref,
       # because code scanning keys an analysis on (ref, category).
-      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: results.sarif
           category: scorecard
