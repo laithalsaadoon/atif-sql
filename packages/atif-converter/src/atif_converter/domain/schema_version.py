@@ -411,12 +411,18 @@ History:
   schema digest, so the next ``materialize`` rebuilds it. A
   ``tool_use_id`` names one call inside its session, so a join of
   ``tool_calls`` to ``tool_results`` is on ``(session_id, tool_use_id)``.
+* 22: ``meta.json`` records ``harbor_version`` 0.32.0. The vendored ATIF v1
+  models and validator are harbor 0.32.0's, which are harbor 0.31.0's byte for
+  byte, and the release changed neither harbor's conversion of a Claude Code
+  session or a Codex rollout nor the range of ``atif`` SDK releases it
+  requires. No stored document, edge, session event or loss report changes:
+  the one byte that moves is the release ``meta.json`` names.
 """
 
 from __future__ import annotations
 
 from typing import Final
 
-CONVERTER_SCHEMA_VERSION: Final = 21
+CONVERTER_SCHEMA_VERSION: Final = 22
 
 __all__ = ["CONVERTER_SCHEMA_VERSION"]

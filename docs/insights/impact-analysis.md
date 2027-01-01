@@ -98,10 +98,10 @@ The catalogs (`VIEW_NAMES`, `MACRO_NAMES`, `ANALYTICS_VIEW_NAMES`,
 
 Defined at: `packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:1015` (Claude Code) and `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:1020` (Codex)
 
-Production code builds on harbor 0.31.0's ATIF data classes (`harbor.models.trajectories`) and
+Production code builds on harbor 0.32.0's ATIF data classes (`harbor.models.trajectories`) and
 `harbor.utils.trajectory_validator`, vendored in `packages/atif-converter/src/atif_converter/domain/atif/`; harbor itself is a dev
 dependency. `packages/atif-converter/tests/test_vendored_atif.py` compares the copy to the installed harbor. The conversion is a port of harbor's
-private converters, held to parity with harbor 0.31.0, and those private methods are reachable from the tests only, as the oracle
+private converters, held to parity with harbor 0.32.0, and those private methods are reachable from the tests only, as the oracle
 (`packages/atif-converter/tests/harbor_oracle.py:128`, `packages/atif-converter/tests/harbor_oracle.py:145`), frozen to goldens under `packages/atif-converter/tests/goldens/`.
 
 | Downstream | Type | Edit on change | Citation |

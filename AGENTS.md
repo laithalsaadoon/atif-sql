@@ -363,12 +363,12 @@ Rules of the road:
   `packages/atif-converter/tests/test_dev_only_imports_guard.py` fails on any
   import, in any member. `scripts/generate_spine_ddl.py` translates upstream's
   warehouse projection with `sqlglot`. The ATIF data classes and the validator are harbor
-  0.31.0's, vendored under Apache-2.0 in `atif_converter.domain.atif` (each
+  0.32.0's, vendored under Apache-2.0 in `atif_converter.domain.atif` (each
   file byte for byte upstream apart from its header and import path; ruff and
   ty skip the directory so it stays that way). The raw-JSONL → ATIF v1
   `Trajectory` conversion is ours (`atif_converter.domain.claude_code_conversion`,
   `domain.codex_conversion`, ported from harbor and held to parity with
-  0.31.0). It is what `convert_and_audit` and `convert_codex_and_audit` run;
+  0.32.0). It is what `convert_and_audit` and `convert_codex_and_audit` run;
   the corpus stores what the ATIF v2 emitters write, and no command runs the
   v1 use cases. harbor 0.28.0 and later also nest a Codex child thread's trajectory in its
   parent's when given both rollouts; here one rollout stays one session.

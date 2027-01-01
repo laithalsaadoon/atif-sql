@@ -319,10 +319,10 @@ events) hold for both.
 
 0. src/ imports nothing from harbor (or litellm); both are dev dependencies.
    The ATIF data classes (harbor.models.trajectories, RFC 0001) and
-   harbor.utils.trajectory_validator are vendored from harbor 0.31.0
+   harbor.utils.trajectory_validator are vendored from harbor 0.32.0
    (Apache-2.0) as atif_converter.domain.atif and held to upstream by a
    conformance test. The raw-JSONL -> Trajectory conversion for both agents is
-   ours, ported from harbor and held to PARITY with harbor 0.31.0 by an oracle in
+   ours, ported from harbor and held to PARITY with harbor 0.32.0 by an oracle in
    atif-converter's tests: frozen goldens per synthetic fixture, plus a
    live-corpus diff.
 1. Side-file discovery: every *.jsonl under <session-stem>/ (including
@@ -400,7 +400,7 @@ events) hold for both.
      session_id.
    - A Claude Code assistant record from the <synthetic> model (an API error
      or an interruption notice) carries no metrics (harbor 0.28.0).
-   - atif_converter.domain.schema_version.CONVERTER_SCHEMA_VERSION (currently 21) is
+   - atif_converter.domain.schema_version.CONVERTER_SCHEMA_VERSION (currently 22) is
      bumped with any change to the converter's output for the same input.
 3. Census + edges + session events are derived from RAW jsonl (never from the
    trajectory). session_events keeps, as rows and NOT as steps: Claude Code

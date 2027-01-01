@@ -190,7 +190,7 @@ structure, not separate installs: one wheel carries all seven (`site/authored/ho
 
 | Package | Owns |
 | --- | --- |
-| `atif-converter` | The Claude Code and Codex converters, ported from Harbor and held to parity with Harbor 0.31.0; the ATIF models and validator vendored from Harbor; the fidelity policy behind each loss report; and step pricing (`packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:2`, `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:2-3`) |
+| `atif-converter` | The Claude Code and Codex converters, ported from Harbor and held to parity with Harbor 0.32.0; the ATIF models and validator vendored from Harbor; the fidelity policy behind each loss report; and step pricing (`packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:2`, `packages/atif-converter/src/atif_converter/domain/codex_conversion.py:2-3`) |
 | `atif-corpus` | Materialization: discovery, watermarks, the quiet rule, atomic writes, and the source archive (`packages/atif-corpus/src/atif_corpus/application/materialize.py:1549`) |
 | `atif-duck` | The catalog of views and macros, the registry that binds them, and the lake (`packages/atif-duck/src/atif_duck/infrastructure/registry.py:2220`) |
 | `atif-models` | The model registry (the sizes, the models, and the id each host takes for a model), the one structured-output adapter for the model hosts (Amazon Bedrock and the OpenAI, Anthropic, and Gemini API), and the check that a host has a credential; its package docstring states that no other package hardcodes a chat model id (`packages/atif-models/src/atif_models/__init__.py:9-10`) |
@@ -248,7 +248,7 @@ flowchart LR
 | CLI framework | `cyclopts>=5.1.1` | `packages/atif-cli/pyproject.toml:37` |
 | Query engine | `duckdb>=2.0.0,<3`, in the same process | `packages/atif-duck/pyproject.toml:26` |
 | Lake | DuckLake, through DuckDB's `ducklake` extension, with a DuckDB file as its catalog | `packages/atif-duck/src/atif_duck/infrastructure/lake.py:131` |
-| ATIF v1 models | Vendored from harbor 0.31.0 (`pydantic>=2.13.2`) | `packages/atif-converter/src/atif_converter/domain/atif/__init__.py` |
+| ATIF v1 models | Vendored from harbor 0.32.0 (`pydantic>=2.13.2`) | `packages/atif-converter/src/atif_converter/domain/atif/__init__.py` |
 | ATIF SDK | `atif[pydantic]==2.0.0`, the official SDK at the release the conformance oracle verified: it consolidates and validates the document the converter writes, and reads every stored document for the loader | `packages/atif-converter/pyproject.toml:28`, `packages/atif-duck/pyproject.toml:25` |
 | Vector store | Lance files written and read through DuckDB's `lance` extension | `packages/atif-embed/src/atif_embed/infrastructure/lance_extension.py:30` |
 | Model access | `pydantic-ai-slim[anthropic,google,openai]>=2.80.0,<3` for the model hosts and the vendor API embedding providers, and `boto3>=1.42.91` for the calls to Bedrock | `packages/atif-models/pyproject.toml:32`, `:24` |

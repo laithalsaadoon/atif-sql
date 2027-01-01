@@ -915,7 +915,7 @@ the same commit, which is what both docstrings instruct.
 ## harbor's ATIF models, vendored and consumed by our ported converters
 
 **Producer:** upstream `harbor.models.trajectories` (RFC 0001 data classes) and
-`harbor.utils.trajectory_validator` at harbor 0.31.0, vendored as `packages/atif-converter/src/atif_converter/domain/atif/`
+`harbor.utils.trajectory_validator` at harbor 0.32.0, vendored as `packages/atif-converter/src/atif_converter/domain/atif/`
 (`UPSTREAM_VERSION` in its `__init__`); harbor itself is a dev dependency
 
 **Consumers:**
