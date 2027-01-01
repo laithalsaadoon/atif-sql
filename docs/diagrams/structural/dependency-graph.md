@@ -186,7 +186,7 @@ What the drawn edge deliberately compresses:
   imports `zstandard` in more files than any other member, and `zstandard` is one of the nodes the legend
   leaves off the diagram. Its own import sites are real: `packages/atif-corpus/src/atif_corpus/infrastructure/settings.py:26`
   and `packages/atif-corpus/src/atif_corpus/domain/sessions.py:30`.
-- **harbor is a dev dependency.** Production code builds on harbor 0.31.0's ATIF data classes
+- **harbor is a dev dependency.** Production code builds on harbor 0.32.0's ATIF data classes
   and validator, vendored in `packages/atif-converter/src/atif_converter/domain/atif/`, and imports nothing from harbor itself.
   The conversions live in this repository: the Claude Code one is ported from harbor 0.24.0, brought to 0.28.0
   (`packages/atif-converter/src/atif_converter/domain/claude_code_conversion.py:2`), and the Codex one

@@ -501,11 +501,11 @@ harbor changed a model, the validator, or the spec version.
   version the row says so, and the edit is no longer optional.
   The row also asks the release which ATIF major versions it writes, because a release
   can write a second one through another package and leave every vendored file as it
-  was. harbor 0.30.0 and 0.31.0 do: each requires the `atif` SDK (`atif[pydantic]>=2.0,<2.1`, with
+  was. harbor 0.30.0, 0.31.0 and 0.32.0 do: each requires the `atif` SDK (`atif[pydantic]>=2.0,<2.1`, with
   models of its own for ATIF v2.0) and, for every job that leaves `atif_versions` unset,
   a trial of an agent the SDK has an adapter for (Claude Code and Codex among them)
   writes `trajectory.atif.jsonl` and `trajectory.atif-e.jsonl` beside the ATIF v1
-  `trajectory.json`, which it still writes. `--atif-version` is hidden in both releases'
+  `trajectory.json`, which it still writes. `--atif-version` is hidden in each release's
   help, and only a job that asks for major version 2 alone drops the v1 file. harbor
   0.28.0 and 0.29.0 have no such setting. A major version the release offers that is
   neither the converters' own nor listed in `ATIF_MAJORS_NOT_YET_HELD`
@@ -591,7 +591,7 @@ costs, and who pays").
 Before it does, read each `theirs-wrong` entry's SDK places at release X: a test holds
 every cited line to a line that exists in the installed SDK, and only a reader can say
 that it is still the line the evidence describes. harbor constrains which `atif` releases
-can be locked (0.31.0 requires `atif[pydantic]>=2.0,<2.1`), so a release outside that range
+can be locked (0.32.0 requires `atif[pydantic]>=2.0,<2.1`), so a release outside that range
 waits for the harbor release that admits it.
 
 Finish with `mise run conformance` and `mise run check`.

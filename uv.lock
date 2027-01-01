@@ -1570,7 +1570,7 @@ wheels = [
 
 [[package]]
 name = "harbor"
-version = "0.31.0"
+version = "0.32.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "atif", extra = ["pydantic"] },
@@ -1601,9 +1601,9 @@ dependencies = [
     { name = "uvicorn" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/07/6e/c5b39e7fb8df607210fee44facd2328917f8b1e43d61ce64a004bd74821a/harbor-0.31.0.tar.gz", hash = "sha256:ec0cabee1e36d756e6a27cebe98293780e5fa82bed275ff718d8d77d7a36d0b1", size = 2796063, upload-time = "2026-12-21T22:50:11.964Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/59/24/c8da2c1d487dfa53d44cc4f9831939db10acf8f5d290b1a5b1d6f66f3025/harbor-0.32.0.tar.gz", hash = "sha256:f673d63c6a8c3d87b8561823f92e1e5aad81bd761850b300d9f8fc75503835bf", size = 2796159, upload-time = "2026-12-28T17:58:25.005Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6b/86/49d8bdcf8adf272269b122b930fde782892578b24396e8e8db509a83c161/harbor-0.31.0-py3-none-any.whl", hash = "sha256:f75af834fe9174e87037c0198e23f679a5f3d2cc058d88defa69c80c2871e6a3", size = 3061937, upload-time = "2026-12-21T22:50:10.234Z" },
+    { url = "https://files.pythonhosted.org/packages/b0/d4/4b1221630e5bb1d84b831ee3d5deff549226fe14cd1bbeb91e007e8424fd/harbor-0.32.0-py3-none-any.whl", hash = "sha256:bc21f087da35b3c9f6d4b09023c9f5927149376baa8e01e94aff63bba3d7a3e5", size = 3061976, upload-time = "2026-12-28T17:58:22.147Z" },
 ]
 
 [[package]]
